@@ -22,7 +22,7 @@ test("sidebar searches message text explicitly and jumps to a hidden historical 
   await expect(results).toHaveCount(0);
   await input.press("Enter");
   await results.getByRole("button", { name: /module-0\.ts 只导出了/ }).click();
-  await expect(page.getByRole("button", { name: "长会话压力测试", exact: true })).toBeVisible();
+  await expect(page.getByRole("tab", { name: "长会话压力测试", exact: true })).toBeVisible();
   await expect(firstTurn).toBeAttached();
   await expect(firstTurn).toBeInViewport();
   await expect(page.locator('[data-turn-id="lu159"]').first()).not.toBeInViewport();

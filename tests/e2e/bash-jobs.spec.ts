@@ -38,7 +38,7 @@ test("chat pins one icon per live activity and opens only the selected details t
   await expect(process).toBeVisible();
   const titlebar = page.locator('[data-titlebar-chrome="true"]');
   await expect(titlebar.getByRole("button", { name: /后台活动|后台进程|子智能体/ })).toHaveCount(0);
-  await expect(titlebar.getByRole("button", { name: /切换主视图/ })).toBeVisible();
+  await expect(titlebar.getByRole("button", { name: "添加标签" })).toBeVisible();
 
   const chatBox = (await chat.boundingBox())!;
   const iconBox = (await process.boundingBox())!;

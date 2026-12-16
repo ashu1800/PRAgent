@@ -31,7 +31,7 @@ import { appConfirm } from "@/components/ui/AppDialog";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { appToast } from "@/lib/toast";
 import { useI18n, fileManagerLabelKey } from "@/lib/i18n";
-import { MainViewSwitcher } from "./MainViewSwitcher";
+import { MainViewTabs } from "./MainViewTabs";
 
 export const TitleBar: React.FC = () => {
   const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
@@ -156,6 +156,7 @@ export const TitleBar: React.FC = () => {
   const renameOriginSessionRef = useRef<string | undefined>(undefined);
 
   useEffect(() => {
+    closeTitleMenu();
     setRenaming(false);
     setRenameValue("");
     renameOriginSessionRef.current = undefined;
@@ -421,9 +422,10 @@ export const TitleBar: React.FC = () => {
       </div>
 
       {/* Right segment sits on the app backdrop, outside the content card */}
-      <div className="@container flex h-full min-w-0 flex-1 items-center bg-sidebar pl-3">
-      {hasSession && (
-        <div ref={titleMenuRef} className="relative min-w-0">
+      <div className="@container flex h-full min-w-0 flex-1 items-center bg-sidebar pl-2">
+      <MainViewTabs key={sessionId} title={displayedTitle} renaming={renaming}>
+        {hasSession && (
+          <div ref={titleMenuRef} className={renaming ? "w-full min-w-0" : "flex shrink-0"}>
           {renaming ? (
             <input
               ref={renameInputRef}
@@ -447,23 +449,19 @@ export const TitleBar: React.FC = () => {
               aria-label={t("sidebar.renameSession")}
             />
           ) : (
-            <Tooltip
-              content={displayedTitle}
-              side="bottom"
-              disabled={titleMenuOpen}
-            >
+            <Tooltip content={t("mainView.sessionMenu")} side="bottom" disabled={titleMenuOpen}>
               <button
                 type="button"
                 onClick={() => {
                   setTitleMenuOpen((open) => !open);
                   setOpenInOpen(false);
                 }}
-                className="pragent-titlebar-pill flex min-w-0 max-w-[min(300px,100%)] items-center gap-1 rounded-lg px-2 py-1 text-[13px] font-medium text-tx-primary transition-colors hover:bg-hover"
+                className="pragent-tab-action"
+                aria-label={t("mainView.sessionMenu")}
                 aria-haspopup="menu"
                 aria-expanded={titleMenuOpen}
               >
-                <span className="truncate translate-y-px">{displayedTitle}</span>
-                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-tx-tertiary" />
+                <ChevronDown className="size-3.5" aria-hidden="true" />
               </button>
             </Tooltip>
           )}
@@ -541,13 +539,11 @@ export const TitleBar: React.FC = () => {
                 </button>
               </div>
           )}
-        </div>
-      )}
+          </div>
+        )}
+      </MainViewTabs>
 
       <div aria-hidden="true" data-titlebar-spacer className="h-full min-w-[32px] flex-1" />
-      <div className="flex h-full shrink-0 items-center pr-2">
-        <MainViewSwitcher />
-      </div>
 
       {(updateStatus === "ready" ||
         updateStatus === "installing" ||

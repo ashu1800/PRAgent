@@ -1,20 +1,20 @@
 import { expect, test } from "@playwright/test";
 import { openMainView as openView } from "./main-view-helpers";
 
-test("the main view switcher has eight views and preserves the chat draft", async ({ page }) => {
+test("the pinned session and seven unique tool tabs preserve the chat draft", async ({ page }) => {
   await page.goto("/?scenario=session");
   const composer = page.locator("[data-composer-input]");
   await composer.fill("切换视图后保留的草稿");
-  const switcher = page.getByRole("button", { name: "切换主视图: 对话" });
-  await expect(switcher).toBeVisible();
-  await expect(switcher).toHaveCSS("app-region", "no-drag");
-  await switcher.click();
-  const options = page.getByRole("listbox", { name: "切换主视图" });
-  await expect(switcher).toHaveAttribute("aria-controls", "main-view-options");
-  await expect(options).toHaveId("main-view-options");
-  await expect(options).toHaveCSS("app-region", "no-drag");
-  await expect(options.getByRole("option")).toHaveCount(8);
-  await expect(options.getByRole("option", { name: "破限", exact: true })).toHaveCount(0);
+  const tabs = page.locator("[data-titlebar-chrome]");
+  await expect(tabs.getByRole("tablist", { name: "主视图标签" })).toBeVisible();
+  await expect(tabs.getByRole("tab")).toHaveCount(1);
+  await expect(tabs.getByRole("tab", { selected: true })).toHaveText("修复 formatDuration");
+  await expect(tabs.getByRole("button", { name: /关闭.*标签/ })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /切换主视图/ })).toHaveCount(0);
+  const add = page.getByRole("button", { name: "添加标签" });
+  await expect(add).toHaveCSS("app-region", "no-drag");
+  await expect(tabs.getByRole("tab").first()).toHaveCSS("app-region", "no-drag");
+  const options = page.getByRole("listbox", { name: "添加标签" });
 
   const views = [
     ["文件", "files"],
@@ -25,40 +25,99 @@ test("the main view switcher has eight views and preserves the chat draft", asyn
     ["上下文", "context"],
     ["插件", "plugins"],
   ] as const;
-  for (const [label, id] of views) {
-    if (id === "files") {
-      await options.getByRole("option", { name: label, exact: true }).click();
-    } else {
-      await openView(page, label);
-    }
+  for (const [index, [label, id]] of views.entries()) {
+    await add.click();
+    await expect(add).toHaveAttribute("aria-controls", "main-view-options");
+    await expect(options).toHaveCSS("app-region", "no-drag");
+    await expect(options.getByRole("option")).toHaveCount(views.length - index);
+    await expect(options.getByRole("option", { name: "对话" })).toHaveCount(0);
+    await options.getByRole("option", { name: label, exact: true }).click();
+    await expect(tabs.getByRole("tab").last()).toHaveAccessibleName(label);
+    await expect(tabs.getByRole("tab", { selected: true })).toHaveAccessibleName(label);
     await expect(page.locator(`#main-view-${id}`)).toBeVisible();
     await expect(composer).toBeHidden();
   }
+  await expect(add).toBeDisabled();
+  await page.setViewportSize({ width: 820, height: 580 });
+  await expect(tabs.getByRole("tab").first()).toBeInViewport({ ratio: 1 });
+  await expect(tabs.getByRole("tab").last()).toBeInViewport({ ratio: 1 });
+  await expect(add).toBeInViewport({ ratio: 1 });
+  await tabs.getByRole("button", { name: "会话菜单" }).click();
+  await expect(tabs.getByRole("menuitem", { name: "重命名" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(tabs.getByRole("tab", { selected: true })).toHaveAccessibleName("插件");
   await openView(page, "对话");
   await expect(composer).toBeVisible();
   await expect.poll(() => composer.evaluate((element) => element.textContent)).toBe("切换视图后保留的草稿");
   await expect(page.locator(".pragent-wb-tab, [id^='wb-panel-']")).toHaveCount(0);
 });
 
-test("the main view switcher opens on hover and closes when the pointer leaves", async ({ page }) => {
+test("closing a tool selects its right then left neighbor without closing the session", async ({ page }) => {
   await page.goto("/?scenario=session");
-  const switcher = page.getByRole("button", { name: "切换主视图: 对话" });
-  const options = page.getByRole("listbox", { name: "切换主视图" });
-  await expect(options).toBeHidden();
-  await switcher.hover();
-  await expect(options).toBeVisible();
-  await options.getByRole("option", { name: "文件", exact: true }).hover();
-  await expect(options).toBeVisible();
-  await page.mouse.move(10, 600);
-  await expect(options).toBeHidden();
+  const tabs = page.locator("[data-titlebar-chrome]");
+  const selected = tabs.getByRole("tab", { selected: true });
+  for (const name of ["文件", "任务", "计划", "插件", "任务"]) await openView(page, name);
+  await expect(tabs.getByRole("tab")).toHaveCount(5);
+  await tabs.getByRole("button", { name: "关闭任务标签" }).click();
+  await expect(selected).toHaveAccessibleName("计划");
+  await tabs.getByRole("button", { name: "关闭插件标签" }).click();
+  await expect(selected).toHaveAccessibleName("计划");
+  await tabs.getByRole("button", { name: "关闭计划标签" }).click();
+  await expect(selected).toHaveAccessibleName("文件");
+  await openView(page, "任务");
+  await expect(tabs.getByRole("tab").last()).toHaveAccessibleName("任务");
+  await selected.press("Delete");
+  await expect(selected).toHaveAccessibleName("文件");
+  await selected.press("Delete");
+  await expect(selected).toHaveText("修复 formatDuration");
+  await selected.press("Delete");
+  await expect(tabs.getByRole("tab")).toHaveCount(1);
+  await expect(page.locator("#main-view-chat")).toBeVisible();
 });
 
-test("the main view switcher is keyboard navigable and recent tools stay session-scoped", async ({ page }) => {
+test("tool tab order follows the session but not a reload", async ({ page }) => {
   await page.goto("/?scenario=session");
-  const switcher = page.getByRole("button", { name: "切换主视图: 对话" });
-  await switcher.focus();
+  const tabs = page.locator("[data-titlebar-chrome]").getByRole("tab");
+  const sidebar = page.locator("aside").first();
+  for (const name of ["文件", "任务", "计划"]) await openView(page, name);
+  await tabs.nth(3).dragTo(tabs.nth(1));
+  const order = ["修复 formatDuration", "计划", "文件", "任务"];
+  await expect(tabs).toHaveText(order);
+  await sidebar.getByRole("button", { name: /重构侧边栏分组/ }).click();
+  await expect(tabs).toHaveText(["重构侧边栏分组"]);
+  await openView(page, "计划");
+  await openView(page, "对话");
+  await sidebar.getByRole("button", { name: /修复 formatDuration/ }).click();
+  await expect(tabs).toHaveText(order);
+  await expect(tabs.first()).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator("#main-view-plan")).toBeAttached();
+  await expect(page.locator("#main-view-plan")).toBeHidden();
+  await page.reload();
+  await expect(tabs).toHaveText(["修复 formatDuration"]);
+});
+
+test("switching tools by shortcut dismisses the add menu without reopening it on close", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  const add = page.getByRole("button", { name: "添加标签" });
+  const options = page.getByRole("listbox", { name: "添加标签" });
+  for (const highlightChanges of [false, true]) {
+    await add.click();
+    if (highlightChanges) await options.press("ArrowDown");
+    await page.keyboard.press("Control+Shift+D");
+    await expect(page.locator("#main-tab-changes")).toHaveAttribute("aria-selected", "true");
+    await expect(options).toBeHidden();
+    await page.getByRole("button", { name: "关闭变更标签" }).click();
+    await expect(page.locator("#main-tab-chat")).toHaveAttribute("aria-selected", "true");
+    await expect(options).toBeHidden();
+  }
+});
+
+test("keyboard navigation and recent tools stay session-scoped", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  const add = page.getByRole("button", { name: "添加标签" });
+  await add.focus();
   await page.keyboard.press("ArrowDown");
-  const options = page.getByRole("listbox", { name: "切换主视图" });
+  const options = page.getByRole("listbox", { name: "添加标签" });
   await expect(options).toBeVisible();
   await page.keyboard.press("ArrowUp");
   await expect(options).toHaveAttribute("aria-activedescendant", "main-option-plugins");
@@ -70,6 +129,12 @@ test("the main view switcher is keyboard navigable and recent tools stay session
   await expect(page.locator("#main-view-plugins")).toBeVisible();
 
   await openView(page, "变更");
+  await page.locator("#main-tab-changes").press("Shift+ArrowLeft");
+  const tabs = page.locator("[data-titlebar-chrome]").getByRole("tab");
+  await expect(tabs.nth(1)).toHaveAccessibleName("变更");
+  await page.keyboard.press("ArrowRight");
+  await expect(page.locator("#main-tab-plugins")).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
   await page.keyboard.press("Control+Backslash");
   await expect(page.locator("#main-view-chat")).toBeVisible();
   const sidebar = page.locator("aside").first();

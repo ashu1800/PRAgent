@@ -62,7 +62,7 @@ interface AppStoreState {
   mobileDrawerOpen: boolean;
   activeMainView: MainView;
   currentSessionId: string | null;
-  recentToolBySession: Record<string, ToolMainView>;
+  toolTabsBySession: Record<string, { order: ToolMainView[]; recent: ToolMainView }>;
   sessionSettingsOpen: boolean;
   transcriptExpanded: boolean;
   groupToolCalls: boolean;
@@ -107,6 +107,9 @@ interface AppStoreState {
   setMobileDrawerOpen: (open: boolean) => void;
   setCurrentSessionId: (sessionId: string | null) => void;
   setActiveMainView: (view: MainView) => void;
+  closeToolTab: (view: ToolMainView) => void;
+  moveToolTab: (view: ToolMainView, target: ToolMainView) => void;
+  clearSessionTabs: (sessionId: string) => void;
   toggleRecentToolView: () => void;
   setSessionSettingsOpen: (open: boolean) => void;
   toggleTranscriptExpanded: () => void;
@@ -401,7 +404,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   mobileDrawerOpen: false,
   activeMainView: "chat",
   currentSessionId: null,
-  recentToolBySession: {},
+  toolTabsBySession: {},
   sessionSettingsOpen: false,
   transcriptExpanded: false,
   groupToolCalls: true,
@@ -563,18 +566,61 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   },
 
   setActiveMainView(view) {
-    set((s) => ({
+    const { activeMainView, currentSessionId, toolTabsBySession } = get();
+    if (view === activeMainView) return;
+    if (view === "chat") return set({ activeMainView: view });
+
+    // 快捷键、文件链接和插件跳转也从这里打开标签，不改变已有标签的顺序。
+    const key = currentSessionId ?? "";
+    const order = toolTabsBySession[key]?.order ?? [];
+    set({
       activeMainView: view,
-      recentToolBySession:
-        view !== "chat"
-          ? { ...s.recentToolBySession, [s.currentSessionId ?? ""]: view }
-          : s.recentToolBySession,
-    }));
+      toolTabsBySession: {
+        ...toolTabsBySession,
+        [key]: { order: order.includes(view) ? order : [...order, view], recent: view },
+      },
+    });
+  },
+
+  closeToolTab(view) {
+    const { activeMainView, currentSessionId, toolTabsBySession } = get();
+    const key = currentSessionId ?? "";
+    const { order, recent } = toolTabsBySession[key];
+    const index = order.indexOf(view);
+    const neighbor = order[index + 1] ?? order[index - 1];
+    const next = { ...toolTabsBySession };
+    if (neighbor) {
+      next[key] = { order: order.filter((tab) => tab !== view), recent: recent === view ? neighbor : recent };
+    } else {
+      delete next[key];
+    }
+    set({
+      activeMainView: activeMainView === view ? neighbor ?? "chat" : activeMainView,
+      toolTabsBySession: next,
+    });
+  },
+
+  moveToolTab(view, target) {
+    const { currentSessionId, toolTabsBySession } = get();
+    const key = currentSessionId ?? "";
+    const tabs = toolTabsBySession[key];
+    const order = [...tabs.order];
+    const to = order.indexOf(target);
+    order.splice(order.indexOf(view), 1);
+    order.splice(to, 0, view);
+    set({ toolTabsBySession: { ...toolTabsBySession, [key]: { ...tabs, order } } });
+  },
+
+  clearSessionTabs(sessionId) {
+    const next = { ...get().toolTabsBySession };
+    delete next[sessionId];
+    set({ toolTabsBySession: next });
   },
 
   toggleRecentToolView() {
-    const { activeMainView, currentSessionId, recentToolBySession, setActiveMainView } = get();
-    setActiveMainView(activeMainView === "chat" ? recentToolBySession[currentSessionId ?? ""] ?? "files" : "chat");
+    const { activeMainView, currentSessionId, toolTabsBySession, setActiveMainView } = get();
+    const recent = toolTabsBySession[currentSessionId ?? ""]?.recent;
+    setActiveMainView(activeMainView === "chat" ? recent ?? "files" : "chat");
   },
 
   setSessionSettingsOpen(open) {

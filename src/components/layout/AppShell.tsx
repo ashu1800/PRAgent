@@ -331,6 +331,8 @@ export const AppShell: React.FC = () => {
             {/* 保留实际尺寸，避免隐藏时滚动锚点和输入框被重新测量为零。 */}
             <div
               id="main-view-chat"
+              role="tabpanel"
+              aria-labelledby="main-tab-chat"
               inert={activeMainView !== "chat"}
               className={`absolute inset-0 flex min-h-0 min-w-0 ${activeMainView === "chat" ? "" : "invisible"}`}
             >

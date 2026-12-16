@@ -3,11 +3,11 @@ import { openMainView, setTimelineDockHeight } from "./main-view-helpers";
 
 test("dismisses the goal banner once the goal is complete", async ({ page }) => {
   await page.goto("/?scenario=session&goal=complete");
-  await expect(page.getByRole("button", { name: "修复 formatDuration", exact: true })).toBeVisible();
+  await expect(page.getByRole("tab", { name: "修复 formatDuration", exact: true })).toBeVisible();
   await expect(page.locator(`[data-task-reminder*='"kind":"goal"']`)).toHaveCount(0);
 
   await page.reload();
-  await expect(page.getByRole("button", { name: "修复 formatDuration", exact: true })).toBeVisible();
+  await expect(page.getByRole("tab", { name: "修复 formatDuration", exact: true })).toBeVisible();
   await expect(page.locator(`[data-task-reminder*='"kind":"goal"']`)).toHaveCount(0);
 });
 

@@ -564,12 +564,118 @@ html[data-window="tray-menu"] #root {
 
 /* WebView2 直接交给系统拖动，避免 tao 在拖动中断后卡住。其他平台仍用 Tauri 的 drag region。 */
 [data-titlebar-chrome="true"] {
+  --tab-curve: 10px;
+  --tab-base: 4px;
   app-region: drag;
+}
+
+/* 激活标签的两侧向外弯入同色底边，不占用下方工作区。 */
+[data-titlebar-chrome="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: var(--tab-base);
+  background: var(--ui-bg-elevated);
+  pointer-events: none;
 }
 
 [data-titlebar-chrome="true"] :is(button, input, [data-tauri-drag-region="false"]),
 body:has([aria-modal="true"]) [data-titlebar-chrome="true"] {
   app-region: no-drag;
+}
+
+/* 首尾标签的外弧留在滚动区内，不与固定会话和加号重叠。 */
+.pragent-tool-tabs {
+  padding-inline: var(--tab-curve);
+  scroll-padding-inline: var(--tab-curve);
+}
+.pragent-main-tab {
+  position: relative;
+  display: flex;
+  height: calc(100% - 2 * var(--tab-base));
+  align-items: center;
+  padding-right: 4px;
+  border-radius: var(--tab-curve);
+  color: var(--ui-text-secondary);
+  transition: background-color 150ms, color 150ms;
+}
+.pragent-main-tab:not([data-active]):hover {
+  background: var(--ui-bg-hover);
+  color: var(--ui-text-primary);
+}
+.pragent-main-tab[data-active] {
+  z-index: 1;
+  border-radius: var(--tab-curve) var(--tab-curve) 0 0;
+  background: var(--ui-bg-elevated);
+  color: var(--ui-text-primary);
+  transition: none;
+}
+.pragent-main-tab[data-active]::before,
+.pragent-main-tab[data-active]::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  width: var(--tab-curve);
+  height: var(--tab-curve);
+  background: radial-gradient(circle var(--tab-curve) at top left, transparent 94%, var(--ui-bg-elevated) 100%);
+  pointer-events: none;
+}
+.pragent-main-tab[data-active]::before {
+  right: 100%;
+}
+.pragent-main-tab[data-active]::after {
+  left: 100%;
+  transform: scaleX(-1);
+}
+.pragent-main-tab[data-dragging] {
+  z-index: 2;
+  background: var(--ui-bg-elevated);
+  color: var(--ui-text-primary);
+  box-shadow: 0 2px 6px rgb(0 0 0 / 16%);
+}
+.pragent-main-tab:not([data-active], :hover):has(+ .pragent-main-tab:not([data-active], :hover))::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  height: 16px;
+  width: 1px;
+  background: var(--ui-border-strong);
+}
+.pragent-main-tab [role="tab"] {
+  display: flex;
+  height: 100%;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: 5px;
+  padding: 0 3px 0 9px;
+  border-radius: inherit;
+  outline-offset: -2px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.pragent-main-tab [aria-selected="true"] {
+  font-weight: 500;
+}
+.pragent-main-tab [aria-selected="true"] svg {
+  color: var(--ui-accent-ink);
+}
+.pragent-main-tab[data-dragging] [role="tab"] {
+  cursor: grabbing;
+}
+.pragent-tab-action {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  border-radius: 50%;
+  color: var(--ui-text-tertiary);
+  cursor: pointer;
+}
+.pragent-tab-action:is(:hover, [aria-expanded="true"]) {
+  background: var(--ui-bg-active);
+  color: var(--ui-text-primary);
 }
 
 /* 标题栏失焦时仍保持展开的浮层不透明。 */
@@ -3300,12 +3406,6 @@ html:not([data-palette]) .pragent-turn-nav-index,
   box-shadow: inset 0 1px 0 color-mix(in srgb, var(--ui-accent) 12%, transparent), var(--dsw-shadow-composer);
 }
 
-[data-palette="dusk"] .pragent-titlebar-pill:hover {
-  background: color-mix(in srgb, var(--ui-accent) 12%, var(--ui-bg-hover));
-}
-[data-palette="parchment"] .pragent-titlebar-pill:hover {
-  background: color-mix(in srgb, var(--ui-accent) 10%, var(--ui-bg-hover));
-}
 
 /* =========================================================
  * Round 10 — Settings, FormControls, Receipts, Workbench,

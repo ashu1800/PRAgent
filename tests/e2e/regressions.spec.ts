@@ -302,6 +302,21 @@ test("switching main views preserves the chat reading position and draft image",
   expect(await callCount(page, "agent_prompt")).toBe(0);
 });
 
+test("a delayed terminal start keeps the add-tab list open and focused", async ({ page }) => {
+  await open(page, "scenario=session");
+  const spawn = await holdNextIpcResponse(page, "terminal_spawn");
+  await openMainView(page, "终端");
+  await spawn.waitForCapture();
+  await page.getByRole("button", { name: "添加标签" }).click();
+  const options = page.getByRole("listbox", { name: "添加标签" });
+  await expect(options).toBeFocused();
+  await spawn.release();
+  await expect(page.locator(".xterm").first()).toBeVisible();
+  await expect(options).toBeFocused();
+  await options.getByRole("option", { name: "计划" }).click();
+  await expect(page.locator("#main-view-plan")).toBeVisible();
+});
+
 test("terminal survives switching main views", async ({ page }) => {
   await open(page, "scenario=session&theme=dark");
   await composer(page).fill("请看这段终端输出");
@@ -313,6 +328,8 @@ test("terminal survives switching main views", async ({ page }) => {
 
   await openMainView(page, /^变更$|^Changes$/);
   await expect(term).toBeHidden();
+  await page.getByRole("button", { name: "关闭终端标签", exact: true }).click();
+  await expect(page.locator("#main-tab-terminal")).toHaveCount(0);
   await openMainView(page, /^终端$|^Terminal$/);
 
   await expect(page.locator('.xterm[data-regression-marker="1"]')).toBeVisible();
@@ -510,7 +527,7 @@ for (const command of ["session_load", "session_switch_branch"]) {
     }
     await response.waitForCapture();
 
-    await page.locator("button.pragent-titlebar-pill").filter({ hasText: "修复 formatDuration" }).click();
+    await page.getByRole("button", { name: "会话菜单", exact: true }).click();
     await page.getByRole("menuitem", { name: "删除会话" }).click();
     const dialog = page.getByRole("alertdialog", { name: "删除会话" });
     await dialog.getByRole("button", { name: "确定", exact: true }).click();

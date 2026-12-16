@@ -299,7 +299,7 @@ test("does not re-attach a pasted image after its draft is sent while the read i
 test("appends several images pasted into the same draft once their reads finish", async ({ page }) => {
   await page.goto("/?scenario=session");
   const input = page.locator("[data-composer-input]");
-  await expect(page.getByRole("button", { name: "修复 formatDuration", exact: true })).toBeVisible();
+  await expect(page.getByRole("tab", { name: "修复 formatDuration", exact: true })).toBeVisible();
   await input.fill("多图草稿");
   await input.click();
   await input.press("End");

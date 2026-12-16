@@ -702,6 +702,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     const isCurrent = sid ? cur?.sessionId === sid : cur?.sessionPath === sessionPath;
     if (sid) {
       deletedSessionIds.set(sid, openSessionSeq);
+      useAppStore.getState().clearSessionTabs(sid);
       sessionDeltaBuffer.discard(sid);
       useSubagentStore.getState().removeSession(sid);
       historyBySession.delete(sid);

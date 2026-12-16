@@ -31,27 +31,34 @@ export const MainViewHost: React.FC<{ activeView: MainView }> = ({ activeView })
   }, [activeView, activeScope]);
 
   return MAIN_VIEWS.map((view) => {
+    if (view === "chat") return null;
     const visible = activeView === view;
-    if (view === "chat" || (!visible && visited[view] !== scope(view))) return null;
+    // 恢复标签时先提供 aria-controls 对应的面板，内容仍按原作用域按需挂载。
+    const mounted = visible || visited[view] === scope(view);
     return (
       <section
         key={`${view}:${scope(view)}`}
         id={`main-view-${view}`}
+        role="tabpanel"
         aria-label={t(`wb.tab.${view}`)}
         hidden={!visible}
         className="@container absolute inset-0 min-w-0 overflow-hidden bg-canvas"
       >
-        {view === "files" && <FileTreeTab />}
-        {view === "changes" && <ChangesDiffTab />}
-        {view === "terminal" && (
-          <Suspense fallback={<div role="status" className="p-4 text-xs text-tx-muted">{t("common.loading")}</div>}>
-            <TerminalTab visible={visible} />
-          </Suspense>
+        {mounted && (
+          <>
+            {view === "files" && <FileTreeTab />}
+            {view === "changes" && <ChangesDiffTab />}
+            {view === "terminal" && (
+              <Suspense fallback={<div role="status" className="p-4 text-xs text-tx-muted">{t("common.loading")}</div>}>
+                <TerminalTab visible={visible} />
+              </Suspense>
+            )}
+            {view === "plan" && <PlanPaneTab />}
+            {view === "tasks" && <TasksPaneTab visible={visible} />}
+            {view === "context" && <ContextStatsTab />}
+            {view === "plugins" && <PluginsTab />}
+          </>
         )}
-        {view === "plan" && <PlanPaneTab />}
-        {view === "tasks" && <TasksPaneTab visible={visible} />}
-        {view === "context" && <ContextStatsTab />}
-        {view === "plugins" && <PluginsTab />}
       </section>
     );
   });

@@ -350,8 +350,7 @@ test("prose markdown references open file preview and parenthesized md refs rend
   await expect(preview.getByText("docs/workflow.md").first()).toBeVisible();
   await expect(preview.getByRole("heading", { name: "7.9 节" })).toBeVisible();
 
-  await page.getByRole("button", { name: /切换主视图|Switch main view/ }).click();
-  await page.getByRole("option", { name: /^对话$|^Chat$/ }).click();
+  await page.locator("#main-tab-chat").click();
   await outerLink.click();
   await expect(preview.getByText("CHANGELOG.md").first()).toBeVisible();
 });

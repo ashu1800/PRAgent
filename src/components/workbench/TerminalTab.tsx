@@ -624,7 +624,8 @@ const XtermPane: React.FC<{
         fitRef.current?.fit();
         if (termRef.current) {
           api.terminalResize(terminalId, termRef.current.cols, termRef.current.rows).catch(() => {});
-          termRef.current.focus();
+          // 终端可能在用户打开标签选择列表之后才就绪，不能抢走列表焦点。
+          if (!document.activeElement?.closest('[role="listbox"]')) termRef.current.focus();
         }
       } catch {
         // Ignore fit errors when panel is hidden.

@@ -1,0 +1,325 @@
+import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import {
+  Compass, FileDiff, FolderTree, Gauge, ListTodo, MessageSquareText, Plus, Puzzle, Terminal, X,
+} from "lucide-react";
+import { Kbd } from "@/components/ui/Kbd";
+import { Tooltip } from "@/components/ui/Tooltip";
+import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
+import { useI18n } from "@/lib/i18n";
+import { DEFAULT_HOTKEYS, MAIN_VIEWS, useAppStore, type MainView, type ToolMainView } from "@/stores/useAppStore";
+import { useSessionStore } from "@/stores/useSessionStore";
+import { useTerminalStore } from "@/stores/useTerminalStore";
+import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
+
+const TOOL_ICONS = {
+  files: FolderTree,
+  changes: FileDiff,
+  terminal: Terminal,
+  plan: Compass,
+  tasks: ListTodo,
+  context: Gauge,
+  plugins: Puzzle,
+} satisfies Record<ToolMainView, typeof Terminal>;
+
+const EMPTY_TABS: ToolMainView[] = [];
+
+function focusTab(view: MainView) {
+  document.getElementById(`main-tab-${view}`)?.focus({ preventScroll: true });
+}
+
+interface MainViewTabsProps {
+  title: string;
+  renaming: boolean;
+  children: ReactNode;
+}
+
+export function MainViewTabs({ title, renaming, children }: MainViewTabsProps) {
+  const { t } = useI18n();
+  const active = useAppStore((s) => s.activeMainView);
+  const tabs = useAppStore((s) => s.toolTabsBySession[s.currentSessionId ?? ""]?.order) ?? EMPTY_TABS;
+  const setView = useAppStore((s) => s.setActiveMainView);
+  const closeToolTab = useAppStore((s) => s.closeToolTab);
+  const moveToolTab = useAppStore((s) => s.moveToolTab);
+  const cwd = useWorkspaceStore((s) => normalizeWorkspacePathKey(s.cwd));
+  const changes = useWorkspaceStore((s) => s.gitDiff?.files.length ?? 0);
+  const terminals = useTerminalStore((s) => s.tabs.filter((tab) => !tab.exited && normalizeWorkspacePathKey(tab.cwd) === cwd).length);
+  const planMode = useSessionStore((s) => s.current?.planMode ?? s.draftPlanMode);
+  const toolsRef = useRef<HTMLDivElement>(null);
+  const press = useRef({ start: 0, moved: false });
+  const [drag, setDrag] = useState<{ from: number; to: number; offset: number } | null>(null);
+
+  useLayoutEffect(() => {
+    const strip = toolsRef.current;
+    if (!strip || active === "chat") return;
+    const reveal = () => strip.querySelector("[data-active]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    reveal();
+    const observer = new ResizeObserver(reveal);
+    observer.observe(strip);
+    return () => observer.disconnect();
+  }, [active, tabs]);
+
+  const close = (view: ToolMainView) => {
+    closeToolTab(view);
+    focusTab(useAppStore.getState().activeMainView);
+  };
+
+  const onTabKey = (event: KeyboardEvent, view: MainView) => {
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+    const views: MainView[] = ["chat", ...tabs];
+    const { key } = event;
+    if (key === "Delete" && view !== "chat") {
+      close(view);
+    } else if (key === "Home" || key === "End" || key === "ArrowLeft" || key === "ArrowRight") {
+      const step = key === "ArrowRight" ? 1 : -1;
+      const index = key === "Home" ? 0 : key === "End" ? tabs.length : views.indexOf(view) + step;
+      if (event.shiftKey) {
+        const target = views[index];
+        if (view !== "chat" && target && target !== "chat" && target !== view) moveToolTab(view, target);
+      } else {
+        const target = views[(index + views.length) % views.length];
+        setView(target);
+        focusTab(target);
+      }
+    } else {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+  };
+
+  const tabProps = (view: MainView) => ({
+    id: `main-tab-${view}`,
+    role: "tab",
+    "aria-controls": `main-view-${view}`,
+    "aria-selected": active === view,
+    tabIndex: active === view ? 0 : -1,
+    onKeyDown: (event: KeyboardEvent) => onTabKey(event, view),
+  });
+
+  // 只移动工具标签的视觉位置，松手时才提交排序；取消拖动不改变顺序。
+  const dragTab = (event: PointerEvent<HTMLButtonElement>, from: number) => {
+    if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+    const strip = toolsRef.current!;
+    const bounds = strip.getBoundingClientRect();
+    if (event.clientX < bounds.left + 12) strip.scrollLeft -= 16;
+    if (event.clientX > bounds.right - 12) strip.scrollLeft += 16;
+    const delta = event.clientX + strip.scrollLeft - press.current.start;
+    if (!press.current.moved && Math.abs(delta) < 5) return;
+    press.current.moved = true;
+    const width = event.currentTarget.parentElement!.getBoundingClientRect().width;
+    const offset = Math.max(-from * width, Math.min((tabs.length - 1 - from) * width, delta));
+    setDrag({ from, to: from + Math.round(offset / width), offset });
+  };
+
+  const shift = (index: number) => {
+    if (!drag) return;
+    if (index === drag.from) return `translateX(${drag.offset}px)`;
+    if (drag.from < index && index <= drag.to) return "translateX(-100%)";
+    if (drag.to <= index && index < drag.from) return "translateX(100%)";
+  };
+
+  const badge = (view: ToolMainView) => {
+    const count = view === "changes" ? changes : view === "terminal" ? terminals : 0;
+    if (count) {
+      return (
+        <span
+          aria-hidden="true"
+          data-count={count}
+          className="rounded-[5px] bg-hover px-1 font-mono text-[10.5px] tabular-nums after:content-[attr(data-count)] @max-[120px]/tab:hidden"
+        />
+      );
+    }
+    if (view === "plan" && planMode) return <span className="size-1.5 shrink-0 rounded-full bg-warning" title={t("mainView.planActive")} />;
+  };
+
+  return (
+    <>
+      <div data-tauri-drag-region="false" className="flex h-full min-w-0 items-center gap-0.5">
+        <div className="pragent-main-tab w-[224px] min-w-[128px]" data-active={active === "chat" || undefined}>
+          {/* 工具区独立滚动；只把标签归入 tablist，菜单和关闭按钮是单独的操作。 */}
+          <div
+            role="tablist"
+            aria-label={t("mainView.tabs")}
+            aria-owns={tabs.length ? tabs.map((view) => `main-tab-${view}`).join(" ") : undefined}
+            className={renaming ? "sr-only" : "flex h-full min-w-0 flex-1 rounded-[inherit]"}
+          >
+            <Tooltip content={title} side="bottom" disabled={renaming}>
+              <button type="button" {...tabProps("chat")} onClick={() => setView("chat")}>
+                <MessageSquareText aria-hidden="true" className="size-4 shrink-0" strokeWidth={1.65} />
+                <span className="truncate">{title}</span>
+              </button>
+            </Tooltip>
+          </div>
+          {children}
+        </div>
+        {tabs.length > 0 && (
+          <div
+            ref={toolsRef}
+            className="pragent-tool-tabs no-scrollbar flex h-full min-w-0 items-center overflow-x-auto"
+            onWheel={(event) => {
+              if (!event.deltaX && !event.ctrlKey) event.currentTarget.scrollLeft += event.deltaY;
+            }}
+          >
+            {tabs.map((view, index) => {
+              const Icon = TOOL_ICONS[view];
+              const label = t(`wb.tab.${view}`);
+              const closeLabel = t("mainView.closeTab", { view: label });
+              return (
+                <div
+                  key={view}
+                  className="pragent-main-tab @container/tab w-[136px] min-w-[100px]"
+                  data-active={active === view || undefined}
+                  data-dragging={drag?.from === index || undefined}
+                  style={{ transform: shift(index) }}
+                >
+                  <Tooltip content={label} side="bottom" disabled={!!drag}>
+                    <button
+                      type="button"
+                      {...tabProps(view)}
+                      aria-label={label}
+                      aria-keyshortcuts="Delete Shift+ArrowLeft Shift+ArrowRight"
+                      className="touch-none"
+                      onClick={(event) => { if (!event.detail || !press.current.moved) setView(view); }}
+                      onPointerDown={(event) => {
+                        if (event.button !== 0 || !event.isPrimary) return;
+                        press.current = { start: event.clientX + toolsRef.current!.scrollLeft, moved: false };
+                        event.currentTarget.setPointerCapture(event.pointerId);
+                      }}
+                      onPointerMove={(event) => dragTab(event, index)}
+                      onPointerUp={() => {
+                        if (drag && drag.from !== drag.to) moveToolTab(view, tabs[drag.to]);
+                        setDrag(null);
+                      }}
+                      onLostPointerCapture={() => setDrag(null)}
+                    >
+                      <Icon className="size-3.5 shrink-0" strokeWidth={1.65} aria-hidden="true" />
+                      <span className="truncate">{label}</span>
+                      {badge(view)}
+                    </button>
+                  </Tooltip>
+                  <Tooltip content={closeLabel} side="bottom" disabled={!!drag}>
+                    <button type="button" tabIndex={-1} className="pragent-tab-action" aria-label={closeLabel} onClick={() => close(view)}>
+                      <X className="size-3.5" aria-hidden="true" />
+                    </button>
+                  </Tooltip>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+      <AddTabButton key={active} tabs={tabs} badge={badge} />
+    </>
+  );
+}
+
+function AddTabButton({ tabs, badge }: { tabs: ToolMainView[]; badge: (view: ToolMainView) => ReactNode }) {
+  const { t } = useI18n();
+  const setView = useAppStore((s) => s.setActiveMainView);
+  const shortcut = useAppStore((s) => s.hotkeys.toggleWorkbench ?? DEFAULT_HOTKEYS.toggleWorkbench);
+  const combo = shortcut.replace(/\bMod\b/i, /mac|iphone|ipad/i.test(navigator.platform) ? "⌘" : "Ctrl");
+  const returnHintParts = combo ? t("mainView.returnHint", { combo: "\u0000" }).split("\u0000") : [];
+  const available = MAIN_VIEWS.filter((view): view is ToolMainView => view !== "chat" && !tabs.includes(view));
+  const [highlighted, setHighlighted] = useState<ToolMainView | null>(null);
+  const open = highlighted !== null && available.includes(highlighted);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    if (open) listRef.current?.focus({ preventScroll: true });
+  }, [open]);
+
+  const choose = (view: ToolMainView) => {
+    setHighlighted(null);
+    setView(view);
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body) focusTab(view);
+    });
+  };
+  const handleKeyDown = (event: KeyboardEvent) => {
+    const { key } = event;
+    if (key === "ArrowDown" || key === "ArrowUp") {
+      const index = open ? available.indexOf(highlighted) : key === "ArrowDown" ? -1 : 0;
+      const next = index + (key === "ArrowDown" ? 1 : -1);
+      setHighlighted(available[(next + available.length) % available.length]);
+    } else if (open && (key === "Home" || key === "End")) {
+      setHighlighted(available[key === "Home" ? 0 : available.length - 1]);
+    } else if (open && (key === "Enter" || key === " ")) {
+      choose(highlighted);
+    } else if (open && key === "Escape") {
+      setHighlighted(null);
+      triggerRef.current?.focus();
+    } else {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+  };
+
+  return (
+    <div
+      data-tauri-drag-region="false"
+      className="relative ml-1 flex shrink-0 items-center"
+      onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setHighlighted(null); }}
+      onKeyDown={handleKeyDown}
+    >
+      <Tooltip content={t(available.length ? "mainView.addTab" : "mainView.allOpen")} side="bottom" disabled={open}>
+        <button
+          ref={triggerRef}
+          type="button"
+          aria-label={t("mainView.addTab")}
+          aria-haspopup="listbox"
+          aria-expanded={open}
+          aria-controls={open ? "main-view-options" : undefined}
+          disabled={!available.length}
+          onClick={() => setHighlighted(open ? null : available[0])}
+          className="grid size-7 cursor-pointer place-items-center rounded-full text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary aria-expanded:bg-hover disabled:cursor-default disabled:opacity-40"
+        >
+          <Plus className="size-[17px]" strokeWidth={1.75} aria-hidden="true" />
+        </button>
+      </Tooltip>
+      {open && (
+        <div className="pragent-animate-popover absolute right-0 top-full z-50 mt-1.5 w-[228px] rounded-xl border border-bd-strong bg-elevated p-1.5 text-[13px] text-tx-primary dsw-shadow-popover">
+          <div
+            ref={listRef}
+            id="main-view-options"
+            data-tauri-drag-region="false"
+            role="listbox"
+            tabIndex={-1}
+            aria-label={t("mainView.addTab")}
+            aria-activedescendant={`main-option-${highlighted}`}
+            className="outline-none"
+          >
+            {available.map((view) => {
+              const Icon = TOOL_ICONS[view];
+              return (
+                <div
+                  key={view}
+                  id={`main-option-${view}`}
+                  role="option"
+                  aria-label={t(`wb.tab.${view}`)}
+                  aria-selected={highlighted === view}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onMouseMove={() => setHighlighted(view)}
+                  onClick={() => choose(view)}
+                  className="flex h-9 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 text-tx-secondary aria-selected:bg-hover aria-selected:text-tx-primary"
+                >
+                  <Icon className="size-4 shrink-0 text-tx-tertiary" strokeWidth={1.65} aria-hidden="true" />
+                  <span className="flex-1">{t(`wb.tab.${view}`)}</span>
+                  {badge(view)}
+                </div>
+              );
+            })}
+          </div>
+          {combo && (
+            <div className="mt-1 flex items-center gap-1.5 border-t border-bd-subtle px-2.5 pb-0.5 pt-1.5 text-[11px] text-tx-muted">
+              {returnHintParts[0]?.trim() && <span>{returnHintParts[0].trim()}</span>}
+              <Kbd className="shrink-0">{combo}</Kbd>
+              {returnHintParts[1]?.trim() && <span className="truncate">{returnHintParts[1].trim()}</span>}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

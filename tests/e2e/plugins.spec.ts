@@ -8,7 +8,7 @@ test("built-in timeline plugin opens its host panel and controls its visibility"
   await enabled.getByRole("button", { name: "时间线" }).click();
   await expect(page.getByText("PRAgent 内置的任务树、批注与进度报告面板。", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "打开任务视图", exact: true }).click();
-  await expect(page.getByRole("button", { name: /切换主视图: 任务/ })).toBeVisible();
+  await expect(page.locator("#main-tab-tasks")).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("region", { name: "Timeline", exact: true })).toBeVisible();
   await expect(page.getByText("团队协作任务", { exact: true })).toBeVisible();
 

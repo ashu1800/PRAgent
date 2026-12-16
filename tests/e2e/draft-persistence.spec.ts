@@ -76,7 +76,7 @@ test("saves multiple drafts, swaps existing input, and hides the empty shelf", a
 
 test("navigates drafts by keyboard and closes without stealing the next focus target", async ({ page }) => {
   await page.goto("/?scenario=session");
-  await expect(page.getByRole("button", { name: "修复 formatDuration", exact: true })).toBeVisible();
+  await expect(page.getByRole("tab", { name: "修复 formatDuration", exact: true })).toBeVisible();
   const input = page.locator("[data-composer-input]");
   const trigger = draftShelfTrigger(page);
   const panel = draftShelfPanel(page);
@@ -116,7 +116,7 @@ test("navigates drafts by keyboard and closes without stealing the next focus ta
 
 test("keeps the draft panel inside a small window and scrolls the list independently", async ({ page }) => {
   await page.goto("/?scenario=session");
-  await expect(page.getByRole("button", { name: "修复 formatDuration", exact: true })).toBeVisible();
+  await expect(page.getByRole("tab", { name: "修复 formatDuration", exact: true })).toBeVisible();
   await page.locator("[data-composer-input]").fill("初始草稿");
   await saveCurrentDraft(page);
   await page.evaluate(() => {
@@ -148,7 +148,7 @@ ${"very-long-file-name-without-spaces-".repeat(30)}`,
 
 test("returns the caret to the start after saving input as a draft", async ({ page }) => {
   await page.goto("/?scenario=session");
-  await expect(page.getByRole("button", { name: "修复 formatDuration", exact: true })).toBeVisible();
+  await expect(page.getByRole("tab", { name: "修复 formatDuration", exact: true })).toBeVisible();
   const input = page.locator("[data-composer-input]");
   const caret = page.locator(".dsh-smooth-caret");
   const caretPosition = () => caret.evaluate((el) => {
@@ -219,7 +219,7 @@ test("shows a warning when auto-saving a draft exceeds localStorage quota", asyn
 
 test("does not replace the current input when it is too large to save during restore", async ({ page }) => {
   await page.goto("/?scenario=session");
-  await expect(page.getByRole("button", { name: "修复 formatDuration", exact: true })).toBeVisible();
+  await expect(page.getByRole("tab", { name: "修复 formatDuration", exact: true })).toBeVisible();
   const input = page.locator("[data-composer-input]");
   await input.fill("先前保存的草稿");
   await saveCurrentDraft(page);
@@ -237,7 +237,7 @@ test("does not replace the current input when it is too large to save during res
 
 test("preserves a large attached image across draft save and reload", async ({ page }) => {
   await page.goto("/?scenario=session");
-  await expect(page.getByRole("button", { name: "修复 formatDuration", exact: true })).toBeVisible();
+  await expect(page.getByRole("tab", { name: "修复 formatDuration", exact: true })).toBeVisible();
   const input = page.locator('input[type=file][accept*="image/png"]');
   await input.setInputFiles({
     name: "large-draft.png",
@@ -272,7 +272,7 @@ test("preserves a large attached image across draft save and reload", async ({ p
 
 test("compresses an oversized image before it is persisted and restores it after reload", async ({ page }) => {
   await page.goto("/?scenario=session");
-  await expect(page.getByRole("button", { name: "修复 formatDuration", exact: true })).toBeVisible();
+  await expect(page.getByRole("tab", { name: "修复 formatDuration", exact: true })).toBeVisible();
   const input = page.locator('input[type=file][accept*="image/png"]');
   await input.setInputFiles({
     name: "oversized-draft.png",
@@ -311,7 +311,7 @@ test("compresses an oversized image before it is persisted and restores it after
 test("restores an image-only draft after reload", async ({ page }) => {
   await page.goto("/?scenario=session");
   // 附件会绑定会话 ID；等 mock 会话加载完成再附加，避免被当成已过期的加载。
-  await expect(page.getByRole("button", { name: "修复 formatDuration", exact: true })).toBeVisible();
+  await expect(page.getByRole("tab", { name: "修复 formatDuration", exact: true })).toBeVisible();
   await page.locator('input[type=file][accept*="image/png"]').setInputFiles({
     name: "draft.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgQIAF6JXvgAAAABJRU5ErkJggg==", "base64"),
   });

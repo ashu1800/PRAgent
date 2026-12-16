@@ -24,13 +24,12 @@ test("shows the metadata-only trace after a run completes", async ({ page, conte
   });
   await page.goto("/?scenario=session");
   await expect(page.locator("[data-turn-id]").first()).toBeVisible();
-  const switcher = page.getByRole("button", { name: "切换主视图: 对话" });
-  await expect(switcher).toBeVisible();
-  await switcher.click();
-  const options = page.getByRole("listbox", { name: "切换主视图" });
-  await expect(options.getByRole("option")).toHaveCount(8);
+  await expect(page.locator("#main-tab-chat")).toHaveAttribute("aria-selected", "true");
+  await page.getByRole("button", { name: "添加标签" }).click();
+  const options = page.getByRole("listbox", { name: "添加标签" });
+  await expect(options.getByRole("option")).toHaveCount(7);
   await expect(options.getByRole("option", { name: "破限", exact: true })).toHaveCount(0);
-  await options.getByRole("option", { name: "对话", exact: true }).click();
+  await page.keyboard.press("Escape");
   const composer = page.locator("[data-composer-input]");
   await composer.fill("这段测试请求不属于运行轨迹");
   await composer.press("Enter");
