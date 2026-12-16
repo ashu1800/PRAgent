@@ -3609,6 +3609,25 @@ html:not([data-palette]) .pragent-turn-nav-index,
   box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--ui-accent) 32%, transparent);
 }
 
+/* 宽屏沿用正文原有留白；只有挂件会挡住文字时才让出右侧空间。 */
+[data-activity-rail] ~ * [data-chat-content] {
+  --activity-gutter: 36px;
+  padding-right: clamp(0px, var(--activity-gutter) + (var(--dsh-chat-content-width) - 100%) / 2, var(--activity-gutter));
+}
+
+/* 两列都居中时，轮次导航放在挂件内侧，详情再向左展开。 */
+@media (min-width: 900px) {
+  [data-activity-rail] ~ [data-turn-nav-right] {
+    right: 52px;
+  }
+  [data-activity-rail]:has(~ [data-turn-nav-right]) {
+    column-gap: 40px;
+  }
+  [data-activity-rail] ~ [data-turn-nav-right] ~ * [data-chat-content] {
+    --activity-gutter: 76px;
+  }
+}
+
 /* DeepSeek Harness (DSH) symmetric chat column resize handles */
 .dsh-chat-width-handle {
   position: absolute;

@@ -83,8 +83,16 @@ test("the main view switcher is keyboard navigable and recent tools stay session
 test("files and changes prioritize content at the minimum window size", async ({ page }) => {
   await page.setViewportSize({ width: 820, height: 580 });
   await page.goto("/?scenario=session&git=review&jobs=sample&subagents=running");
-  await expect(page.getByRole("button", { name: /后台活动/ })).toBeVisible();
+  const activities = page.getByRole("group", { name: "后台活动" });
+  await expect(activities.getByRole("button")).toHaveCount(4);
+  const process = activities.getByRole("button", { name: /pnpm test --watch/ });
+  await process.click();
+  const details = page.getByRole("dialog", { name: /pnpm test --watch/ });
+  await expect(details).toBeVisible();
+  expect((await details.boundingBox())!.x).toBeGreaterThanOrEqual((await page.locator("#main-view-chat").boundingBox())!.x);
   await openView(page, "文件");
+  await expect(activities).toBeHidden();
+  await expect(details).toBeHidden();
   const spacer = page.locator("[data-titlebar-spacer]");
   expect(await spacer.evaluate((el) => el.getBoundingClientRect().width)).toBeGreaterThanOrEqual(32);
   const files = page.locator("#main-view-files");

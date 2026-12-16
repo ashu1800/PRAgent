@@ -212,6 +212,7 @@ export const TurnNavigator: React.FC<TurnNavigatorProps> = memo(
     return (
       <div
         ref={wrapperRef}
+        data-turn-nav-right={(isRight && fitsParent) || undefined}
         onMouseLeave={scheduleClose}
         onFocus={scheduleOpen}
         onBlur={(e) => {

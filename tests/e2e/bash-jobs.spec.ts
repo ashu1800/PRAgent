@@ -27,41 +27,152 @@ test("hides background job completion notices from chat body while keeping subag
   await expect(page.getByText(/bash-hidden-1/)).toHaveCount(0);
 });
 
-test("titlebar activity island lists live jobs and subagents on hover", async ({ page }) => {
+test("chat pins one icon per live activity and opens only the selected details to its left", async ({ page }) => {
   await page.goto("/?scenario=session&jobs=sample&subagents=running");
-  const island = page.getByRole("button", { name: /后台活动|Background activity/ });
-  await expect(island).toBeVisible();
-  await expect(island).toContainText(/子智能体|Subagents/);
-  await expect(island).toContainText(/后台进程|Background processes/);
-
-  const switcher = page.getByRole("button", { name: /切换主视图|Switch main view/ });
-  const islandBox = (await island.boundingBox())!;
-  const rightEdge = islandBox.x + islandBox.width;
-
-  await expect(switcher).toBeVisible();
+  const chat = page.locator("#main-view-chat");
+  const rail = chat.getByRole("group", { name: "后台活动" });
+  const agents = rail.getByRole("button", { name: /子智能体/ });
+  const process = rail.getByRole("button", { name: /后台进程: pnpm test --watch/ });
+  await expect(agents).toHaveCount(3);
+  await expect(rail.getByRole("button")).toHaveCount(4);
+  await expect(process).toBeVisible();
   const titlebar = page.locator('[data-titlebar-chrome="true"]');
+  await expect(titlebar.getByRole("button", { name: /后台活动|后台进程|子智能体/ })).toHaveCount(0);
+  await expect(titlebar.getByRole("button", { name: /切换主视图/ })).toBeVisible();
+
+  const chatBox = (await chat.boundingBox())!;
+  const iconBox = (await process.boundingBox())!;
+  expect(iconBox.x + iconBox.width).toBeCloseTo(chatBox.x + chatBox.width, 0);
+  const railBox = (await rail.boundingBox())!;
+  expect(railBox.y + railBox.height / 2).toBeCloseTo(chatBox.y + chatBox.height / 2, 0);
+  await process.hover();
+  await expect(page.getByRole("tooltip")).toHaveText("pnpm test --watch");
+  const details = chat.getByRole("dialog");
+  await expect(details).toHaveCount(0);
+  await process.click();
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
+  await expect(details).toContainText("pnpm test --watch");
+  await expect(details).toContainText("build-worker");
+  await expect(details).not.toContainText("worker-1");
+  await expect(details.getByRole("button", { name: /pnpm test --watch/ })).toHaveCount(0);
+  const box = (await details.boundingBox())!;
+  expect(box.x + box.width).toBeLessThan(iconBox.x);
   await page.evaluate(() => document.documentElement.setAttribute("data-window-blur", "true"));
   await expect(titlebar).toHaveCSS("opacity", "0.74");
+  await expect(details).toHaveCSS("opacity", "1");
+  await expect(details).toHaveCSS("background-color", /^rgb\(/);
 
-  await island.hover();
-  const popover = page.getByRole("dialog", { name: /后台活动|Background activity/ });
-  await expect(popover).toBeVisible();
-  await expect(page.locator("html")).toHaveAttribute("data-window-blur", "true");
-  await expect(titlebar).toHaveCSS("opacity", "1");
-  await expect(popover).toHaveCSS("opacity", "1");
-  await expect(popover).toHaveCSS("background-color", /^rgb\(/);
-  await expect.poll(async () => {
-    const box = (await popover.boundingBox())!;
-    return Math.abs(box.x + box.width - rightEdge);
-  }).toBeLessThanOrEqual(1);
-  await expect(popover).toContainText("worker-1");
-  await expect(popover).toContainText("pnpm test --watch");
-  await expect(popover).toContainText("build-worker");
+  const worker = rail.getByRole("button", { name: /worker-1/ });
+  await worker.click();
+  await expect(details).toHaveCount(1);
+  await expect(details).toContainText("worker-1");
+  await expect(details).toContainText("mock-sonnet");
+  await expect(details).not.toContainText("pnpm test --watch");
+  await page.keyboard.press("Escape");
+  await expect(details).toHaveCount(0);
+  await expect(worker).toBeFocused();
+  await page.keyboard.press("Enter");
+  await details.getByRole("button", { name: "查看记录" }).click();
+  await expect(page.getByRole("dialog", { name: "worker-1", exact: true })).toBeVisible();
+  await expect(details).toHaveCount(0);
+});
 
-  // Activity rows remain informational and do not navigate to a removed task-panel list.
-  await expect(popover.getByText("pnpm test --watch")).toBeVisible();
-  await expect(popover.getByRole("button", { name: /pnpm test --watch/ })).toHaveCount(0);
-  await expect(page.getByRole("region", { name: "Shell 后台作业" })).toHaveCount(0);
+test("mixed activities append below existing icons and recenter without covering right turn navigation", async ({ page }) => {
+  await page.goto("/?scenario=long&jobs=sample&subagents=running");
+  const rail = page.getByRole("group", { name: "后台活动" });
+  const icons = rail.getByRole("button");
+  await expect(icons).toHaveCount(4);
+  const labels = () => icons.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("aria-label")));
+  const initial = await labels();
+  const before = (await rail.boundingBox())!;
+  await page.evaluate(async () => {
+    const { useAppStore } = await import("/src/stores/useAppStore.ts");
+    useAppStore.getState().setExperiencePrefs({ turnNavPosition: "right-center" });
+    const { useSubagentStore } = await import("/src/stores/useSubagentStore.ts");
+    const store = useSubagentStore.getState();
+    const tree = Object.values(store.subagentTrees)[0];
+    const next = { ...tree.subagents[0], name: "worker-4", childId: "worker-4", startedAt: Date.now() };
+    store.updateSubagentTree(tree.rootSessionId, {
+      ...tree, running: 4, subagents: [next, ...tree.subagents.slice().reverse()],
+    });
+  });
+  await expect(icons).toHaveCount(5);
+  expect(await labels()).toEqual([...initial, expect.stringContaining("worker-4")]);
+  const after = (await rail.boundingBox())!;
+  const chat = (await page.locator("#main-view-chat").boundingBox())!;
+  expect(after.y + after.height / 2).toBeCloseTo(chat.y + chat.height / 2, 0);
+  expect(before.y - after.y).toBeCloseTo((after.height - before.height) / 2, 0);
+  const nav = (await page.locator("[data-turn-nav-right] [data-turn-nav-rail]").boundingBox())!;
+  expect(nav.x + nav.width).toBeLessThanOrEqual(after.x);
+  await icons.last().click();
+  const detail = (await page.getByRole("dialog", { name: /worker-4/ }).boundingBox())!;
+  expect(detail.x + detail.width).toBeLessThanOrEqual(nav.x);
+});
+
+test("overflowing activities stay centered and scroll by whole icons above the composer", async ({ page }) => {
+  await page.setViewportSize({ width: 820, height: 580 });
+  await page.goto("/?scenario=session&jobs=sample&subagents=running");
+  const chat = page.locator("#main-view-chat");
+  const rail = chat.getByRole("group", { name: "后台活动" });
+  const icons = rail.getByRole("button");
+  await expect(icons).toHaveCount(4);
+  await page.evaluate(async () => {
+    const { useSubagentStore } = await import("/src/stores/useSubagentStore.ts");
+    const store = useSubagentStore.getState();
+    const tree = Object.values(store.subagentTrees)[0];
+    const extra = Array.from({ length: 7 }, (_, i) => ({
+      ...tree.subagents[0], childId: `child-${i}`, name: `child-${i}`, startedAt: Date.now(),
+    }));
+    store.updateSubagentTree(tree.rootSessionId, {
+      ...tree, running: 10, limit: 10, subagents: [...tree.subagents, ...extra],
+    });
+  });
+  await expect(icons).toHaveCount(11);
+  const view = (await chat.boundingBox())!;
+  const list = (await rail.boundingBox())!;
+  expect(list.y + list.height / 2).toBeCloseTo(view.y + view.height / 2, 0);
+  expect(list.y + list.height).toBeLessThan((await chat.locator(".dsw-composer-seat").boundingBox())!.y);
+  await icons.last().click();
+  await expect(chat.getByRole("dialog", { name: /child-6/ })).toBeVisible();
+  expect(await rail.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  const last = (await icons.last().boundingBox())!;
+  expect(list.height % last.height).toBe(0);
+  expect(last.y + last.height).toBeCloseTo(list.y + list.height, 0);
+});
+
+test("scrolling the conversation keeps the icons fixed, and settled subagents leave the rail", async ({ page }) => {
+  await page.goto("/?scenario=long&subagents=running");
+  const rail = page.getByRole("group", { name: "后台活动" });
+  const worker = rail.getByRole("button", { name: /worker-1/ });
+  await worker.click();
+  const before = await worker.boundingBox();
+  const chat = page.locator("[data-chat-content]");
+  const top = (await chat.boundingBox())!.y;
+  await page.mouse.move(650, 350);
+  await page.mouse.wheel(0, -500);
+  await expect.poll(async () => (await chat.boundingBox())!.y).toBeGreaterThan(top);
+  expect(await worker.boundingBox()).toEqual(before);
+  const details = page.getByRole("dialog", { name: /worker-1/ });
+  await expect(details).toBeVisible();
+
+  await page.evaluate(async () => {
+    const { useSubagentStore } = await import("/src/stores/useSubagentStore.ts");
+    const store = useSubagentStore.getState();
+    const tree = Object.values(store.subagentTrees)[0];
+    store.updateSubagentTree(tree.rootSessionId, {
+      ...tree,
+      running: 1,
+      subagents: tree.subagents.map((sub, i) => ({
+        ...sub, status: ["completed", "waiting", "aborted"][i],
+      })),
+    });
+  });
+  await expect(details).toHaveCount(0);
+  await expect(rail.getByRole("button")).toHaveCount(1);
+  await expect(rail.getByRole("button", { name: /worker-2.*等待中/ })).toBeVisible();
+  const remaining = (await rail.boundingBox())!;
+  const view = (await page.locator("#main-view-chat").boundingBox())!;
+  expect(remaining.y + remaining.height / 2).toBeCloseTo(view.y + view.height / 2, 0);
 });
 
 test("status pill says it is waiting for background jobs instead of calling the model silent", async ({
@@ -92,10 +203,7 @@ test("a detached job that finishes calls the model back with a hidden completion
   // ambiguity now that the transcript holds more than one user message).
   await expect(page.locator('[data-user-bubble]:has-text("background_job_completed")')).toHaveCount(0);
   await expect(page.locator('[data-user-bubble]:has-text("pnpm run build:slow")')).toHaveCount(0);
-  // The job is finished, so it must no longer count as running in the titlebar island.
-  await expect(
-    page.getByRole("button", { name: /后台活动|Background activity/ })
-  ).toHaveCount(0);
+  await expect(page.getByRole("group", { name: /后台活动|Background activity/ })).toHaveCount(0);
 
   // React StrictMode runs the snapshot effect twice; the completion must still be delivered once.
   await page.waitForTimeout(1_000);
@@ -119,13 +227,21 @@ test("delivers an auto-promoted job after its notify flag is upgraded", async ({
 });
 
 test("inline shell keeps stop available and refuses queued input", async ({ page }) => {
-  await page.goto("/?scenario=session&inline=slow");
+  await page.goto("/?scenario=session&inline=slow&jobs=sample");
+  const rail = page.getByRole("group", { name: "后台活动" });
+  await expect(rail.getByRole("button", { name: /pnpm test --watch/ })).toBeVisible();
   const input = page.locator("[data-composer-input]");
-  await input.fill("!pnpm test --watch");
+  await input.fill("!pnpm run lint");
   await input.press("Enter");
 
   const stop = page.getByRole("button", { name: "停止生成", exact: true });
   await expect(stop).toBeVisible();
+  const activity = rail.getByRole("button", { name: /后台进程: pnpm run lint/ });
+  await expect(rail.getByRole("button").last()).toHaveAccessibleName(/pnpm run lint/);
+  await activity.click();
+  await page.keyboard.press("Escape");
+  await expect(activity).toBeFocused();
+  expect(await page.evaluate(() => window.__PRAGENT_MOCK__?.calls)).not.toContain("agent_abort");
 
   // Typing while the inline command runs must not turn the stop control into a queue action.
   await input.fill("这条消息不该被排队");
@@ -142,6 +258,7 @@ test("inline shell keeps stop available and refuses queued input", async ({ page
   await expect
     .poll(async () => page.evaluate(() => window.__PRAGENT_MOCK__?.calls ?? []))
     .toContain("agent_abort");
+  await expect(activity).toHaveCount(0);
 });
 
 test("a job finishing mid-run wakes the model silently instead of queueing a visible prompt", async ({

@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
-export type TooltipSide = "top" | "bottom";
+export type TooltipSide = "top" | "bottom" | "left";
 
 interface TriggerElementProps {
   "aria-describedby"?: string;
@@ -121,7 +121,9 @@ export const Tooltip: React.FC<TooltipProps> = ({
 
     let top =
       side === "top" ? anchor.top - tipRect.height - GAP : anchor.bottom + GAP;
-    if (side === "top" && top < VIEWPORT_PADDING && anchor.bottom + GAP + tipRect.height <= vh - VIEWPORT_PADDING) {
+    if (side === "left") {
+      top = anchor.top + (anchor.height - tipRect.height) / 2;
+    } else if (side === "top" && top < VIEWPORT_PADDING && anchor.bottom + GAP + tipRect.height <= vh - VIEWPORT_PADDING) {
       top = anchor.bottom + GAP;
     } else if (
       side === "bottom" &&
@@ -135,10 +137,12 @@ export const Tooltip: React.FC<TooltipProps> = ({
       Math.min(Math.max(VIEWPORT_PADDING, vh - tipRect.height - VIEWPORT_PADDING), top)
     );
 
-    const centeredLeft = anchor.left + anchor.width / 2 - tipRect.width / 2;
+    const left = side === "left"
+      ? anchor.left - tipRect.width - GAP
+      : anchor.left + (anchor.width - tipRect.width) / 2;
     const clampedLeft = Math.max(
       VIEWPORT_PADDING,
-      Math.min(vw - tipRect.width - VIEWPORT_PADDING, centeredLeft)
+      Math.min(vw - tipRect.width - VIEWPORT_PADDING, left)
     );
 
     setCoords({ left: clampedLeft, top: clampedTop, ready: true });

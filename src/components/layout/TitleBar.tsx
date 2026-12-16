@@ -31,7 +31,6 @@ import { appConfirm } from "@/components/ui/AppDialog";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { appToast } from "@/lib/toast";
 import { useI18n, fileManagerLabelKey } from "@/lib/i18n";
-import { ActivityIsland } from "./ActivityIsland";
 import { MainViewSwitcher } from "./MainViewSwitcher";
 
 export const TitleBar: React.FC = () => {
@@ -546,8 +545,7 @@ export const TitleBar: React.FC = () => {
       )}
 
       <div aria-hidden="true" data-titlebar-spacer className="h-full min-w-[32px] flex-1" />
-      <div className="flex h-full shrink-0 items-center gap-2 pr-2">
-        <ActivityIsland />
+      <div className="flex h-full shrink-0 items-center pr-2">
         <MainViewSwitcher />
       </div>
 

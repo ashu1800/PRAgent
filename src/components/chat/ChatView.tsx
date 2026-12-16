@@ -59,6 +59,7 @@ import { ToolCallGroup } from "@/components/tools/ToolCallGroup";
 import { ProcessActionIcon } from "@/components/tools/ProcessActionIcon";
 import { Composer } from "./Composer";
 import { QueueBanner } from "./QueueBanner";
+import { ActivityRail } from "./ActivityRail";
 import { TurnNavigator } from "./TurnNavigator";
 import { ChatWidthResizeHandles } from "./ChatWidthResizeHandles";
 import { HeroView } from "./HeroView";
@@ -1281,7 +1282,13 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     const el = scrollRef.current;
     const content = contentRef.current;
     if (!el) return;
-    const observer = new ResizeObserver(() => reconcileScroll());
+    const observer = new ResizeObserver((changes) => {
+      const dock = changes.find(({ target }) => target === footerRef.current);
+      if (dock) {
+        chatRootRef.current?.style.setProperty("--chat-dock-height", `${dock.borderBoxSize[0].blockSize}px`);
+      }
+      reconcileScroll();
+    });
     observer.observe(el);
     if (content) observer.observe(content);
     if (footerRef.current) observer.observe(footerRef.current);
@@ -1621,6 +1628,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
           </button>
         </div>
       )}
+      {sessionId && <ActivityRail key={`activity:${sessionId}`} sessionId={sessionId} running={isRunningInSession} />}
       {sessionId && (
         <TurnNavigator
           key={sessionId}
@@ -1648,6 +1656,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
         <div className="flex-1 min-w-0 flex flex-col [overflow-y:clip]">
           <div
             ref={contentRef}
+            data-chat-content="true"
             className={`mx-auto w-full min-w-0 max-w-[var(--dsh-chat-content-width)] xl:pl-10 pt-4 pb-7 ${
               isRunningInSession && autoStick && !isMotionReduced() ? "will-change-transform" : ""
             }`}
