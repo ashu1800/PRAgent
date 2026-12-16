@@ -1,11 +1,9 @@
 import { create } from "zustand";
 import {
-  draftImageChars,
   MAX_DRAFT_TEXT_CHARS,
-  MAX_IMAGE_BASE64_CHARS,
   type DraftSnapshot,
-} from "@/lib/draftPersistence";
-import type { ImageAttachment } from "@/types/ipc";
+} from "../lib/draftPersistence.ts";
+import type { ImageAttachment } from "../types/ipc.ts";
 
 interface SavedDraft extends DraftSnapshot { id: string }
 
@@ -15,8 +13,11 @@ const MAX_SAVED_DRAFTS = 30;
 
 /** The shelf refuses a save it cannot honour instead of silently dropping images. */
 export class DraftShelfError extends Error {
-  constructor(readonly reason: "too-large" | "storage") {
+  readonly reason: "too-large" | "storage";
+
+  constructor(reason: "too-large" | "storage") {
     super(reason === "too-large" ? "Draft exceeds the local draft budget" : "Draft storage unavailable");
+    this.reason = reason;
   }
 }
 
@@ -59,36 +60,26 @@ function readDrafts(scope: string): SavedDraft[] {
   return parsed.filter(isSavedDraft);
 }
 
-/** Keep newest text first; if aggregate images exceed the budget, shed older images before rejecting text. */
+/** Keeps newest drafts, never silently stripping images to fit. */
 function fitDrafts(drafts: SavedDraft[], maxDrafts = MAX_SAVED_DRAFTS): SavedDraft[] {
-  let imageBudget = MAX_IMAGE_BASE64_CHARS;
-  const fitted: SavedDraft[] = [];
-  for (const draft of drafts.slice(0, maxDrafts)) {
-    if (draft.text.length > MAX_DRAFT_TEXT_CHARS) continue;
-    const imageChars = draftImageChars(draft);
-    const images = imageChars <= imageBudget ? draft.images : [];
-    if (images.length > 0) imageBudget -= imageChars;
-    if (draft.text.trim() || images.length) fitted.push({ ...draft, images });
-  }
-  return fitted;
+  return drafts
+    .slice(0, maxDrafts)
+    .filter((draft) => draft.text.length <= MAX_DRAFT_TEXT_CHARS && (draft.text.trim() || draft.images.length));
 }
 
-/** Persist a bounded shelf, dropping over-budget images from older entries but retaining their text. */
+/** Persist the bounded shelf atomically; quota failures keep the previous shelf intact. */
 function persist(scope: string, drafts: SavedDraft[]): SavedDraft[] {
-  const key = scopeKey(scope);
-  for (const candidate of [fitDrafts(drafts), fitDrafts(drafts, 10), fitDrafts(drafts, 3)]) {
-    try {
-      localStorage.setItem(key, JSON.stringify(candidate));
-      return candidate;
-    } catch {
-      // Retry with a shorter history before giving up.
-    }
+  const fitted = fitDrafts(drafts);
+  try {
+    localStorage.setItem(scopeKey(scope), JSON.stringify(fitted));
+    return fitted;
+  } catch {
+    throw new DraftShelfError("storage");
   }
-  throw new DraftShelfError("storage");
 }
 
 function snapshot(draft: DraftSnapshot): SavedDraft {
-  if (draft.text.length > MAX_DRAFT_TEXT_CHARS || draftImageChars(draft) > MAX_IMAGE_BASE64_CHARS) {
+  if (draft.text.length > MAX_DRAFT_TEXT_CHARS) {
     throw new DraftShelfError("too-large");
   }
   return { ...draft, id: crypto.randomUUID() };

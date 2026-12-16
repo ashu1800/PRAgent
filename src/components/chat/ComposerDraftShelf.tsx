@@ -48,7 +48,7 @@ export function ComposerDraftShelf({ scope, open, hasInput, composer, setOpen, r
         aria-controls={open ? panelId : undefined}
         onClick={() => setOpen(!open)}
         data-active={open || undefined}
-        className="pragent-composer-pill inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 pl-2.5 pr-1.5 text-[11.5px] font-medium leading-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+        className="pragent-composer-pill inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 pl-2.5 pr-1.5 text-[11.5px] font-medium leading-4 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
       >
         <FileText className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} aria-hidden="true" />
         <span>{t("composer.savedDrafts")}</span>

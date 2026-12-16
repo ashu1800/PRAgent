@@ -13,10 +13,8 @@ test("lists enabled providers first and reorders them after switching their stat
     await expect(form.getByRole("textbox", { name: "Provider ID", exact: true })).toHaveCount(0);
     await form.getByRole("textbox", { name: "显示名称", exact: true }).fill(name);
     await form.getByRole("textbox", { name: "API 地址", exact: true }).fill("https://example.invalid/v1");
-    await form.getByRole("button", { name: "创建提供商", exact: true }).click();
-    const editor = page.getByRole("dialog", { name: `编辑提供商 ${name}`, exact: true });
-    await editor.getByRole("button", { name: "完成", exact: true }).click();
-    await expect(editor).toHaveCount(0);
+    await form.getByRole("button", { name: "保存配置", exact: true }).click();
+    await expect(form).toHaveCount(0);
   }
 
   const toggle = (name: string) => settings.getByRole("switch", { name: `启用 ${name}`, exact: true });
@@ -71,14 +69,10 @@ test("manual provider setup supports model catalog import and creation", async (
   expect(ipcCalls).not.toContain("config_save_models");
   expect(ipcCalls).not.toContain("config_save_auth_key");
 
-  await providerDialog.getByRole("button", { name: "创建提供商" }).click();
+  await providerDialog.getByRole("button", { name: "保存配置", exact: true }).click();
   await expect(providerDialog).toHaveCount(0);
   await expect(settings.getByRole("switch", { name: "启用 Ollama" })).toBeChecked();
-  const editor = page.getByRole("dialog", { name: "编辑提供商 Ollama", exact: true });
-  await expect(editor.getByRole("button", { name: "Mock Sonnet", exact: true })).toBeVisible();
-  await expect(editor.getByRole("textbox", { name: "Provider ID" })).toHaveCount(0);
   expect(await calls()).toContain("config_save_models");
-  await editor.getByRole("button", { name: "完成", exact: true }).click();
   await settings.getByRole("button", { name: "关闭", exact: true }).click();
   await page.getByRole("button", { name: /Mock Sonnet/ }).click();
   const ollamaModel = page.getByRole("menu").getByRole("menuitemradio", { name: /Mock Sonnet Ollama ·/ });
@@ -109,7 +103,8 @@ for (const theme of ["light", "dark"] as const) {
     const dialog = page.getByRole("dialog", { name: "添加自定义提供商", exact: true });
     const displayName = dialog.getByRole("textbox", { name: "显示名称", exact: true });
     const close = dialog.getByRole("button", { name: "关闭", exact: true });
-    const cancel = dialog.getByRole("button", { name: "取消", exact: true });
+    await expect(dialog.getByRole("button", { name: "保存配置", exact: true })).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "取消", exact: true })).toHaveCount(0);
     await expect(dialog.getByRole("textbox", { name: "Provider ID" })).toHaveCount(0);
     await expect(settings.getByRole("textbox", { name: "Provider ID" })).toHaveCount(0);
     await expect(dialog).toHaveCSS("background-color", await settings.evaluate((el) => getComputedStyle(el).backgroundColor));
@@ -122,9 +117,9 @@ for (const theme of ["light", "dark"] as const) {
     await expect(displayName).toBeFocused();
     await expect(settings).toBeVisible();
 
-    await close.focus();
-    await page.keyboard.press("Shift+Tab");
-    await expect(cancel).toBeFocused();
+    await dialog.getByRole("button", { name: "添加模型", exact: true }).focus();
+    await page.keyboard.press("Tab");
+    await expect(close).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(dialog).toHaveCount(0);
     await expect(addButton).toBeFocused();
@@ -146,7 +141,6 @@ test("edit provider keeps its draft until it is saved or explicitly discarded", 
   const edit = settings.getByRole("button", { name: "编辑", exact: true });
   const editor = page.getByRole("dialog", { name: /^编辑提供商 / });
   const name = editor.getByRole("textbox", { name: "显示名称", exact: true }).and(editor.locator("[data-dialog-autofocus]"));
-  const done = editor.getByRole("button", { name: "完成", exact: true });
   await edit.click();
   await expect(settings.getByRole("textbox", { name: "显示名称", exact: true })).toHaveCount(0);
   await expect(editor).toHaveCSS("background-color", await settings.evaluate((el) => getComputedStyle(el).backgroundColor));
@@ -169,7 +163,7 @@ test("edit provider keeps its draft until it is saved or explicitly discarded", 
   const discard = page.getByRole("alertdialog", { name: "放弃未保存的修改？" });
   await discard.getByRole("button", { name: "继续编辑" }).click();
   await expect(name).toHaveValue("未保存的名称");
-  await done.click();
+  await editor.getByRole("button", { name: "关闭", exact: true }).click();
   await discard.getByRole("button", { name: "放弃修改" }).click();
   await expect(editor).toHaveCount(0);
   await expect(edit).toBeFocused();
@@ -177,11 +171,9 @@ test("edit provider keeps its draft until it is saved or explicitly discarded", 
   await edit.click();
   await expect(name).toHaveValue("Mock");
   await name.fill("已保存的名称");
-  await editor.getByRole("button", { name: "保存更改" }).click();
-  await expect(editor.getByRole("status")).toHaveText("✓ 已保存");
-  await expect(settings.getByRole("switch", { name: "启用 已保存的名称" })).toBeChecked();
-  await done.click();
+  await editor.getByRole("button", { name: "保存配置", exact: true }).click();
   await expect(editor).toHaveCount(0);
+  await expect(settings.getByRole("switch", { name: "启用 已保存的名称" })).toBeChecked();
   await expect(edit).toBeFocused();
 });
 
@@ -205,7 +197,7 @@ test("provider switch saves independently of edits and updates the model picker"
   const editor = page.getByRole("dialog", { name: "编辑提供商 Mock", exact: true });
   await expect(editor.getByRole("button", { name: "获取可用模型" })).toBeEnabled();
   await expect(editor.getByRole("button", { name: "Mock Sonnet", exact: true })).toBeVisible();
-  await editor.getByRole("button", { name: "完成", exact: true }).click();
+  await editor.getByRole("button", { name: "关闭", exact: true }).click();
   await expect(editor).toHaveCount(0);
   await settings.getByRole("button", { name: "关闭", exact: true }).click();
 
@@ -242,11 +234,8 @@ test("providers created at the same timestamp get distinct hidden IDs", async ({
     await expect(dialog.getByText("Provider ID", { exact: true })).toHaveCount(0);
     await dialog.getByRole("textbox", { name: "显示名称", exact: true }).fill(name);
     await dialog.getByRole("textbox", { name: "API 地址", exact: true }).fill(`https://${hostname}/v1`);
-    await dialog.getByRole("button", { name: "创建提供商" }).click();
-    const editor = page.getByRole("dialog", { name: `编辑提供商 ${name || hostname}`, exact: true });
-    await expect(editor).toBeVisible();
-    await expect(editor.getByText("Provider ID", { exact: true })).toHaveCount(0);
-    await editor.getByRole("button", { name: "完成", exact: true }).click();
+    await dialog.getByRole("button", { name: "保存配置", exact: true }).click();
+    await expect(dialog).toHaveCount(0);
   }
 
   const providers = await page.evaluate(async () => {
@@ -279,27 +268,30 @@ test("advanced provider options save headers and protocol compatibility", async 
   await headerValue.fill("tenant-a");
   await headerName.fill("Invalid Header");
   await expect(dialog.getByRole("alert")).toContainText("有效且不重复的请求头名称");
-  await expect(dialog.getByRole("button", { name: "创建提供商" })).toBeDisabled();
+  await expect(dialog.getByRole("button", { name: "保存配置", exact: true })).toBeDisabled();
   await headerName.clear();
   await expect(headerValue).toHaveValue("tenant-a");
   await headerName.fill("X-Gateway");
   await pickOption(page, dialog.getByRole("combobox", { name: "发送 API 密钥认证头" }), "off");
   await pickOption(page, dialog.getByRole("combobox", { name: "输出 token 参数字段" }), "max_completion_tokens");
-  await dialog.getByRole("button", { name: "创建提供商" }).click();
+  await dialog.getByRole("button", { name: "保存配置", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  const providerCard = settings.locator("[data-provider-card]").filter({ hasText: "Advanced Gateway" });
+  await providerCard.getByRole("button", { name: "编辑", exact: true }).click();
   const editor = page.getByRole("dialog", { name: "编辑提供商 Advanced Gateway", exact: true });
   await expect(editor).toBeVisible();
   await expect(editor.getByRole("button", { name: "高级设置" })).toBeVisible();
   await editor.getByRole("button", { name: "高级设置" }).click();
   await editor.getByRole("button", { name: "添加请求头" }).click();
-  await expect(editor.getByRole("button", { name: "保存更改" })).toBeDisabled();
+  await expect(editor.getByRole("button", { name: "保存配置", exact: true })).toBeDisabled();
   await editor.getByRole("textbox", { name: "请求头名称 2" }).fill("X-Region");
   await editor.getByRole("textbox", { name: "请求头值 2" }).fill("west");
   await editor.getByRole("button", { name: "关闭", exact: true }).click();
   const discard = page.getByRole("alertdialog", { name: "放弃未保存的修改？" });
   await expect(discard).toBeVisible();
   await discard.getByRole("button", { name: "继续编辑" }).click();
-  await editor.getByRole("button", { name: "保存更改" }).click();
-  await expect(editor.getByRole("status")).toHaveText("✓ 已保存");
+  await editor.getByRole("button", { name: "保存配置", exact: true }).click();
+  await expect(editor).toHaveCount(0);
   const saved = await page.evaluate(async () => {
     const ipc = (window as unknown as { __TAURI_INTERNALS__: { invoke(command: string): Promise<import("../../src/types/ipc").ConfigBundle> } }).__TAURI_INTERNALS__;
     const providers = (await ipc.invoke("config_get_state")).modelsConfig.providers;
@@ -321,7 +313,7 @@ test("key storage failure can be retried without recreating provider settings", 
   await dialog.getByRole("textbox", { name: "API 地址", exact: true }).fill("https://gateway.example/v1");
   await dialog.getByLabel("API 密钥", { exact: true }).fill("secret-key");
   await page.evaluate(() => { window.__PRAGENT_MOCK__!.failAuthSaveOnce = true; });
-  await dialog.getByRole("button", { name: "创建提供商" }).click();
+  await dialog.getByRole("button", { name: "保存配置", exact: true }).click();
   await expect(dialog.getByRole("status")).toContainText("配置已创建");
   await expect(dialog.getByRole("textbox", { name: "Provider ID", exact: true })).toHaveCount(0);
   await expect(dialog.getByRole("textbox", { name: "API 地址", exact: true })).toHaveCount(0);

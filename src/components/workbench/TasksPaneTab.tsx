@@ -6,9 +6,7 @@ import { useI18n } from "@/lib/i18n";
 import { appToast } from "@/lib/toast";
 import { bashCommandTitle } from "@/lib/agentHelpers";
 import { GoalBanner } from "@/components/chat/GoalBanner";
-import { BuiltinPluginPanel } from "@/components/plugins/BuiltinPluginPanel";
-import { BUILTIN_TIMELINE_PLUGIN_ID } from "@/lib/plugins";
-import { usePluginStore } from "@/stores/usePluginStore";
+import { PluginPanels } from "@/components/plugins/PluginPanels";
 import { TeamBoard } from "./TeamBoard";
 import { RecoveredBashJobsPanel } from "./BashJobsPanel";
 import { Tooltip } from "@/components/ui/Tooltip";
@@ -16,7 +14,6 @@ import { LiveElapsedDuration } from "@/components/ui/LiveElapsedDuration";
 
 export const TasksPaneTab: React.FC<{ visible: boolean }> = ({ visible }) => {
   const sessionId = useSessionStore((s) => s.current?.sessionId);
-  const timelinePlugin = usePluginStore((s) => s.plugins.find((plugin) => plugin.id === BUILTIN_TIMELINE_PLUGIN_ID));
   const liveTools = useSessionStore((s) => s.liveTools);
   const liveInlineBash = useSessionStore((s) => s.liveInlineBash);
   const subagentTree = useSubagentStore((s) =>
@@ -57,7 +54,15 @@ export const TasksPaneTab: React.FC<{ visible: boolean }> = ({ visible }) => {
     <div className="mx-auto flex h-full w-full max-w-[1280px] min-w-0 flex-col space-y-3 overflow-y-auto p-3 text-xs @min-[760px]:p-5">
       <GoalBanner />
       {visible && sessionId && <RecoveredBashJobsPanel key={sessionId} sessionId={sessionId} />}
-      {timelinePlugin && <BuiltinPluginPanel plugin={timelinePlugin} />}
+      {visible && (
+        <PluginPanels
+          placement="tasks"
+          sessionId={sessionId}
+          className="min-w-0 space-y-3"
+          panelClassName="min-w-0"
+          defaultHeight={520}
+        />
+      )}
       <TeamBoard />
 
       <div className="rounded-[var(--ui-radius-card)] border-[0.5px] border-bd-subtle bg-surface/45 px-3.5 py-3 space-y-2">

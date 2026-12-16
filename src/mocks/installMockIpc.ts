@@ -61,6 +61,7 @@ interface MockProbe {
   failAuthSaveOnce?: boolean;
   externalGitDiff?: GitWorkspaceDiff;
   openedInIde?: { path: string; ideId: string };
+  openedFile?: { action: "browser" | "default" | "reveal"; path: string };
 }
 
 declare global {
@@ -268,6 +269,25 @@ async function streamReply(
       } },
       { kind: "message", id: `${entry2Id}-res`, timestamp: iso2,
         message: { role: "toolResult", toolCallId: liveCallId, toolName: "mcp__ssh__execute_command", content: [{ type: "text", text: "101 02:10 dockerd" }], isError: false, timestamp: timestamp2 } },
+    ]);
+    mockRuns.delete(sessionId);
+    emit({ type: "runFinished", sessionId, runId, status: "completed" });
+    out.end();
+    probe.activeRuns--;
+    return;
+  }
+  if (text === "测试文件右键菜单") {
+    const reply = "打开 [HTML 报告](docs/report.html) 或 [样式表](docs/theme.css)，行内文件 `docs/note.md` 也可用。";
+    const timestamp = Date.now();
+    const isoTime = new Date(timestamp).toISOString();
+    emit({ type: "messageStart", entryId, role: "assistant" });
+    emit({ type: "textDelta", contentIndex: 0, delta: reply });
+    emit({ type: "messageEnd", entryId, stopReason: "stop", api: "anthropic-messages", provider: MOCK_PROVIDER, modelId: MOCK_MODEL });
+    persist([
+      { kind: "message", id: `${entryId}-user`, timestamp: isoTime,
+        message: { role: "user", timestamp, content: [{ type: "text", text }] } },
+      { kind: "message", id: entryId, timestamp: isoTime,
+        message: { role: "assistant", content: [{ type: "text", text: reply }], timestamp, stopReason: "stop", api: "anthropic-messages", provider: MOCK_PROVIDER, model: MOCK_MODEL } },
     ]);
     mockRuns.delete(sessionId);
     emit({ type: "runFinished", sessionId, runId, status: "completed" });
@@ -561,6 +581,20 @@ export function installMockIpc() {
     // A session keeps a level its model no longer advertises (e.g. after an app update
     // narrowed the tiers). The UI must clamp for display instead of showing "off".
     session.thinkingLevel = "max";
+  }
+  if (new URLSearchParams(window.location.search).get("goal") === "complete") {
+    const at = Date.now();
+    session.goalState = {
+      goalId: "goal-complete-1",
+      revision: 2,
+      objective: "补全插件系统宿主能力",
+      phase: "complete",
+      roundsUsed: 2,
+      maxGoalRounds: 20,
+      summary: "已补齐宿主能力并通过本地验证。",
+      createdAt: at,
+      updatedAt: at,
+    };
   }
   if (new URLSearchParams(window.location.search).get("dock") === "both") {
     const at = Date.now();
@@ -1204,6 +1238,10 @@ export function installMockIpc() {
         case "plugin_uninstall":
           if (developmentPlugin && p.id === developmentPlugin.id) developmentPlugin = null;
           else installedPlugin = null;
+          return null;
+        case "plugin_ui_state":
+          return null;
+        case "plugin_ui_call":
           return null;
         case "plugin_invoke": {
           const target = developmentPlugin?.id === p.id ? developmentPlugin : installedPlugin;
@@ -2195,6 +2233,15 @@ export function installMockIpc() {
         case "workspace_pick_directory":
           return MOCK_CWD;
         case "workspace_open_dir":
+          return null;
+        case "workspace_open_file":
+          probe.openedFile = { action: "default", path: String(p.path ?? "") };
+          return null;
+        case "workspace_open_file_in_browser":
+          probe.openedFile = { action: "browser", path: String(p.path ?? "") };
+          return null;
+        case "workspace_reveal_path":
+          probe.openedFile = { action: "reveal", path: String(p.path ?? "") };
           return null;
         case "workspace_detect_ides":
           return [

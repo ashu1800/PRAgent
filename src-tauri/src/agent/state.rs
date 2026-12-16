@@ -1,6 +1,6 @@
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
@@ -290,6 +290,7 @@ pub struct AppRuntimeState {
     pub jobs: Arc<crate::tools::jobs::JobRegistry>,
     pub providers: Arc<crate::llm::registry::ProviderRegistry>,
     pub run_reports: crate::agent::diagnostics::RunReports,
+    plugins: OnceLock<Arc<crate::plugins::PluginManager>>,
 }
 
 impl AppRuntimeState {
@@ -305,7 +306,16 @@ impl AppRuntimeState {
             jobs: Arc::new(crate::tools::jobs::JobRegistry::default()),
             providers: Arc::new(crate::llm::registry::ProviderRegistry::new()),
             run_reports: crate::agent::diagnostics::RunReports::default(),
+            plugins: OnceLock::new(),
         }
+    }
+
+    pub(crate) fn attach_plugins(&self, plugins: Arc<crate::plugins::PluginManager>) {
+        let _ = self.plugins.set(plugins);
+    }
+
+    pub(crate) fn plugins(&self) -> Option<&Arc<crate::plugins::PluginManager>> {
+        self.plugins.get()
     }
 
     pub fn try_begin_branch_switch(&self, session_id: &str) -> bool {

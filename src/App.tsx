@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useEffect, useState } from "react";
 import { AlertTriangle, RotateCcw, X } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { ChatImagePreviewProvider } from "@/components/chat/ChatImage";
+import { LocalFileLinkContextMenu } from "@/components/chat/LocalFileLinkContextMenu";
 import { AppDialogHost } from "@/components/ui/AppDialog";
 import { ToastHost } from "@/components/ui/ToastHost";
 import { appToast } from "@/lib/toast";
@@ -400,6 +401,7 @@ export const App: React.FC = () => {
       </Suspense>
       <AppDialogHost />
       <ToastHost />
+      <LocalFileLinkContextMenu />
     </ChatImagePreviewProvider>
   );
 };

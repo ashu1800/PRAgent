@@ -100,7 +100,7 @@ pub(crate) async fn invoke(
 }
 
 #[cfg(windows)]
-fn path_for_node(path: &Path) -> PathBuf {
+pub(crate) fn path_for_node(path: &Path) -> PathBuf {
     // `Path::strip_prefix` compares components, and a verbatim drive prefix (`\\?\C:`)
     // is a single prefix component, so the verbatim marker must be stripped at string level.
     const VERBATIM_PREFIX: &str = r"\\?\";
@@ -116,7 +116,7 @@ fn path_for_node(path: &Path) -> PathBuf {
 }
 
 #[cfg(not(windows))]
-fn path_for_node(path: &Path) -> PathBuf {
+pub(crate) fn path_for_node(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
@@ -506,7 +506,7 @@ fn optional_string(value: Option<&Value>, field: &str) -> Result<Option<String>,
 }
 
 /// 去掉 ANSI/控制字符，避免插件文本污染终端或界面；保留换行与制表符。
-fn sanitize_text(value: &str) -> String {
+pub(crate) fn sanitize_text(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for ch in value.chars() {
         if ch == '\n' || ch == '\t' || ch == '\r' {
@@ -525,7 +525,7 @@ async fn resolve_node() -> Result<PathBuf, String> {
     resolve_node_until(Instant::now() + NODE_PROBE_TIMEOUT).await
 }
 
-async fn resolve_node_until(deadline: Instant) -> Result<PathBuf, String> {
+pub(crate) async fn resolve_node_until(deadline: Instant) -> Result<PathBuf, String> {
     if let Some(path) = NODE_CACHE.get() {
         return Ok(path.clone());
     }
@@ -652,7 +652,7 @@ fn node_candidates() -> Vec<PathBuf> {
     candidates
 }
 
-fn apply_minimal_env(command: &mut Command, node: &Path) {
+pub(crate) fn apply_minimal_env(command: &mut Command, node: &Path) {
     // 不继承调用方的 NODE_OPTIONS / NODE_PATH 等变量：插件只能看到最小运行环境。
     command.env_clear();
     let mut path_entries = Vec::new();

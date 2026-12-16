@@ -3,6 +3,7 @@
 import type {
   ConfigBundle,
   ContextStats,
+  ProviderConfig,
   DisplayEntry,
   FileTreeNode,
   GitWorkspaceDiff,
@@ -233,29 +234,45 @@ export function buildConfig(theme: MockTheme): ConfigBundle {
     recentCwds: [MOCK_CWD, "E:/demo/another-repo"],
   };
   const settings = { defaultProvider: MOCK_PROVIDER, defaultModel: MOCK_MODEL, defaultThinkingLevel: "medium" as const, permissionMode: "confirm" as const };
+  const providers: Record<string, ProviderConfig> = {
+    [MOCK_PROVIDER]: {
+      name: "Mock",
+      baseUrl: "https://example.invalid",
+      api: "anthropic-messages",
+      models: [{
+        id: MOCK_MODEL,
+        name: "Mock Sonnet",
+        reasoning: true,
+        compactionKeepRecentTokens: 6400,
+        cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
+        reasoningLevels: [
+          { level: "low", apiValue: "minimal" },
+          { level: "high", apiValue: "high" },
+        ],
+      }],
+    },
+  };
+  if (new URLSearchParams(window.location.search).has("multiProviders")) {
+    providers["alpha-provider"] = {
+      name: "Alpha Provider",
+      baseUrl: "https://alpha.example/v1",
+      api: "anthropic-messages",
+      models: [],
+    };
+    providers["beta-provider"] = {
+      name: "Beta Provider",
+      baseUrl: "https://beta.example/v1",
+      api: "anthropic-messages",
+      disabled: true,
+      models: [],
+    };
+  }
   return {
     agentDir: "C:/Users/demo/.pragent",
     globalSettings: settings,
     effectiveSettings: settings,
     modelsConfig: {
-      providers: {
-        [MOCK_PROVIDER]: {
-          name: "Mock",
-          baseUrl: "https://example.invalid",
-          api: "anthropic-messages",
-          models: [{
-            id: MOCK_MODEL,
-            name: "Mock Sonnet",
-            reasoning: true,
-            compactionKeepRecentTokens: 6400,
-            cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
-            reasoningLevels: [
-              { level: "low", apiValue: "minimal" },
-              { level: "high", apiValue: "high" },
-            ],
-          }],
-        },
-      },
+      providers,
     },
     resolvedProviders: [
       {

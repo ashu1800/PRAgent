@@ -67,7 +67,7 @@ import { PlanReviewCard } from "./PlanReviewCard";
 import { ToolApprovalCard } from "./ToolApprovalCard";
 import { UserQuestionCard } from "./UserQuestionCard";
 import { GoalBanner } from "./GoalBanner";
-import { TaskDock } from "@/components/timeline/TaskDock";
+import { PluginPanels } from "@/components/plugins/PluginPanels";
 import { Tooltip } from "@/components/ui/Tooltip";
 import type { ToolCardProps } from "@/components/tools/ToolCard";
 
@@ -105,7 +105,7 @@ const EMPTY_STREAM_PARTS: readonly ({ type: string; thinking?: string; text?: st
 // Isolated so a per-frame smoothed-text update re-renders only this leaf, not StreamingTurnSection.
 const StreamText = memo<{ text: string; idx: number }>(({ text, idx }) => (
   <div data-stream-answer={idx}>
-    <MarkdownRenderer key={`st-tx-${idx}`} content={text} streaming />
+    <MarkdownRenderer key={`st-tx-${idx}`} content={text} streaming enableLocalFileMenu />
   </div>
 ));
 StreamText.displayName = "StreamText";
@@ -1738,7 +1738,13 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
               className="mb-2 overflow-hidden rounded-[14px] border-[0.5px] border-bd-strong bg-elevated/95 divide-y divide-bd-subtle/75 dsw-shadow-card transition-opacity duration-300 empty:hidden [&:has(>*:only-child[data-fading='true'])]:opacity-0"
             >
               <GoalBanner docked />
-              <TaskDock docked />
+              <PluginPanels
+                placement="chat-dock"
+                sessionId={sessionId}
+                className="min-w-0"
+                panelClassName="min-w-0"
+                defaultHeight={40}
+              />
             </div>
             <QueueBanner />
             {/* Keep the Composer mounted while a question is pending: steering/follow-up

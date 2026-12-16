@@ -51,7 +51,8 @@ import { SkillsSettings } from "./SkillsSettings";
 import { PluginsSettings } from "./PluginsSettings";
 import { UsageSettings } from "./UsageSettings";
 import { ArchivedSessionsSettings } from "./ArchivedSessionsSettings";
-import { TimelineSettings } from "./TimelineSettings";
+import { PluginPanels } from "@/components/plugins/PluginPanels";
+import { usePluginStore } from "@/stores/usePluginStore";
 import { ProgressRulesSettings } from "./ProgressRulesSettings";
 import { ProjectMcpSettings } from "./ProjectMcpSettings";
 import { WebSearchSettings } from "./WebSearchSettings";
@@ -275,6 +276,16 @@ export const SettingsModal: React.FC = () => {
 
 
   const bundle = useConfigStore((s) => s.bundle);
+  const hasPluginSettingsPanel = usePluginStore((s) =>
+    s.plugins.some(
+      (plugin) =>
+        plugin.enabled &&
+        !plugin.error &&
+        plugin.panels?.some(
+          (panel) => panel.ui === "ui.html" && panel.placement === "settings"
+        )
+    )
+  );
   const saveSettings = useConfigStore((s) => s.saveSettings);
   const cwd = useWorkspaceStore((s) => s.cwd);
   const { locale, setLocale, t } = useI18n();
@@ -1421,7 +1432,12 @@ export const SettingsModal: React.FC = () => {
             )}
 
             {section === "usage" && <UsageSettings />}
-            {section === "timeline" && <TimelineSettings />}
+            {section === "timeline" &&
+              (hasPluginSettingsPanel ? (
+                <PluginPanels placement="settings" defaultHeight={620} />
+              ) : (
+                <p className="text-[12px] text-tx-tertiary">{t("plugins.timelineDisabled")}</p>
+              ))}
             {section === "progressRules" && <ProgressRulesSettings />}
 
             {section === "hotkeys" && (

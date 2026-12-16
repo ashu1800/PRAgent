@@ -297,7 +297,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
             setEffortMode(false);
             setOpen(true);
           }}
-          className="pragent-composer-pill inline-flex h-7 items-center gap-1.5 pl-2 pr-2.5 text-[12px] leading-none cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+          className="pragent-composer-pill inline-flex h-7 items-center gap-1.5 pl-2 pr-2.5 text-[12px] leading-4 cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
           aria-haspopup="menu"
           aria-expanded={open}
         >

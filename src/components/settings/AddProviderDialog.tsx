@@ -48,7 +48,7 @@ export function AddProviderDialog({ configReady, onCreate, onSaveKey, onCreated,
     setCreating(true);
     try {
       await onSaveKey(providerId, cleanKey);
-      onCreated(providerId);
+      onClose();
     } catch (err) {
       setKeyRecovery({ providerId, error: err instanceof Error ? err.message : String(err) });
     } finally {
@@ -95,7 +95,7 @@ export function AddProviderDialog({ configReady, onCreate, onSaveKey, onCreated,
           return;
         }
       }
-      onCreated(providerId);
+      onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -132,11 +132,8 @@ export function AddProviderDialog({ configReady, onCreate, onSaveKey, onCreated,
             </>
           ) : (
             <>
-              <button type="button" onClick={onClose} disabled={creating} className={PROVIDER_DIALOG_SECONDARY}>
-                {t("models.cancel")}
-              </button>
               <button type="submit" disabled={!canCreate} className={PROVIDER_DIALOG_PRIMARY}>
-                {t(creating ? "models.creatingProvider" : "models.createProvider")}
+                {t("models.saveConfig")}
               </button>
             </>
           )}

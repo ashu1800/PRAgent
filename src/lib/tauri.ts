@@ -694,6 +694,18 @@ export const api = {
     return invoke("workspace_open_dir", { path });
   },
 
+  workspaceOpenFile(path: string): Promise<void> {
+    return invoke("workspace_open_file", { path });
+  },
+
+  workspaceOpenFileInBrowser(path: string): Promise<void> {
+    return invoke("workspace_open_file_in_browser", { path });
+  },
+
+  workspaceRevealPath(path: string): Promise<void> {
+    return invoke("workspace_reveal_path", { path });
+  },
+
   workspaceDetectIdes(): Promise<InstalledIde[]> {
     return invoke("workspace_detect_ides");
   },

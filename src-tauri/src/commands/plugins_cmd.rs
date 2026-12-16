@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use serde_json::Value;
 use tauri::State;
 
 use crate::error::{AppError, AppResult};
@@ -99,6 +100,37 @@ pub(crate) async fn plugin_invoke(
     command: String,
     args: String,
     inputs: HashMap<String, String>,
+    session_id: Option<String>,
 ) -> AppResult<PluginInvokeResult> {
-    manager.invoke(&id, &command, &args, inputs).await
+    manager
+        .invoke(&id, &command, &args, inputs, session_id)
+        .await
+}
+
+#[tauri::command]
+pub(crate) async fn plugin_ui_state(
+    manager: State<'_, Arc<PluginManager>>,
+    plugin_id: String,
+    panel_id: String,
+    session_id: Option<String>,
+) -> AppResult<Option<Value>> {
+    Ok(manager.ui_state(&plugin_id, &panel_id, session_id.as_deref().unwrap_or("")))
+}
+
+#[tauri::command]
+pub(crate) async fn plugin_ui_call(
+    manager: State<'_, Arc<PluginManager>>,
+    plugin_id: String,
+    session_id: String,
+    method: String,
+    params: Option<Value>,
+) -> AppResult<Value> {
+    manager
+        .ui_call(
+            &plugin_id,
+            &session_id,
+            &method,
+            params.unwrap_or(Value::Null),
+        )
+        .await
 }

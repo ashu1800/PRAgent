@@ -9,27 +9,32 @@
 //! - 这是进程边界而不是系统沙箱，也没有宿主特权动作。同一用户的其它进程理论上
 //!   仍可在摘要校验与 Node 打开文件之间替换字节，宿主不对此做虚假承诺。
 
+mod builtin;
+mod host;
 mod manifest;
 mod runtime;
+mod service;
 mod store;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 
+use crate::agent::state::AppRuntimeState;
 use crate::error::{AppError, AppResult};
+use crate::llm::ToolResultContentPart;
 use crate::resources::prompts::PromptTemplateInfo;
 
 use store::{
-    compute_files_digest, ensure_plain_directory, load_plugin_dir, load_plugin_meta, load_state,
-    save_state, PluginMeta, PluginStateEntry, PluginsState, BUNDLE_FILE_NAME,
+    ensure_plain_directory, load_plugin_dir, load_plugin_meta, load_state, save_state, PluginMeta,
+    PluginStateEntry, PluginsState, BUNDLE_FILE_NAME,
 };
 
 /// 已安装插件数量上限，避免一个被污染的目录拖垮列表/扫描。
@@ -41,6 +46,54 @@ const MAX_CONCURRENT_INVOCATIONS: usize = 4;
 const MAX_CONCURRENT_PER_PLUGIN: usize = 2;
 /// 等待并发配额的上限；真正执行仍受 runtime 的 30 秒总预算约束。
 const SEMAPHORE_WAIT: Duration = Duration::from_secs(10);
+
+pub(crate) const BUILTIN_TIMELINE_PLUGIN_ID: &str = "pragent.timeline";
+
+pub(crate) fn is_builtin_plugin_id(id: &str) -> bool {
+    id == BUILTIN_TIMELINE_PLUGIN_ID
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum PluginRuntime {
+    #[default]
+    Command,
+    Service,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum PluginToolScope {
+    #[default]
+    Root,
+    Subagent,
+    All,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PluginTool {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub description: String,
+    pub parameters: Value,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mutating: bool,
+    #[serde(default)]
+    pub scope: PluginToolScope,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PluginAgent {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system_prompt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worker_system_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub before_turn: bool,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -71,6 +124,22 @@ pub(crate) struct PluginPanelAction {
     pub label: String,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum PluginPanelPlacement {
+    #[default]
+    Workbench,
+    Tasks,
+    ChatDock,
+    Settings,
+}
+
+impl PluginPanelPlacement {
+    fn is_default(&self) -> bool {
+        matches!(self, Self::Workbench)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PluginPanel {
@@ -82,6 +151,10 @@ pub(crate) struct PluginPanel {
     pub fields: Vec<PluginField>,
     #[serde(default)]
     pub actions: Vec<PluginPanelAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui: Option<String>,
+    #[serde(default, skip_serializing_if = "PluginPanelPlacement::is_default")]
+    pub placement: PluginPanelPlacement,
 }
 
 /// 对外返回的插件信息：清单字段原样扁平展开，再附加宿主状态。
@@ -100,6 +173,14 @@ pub(crate) struct PluginInfo {
     pub prompts: Vec<PluginPrompt>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub panels: Vec<PluginPanel>,
+    #[serde(default)]
+    pub runtime: PluginRuntime,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<PluginTool>,
+    #[serde(default)]
+    pub agent: PluginAgent,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_builtin: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub development_path: Option<String>,
     pub enabled: bool,
@@ -111,6 +192,7 @@ pub(crate) struct PluginInfo {
 
 impl manifest::ValidatedManifest {
     fn into_info(self) -> PluginInfo {
+        let is_builtin = is_builtin_plugin_id(&self.id);
         PluginInfo {
             api_version: self.api_version,
             id: self.id,
@@ -120,6 +202,10 @@ impl manifest::ValidatedManifest {
             commands: self.commands,
             prompts: self.prompts,
             panels: self.panels,
+            runtime: self.runtime,
+            tools: self.tools,
+            agent: self.agent,
+            is_builtin,
             development_path: None,
             enabled: false,
             digest: None,
@@ -146,6 +232,25 @@ pub(crate) struct PluginInvokeResult {
     pub debug_error: Option<String>,
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct PluginToolResult {
+    pub content: Vec<ToolResultContentPart>,
+    pub is_error: bool,
+    pub details: Option<Value>,
+}
+
+/// 共享给常驻服务子进程的宿主上下文；不持有 `PluginManager` 强引用以避免循环。
+pub(crate) struct PluginHostShared {
+    pub(crate) root: PathBuf,
+    pub(crate) host_state: OnceLock<Weak<AppRuntimeState>>,
+    pub(crate) app_handle: OnceLock<tauri::AppHandle>,
+    pub(crate) ui_states: Mutex<HashMap<String, Value>>,
+}
+
+pub(crate) fn ui_state_key(plugin_id: &str, panel_id: &str, session_id: &str) -> String {
+    format!("{plugin_id}\u{0}{panel_id}\u{0}{session_id}")
+}
+
 pub(crate) struct PluginManager {
     root: PathBuf,
     state: Mutex<PluginsState>,
@@ -155,6 +260,9 @@ pub(crate) struct PluginManager {
     next_call: AtomicU64,
     per_plugin: Mutex<HashMap<String, Arc<Semaphore>>>,
     global: Arc<Semaphore>,
+    shared: Arc<PluginHostShared>,
+    services: Mutex<HashMap<String, Arc<service::ServiceWorker>>>,
+    service_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl PluginManager {
@@ -163,6 +271,12 @@ impl PluginManager {
         let _ = std::fs::create_dir_all(&root);
         let state = load_state(&root);
         Self {
+            shared: Arc::new(PluginHostShared {
+                root: root.clone(),
+                host_state: OnceLock::new(),
+                app_handle: OnceLock::new(),
+                ui_states: Mutex::new(HashMap::new()),
+            }),
             root,
             state: Mutex::new(state),
             generations: Mutex::new(HashMap::new()),
@@ -170,7 +284,143 @@ impl PluginManager {
             next_call: AtomicU64::new(1),
             per_plugin: Mutex::new(HashMap::new()),
             global: Arc::new(Semaphore::new(MAX_CONCURRENT_INVOCATIONS)),
+            services: Mutex::new(HashMap::new()),
+            service_locks: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub(crate) fn attach_host_state(&self, state: Weak<AppRuntimeState>) {
+        let _ = self.shared.host_state.set(state);
+    }
+
+    pub(crate) fn set_app_handle(&self, app_handle: tauri::AppHandle) {
+        let _ = self.shared.app_handle.set(app_handle);
+    }
+
+    pub(crate) fn ui_state(
+        &self,
+        plugin_id: &str,
+        panel_id: &str,
+        session_id: &str,
+    ) -> Option<Value> {
+        self.shared
+            .ui_states
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&ui_state_key(plugin_id, panel_id, session_id))
+            .cloned()
+    }
+
+    pub(crate) fn ensure_builtin_plugins(&self) -> AppResult<()> {
+        self.checked_root()?;
+        for plugin in builtin::builtin_plugins() {
+            let parsed = manifest::parse_manifest(plugin.manifest).map_err(AppError::InvalidArg)?;
+            if parsed.id != plugin.id || !is_builtin_plugin_id(plugin.id) {
+                return Err(AppError::InvalidArg(format!(
+                    "invalid built-in plugin id `{}`",
+                    plugin.id
+                )));
+            }
+            if parsed.requires_ui_file() != plugin.ui.is_some() {
+                return Err(AppError::InvalidArg(format!(
+                    "built-in plugin `{}` ui.html does not match its manifest",
+                    plugin.id
+                )));
+            }
+            let digest =
+                store::compute_files_digest_with_ui(plugin.manifest, plugin.bundle, plugin.ui);
+            let target = self.root.join(plugin.id);
+            let up_to_date = load_plugin_meta(&target)
+                .map(|meta| meta.manifest.id == plugin.id && meta.digest == digest)
+                .unwrap_or(false);
+            if !up_to_date {
+                let temp = self.root.join(format!(".builtin-{}", uuid::Uuid::new_v4()));
+                std::fs::create_dir_all(&temp).map_err(|error| {
+                    AppError::InvalidArg(format!("failed to stage built-in plugin: {error}"))
+                })?;
+                let write_result =
+                    std::fs::write(temp.join(store::MANIFEST_FILE_NAME), plugin.manifest)
+                        .and_then(|()| std::fs::write(temp.join(BUNDLE_FILE_NAME), plugin.bundle))
+                        .and_then(|()| {
+                            if let Some(ui) = plugin.ui {
+                                std::fs::write(temp.join(store::UI_FILE_NAME), ui)?;
+                            }
+                            Ok(())
+                        });
+                if let Err(error) = write_result {
+                    let _ = std::fs::remove_dir_all(&temp);
+                    return Err(AppError::InvalidArg(format!(
+                        "failed to write built-in plugin files: {error}"
+                    )));
+                }
+                if std::fs::symlink_metadata(&target).is_ok() {
+                    if let Err(error) = remove_plugin_dir(&target) {
+                        let _ = std::fs::remove_dir_all(&temp);
+                        return Err(error);
+                    }
+                }
+                if let Err(error) = std::fs::rename(&temp, &target) {
+                    let _ = std::fs::remove_dir_all(&temp);
+                    return Err(AppError::InvalidArg(format!(
+                        "failed to install built-in plugin `{}`: {error}",
+                        plugin.id
+                    )));
+                }
+            }
+            let mut state = lock(&self.state);
+            let existing = state.plugins.get(plugin.id).cloned();
+            if existing.as_ref().is_some_and(|entry| {
+                entry.development_path.is_none() && entry.digest.as_deref() == Some(digest.as_str())
+            }) {
+                continue;
+            }
+            let enabled = existing.as_ref().map(|entry| entry.enabled).unwrap_or(true);
+            let mut updated = state.clone();
+            updated.plugins.insert(
+                plugin.id.to_string(),
+                PluginStateEntry {
+                    development_path: None,
+                    enabled,
+                    digest: Some(digest.clone()),
+                },
+            );
+            if let Err(error) = save_state(&self.root, &updated) {
+                return Err(AppError::InvalidArg(error));
+            }
+            *state = updated;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn load_enabled_ui(&self, id: &str) -> AppResult<String> {
+        manifest::validate_plugin_id(id).map_err(AppError::InvalidArg)?;
+        self.checked_root()?;
+        let (directory, development, expected_digest) = {
+            let state = lock(&self.state);
+            let entry = enabled_entry(&state, id)?;
+            match entry.development_path.as_deref() {
+                Some(path) => (path.to_path_buf(), true, None),
+                None => (self.root.join(id), false, entry.digest.clone()),
+            }
+        };
+        let meta = if development {
+            load_development_meta(id, &directory).map_err(AppError::InvalidArg)?
+        } else {
+            load_installed(id, &directory)?
+        };
+        if !meta.manifest.requires_ui_file() {
+            return Err(AppError::InvalidArg(format!(
+                "plugin `{id}` does not declare a ui.html panel"
+            )));
+        }
+        if !development && expected_digest.as_deref() != Some(meta.digest.as_str()) {
+            return Err(AppError::InvalidArg(format!(
+                "plugin `{id}` files changed since installation; reinstall before enabling"
+            )));
+        }
+        let bytes = store::load_ui_file(&meta.dir).map_err(AppError::InvalidArg)?;
+        String::from_utf8(bytes)
+            .map_err(|error| AppError::InvalidArg(format!("plugin ui.html is not UTF-8: {error}")))
     }
 
     pub(crate) fn inspect(&self, source: &str) -> AppResult<PluginInfo> {
@@ -234,7 +484,13 @@ impl PluginManager {
         })?;
         let copy_result =
             std::fs::write(temp.join(store::MANIFEST_FILE_NAME), &files.manifest_bytes)
-                .and_then(|()| std::fs::write(temp.join(BUNDLE_FILE_NAME), &files.bundle_bytes));
+                .and_then(|()| std::fs::write(temp.join(BUNDLE_FILE_NAME), &files.bundle_bytes))
+                .and_then(|()| {
+                    if let Some(ui_bytes) = &files.ui_bytes {
+                        std::fs::write(temp.join(store::UI_FILE_NAME), ui_bytes)?;
+                    }
+                    Ok(())
+                });
         if let Err(error) = copy_result {
             let _ = std::fs::remove_dir_all(&temp);
             return Err(AppError::InvalidArg(format!(
@@ -244,7 +500,14 @@ impl PluginManager {
         let copied_digest = std::fs::read(temp.join(store::MANIFEST_FILE_NAME))
             .ok()
             .zip(std::fs::read(temp.join(BUNDLE_FILE_NAME)).ok())
-            .map(|(manifest, bundle)| compute_files_digest(&manifest, &bundle));
+            .map(|(manifest, bundle)| {
+                let ui = if files.ui_bytes.is_some() {
+                    std::fs::read(temp.join(store::UI_FILE_NAME)).ok()
+                } else {
+                    None
+                };
+                store::compute_files_digest_with_ui(&manifest, &bundle, ui.as_deref())
+            });
         if copied_digest.as_deref() != Some(files.digest.as_str()) {
             let _ = std::fs::remove_dir_all(&temp);
             return Err(AppError::InvalidArg(
@@ -444,6 +707,7 @@ impl PluginManager {
             *state = updated;
             bump_generation(&mut generations, id);
             self.cancel_plugin(id);
+            self.kill_service(id);
             let info = development_info(id, &dir, enabled);
             drop(state);
             return Ok(info);
@@ -465,6 +729,7 @@ impl PluginManager {
             bump_generation(&mut generations, id);
             drop(state);
             self.cancel_plugin(id);
+            self.kill_service(id);
             return self.info_for_id(id);
         }
 
@@ -507,6 +772,11 @@ impl PluginManager {
 
     pub(crate) fn uninstall(&self, id: &str) -> AppResult<()> {
         manifest::validate_plugin_id(id).map_err(AppError::InvalidArg)?;
+        if is_builtin_plugin_id(id) {
+            return Err(AppError::InvalidArg(
+                "built-in plugins cannot be uninstalled".to_string(),
+            ));
+        }
         self.checked_root()?;
         let mut generations = lock(&self.generations);
         let mut state = lock(&self.state);
@@ -517,6 +787,7 @@ impl PluginManager {
             *state = updated;
             bump_generation(&mut generations, id);
             self.cancel_plugin(id);
+            self.kill_service(id);
             return Ok(());
         }
         let dir = self.root.join(id);
@@ -533,6 +804,7 @@ impl PluginManager {
         bump_generation(&mut generations, id);
         drop(state);
         self.cancel_plugin(id);
+        self.kill_service(id);
         // 若删除失败，保留已禁用的安装记录及原摘要，允许用户重试卸载。
         remove_plugin_dir(&dir)?;
         let mut state = lock(&self.state);
@@ -553,6 +825,7 @@ impl PluginManager {
         command: &str,
         args: &str,
         inputs: HashMap<String, String>,
+        session_id: Option<String>,
     ) -> AppResult<PluginInvokeResult> {
         manifest::validate_plugin_id(id).map_err(AppError::InvalidArg)?;
         runtime::validate_invoke_inputs(command, args, &inputs).map_err(AppError::InvalidArg)?;
@@ -598,9 +871,31 @@ impl PluginManager {
                     "plugin `{id}` does not declare command `{command}`"
                 )));
             }
-            runtime::invoke(&files.dir, command, args, &inputs, &token, development)
-                .await
-                .map_err(AppError::Tool)
+            match files.manifest.runtime {
+                PluginRuntime::Command => {
+                    runtime::invoke(&files.dir, command, args, &inputs, &token, development)
+                        .await
+                        .map_err(AppError::Tool)
+                }
+                PluginRuntime::Service => {
+                    let worker = self.ensure_service(id).await?;
+                    let value = worker
+                        .request(
+                            "command/run",
+                            serde_json::json!({
+                                "command": command,
+                                "args": args,
+                                "inputs": inputs,
+                                "sessionId": session_id,
+                            }),
+                            service::SERVICE_REQUEST_TIMEOUT,
+                            Some(&token),
+                        )
+                        .await
+                        .map_err(AppError::Tool)?;
+                    decode_invoke_result(&value).map_err(AppError::Tool)
+                }
+            }
         }
         .await;
         self.confirm_enrolled(id, None, generation, &token)?;
@@ -614,6 +909,306 @@ impl PluginManager {
     fn checked_root(&self) -> AppResult<&Path> {
         ensure_plain_directory(&self.root, "plugins directory").map_err(AppError::InvalidArg)?;
         Ok(&self.root)
+    }
+
+    fn service_lock(&self, id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = lock(&self.service_locks);
+        Arc::clone(
+            locks
+                .entry(id.to_string())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+        )
+    }
+
+    fn kill_service(&self, id: &str) {
+        let worker = lock(&self.services).remove(id);
+        if let Some(worker) = worker {
+            worker.terminate_blocking("plugin stopped");
+        }
+    }
+
+    pub(crate) async fn ensure_service(&self, id: &str) -> AppResult<Arc<service::ServiceWorker>> {
+        manifest::validate_plugin_id(id).map_err(AppError::InvalidArg)?;
+        self.checked_root()?;
+        let service_lock = self.service_lock(id);
+        let _guard = service_lock.lock().await;
+
+        let (directory, development, expected_digest) = {
+            let state = lock(&self.state);
+            let entry = enabled_entry(&state, id)?;
+            match entry.development_path.as_deref() {
+                Some(path) => (path.to_path_buf(), true, None),
+                None => (self.root.join(id), false, entry.digest.clone()),
+            }
+        };
+        if !development && expected_digest.is_none() {
+            return Err(AppError::InvalidArg(
+                "plugin installation digest is missing; reinstall before enabling".to_string(),
+            ));
+        }
+        let load_id = id.to_owned();
+        let meta = tokio::task::spawn_blocking(move || {
+            if development {
+                load_development_meta(&load_id, &directory).map_err(AppError::InvalidArg)
+            } else {
+                load_installed(&load_id, &directory)
+            }
+        })
+        .await
+        .map_err(|error| AppError::Internal(error.to_string()))??;
+        if meta.manifest.runtime != PluginRuntime::Service {
+            return Err(AppError::InvalidArg(format!(
+                "plugin `{id}` does not declare `runtime: \"service\"`"
+            )));
+        }
+        if !development && expected_digest.as_deref() != Some(meta.digest.as_str()) {
+            return Err(AppError::InvalidArg(format!(
+                "plugin `{id}` files changed since installation; reinstall before enabling"
+            )));
+        }
+        // 加载文件期间插件可能已被禁用/卸载。
+        {
+            let state = lock(&self.state);
+            enabled_entry(&state, id)?;
+        }
+
+        let existing = lock(&self.services).get(id).cloned();
+        if let Some(worker) = existing {
+            if !worker.is_closed()
+                && worker.digest == meta.digest
+                && worker.development == development
+            {
+                return Ok(worker);
+            }
+            lock(&self.services).remove(id);
+            worker.terminate().await;
+        }
+
+        let node = runtime::resolve_node_until(Instant::now() + Duration::from_secs(5))
+            .await
+            .map_err(AppError::Tool)?;
+        let worker = service::ServiceWorker::spawn(
+            &node,
+            &meta.dir,
+            id,
+            &meta.digest,
+            development,
+            Arc::clone(&self.shared),
+        )
+        .await
+        .map_err(AppError::Tool)?;
+        let still_enabled = {
+            let state = lock(&self.state);
+            enabled_entry(&state, id).is_ok()
+        };
+        if !still_enabled {
+            worker.terminate().await;
+            return Err(AppError::InvalidArg(format!(
+                "plugin `{id}` is not enabled"
+            )));
+        }
+        lock(&self.services).insert(id.to_string(), Arc::clone(&worker));
+        Ok(worker)
+    }
+
+    fn enabled_manifests(&self) -> Vec<(String, manifest::ValidatedManifest)> {
+        let state = lock(&self.state).clone();
+        let mut out = Vec::new();
+        for (id, entry) in &state.plugins {
+            if !entry.enabled {
+                continue;
+            }
+            let dir = entry
+                .development_path
+                .clone()
+                .unwrap_or_else(|| self.root.join(id));
+            if let Ok(parsed) = load_manifest_only(&dir) {
+                if parsed.id == *id {
+                    out.push((id.clone(), parsed));
+                }
+            }
+        }
+        out
+    }
+
+    pub(crate) fn enabled_service_tool_definitions(
+        &self,
+        is_subagent: bool,
+    ) -> Vec<(String, PluginTool)> {
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for (id, manifest) in self.enabled_manifests() {
+            if manifest.runtime != PluginRuntime::Service {
+                continue;
+            }
+            for tool in manifest.tools {
+                let scope_ok = match tool.scope {
+                    PluginToolScope::Root => !is_subagent,
+                    PluginToolScope::Subagent => is_subagent,
+                    PluginToolScope::All => true,
+                };
+                if !scope_ok || !seen.insert(tool.name.clone()) {
+                    continue;
+                }
+                out.push((id.clone(), tool));
+            }
+        }
+        out
+    }
+
+    pub(crate) fn tool_owner(&self, name: &str, is_subagent: bool) -> Option<String> {
+        self.enabled_service_tool_definitions(is_subagent)
+            .into_iter()
+            .find(|(_, tool)| tool.name == name)
+            .map(|(id, _)| id)
+    }
+
+    pub(crate) fn plugin_agent_prompt(&self, is_subagent: bool) -> String {
+        let mut chunks = Vec::new();
+        for (_, manifest) in self.enabled_manifests() {
+            if manifest.runtime != PluginRuntime::Service {
+                continue;
+            }
+            let text = if is_subagent {
+                manifest.agent.worker_system_prompt.as_deref()
+            } else {
+                manifest.agent.system_prompt.as_deref()
+            };
+            if let Some(text) = text.map(str::trim).filter(|text| !text.is_empty()) {
+                chunks.push(text.to_string());
+            }
+        }
+        chunks.join("\n\n")
+    }
+
+    pub(crate) async fn before_turn_reminders(
+        &self,
+        session_id: &str,
+        include_plan_snapshot: bool,
+    ) -> Vec<String> {
+        let plugins: Vec<(String, manifest::ValidatedManifest)> = self
+            .enabled_manifests()
+            .into_iter()
+            .filter(|(_, manifest)| {
+                manifest.runtime == PluginRuntime::Service && manifest.agent.before_turn
+            })
+            .collect();
+        let mut reminders = Vec::new();
+        for (id, _) in plugins {
+            let worker = match self.ensure_service(&id).await {
+                Ok(worker) => worker,
+                Err(error) => {
+                    tracing::warn!(target: "plugins", "beforeTurn hook for `{id}` skipped: {error}");
+                    continue;
+                }
+            };
+            let value = match worker
+                .request(
+                    "hook/beforeTurn",
+                    serde_json::json!({
+                        "sessionId": session_id,
+                        "includePlanSnapshot": include_plan_snapshot,
+                    }),
+                    Duration::from_secs(5),
+                    None,
+                )
+                .await
+            {
+                Ok(value) => value,
+                Err(error) => {
+                    tracing::warn!(target: "plugins", "beforeTurn hook for `{id}` failed: {error}");
+                    continue;
+                }
+            };
+            if let Some(reminder) = value.get("reminder").and_then(Value::as_str) {
+                let trimmed = reminder.trim();
+                if !trimmed.is_empty() {
+                    reminders.push(trimmed.chars().take(32 * 1024).collect());
+                }
+            }
+        }
+        reminders
+    }
+
+    pub(crate) async fn call_tool(
+        &self,
+        plugin_id: &str,
+        tool: &str,
+        session_id: &str,
+        tool_call_id: &str,
+        arguments: Value,
+        cancel: &CancellationToken,
+    ) -> AppResult<PluginToolResult> {
+        let worker = self.ensure_service(plugin_id).await?;
+        let value = worker
+            .request(
+                "tool/call",
+                serde_json::json!({
+                    "tool": tool,
+                    "sessionId": session_id,
+                    "toolCallId": tool_call_id,
+                    "arguments": arguments,
+                }),
+                service::SERVICE_REQUEST_TIMEOUT,
+                Some(cancel),
+            )
+            .await
+            .map_err(AppError::Tool)?;
+        decode_tool_result(&value).map_err(AppError::Tool)
+    }
+
+    pub(crate) async fn notify_event(&self, event: &str, session_id: Option<&str>, payload: Value) {
+        let plugins: Vec<String> = self
+            .enabled_manifests()
+            .into_iter()
+            .filter(|(_, manifest)| manifest.runtime == PluginRuntime::Service)
+            .map(|(id, _)| id)
+            .collect();
+        for id in plugins {
+            let worker = match self.ensure_service(&id).await {
+                Ok(worker) => worker,
+                Err(error) => {
+                    tracing::debug!(target: "plugins", "event notify for `{id}` skipped: {error}");
+                    continue;
+                }
+            };
+            let params = serde_json::json!({
+                "event": event,
+                "sessionId": session_id,
+                "payload": payload,
+            });
+            if let Err(error) = worker.notify("event/notify", params).await {
+                tracing::debug!(target: "plugins", "event notify for `{id}` failed: {error}");
+            }
+        }
+    }
+
+    pub(crate) async fn ui_call(
+        &self,
+        plugin_id: &str,
+        session_id: &str,
+        method: &str,
+        params: Value,
+    ) -> AppResult<Value> {
+        if method.trim().is_empty() || method.chars().count() > 128 {
+            return Err(AppError::InvalidArg(
+                "plugin UI call method must be 1–128 characters".to_string(),
+            ));
+        }
+        let worker = self.ensure_service(plugin_id).await?;
+        worker
+            .request(
+                "ui/call",
+                serde_json::json!({
+                    "sessionId": session_id,
+                    "method": method,
+                    "params": params,
+                }),
+                service::SERVICE_REQUEST_TIMEOUT,
+                None,
+            )
+            .await
+            .map_err(AppError::Tool)
     }
 
     fn enroll(&self, id: &str) -> AppResult<(u64, CancellationToken, u64, Option<PathBuf>)> {
@@ -716,6 +1311,78 @@ impl PluginManager {
     }
 }
 
+fn decode_invoke_result(value: &Value) -> Result<PluginInvokeResult, String> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| "plugin result must be a JSON object".to_string())?;
+    let text_field = |name: &str| -> Result<Option<String>, String> {
+        match object.get(name) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(text)) => {
+                if text.len() > 64 * 1024 {
+                    return Err(format!("plugin result `{name}` exceeds 65536 bytes"));
+                }
+                Ok(Some(runtime::sanitize_text(text)))
+            }
+            Some(_) => Err(format!("plugin result `{name}` must be a string")),
+        }
+    };
+    Ok(PluginInvokeResult {
+        message: text_field("message")?,
+        prompt: text_field("prompt")?,
+        data: object.get("data").filter(|value| !value.is_null()).cloned(),
+        debug_log: None,
+        debug_error: None,
+    })
+}
+
+fn decode_tool_result(value: &Value) -> Result<PluginToolResult, String> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| "plugin tool result must be a JSON object".to_string())?;
+    let is_error = object
+        .get("isError")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let details = object
+        .get("details")
+        .filter(|value| !value.is_null())
+        .cloned();
+    let content = if let Some(content) = object.get("content") {
+        if content.is_null() {
+            Vec::new()
+        } else {
+            serde_json::from_value::<Vec<ToolResultContentPart>>(content.clone())
+                .map_err(|error| format!("invalid plugin tool content: {error}"))?
+        }
+    } else if let Some(text) = object.get("text").and_then(Value::as_str) {
+        vec![ToolResultContentPart::Text {
+            text: text.to_string(),
+        }]
+    } else {
+        Vec::new()
+    };
+    Ok(PluginToolResult {
+        content,
+        is_error,
+        details,
+    })
+}
+
+pub(crate) fn attach_default_plugin_runtime(
+    state: &Arc<AppRuntimeState>,
+    agent_dir: Option<&Path>,
+) -> Arc<PluginManager> {
+    let paths = crate::config::paths::PiPaths::resolve_with_dir(agent_dir);
+    let manager = Arc::new(PluginManager::new(paths.plugins_dir()));
+    if let Err(error) = manager.ensure_builtin_plugins() {
+        tracing::warn!(target: "plugins", "could not install bundled plugins: {error}");
+    }
+    state.attach_plugins(Arc::clone(&manager));
+    manager.attach_host_state(Arc::downgrade(state));
+    manager
+}
+
 fn bump_generation(generations: &mut HashMap<String, u64>, id: &str) {
     let next = generations.get(id).copied().unwrap_or(0).wrapping_add(1);
     generations.insert(id.to_string(), next);
@@ -787,6 +1454,13 @@ fn development_manifest(id: &str, dir: &Path) -> Result<manifest::ValidatedManif
         store::BUNDLE_MAX_BYTES,
         BUNDLE_FILE_NAME,
     )?;
+    if manifest.requires_ui_file() {
+        store::open_regular_file_capped(
+            &dir.join(store::UI_FILE_NAME),
+            store::UI_MAX_BYTES,
+            store::UI_FILE_NAME,
+        )?;
+    }
     Ok(manifest)
 }
 
@@ -879,6 +1553,7 @@ fn load_manifest_only(dir: &Path) -> Result<manifest::ValidatedManifest, String>
 }
 
 fn degraded_info(id: String, dir: PathBuf, error: &str) -> PluginInfo {
+    let is_builtin = is_builtin_plugin_id(&id);
     PluginInfo {
         api_version: manifest::API_VERSION,
         id,
@@ -892,6 +1567,10 @@ fn degraded_info(id: String, dir: PathBuf, error: &str) -> PluginInfo {
         commands: Vec::new(),
         prompts: Vec::new(),
         panels: Vec::new(),
+        runtime: PluginRuntime::Command,
+        tools: Vec::new(),
+        agent: PluginAgent::default(),
+        is_builtin,
         development_path: None,
         enabled: false,
         digest: None,
@@ -1293,7 +1972,10 @@ await runExtension({{
         manager.set_enabled("sdk.demo", true).expect("enable");
 
         let inputs = HashMap::from([("name".to_string(), "PRAgent".to_string())]);
-        let result = match manager.invoke("sdk.demo", "greet", "世界", inputs).await {
+        let result = match manager
+            .invoke("sdk.demo", "greet", "世界", inputs, None)
+            .await
+        {
             Ok(result) => result,
             Err(error) => {
                 let message = error.to_string();
@@ -1316,13 +1998,13 @@ await runExtension({{
         );
 
         let empty = manager
-            .invoke("sdk.demo", "empty", "", HashMap::new())
+            .invoke("sdk.demo", "empty", "", HashMap::new(), None)
             .await
             .expect("empty result");
         assert!(empty.message.is_none() && empty.prompt.is_none() && empty.data.is_none());
 
         let error = manager
-            .invoke("sdk.demo", "boom", "", HashMap::new())
+            .invoke("sdk.demo", "boom", "", HashMap::new(), None)
             .await
             .expect_err("boom must fail");
         let message = error.to_string();
@@ -1365,8 +2047,11 @@ setInterval(() => {}, 1000);
         manager.set_enabled("demo", true).expect("enable");
 
         let for_task = std::sync::Arc::clone(&manager);
-        let task =
-            tokio::spawn(async move { for_task.invoke("demo", "run", "", HashMap::new()).await });
+        let task = tokio::spawn(async move {
+            for_task
+                .invoke("demo", "run", "", HashMap::new(), None)
+                .await
+        });
         // 给调用足够时间完成令牌注册并启动子进程，然后禁用。
         tokio::time::sleep(Duration::from_millis(400)).await;
         manager.set_enabled("demo", false).expect("disable");
@@ -1398,7 +2083,8 @@ setInterval(() => {}, 1000);
             .acquire_many_owned(MAX_CONCURRENT_PER_PLUGIN as u32)
             .await
             .unwrap();
-        let mut invocation = std::pin::pin!(manager.invoke("demo", "run", "", HashMap::new()));
+        let mut invocation =
+            std::pin::pin!(manager.invoke("demo", "run", "", HashMap::new(), None));
         assert!(futures::poll!(&mut invocation).is_pending());
         write_file(&plugins.join("demo/bundle.mjs"), b"export {};");
         drop(slots);
@@ -1567,7 +2253,7 @@ console.error("dev build 2");
 console.log(JSON.stringify({ jsonrpc: "2.0", id: request.id, result: { message: "build-two" } }));"#,
         );
         let result = manager
-            .invoke("demo", "run", "", HashMap::new())
+            .invoke("demo", "run", "", HashMap::new(), None)
             .await
             .unwrap();
         assert_eq!(
@@ -1610,5 +2296,165 @@ console.log(JSON.stringify({ jsonrpc: "2.0", id: request.id, result: { message: 
         assert_eq!(listed.len(), 1);
         assert!(listed[0].error.is_some());
         assert!(!listed[0].enabled);
+    }
+
+    #[tokio::test]
+    async fn service_plugin_handles_commands_tools_hooks_and_ui_calls() {
+        let root = TempRoot::new("service");
+        let plugins = root.0.join("plugins");
+        let source = root.0.join("source-svc.demo");
+        write_file(
+            &source.join("plugin.json"),
+            br#"{
+  "apiVersion": 1,
+  "id": "svc.demo",
+  "name": "Service Demo",
+  "version": "1.0.0",
+  "runtime": "service",
+  "commands": [{"id": "run", "title": "Run"}],
+  "tools": [{"name": "svc_echo", "description": "Echo arguments", "parameters": {"type": "object"}}],
+  "agent": {"systemPrompt": "Service prompt", "beforeTurn": true},
+  "panels": [{"id": "main", "title": "Main", "ui": "ui.html", "placement": "workbench"}]
+}"#,
+        );
+        write_file(
+            &source.join("ui.html"),
+            b"<!doctype html><html><body>service ui</body></html>",
+        );
+        write_file(
+            &source.join("bundle.mjs"),
+            br#"import { createInterface } from "node:readline";
+const reader = createInterface({ input: process.stdin, crlfDelay: Infinity });
+reader.on("line", (line) => {
+  if (!line.trim()) return;
+  const request = JSON.parse(line);
+  let result = {};
+  if (request.method === "command/run") {
+    result = { message: `svc:${request.params.command}:${request.params.args}` };
+  } else if (request.method === "tool/call") {
+    result = {
+      content: [{ type: "text", text: JSON.stringify(request.params.arguments) }],
+      details: { sessionId: request.params.sessionId },
+    };
+  } else if (request.method === "hook/beforeTurn") {
+    result = { reminder: `reminder:${request.params.sessionId}` };
+  } else if (request.method === "ui/call") {
+    result = { method: request.params.method };
+  }
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: request.id, result }) + "\n");
+});
+reader.on("close", () => process.exit(0));
+"#,
+        );
+        let manager = PluginManager::new(plugins);
+        let inspected = manager.inspect(source.to_str().unwrap()).unwrap();
+        let digest = inspected.digest.unwrap();
+        let installed = manager.install(source.to_str().unwrap(), &digest).unwrap();
+        assert!(!installed.is_builtin);
+        manager.set_enabled("svc.demo", true).unwrap();
+
+        let result = match manager
+            .invoke("svc.demo", "run", "hi", HashMap::new(), Some("s1".into()))
+            .await
+        {
+            Ok(result) => result,
+            Err(error) => {
+                let message = error.to_string();
+                if message.contains("Node.js 20 or newer") {
+                    eprintln!("skipping service plugin test: Node.js 20+ not available");
+                    return;
+                }
+                panic!("service invoke failed: {message}");
+            }
+        };
+        assert_eq!(result.message.as_deref(), Some("svc:run:hi"));
+
+        let tools = manager.enabled_service_tool_definitions(false);
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].1.name, "svc_echo");
+        assert_eq!(
+            manager.tool_owner("svc_echo", false).as_deref(),
+            Some("svc.demo")
+        );
+        assert!(manager.tool_owner("svc_echo", true).is_none());
+        assert_eq!(manager.plugin_agent_prompt(false), "Service prompt");
+
+        let tool_out = manager
+            .call_tool(
+                "svc.demo",
+                "svc_echo",
+                "s1",
+                "call-1",
+                serde_json::json!({"x": 1}),
+                &CancellationToken::new(),
+            )
+            .await
+            .expect("tool call");
+        assert!(!tool_out.is_error);
+        match &tool_out.content[0] {
+            ToolResultContentPart::Text { text } => assert_eq!(text, "{\"x\":1}"),
+            _ => panic!("expected text tool content"),
+        }
+        assert_eq!(
+            tool_out.details,
+            Some(serde_json::json!({"sessionId": "s1"}))
+        );
+
+        let reminders = manager.before_turn_reminders("s1", true).await;
+        assert_eq!(reminders, vec!["reminder:s1".to_string()]);
+        let ui = manager
+            .ui_call("svc.demo", "s1", "hello", serde_json::json!({"a": 1}))
+            .await
+            .unwrap();
+        assert_eq!(ui, serde_json::json!({"method": "hello"}));
+        let html = manager.load_enabled_ui("svc.demo").unwrap();
+        assert!(html.contains("service ui"));
+        manager.set_enabled("svc.demo", false).unwrap();
+        manager.uninstall("svc.demo").unwrap();
+    }
+
+    #[test]
+    fn embedded_timeline_plugin_installs_and_loads_ui() {
+        let root = TempRoot::new("builtin-timeline");
+        let plugins = root.0.join("plugins");
+        let manager = PluginManager::new(plugins);
+        manager.ensure_builtin_plugins().unwrap();
+        let listed = manager.list().unwrap();
+        let timeline = listed
+            .iter()
+            .find(|plugin| plugin.id == "pragent.timeline")
+            .expect("bundled timeline plugin");
+        assert!(timeline.is_builtin);
+        assert!(timeline.enabled);
+        assert_eq!(timeline.version, "2.0.0");
+        assert_eq!(timeline.runtime, PluginRuntime::Service);
+        assert_eq!(timeline.tools.len(), 6);
+        assert!(timeline.agent.before_turn);
+        assert!(timeline
+            .agent
+            .system_prompt
+            .as_deref()
+            .is_some_and(|text| text.contains("Timeline")));
+        assert_eq!(timeline.panels.len(), 3);
+        assert!(timeline.panels.iter().any(|panel| {
+            panel.id == "timeline"
+                && panel.placement == PluginPanelPlacement::Tasks
+                && panel.ui.as_deref() == Some("ui.html")
+        }));
+        let html = manager.load_enabled_ui("pragent.timeline").unwrap();
+        assert!(html.contains("PRAgent Timeline"));
+        assert!(manager.uninstall("pragent.timeline").is_err());
+
+        // 再次启动不应覆盖用户禁用状态，也不重复改写已匹配的摘要。
+        manager.set_enabled("pragent.timeline", false).unwrap();
+        manager.ensure_builtin_plugins().unwrap();
+        let disabled = manager
+            .list()
+            .unwrap()
+            .into_iter()
+            .find(|plugin| plugin.id == "pragent.timeline")
+            .unwrap();
+        assert!(!disabled.enabled);
+        assert!(disabled.error.is_none());
     }
 }

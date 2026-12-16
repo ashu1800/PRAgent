@@ -142,7 +142,7 @@ export const MainViewSwitcher: React.FC = () => {
           className="flex h-7 min-w-[78px] items-center justify-between gap-1.5 rounded-lg border border-bd-strong bg-surface/75 px-2 text-xs font-medium text-tx-primary transition-colors hover:bg-hover focus-visible:ring-1 focus-visible:ring-accent @min-[840px]:min-w-[92px]"
         >
           <ActiveIcon aria-hidden="true" className="size-3.5 shrink-0 text-accent" strokeWidth={1.65} />
-          {t(`wb.tab.${active}`)}
+          <span className="translate-y-px">{t(`wb.tab.${active}`)}</span>
           <ChevronDown aria-hidden="true" className={`size-3.5 text-tx-tertiary transition-transform ${open ? "rotate-180" : ""}`} />
         </button>
         {open && (

@@ -6,12 +6,16 @@
 
 use serde::Deserialize;
 
-use super::{PluginCommand, PluginField, PluginPanel, PluginPanelAction, PluginPrompt};
+use super::{
+    PluginAgent, PluginCommand, PluginField, PluginPanel, PluginPanelAction, PluginPanelPlacement,
+    PluginPrompt, PluginRuntime, PluginTool, PluginToolScope,
+};
 
 /// 当前支持的清单版本。
 pub(crate) const API_VERSION: u32 = 1;
 
 const MAX_ID_LEN: usize = 64;
+const MAX_TOOL_NAME_LEN: usize = 64;
 const BUILTIN_TIMELINE_PLUGIN_ID: &str = "pragent.timeline";
 const MAX_NAME_CHARS: usize = 120;
 const MAX_VERSION_CHARS: usize = 64;
@@ -23,6 +27,10 @@ const MAX_PANELS: usize = 32;
 const MAX_PANEL_TEXT_BYTES: usize = 64 * 1024;
 const MAX_PANEL_FIELDS: usize = 32;
 const MAX_PANEL_ACTIONS: usize = 32;
+const MAX_TOOLS: usize = 64;
+const MAX_TOOL_DESCRIPTION_CHARS: usize = 4096;
+const MAX_TOOL_PARAMETERS_BYTES: usize = 64 * 1024;
+const MAX_AGENT_PROMPT_BYTES: usize = 64 * 1024;
 
 /// 通过校验的清单，已经转换成对外序列化的扁平结构。
 #[derive(Debug, Clone)]
@@ -35,6 +43,15 @@ pub(crate) struct ValidatedManifest {
     pub commands: Vec<PluginCommand>,
     pub prompts: Vec<PluginPrompt>,
     pub panels: Vec<PluginPanel>,
+    pub runtime: PluginRuntime,
+    pub tools: Vec<PluginTool>,
+    pub agent: PluginAgent,
+}
+
+impl ValidatedManifest {
+    pub(crate) fn requires_ui_file(&self) -> bool {
+        self.panels.iter().any(|panel| panel.ui.is_some())
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -56,6 +73,12 @@ struct RawManifest {
     prompts: Option<Vec<RawPrompt>>,
     #[serde(default)]
     panels: Option<Vec<RawPanel>>,
+    #[serde(default)]
+    runtime: Option<String>,
+    #[serde(default)]
+    tools: Option<Vec<RawTool>>,
+    #[serde(default)]
+    agent: Option<RawAgent>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -91,6 +114,38 @@ struct RawPanel {
     fields: Option<Vec<RawField>>,
     #[serde(default)]
     actions: Option<Vec<RawAction>>,
+    #[serde(default)]
+    ui: Option<String>,
+    #[serde(default)]
+    placement: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawTool {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    parameters: Option<serde_json::Value>,
+    #[serde(default)]
+    mutating: bool,
+    #[serde(default)]
+    scope: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawAgent {
+    #[serde(default)]
+    system_prompt: Option<String>,
+    #[serde(default)]
+    worker_system_prompt: Option<String>,
+    #[serde(default)]
+    before_turn: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -151,6 +206,16 @@ pub(crate) fn parse_manifest(bytes: &[u8]) -> Result<ValidatedManifest, String> 
             }
         }
         None => None,
+    };
+
+    let runtime = match raw.runtime.as_deref().map(str::trim) {
+        None | Some("") | Some("command") => PluginRuntime::Command,
+        Some("service") => PluginRuntime::Service,
+        Some(other) => {
+            return Err(format!(
+                "unsupported plugin runtime `{other}`; expected `command` or `service`"
+            ))
+        }
     };
 
     let raw_commands = raw.commands.unwrap_or_default();
@@ -270,13 +335,130 @@ pub(crate) fn parse_manifest(bytes: &[u8]) -> Result<ValidatedManifest, String> 
             });
         }
 
+        let ui = match panel.ui {
+            Some(value) => {
+                let trimmed = value.trim();
+                if trimmed.is_empty() {
+                    None
+                } else if trimmed != "ui.html" {
+                    return Err(format!(
+                        "panel `{panel_id}` ui must be `ui.html` (got `{trimmed}`)"
+                    ));
+                } else {
+                    Some(trimmed.to_string())
+                }
+            }
+            None => None,
+        };
+        let placement = match panel.placement.as_deref().map(str::trim) {
+            None | Some("") | Some("workbench") => PluginPanelPlacement::Workbench,
+            Some("tasks") => PluginPanelPlacement::Tasks,
+            Some("chat-dock") => PluginPanelPlacement::ChatDock,
+            Some("settings") => PluginPanelPlacement::Settings,
+            Some(other) => {
+                return Err(format!(
+                    "panel `{panel_id}` has unsupported placement `{other}`"
+                ))
+            }
+        };
+
         panels.push(PluginPanel {
             id: panel_id,
             title,
             text,
             fields,
             actions,
+            ui,
+            placement,
         });
+    }
+
+    let raw_tools = raw.tools.unwrap_or_default();
+    if raw_tools.len() > MAX_TOOLS {
+        return Err(format!("plugin declares more than {MAX_TOOLS} tools"));
+    }
+    let mut tools = Vec::with_capacity(raw_tools.len());
+    let mut tool_names = std::collections::HashSet::new();
+    for tool in raw_tools {
+        let tool_name = required_text(tool.name, "tools[].name", MAX_TOOL_NAME_LEN)?;
+        validate_tool_name(&tool_name)?;
+        if is_reserved_tool_name(&tool_name) {
+            return Err(format!("tool name `{tool_name}` is reserved by the host"));
+        }
+        if !tool_names.insert(tool_name.clone()) {
+            return Err(format!("duplicate tool name `{tool_name}`"));
+        }
+        let title = match tool.title {
+            Some(value) => Some(required_text(Some(value), "tools[].title", MAX_NAME_CHARS)?),
+            None => None,
+        };
+        let description = required_text(
+            tool.description,
+            "tools[].description",
+            MAX_TOOL_DESCRIPTION_CHARS,
+        )?;
+        let parameters = tool.parameters.ok_or_else(|| {
+            format!("plugin.json is missing `tools[].parameters` for `{tool_name}`")
+        })?;
+        if !parameters.is_object() {
+            return Err(format!(
+                "tool `{tool_name}` parameters must be a JSON object"
+            ));
+        }
+        let parameters_bytes = parameters.to_string().len();
+        if parameters_bytes > MAX_TOOL_PARAMETERS_BYTES {
+            return Err(format!(
+                "tool `{tool_name}` parameters exceed {MAX_TOOL_PARAMETERS_BYTES} bytes"
+            ));
+        }
+        let scope = match tool.scope.as_deref().map(str::trim) {
+            None | Some("") | Some("root") => PluginToolScope::Root,
+            Some("subagent") => PluginToolScope::Subagent,
+            Some("all") => PluginToolScope::All,
+            Some(other) => {
+                return Err(format!(
+                    "tool `{tool_name}` has unsupported scope `{other}`"
+                ))
+            }
+        };
+        tools.push(PluginTool {
+            name: tool_name,
+            title,
+            description,
+            parameters,
+            mutating: tool.mutating,
+            scope,
+        });
+    }
+
+    let (agent_system_prompt, agent_worker_system_prompt, agent_before_turn) = match raw.agent {
+        Some(agent) => (
+            optional_body(
+                agent.system_prompt,
+                "agent.systemPrompt",
+                MAX_AGENT_PROMPT_BYTES,
+            )?,
+            optional_body(
+                agent.worker_system_prompt,
+                "agent.workerSystemPrompt",
+                MAX_AGENT_PROMPT_BYTES,
+            )?,
+            agent.before_turn,
+        ),
+        None => (None, None, false),
+    };
+    let agent = PluginAgent {
+        system_prompt: agent_system_prompt,
+        worker_system_prompt: agent_worker_system_prompt,
+        before_turn: agent_before_turn,
+    };
+    if runtime == PluginRuntime::Command
+        && (!tools.is_empty()
+            || agent.before_turn
+            || agent.system_prompt.is_some()
+            || agent.worker_system_prompt.is_some())
+    {
+        return Err("tools and agent hooks require `runtime: \"service\"`".to_string());
     }
 
     Ok(ValidatedManifest {
@@ -288,6 +470,9 @@ pub(crate) fn parse_manifest(bytes: &[u8]) -> Result<ValidatedManifest, String> 
         commands,
         prompts,
         panels,
+        runtime,
+        tools,
+        agent,
     })
 }
 
@@ -319,6 +504,77 @@ fn required_body(value: Option<String>, field: &str, max_bytes: usize) -> Result
     }
     reject_controls(&value, field, true)?;
     Ok(value)
+}
+
+fn optional_body(
+    value: Option<String>,
+    field: &str,
+    max_bytes: usize,
+) -> Result<Option<String>, String> {
+    match value {
+        Some(text) if text.trim().is_empty() => Ok(None),
+        Some(text) => {
+            if text.len() > max_bytes {
+                return Err(format!(
+                    "plugin.json field `{field}` exceeds {max_bytes} bytes"
+                ));
+            }
+            reject_controls(&text, field, true)?;
+            Ok(Some(text))
+        }
+        None => Ok(None),
+    }
+}
+
+fn validate_tool_name(name: &str) -> Result<(), String> {
+    let first = name.chars().next().unwrap_or('\0');
+    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
+        return Err(format!(
+            "tool name `{name}` must start with a lowercase ASCII letter or digit"
+        ));
+    }
+    if let Some(bad) = name
+        .chars()
+        .find(|ch| !(ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '_' | '-')))
+    {
+        return Err(format!(
+            "tool name `{name}` contains unsupported character `{bad}`"
+        ));
+    }
+    Ok(())
+}
+
+fn is_reserved_tool_name(name: &str) -> bool {
+    matches!(
+        name,
+        "read"
+            | "write"
+            | "edit"
+            | "bash"
+            | "grep"
+            | "code_navigate"
+            | "find"
+            | "ls"
+            | "web_search"
+            | "web_fetch"
+            | "record_verification"
+            | "ask_user"
+            | "exit_plan_mode"
+            | "get_goal"
+            | "create_goal"
+            | "update_goal"
+            | "subagent"
+            | "subagent_fork"
+            | "list_subagent_models"
+            | "list_agents"
+            | "send_message"
+            | "wait_agent"
+            | "interrupt_agent"
+            | "team_task_create"
+            | "team_task_list"
+            | "team_task_get"
+            | "team_task_update"
+    )
 }
 
 fn reject_controls(value: &str, field: &str, allow_newlines: bool) -> Result<(), String> {

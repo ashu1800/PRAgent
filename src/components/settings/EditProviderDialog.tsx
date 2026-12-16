@@ -111,7 +111,7 @@ export function EditProviderDialog({ providerId, providerName, config, authStatu
         await onSaveKey(apiKey);
         setKeyDraft("");
       }
-      setSaved(true);
+      onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -135,11 +135,8 @@ export function EditProviderDialog({ providerId, providerName, config, authStatu
               {t(hasDraft ? "models.unsavedChanges" : "models.savedChanges")}
             </p>
           )}
-          <button type="button" disabled={saving} onClick={() => void requestClose()} className={PROVIDER_DIALOG_SECONDARY}>
-            {t("models.finishEditing")}
-          </button>
           <button type="button" disabled={saving || invalidHeaders} onClick={() => void saveChanges()} className={PROVIDER_DIALOG_PRIMARY}>
-            {t("models.saveChanges")}
+            {t("models.saveConfig")}
           </button>
         </>
       )}

@@ -249,7 +249,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
 
   async setEnabled(id, enabled) {
     const currentPlugin = get().plugins.find((plugin) => plugin.id === id);
-    if (currentPlugin?.isBuiltin) {
+    if (currentPlugin?.isBuiltin && !currentPlugin.runtime) {
       const plugin = setBuiltinPluginEnabled(id, enabled);
       set((state) => ({
         plugins: upsert(state.plugins, plugin),
@@ -303,7 +303,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
     const current = get().plugins.find((entry) => entry.id === id);
     let result;
     try {
-      result = await pluginApi.invoke(id, command, args, inputs);
+      result = await pluginApi.invoke(id, command, args, inputs, sessionId);
     } catch (e) {
       const plugin = current ?? get().plugins.find((entry) => entry.id === id);
       if (!plugin?.developmentPath) throw e;

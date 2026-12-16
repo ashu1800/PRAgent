@@ -1084,7 +1084,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
             );
           }
         } else if (part.type === "text" && part.text.trim()) {
-          nodes.push(<MarkdownRenderer key={`tx-${idx}`} content={part.text} />);
+          nodes.push(<MarkdownRenderer key={`tx-${idx}`} content={part.text} enableLocalFileMenu />);
         }
       }
     });

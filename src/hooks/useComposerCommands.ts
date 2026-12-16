@@ -2,13 +2,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useSessionStore } from "@/stores/useSessionStore";
-import { useTimelineUiStore } from "@/stores/useTimelineUiStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useAppStore } from "@/stores/useAppStore";
 import { usePurgeStore } from "@/stores/usePurgeStore";
 import { api } from "@/lib/tauri";
-import { BUILTIN_TIMELINE_PLUGIN_ID, isPluginPromptInvocation } from "@/lib/plugins";
+import { BUILTIN_TIMELINE_PLUGIN_ID, isPluginPromptInvocation, pluginApi } from "@/lib/plugins";
 import { usePluginStore } from "@/stores/usePluginStore";
 import {
   computeSessionMetrics,
@@ -80,8 +79,6 @@ export function useComposerCommands({
   const loadSessionList = useSessionStore((s) => s.loadSessionList);
   const renameSession = useSessionStore((s) => s.renameSession);
   const forkFrom = useSessionStore((s) => s.forkFrom);
-  const importTimelineFromPath = useSessionStore((s) => s.importTimelineFromPath);
-  const setTimelineUi = useTimelineUiStore((s) => s.setTimelineUi);
 
   const refreshConfig = useConfigStore((s) => s.refreshConfig);
   const refreshResources = useConfigStore((s) => s.refreshResources);
@@ -504,7 +501,7 @@ export function useComposerCommands({
         const timelinePlugin = usePluginStore
           .getState()
           .plugins.find((plugin) => plugin.id === BUILTIN_TIMELINE_PLUGIN_ID);
-        if (!timelinePlugin?.isBuiltin || !timelinePlugin.enabled) {
+        if (!timelinePlugin?.enabled) {
           flashNotice(t("plugins.timelineDisabled"), true);
           return;
         }
@@ -540,20 +537,47 @@ export function useComposerCommands({
         } else if (useSessionStore.getState().current?.sessionId !== originSessionId) {
           return;
         }
+        const targetSessionId = useSessionStore.getState().current?.sessionId ?? expectedSessionId;
+        if (!targetSessionId) return;
         clearDraftNow();
-        const res = await importTimelineFromPath(
-          relPath,
-          flags.includes("--copy"),
-          flags.includes("--continue")
-        );
-        if (res.treeId) {
-          setTimelineUi({ treeId: res.treeId, tab: "tasks", detail: null });
+        try {
+          const res = (await pluginApi.uiCall(
+            BUILTIN_TIMELINE_PLUGIN_ID,
+            targetSessionId,
+            "importFromPath",
+            {
+              sessionId: targetSessionId,
+              path: relPath,
+              copy: flags.includes("--copy"),
+              shouldContinue: flags.includes("--continue"),
+            }
+          )) as {
+            treeId?: string | null;
+            reused?: boolean;
+            notified?: boolean;
+            promptToSend?: string | null;
+          };
+          if (res.treeId) {
+            await pluginApi
+              .uiCall(BUILTIN_TIMELINE_PLUGIN_ID, targetSessionId, "focusTree", {
+                sessionId: targetSessionId,
+                treeId: res.treeId,
+              })
+              .catch(() => {});
+          }
+          if (res.promptToSend && !res.notified) {
+            await sendPrompt(res.promptToSend, [], "normal");
+          }
+          setActiveMainView("tasks");
+          const msg = res.reused
+            ? t("tl.importReused", { tree: res.treeId ?? "" })
+            : t("tl.importSuccess", { tree: res.treeId ?? "" });
+          flashNotice(
+            flags.includes("--continue") ? `${msg} ${t("tl.importContinue")}` : msg
+          );
+        } catch (err) {
+          flashNotice(err instanceof Error ? err.message : String(err), true);
         }
-        setActiveMainView("tasks");
-        const msg = res.reused
-          ? t("tl.importReused", { tree: res.treeId ?? "" })
-          : t("tl.importSuccess", { tree: res.treeId ?? "" });
-        flashNotice(flags.includes("--continue") ? `${msg} ${t("tl.importContinue")}` : msg);
         return;
       }
       if (raw === "/copy") {

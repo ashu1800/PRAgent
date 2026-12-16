@@ -419,7 +419,7 @@ export const PluginsSettings: React.FC = () => {
 
                 {(plugin.commands?.length ||
                   plugin.prompts?.length ||
-                  plugin.panels?.some((panel) => !panel.builtinPanel)) ? (
+                  plugin.panels?.length) ? (
                   <div className="mt-2.5 flex flex-wrap gap-x-4 gap-y-1 pl-12 text-[11px] text-tx-tertiary">
                     {plugin.commands?.map((command) => (
                       <span key={`command-${command.id}`} className="font-mono">
@@ -431,7 +431,7 @@ export const PluginsSettings: React.FC = () => {
                         /plugin:{plugin.id}:prompt:{prompt.id}
                       </span>
                     ))}
-                    {plugin.panels?.filter((panel) => !panel.builtinPanel).map((panel) => (
+                    {plugin.panels?.map((panel) => (
                       <span key={`panel-${panel.id}`}>
                         {panel.title}
                       </span>

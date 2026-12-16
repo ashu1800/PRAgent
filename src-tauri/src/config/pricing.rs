@@ -196,6 +196,13 @@ const BUILTIN_PRICES: &[BuiltinModelPrice] = &[
         cache_write: 0.0,
     },
     BuiltinModelPrice {
+        id: "gpt-6.3-astra",
+        input: 8.0,
+        output: 40.0,
+        cache_read: 0.4,
+        cache_write: 0.0,
+    },
+    BuiltinModelPrice {
         id: "codex-mini",
         input: 1.5,
         output: 6.0,
@@ -1354,6 +1361,11 @@ mod tests {
             lookup_builtin_model_cost("gpt-6.2-sol").unwrap().input,
             Some(2.0)
         );
+        let gpt63_astra = lookup_builtin_model_cost("gpt-6.3-astra").unwrap();
+        assert_eq!(gpt63_astra.input, Some(8.0));
+        assert_eq!(gpt63_astra.output, Some(40.0));
+        assert_eq!(gpt63_astra.cache_read, Some(0.4));
+        assert_eq!(gpt63_astra.cache_write, Some(0.0));
         assert!(!has_positive_model_cost(&ModelCost {
             input: Some(0.0),
             output: Some(0.0),

@@ -15,6 +15,7 @@ import { appendComposerReference } from "@/lib/composerDraft";
 import { appToast } from "@/lib/toast";
 import type { PluginInfo } from "@/lib/plugins";
 import { Select } from "@/components/ui/Select";
+import { PluginUiPanel } from "./PluginUiPanel";
 
 const DATA_RENDER_LIMIT = 20_000;
 
@@ -323,7 +324,10 @@ export const PluginsTab: React.FC = () => {
                     )}
                   </div>
                   {description && <p className="break-words text-[12.5px] leading-relaxed text-tx-secondary">{description}</p>}
-                  {plugin.isBuiltin && plugin.panels?.some((panel) => panel.builtinPanel === "timeline") && (
+                  {plugin.panels?.some(
+                    (panel) =>
+                      panel.ui === "ui.html" && panel.placement === "tasks"
+                  ) && (
                     <div className="pt-2">
                       <button
                         type="button"
@@ -393,7 +397,20 @@ export const PluginsTab: React.FC = () => {
                   </div>
                 )}
 
-                {plugin.panels?.filter((panel) => !panel.builtinPanel).map((panel) => {
+                {plugin.panels?.map((panel) => {
+                  if (panel.ui === "ui.html") {
+                    if ((panel.placement ?? "workbench") !== "workbench") return null;
+                    return (
+                      <div key={panel.id} className="mt-3">
+                        <PluginUiPanel
+                          plugin={plugin}
+                          panel={panel}
+                          sessionId={sessionId}
+                          defaultHeight={360}
+                        />
+                      </div>
+                    );
+                  }
                   const inputs: Record<string, string> = {};
                   for (const field of panel.fields ?? []) {
                     inputs[field.id] =

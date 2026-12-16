@@ -463,7 +463,7 @@ export const TitleBar: React.FC = () => {
                 aria-haspopup="menu"
                 aria-expanded={titleMenuOpen}
               >
-                <span className="truncate">{displayedTitle}</span>
+                <span className="truncate translate-y-px">{displayedTitle}</span>
                 <ChevronDown className="h-3.5 w-3.5 shrink-0 text-tx-tertiary" />
               </button>
             </Tooltip>

@@ -14,6 +14,7 @@
  */
 
 import { format } from "node:util";
+import { createInterface } from "node:readline";
 
 /** Host/plugin API version accepted by PRAgent's manifest validator. */
 export const PLUGIN_API_VERSION = 1;
@@ -447,4 +448,287 @@ function isPlainObject(value) {
   }
   const prototype = Object.getPrototypeOf(value);
   return prototype === Object.prototype || prototype === null;
+}
+
+/**
+ * 常驻服务插件入口。宿主与插件通过换行分隔的 JSON-RPC 2.0 双向通信：
+ * 宿主调用命令/工具/钩子/UI，插件也可以反向调用宿主提供的会话、LLM、设置与 UI 能力。
+ * stdin 关闭时进程正常退出，生命周期由宿主管理。
+ *
+ * @param {{
+ *   commands?: Record<string, Function>,
+ *   tools?: Record<string, Function>,
+ *   hooks?: { beforeTurn?: Function },
+ *   ui?: { call?: Function },
+ *   events?: { onEvent?: Function },
+ *   fallback?: Function
+ * }} handlers
+ * @returns {Promise<void>}
+ */
+export async function runService(handlers) {
+  if (!isPlainObject(handlers)) {
+    protocolFailure("服务处理器配置无效");
+    return;
+  }
+  const pending = new Map();
+  let nextHostRequestId = 1;
+
+  const writeLineSafe = (value) =>
+    new Promise((resolve, reject) => {
+      let line;
+      try {
+        line = JSON.stringify(value);
+      } catch {
+        reject(new Error("无法编码响应"));
+        return;
+      }
+      if (Buffer.byteLength(line, "utf8") + 1 > 16 * 1024 * 1024) {
+        reject(new Error("响应超过 16 MiB"));
+        return;
+      }
+      process.stdout.write(`${line}\n`, (error) => (error ? reject(error) : resolve()));
+    });
+
+  const callHost = (method, params = {}) => {
+    if (typeof method !== "string" || method.length === 0) {
+      return Promise.reject(new Error("host method 必须是非空字符串"));
+    }
+    const id = nextHostRequestId++;
+    return new Promise((resolve, reject) => {
+      pending.set(id, { resolve, reject });
+      writeLineSafe({ jsonrpc: "2.0", id, method, params }).catch((error) => {
+        pending.delete(id);
+        reject(error);
+      });
+    });
+  };
+
+  const log = makeLogger("log");
+  const warn = makeLogger("warn");
+  const errorLogger = makeLogger("error");
+  const host = createHostApi(callHost);
+  const baseContext = { host, log, warn, error: errorLogger };
+
+  const respond = (id, result) => {
+    void writeLineSafe({ jsonrpc: "2.0", id, result }).catch((error) => errorLogger(error));
+  };
+  const respondError = (id, code, message) => {
+    const safe = String(message ?? "插件执行失败").slice(0, 4096);
+    void writeLineSafe({ jsonrpc: "2.0", id, error: { code, message: safe } }).catch((err) =>
+      errorLogger(err)
+    );
+  };
+
+  const handleHostRequest = async (id, method, params) => {
+    try {
+      if (!isPlainObject(params)) {
+        respondError(id, -32602, "params 必须是对象");
+        return;
+      }
+      if (method === "command/run") {
+        const handler = resolveServiceCommandHandler(handlers, params.command);
+        const context = {
+          ...baseContext,
+          command: params.command,
+          commandId: stripCommandNamespace(params.command),
+          args: typeof params.args === "string" ? params.args : "",
+          inputs: Object.freeze(isPlainObject(params.inputs) ? { ...params.inputs } : {}),
+          sessionId: typeof params.sessionId === "string" ? params.sessionId : undefined
+        };
+        const result = normalizeResult(await handler(context));
+        respond(id, result);
+        return;
+      }
+      if (method === "tool/call") {
+        const tool = typeof params.tool === "string" ? params.tool : "";
+        const handler =
+          (isPlainObject(handlers.tools) && typeof handlers.tools[tool] === "function"
+            ? handlers.tools[tool]
+            : undefined) ??
+          (typeof handlers.tool === "function" ? handlers.tool : undefined) ??
+          (typeof handlers.fallback === "function" ? handlers.fallback : undefined);
+        if (!handler) {
+          respondError(id, -32602, `未知工具 ${tool}`);
+          return;
+        }
+        const result = await handler({
+          ...baseContext,
+          tool,
+          sessionId: typeof params.sessionId === "string" ? params.sessionId : undefined,
+          toolCallId: typeof params.toolCallId === "string" ? params.toolCallId : undefined,
+          arguments: isPlainObject(params.arguments) ? params.arguments : {}
+        });
+        const normalized = result === undefined ? {} : result;
+        if (!isPlainObject(normalized)) {
+          throw new ResultError("工具返回结果必须是对象");
+        }
+        assertJsonValue(normalized, new Set(), 0);
+        respond(id, normalized);
+        return;
+      }
+      if (method === "hook/beforeTurn") {
+        const handler =
+          handlers.hooks && typeof handlers.hooks.beforeTurn === "function"
+            ? handlers.hooks.beforeTurn
+            : typeof handlers.beforeTurn === "function"
+              ? handlers.beforeTurn
+              : undefined;
+        if (!handler) {
+          respond(id, {});
+          return;
+        }
+        const result = await handler({
+          ...baseContext,
+          sessionId: typeof params.sessionId === "string" ? params.sessionId : undefined,
+          includePlanSnapshot: params.includePlanSnapshot === true
+        });
+        const normalized = result === undefined ? {} : result;
+        if (!isPlainObject(normalized)) {
+          throw new ResultError("钩子返回结果必须是对象");
+        }
+        assertJsonValue(normalized, new Set(), 0);
+        respond(id, normalized);
+        return;
+      }
+      if (method === "ui/call") {
+        const handler =
+          handlers.ui && typeof handlers.ui.call === "function"
+            ? handlers.ui.call
+            : typeof handlers.uiCall === "function"
+              ? handlers.uiCall
+              : undefined;
+        if (!handler) {
+          respondError(id, -32602, "插件未实现 ui/call");
+          return;
+        }
+        const result = await handler({
+          ...baseContext,
+          sessionId: typeof params.sessionId === "string" ? params.sessionId : undefined,
+          method: typeof params.method === "string" ? params.method : "",
+          params: isPlainObject(params.params) ? params.params : params.params ?? {}
+        });
+        const normalized = result === undefined ? null : result;
+        assertJsonValue(normalized, new Set(), 0);
+        respond(id, normalized);
+        return;
+      }
+      respondError(id, -32602, `未知方法 ${method}`);
+    } catch (error) {
+      const message =
+        error instanceof CommandError || error instanceof ResultError
+          ? error.message
+          : error instanceof Error
+            ? String(error.message).slice(0, 1000)
+            : "插件执行失败";
+      respondError(id, error instanceof CommandError ? -32602 : -32603, message);
+    }
+  };
+
+  const handleEvent = async (params) => {
+    const handler = handlers.events && typeof handlers.events.onEvent === "function"
+      ? handlers.events.onEvent
+      : typeof handlers.onEvent === "function"
+        ? handlers.onEvent
+        : undefined;
+    if (!handler) return;
+    try {
+      await handler({
+        ...baseContext,
+        event: typeof params.event === "string" ? params.event : "",
+        sessionId: typeof params.sessionId === "string" ? params.sessionId : undefined,
+        payload: params.payload ?? null
+      });
+    } catch (error) {
+      errorLogger("event handler failed:", error instanceof Error ? error.message : error);
+    }
+  };
+
+  const handleLine = async (line) => {
+    let message;
+    try {
+      message = JSON.parse(line);
+    } catch {
+      errorLogger("invalid JSON input");
+      return;
+    }
+    if (!isPlainObject(message) || message.jsonrpc !== "2.0") return;
+    if (typeof message.method === "string") {
+      if (Object.hasOwn(message, "id") && message.id !== undefined && message.id !== null) {
+        void handleHostRequest(message.id, message.method, message.params ?? {});
+      } else {
+        void handleEvent(isPlainObject(message.params) ? message.params : {});
+      }
+      return;
+    }
+    if (Object.hasOwn(message, "id")) {
+      const entry = pending.get(message.id);
+      if (!entry) return;
+      pending.delete(message.id);
+      if (message.error) {
+        entry.reject(new Error(String(message.error.message ?? "宿主调用失败")));
+      } else {
+        entry.resolve(message.result ?? null);
+      }
+    }
+  };
+
+  const reader = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  reader.on("line", (line) => {
+    if (line.trim().length === 0) return;
+    void handleLine(line);
+  });
+  await new Promise((resolve) => reader.on("close", resolve));
+  for (const entry of pending.values()) {
+    entry.reject(new Error("host connection closed"));
+  }
+  pending.clear();
+  process.exitCode = 0;
+}
+
+function resolveServiceCommandHandler(handlers, command) {
+  if (isPlainObject(handlers.commands)) {
+    if (typeof handlers.commands[command] === "function") {
+      return handlers.commands[command];
+    }
+    if (typeof handlers.command === "function") {
+      return handlers.command;
+    }
+    if (typeof handlers.fallback === "function") return handlers.fallback;
+    throw new CommandError("未知命令");
+  }
+  if (typeof handlers.command === "function") return handlers.command;
+  throw new CommandError("未知命令");
+}
+
+function createHostApi(callHost) {
+  return {
+    session: {
+      info: (sessionId) => callHost("session/info", { sessionId }),
+      messages: (sessionId) => callHost("session/messages", { sessionId }),
+      entries: (sessionId) => callHost("session/entries", { sessionId }),
+      pluginLog: (sessionId, key) => callHost("session/plugin-log", { sessionId, key }),
+      pluginAppend: (sessionId, entries) =>
+        callHost("session/plugin-append", { sessionId, entries }),
+      enqueue: (sessionId, text, mode = "steer") =>
+        callHost("session/enqueue", { sessionId, text, mode })
+    },
+    sessions: {
+      loaded: () => callHost("sessions/loaded", {})
+    },
+    llm: {
+      complete: (sessionId, params) => callHost("llm/complete", { sessionId, ...params })
+    },
+    ui: {
+      publish: (panelId, sessionId, payload) =>
+        callHost("ui/publish", { panelId, sessionId, payload })
+    },
+    settings: {
+      get: () => callHost("settings/get", {}),
+      set: (settings) => callHost("settings/set", { settings })
+    },
+    workspace: {
+      readText: (sessionId, path, maxBytes) =>
+        callHost("workspace/read-text", { sessionId, path, maxBytes })
+    }
+  };
 }

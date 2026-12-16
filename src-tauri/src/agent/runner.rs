@@ -464,6 +464,15 @@ pub async fn start_agent_run_with_sink(
         session_id: session_id.clone(),
         run_id: run_id.clone(),
     });
+    if let Some(plugins) = state.plugins() {
+        plugins
+            .notify_event(
+                "run/started",
+                Some(&session_id),
+                serde_json::json!({ "runId": run_id.clone() }),
+            )
+            .await;
+    }
 
     let lease = async {
         let mut mgr = session_arc.lock().await;
@@ -631,6 +640,24 @@ pub async fn start_agent_run_with_sink(
     state
         .run_reports
         .retain_latest(&session_id, recorder.snapshot());
+    if let Some(plugins) = state.plugins() {
+        let payload = match &finished {
+            AgentStreamEvent::RunFinished {
+                run_id,
+                status,
+                error,
+                ..
+            } => serde_json::json!({
+                "runId": run_id,
+                "status": status,
+                "error": error,
+            }),
+            _ => serde_json::json!({}),
+        };
+        plugins
+            .notify_event("run/finished", Some(&session_id), payload)
+            .await;
+    }
     transport.send(finished);
 
     // Run auto-title summarization asynchronously after RunFinished so the UI settles
@@ -1160,7 +1187,8 @@ async fn run_loop(
     let report_route_slot: Arc<tokio::sync::RwLock<Option<ReportRoute>>> =
         Arc::new(tokio::sync::RwLock::new(None));
     let report_cancel = handle.cancel.child_token();
-    let report_task = if options.subagent_meta.is_none() {
+    let legacy_timeline_enabled = false;
+    let report_task = if options.subagent_meta.is_none() && legacy_timeline_enabled {
         let sess_arc = Arc::clone(session_arc);
         let snap_slot = Arc::clone(&report_snapshot_slot);
         let route_slot = Arc::clone(&report_route_slot);
@@ -1257,6 +1285,15 @@ async fn run_loop(
         }
 
         channel.send(AgentStreamEvent::TurnStarted { turn_index });
+        if let Some(plugins) = state.plugins() {
+            plugins
+                .notify_event(
+                    "turn/started",
+                    Some(&session_id),
+                    serde_json::json!({ "turnIndex": turn_index }),
+                )
+                .await;
+        }
         turn_index += 1;
 
         // 1. Load settings, models, auth, and build LLM context (reusing unchanged config snapshots)
@@ -1401,7 +1438,9 @@ async fn run_loop(
             context_build.team_state.is_enabled()
         };
         let tl_cfg = settings.timeline.clone().unwrap_or_default();
-        let timeline_enabled = options.include_timeline_tools && tl_cfg.is_enabled();
+        // Timeline is now provided by the SDK service plugin; keep the legacy host
+        // implementation compiled for old session data, but never activate it here.
+        let timeline_enabled = false;
         let app_locale = turn_config_cache.load_locale(&paths.ui_prefs_path());
         let current_depth = options
             .subagent_meta
@@ -1441,6 +1480,21 @@ async fn run_loop(
             }
             if team_enabled {
                 turn_tools.extend(team_tool_definitions());
+            }
+        }
+        if allow_special_tools {
+            if let Some(plugins) = state.plugins() {
+                for (_, tool) in
+                    plugins.enabled_service_tool_definitions(options.subagent_meta.is_some())
+                {
+                    if !turn_tools.iter().any(|existing| existing.name == tool.name) {
+                        turn_tools.push(crate::llm::ToolDefinition {
+                            name: tool.name,
+                            description: tool.description,
+                            parameters: tool.parameters,
+                        });
+                    }
+                }
             }
         }
 
@@ -1528,6 +1582,15 @@ async fn run_loop(
         if !progress_text.is_empty() {
             system_prompt.push_str("\n\n");
             system_prompt.push_str(&progress_text);
+        }
+        if allow_special_tools {
+            if let Some(plugins) = state.plugins() {
+                let plugin_prompt = plugins.plugin_agent_prompt(options.subagent_meta.is_some());
+                if !plugin_prompt.trim().is_empty() {
+                    system_prompt.push_str("\n\n");
+                    system_prompt.push_str(&plugin_prompt);
+                }
+            }
         }
         if workspace_read_only {
             if let Some(extra) = options
@@ -1679,10 +1742,38 @@ async fn run_loop(
             } else {
                 None
             };
+            let plugin_reminders = if options.subagent_meta.is_none() && allow_special_tools {
+                match state.plugins() {
+                    Some(plugins) => {
+                        plugins
+                            .before_turn_reminders(&session_id, include_plan_snapshot)
+                            .await
+                    }
+                    None => Vec::new(),
+                }
+            } else {
+                Vec::new()
+            };
+            let combined_reminder = {
+                let mut parts = Vec::new();
+                if let Some(reminder) = timeline_reminder
+                    .as_deref()
+                    .filter(|text| !text.trim().is_empty())
+                {
+                    parts.push(reminder.to_string());
+                }
+                for reminder in plugin_reminders {
+                    let trimmed = reminder.trim();
+                    if !trimmed.is_empty() {
+                        parts.push(trimmed.to_string());
+                    }
+                }
+                (!parts.is_empty()).then(|| parts.join("\n\n"))
+            };
             if let Some(reminder) = build_transient_mode_reminder_with_timeline(
                 context_build.plan_mode,
                 context_build.goal_state.as_ref(),
-                timeline_reminder.as_deref(),
+                combined_reminder.as_deref(),
             ) {
                 append_transient_user_reminder(&mut req_messages, reminder);
             }
@@ -2035,6 +2126,18 @@ async fn run_loop(
             provider: assistant_provider,
             model_id: assistant_model_id,
         });
+        if let Some(plugins) = state.plugins() {
+            plugins
+                .notify_event(
+                    "message/end",
+                    Some(&session_id),
+                    serde_json::json!({
+                        "entryId": saved_assistant.id.clone(),
+                        "stopReason": stop_reason,
+                    }),
+                )
+                .await;
+        }
 
         // Progress discipline: every step is recorded so a narration that ends the
         // turn also resets the counter (goal continuation and queued follow-ups
@@ -2690,6 +2793,37 @@ async fn run_loop(
                 }
             } else if matches!(tc_name.as_str(), "get_goal" | "create_goal" | "update_goal") {
                 handle_goal_tool(tc_name, tc_args, session_arc, &settings, channel).await
+            } else if let Some(plugin_id) = state
+                .plugins()
+                .and_then(|plugins| plugins.tool_owner(tc_name, options.subagent_meta.is_some()))
+            {
+                if !allow_special_tools {
+                    Ok(error_tool_output(format!(
+                        "Plugin tool `{tc_name}` is unavailable in this request."
+                    )))
+                } else {
+                    match state.plugins() {
+                        Some(plugins) => match plugins
+                            .call_tool(
+                                &plugin_id,
+                                tc_name,
+                                &session_id,
+                                tc_id,
+                                tc_args.clone(),
+                                &handle.cancel,
+                            )
+                            .await
+                        {
+                            Ok(output) => Ok(ToolExecutionOutput {
+                                content: output.content,
+                                is_error: output.is_error,
+                                details: output.details,
+                            }),
+                            Err(error) => Ok(error_tool_output(error.to_string())),
+                        },
+                        None => Ok(error_tool_output("Plugin runtime is unavailable.".into())),
+                    }
+                }
             } else if is_timeline_tool_name(tc_name) {
                 if options.subagent_meta.is_some() {
                     Ok(error_tool_output(

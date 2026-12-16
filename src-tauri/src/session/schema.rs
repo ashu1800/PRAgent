@@ -321,6 +321,13 @@ pub enum SessionPayload {
         #[serde(rename = "finishedAt")]
         finished_at: i64,
     },
+    /// 通用插件持久化数据：键值由插件自行解释，随会话 JSONL 保存。
+    PluginData {
+        #[serde(rename = "pluginId")]
+        plugin_id: String,
+        key: String,
+        data: serde_json::Value,
+    },
     TimelineTreeUpdate {
         #[serde(rename = "callId")]
         call_id: String,

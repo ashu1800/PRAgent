@@ -270,6 +270,44 @@ test("preserves a large attached image across draft save and reload", async ({ p
 });
 
 
+test("compresses an oversized image before it is persisted and restores it after reload", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  await expect(page.getByRole("button", { name: "修复 formatDuration", exact: true })).toBeVisible();
+  const input = page.locator('input[type=file][accept*="image/png"]');
+  await input.setInputFiles({
+    name: "oversized-draft.png",
+    mimeType: "image/png",
+    buffer: Buffer.concat([
+      Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgQIAF6JXvgAAAABJRU5ErkJggg==", "base64"),
+      Buffer.alloc(1_600_000, 0x41),
+    ]),
+  });
+  const image = page.getByAltText("oversized-draft.png", { exact: true });
+  await expect(image).toBeVisible();
+  await expect
+    .poll(() => page.evaluate(() => {
+      const payload = JSON.parse(localStorage.getItem("pragent-drafts-v1") ?? "{}");
+      return Object.values(payload.drafts ?? {}).reduce((max: number, draft: any) =>
+        Math.max(max, draft.images?.[0]?.data.length ?? 0), 0);
+    }))
+    .toBeLessThan(100_000);
+  await expect.poll(() => image.evaluate((img: HTMLImageElement) => [img.naturalWidth, img.naturalHeight]))
+    .toEqual([1, 1]);
+
+  await saveCurrentDraft(page);
+  await expect(image).toHaveCount(0);
+  await page.reload();
+  await draftShelfTrigger(page).click();
+  const imageDraft = draftShelfPanel(page).getByRole("button", { name: /1 张图片|Images: 1/ });
+  await expect(imageDraft).toBeVisible();
+  await imageDraft.click();
+  const restoredImage = page.getByAltText("oversized-draft.png", { exact: true });
+  await expect(restoredImage).toBeVisible();
+  await expect.poll(() => restoredImage.evaluate((img: HTMLImageElement) => [img.naturalWidth, img.naturalHeight]))
+    .toEqual([1, 1]);
+});
+
+
 test("restores an image-only draft after reload", async ({ page }) => {
   await page.goto("/?scenario=session");
   // 附件会绑定会话 ID；等 mock 会话加载完成再附加，避免被当成已过期的加载。

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
   AtSign,
@@ -146,7 +146,44 @@ export const Composer: React.FC<ComposerProps> = ({
   const commandMenuRef = useRef<HTMLDivElement>(null);
   const plusMenuRef = useRef<HTMLDivElement>(null);
   const permMenuRef = useRef<HTMLDivElement>(null);
+  const bottomBarRef = useRef<HTMLDivElement>(null);
+  const leftControlsRef = useRef<HTMLDivElement>(null);
+  const rightControlsRef = useRef<HTMLDivElement>(null);
+  const [metricsAvailableWidth, setMetricsAvailableWidth] = useState<number | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
+
+  useLayoutEffect(() => {
+    const bar = bottomBarRef.current;
+    const left = leftControlsRef.current;
+    const right = rightControlsRef.current;
+    if (!hasSession || !bar || !left || !right) {
+      setMetricsAvailableWidth(null);
+      return;
+    }
+    const measure = () => {
+      const barRect = bar.getBoundingClientRect();
+      const leftRect = left.getBoundingClientRect();
+      const rightRect = right.getBoundingClientRect();
+      const center = barRect.left + barRect.width / 2;
+      const clearance = 8;
+      const half = Math.max(
+        0,
+        Math.min(center - leftRect.right - clearance, rightRect.left - clearance - center)
+      );
+      const width = Math.max(0, Math.floor(half * 2));
+      setMetricsAvailableWidth((prev) => (prev === width ? prev : width));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", measure);
+      return () => window.removeEventListener("resize", measure);
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(bar);
+    observer.observe(left);
+    observer.observe(right);
+    return () => observer.disconnect();
+  }, [hasSession]);
 
   useEffect(() => {
     return () => {
@@ -1004,11 +1041,12 @@ export const Composer: React.FC<ComposerProps> = ({
 
           {/* Integrated Bottom Controls Bar */}
           <div
-            className={`flex items-center justify-between gap-2 text-[12px] ${
+            ref={bottomBarRef}
+            className={`relative flex items-center justify-between gap-2 text-[12px] ${
               isInline ? "px-2.5 pb-2 pt-0.5" : "px-3 pb-2.5 pt-1"
             }`}
           >
-            <div className="relative flex items-center gap-1.5 shrink-0 min-w-0">
+            <div ref={leftControlsRef} className="relative flex items-center gap-1.5 shrink-0 min-w-0">
               {attachTriggerBtn}
               <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-bd-divider shrink-0" />
               <div ref={permMenuRef} className="relative inline-flex shrink-0">
@@ -1029,7 +1067,7 @@ export const Composer: React.FC<ComposerProps> = ({
                         ? "accent"
                         : undefined
                   }
-                  className="pragent-composer-pill inline-flex h-7 items-center gap-1.5 px-2.5 text-[11.5px] font-medium leading-none cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+                  className="pragent-composer-pill inline-flex h-7 items-center gap-1.5 px-2.5 text-[11.5px] font-medium leading-4 cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
                 >
                   {permissionMode === "readOnly" ? (
                     <Shield className="w-3.5 h-3.5 shrink-0" strokeWidth={1.6} />
@@ -1156,6 +1194,8 @@ export const Composer: React.FC<ComposerProps> = ({
 
             {hasSession && (
               <ComposerMetricsBar
+                className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2"
+                style={metricsAvailableWidth === null ? undefined : { width: metricsAvailableWidth }}
                 contextStats={contextStats}
                 model={displayModelObj}
                 unlistedModelId={hasSelectedProvider ? activeModelId?.trim() || undefined : undefined}
@@ -1172,7 +1212,7 @@ export const Composer: React.FC<ComposerProps> = ({
               />
             )}
 
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div ref={rightControlsRef} className="flex items-center gap-1.5 shrink-0">
               {(hasSession || cwd) && (
                 <ModelEffortSelector
                   key={projectCwd || "__none__"}

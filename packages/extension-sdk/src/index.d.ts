@@ -132,4 +132,181 @@ export interface PluginManifest {
   commands?: PluginManifestCommand[];
   prompts?: PluginManifestPrompt[];
   panels?: PluginManifestPanel[];
+  runtime?: "command" | "service";
+  tools?: PluginManifestTool[];
+  agent?: PluginManifestAgent;
 }
+
+export interface PluginManifestTool {
+  name: string;
+  title?: string;
+  description: string;
+  parameters: Record<string, JsonValue>;
+  mutating?: boolean;
+  scope?: "root" | "subagent" | "all";
+}
+
+export interface PluginManifestAgent {
+  systemPrompt?: string;
+  workerSystemPrompt?: string;
+  beforeTurn?: boolean;
+}
+
+export type PluginPanelPlacement = "workbench" | "tasks" | "chat-dock" | "settings";
+
+export interface PluginManifestPanel {
+  id: string;
+  title: string;
+  text?: string;
+  fields?: PluginManifestPanelField[];
+  actions?: PluginManifestPanelAction[];
+  ui?: "ui.html";
+  placement?: PluginPanelPlacement;
+}
+
+/** 宿主向插件暴露的会话 API。 */
+export interface ServiceHostSessionApi {
+  info(sessionId: string): Promise<{
+    sessionId: string;
+    cwd: string;
+    createdAt: string;
+    createdAtMs: number;
+    name: string | null;
+    activeProvider: string;
+    activeModelId: string;
+    thinkingLevel: string;
+    planMode: boolean;
+    isRunning: boolean;
+  }>;
+  messages(sessionId: string): Promise<{
+    sessionId: string;
+    cwd: string;
+    createdAtMs: number;
+    messages: JsonValue[];
+    activeProvider: string;
+    activeModelId: string;
+    thinkingLevel: string;
+    planMode: boolean;
+    estimatedTokens: number;
+  }>;
+  entries(sessionId: string): Promise<{
+    entries: Array<{ entryId: string; timestamp: string; timestampMs: number; payload: JsonValue }>;
+  }>;
+  pluginLog(sessionId: string, key?: string): Promise<{
+    entries: Array<{ entryId: string; timestamp: string; timestampMs: number; key: string; data: JsonValue }>;
+  }>;
+  pluginAppend(
+    sessionId: string,
+    entries: Array<{ key: string; data: JsonValue }>
+  ): Promise<{
+    entries: Array<{ entryId: string; timestamp: string; timestampMs: number; key: string; data: JsonValue }>;
+  }>;
+  enqueue(sessionId: string, text: string, mode?: "steer" | "followUp"): Promise<{ accepted: boolean }>;
+}
+
+export interface ServiceHostApi {
+  session: ServiceHostSessionApi;
+  sessions: {
+    loaded(): Promise<{ sessions: Array<{ sessionId: string; isRunning: boolean }> }>;
+  };
+  llm: {
+    complete(
+      sessionId: string,
+      params: {
+        systemPrompt: string;
+        messages: JsonValue[];
+        maxTokens?: number;
+        thinkingLevel?: string;
+        purpose?: string;
+      }
+    ): Promise<{
+      text: string;
+      usage: JsonValue | null;
+      provider: string;
+      modelId: string;
+    }>;
+  };
+  ui: {
+    publish(panelId: string, sessionId: string, payload: JsonValue): Promise<{ ok: boolean }>;
+  };
+  settings: {
+    get(): Promise<{ settings: Record<string, JsonValue> }>;
+    set(settings: Record<string, JsonValue>): Promise<{ settings: Record<string, JsonValue> }>;
+  };
+  workspace: {
+    readText(
+      sessionId: string,
+      path: string,
+      maxBytes?: number
+    ): Promise<{ path: string; text: string }>;
+  };
+}
+
+export interface ServiceBaseContext {
+  host: ServiceHostApi;
+  log(...args: unknown[]): void;
+  warn(...args: unknown[]): void;
+  error(...args: unknown[]): void;
+}
+
+export interface ServiceCommandContext extends ServiceBaseContext, ExtensionContext {
+  host: ServiceHostApi;
+  sessionId?: string;
+}
+
+export interface ServiceToolResult {
+  content?: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }>;
+  text?: string;
+  isError?: boolean;
+  details?: JsonValue;
+}
+
+export interface ServiceToolContext extends ServiceBaseContext {
+  tool: string;
+  sessionId?: string;
+  toolCallId?: string;
+  arguments: Record<string, JsonValue>;
+}
+
+export interface ServiceHookContext extends ServiceBaseContext {
+  sessionId?: string;
+  includePlanSnapshot: boolean;
+}
+
+export interface ServiceUiContext extends ServiceBaseContext {
+  sessionId?: string;
+  method: string;
+  params: JsonValue;
+}
+
+export interface ServiceEventContext extends ServiceBaseContext {
+  event: string;
+  sessionId?: string;
+  payload: JsonValue;
+}
+
+export interface ServiceHandlers {
+  commands?: Record<string, (context: ServiceCommandContext) => ExtensionResult | void | Promise<ExtensionResult | void>>;
+  command?: (context: ServiceCommandContext) => ExtensionResult | void | Promise<ExtensionResult | void>;
+  fallback?: (context: ServiceCommandContext) => ExtensionResult | void | Promise<ExtensionResult | void>;
+  tools?: Record<string, (context: ServiceToolContext) => ServiceToolResult | void | Promise<ServiceToolResult | void>>;
+  tool?: (context: ServiceToolContext) => ServiceToolResult | void | Promise<ServiceToolResult | void>;
+  hooks?: {
+    beforeTurn?: (context: ServiceHookContext) => { reminder?: string } | void | Promise<{ reminder?: string } | void>;
+  };
+  beforeTurn?: (context: ServiceHookContext) => { reminder?: string } | void | Promise<{ reminder?: string } | void>;
+  ui?: {
+    call?: (context: ServiceUiContext) => JsonValue | void | Promise<JsonValue | void>;
+  };
+  uiCall?: (context: ServiceUiContext) => JsonValue | void | Promise<JsonValue | void>;
+  events?: {
+    onEvent?: (context: ServiceEventContext) => void | Promise<void>;
+  };
+  onEvent?: (context: ServiceEventContext) => void | Promise<void>;
+}
+
+/**
+ * 常驻服务插件入口：stdin 关闭前持续处理宿主请求、事件与插件反向调用。
+ * 与 `runExtension` 的一次性命令模型互补。
+ */
+export function runService(handlers: ServiceHandlers): Promise<void>;

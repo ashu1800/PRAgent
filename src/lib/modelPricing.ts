@@ -41,6 +41,7 @@ const BUILTIN_PRICES: readonly BuiltinModelRate[] = [
   { id: "gpt-5.4-pro", input: 30.0, output: 180.0, cacheRead: 0, cacheWrite: 0 },
   { id: "gpt-6.2-sol", input: 2.0, output: 10.0, cacheRead: 0.1, cacheWrite: 0 },
   { id: "gpt-6.2-astra", input: 8.0, output: 40.0, cacheRead: 0.4, cacheWrite: 0 },
+  { id: "gpt-6.3-astra", input: 8.0, output: 40.0, cacheRead: 0.4, cacheWrite: 0 },
   { id: "codex-mini", input: 1.5, output: 6.0, cacheRead: 0.375, cacheWrite: 0 },
   { id: "o1", input: 15.0, output: 60.0, cacheRead: 7.5, cacheWrite: 0 },
   { id: "o1-pro", input: 150.0, output: 600.0, cacheRead: 0, cacheWrite: 0 },

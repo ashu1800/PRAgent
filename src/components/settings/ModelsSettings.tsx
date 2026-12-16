@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
 import { appConfirm } from "@/components/ui/AppDialog";
 import { ToggleSwitch } from "@/components/ui/FormControls";
+import { isMotionReduced } from "@/lib/motion";
 import { ProviderIcon } from "@/components/ui/ProviderIcon";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { AddProviderDialog } from "./AddProviderDialog";
@@ -39,8 +40,61 @@ export function ModelsSettings() {
 
   const [dialog, setDialog] = useState<ProviderDialogState>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const pendingFlipRef = useRef<{ tops: Map<string, number>; toggledId: string } | null>(null);
+  const runningFlipAnimationsRef = useRef<Map<string, Animation>>(new Map());
   const editing = dialog?.kind === "edit" ? providers.find((provider) => provider.id === dialog.id) : undefined;
   const closeDialog = () => setDialog(null);
+
+  const captureProviderTops = () => {
+    const tops = new Map<string, number>();
+    listRef.current?.querySelectorAll<HTMLElement>("[data-provider-card]").forEach((el) => {
+      const id = el.dataset.providerCard;
+      if (id) tops.set(id, el.getBoundingClientRect().top);
+    });
+    return tops;
+  };
+
+  const clearProviderFlipAnimations = () => {
+    for (const animation of runningFlipAnimationsRef.current.values()) animation.cancel();
+    runningFlipAnimationsRef.current.clear();
+  };
+
+  useLayoutEffect(() => {
+    const pending = pendingFlipRef.current;
+    if (!pending) return;
+    pendingFlipRef.current = null;
+    if (isMotionReduced()) return;
+
+    listRef.current?.querySelectorAll<HTMLElement>("[data-provider-card]").forEach((el) => {
+      const id = el.dataset.providerCard;
+      const oldTop = id ? pending.tops.get(id) : undefined;
+      if (!id || oldTop === undefined || typeof el.animate !== "function") return;
+      const delta = oldTop - el.getBoundingClientRect().top;
+      if (Math.abs(delta) < 1) return;
+
+      el.style.zIndex = id === pending.toggledId ? "2" : "1";
+      const animation = el.animate(
+        [{ transform: `translateY(${delta}px)` }, { transform: "translateY(0)" }],
+        { duration: 280, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+      );
+      const cleanup = () => {
+        el.style.zIndex = "";
+        runningFlipAnimationsRef.current.delete(id);
+      };
+      animation.addEventListener("finish", cleanup, { once: true });
+      animation.addEventListener("cancel", cleanup, { once: true });
+      runningFlipAnimationsRef.current.set(id, animation);
+    });
+  });
+
+  useEffect(
+    () => () => {
+      for (const animation of runningFlipAnimationsRef.current.values()) animation.cancel();
+      runningFlipAnimationsRef.current.clear();
+    },
+    [],
+  );
 
   const createProvider = async (config: ProviderConfig) => {
     setActionError(null);
@@ -106,7 +160,7 @@ export function ModelsSettings() {
         </div>
       )}
 
-      <div className="space-y-3">
+      <div ref={listRef} className="space-y-3">
         {providers.map((provider) => (
           <ProviderCard
             key={provider.id}
@@ -118,9 +172,12 @@ export function ModelsSettings() {
             onDelete={() => handleDeleteProvider(provider)}
             onToggleEnabled={async (enabled) => {
               setActionError(null);
+              clearProviderFlipAnimations();
+              pendingFlipRef.current = { tops: captureProviderTops(), toggledId: provider.id };
               try {
                 await updateProvider(provider.id, { disabled: !enabled });
               } catch (err) {
+                pendingFlipRef.current = null;
                 setActionError(err instanceof Error ? err.message : String(err));
               }
             }}
@@ -200,7 +257,10 @@ function ProviderCard({ providerId, providerName, config, authStatus, onEdit, on
   })();
 
   return (
-    <div className="rounded-[14px] border-[0.5px] border-bd-subtle bg-surface/65 overflow-hidden dsw-shadow-card">
+    <div
+      data-provider-card={providerId}
+      className="relative rounded-[14px] border-[0.5px] border-bd-subtle bg-surface/65 overflow-hidden dsw-shadow-card"
+    >
       <div className="flex items-center justify-between gap-3 px-4 py-3">
         <div className="flex items-center gap-2.5 min-w-0">
           <ProviderIcon

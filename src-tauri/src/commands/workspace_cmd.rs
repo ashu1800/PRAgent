@@ -16,6 +16,27 @@ use crate::workspace::{
     FileTreeNode,
 };
 
+fn existing_absolute_path(path: &str) -> AppResult<PathBuf> {
+    let target = PathBuf::from(path);
+    if !target.is_absolute() {
+        return Err(AppError::InvalidArg(format!(
+            "Path must be absolute: {path}"
+        )));
+    }
+    if !target.exists() {
+        return Err(AppError::NotFound(format!("Path not found: {path}")));
+    }
+    Ok(target)
+}
+
+fn existing_absolute_file(path: &str) -> AppResult<PathBuf> {
+    let target = existing_absolute_path(path)?;
+    if !target.is_file() {
+        return Err(AppError::InvalidArg(format!("Not a file: {path}")));
+    }
+    Ok(target)
+}
+
 #[tauri::command]
 pub async fn workspace_pick_directory(app: tauri::AppHandle) -> AppResult<Option<String>> {
     let picked = tokio::task::spawn_blocking(move || app.dialog().file().blocking_pick_folder())
@@ -70,6 +91,38 @@ pub async fn workspace_open_dir(app: tauri::AppHandle, path: String) -> AppResul
     app.opener()
         .open_path(dir.to_string_lossy(), None::<&str>)
         .map_err(|e| AppError::InvalidArg(format!("Failed to open {path}: {e}")))
+}
+
+/// Open an existing file with the operating system's default application.
+#[tauri::command]
+pub async fn workspace_open_file(app: tauri::AppHandle, path: String) -> AppResult<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let target = existing_absolute_file(&path)?;
+    app.opener()
+        .open_path(target.to_string_lossy(), None::<&str>)
+        .map_err(|e| AppError::InvalidArg(format!("Failed to open {path}: {e}")))
+}
+
+/// Open an existing file in the default browser through its file:// URL.
+#[tauri::command]
+pub async fn workspace_open_file_in_browser(app: tauri::AppHandle, path: String) -> AppResult<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let target = existing_absolute_file(&path)?;
+    let url = url::Url::from_file_path(&target)
+        .map_err(|_| AppError::InvalidArg(format!("Invalid file path: {path}")))?;
+    app.opener()
+        .open_url(url.as_str(), None::<&str>)
+        .map_err(|e| AppError::InvalidArg(format!("Failed to open {path}: {e}")))
+}
+
+/// Reveal an existing file in the operating system's file manager.
+#[tauri::command]
+pub async fn workspace_reveal_path(app: tauri::AppHandle, path: String) -> AppResult<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let target = existing_absolute_path(&path)?;
+    app.opener()
+        .reveal_item_in_dir(&target)
+        .map_err(|e| AppError::InvalidArg(format!("Failed to reveal {path}: {e}")))
 }
 
 #[tauri::command]

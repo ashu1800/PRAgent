@@ -111,6 +111,8 @@ export interface ComposerMetricsBarProps {
   thinkingOptions?: ThinkingOption[];
   suppressed?: boolean;
   dismissSignal?: number;
+  className?: string;
+  style?: React.CSSProperties;
   onPopoverOpenChange?: (open: boolean) => void;
 }
 
@@ -123,6 +125,8 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
     thinkingOptions,
     suppressed = false,
     dismissSignal = 0,
+    className,
+    style,
     onPopoverOpenChange,
   }) => {
     const linearEntries = useSessionStore((s) => s.current?.linearEntries);
@@ -352,7 +356,8 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
       <div
         data-composer-metrics="true"
         data-metrics-layout={layout}
-        className="relative min-w-0 flex-1 text-[11px] text-tx-tertiary select-none"
+        style={style}
+        className={`min-w-0 text-[11px] text-tx-tertiary select-none${className ? ` ${className}` : ""}`}
       >
         {/* Off-screen natural width probes for deterministic priority collapse */}
         <div aria-hidden="true" className="dsw-metrics-measure">
@@ -364,7 +369,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
           </div>
         </div>
 
-        <div ref={availableRef} className="flex min-w-0 items-center justify-end pr-0.5">
+        <div ref={availableRef} className="flex min-w-0 items-center justify-center pr-0.5">
           <div
             className="inline-flex shrink-0"
             onMouseEnter={() => {
@@ -397,7 +402,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
             onMouseEnter={popover.show}
             onMouseLeave={popover.scheduleHide}
             onClick={(e) => e.stopPropagation()}
-            className="pragent-animate-popover absolute bottom-full right-0 z-40 mb-2.5 flex w-[448px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-[calc(var(--ui-radius-popover)+4px)] border-[0.5px] border-bd-strong bg-elevated text-[11.5px] leading-5 dsw-shadow-popover"
+            className="pragent-animate-popover absolute bottom-full left-1/2 z-40 mb-2.5 flex w-[448px] -translate-x-1/2 max-w-[calc(100vw-2rem)] overflow-hidden rounded-[calc(var(--ui-radius-popover)+4px)] border-[0.5px] border-bd-strong bg-elevated text-[11.5px] leading-5 dsw-shadow-popover"
           >
             {/* Left test-tube gauge column */}
             {contextStats && (

@@ -431,3 +431,126 @@ npm run pack:dry    # npm pack --dry-run，检查发布内容
 | 命令面板触发后参数为空 | 设计如此：命令面板不传参数，`args === ""` 且 `inputs === {}`。需要结构化输入时请提供面板或检查 `args` 的非空分支。 |
 | `prompt` 没被发送 | 命令结果中的 `prompt` 设计如此：只作为预览/草稿追加到输入框，需用户显式发送。manifest 的 `prompts[]` 则在用户提交对应斜杠命令时正常作为用户消息发送。 |
 | 找不到外部命令 | 子进程环境是最小白名单，不应依赖 `PATH`；使用 Node 内置 API 或绝对路径/自包含实现。 |
+
+---
+
+## 11. 服务插件、Agent 能力与富 UI（`runtime: "service"`）
+
+一次性命令插件适合短小的用户触发操作。需要常驻状态、订阅运行事件、向模型注册工具或提供完整交互界面的扩展，应在 `plugin.json` 中声明 `"runtime": "service"`。服务插件仍由本地 `bundle.mjs`（外加可选 `ui.html`）组成，安装、摘要校验、默认禁用与开发链接规则与第 1 节一致。
+
+### 11.1 清单扩展字段
+
+```json
+{
+  "apiVersion": 1,
+  "id": "example.advanced",
+  "name": "Advanced",
+  "version": "1.0.0",
+  "runtime": "service",
+  "tools": [
+    {
+      "name": "example_ping",
+      "title": "Ping",
+      "description": "Demo tool registered with the agent.",
+      "parameters": { "type": "object", "properties": {}, "additionalProperties": false },
+      "scope": "root",
+      "mutating": false
+    }
+  ],
+  "agent": {
+    "systemPrompt": "Extra instructions for the root agent.",
+    "workerSystemPrompt": "Extra instructions for delegated agents.",
+    "beforeTurn": true
+  },
+  "panels": [
+    { "id": "main", "title": "Main", "ui": "ui.html", "placement": "workbench" },
+    { "id": "dock", "title": "Dock", "ui": "ui.html", "placement": "chat-dock" },
+    { "id": "settings", "title": "Settings", "ui": "ui.html", "placement": "settings" }
+  ]
+}
+```
+
+- `runtime`：`command`（缺省，一次性调用）或 `service`。声明 `tools`、`agent` 时需要 `service`。
+- `tools[]`：≤64 项，`name` 仅允许小写 ASCII、数字、`_`、`-`，不得与宿主内置工具冲突；`parameters` 是 JSON Schema 对象（≤64 KiB）；`scope` 为 `root`（缺省）、`subagent` 或 `all`。
+- `agent`：`systemPrompt` / `workerSystemPrompt` 追加到对应系统提示（各 ≤64 KiB）；`beforeTurn: true` 时每回合向插件请求动态提醒。
+- `panels[].ui`：目前仅支持固定文件名 `ui.html`；面板不再只渲染表单 schema，而是加载沙箱 iframe。`placement`：`workbench`（缺省，插件工作台）、`tasks`（任务面板）、`chat-dock`（聊天底部 Dock）、`settings`（设置页）。安装时宿主会复制 `ui.html` 并把它计入摘要；`ui.html` ≤2 MiB。
+
+### 11.2 常驻进程与双向协议
+
+宿主为每个已启用的服务插件懒启动一个常驻 Node 子进程（Node ≥20），通过**换行分隔的 JSON-RPC 2.0**双向通信。stdout 只用于协议，stderr 用于诊断；单行上限 16 MiB。禁停/卸载/退出时宿主终止进程树。
+
+宿主 → 插件请求：
+
+| method | params | 返回 |
+| --- | --- | --- |
+| `command/run` | `{command, args, inputs, sessionId?}` | `{message?, prompt?, data?}` |
+| `tool/call` | `{tool, sessionId, toolCallId, arguments}` | `{content?: [{type:"text",text}], text?, isError?, details?}` |
+| `hook/beforeTurn` | `{sessionId, includePlanSnapshot}` | `{reminder?}` |
+| `ui/call` | `{sessionId, method, params}` | 任意可序列化 JSON |
+| `event/notify`（通知，无 id） | `{event, sessionId?, payload}` | 无响应 |
+
+插件 → 宿主请求：
+
+- `session/info`、`session/messages`、`session/entries`、`sessions/loaded`
+- `session/plugin-log`、`session/plugin-append`（通用插件会话数据，随会话 JSONL 保存为 `plugin_data`）
+- `session/enqueue`（向运行中会话入队 steer/followUp 文本）
+- `llm/complete`（使用当前会话模型完成一次文本调用并记录 auxiliary usage）
+- `ui/publish`（向指定面板发布状态并推送前端）
+- `settings/get`、`settings/set`（插件私有 JSON 设置）
+- `workspace/read-text`（会话工作区边界内的只读文本读取）
+
+### 11.3 SDK `runService`
+
+```js
+import { runService } from "@pragent/extension-sdk";
+
+await runService({
+  commands: {
+    async ping({ args }) { return { message: `pong ${args}` }; }
+  },
+  tools: {
+    async example_ping({ arguments: args, sessionId, host }) {
+      const info = await host.session.info(sessionId);
+      return { text: `cwd=${info.cwd}`, details: { ok: true } };
+    }
+  },
+  hooks: {
+    async beforeTurn({ sessionId, includePlanSnapshot }) {
+      return { reminder: "Check the task tree before finishing." };
+    }
+  },
+  ui: {
+    async call({ sessionId, method, params, host }) {
+      if (method === "getState") return { sessionId, view: {}, settings: {} };
+      return {};
+    }
+  },
+  events: {
+    async onEvent({ event, sessionId, payload }) {
+      // 宿主会在 run/turn/message 生命周期转发运行事件
+    }
+  }
+});
+```
+
+`context.host` 提供 `session`、`sessions`、`llm`、`ui`、`settings`、`workspace` 命名空间；处理器抛错时宿主收到 JSON-RPC error，`stdout` 仍只由 SDK 写出。与一次性插件不同，服务插件进程在 stdin 关闭前常驻，可持有内存状态和定时器，但必须在退出时清理定时器/句柄。
+
+### 11.4 插件 UI 桥接与沙箱
+
+宿主通过自定义协议 `pragent-plugin` 加载已启用插件的 `ui.html`；iframe 带 `sandbox="allow-scripts allow-forms allow-downloads"`（禁止 same-origin），响应头 CSP 禁止外部网络与脚本资源。UI 与宿主父容器通过 `postMessage` 通信：
+
+iframe → parent：
+
+- `{type:"pragent:ready"}`：初始化后发送一次
+- `{type:"pragent:resize", height}`：上报内容高度
+- `{type:"pragent:rpc", id, method, params}`：请求宿主，parent 回 `{type:"pragent:rpc-result", id, result}` 或 `{type:"pragent:rpc-error", id, error}`
+- `{type:"pragent:error", message}`：可选错误提示
+
+parent → iframe：
+
+- `{type:"pragent:init", pluginId, panelId, placement, sessionId, locale, theme, resolvedTheme, hasSession, isRunning, cwd, activeMainView}`
+- `{type:"pragent:state", payload}`：插件后端 `ui.publish` 的状态推送
+
+宿主 bridge RPC：`plugin.call`（转发到插件后端 `ui/call`）、`session.sendPrompt`、`shell.setMainView`、`shell.openSettings`、`shell.toast`、`host.getInit`。插件 UI 不能直接访问 Tauri IPC，所有副作用经宿主父容器转发。
+
+内置的时间线插件（`pragent.timeline`）即使用服务运行时、`ui.html` 和本节全部能力实现；旧会话中的 `timeline_*` JSONL 条目可由 `session/entries` 回放兼容。

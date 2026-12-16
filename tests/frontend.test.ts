@@ -98,10 +98,12 @@ import { wheelTargetsNestedScroller } from "../src/lib/scroll.ts";
 import { bytesToBase64, parseImageDataUrl } from "../src/lib/imageData.ts";
 import {
   HERO_DRAFT_KEY,
+  MAX_IMAGE_BASE64_CHARS,
   parsePersistedDrafts,
   serializeDrafts,
   writePersistedDrafts,
 } from "../src/lib/draftPersistence.ts";
+import { DraftShelfError, useDraftShelf } from "../src/stores/useDraftShelf.ts";
 import {
   appendQueuedInputToDraft,
   assignDraftToNewSession,
@@ -220,6 +222,7 @@ import {
   fileLineRange,
   stripFileLocationSuffix,
 } from "../src/lib/filePresentation.ts";
+import { resolveLocalFileAbsolutePath } from "../src/lib/localFileLinks.ts";
 import {
   buildHeatmapGrid,
   buildModelChartData,
@@ -425,15 +428,14 @@ describe("draft persistence", () => {
         older: { text: "older", images: [image("image-old")] },
       }, { newest: 2, older: 1 }, 3);
       assert.equal(ok, false);
-      assert.equal(writes.length, 3);
+      assert.equal(writes.length, 1);
       assert.equal(Object.keys(JSON.parse(writes[0]).drafts).length, 2);
-      assert.equal(Object.keys(JSON.parse(writes[2]).drafts).length, 2);
     } finally {
       delete (globalThis as Record<string, unknown>).window;
     }
   });
 
-  it("saves eligible text when an image exceeds the budget and reports degradation", () => {
+  it("keeps a large image that fits the draft budget", () => {
     let stored = "";
     const fakeStorage = {
       getItem: () => null,
@@ -442,18 +444,102 @@ describe("draft persistence", () => {
     };
     (globalThis as Record<string, unknown>).window = { localStorage: fakeStorage };
     try {
+      const imageData = "x".repeat(2_000_001);
       const ok = writePersistedDrafts(
-        { newest: { text: "keep me", images: [image("x".repeat(2_000_001))] }, other: { text: "other session", images: [] } },
+        { newest: { text: "keep me", images: [image(imageData)] }, other: { text: "other session", images: [] } },
+        { newest: 2, other: 1 },
+        3,
+      );
+      assert.equal(ok, true);
+      const persisted = parsePersistedDrafts(stored);
+      assert.equal(persisted.newest.text, "keep me");
+      assert.equal(persisted.newest.images.length, 1);
+      assert.equal(persisted.newest.images[0].data.length, imageData.length);
+      assert.equal(persisted.other.text, "other session");
+    } finally {
+      delete (globalThis as Record<string, unknown>).window;
+    }
+  });
+
+  it("preserves the previous snapshot when an image exceeds the draft budget", () => {
+    const previous = JSON.stringify({
+      version: 1,
+      drafts: { saved: { text: "already saved", images: [image("old")], updatedAt: 1 } },
+    });
+    const writes: string[] = [];
+    const fakeStorage = {
+      getItem: () => previous,
+      removeItem: () => assert.fail("must not delete existing persisted drafts"),
+      setItem: (_key: string, value: string) => { writes.push(value); },
+    };
+    (globalThis as Record<string, unknown>).window = { localStorage: fakeStorage };
+    try {
+      const ok = writePersistedDrafts(
+        {
+          newest: { text: "keep me", images: [image("x".repeat(MAX_IMAGE_BASE64_CHARS + 1))] },
+          other: { text: "other session", images: [] },
+        },
         { newest: 2, other: 1 },
         3,
       );
       assert.equal(ok, false);
-      assert.deepEqual(parsePersistedDrafts(stored), {
-        newest: { text: "keep me", images: [] },
-        other: { text: "other session", images: [] },
-      });
+      assert.equal(writes.length, 0);
+      assert.equal(fakeStorage.getItem(), previous);
     } finally {
       delete (globalThis as Record<string, unknown>).window;
+    }
+  });
+});
+
+describe("saved draft shelf", () => {
+  it("keeps every draft image and preserves the shelf when storage fails", () => {
+    const originalStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    const values = new Map<string, string>();
+    let failWrites = false;
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: {
+        getItem: (key: string) => values.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          if (failWrites) throw new Error("QuotaExceededError");
+          values.set(key, value);
+        },
+        removeItem: (key: string) => { values.delete(key); },
+      },
+    });
+    try {
+      useDraftShelf.getState().clear("scope");
+      useDraftShelf.getState().save("scope", {
+        text: "",
+        images: [{ data: "A".repeat(3_000_000), mimeType: "image/png", name: "first.png" }],
+      });
+      useDraftShelf.getState().save("scope", {
+        text: "second",
+        images: [{ data: "B".repeat(2_500_000), mimeType: "image/png", name: "second.png" }],
+      });
+      let drafts = useDraftShelf.getState().drafts;
+      assert.equal(drafts.length, 2);
+      assert.equal(drafts[0].images[0].data.length, 2_500_000);
+      assert.equal(drafts[1].images[0].data.length, 3_000_000);
+
+      failWrites = true;
+      assert.throws(
+        () => useDraftShelf.getState().save("scope", { text: "third", images: [] }),
+        DraftShelfError
+      );
+      drafts = useDraftShelf.getState().drafts;
+      assert.equal(drafts.length, 2);
+      assert.equal(drafts[0].text, "second");
+      const persisted = JSON.parse(values.get("pragent-saved-drafts-v1:scope") ?? "[]") as Array<{
+        images: Array<{ data: string }>;
+      }>;
+      assert.equal(persisted.length, 2);
+      assert.equal(persisted[0].images[0].data.length, 2_500_000);
+      assert.equal(persisted[1].images[0].data.length, 3_000_000);
+    } finally {
+      if (originalStorage) Object.defineProperty(globalThis, "localStorage", originalStorage);
+      else delete (globalThis as { localStorage?: Storage }).localStorage;
+      useDraftShelf.setState({ drafts: [], scope: "__hero__" });
     }
   });
 });
@@ -1410,7 +1496,7 @@ describe("session rename events", () => {
 });
 
 describe("built-in timeline plugin host", () => {
-  it("registers a host-rendered timeline panel and persists its enabled state", () => {
+  it("registers SDK timeline panels and persists its enabled state", () => {
     const originalStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
     const values = new Map<string, string>();
     Object.defineProperty(globalThis, "localStorage", {
@@ -1424,7 +1510,9 @@ describe("built-in timeline plugin host", () => {
       const plugin = listBuiltinPlugins().find((item) => item.id === BUILTIN_TIMELINE_PLUGIN_ID);
       assert.ok(plugin);
       assert.equal(plugin.isBuiltin, true);
-      assert.equal(plugin.panels?.[0]?.builtinPanel, "timeline");
+      assert.equal(plugin.runtime, "service");
+      assert.equal(plugin.panels?.[0]?.ui, "ui.html");
+      assert.equal(plugin.panels?.[0]?.placement, "tasks");
       assert.equal(setBuiltinPluginEnabled(BUILTIN_TIMELINE_PLUGIN_ID, false).enabled, false);
       assert.equal(listBuiltinPlugins().find((item) => item.id === BUILTIN_TIMELINE_PLUGIN_ID)?.enabled, false);
       assert.equal(setBuiltinPluginEnabled(BUILTIN_TIMELINE_PLUGIN_ID, true).enabled, true);
@@ -3399,6 +3487,28 @@ describe("filePresentation", () => {
   });
 });
 
+describe("localFileLinks", () => {
+  it("resolves relative, absolute, file URL, and line-suffixed hrefs to absolute paths", () => {
+    assert.equal(
+      resolveLocalFileAbsolutePath("docs/report.html#L10-L20", "/home/demo/project"),
+      "/home/demo/project/docs/report.html"
+    );
+    assert.equal(
+      resolveLocalFileAbsolutePath("./docs/../docs/guide.md", String.raw`E:\demo\project`),
+      String.raw`E:\demo\project\docs\guide.md`
+    );
+    assert.equal(
+      resolveLocalFileAbsolutePath("file:///E:/demo/project/report.html", "/ignored"),
+      String.raw`E:\demo\project\report.html`
+    );
+    assert.equal(
+      resolveLocalFileAbsolutePath("file://nas/share/a.html", null),
+      String.raw`\\nas\share\a.html`
+    );
+    assert.equal(resolveLocalFileAbsolutePath("docs/note.md", null), null);
+  });
+});
+
 describe("usageStats", () => {
   it("formats token magnitudes cleanly across zh-CN and en locales", () => {
     assert.equal(formatUsageTokens(4_190_000_000, "zh-CN"), "41.9 亿");
@@ -3788,6 +3898,12 @@ describe("modelPricing", () => {
     assert.deepEqual(lookupBuiltinModelCost("deepseek-v4.2-flash"), v41Flash);
     assert.equal(lookupBuiltinModelCost("glm-5.4")?.input, 1.2);
     assert.equal(lookupBuiltinModelCost("gpt-6.2-sol")?.input, 2.0);
+    const gpt63Astra = lookupBuiltinModelCost("gpt-6.3-astra");
+    assert.ok(gpt63Astra);
+    assert.equal(gpt63Astra.input, 8.0);
+    assert.equal(gpt63Astra.output, 40.0);
+    assert.equal(gpt63Astra.cacheRead, 0.4);
+    assert.equal(gpt63Astra.cacheWrite, 0);
   });
 
   it("summarizes SessionPanel metrics with latest-turn cache hit rate and zero-cost fallback", () => {

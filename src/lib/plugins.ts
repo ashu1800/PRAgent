@@ -28,14 +28,32 @@ export interface PluginPanelActionInfo {
   label: string;
 }
 
+export type PluginRuntime = "command" | "service";
+export type PluginPanelPlacement = "workbench" | "tasks" | "chat-dock" | "settings";
+
+export interface PluginToolInfo {
+  name: string;
+  title?: string;
+  description: string;
+  parameters: Record<string, unknown>;
+  mutating?: boolean;
+  scope?: "root" | "subagent" | "all";
+}
+
+export interface PluginAgentInfo {
+  systemPrompt?: string;
+  workerSystemPrompt?: string;
+  beforeTurn?: boolean;
+}
+
 export interface PluginPanelInfo {
   id: string;
   title: string;
   text?: string;
   fields?: PluginPanelFieldInfo[];
   actions: PluginPanelActionInfo[];
-  /** Host-rendered panel supplied by a first-party plugin. */
-  builtinPanel?: "timeline";
+  ui?: string;
+  placement?: PluginPanelPlacement;
 }
 
 export interface PluginManifest {
@@ -47,11 +65,14 @@ export interface PluginManifest {
   commands?: PluginCommandInfo[];
   prompts?: PluginPromptInfo[];
   panels?: PluginPanelInfo[];
+  runtime?: PluginRuntime;
+  tools?: PluginToolInfo[];
+  agent?: PluginAgentInfo;
 }
 
 /** Manifest fields flattened into the inventory record returned by the host. */
 export interface PluginInfo extends PluginManifest {
-  /** First-party panels are rendered by the host and have no Node bundle. */
+  /** First-party plugins ship with the app and cannot be uninstalled. */
   isBuiltin?: boolean;
   /** An installation predating the built-in plugin reused its reserved ID. */
   legacyBuiltinIdConflict?: boolean;
@@ -70,11 +91,16 @@ export const BUILTIN_PLUGINS: PluginInfo[] = [
     apiVersion: 1,
     id: BUILTIN_TIMELINE_PLUGIN_ID,
     name: "Timeline",
-    version: "1.0.0",
-    description: "PRAgent's built-in task trees, annotations, and progress reports.",
+    version: "2.0.0",
+    description: "PRAgent's task trees, annotations, and progress reports SDK plugin.",
+    runtime: "service",
     isBuiltin: true,
     enabled: true,
-    panels: [{ id: "timeline", title: "Timeline", actions: [], builtinPanel: "timeline" }],
+    panels: [
+      { id: "timeline", title: "Timeline", actions: [], placement: "tasks", ui: "ui.html" },
+      { id: "dock", title: "Task dock", actions: [], placement: "chat-dock", ui: "ui.html" },
+      { id: "settings", title: "Timeline settings", actions: [], placement: "settings", ui: "ui.html" },
+    ],
   },
 ];
 
@@ -102,10 +128,11 @@ export function listBuiltinPlugins(): PluginInfo[] {
 }
 
 export function mergeBuiltinPlugins(inventory: PluginInfo[]): PluginInfo[] {
-  const legacyConflict = inventory.find((plugin) => plugin.id === BUILTIN_TIMELINE_PLUGIN_ID);
-  if (legacyConflict) {
+  const existing = inventory.find((plugin) => plugin.id === BUILTIN_TIMELINE_PLUGIN_ID);
+  if (existing) {
+    if (existing.isBuiltin) return inventory;
     return [
-      { ...legacyConflict, legacyBuiltinIdConflict: true },
+      { ...existing, legacyBuiltinIdConflict: true },
       ...inventory.filter((plugin) => plugin.id !== BUILTIN_TIMELINE_PLUGIN_ID),
     ];
   }
@@ -183,8 +210,20 @@ export const pluginApi = {
     id: string,
     command: string,
     args: string,
-    inputs: Record<string, string>
+    inputs: Record<string, string>,
+    sessionId?: string
   ): Promise<PluginInvokeResult> {
-    return invoke<PluginInvokeResult>("plugin_invoke", { id, command, args, inputs });
+    return invoke<PluginInvokeResult>("plugin_invoke", { id, command, args, inputs, sessionId });
+  },
+  uiState(pluginId: string, panelId: string, sessionId?: string): Promise<unknown> {
+    return invoke<unknown>("plugin_ui_state", { pluginId, panelId, sessionId });
+  },
+  uiCall(
+    pluginId: string,
+    sessionId: string,
+    method: string,
+    params: unknown
+  ): Promise<unknown> {
+    return invoke<unknown>("plugin_ui_call", { pluginId, sessionId, method, params });
   },
 };

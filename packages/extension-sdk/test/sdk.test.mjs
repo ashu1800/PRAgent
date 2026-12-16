@@ -196,6 +196,101 @@ describe("@pragent/extension-sdk wire contract", () => {
   });
 });
 
+describe("@pragent/extension-sdk service mode", () => {
+  const fixture = path.join(here, "fixtures", "service-plugin.mjs");
+
+  function spawnService() {
+    const child = spawn(process.execPath, [fixture], {
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true
+    });
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdin.on("error", () => {});
+    const lines = [];
+    const waiters = [];
+    let buffer = "";
+    child.stdout.on("data", (chunk) => {
+      buffer += chunk;
+      let index;
+      while ((index = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, index);
+        buffer = buffer.slice(index + 1);
+        if (!line.trim()) continue;
+        const parsed = JSON.parse(line);
+        const waiter = waiters.shift();
+        if (waiter) waiter(parsed);
+        else lines.push(parsed);
+      }
+    });
+    const nextMessage = () =>
+      new Promise((resolve, reject) => {
+        if (lines.length > 0) {
+          resolve(lines.shift());
+          return;
+        }
+        const timer = setTimeout(() => reject(new Error("timed out waiting for service message")), 5000);
+        waiters.push((message) => {
+          clearTimeout(timer);
+          resolve(message);
+        });
+      });
+    const send = (message) => child.stdin.write(`${JSON.stringify(message)}\n`);
+    return { child, nextMessage, send };
+  }
+
+  it("dispatches tools, hooks, ui calls, and reverse host calls", async () => {
+    const service = spawnService();
+    try {
+      service.send({ jsonrpc: "2.0", id: 1, method: "command/run", params: { command: "ping", args: "x", inputs: {} } });
+      const ping = await service.nextMessage();
+      assert.equal(ping.id, 1);
+      assert.deepEqual(ping.result, { message: "pong:x" });
+
+      service.send({ jsonrpc: "2.0", id: 2, method: "hook/beforeTurn", params: { sessionId: "s1", includePlanSnapshot: true } });
+      const hook = await service.nextMessage();
+      assert.equal(hook.id, 2);
+      assert.deepEqual(hook.result, { reminder: "turn:s1:true" });
+
+      service.send({ jsonrpc: "2.0", id: 3, method: "ui/call", params: { sessionId: "s1", method: "echo", params: { a: 1 } } });
+      const ui = await service.nextMessage();
+      assert.equal(ui.id, 3);
+      assert.deepEqual(ui.result, { method: "echo", params: { a: 1 } });
+
+      service.send({ jsonrpc: "2.0", id: 4, method: "tool/call", params: { tool: "echo", sessionId: "s1", arguments: { n: 2 } } });
+      const hostCall = await service.nextMessage();
+      assert.equal(hostCall.method, "session/info");
+      assert.deepEqual(hostCall.params, { sessionId: "s1" });
+      service.send({ jsonrpc: "2.0", id: hostCall.id, result: { sessionId: "s1", cwd: "/w" } });
+      const tool = await service.nextMessage();
+      assert.equal(tool.id, 4);
+      assert.deepEqual(JSON.parse(tool.result.content[0].text), {
+        args: { n: 2 },
+        sessionId: "s1",
+        info: { sessionId: "s1", cwd: "/w" }
+      });
+      assert.deepEqual(tool.result.details, { ok: true });
+    } finally {
+      service.child.stdin.end();
+      service.child.kill();
+    }
+  });
+
+  it("returns a JSON-RPC error for unknown service methods", async () => {
+    const service = spawnService();
+    try {
+      service.send({ jsonrpc: "2.0", id: 7, method: "missing/method", params: {} });
+      const response = await service.nextMessage();
+      assert.equal(response.id, 7);
+      assert.equal(response.error.code, -32602);
+      assert.match(response.error.message, /未知方法/);
+    } finally {
+      service.child.stdin.end();
+      service.child.kill();
+    }
+  });
+});
+
 describe("@pragent/extension-sdk protocol failures", () => {
   const payload = JSON.stringify(request({ command: "greet", args: "", inputs: {} }));
   const invalidCases = [

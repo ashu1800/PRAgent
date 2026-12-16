@@ -1290,6 +1290,10 @@ async fn run_oneshot_with_lease(
     };
 
     let state = Arc::new(AppRuntimeState::new());
+    let _plugin_manager = crate::plugins::attach_default_plugin_runtime(
+        &state,
+        run_opts.agent_dir_override.as_deref(),
+    );
     let session_arc = Arc::new(tokio::sync::Mutex::new(mgr));
     state
         .sessions
@@ -1704,6 +1708,10 @@ where
     }
 
     let state = Arc::new(AppRuntimeState::new());
+    let _plugin_manager = crate::plugins::attach_default_plugin_runtime(
+        &state,
+        run_opts.agent_dir_override.as_deref(),
+    );
     let mut current_session_id = initial_mgr.header.id.clone();
     state.sessions.insert(
         current_session_id.clone(),

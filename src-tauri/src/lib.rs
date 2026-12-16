@@ -33,6 +33,7 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
     config::logging::init_logging();
 
     let runtime_state = Arc::new(AppRuntimeState::new());
+    let plugin_manager = plugins::attach_default_plugin_runtime(&runtime_state, None);
     if let Some(opts) = startup {
         runtime_state.set_startup_options(opts);
     }
@@ -61,10 +62,41 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
         .manage(workspace::remote::RemoteWorkspaceManager::default())
         .manage(tray::TrayExitState(exit_requested))
         .manage(commands::updater_cmd::PendingUpdateStore::default())
-        .manage(Arc::new(plugins::PluginManager::new(
-            config::paths::PiPaths::resolve().plugins_dir(),
-        )))
-        .setup(|app| {
+        .manage(Arc::clone(&plugin_manager))
+        .register_uri_scheme_protocol("pragent-plugin", move |ctx, request| {
+            let plugin_id = request
+                .uri()
+                .path()
+                .trim_start_matches('/')
+                .split('/')
+                .next()
+                .unwrap_or("")
+                .to_string();
+            let result = ctx
+                .app_handle()
+                .try_state::<Arc<plugins::PluginManager>>()
+                .ok_or_else(|| "plugin manager is unavailable".to_string())
+                .and_then(|manager| manager.load_enabled_ui(&plugin_id).map_err(|error| error.to_string()));
+            match result {
+                Ok(html) => tauri::http::Response::builder()
+                    .status(200)
+                    .header("Content-Type", "text/html; charset=utf-8")
+                    .header("Cache-Control", "no-store")
+                    .header(
+                        "Content-Security-Policy",
+                        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none';",
+                    )
+                    .body(html.into_bytes())
+                    .unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
+                Err(error) => tauri::http::Response::builder()
+                    .status(404)
+                    .header("Content-Type", "text/plain; charset=utf-8")
+                    .body(error.into_bytes())
+                    .unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
+            }
+        })
+        .setup(move |app| {
+            plugin_manager.set_app_handle(app.handle().clone());
             tray::setup_tray(app.handle())?;
             Ok(())
         })
@@ -170,6 +202,8 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             commands::plugins_cmd::plugin_set_enabled,
             commands::plugins_cmd::plugin_uninstall,
             commands::plugins_cmd::plugin_invoke,
+            commands::plugins_cmd::plugin_ui_state,
+            commands::plugins_cmd::plugin_ui_call,
             commands::instructions_cmd::instructions_get_overview,
             commands::instructions_cmd::instructions_save_global_file,
             commands::instructions_cmd::instructions_delete_global_file,
@@ -201,6 +235,9 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             commands::workspace_cmd::workspace_list_tree,
             commands::workspace_cmd::workspace_search_files,
             commands::workspace_cmd::workspace_open_dir,
+            commands::workspace_cmd::workspace_open_file,
+            commands::workspace_cmd::workspace_open_file_in_browser,
+            commands::workspace_cmd::workspace_reveal_path,
             commands::workspace_cmd::workspace_detect_ides,
             commands::workspace_cmd::workspace_open_in_ide,
             commands::workspace_cmd::workspace_read_file_preview,

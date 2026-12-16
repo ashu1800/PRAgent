@@ -907,15 +907,13 @@ test("reasoning levels hide redundant API values and save explicit mappings", as
     .getByRole("listbox", { name: "档位 2" })
     .getByRole("option", { name: "medium", exact: true })
     .click();
-  await editor.getByRole("button", { name: "保存更改" }).click();
-  await expect(editor.getByText("✓ 已保存")).toBeVisible();
+  await editor.getByRole("button", { name: "保存配置", exact: true }).click();
+  await expect(editor).toHaveCount(0);
   expect(await savedLevels()).toEqual([
     { level: "low", apiValue: "balanced" },
     { level: "medium", apiValue: "medium" },
   ]);
 
-  await editor.getByRole("button", { name: "完成", exact: true }).click();
-  await expect(editor).toBeHidden();
   await openModel();
   await expect(lowApi).toContainText("→ balanced");
   await expect(editor.getByRole("button", { name: "medium 的 API 参数值" })).toHaveText("API");
@@ -923,8 +921,8 @@ test("reasoning levels hide redundant API values and save explicit mappings", as
   await apiValue.fill("");
   await lowApi.click();
   await expect(lowApi).toHaveText("API");
-  await editor.getByRole("button", { name: "保存更改" }).click();
-  await expect(editor.getByText("✓ 已保存")).toBeVisible();
+  await editor.getByRole("button", { name: "保存配置", exact: true }).click();
+  await expect(editor).toHaveCount(0);
   expect((await savedLevels())?.[0]).toEqual({ level: "low", apiValue: "low" });
 });
 
@@ -1447,10 +1445,8 @@ test("reasoning slider keeps xhigh and max as distinct selectable stops when bot
   await editor.getByRole("button", { name: /添加下一档（max）/ }).click();
   await expect(editor.getByRole("combobox", { name: "档位 4" })).toHaveAttribute("data-value", "max");
 
-  await editor.getByRole("button", { name: "保存更改" }).click();
-  await expect(editor.getByText("✓ 已保存")).toBeVisible();
-  await editor.getByRole("button", { name: "完成", exact: true }).click();
-  await expect(editor).toBeHidden();
+  await editor.getByRole("button", { name: "保存配置", exact: true }).click();
+  await expect(editor).toHaveCount(0);
   await settings.getByRole("button", { name: "关闭", exact: true }).click();
   await expect(settings).toBeHidden();
 

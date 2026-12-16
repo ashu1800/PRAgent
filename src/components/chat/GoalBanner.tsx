@@ -12,7 +12,9 @@ export interface GoalBannerProps {
 
 export const GoalBanner: React.FC<GoalBannerProps> = ({ docked = false }) => {
   const sessionId = useSessionStore((s) => s.current?.sessionId);
-  const goal = useSessionStore((s) => s.current?.goalState ?? null);
+  const storedGoal = useSessionStore((s) => s.current?.goalState ?? null);
+  // Completed goals dismiss their banner automatically; the objective stays persisted in the session.
+  const goal = storedGoal?.phase === "complete" ? null : storedGoal;
   const draftGoalObjective = useSessionStore((s) => s.draftGoalObjective);
   const isRunning = useSessionStore((s) => s.isRunning);
   const runGoalAction = useSessionStore((s) => s.runGoalAction);

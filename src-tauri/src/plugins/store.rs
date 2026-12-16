@@ -18,12 +18,16 @@ pub(crate) const MANIFEST_MAX_BYTES: u64 = 256 * 1024;
 pub(crate) const BUNDLE_MAX_BYTES: u64 = 8 * 1024 * 1024;
 /// 持久化状态文件的大小上限。
 pub(crate) const STATE_MAX_BYTES: u64 = 1024 * 1024;
-/// 固定入口文件名；安装时只复制这个文件与 `plugin.json`。
+/// 固定入口文件名；安装时只复制这个文件与 `plugin.json`（以及可选的 `ui.html`）。
 pub(crate) const BUNDLE_FILE_NAME: &str = "bundle.mjs";
 pub(crate) const MANIFEST_FILE_NAME: &str = "plugin.json";
+pub(crate) const UI_FILE_NAME: &str = "ui.html";
 pub(crate) const STATE_FILE_NAME: &str = "state.json";
 
+pub(crate) const UI_MAX_BYTES: u64 = 2 * 1024 * 1024;
+
 const DIGEST_DOMAIN: &[u8] = b"pragent-plugin-files-v1\0";
+const DIGEST_DOMAIN_UI: &[u8] = b"pragent-plugin-files-v2\0";
 
 /// 调用/列表只需要清单与摘要，不应把最大 8 MiB 的 bundle 保留在内存里。
 #[derive(Debug, Clone)]
@@ -40,9 +44,10 @@ pub(crate) struct PluginFiles {
     pub digest: String,
     pub manifest_bytes: Vec<u8>,
     pub bundle_bytes: Vec<u8>,
+    pub ui_bytes: Option<Vec<u8>>,
 }
 
-/// 从一个目录加载并校验 `plugin.json` + `bundle.mjs`，同时计算同字节摘要。
+/// 从一个目录加载并校验 `plugin.json` + `bundle.mjs`（及所需 `ui.html`），同时计算同字节摘要。
 pub(crate) fn load_plugin_dir(dir: &Path) -> Result<PluginFiles, String> {
     ensure_plain_directory(dir, "plugin directory")?;
     let manifest_path = dir.join(MANIFEST_FILE_NAME);
@@ -51,12 +56,22 @@ pub(crate) fn load_plugin_dir(dir: &Path) -> Result<PluginFiles, String> {
         read_regular_file_capped(&manifest_path, MANIFEST_MAX_BYTES, "plugin.json")?;
     let bundle_bytes = read_regular_file_capped(&bundle_path, BUNDLE_MAX_BYTES, BUNDLE_FILE_NAME)?;
     let manifest = parse_manifest(&manifest_bytes)?;
-    let digest = compute_files_digest(&manifest_bytes, &bundle_bytes);
+    let ui_bytes = if manifest.requires_ui_file() {
+        Some(read_regular_file_capped(
+            &dir.join(UI_FILE_NAME),
+            UI_MAX_BYTES,
+            UI_FILE_NAME,
+        )?)
+    } else {
+        None
+    };
+    let digest = compute_files_digest_with_ui(&manifest_bytes, &bundle_bytes, ui_bytes.as_deref());
     Ok(PluginFiles {
         manifest,
         digest,
         manifest_bytes,
         bundle_bytes,
+        ui_bytes,
     })
 }
 
@@ -67,10 +82,12 @@ pub(crate) fn load_plugin_meta(dir: &Path) -> Result<PluginMeta, String> {
     let manifest_bytes =
         read_regular_file_capped(&manifest_path, MANIFEST_MAX_BYTES, "plugin.json")?;
     let manifest = parse_manifest(&manifest_bytes)?;
+    let ui_path = manifest.requires_ui_file().then(|| dir.join(UI_FILE_NAME));
     let digest = compute_bundle_digest(
         &manifest_bytes,
         &dir.join(BUNDLE_FILE_NAME),
         BUNDLE_MAX_BYTES,
+        ui_path.as_deref(),
     )?;
     Ok(PluginMeta {
         manifest,
@@ -78,6 +95,10 @@ pub(crate) fn load_plugin_meta(dir: &Path) -> Result<PluginMeta, String> {
         dir: dir.to_path_buf(),
         manifest_path,
     })
+}
+
+pub(crate) fn load_ui_file(dir: &Path) -> Result<Vec<u8>, String> {
+    read_regular_file_capped(&dir.join(UI_FILE_NAME), UI_MAX_BYTES, UI_FILE_NAME)
 }
 
 /// 校验用户给出的安装源：必须是真实目录（拒绝符号链接/reparse point），返回规范化路径。
@@ -190,9 +211,13 @@ pub(super) fn open_regular_file_capped(
     Ok((file, metadata.len()))
 }
 
-fn digest_hasher(manifest: &[u8]) -> Sha256 {
+fn digest_hasher(manifest: &[u8], with_ui: bool) -> Sha256 {
     let mut hasher = Sha256::new();
-    hasher.update(DIGEST_DOMAIN);
+    hasher.update(if with_ui {
+        DIGEST_DOMAIN_UI
+    } else {
+        DIGEST_DOMAIN
+    });
     hasher.update((manifest.len() as u64).to_be_bytes());
     hasher.update(manifest);
     hasher
@@ -210,11 +235,53 @@ fn finalize_digest(hasher: Sha256) -> String {
 }
 
 /// 对 `plugin.json` 与 `bundle.mjs` 的原始字节做 SHA-256，包含长度前缀避免拼接歧义。
+#[cfg(test)]
 pub(crate) fn compute_files_digest(manifest: &[u8], bundle: &[u8]) -> String {
-    let mut hasher = digest_hasher(manifest);
+    compute_files_digest_with_ui(manifest, bundle, None)
+}
+
+pub(crate) fn compute_files_digest_with_ui(
+    manifest: &[u8],
+    bundle: &[u8],
+    ui: Option<&[u8]>,
+) -> String {
+    let mut hasher = digest_hasher(manifest, ui.is_some());
     hasher.update((bundle.len() as u64).to_be_bytes());
     hasher.update(bundle);
+    if let Some(ui) = ui {
+        hasher.update((ui.len() as u64).to_be_bytes());
+        hasher.update(ui);
+    }
     finalize_digest(hasher)
+}
+
+fn hash_file_into(
+    hasher: &mut Sha256,
+    path: &Path,
+    max_bytes: u64,
+    label: &str,
+) -> Result<(), String> {
+    let (mut file, expected_len) = open_regular_file_capped(path, max_bytes, label)?;
+    hasher.update(expected_len.to_be_bytes());
+    let mut chunk = [0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let read = file
+            .read(&mut chunk)
+            .map_err(|error| format!("failed to read {label}: {error}"))?;
+        if read == 0 {
+            break;
+        }
+        total = total.saturating_add(read as u64);
+        if total > expected_len {
+            return Err(format!("{label} changed while being read"));
+        }
+        hasher.update(&chunk[..read]);
+    }
+    if total != expected_len {
+        return Err(format!("{label} changed while being read"));
+    }
+    Ok(())
 }
 
 /// 只对 bundle 做流式读取/摘要，避免在排队等待并发配额时保留最大 8 MiB 缓冲。
@@ -222,28 +289,12 @@ fn compute_bundle_digest(
     manifest: &[u8],
     bundle_path: &Path,
     max_bytes: u64,
+    ui_path: Option<&Path>,
 ) -> Result<String, String> {
-    let (mut file, expected_len) =
-        open_regular_file_capped(bundle_path, max_bytes, BUNDLE_FILE_NAME)?;
-    let mut hasher = digest_hasher(manifest);
-    hasher.update(expected_len.to_be_bytes());
-    let mut chunk = [0u8; 64 * 1024];
-    let mut total = 0u64;
-    loop {
-        let read = file
-            .read(&mut chunk)
-            .map_err(|error| format!("failed to read {BUNDLE_FILE_NAME}: {error}"))?;
-        if read == 0 {
-            break;
-        }
-        total = total.saturating_add(read as u64);
-        if total > expected_len {
-            return Err(format!("{BUNDLE_FILE_NAME} changed while being read"));
-        }
-        hasher.update(&chunk[..read]);
-    }
-    if total != expected_len {
-        return Err(format!("{BUNDLE_FILE_NAME} changed while being read"));
+    let mut hasher = digest_hasher(manifest, ui_path.is_some());
+    hash_file_into(&mut hasher, bundle_path, max_bytes, BUNDLE_FILE_NAME)?;
+    if let Some(ui_path) = ui_path {
+        hash_file_into(&mut hasher, ui_path, UI_MAX_BYTES, UI_FILE_NAME)?;
     }
     Ok(finalize_digest(hasher))
 }

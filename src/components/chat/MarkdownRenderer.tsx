@@ -6,7 +6,7 @@ const LazyMarkdownRenderer = lazy(() =>
 );
 
 export const MarkdownRenderer: React.FC<MarkdownRendererProps> = memo(
-  ({ content, streaming = false }) => (
+  ({ content, streaming = false, enableLocalFileMenu = false }) => (
     <Suspense
       fallback={
         <div
@@ -18,7 +18,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = memo(
         </div>
       }
     >
-      <LazyMarkdownRenderer content={content} streaming={streaming} />
+      <LazyMarkdownRenderer content={content} streaming={streaming} enableLocalFileMenu={enableLocalFileMenu} />
     </Suspense>
   )
 );

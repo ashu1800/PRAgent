@@ -1,7 +1,9 @@
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { formatComposerFileReference } from "@/lib/composerEditor";
+import { compressImageForDraft, shouldCompressForDraft } from "@/lib/imageCompression";
 import type { I18nKey } from "@/lib/i18n";
+import type { ImageAttachment } from "@/types/ipc";
 
 // Formats every supported provider accepts; base64 stays in memory, so cap size and count.
 export const ACCEPTED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
@@ -67,27 +69,44 @@ export function appendFilesToComposer(
       imageCount += 1;
       const reader = new FileReader();
       reader.onload = () => {
-        if (generation !== pasteGeneration) return;
-        const state = useSessionStore.getState();
-        if (
-          state.current?.sessionId !== sid ||
-          (!sid && useWorkspaceStore.getState().cwd !== initialCwd)
-        ) {
-          return;
-        }
-        const res = String(reader.result || "");
-        const comma = res.indexOf(",");
-        if (comma >= 0) {
-          const prev = state.composerImages;
-          if (prev.length >= MAX_IMAGES) {
+        void (async () => {
+          if (generation !== pasteGeneration) return;
+          let state = useSessionStore.getState();
+          if (
+            state.current?.sessionId !== sid ||
+            (!sid && useWorkspaceStore.getState().cwd !== initialCwd)
+          ) {
+            return;
+          }
+          const res = String(reader.result || "");
+          const comma = res.indexOf(",");
+          if (comma < 0) return;
+          if (state.composerImages.length >= MAX_IMAGES) {
             onError(t("composer.imageLimit", { max: MAX_IMAGES }));
             return;
           }
-          state.setComposerImages([
-            ...prev,
-            { data: res.slice(comma + 1), mimeType: f.type, name: f.name },
-          ]);
-        }
+          let attachment: ImageAttachment = {
+            data: res.slice(comma + 1),
+            mimeType: f.type,
+            name: f.name,
+          };
+          if (shouldCompressForDraft(state.composerImages, attachment)) {
+            attachment = await compressImageForDraft(attachment);
+            if (generation !== pasteGeneration) return;
+            state = useSessionStore.getState();
+            if (
+              state.current?.sessionId !== sid ||
+              (!sid && useWorkspaceStore.getState().cwd !== initialCwd)
+            ) {
+              return;
+            }
+            if (state.composerImages.length >= MAX_IMAGES) {
+              onError(t("composer.imageLimit", { max: MAX_IMAGES }));
+              return;
+            }
+          }
+          state.setComposerImages([...state.composerImages, attachment]);
+        })();
       };
       reader.onerror = () => onError(String(reader.error ?? f.name));
       reader.readAsDataURL(f);

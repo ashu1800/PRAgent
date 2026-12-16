@@ -28,8 +28,9 @@ test("model editor hides compaction retention and keeps pricing behind a switch"
   await expect(inputPrice).toHaveValue("4.5");
   await pricingSwitch.uncheck();
 
-  const save = editor.getByRole("button", { name: "保存更改", exact: true });
+  const save = editor.getByRole("button", { name: "保存配置", exact: true });
   await save.click();
+  await expect(editor).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.calls.filter((call) => call === "config_save_models").length ?? 0)).toBe(1);
   const savedModel = await page.evaluate(async () => {
     const ipc = (window as unknown as {

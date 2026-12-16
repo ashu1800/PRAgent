@@ -27,7 +27,7 @@ import { formatProgress } from "@/lib/timeline";
 import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useSubagentStore } from "@/stores/useSubagentStore";
-import { useTimelineUiStore } from "@/stores/useTimelineUiStore";
+import { BUILTIN_TIMELINE_PLUGIN_ID, pluginApi } from "@/lib/plugins";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
 import { bashCommandTitle, formatCompactToolName, formatToolDuration, pickCompactToolArg } from "@/lib/agentHelpers";
@@ -139,7 +139,14 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
     currentSessionId ? s.subagentTrees[currentSessionId] : undefined
   );
   const openSubagentInspector = useSubagentStore((s) => s.openSubagentInspector);
-  const openTimelineTask = useTimelineUiStore((s) => s.openTimelineTask);
+  const openTimelineTask = (treeId: string) => {
+    setActiveMainView("tasks");
+    const sid = useSessionStore.getState().current?.sessionId;
+    if (!sid) return;
+    void pluginApi
+      .uiCall(BUILTIN_TIMELINE_PLUGIN_ID, sid, "focusTree", { sessionId: sid, treeId })
+      .catch(() => {});
+  };
   const [copiedField, setCopiedField] = useState<"cmd" | "out" | null>(null);
   const { t } = useI18n();
 

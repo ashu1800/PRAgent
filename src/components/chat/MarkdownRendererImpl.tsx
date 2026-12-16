@@ -104,6 +104,7 @@ function isSafeExternalUrl(raw?: string): raw is string {
 export interface MarkdownRendererProps {
   content: string;
   streaming?: boolean;
+  enableLocalFileMenu?: boolean;
 }
 
 /**
@@ -302,6 +303,7 @@ const MARKDOWN_COMPONENTS: Components = {
             <li className="leading-[calc(var(--dsw-font-size-base)+10px)]">{children}</li>
           ),
           a: ({ href, children, node, ...props }) => {
+            const localFileMenu = React.useContext(LocalFileMenuContext);
             // An image-only link uses the preview button, not a nested interactive link.
             if (node?.children.length === 1 && node.children[0].type === "element" && node.children[0].tagName === "img") {
               return <>{children}</>;
@@ -316,6 +318,7 @@ const MARKDOWN_COMPONENTS: Components = {
                 <a
                   href="#"
                   title={targetPath}
+                  data-local-file-link={localFileMenu ? href : undefined}
                   data-md-file={isMd ? "true" : undefined}
                   data-in-parens={inParens ? "true" : undefined}
                   onClick={(e) => {
@@ -430,7 +433,7 @@ const SettledMarkdownChunk: React.FC<{ content: string }> = memo(({ content }) =
 });
 SettledMarkdownChunk.displayName = "SettledMarkdownChunk";
 
-export const MarkdownRenderer: React.FC<MarkdownRendererProps> = memo(({ content, streaming = false }) => {
+export const MarkdownRenderer: React.FC<MarkdownRendererProps> = memo(({ content, streaming = false, enableLocalFileMenu = false }) => {
   const pacedContent = useSmoothStreamText(content, streaming);
   useEffect(() => ensureKatexCss(pacedContent), [pacedContent]);
   // Tail-adaptive throttle: a long unsplit tail (ordered list, single paragraph, ref-links doc)
@@ -466,17 +469,19 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = memo(({ content
   }, [tail]);
 
   return (
-    <StreamingContext.Provider value={streaming}>
-      <div
-        data-streaming={streaming ? "true" : undefined}
-        className="prose-dsh text-tx-primary text-[length:var(--dsw-font-size-base)] leading-[calc(var(--dsw-font-size-base)+9px)] break-words [&>ul+ul]:!mt-0"
-      >
-        {settled.map((chunk, idx) => (
-          <SettledMarkdownChunk key={idx} content={chunk} />
-        ))}
-        {tailTree}
-      </div>
-    </StreamingContext.Provider>
+    <LocalFileMenuContext.Provider value={enableLocalFileMenu}>
+      <StreamingContext.Provider value={streaming}>
+        <div
+          data-streaming={streaming ? "true" : undefined}
+          className="prose-dsh text-tx-primary text-[length:var(--dsw-font-size-base)] leading-[calc(var(--dsw-font-size-base)+9px)] break-words [&>ul+ul]:!mt-0"
+        >
+          {settled.map((chunk, idx) => (
+            <SettledMarkdownChunk key={idx} content={chunk} />
+          ))}
+          {tailTree}
+        </div>
+      </StreamingContext.Provider>
+    </LocalFileMenuContext.Provider>
   );
 });
 
@@ -484,6 +489,7 @@ MarkdownRenderer.displayName = "MarkdownRenderer";
 
 const StreamingContext = React.createContext(false);
 const InsideLinkContext = React.createContext(false);
+const LocalFileMenuContext = React.createContext(false);
 
 const InlineCodeChip: React.FC<{
   className?: string;
@@ -491,6 +497,7 @@ const InlineCodeChip: React.FC<{
   [key: string]: unknown;
 }> = ({ className, children, ...props }) => {
   const insideLink = React.useContext(InsideLinkContext);
+  const localFileMenu = React.useContext(LocalFileMenuContext);
   const plain = extractPlainText(children);
   const hasLangClass = /\blanguage-/.test(String(className ?? ""));
   if (!hasLangClass && plain && isProbableInlineFileCode(plain)) {
@@ -503,6 +510,7 @@ const InlineCodeChip: React.FC<{
         <button
           type="button"
           title={plain}
+          data-local-file-link={localFileMenu ? plain : undefined}
           data-md-file={isMd ? "true" : undefined}
           data-in-parens={inParens ? "true" : undefined}
           onClick={(e) => {

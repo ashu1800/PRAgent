@@ -6,6 +6,15 @@ test("composer unified metrics capsule collapses groups in priority order as wid
   await expect(metrics).toBeVisible();
 
   const trigger = metrics.locator("button.pragent-metrics-trigger");
+  const triggerBox = await trigger.boundingBox();
+  const composerBox = await page.locator('[data-composer-box="true"]').boundingBox();
+  expect(triggerBox).not.toBeNull();
+  expect(composerBox).not.toBeNull();
+  expect(
+    Math.abs(
+      triggerBox!.x + triggerBox!.width / 2 - (composerBox!.x + composerBox!.width / 2)
+    )
+  ).toBeLessThanOrEqual(2);
   const getRequiredWidths = () =>
     metrics.evaluate((element) => ({
       full: element.querySelector(".dsw-metrics-measure-full")!.getBoundingClientRect().width,

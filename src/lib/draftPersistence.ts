@@ -16,11 +16,12 @@ export const HERO_DRAFT_KEY = "__hero__";
 /** Maximum text length for a draft included in a snapshot. */
 export const MAX_DRAFT_TEXT_CHARS = 400_000;
 /**
- * Total base64 budget for all attached images across drafts. Kept well under the
- * ~5 MB localStorage quota because the whole payload is re-serialized on every
- * debounced save and must leave room for other app preferences.
+ * Total base64 budget for all attached images across drafts. Chromium's local
+ * storage quota is about 5,000,000 characters per origin; leaving room for text
+ * and app preferences keeps full snapshots below that limit. Larger attachments
+ * are compressed on ingestion before they reach the draft store.
  */
-export const MAX_IMAGE_BASE64_CHARS = 2_000_000;
+export const MAX_IMAGE_BASE64_CHARS = 4_000_000;
 /** Upper bound on restored drafts, newest first. */
 export const MAX_PERSISTED_DRAFTS = 60;
 
@@ -147,10 +148,42 @@ export function loadPersistedDrafts(): PersistedDrafts {
   }
 }
 
+function sameImage(left: ImageAttachment, right: ImageAttachment): boolean {
+  return left.data === right.data
+    && left.mimeType === right.mimeType
+    && left.name === right.name;
+}
+
+/** Verifies every retained non-empty draft was serialized without losing text or images. */
+function snapshotIsComplete(
+  drafts: Record<string, DraftSnapshot>,
+  updatedAt: Record<string, number>,
+  persisted: Record<string, DraftSnapshot>
+): boolean {
+  const expected = Object.entries(drafts)
+    .filter(([, draft]) => draft.text.length > 0 || draft.images.length > 0)
+    .map(([key, draft]) => ({ key, draft, at: updatedAt[key] ?? 0 }))
+    .sort((a, b) => b.at - a.at)
+    .slice(0, MAX_PERSISTED_DRAFTS);
+  for (const { key, draft } of expected) {
+    if (draft.text.length > MAX_DRAFT_TEXT_CHARS) return false;
+    const saved = persisted[key];
+    if (
+      !saved ||
+      saved.text !== draft.text ||
+      saved.images.length !== draft.images.length ||
+      !saved.images.every((image, index) => sameImage(image, draft.images[index]))
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
- * Writes a bounded draft snapshot, degrading by dropping images and then older drafts
- * when the browser storage quota is exceeded. Returns false if any current content
- * could not be saved intact.
+ * Writes a draft snapshot only when every retained draft fits intact. Quota or
+ * budget failures keep the previous snapshot instead of overwriting it with
+ * missing text or images.
  */
 export function writePersistedDrafts(
   drafts: Record<string, DraftSnapshot>,
@@ -159,26 +192,15 @@ export function writePersistedDrafts(
 ): boolean {
   const store = storage();
   if (!store) return false;
-  const attempts = [
-    {},
-    { maxImageChars: 0 },
-    { maxDrafts: 10, maxImageChars: 0 },
-  ];
-  for (const limits of attempts) {
-    const serialized = serializeDrafts(drafts, updatedAt, now, limits);
-    try {
-      store.setItem(DRAFTS_STORAGE_KEY, serialized);
-      const persisted = parsePersistedPayload(serialized).drafts;
-      return Object.entries(drafts).every(([key, draft]) => {
-        if (!draft.text && draft.images.length === 0) return true;
-        const saved = persisted[key];
-        return Boolean(saved && saved.text === draft.text && saved.images.length === draft.images.length);
-      });
-    } catch {
-      // Quota exceeded: try again without images and with a shorter history.
-    }
+  const serialized = serializeDrafts(drafts, updatedAt, now);
+  const persisted = parsePersistedPayload(serialized).drafts;
+  if (!snapshotIsComplete(drafts, updatedAt, persisted)) return false;
+  try {
+    store.setItem(DRAFTS_STORAGE_KEY, serialized);
+    return true;
+  } catch {
+    return false;
   }
-  return false;
 }
 
 const SAVE_DEBOUNCE_MS = 400;
