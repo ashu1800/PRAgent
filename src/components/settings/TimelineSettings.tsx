@@ -177,7 +177,7 @@ export const TimelineSettings: React.FC = () => {
       )}
 
       {/* Enable + Progress display */}
-      <section className="divide-y divide-bd-subtle overflow-hidden rounded-[12px] border border-bd-subtle bg-surface px-4">
+      <section className="divide-y divide-bd-divider overflow-hidden rounded-[12px] border-[0.5px] border-bd-subtle bg-surface px-4 dsw-shadow-card">
         <label className="flex items-center justify-between gap-4 py-3 cursor-pointer">
           <div>
             <div className="font-medium text-tx-primary">{t("tl.enabledTitle")}</div>
@@ -230,7 +230,7 @@ export const TimelineSettings: React.FC = () => {
             ariaLabel={t("tl.language")}
             value={saved.language ?? "ui"}
             onChange={(value) => void patchTimeline({ language: value as TimelineLanguage })}
-            className="rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-[12px] text-tx-primary focus:border-accent focus:outline-none disabled:opacity-60"
+            className="pragent-input px-2.5 py-1.5 text-[12px] text-tx-primary disabled:opacity-60"
           >
             {LANGUAGE_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>
@@ -242,8 +242,8 @@ export const TimelineSettings: React.FC = () => {
       </section>
 
       {/* Task Tracking */}
-      <section className="space-y-3">
-        <h4 className="text-[13px] font-semibold text-tx-primary">{t("tl.taskTracking")}</h4>
+      <section className="space-y-3 rounded-[12px] border-[0.5px] border-bd-subtle bg-surface p-4 dsw-shadow-card">
+        <h4 className="text-[13.5px] font-semibold text-tx-primary">{t("tl.taskTracking")}</h4>
 
         <div className="flex items-center justify-between gap-4">
           <div>
@@ -265,7 +265,7 @@ export const TimelineSettings: React.FC = () => {
                   void patchTimeline({ reminderIterations: val });
                 }
               }}
-              className="w-20 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1 text-right font-mono text-[12px] text-tx-primary focus:border-accent focus:outline-none"
+              className="pragent-input w-20 px-2.5 py-1 text-right font-mono text-[12px] text-tx-primary"
             />
             <span className="text-[11.5px] text-tx-muted">{t("tl.iterations")}</span>
           </div>
@@ -301,16 +301,16 @@ export const TimelineSettings: React.FC = () => {
                 void patchTimeline({ taskPrompt: trimmed || DEFAULT_TASK_PROMPT });
               }
             }}
-            className="w-full rounded-xl border border-bd-subtle bg-composer p-2.5 text-[12px] text-tx-primary focus:border-accent focus:outline-none"
+            className="pragent-input w-full p-2.5 font-mono text-[11.5px] leading-relaxed text-tx-primary"
           />
         </div>
       </section>
 
       {/* Timed Reports */}
-      <section className="space-y-3 border-t border-bd-subtle pt-4">
+      <section className="space-y-3 rounded-[12px] border-[0.5px] border-bd-subtle bg-surface p-4 dsw-shadow-card">
         <div className="flex items-center justify-between gap-4">
           <div>
-            <h4 className="text-[13px] font-semibold text-tx-primary">{t("tl.progressReports")}</h4>
+            <h4 className="text-[13.5px] font-semibold text-tx-primary">{t("tl.progressReports")}</h4>
           </div>
           <ToggleSwitch
             disabled={saving}
@@ -319,7 +319,7 @@ export const TimelineSettings: React.FC = () => {
           />
         </div>
 
-        <div className="space-y-2 rounded-xl border border-bd-subtle bg-surface/40 p-3">
+        <div className="space-y-2 rounded-xl border-[0.5px] border-bd-subtle bg-canvas/50 p-3">
           <div className="flex items-center justify-between">
             <div>
               <div className="text-[12px] font-medium text-tx-primary">{t("tl.hierarchy")}</div>
@@ -395,7 +395,7 @@ export const TimelineSettings: React.FC = () => {
                           }
                           void commitCadence(intervalDraft, factorsDraft);
                         }}
-                        className="w-20 rounded-lg border border-bd-subtle bg-composer px-2 py-1 text-right font-mono text-[11.5px] text-tx-primary focus:border-accent focus:outline-none"
+                        className="pragent-input w-20 px-2 py-1 text-right font-mono text-[11.5px] text-tx-primary"
                       />
                       <span className="text-[11px] text-tx-muted">
                         {inHours ? t("tl.hours") : t("tl.minutes")}
@@ -436,7 +436,7 @@ export const TimelineSettings: React.FC = () => {
                         ),
                       })
                     }
-                    className="w-full rounded-lg border border-bd-subtle bg-composer px-2.5 py-1 text-[11.5px] text-tx-primary placeholder:text-tx-muted focus:border-accent focus:outline-none"
+                    className="pragent-input w-full px-2.5 py-1 text-[11.5px] text-tx-primary"
                   />
                 </div>
               );
@@ -478,7 +478,7 @@ export const TimelineSettings: React.FC = () => {
                 void patchTimeline({ summaryPrompt: trimmed || DEFAULT_SUMMARY_PROMPT });
               }
             }}
-            className="w-full rounded-xl border border-bd-subtle bg-composer p-2.5 text-[12px] text-tx-primary focus:border-accent focus:outline-none"
+            className="pragent-input w-full p-2.5 font-mono text-[11.5px] leading-relaxed text-tx-primary"
           />
         </div>
       </section>

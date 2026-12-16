@@ -1868,7 +1868,7 @@ const ScrollToBottomPill: React.FC<{
 
   return (
     <div
-      className={`pointer-events-none absolute -top-11 left-1/2 -translate-x-1/2 z-20 transition-all duration-150 ${
+      className={`pointer-events-none absolute -top-11 right-2 z-20 transition-all duration-150 ${
         visible ? "opacity-100 translate-y-0" : "opacity-0 translate-y-1.5 invisible"
       }`}
     >

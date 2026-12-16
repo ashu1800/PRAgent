@@ -190,7 +190,7 @@ export const PluginsSettings: React.FC = () => {
               type="button"
               onClick={() => void pickAndInspect(false)}
               disabled={inspecting || installing}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-2.5 py-1.5 text-[11.5px] font-medium text-white transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
+              className="pragent-btn-primary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11.5px] font-medium disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
             >
               {inspecting ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -275,7 +275,7 @@ export const PluginsSettings: React.FC = () => {
               type="button"
               onClick={() => void handleInstall()}
               disabled={installing}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-[12px] font-medium text-white transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
+              className="pragent-btn-primary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
             >
               {installing && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               <span>{preview.development
@@ -321,24 +321,28 @@ export const PluginsSettings: React.FC = () => {
             return (
               <li
                 key={plugin.id}
-                className="rounded-[var(--ui-radius-card)] border border-bd-subtle bg-surface p-3.5"
+                className="rounded-[var(--ui-radius-card)] border-[0.5px] border-bd-subtle bg-surface/65 p-4 dsw-shadow-card"
               >
                 <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="min-w-0">
+                  <div className="flex min-w-0 items-start gap-3">
+                    <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border-[0.5px] border-bd-subtle bg-canvas text-accent">
+                      <Puzzle className="h-4 w-4" strokeWidth={1.65} aria-hidden="true" />
+                    </div>
+                    <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <h3 className="truncate text-[13.5px] font-semibold text-tx-primary">
                         {name}
                       </h3>
-                      <span className="rounded-full bg-hover px-1.5 py-0.5 font-mono text-[10px] text-tx-tertiary">
+                      <span className="font-mono text-[10.5px] text-tx-muted">
                         v{plugin.version}
                       </span>
                       {plugin.developmentPath && (
-                        <span className="rounded-full bg-accent-subtle px-1.5 py-0.5 text-[10.5px] text-accent">
+                        <span className="rounded-[5px] bg-hover px-1.5 py-0.5 text-[10.5px] text-tx-secondary">
                           {t("plugins.dev.label")}
                         </span>
                       )}
                       {plugin.isBuiltin && (
-                        <span className="rounded-full bg-accent-subtle px-1.5 py-0.5 text-[10.5px] text-accent">
+                        <span className="rounded-[5px] border-[0.5px] border-bd-divider bg-hover px-1.5 py-[1px] text-[10.5px] text-tx-secondary">
                           {t("plugins.builtin")}
                         </span>
                       )}
@@ -347,13 +351,13 @@ export const PluginsSettings: React.FC = () => {
                           {t("plugins.legacyIdConflictBadge")}
                         </span>
                       )}
-                      <span
-                        className={`rounded-full px-1.5 py-0.5 text-[10.5px] ${
-                          plugin.enabled
-                            ? "bg-success/15 text-success"
-                            : "bg-hover text-tx-tertiary"
-                        }`}
-                      >
+                      <span className="inline-flex items-center gap-1 text-[11px] text-tx-muted">
+                        <span
+                          aria-hidden="true"
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            plugin.enabled ? "bg-success" : "bg-tx-muted/60"
+                          }`}
+                        />
                         {plugin.enabled ? t("plugins.enabled") : t("plugins.disabled")}
                       </span>
                     </div>
@@ -379,6 +383,7 @@ export const PluginsSettings: React.FC = () => {
                     {plugin.error && (
                       <p className="mt-1 break-words text-[11px] text-danger">{plugin.error}</p>
                     )}
+                    </div>
                   </div>
 
                   <div className="flex shrink-0 items-center gap-2">
@@ -414,8 +419,8 @@ export const PluginsSettings: React.FC = () => {
 
                 {(plugin.commands?.length ||
                   plugin.prompts?.length ||
-                  plugin.panels?.length) ? (
-                  <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-tx-tertiary">
+                  plugin.panels?.some((panel) => !panel.builtinPanel)) ? (
+                  <div className="mt-2.5 flex flex-wrap gap-x-4 gap-y-1 pl-12 text-[11px] text-tx-tertiary">
                     {plugin.commands?.map((command) => (
                       <span key={`command-${command.id}`} className="font-mono">
                         /plugin:{plugin.id}:{command.id}
@@ -426,9 +431,9 @@ export const PluginsSettings: React.FC = () => {
                         /plugin:{plugin.id}:prompt:{prompt.id}
                       </span>
                     ))}
-                    {plugin.panels?.map((panel) => (
+                    {plugin.panels?.filter((panel) => !panel.builtinPanel).map((panel) => (
                       <span key={`panel-${panel.id}`}>
-                        {panel.builtinPanel === "timeline" ? t("plugins.timelineName") : panel.title}
+                        {panel.title}
                       </span>
                     ))}
                   </div>

@@ -310,7 +310,7 @@ export const InstructionsSettings: React.FC = () => {
               useAppStore.getState().setSessionSettingsOpen(true);
             }
           })()}
-          className="shrink-0 rounded-[var(--ui-radius-pill)] bg-accent-subtle px-3 py-1 text-[11.5px] font-medium text-accent hover:bg-accent/20 transition-colors cursor-pointer"
+          className="shrink-0 rounded-[var(--ui-radius-pill)] border-[0.5px] border-bd-strong bg-elevated px-3 py-1 text-[11.5px] font-medium text-tx-primary hover:bg-hover transition-colors cursor-pointer"
         >
           {t("purge.openDrawer")}
         </button>
@@ -324,22 +324,19 @@ export const InstructionsSettings: React.FC = () => {
               {t("instructions.globalEditorTitle")}
             </div>
           </div>
-          <div role="group" aria-label={t("instructions.globalEditorTitle")} className="inline-flex items-center rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer p-0.5">
+          <div role="group" aria-label={t("instructions.globalEditorTitle")} className="dsw-settings-segmented">
             {(["pragent", "codex"] as const).map((target) => (
               <button
                 key={target}
                 type="button"
                 aria-pressed={selectedTarget === target}
+                data-active={selectedTarget === target || undefined}
                 onClick={() => void (async () => {
                   if (target !== selectedTarget && (await confirmDiscardIfDirty())) {
                     setSelectedTarget(target);
                   }
                 })()}
-                className={`rounded-[var(--ui-radius-pill)] px-2.5 py-1 text-[11.5px] transition-colors cursor-pointer ${
-                  selectedTarget === target
-                    ? "bg-accent text-white font-medium"
-                    : "text-tx-secondary hover:text-tx-primary"
-                }`}
+                className="dsw-settings-segment !px-2.5 !text-[11.5px] cursor-pointer"
               >
                 {target === "pragent" ? "PRAgent (~/.pragent)" : "Codex (~/.codex)"}
               </button>
@@ -348,8 +345,8 @@ export const InstructionsSettings: React.FC = () => {
         </div>
 
         {/* File kind selector: AGENTS.md vs AGENTS.override.md */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-bd-subtle pb-2.5">
-          <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b-[0.5px] border-bd-divider pb-2.5">
+          <div className="dsw-settings-segmented">
             {(["base", "override"] as const).map((kind) => {
               const slot = overview?.globalSlots.find(
                 (s) => s.target === selectedTarget && s.kind === kind
@@ -361,28 +358,27 @@ export const InstructionsSettings: React.FC = () => {
                   key={kind}
                   type="button"
                   aria-pressed={active}
+                  data-active={active || undefined}
                   onClick={() => void (async () => {
                     if (kind !== selectedKind && (await confirmDiscardIfDirty())) {
                       setSelectedKind(kind);
                     }
                   })()}
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11.5px] transition-colors cursor-pointer ${
-                    active
-                      ? "border-accent bg-accent-subtle text-accent font-medium"
-                      : "border-bd-subtle bg-composer text-tx-secondary hover:text-tx-primary"
-                  }`}
+                  className="dsw-settings-segment gap-1.5 !px-2.5 !text-[11.5px] cursor-pointer"
                 >
-                  <FileCode2 className="w-3.5 h-3.5" />
+                  <FileCode2 className="w-3.5 h-3.5 text-tx-muted" />
                   <span className="font-mono">{label}</span>
                   {slot?.isActive && (
-                    <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-400">
-                      {t("instructions.status.active")}
-                    </span>
+                    <span
+                      className="h-1.5 w-1.5 rounded-full bg-success"
+                      title={t("instructions.status.active")}
+                    />
                   )}
                   {!slot?.isActive && slot?.exists && (
-                    <span className="rounded bg-bg-tertiary px-1.5 py-0.5 text-[10px] text-tx-muted">
-                      {t("instructions.status.exists")}
-                    </span>
+                    <span
+                      className="h-1.5 w-1.5 rounded-full bg-tx-muted/70"
+                      title={t("instructions.status.exists")}
+                    />
                   )}
                 </button>
               );
@@ -446,7 +442,7 @@ export const InstructionsSettings: React.FC = () => {
           placeholder={t("instructions.editorPlaceholder", {
             file: selectedKind === "override" ? "AGENTS.override.md" : "AGENTS.md",
           })}
-          className="w-full rounded-lg border border-bd-subtle bg-composer p-3 font-mono text-[12px] leading-relaxed text-tx-primary outline-none focus:border-accent resize-y min-h-[160px] disabled:opacity-50"
+          className="pragent-input w-full p-3 font-mono text-[12px] leading-relaxed text-tx-primary resize-y min-h-[160px] disabled:opacity-50"
         />
 
         <div className="flex items-center justify-between gap-2 pt-1">
@@ -473,7 +469,7 @@ export const InstructionsSettings: React.FC = () => {
               type="button"
               onClick={() => void handleSaveSlot()}
               disabled={!activeSlot || loading || Boolean(error) || savingFile}
-              className="inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] bg-accent px-3.5 py-1.5 text-[11.5px] font-medium text-white hover:opacity-90 disabled:opacity-50 cursor-pointer"
+              className="pragent-btn-primary inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] px-3.5 py-1.5 text-[11.5px] font-medium disabled:opacity-50 cursor-pointer"
             >
               {savingFile ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />

@@ -8,6 +8,8 @@ export const SettingsGroup: React.FC<{
   defaultOpen?: boolean;
   /** Open while the settings search is active so folded rows remain discoverable. */
   forceOpen?: boolean;
+  /** Render children directly on the canvas without an enclosing card shell. */
+  frameless?: boolean;
   children: React.ReactNode;
 }> = ({
   title,
@@ -15,6 +17,7 @@ export const SettingsGroup: React.FC<{
   collapsible = false,
   defaultOpen = true,
   forceOpen = false,
+  frameless = false,
   children,
 }) => {
   const [open, setOpen] = useState(defaultOpen);
@@ -60,12 +63,16 @@ export const SettingsGroup: React.FC<{
         {action && <div className="shrink-0 pt-0.5">{action}</div>}
       </div>
       {open && (
-        <div
-          id={contentId}
-          className="overflow-hidden rounded-[12px] border-[0.5px] border-bd-subtle bg-surface px-4 dsw-shadow-card"
-        >
-          {children}
-        </div>
+        frameless ? (
+          <div id={contentId}>{children}</div>
+        ) : (
+          <div
+            id={contentId}
+            className="overflow-hidden rounded-[12px] border-[0.5px] border-bd-subtle bg-surface px-4 dsw-shadow-card"
+          >
+            {children}
+          </div>
+        )
       )}
     </section>
   );

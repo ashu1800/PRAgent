@@ -94,7 +94,7 @@ export const ProgressRulesSettings: React.FC = () => {
   };
 
   const textareaClass =
-    "w-full rounded-xl border border-bd-subtle bg-composer p-2.5 text-[12px] text-tx-primary focus:border-accent focus:outline-none disabled:opacity-50";
+    "pragent-input w-full p-2.5 font-mono text-[11.5px] leading-relaxed text-tx-primary disabled:opacity-50";
 
   const resetButton = (onClick: () => void) => (
     <button
@@ -120,7 +120,7 @@ export const ProgressRulesSettings: React.FC = () => {
         </div>
       )}
 
-      <section className="divide-y divide-bd-subtle overflow-hidden rounded-[12px] border border-bd-subtle bg-surface px-4">
+      <section className="divide-y divide-bd-divider overflow-hidden rounded-[12px] border-[0.5px] border-bd-subtle bg-surface px-4 dsw-shadow-card">
         <label className="flex items-center justify-between gap-4 py-3 cursor-pointer">
           <div>
             <div className="font-medium text-tx-primary">{t("progressRules.enabled")}</div>
@@ -146,7 +146,7 @@ export const ProgressRulesSettings: React.FC = () => {
               value={stepsDraft}
               onChange={(e) => setStepsDraft(e.target.value)}
               onBlur={commitSteps}
-              className="w-20 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1 text-right font-mono text-[12px] text-tx-primary focus:border-accent focus:outline-none disabled:opacity-50"
+              className="pragent-input w-20 px-2.5 py-1 text-right font-mono text-[12px] text-tx-primary disabled:opacity-50"
             />
             <span className="text-[11.5px] text-tx-muted">{t("progressRules.stepsUnit")}</span>
           </div>
@@ -177,7 +177,7 @@ export const ProgressRulesSettings: React.FC = () => {
 
       <p className="text-[11.5px] text-tx-muted">{t("progressRules.promptNote")}</p>
 
-      <section className="space-y-5">
+      <section className="space-y-5 rounded-[12px] border-[0.5px] border-bd-subtle bg-surface/65 p-4 dsw-shadow-card">
         <div className="space-y-1.5">
           <div className="flex items-center justify-between">
             <div>

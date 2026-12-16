@@ -63,7 +63,7 @@ export const TeamBoard: React.FC = () => {
   };
 
   return (
-    <div className="pragent-team-board rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)] px-3 py-2.5 space-y-2">
+    <div className="pragent-team-board rounded-[var(--ui-radius-card)] border-[0.5px] border-bd-subtle bg-surface/45 px-3.5 py-3 space-y-2">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 min-w-0">
           <Users className="h-3.5 w-3.5 shrink-0 text-accent" strokeWidth={1.6} />
@@ -81,12 +81,13 @@ export const TeamBoard: React.FC = () => {
             disabled={toggling}
             aria-pressed={enabled}
             onClick={() => void handleToggle()}
-            className={`pragent-team-toggle shrink-0 rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition-colors cursor-pointer ${
+            className={`pragent-team-toggle inline-flex shrink-0 items-center gap-1.5 rounded-full border-[0.5px] px-2.5 py-0.5 text-[10.5px] font-medium transition-colors cursor-pointer ${
               enabled
-                ? "border-accent/40 bg-accent-subtle text-accent hover:bg-accent/15"
+                ? "border-bd-strong bg-elevated text-tx-primary hover:bg-hover"
                 : "border-bd-subtle bg-surface text-tx-muted hover:text-tx-secondary"
             }`}
           >
+            <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${enabled ? "bg-accent" : "bg-tx-muted/60"}`} />
             {enabled ? t("team.board.modeOn") : t("team.board.modeOff")}
           </button>
         </Tooltip>
@@ -96,7 +97,7 @@ export const TeamBoard: React.FC = () => {
         <p className="text-[11px] leading-relaxed text-tx-muted">{t("team.board.empty")}</p>
       ) : (
         <div className="space-y-1.5">
-          <div className="flex items-center gap-1">
+          <div className="dsw-settings-segmented">
             {(
               [
                 { id: "all", labelKey: "team.board.filterAll" },
@@ -110,12 +111,9 @@ export const TeamBoard: React.FC = () => {
                   key={f.id}
                   type="button"
                   aria-pressed={active}
+                  data-active={active || undefined}
                   onClick={() => setFilter(f.id)}
-                  className={`rounded-full px-2 py-0.5 text-[10.5px] transition-colors cursor-pointer ${
-                    active
-                      ? "bg-active font-medium text-tx-primary"
-                      : "text-tx-muted hover:bg-hover hover:text-tx-secondary"
-                  }`}
+                  className="dsw-settings-segment !h-[22px] !px-2 !text-[10.5px] cursor-pointer"
                 >
                   {t(f.labelKey)}
                 </button>

@@ -1,6 +1,6 @@
 import { SettingsPageHeader } from "./SettingsPageHeader";
 import React, { useEffect, useState } from "react";
-import { ArchiveRestore, Trash2 } from "lucide-react";
+import { Archive, ArchiveRestore, Trash2 } from "lucide-react";
 import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useI18n } from "@/lib/i18n";
@@ -72,8 +72,14 @@ export const ArchivedSessionsSettings: React.FC = () => {
           {t("files.loading")}
         </div>
       ) : archived.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-bd-subtle px-4 py-8 text-center text-tx-muted">
-          {t("settings.archived.empty")}
+        <div className="flex flex-col items-center justify-center rounded-2xl border-[0.5px] border-dashed border-bd-strong bg-surface/35 px-6 py-12 text-center">
+          <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-xl border-[0.5px] border-bd-subtle bg-surface text-tx-muted">
+            <Archive className="h-4 w-4" strokeWidth={1.6} aria-hidden="true" />
+          </div>
+          <div className="text-[13px] font-medium text-tx-primary">{t("settings.archived.empty")}</div>
+          <p className="mt-1 max-w-[340px] text-[11.5px] leading-relaxed text-tx-muted">
+            {t("settings.archived.emptyHint")}
+          </p>
         </div>
       ) : (
         <div className="overflow-hidden rounded-xl border-[0.5px] border-bd-subtle">

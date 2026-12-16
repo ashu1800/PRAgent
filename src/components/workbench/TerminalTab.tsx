@@ -261,7 +261,7 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
       <div
         role="tablist"
         aria-label={t("wb.tab.terminal")}
-        className="flex items-center gap-1 border-b-[0.5px] border-bd-divider bg-sidebar/40 px-2 py-1 overflow-x-auto shrink-0"
+        className="flex h-9 items-center gap-1 border-b-[0.5px] border-bd-divider bg-surface/45 px-2 overflow-x-auto shrink-0"
       >
         {tabs.map((tab, tabIdx) => {
           const active = tab.id === activeTabId;
@@ -273,10 +273,10 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
                 setEditingTabId(tab.id);
                 setEditValue(tab.title);
               }}
-              className={`group flex items-center gap-1 rounded-[var(--ui-radius-pill)] px-2 py-0.5 text-[11px] shrink-0 transition-colors ${
+              className={`group flex h-7 items-center gap-1 rounded-[var(--ui-radius-pill)] px-2 text-[11.5px] shrink-0 transition-colors ${
                 active
-                  ? "bg-elevated text-tx-primary border-[0.5px] border-bd-subtle shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_1px_2px_rgba(0,0,0,0.04)]"
-                  : "text-tx-secondary hover:bg-hover"
+                  ? "bg-elevated text-tx-primary border-[0.5px] border-bd-strong/75 shadow-[0_1px_2px_rgba(0,0,0,0.06)]"
+                  : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
               }`}
             >
               {isEditing ? (
@@ -360,14 +360,14 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
           </button>
         </Tooltip>
 
-        <div className="ml-auto flex items-center gap-0.5 shrink-0 pl-1">
+        <div className="ml-auto flex items-center gap-1 shrink-0 pl-1">
           <Tooltip content={t("term.quoteOutput")}>
             <button
               type="button"
               disabled={!activeTabId}
               onClick={handleQuoteOutput}
               aria-label={t("term.quoteOutput")}
-              className="p-1 rounded text-tx-secondary hover:bg-hover hover:text-accent disabled:opacity-35 cursor-pointer"
+              className="grid h-6 w-6 place-items-center rounded-md text-tx-secondary hover:bg-hover hover:text-accent disabled:opacity-35 cursor-pointer"
             >
               <MessageSquarePlus className="w-3.5 h-3.5" />
             </button>
@@ -385,8 +385,8 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
               }}
               aria-label={t("term.searchPlaceholder")}
               aria-pressed={searchOpen}
-              className={`p-1 rounded transition-colors cursor-pointer disabled:opacity-35 ${
-                searchOpen ? "bg-active text-accent" : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
+              className={`grid h-6 w-6 place-items-center rounded-md transition-colors cursor-pointer disabled:opacity-35 ${
+                searchOpen ? "bg-accent-subtle text-accent" : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
               }`}
             >
               <Search className="w-3.5 h-3.5" />
@@ -398,12 +398,12 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
               disabled={!activeTabId}
               onClick={handleClearActive}
               aria-label={t("term.clear")}
-              className="p-1 rounded text-tx-secondary hover:bg-hover hover:text-tx-primary disabled:opacity-35 cursor-pointer"
+              className="grid h-6 w-6 place-items-center rounded-md text-tx-secondary hover:bg-hover hover:text-tx-primary disabled:opacity-35 cursor-pointer"
             >
               <Eraser className="w-3.5 h-3.5" />
             </button>
           </Tooltip>
-          <div className="flex items-center rounded border border-bd-subtle bg-canvas/80 px-0.5 text-[10px] font-mono text-tx-muted">
+          <div className="ml-0.5 flex h-6 items-center rounded-md border-[0.5px] border-bd-strong/70 bg-canvas/80 px-0.5 text-[10.5px] font-mono text-tx-secondary">
             <Tooltip content={t("term.fontDecrease")}>
               <button
                 type="button"

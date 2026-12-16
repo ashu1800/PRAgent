@@ -297,6 +297,7 @@ export const ProcessColumnContainer: React.FC<{
       }}
       data-scroll-up={scrollEdges.up ? "true" : undefined}
       data-scroll-down={scrollEdges.down ? "true" : undefined}
+      data-has-rail={itemCount > 1 ? "true" : undefined}
       className="dsh-process-column-body mt-1.5 mb-1.5"
     >
       <div ref={innerRef} className="flex flex-col">

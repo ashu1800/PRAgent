@@ -434,7 +434,7 @@ export const McpSettings: React.FC = () => {
                 setDraftBaseline(fresh);
                 setDraft(fresh);
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-2.5 py-1.5 text-[11px] font-medium text-brand-fg hover:opacity-90"
+              className="pragent-btn-primary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11.5px] font-medium cursor-pointer"
             >
               <Plus className="h-3.5 w-3.5" />
               {t("mcp.add")}
@@ -661,7 +661,7 @@ export const McpSettings: React.FC = () => {
             <button
               type="submit"
               disabled={busyId !== null}
-              className="rounded-lg bg-accent px-3 py-1.5 text-[11px] font-medium text-brand-fg hover:opacity-90 disabled:opacity-50"
+              className="pragent-btn-primary rounded-lg px-3 py-1.5 text-[11px] font-medium disabled:opacity-50 cursor-pointer"
             >
               {t("mcp.save")}
             </button>
@@ -674,8 +674,14 @@ export const McpSettings: React.FC = () => {
           <RefreshCw className="mx-auto mb-2 h-4 w-4 animate-spin" />
         </div>
       ) : state && state.servers.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-bd-strong px-4 py-10 text-center text-[11px] text-tx-muted">
-          {t("mcp.empty")}
+        <div className="flex flex-col items-center justify-center rounded-2xl border-[0.5px] border-dashed border-bd-strong bg-surface/35 px-6 py-12 text-center">
+          <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-xl border-[0.5px] border-bd-subtle bg-surface text-tx-muted">
+            <Plug className="h-4 w-4" strokeWidth={1.6} aria-hidden="true" />
+          </div>
+          <div className="text-[13px] font-medium text-tx-primary">{t("mcp.emptyTitle")}</div>
+          <p className="mt-1 max-w-[340px] text-[11.5px] leading-relaxed text-tx-muted">
+            {t("mcp.emptySubtitle")}
+          </p>
         </div>
       ) : (
         <div className="space-y-2">
@@ -855,10 +861,12 @@ export const McpSettings: React.FC = () => {
         </div>
       )}
 
-      <div className="flex items-center gap-2 text-[10px] text-tx-muted">
-        <Plug className="h-3.5 w-3.5" />
-        <span>stdio + Streamable HTTP</span>
-      </div>
+      {state && state.servers.length > 0 && (
+        <div className="flex items-center gap-2 text-[10px] text-tx-muted">
+          <Plug className="h-3.5 w-3.5" />
+          <span>stdio + Streamable HTTP</span>
+        </div>
+      )}
     </div>
   );
 };

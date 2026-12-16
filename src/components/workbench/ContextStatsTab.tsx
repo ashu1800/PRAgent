@@ -193,7 +193,7 @@ export const ContextStatsTab: React.FC = () => {
       </header>
 
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-[1000px] px-4 py-6 text-[13px] @min-[760px]:px-9 @min-[760px]:py-9">
+        <div className="mx-auto w-full max-w-[840px] px-4 py-6 text-[13px] @min-[760px]:px-9 @min-[760px]:py-9">
           {/* Context Window Bar */}
           <section className="space-y-3">
             <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-1">
@@ -300,7 +300,7 @@ export const ContextStatsTab: React.FC = () => {
                   }
                 }}
                 placeholder={t("ctx.focusPlaceholder")}
-                className="h-9 w-full min-w-0 flex-1 rounded-[var(--ui-radius-pill)] border-[0.5px] border-bd-strong bg-surface px-3 text-[12.5px] text-tx-primary placeholder:text-tx-muted focus:outline-none focus:border-bd-focus"
+                className="pragent-input h-9 w-full min-w-0 flex-1 px-3 text-[12.5px] text-tx-primary"
               />
               <button
                 type="button"
@@ -329,11 +329,11 @@ export const ContextStatsTab: React.FC = () => {
               {resources.agentsMdFiles.length === 0 ? (
                 <div className="text-[12px] text-tx-muted">{t("ctx.none")}</div>
               ) : (
-                <div className="space-y-1.5">
+                <div className="divide-y divide-bd-divider overflow-hidden rounded-xl border-[0.5px] border-bd-subtle bg-surface/45">
                   {resources.agentsMdFiles.map((p) => (
                     <div
                       key={p}
-                      className="truncate rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-surface px-3 py-1.5 font-mono text-[11.5px] text-tx-secondary"
+                      className="truncate px-3.5 py-2 font-mono text-[11.5px] text-tx-secondary"
                       title={p}
                     >
                       {p}
@@ -352,12 +352,12 @@ export const ContextStatsTab: React.FC = () => {
               {resources.skills.length === 0 ? (
                 <div className="text-[12px] text-tx-muted">{t("ctx.noSkills")}</div>
               ) : (
-                <div className="space-y-2">
+                <div className="divide-y divide-bd-divider overflow-hidden rounded-xl border-[0.5px] border-bd-subtle bg-surface/45">
                   {resources.skills.map((s) => (
-                    <div key={s.location} className="space-y-0.5 rounded-[var(--ui-radius-card)] border border-bd-subtle bg-surface p-2.5">
+                    <div key={s.location} className="space-y-0.5 px-3.5 py-2.5">
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-mono text-[12px] font-medium text-tx-primary">/skill:{s.name}</span>
-                        <span className="shrink-0 text-[10.5px] text-tx-muted">{s.source}</span>
+                        <span className="shrink-0 rounded-[5px] bg-hover px-1.5 py-px text-[10px] text-tx-muted">{s.source}</span>
                       </div>
                       <div className="line-clamp-2 text-[11.5px] text-tx-secondary">{s.description}</div>
                     </div>
@@ -375,11 +375,11 @@ export const ContextStatsTab: React.FC = () => {
               {resources.promptTemplates.length === 0 ? (
                 <div className="text-[12px] text-tx-muted">{t("ctx.none")}</div>
               ) : (
-                <div className="space-y-2">
+                <div className="divide-y divide-bd-divider overflow-hidden rounded-xl border-[0.5px] border-bd-subtle bg-surface/45">
                   {resources.promptTemplates.map((p) => (
-                    <div key={p.location} className="rounded-[var(--ui-radius-card)] border border-bd-subtle bg-surface px-2.5 py-2">
+                    <div key={p.location} className="px-3.5 py-2.5">
                       <div className="font-mono text-[12px] font-medium text-tx-primary">/{p.name}</div>
-                      {p.description && <div className="text-[11.5px] text-tx-secondary">{p.description}</div>}
+                      {p.description && <div className="mt-0.5 text-[11.5px] text-tx-secondary">{p.description}</div>}
                     </div>
                   ))}
                 </div>

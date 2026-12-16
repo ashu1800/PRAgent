@@ -94,7 +94,7 @@ export const TimelinePanel: React.FC<{ hostApi: TimelinePluginActions }> = ({ ho
       <div
         role="tablist"
         aria-label={t("tl.title")}
-        className="flex items-center gap-1 rounded-xl bg-surface/60 p-1"
+        className="dsw-settings-segmented self-start"
       >
         {(["tasks", "reports"] as const).map((tab) => {
           const active = timelineUi.tab === tab;
@@ -104,16 +104,13 @@ export const TimelinePanel: React.FC<{ hostApi: TimelinePluginActions }> = ({ ho
               type="button"
               role="tab"
               aria-selected={active}
+              data-active={active || undefined}
               onClick={() => setTimelineUi({ tab, detail: null })}
-              className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg px-2.5 py-1 text-[11.5px] transition-colors cursor-pointer ${
-                active
-                  ? "bg-active font-medium text-tx-primary"
-                  : "text-tx-tertiary hover:text-tx-primary"
-              }`}
+              className="dsw-settings-segment gap-1.5 !px-3 cursor-pointer"
             >
               <span>{t(tab === "tasks" ? "tl.tasks" : "tl.reports")}</span>
               {tab === "reports" && reportCount > 0 && (
-                <span className="rounded-full bg-elevated px-1.5 py-px font-mono text-[10px] text-tx-muted">
+                <span className="rounded-[5px] bg-hover px-1.5 py-px font-mono text-[10px] leading-tight text-tx-secondary tabular-nums">
                   {reportCount}
                 </span>
               )}

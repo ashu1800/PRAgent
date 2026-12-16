@@ -25,8 +25,10 @@ import { filterScopedModels, normalizeWorkspacePathKey } from "@/lib/agentHelper
 import { filterAndRankPaletteItems, type PaletteCategory, type PaletteMatchItem } from "@/lib/commandPalette";
 import { appToast } from "@/lib/toast";
 import { getProviderDisplayName } from "@/components/settings/providerConfig";
+import { Kbd } from "@/components/ui/Kbd";
 
 interface CommandPaletteEntry extends PaletteMatchItem {
+  shortcut?: string;
   badge?: string;
   badgeTone?: "warning" | "success" | "accent" | "danger";
   icon: React.ReactNode;
@@ -75,10 +77,20 @@ export const CommandPalette: React.FC = () => {
   const { t } = useI18n();
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const [scrollEdges, setScrollEdges] = useState<{ up: boolean; down: boolean }>({ up: false, down: false });
   const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const dialogRef = useFocusTrap<HTMLDivElement>(open);
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const executingRef = useRef(false);
+
+  const syncScrollEdges = () => {
+    const el = listRef.current;
+    if (!el) return;
+    const up = el.scrollTop > 4;
+    const down = el.scrollTop + el.clientHeight < el.scrollHeight - 4;
+    setScrollEdges((prev) => (prev.up === up && prev.down === down ? prev : { up, down }));
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -147,7 +159,7 @@ export const CommandPalette: React.FC = () => {
         id: "act:new-session",
         category: "action",
         title: t("palette.actionNewSession"),
-        subtitle: fmtHotkey(hotkeys.newSession || DEFAULT_HOTKEYS.newSession),
+        shortcut: fmtHotkey(hotkeys.newSession || DEFAULT_HOTKEYS.newSession),
         keywords: "new session",
         priorityBoost: 20,
         icon: <Plus className="h-3.5 w-3.5 text-accent shrink-0" />,
@@ -162,7 +174,7 @@ export const CommandPalette: React.FC = () => {
         id: "act:plan-mode",
         category: "action",
         title: t("palette.actionTogglePlan"),
-        subtitle: "/plan",
+        shortcut: "/plan",
         keywords: "plan mode",
         priorityBoost: 18,
         icon: <Sparkles className="h-3.5 w-3.5 text-warning shrink-0" />,
@@ -178,7 +190,7 @@ export const CommandPalette: React.FC = () => {
         id: "act:terminal",
         category: "action",
         title: t("palette.actionToggleTerminal"),
-        subtitle: fmtHotkey(hotkeys.toggleTerminalPane || DEFAULT_HOTKEYS.toggleTerminalPane),
+        shortcut: fmtHotkey(hotkeys.toggleTerminalPane || DEFAULT_HOTKEYS.toggleTerminalPane),
         keywords: "terminal",
         priorityBoost: 15,
         icon: <Terminal className="h-3.5 w-3.5 text-tx-tertiary shrink-0" />,
@@ -188,7 +200,7 @@ export const CommandPalette: React.FC = () => {
         id: "act:settings",
         category: "action",
         title: t("palette.actionOpenSettings"),
-        subtitle: fmtHotkey(hotkeys.openSettings || DEFAULT_HOTKEYS.openSettings),
+        shortcut: fmtHotkey(hotkeys.openSettings || DEFAULT_HOTKEYS.openSettings),
         keywords: "settings preferences",
         priorityBoost: 14,
         icon: <Settings className="h-3.5 w-3.5 text-tx-tertiary shrink-0" />,
@@ -210,7 +222,7 @@ export const CommandPalette: React.FC = () => {
         id: "act:shortcuts",
         category: "action",
         title: t("palette.actionShortcuts"),
-        subtitle: fmtHotkey("Mod+/"),
+        shortcut: fmtHotkey("Mod+/"),
         keywords: "shortcuts hotkeys",
         priorityBoost: 10,
         icon: <Keyboard className="h-3.5 w-3.5 text-tx-tertiary shrink-0" />,
@@ -342,6 +354,9 @@ export const CommandPalette: React.FC = () => {
     if (open && itemRefs.current[selectedIndex]) {
       itemRefs.current[selectedIndex]?.scrollIntoView({ block: "nearest" });
     }
+    if (!open) return;
+    const id = requestAnimationFrame(syncScrollEdges);
+    return () => cancelAnimationFrame(id);
   }, [open, selectedIndex, filtered.length]);
 
   if (!open) return null;
@@ -370,7 +385,7 @@ export const CommandPalette: React.FC = () => {
 
   return (
     <div
-      className="pragent-animate-backdrop fixed inset-0 z-[105] flex items-start justify-center bg-black/35 pt-[14vh] px-4 backdrop-blur-[1px]"
+      className="pragent-animate-backdrop fixed inset-0 z-[105] flex items-start justify-center bg-black/35 pt-[14vh] px-4 backdrop-blur-[2px]"
       onMouseDown={(e) => {
         overlayPressRef.current = e.target === e.currentTarget;
       }}
@@ -438,12 +453,18 @@ export const CommandPalette: React.FC = () => {
               <X className="h-3.5 w-3.5" />
             </button>
           )}
-          <kbd className="pragent-kbd hidden sm:inline-block rounded border border-bd-subtle bg-surface px-1.5 py-0.5 font-mono text-[10px] text-tx-muted">
-            Esc
-          </kbd>
+          <Kbd className="hidden sm:inline-flex">Esc</Kbd>
         </div>
 
-        <div id="command-palette-list" role="listbox" className="max-h-[min(56vh,420px)] overflow-y-auto p-1.5">
+        <div
+          ref={listRef}
+          id="command-palette-list"
+          role="listbox"
+          onScroll={syncScrollEdges}
+          data-scroll-up={scrollEdges.up ? "true" : undefined}
+          data-scroll-down={scrollEdges.down ? "true" : undefined}
+          className="pragent-scroll-fade-y max-h-[min(56vh,420px)] overflow-y-auto p-1.5"
+        >
           {filtered.length === 0 ? (
             <div className="px-3 py-8 text-center text-xs text-tx-muted">
               {t("palette.empty")}
@@ -471,9 +492,9 @@ export const CommandPalette: React.FC = () => {
                     data-selected={selected ? "true" : undefined}
                     onMouseEnter={() => setSelectedIndex(idx)}
                     onClick={() => execute(item)}
-                    className={`pragent-palette-option flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] transition-colors cursor-pointer ${
+                    className={`pragent-palette-option relative flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] transition-colors cursor-pointer ${
                       selected
-                        ? "bg-active text-tx-primary"
+                        ? "bg-[color-mix(in_srgb,var(--ui-text-primary)_7.5%,transparent)] text-tx-primary before:absolute before:left-0 before:top-1.5 before:bottom-1.5 before:w-[2px] before:rounded-full before:bg-accent"
                         : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
                     }`}
                   >
@@ -494,7 +515,9 @@ export const CommandPalette: React.FC = () => {
                         {item.badge}
                       </span>
                     )}
-                    {item.subtitle && (
+                    {item.shortcut ? (
+                      <Kbd className="shrink-0">{item.shortcut}</Kbd>
+                    ) : item.subtitle ? (
                       <span
                         className={`max-w-[160px] shrink-0 truncate font-mono text-[11px] ${
                           selected ? "text-tx-secondary" : "text-tx-muted"
@@ -502,7 +525,7 @@ export const CommandPalette: React.FC = () => {
                       >
                         {item.subtitle}
                       </span>
-                    )}
+                    ) : null}
                   </button>
                 </React.Fragment>
               );

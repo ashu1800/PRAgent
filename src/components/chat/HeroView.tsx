@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, FolderClosed, FolderOpen, Sparkles } from "lucide-react";
+import { ChevronDown, FolderClosed, FolderOpen, MessageSquare, Sparkles } from "lucide-react";
 import { useAppStore } from "@/stores/useAppStore";
+import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
 import { isMotionReduced } from "@/lib/motion";
@@ -242,6 +243,9 @@ export const HeroView: React.FC<HeroViewProps> = ({
   const recentCwds = useAppStore((s) => s.recentCwds);
   const homeLayout = useAppStore((s) => s.experience.homeLayout);
   const homeRipple = useAppStore((s) => s.experience.homeRipple);
+  const archivedSessionIds = useAppStore((s) => s.archivedSessionIds);
+  const sessions = useSessionStore((s) => s.sessions);
+  const openSession = useSessionStore((s) => s.openSession);
   const [usageReport, setUsageReport] = useState<UsageStatsReport | null>(null);
 
   useEffect(() => {
@@ -263,6 +267,19 @@ export const HeroView: React.FC<HeroViewProps> = ({
     return buildHeatmapGrid(usageReport.daily, usageReport.today, locale, 26);
   }, [usageReport, homeLayout, locale]);
 
+  const recentSessions = useMemo(() => {
+    if (homeLayout !== "studio") return [];
+    const archived = new Set(archivedSessionIds);
+    return sessions
+      .filter((s) => !archived.has(s.sessionId))
+      .slice(0, 3);
+  }, [sessions, archivedSessionIds, homeLayout]);
+
+  const activeDaysCount = useMemo(() => {
+    if (!usageReport) return 0;
+    return usageReport.daily.filter((d) => d.totalTokens > 0).length;
+  }, [usageReport]);
+
   const topModels = useMemo(() => {
     if (!usageReport || homeLayout !== "studio") return [];
     const total = Math.max(1, usageReport.totalTokens);
@@ -271,9 +288,9 @@ export const HeroView: React.FC<HeroViewProps> = ({
       .slice(0, 4)
       .map((m, idx) => ({
         key: m.modelKey,
-        label: m.modelName || m.modelKey,
+        label: m.modelId || m.modelName || m.modelKey,
         totalTokens: m.totalTokens,
-        sharePct: Math.round((m.totalTokens / total) * 100),
+        sharePct: (m.totalTokens / total) * 100,
         color: USAGE_MODEL_PALETTE[idx % USAGE_MODEL_PALETTE.length],
       }));
   }, [usageReport, homeLayout]);
@@ -356,12 +373,12 @@ export const HeroView: React.FC<HeroViewProps> = ({
         <HomeRippleCanvas enabled={homeRipple} />
         {dragOverlay}
 
-        <div className="relative z-10 flex-1 overflow-y-auto px-6 py-8">
-          <div className="mx-auto flex w-full max-w-[var(--dsh-composer-card-max-width)] flex-col gap-6">
+        <div className="relative z-10 flex flex-1 flex-col overflow-y-auto px-6 py-8">
+          <div className="my-auto mx-auto flex w-full max-w-[var(--dsh-composer-card-max-width)] flex-col gap-5">
             {/* Staggered greeting header */}
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               <div
-                className="dsh-hero-enter flex items-center gap-2.5 text-[12.5px] text-tx-tertiary"
+                className="dsh-hero-enter flex items-center gap-2 text-[12.5px] text-tx-tertiary"
                 style={{ animation: "pragent-fade-in 380ms cubic-bezier(0.22,1,0.36,1)" }}
               >
                 <BrandLogo variant="glyph" size={20} className="text-accent" />
@@ -382,14 +399,6 @@ export const HeroView: React.FC<HeroViewProps> = ({
                 {greeting}
               </h1>
               <div aria-hidden="true" className="pragent-hero-greeting-rule" />
-              <p
-                className="dsh-hero-enter text-[13.5px] text-tx-secondary"
-                style={{
-                  animation: "pragent-popover-in 440ms cubic-bezier(0.22,1,0.36,1) 130ms both",
-                }}
-              >
-                {t("hero.headline")}
-              </p>
             </div>
 
             {worktreeNotice}
@@ -397,10 +406,10 @@ export const HeroView: React.FC<HeroViewProps> = ({
             {/* 2-column Studio overview cards */}
             <div
               className="dsh-hero-enter grid grid-cols-1 gap-3.5 md:grid-cols-2"
-              style={{ animation: "pragent-popover-in 480ms cubic-bezier(0.22,1,0.36,1) 180ms both" }}
+              style={{ animation: "pragent-popover-in 480ms cubic-bezier(0.22,1,0.36,1) 140ms both" }}
             >
               {/* Activity Heatmap Card */}
-              <div className="pragent-hero-card rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)]/90 p-4 backdrop-blur-xs dsw-shadow-card">
+              <div className="pragent-hero-card flex flex-col justify-between rounded-[var(--ui-radius-card)] border-[0.5px] border-[var(--ui-border-card)] bg-[var(--ui-bg-card)]/90 p-4 backdrop-blur-xs dsw-shadow-card">
                 <div className="flex items-center justify-between text-[12px] mb-3">
                   <span className="font-medium text-tx-primary">
                     {t("hero.recentActivity")}
@@ -413,31 +422,43 @@ export const HeroView: React.FC<HeroViewProps> = ({
                   )}
                 </div>
                 {heatmap ? (
-                  <div className="flex gap-[3px] overflow-x-auto pb-1">
-                    {heatmap.weeks.map((week, wIdx) => (
-                      <div key={wIdx} className="flex flex-col gap-[3px] shrink-0">
-                        {week.map((cell) => (
-                          <span
-                            key={cell.date}
-                            data-level={cell.level}
-                            title={`${cell.date}: ${formatUsageTokens(cell.tokens, locale)}`}
-                            className={`pragent-heatmap-cell h-[9px] w-[9px] rounded-[2px] ${
-                              HEATMAP_CELL_COLORS[cell.level] ?? HEATMAP_CELL_COLORS[0]
-                            }`}
-                          />
+                  <>
+                    <div className="flex justify-between gap-[3px] overflow-x-auto pb-1">
+                      {heatmap.weeks.map((week, wIdx) => (
+                        <div key={wIdx} className="flex flex-col gap-[3px] shrink-0">
+                          {week.map((cell) => (
+                            <span
+                              key={cell.date}
+                              data-level={cell.level}
+                              title={`${cell.date}: ${formatUsageTokens(cell.tokens, locale)}`}
+                              className={`pragent-heatmap-cell h-[10px] w-[10px] rounded-[2px] ${
+                                HEATMAP_CELL_COLORS[cell.level] ?? HEATMAP_CELL_COLORS[0]
+                              }`}
+                            />
+                          ))}
+                        </div>
+                      ))}
+                    </div>
+                    <div className="mt-3 flex items-center justify-between text-[10.5px] text-tx-muted">
+                      <span className="tabular-nums">{t("hero.activeDays", { count: activeDaysCount })}</span>
+                      <div className="flex items-center gap-1">
+                        <span>{t("hero.less")}</span>
+                        {HEATMAP_CELL_COLORS.map((cls, idx) => (
+                          <span key={idx} className={`h-2 w-2 rounded-[2px] ${cls}`} />
                         ))}
+                        <span>{t("hero.more")}</span>
                       </div>
-                    ))}
-                  </div>
+                    </div>
+                  </>
                 ) : (
-                  <div className="flex h-[82px] items-center justify-center text-[12px] text-tx-muted">
+                  <div className="flex h-[96px] items-center justify-center text-[12px] text-tx-muted">
                     {t("hero.noLocalUsage")}
                   </div>
                 )}
               </div>
 
               {/* Model Breakdown Card */}
-              <div className="pragent-hero-card rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)]/90 p-4 backdrop-blur-xs dsw-shadow-card">
+              <div className="pragent-hero-card flex flex-col rounded-[var(--ui-radius-card)] border-[0.5px] border-[var(--ui-border-card)] bg-[var(--ui-bg-card)]/90 p-4 backdrop-blur-xs dsw-shadow-card">
                 <div className="flex items-center justify-between text-[12px] mb-3">
                   <span className="inline-flex items-center gap-1.5 font-medium text-tx-primary">
                     <Sparkles className="h-3.5 w-3.5 text-accent" />
@@ -450,34 +471,84 @@ export const HeroView: React.FC<HeroViewProps> = ({
                   )}
                 </div>
                 {topModels.length > 0 ? (
-                  <div className="space-y-2">
-                    {topModels.map((series) => (
-                      <div key={series.key} className="space-y-1">
-                        <div className="flex items-center justify-between gap-2 text-[11.5px]">
-                          <span className="truncate text-tx-secondary">{series.label}</span>
-                          <span className="font-mono text-tx-primary tabular-nums">
-                            {formatUsageTokens(series.totalTokens, locale)}
+                  <div className="flex flex-1 flex-col justify-between gap-3">
+                    <div className="flex h-2 w-full overflow-hidden rounded-full bg-[color-mix(in_srgb,var(--ui-text-primary)_6%,transparent)]">
+                      {topModels.map((series) => (
+                        <div
+                          key={series.key}
+                          className="h-full first:rounded-l-full last:rounded-r-full transition-all"
+                          style={{
+                            width: `${Math.max(1.5, series.sharePct)}%`,
+                            backgroundColor: series.color,
+                          }}
+                          title={`${series.label}: ${series.sharePct.toFixed(1)}%`}
+                        />
+                      ))}
+                    </div>
+                    <div className="divide-y divide-bd-divider">
+                      {topModels.map((series) => (
+                        <div key={series.key} className="flex items-center justify-between gap-2 py-1.5 first:pt-0 last:pb-0 text-[11.5px]">
+                          <span className="flex min-w-0 items-center gap-2">
+                            <span
+                              aria-hidden="true"
+                              className="h-2 w-2 shrink-0 rounded-full"
+                              style={{ backgroundColor: series.color }}
+                            />
+                            <span className="truncate font-mono text-[11px] text-tx-secondary">{series.label}</span>
+                          </span>
+                          <span className="flex shrink-0 items-center gap-2 font-mono tabular-nums">
+                            <span className="text-[10.5px] text-tx-muted">
+                              {series.sharePct >= 1 ? `${series.sharePct.toFixed(0)}%` : "<1%"}
+                            </span>
+                            <span className="text-tx-primary">
+                              {formatUsageTokens(series.totalTokens, locale)}
+                            </span>
                           </span>
                         </div>
-                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface">
-                          <div
-                            className="pragent-model-bar h-full rounded-full"
-                            style={{
-                              width: `${Math.max(4, series.sharePct)}%`,
-                              backgroundColor: series.color,
-                            }}
-                          />
-                        </div>
-                      </div>
-                    ))}
+                      ))}
+                    </div>
                   </div>
                 ) : (
-                  <div className="flex h-[82px] items-center justify-center text-[12px] text-tx-muted">
+                  <div className="flex h-[96px] items-center justify-center text-[12px] text-tx-muted">
                     {t("hero.noModelUsage")}
                   </div>
                 )}
               </div>
             </div>
+
+            {recentSessions.length > 0 && (
+              <div
+                className="dsh-hero-enter space-y-2"
+                style={{ animation: "pragent-popover-in 520ms cubic-bezier(0.22,1,0.36,1) 200ms both" }}
+              >
+                <div className="px-0.5 text-[11px] font-medium text-tx-muted">
+                  {t("hero.recentSessions")}
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  {recentSessions.map((sess) => {
+                    const base = (sess.projectCwd ?? sess.cwd).split(/[\\/]/).filter(Boolean).pop() || sess.cwd;
+                    return (
+                      <button
+                        key={sess.sessionPath}
+                        type="button"
+                        onClick={() => void openSession(sess.sessionPath)}
+                        className="flex min-w-0 flex-col gap-0.5 rounded-xl border-[0.5px] border-bd-subtle bg-surface/60 px-3 py-2.5 text-left transition-colors hover:border-bd-strong hover:bg-hover cursor-pointer"
+                      >
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <MessageSquare className="h-3 w-3 shrink-0 text-tx-muted" aria-hidden="true" />
+                          <span className="truncate text-[12px] font-medium text-tx-primary">
+                            {sess.name || sess.previewText || t("header.untitledSession")}
+                          </span>
+                        </div>
+                        <span className="truncate font-mono text-[10.5px] text-tx-muted pl-[18px]">
+                          {base}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         </div>
 

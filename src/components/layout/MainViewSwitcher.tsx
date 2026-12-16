@@ -9,6 +9,7 @@ import { DEFAULT_HOTKEYS, MAIN_VIEWS, useAppStore, type MainView } from "@/store
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useTerminalStore } from "@/stores/useTerminalStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
+import { Kbd } from "@/components/ui/Kbd";
 
 const VIEW_ICONS = {
   chat: MessageSquareText,
@@ -39,6 +40,7 @@ export const MainViewSwitcher: React.FC = () => {
   const hoverCloseTimerRef = useRef<number | null>(null);
   const ActiveIcon = VIEW_ICONS[active];
   const combo = shortcut.replace(/\bMod\b/i, /mac|iphone|ipad/i.test(navigator.platform) ? "⌘" : "Ctrl");
+  const returnHintParts = combo ? t("mainView.returnHint", { combo: "\u0000" }).split("\u0000") : [];
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -139,7 +141,7 @@ export const MainViewSwitcher: React.FC = () => {
           onKeyDown={handleKeyDown}
           className="flex h-7 min-w-[78px] items-center justify-between gap-1.5 rounded-lg border border-bd-strong bg-surface/75 px-2 text-xs font-medium text-tx-primary transition-colors hover:bg-hover focus-visible:ring-1 focus-visible:ring-accent @min-[840px]:min-w-[92px]"
         >
-          <ActiveIcon aria-hidden="true" className="size-4 shrink-0 text-accent" strokeWidth={1.7} />
+          <ActiveIcon aria-hidden="true" className="size-3.5 shrink-0 text-accent" strokeWidth={1.65} />
           {t(`wb.tab.${active}`)}
           <ChevronDown aria-hidden="true" className={`size-3.5 text-tx-tertiary transition-transform ${open ? "rotate-180" : ""}`} />
         </button>
@@ -178,7 +180,11 @@ export const MainViewSwitcher: React.FC = () => {
                       >
                         <Icon className={`size-4 shrink-0 ${selected ? "text-accent" : "text-tx-tertiary"}`} strokeWidth={1.65} aria-hidden="true" />
                         <span className="flex-1">{t(`wb.tab.${view}`)}</span>
-                        {count > 0 && <span className="text-[11px] tabular-nums text-tx-muted">{count}</span>}
+                        {count > 0 && (
+                          <span className="rounded-[5px] bg-hover px-1.5 py-[1px] font-mono text-[10.5px] leading-tight tabular-nums text-tx-secondary">
+                            {count}
+                          </span>
+                        )}
                         {view === "plan" && planMode && <span className="size-1.5 rounded-full bg-warning" title={t("mainView.planActive")} />}
                         {selected && <Check className="size-4 text-accent" aria-hidden="true" />}
                       </div>
@@ -186,7 +192,13 @@ export const MainViewSwitcher: React.FC = () => {
                   );
                 })}
               </div>
-              {combo && <div className="mt-1 border-t border-bd-subtle px-2.5 pb-0.5 pt-1.5 text-[11px] text-tx-muted">{t("mainView.returnHint", { combo })}</div>}
+              {combo && (
+                <div className="mt-1 flex items-center gap-1.5 border-t border-bd-subtle px-2.5 pb-0.5 pt-1.5 text-[11px] text-tx-muted">
+                  {returnHintParts[0]?.trim() && <span>{returnHintParts[0].trim()}</span>}
+                  <Kbd className="shrink-0">{combo}</Kbd>
+                  {returnHintParts[1]?.trim() && <span className="truncate">{returnHintParts[1].trim()}</span>}
+                </div>
+              )}
             </div>
           </div>
         )}

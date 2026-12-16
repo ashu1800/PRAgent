@@ -119,7 +119,7 @@ const SidebarSessionStatus: React.FC<{ sessionId: string }> = React.memo(({ sess
     return <span className="h-2 w-2 rounded-full bg-warning shrink-0" />;
   }
   if (badge === "running") {
-    return <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin text-accent" />;
+    return null;
   }
   if (badge === "error") {
     return <span className="h-2 w-2 rounded-full bg-danger shrink-0" />;
@@ -149,6 +149,21 @@ const SessionRowRightBadge: React.FC<{
   const { t } = useI18n();
   const hideClass = menuOpen ? "hidden" : "group-hover:hidden group-focus-within:hidden";
 
+  if (badge === "running") {
+    const label = t("session.status.running");
+    return (
+      <span
+        data-session-badge="running"
+        role="img"
+        aria-label={label}
+        title={label}
+        className={`pragent-running-orb ${hideClass}`}
+      >
+        <span aria-hidden="true" className="pragent-running-orb-ring" />
+        <span aria-hidden="true" className="pragent-running-orb-dot" />
+      </span>
+    );
+  }
   if (badge === "question") {
     return (
       <span
@@ -357,13 +372,16 @@ const SessionRow: React.FC<SessionRowProps> = memo(
       }, 140);
     };
 
+    const isRunningBadge = useSessionStore((s) => Boolean(s.activeRunSessionIds[sessionId]));
+
     return (
       <div
         data-session-row={sessionPath}
         data-active={isActive ? "true" : undefined}
-        className={`pragent-session-row group relative flex h-[30px] items-center rounded-[var(--ui-radius-pill)] pl-3 pr-2 text-[13.5px] transition-colors ${
+        data-running={isRunningBadge ? "true" : undefined}
+        className={`pragent-session-row group relative flex h-[34px] items-center rounded-[10px] pl-3.5 pr-2 text-[13.5px] transition-all ${
           isActive
-            ? "bg-elevated text-tx-primary font-medium ring-[0.5px] ring-inset ring-bd-subtle"
+            ? "text-tx-primary font-medium"
             : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
         }`}
         title={relTime ? `${label} · ${relTime}` : label}
@@ -371,7 +389,7 @@ const SessionRow: React.FC<SessionRowProps> = memo(
         {isActive && (
           <span
             aria-hidden="true"
-            className="pragent-sidebar-indicator pointer-events-none absolute left-1 top-1/2 h-3.5 w-[2px] -translate-y-1/2 rounded-full bg-accent/85"
+            className="pragent-sidebar-indicator pointer-events-none absolute left-[4px] top-1/2 -translate-y-1/2"
           />
         )}
         <button

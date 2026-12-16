@@ -215,7 +215,7 @@ export const PluginsTab: React.FC = () => {
                         .join("\n\n")
                     )
                   }
-                  className="inline-flex items-center gap-1 rounded-lg bg-accent px-2.5 py-1 text-[11px] font-medium text-white transition-colors hover:bg-accent-hover cursor-pointer"
+                  className="pragent-btn-primary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium cursor-pointer"
                 >
                   {t("plugins.wb.appendDraft")}
                 </button>
@@ -245,8 +245,10 @@ export const PluginsTab: React.FC = () => {
                   type="button"
                   aria-pressed={selected}
                   onClick={() => setSelectedId(item.id)}
-                  className={`flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-left focus-visible:ring-1 focus-visible:ring-accent ${
-                    selected ? "bg-accent-subtle font-medium text-accent-ink" : "hover:bg-hover hover:text-tx-primary"
+                  className={`relative flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-left transition-colors focus-visible:ring-1 focus-visible:ring-accent cursor-pointer ${
+                    selected
+                      ? "bg-[color-mix(in_srgb,var(--ui-text-primary)_7.5%,transparent)] font-medium text-tx-primary before:absolute before:left-0 before:top-1.5 before:bottom-1.5 before:w-[2px] before:rounded-full before:bg-accent"
+                      : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
                   }`}
                 >
                   <Icon aria-hidden="true" className="size-4 shrink-0" strokeWidth={1.6} />
@@ -299,22 +301,41 @@ export const PluginsTab: React.FC = () => {
           </div>
         ) : (
           <section key={plugin.id} aria-label={pluginName(plugin)} className="min-h-0 flex-1 overflow-y-auto">
-            <div className="mx-auto w-full max-w-[880px] px-4 py-6 @min-[760px]:px-9 @min-[760px]:py-8">
-              <div className="flex flex-wrap items-baseline gap-2">
-                <span className="break-all font-mono text-xs text-tx-muted">{plugin.id} · v{plugin.version}</span>
-                {plugin.developmentPath && <span className="text-xs text-accent">{t("plugins.dev.label")}</span>}
+            <div className="mx-auto w-full max-w-[840px] px-4 py-6 @min-[760px]:px-9 @min-[760px]:py-8">
+              <div className="flex flex-wrap items-start gap-4 rounded-xl border-[0.5px] border-bd-subtle bg-surface/55 p-5">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border-[0.5px] border-bd-subtle bg-canvas text-accent">
+                  {plugin.isBuiltin ? (
+                    <ListTree className="h-4 w-4" strokeWidth={1.65} aria-hidden="true" />
+                  ) : (
+                    <Puzzle className="h-4 w-4" strokeWidth={1.65} aria-hidden="true" />
+                  )}
+                </div>
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="text-[15px] font-semibold text-tx-primary">{pluginName(plugin)}</div>
+                    <span className="rounded-[5px] bg-hover px-1.5 py-0.5 font-mono text-[10.5px] text-tx-muted">
+                      {plugin.id} · v{plugin.version}
+                    </span>
+                    {plugin.developmentPath && (
+                      <span className="rounded-[5px] bg-accent-subtle px-1.5 py-0.5 text-[10.5px] font-medium text-accent">
+                        {t("plugins.dev.label")}
+                      </span>
+                    )}
+                  </div>
+                  {description && <p className="break-words text-[12.5px] leading-relaxed text-tx-secondary">{description}</p>}
+                  {plugin.isBuiltin && plugin.panels?.some((panel) => panel.builtinPanel === "timeline") && (
+                    <div className="pt-2">
+                      <button
+                        type="button"
+                        onClick={() => setActiveMainView("tasks")}
+                        className="pragent-btn-primary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium cursor-pointer"
+                      >
+                        {t("plugins.openBuiltinPanel")}
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
-              {description && <p className="mt-2 break-words leading-relaxed">{description}</p>}
-
-                {plugin.isBuiltin && plugin.panels?.some((panel) => panel.builtinPanel === "timeline") && (
-                  <button
-                    type="button"
-                    onClick={() => setActiveMainView("tasks")}
-                    className="mt-3 rounded-lg bg-accent px-2.5 py-1 text-[11px] font-medium text-white transition-colors hover:bg-accent-hover cursor-pointer"
-                  >
-                    {t("plugins.openBuiltinPanel")}
-                  </button>
-                )}
 
                 {commands.length > 0 && (
                   <div className="mt-3 space-y-1.5">
@@ -359,7 +380,7 @@ export const PluginsTab: React.FC = () => {
                           if (!selectedCommand) return;
                           void runCommand(plugin, selectedCommand, args, {});
                         }}
-                        className="inline-flex items-center gap-1 rounded-lg bg-accent px-2.5 py-1 text-[11px] font-medium text-white transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
+                        className="pragent-btn-primary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
                       >
                         {running ? (
                           <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />

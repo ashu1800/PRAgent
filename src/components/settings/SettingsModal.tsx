@@ -41,6 +41,7 @@ import { useFocusTrap } from "@/lib/useFocusTrap";
 import { ToggleSwitch } from "@/components/ui/FormControls";
 import { Select } from "@/components/ui/Select";
 import { BrandLogo } from "@/components/ui/BrandLogo";
+import { Kbd } from "@/components/ui/Kbd";
 import { api } from "@/lib/tauri";
 import { ensureNotificationPermission } from "@/lib/notifications";
 import { ModelsSettings } from "./ModelsSettings";
@@ -622,7 +623,7 @@ export const SettingsModal: React.FC = () => {
               data-testid="settings-about-update-card"
               onClick={openUpdateModal}
               className="flex w-full min-w-0 items-center gap-2.5 rounded-lg text-left transition-colors hover:bg-hover/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
-              title={t("settings.section.updates")}
+              title={bundle ? `${t("settings.section.updates")} · ${bundle.agentDir}` : t("settings.section.updates")}
             >
               <BrandLogo variant="badge" size={28} className="rounded-[7px]" />
               <span className="min-w-0 flex-1">
@@ -637,11 +638,6 @@ export const SettingsModal: React.FC = () => {
                 </span>
               </span>
             </button>
-            {bundle && (
-              <div className="mt-1.5 truncate font-mono text-[9.5px] leading-3 text-tx-muted" title={bundle.agentDir}>
-                {bundle.agentDir}
-              </div>
-            )}
             <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-bd-subtle/70 pt-1.5">
               <button
                 type="button"
@@ -835,7 +831,7 @@ export const SettingsModal: React.FC = () => {
                   </SettingRow>
                 </SettingsGroup>
 
-                <SettingsGroup title={t("settings.experience.palette")}>
+                <SettingsGroup title={t("settings.experience.palette")} frameless>
                   <PalettePresetGrid />
                 </SettingsGroup>
 
@@ -979,7 +975,7 @@ export const SettingsModal: React.FC = () => {
                               },
                             });
                           }}
-                          className="w-20 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-right font-mono text-[12px] text-tx-primary outline-none focus:border-accent"
+                          className="pragent-input w-20 px-2.5 py-1.5 text-right font-mono text-[12px] text-tx-primary"
                         />
                         <span className="text-[12px] text-tx-muted">%</span>
                       </div>
@@ -1003,7 +999,7 @@ export const SettingsModal: React.FC = () => {
                             },
                           });
                         }}
-                        className="max-w-[320px] rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-3 py-1.5 text-[12px] text-tx-primary outline-none focus:border-accent"
+                        className="pragent-input max-w-[320px] px-3 py-1.5 text-[12px] text-tx-primary"
                       >
                         <option value="">{t("settings.compactionModelInherit")}</option>
                         {hasConfiguredCompactionModel && !compactionModelIsAvailable && (
@@ -1046,7 +1042,7 @@ export const SettingsModal: React.FC = () => {
                             },
                           });
                         }}
-                        className="w-32 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-right font-mono text-[12px] text-tx-primary outline-none focus:border-accent"
+                        className="pragent-input w-32 px-2.5 py-1.5 text-right font-mono text-[12px] text-tx-primary"
                       />
                     </SettingRow>
 
@@ -1067,7 +1063,7 @@ export const SettingsModal: React.FC = () => {
                           if (val === (globalSettings.defaultMaxGoalRounds ?? 256)) return;
                           void updateGlobal({ defaultMaxGoalRounds: val });
                         }}
-                        className="w-32 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-right font-mono text-[12px] text-tx-primary outline-none focus:border-accent"
+                        className="pragent-input w-32 px-2.5 py-1.5 text-right font-mono text-[12px] text-tx-primary"
                       />
                     </SettingRow>
 
@@ -1104,7 +1100,7 @@ export const SettingsModal: React.FC = () => {
                             setShellPathDraft(next ?? "");
                             void updateGlobal({ shellPath: next });
                           }}
-                          className="w-64 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-[12px] text-tx-primary outline-none focus:border-accent"
+                          className="pragent-input w-64 px-2.5 py-1.5 text-[12px] text-tx-primary"
                         >
                           {(() => {
                             const autoShell = availableShells.find((s) => s.isDefault);
@@ -1174,39 +1170,33 @@ export const SettingsModal: React.FC = () => {
 
                 <WebSearchSettings saving={saving} updateGlobal={updateGlobal} onDirtyChange={setWebSearchDirty} />
                 {/* Execution Permission Policy */}
-                <section className="rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)] p-4 space-y-3">
-                  <div>
-                    <div className="font-medium text-tx-primary">
-                      {t("settings.permissionPolicy")}
+                <section className="overflow-hidden rounded-[12px] border-[0.5px] border-bd-subtle bg-surface px-4 dsw-shadow-card">
+                  <SettingRow title={t("settings.permissionPolicy")}>
+                    <div className="dsw-settings-segmented" role="group" aria-label={t("settings.permissionPolicy")}>
+                      {(["full", "confirm", "readOnly"] as const).map((policy) => {
+                        const active = (globalSettings.permissionMode ?? "full") === policy;
+                        const label =
+                          policy === "readOnly"
+                            ? t("perm.readOnly")
+                            : policy === "confirm"
+                              ? t("perm.confirm")
+                              : t("perm.full");
+                        return (
+                          <button
+                            key={policy}
+                            type="button"
+                            aria-pressed={active}
+                            data-active={active || undefined}
+                            disabled={saving}
+                            onClick={() => updateGlobal({ permissionMode: policy })}
+                            className="dsw-settings-segment !px-2.5 cursor-pointer disabled:opacity-50"
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
                     </div>
-                  </div>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {(["full", "confirm", "readOnly"] as const).map((policy) => {
-                      const active = (globalSettings.permissionMode ?? "full") === policy;
-                      const label =
-                        policy === "readOnly"
-                          ? t("perm.readOnly")
-                          : policy === "confirm"
-                            ? t("perm.confirm")
-                            : t("perm.full");
-                      return (
-                        <button
-                          key={policy}
-                          type="button"
-                          aria-pressed={active}
-                          disabled={saving}
-                          onClick={() => updateGlobal({ permissionMode: policy })}
-                          className={`rounded-[var(--ui-radius-pill)] border px-2.5 py-2 text-xs font-medium transition-colors cursor-pointer ${
-                            active
-                              ? "border-accent bg-active text-tx-primary"
-                              : "border-bd-subtle bg-canvas text-tx-secondary hover:bg-hover"
-                          }`}
-                        >
-                          {label}
-                        </button>
-                      );
-                    })}
-                  </div>
+                  </SettingRow>
                   <SettingRow asLabel title={t("settings.bashAutoBackground")}>
                     <Select
                       ariaLabel={t("settings.bashAutoBackground")}
@@ -1216,7 +1206,7 @@ export const SettingsModal: React.FC = () => {
                         const next = Number(value);
                         if (Number.isFinite(next)) void updateGlobal({ bashAutoBackgroundSecs: next });
                       }}
-                      className="min-w-0 max-w-full rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-xs text-tx-primary outline-none focus-visible:border-accent disabled:opacity-60"
+                      className="pragent-input min-w-0 max-w-full px-2.5 py-1.5 text-xs text-tx-primary disabled:opacity-60"
                     >
                       <option value="5">{t("settings.bashAutoBackground5")}</option>
                       <option value="10">{t("settings.bashAutoBackground10")}</option>
@@ -1451,6 +1441,11 @@ export const SettingsModal: React.FC = () => {
                 <div className="divide-y divide-bd-subtle overflow-hidden rounded-[12px] border border-bd-subtle bg-surface px-4">
                   {(Object.keys(DEFAULT_HOTKEYS) as HotkeyAction[]).map((action) => {
                     const currentCombo = hotkeys[action] || DEFAULT_HOTKEYS[action];
+                    const isMac =
+                      typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.platform ?? "");
+                    const displayCombo = currentCombo
+                      .replace(/\bMod\b/g, isMac ? "⌘" : "Ctrl")
+                      .replace(/\bEscape\b/g, "Esc");
                     const listening = capturingAction === action;
                     return (
                       <div
@@ -1463,15 +1458,19 @@ export const SettingsModal: React.FC = () => {
                         <button
                           type="button"
                           aria-pressed={listening}
-                          aria-label={`${t(`hotkeys.action.${action}` as const)}: ${listening ? t("hotkeys.pressKeys") : currentCombo}`}
+                          aria-label={`${t(`hotkeys.action.${action}` as const)}: ${listening ? t("hotkeys.pressKeys") : displayCombo}`}
                           onClick={() => setCapturingAction(listening ? null : action)}
-                          className={`rounded-lg px-2.5 py-1 font-mono text-[11px] transition-colors cursor-pointer ${
-                            listening
-                              ? "bg-accent-subtle text-accent ring-1 ring-accent"
-                              : "bg-hover text-tx-secondary hover:bg-hover-solid hover:text-tx-primary"
-                          }`}
+                          className="cursor-pointer rounded-md focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
                         >
-                          {listening ? t("hotkeys.pressKeys") : currentCombo}
+                          {listening ? (
+                            <span className="inline-flex items-center rounded-[5px] bg-accent-subtle px-2 py-[2px] text-[11px] font-medium text-accent ring-1 ring-accent/50">
+                              {t("hotkeys.pressKeys")}
+                            </span>
+                          ) : (
+                            <Kbd className="px-2 py-[2px] text-[11px] text-tx-secondary hover:border-bd-strong hover:text-tx-primary">
+                              {displayCombo}
+                            </Kbd>
+                          )}
                         </button>
                       </div>
                     );

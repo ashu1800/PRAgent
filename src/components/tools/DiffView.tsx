@@ -8,11 +8,13 @@ const PAGE_LINES = 400;
 interface DiffViewProps {
   hunks: DiffHunk[];
   maxHeightClass?: string;
+  hideSingleHunkHeader?: boolean;
 }
 
 export const DiffView: React.FC<DiffViewProps> = ({
   hunks,
   maxHeightClass = "max-h-80",
+  hideSingleHunkHeader = false,
 }) => {
   const { t } = useI18n();
   const [visibleLimit, setVisibleLimit] = useState(INITIAL_VISIBLE_LINES);
@@ -59,9 +61,11 @@ export const DiffView: React.FC<DiffViewProps> = ({
       <div className="min-w-max">
         {shownHunks.map(({ hunk, lines }, hIdx) => (
           <div key={hIdx} className="border-b border-bd-subtle/60 last:border-b-0">
-            <div className="pragent-diff-hunk sticky top-0 z-[1] bg-surface/95 backdrop-blur-xs px-3 py-1 text-[10.5px] text-tx-tertiary border-y border-bd-subtle/50 first:border-t-0">
-              @@ -{hunk.oldStart},{hunk.oldLines} +{hunk.newStart},{hunk.newLines} @@
-            </div>
+            {!(hideSingleHunkHeader && shownHunks.length === 1) && (
+              <div className="pragent-diff-hunk sticky top-0 z-[1] bg-surface/95 backdrop-blur-xs px-3 py-1 text-[10.5px] text-tx-tertiary border-y border-bd-subtle/50 first:border-t-0">
+                @@ -{hunk.oldStart},{hunk.oldLines} +{hunk.newStart},{hunk.newLines} @@
+              </div>
+            )}
             {lines.map((line, lIdx) => {
               const bgClass =
                 line.kind === "add"

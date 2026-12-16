@@ -10,7 +10,7 @@ import { Tooltip } from "@/components/ui/Tooltip";
 import { AddProviderDialog } from "./AddProviderDialog";
 import { EditProviderDialog } from "./EditProviderDialog";
 import { SettingsPageHeader } from "./SettingsPageHeader";
-import { DEFAULT_PROVIDER_PROTOCOL, generateProviderId, getProviderDisplayName } from "./providerConfig";
+import { DEFAULT_PROVIDER_PROTOCOL, PROTOCOL_OPTIONS, generateProviderId, getProviderDisplayName } from "./providerConfig";
 import type { AuthStatusEntry, ProviderConfig } from "@/types/ipc";
 
 type ProviderDialogState = { kind: "add" } | { kind: "edit"; id: string; initialApiKey?: string } | null;
@@ -188,31 +188,57 @@ function ProviderCard({ providerId, providerName, config, authStatus, onEdit, on
     }
   };
 
+  const protocolId = config.api ?? DEFAULT_PROVIDER_PROTOCOL;
+  const protocolLabel = PROTOCOL_OPTIONS.find((item) => item.value === protocolId)?.label ?? protocolId;
+  const modelCount = config.models?.length ?? 0;
+  const hostLabel = (() => {
+    try {
+      return new URL(config.baseUrl).hostname;
+    } catch {
+      return config.baseUrl?.trim() || "";
+    }
+  })();
+
   return (
     <div className="rounded-[14px] border-[0.5px] border-bd-subtle bg-surface/65 overflow-hidden dsw-shadow-card">
       <div className="flex items-center justify-between gap-3 px-4 py-3">
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center gap-2.5 min-w-0">
           <ProviderIcon
             model={{
               provider: providerId,
               name: providerName,
               baseUrl: config.baseUrl,
-              api: config.api ?? DEFAULT_PROVIDER_PROTOCOL,
+              api: protocolId,
             }}
-            size={16}
+            size={18}
           />
-          <span className="truncate text-[13.5px] font-medium text-tx-primary">
-            {providerName}
-          </span>
-          <span className="rounded-[5px] border-[0.5px] border-bd-divider bg-hover px-1.5 py-[1px] text-[10.5px] text-tx-secondary shrink-0">
-            {t("models.customBadge")}
-          </span>
-          {authStatus?.configured && (
-            <span
-              className="h-2 w-2 rounded-full bg-success shrink-0"
-              title={authStatus.source || t("models.authConfiguredFallback")}
-            />
-          )}
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="truncate text-[13.5px] font-medium text-tx-primary">
+                {providerName}
+              </span>
+              <span className="rounded-[5px] border-[0.5px] border-bd-divider bg-hover px-1.5 py-[1px] text-[10.5px] text-tx-secondary shrink-0">
+                {t("models.customBadge")}
+              </span>
+              {authStatus?.configured && (
+                <span
+                  className="h-2 w-2 rounded-full bg-success shrink-0"
+                  title={authStatus.source || t("models.authConfiguredFallback")}
+                />
+              )}
+            </div>
+            <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[11px] leading-4 text-tx-muted">
+              <span className="tabular-nums">{t("models.metaCount", { count: modelCount })}</span>
+              <span aria-hidden="true">·</span>
+              <span className="truncate">{protocolLabel}</span>
+              {hostLabel && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="truncate font-mono text-[10.5px]">{hostLabel}</span>
+                </>
+              )}
+            </div>
+          </div>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">

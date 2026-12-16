@@ -102,6 +102,10 @@ export const FileTreeTab: React.FC = () => {
     () => filterTreeNodes(tree, fileFilter, dirChildrenCache),
     [tree, fileFilter, dirChildrenCache]
   );
+  const workspaceName = cwd.split(/[\\/]/).filter(Boolean).pop() || cwd;
+  const topDirCount = useMemo(() => tree.filter((node) => node.isDir).length, [tree]);
+  const topFileCount = useMemo(() => tree.length - topDirCount, [tree, topDirCount]);
+  const pendingChangeCount = gitDiff?.files.length ?? 0;
 
   useEffect(() => {
     if (isMarkdown) {
@@ -197,8 +201,8 @@ export const FileTreeTab: React.FC = () => {
       <div
         data-testid="files-tree-pane"
         style={selectedFile ? { width: `${treeSplitPct}%` } : undefined}
-        className={`flex h-full min-w-[140px] flex-col border-r border-bd-divider ${
-          selectedFile ? "shrink-0" : "flex-1"
+        className={`flex h-full min-w-[180px] shrink-0 flex-col border-r-[0.5px] border-bd-divider ${
+          selectedFile ? "" : "w-[264px]"
         }`}
       >
         <div className="flex items-center justify-between gap-1.5 px-3 py-1.5 border-b border-bd-subtle/60 text-[11px] text-tx-muted">
@@ -272,8 +276,8 @@ export const FileTreeTab: React.FC = () => {
         </div>
       )}
 
-      {/* File preview */}
-      {selectedFile && (
+      {/* File preview / Empty workspace overview */}
+      {selectedFile ? (
         <div data-testid="files-preview-pane" className={`pragent-file-preview-pane flex min-h-0 min-w-0 flex-1 flex-col ${isMarkdown && renderMarkdown && !range ? "bg-canvas" : "bg-code"}`}>
           <div className="flex items-center justify-between gap-2 border-b-[0.5px] border-bd-divider bg-surface/75 px-3 py-1.5 text-[11px]">
             <span className="font-mono text-tx-primary truncate flex-1">
@@ -410,6 +414,55 @@ export const FileTreeTab: React.FC = () => {
                   </code>
                 </pre>
               </div>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="pragent-file-overview flex flex-1 min-w-0 items-center justify-center bg-canvas px-8">
+          <div className="w-full max-w-[380px] space-y-5">
+            <div className="space-y-2">
+              <div className="inline-flex h-10 w-10 items-center justify-center rounded-xl border-[0.5px] border-bd-subtle bg-surface text-accent">
+                <FolderTree className="h-4 w-4" strokeWidth={1.65} aria-hidden="true" />
+              </div>
+              <div className="text-[16px] font-semibold tracking-tight text-tx-primary">
+                {workspaceName}
+              </div>
+              <div className="truncate font-mono text-[11px] text-tx-muted" title={cwd}>
+                {cwd}
+              </div>
+              <p className="text-[12.5px] leading-relaxed text-tx-secondary">
+                {t("files.overview.hint")}
+              </p>
+            </div>
+            <div className="grid grid-cols-3 divide-x divide-bd-divider rounded-xl border-[0.5px] border-bd-subtle bg-surface/65 py-3">
+              <div className="px-3 text-center">
+                <div className="font-mono text-[15px] font-semibold tabular-nums text-tx-primary">
+                  {topDirCount}
+                </div>
+                <div className="mt-0.5 text-[11px] text-tx-muted">{t("files.overview.dirs")}</div>
+              </div>
+              <div className="px-3 text-center">
+                <div className="font-mono text-[15px] font-semibold tabular-nums text-tx-primary">
+                  {topFileCount}
+                </div>
+                <div className="mt-0.5 text-[11px] text-tx-muted">{t("files.overview.files")}</div>
+              </div>
+              <div className="px-3 text-center">
+                <div className={`font-mono text-[15px] font-semibold tabular-nums ${pendingChangeCount > 0 ? "text-accent" : "text-tx-primary"}`}>
+                  {pendingChangeCount}
+                </div>
+                <div className="mt-0.5 text-[11px] text-tx-muted">{t("files.overview.changes")}</div>
+              </div>
+            </div>
+            {pendingChangeCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setActiveMainView("changes")}
+                className="inline-flex items-center gap-1.5 rounded-lg border-[0.5px] border-bd-strong bg-surface px-3 py-1.5 text-[12px] font-medium text-tx-primary transition-colors hover:bg-hover cursor-pointer"
+              >
+                <FileDiff className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+                <span>{t("files.overview.openChanges")}</span>
+              </button>
             )}
           </div>
         </div>
@@ -589,9 +642,9 @@ const TreeNodeRow: React.FC<{
           type="button"
           onClick={handleClick}
           style={{ paddingLeft: `${depth * 12 + 6}px` }}
-          className={`flex w-full items-center gap-1.5 rounded py-1 pr-6 text-left text-xs cursor-pointer transition-colors ${
+          className={`relative flex w-full items-center gap-1.5 rounded-md py-1 pr-6 text-left text-xs cursor-pointer transition-colors ${
             isSelected
-              ? "bg-active text-accent font-medium"
+              ? "bg-[color-mix(in_srgb,var(--ui-text-primary)_7.5%,transparent)] text-tx-primary font-medium before:absolute before:left-0 before:top-1 before:bottom-1 before:w-[2px] before:rounded-full before:bg-accent"
               : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
           }`}
         >

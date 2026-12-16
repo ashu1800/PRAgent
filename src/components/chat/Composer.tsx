@@ -45,7 +45,6 @@ import { useComposerAttachments } from "@/hooks/useComposerAttachments";
 import { useSessionModelContext } from "@/hooks/useSessionModelContext";
 import { useComposerCommands } from "@/hooks/useComposerCommands";
 import { ModelEffortSelector, type ThinkingOption } from "./ModelEffortSelector";
-import { ContextMeter } from "./ContextMeter";
 import { useDraftShelf, DraftShelfError, HERO_DRAFT_SCOPE } from "@/stores/useDraftShelf";
 import { ComposerCommandMenu } from "./ComposerCommandMenu";
 import { ComposerDraftShelf } from "./ComposerDraftShelf";
@@ -1013,7 +1012,7 @@ export const Composer: React.FC<ComposerProps> = ({
               isInline ? "px-2.5 pb-2 pt-0.5" : "px-3 pb-2.5 pt-1"
             }`}
           >
-            <div className="relative flex items-center gap-1 shrink-0 min-w-0">
+            <div className="relative flex items-center gap-1.5 shrink-0 min-w-0">
               {attachTriggerBtn}
               <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-bd-divider shrink-0" />
               <div ref={permMenuRef} className="relative inline-flex shrink-0">
@@ -1027,13 +1026,14 @@ export const Composer: React.FC<ComposerProps> = ({
                   }}
                   aria-haspopup="menu"
                   aria-expanded={permMenuOpen}
-                  className={`inline-flex h-7 items-center gap-1.5 rounded-[var(--ui-radius-pill)] border-[0.5px] px-2 text-[12px] font-medium transition-colors cursor-pointer ${
+                  data-tone={
                     permissionMode === "full"
-                      ? "border-danger/30 bg-danger-bg/65 text-danger hover:bg-danger-bg"
+                      ? "danger"
                       : permissionMode === "readOnly"
-                        ? "border-accent/30 bg-accent-subtle/65 text-accent hover:bg-accent-subtle"
-                        : "border-bd-subtle/80 bg-surface/80 text-tx-secondary hover:bg-hover hover:text-tx-primary"
-                  }`}
+                        ? "accent"
+                        : undefined
+                  }
+                  className="pragent-composer-pill inline-flex h-7 items-center gap-1.5 px-2.5 text-[11.5px] font-medium leading-none cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
                 >
                   {permissionMode === "readOnly" ? (
                     <Shield className="w-3.5 h-3.5 shrink-0" strokeWidth={1.6} />
@@ -1160,6 +1160,11 @@ export const Composer: React.FC<ComposerProps> = ({
 
             {hasSession && (
               <ComposerMetricsBar
+                contextStats={contextStats}
+                model={displayModelObj}
+                unlistedModelId={hasSelectedProvider ? activeModelId?.trim() || undefined : undefined}
+                thinkingLevel={displayedThinkingLevel}
+                thinkingOptions={visibleThinkingOptions}
                 suppressed={anyMenuOpen}
                 dismissSignal={hoverDismissTick}
                 onPopoverOpenChange={(open) => {
@@ -1172,19 +1177,6 @@ export const Composer: React.FC<ComposerProps> = ({
             )}
 
             <div className="flex items-center gap-1.5 shrink-0">
-              {contextStats && (
-                <ContextMeter
-                  stats={contextStats}
-                  suppressed={anyMenuOpen}
-                  dismissSignal={hoverDismissTick}
-                  onOpenChange={(open) => {
-                    if (open) {
-                      setPlusMenuOpen(false);
-                      setPermMenuOpen(false);
-                    }
-                  }}
-                />
-              )}
               {(hasSession || cwd) && (
                 <ModelEffortSelector
                   key={projectCwd || "__none__"}

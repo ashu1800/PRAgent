@@ -4,7 +4,6 @@ import { formatContextTokens } from "@/lib/contextStats";
 import { useI18n } from "@/lib/i18n";
 import { ProviderIcon } from "@/components/ui/ProviderIcon";
 import { Tooltip } from "@/components/ui/Tooltip";
-import { EffortSliderMotif } from "./EffortSliderMotif";
 import type { ResolvedModel, ThinkingLevel } from "@/types/ipc";
 
 export interface ThinkingOption {
@@ -238,11 +237,6 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
   const progress =
     thinkingOptions.length > 1 ? displayIdx / (thinkingOptions.length - 1) : 1;
   const isOff = activeThinking?.value === "off";
-  const isMax =
-    !isOff &&
-    (thinkingOptions.length > 1
-      ? displayIdx === thinkingOptions.length - 1
-      : activeThinking?.value === "xhigh" || activeThinking?.value === "max");
 
   return (
     <div ref={rootRef} className="relative">
@@ -258,22 +252,38 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
               setEffortMode(false);
             }
           }}
-          className="inline-flex h-7 items-center gap-1.5 rounded-[var(--ui-radius-pill)] px-2 text-[12px] leading-5 transition-colors hover:bg-hover cursor-pointer"
+          className="pragent-composer-pill inline-flex h-7 items-center gap-1.5 pl-2 pr-2.5 text-[12px] leading-none cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
           aria-haspopup="menu"
           aria-expanded={open}
         >
           {selected && <ProviderIcon model={selected} size={14} />}
+          {selected?.contextWindow ? (
+            <span
+              aria-hidden="true"
+              className="pragent-composer-chip hidden shrink-0 sm:inline-flex"
+            >
+              {formatContextTokens(selected.contextWindow)}
+            </span>
+          ) : null}
           <span
-            className={`max-w-[132px] sm:max-w-[180px] truncate ${
-              selected || unlistedModelId ? "text-tx-secondary hover:text-tx-primary" : "text-tx-tertiary"
+            className={`max-w-[128px] sm:max-w-[172px] truncate font-medium ${
+              selected || unlistedModelId ? "text-tx-primary" : "text-tx-tertiary"
             }`}
           >
             {selected?.name ?? unlistedModelId ?? t("composer.noModel")}
           </span>
           {selected?.reasoning && activeThinking && (
-            <span className="text-[12px] text-tx-tertiary">· {activeThinking.label}</span>
+            <span
+              className={`shrink-0 text-[11.5px] ${
+                activeThinking.value === "off"
+                  ? "font-medium text-tx-muted"
+                  : "font-semibold text-accent-ink"
+              }`}
+            >
+              {activeThinking.label}
+            </span>
           )}
-          <ChevronDown className="h-3 w-3 shrink-0 text-tx-tertiary" strokeWidth={1.6} />
+          <ChevronDown className="h-3 w-3 shrink-0 text-tx-tertiary" strokeWidth={1.7} />
         </button>
       </Tooltip>
 
@@ -320,8 +330,10 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                         ? `${providerName} / ${model.id} · ${contextLabel}`
                         : `${model.id} · ${contextLabel}`
                     }
-                    className={`pragent-model-row group/row flex w-full items-center gap-2 rounded-[10px] px-2 py-1.5 text-left transition-colors cursor-pointer ${
-                      isSelectedModel ? "bg-active" : "hover:bg-hover"
+                    className={`pragent-model-row relative group/row flex w-full items-center gap-2 rounded-[10px] px-2 py-1.5 text-left transition-colors cursor-pointer ${
+                      isSelectedModel
+                        ? "bg-[color-mix(in_srgb,var(--ui-text-primary)_7.5%,transparent)] before:absolute before:left-0 before:top-1.5 before:bottom-1.5 before:w-[2px] before:rounded-full before:bg-accent"
+                        : "hover:bg-hover"
                     }`}
                   >
                     <ProviderIcon model={model} size={16} />
@@ -368,18 +380,18 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
 
           {hasEffortSlider && activeThinking && (
             <div
-              className={`pragent-effort-box mt-1.5 rounded-xl border p-2 transition-colors ${
+              className={`pragent-effort-box mt-1.5 rounded-xl border-[0.5px] px-3 py-2.5 transition-colors ${
                 effortMode
-                  ? "border-accent/70 bg-surface/90 ring-2 ring-accent/20"
-                  : "border-bd-strong bg-surface/55"
+                  ? "border-accent/60 bg-surface/90 ring-1 ring-accent/20"
+                  : "border-bd-subtle bg-surface/55"
               }`}
             >
-              <div className="mb-1.5 flex items-center justify-between gap-2 px-0.5">
-                <span className="text-[12.5px] font-medium text-tx-primary">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <span className="text-[12px] font-medium text-tx-secondary">
                   {t("composer.reasoningLevel")}
                 </span>
                 <span
-                  className={`text-[12.5px] font-semibold tabular-nums ${effortToneClass(
+                  className={`text-[12px] font-medium tabular-nums ${effortToneClass(
                     activeThinking.value
                   )}`}
                 >
@@ -440,48 +452,46 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                   dragStateRef.current = null;
                   setDragIdx(null);
                 }}
-                className={`pragent-effort-track relative h-7 w-full overflow-hidden rounded-full select-none cursor-pointer ${
-                  isMax ? "pragent-effort-track-max" : ""
-                }`}
+                className="relative flex h-5 w-full items-center select-none cursor-pointer"
               >
-                {/* Accent-tinted filled bar extending up to the right edge of the thumb */}
-                <div
-                  className={`pointer-events-none absolute inset-y-0 left-0 overflow-hidden rounded-full transition-[width] duration-150 ${
-                    isOff
-                      ? "pragent-effort-fill-off"
-                      : isMax
-                        ? "pragent-effort-fill pragent-effort-fill-max"
-                        : "pragent-effort-fill"
-                  }`}
-                  style={{
-                    width: `calc(${progress * 100}% - ${progress * 28}px + 28px)`,
-                  }}
-                >
-                  {isMax && <div className="pragent-effort-shimmer pointer-events-none absolute inset-0" />}
-                  {!isOff && <EffortSliderMotif isMax={isMax} />}
+                {/* Minimal precision rail */}
+                <div className="pointer-events-none absolute inset-x-0 top-1/2 h-[4px] -translate-y-1/2 rounded-full bg-[color-mix(in_srgb,var(--ui-text-primary)_12%,transparent)]">
+                  <div
+                    className={`h-full rounded-full transition-[width] duration-150 ${
+                      isOff ? "bg-tx-muted/50" : "bg-accent"
+                    }`}
+                    style={{
+                      width:
+                        progress === 0
+                          ? "0%"
+                          : progress === 1
+                            ? "100%"
+                            : `calc(${progress * 100}% - ${progress * 14}px + 7px)`,
+                    }}
+                  />
                 </div>
 
-                {/* Subtle step stop dots on the track */}
-                <div className="pointer-events-none absolute inset-0 flex items-center justify-between px-[13px]">
+                {/* Subtle stop ticks centered exactly on thumb stops */}
+                <div className="pointer-events-none absolute inset-x-[4px] top-1/2 flex -translate-y-1/2 items-center justify-between">
                   {thinkingOptions.map((opt, idx) => (
                     <span
                       key={opt.value}
-                      className={`h-1 w-1 rounded-full transition-opacity ${
+                      className={`h-1.5 w-1.5 rounded-full transition-colors ${
                         idx <= displayIdx
-                          ? "opacity-0"
-                          : "bg-accent/35 dark:bg-accent/40 opacity-100"
+                          ? isOff
+                            ? "bg-tx-muted"
+                            : "bg-accent"
+                          : "bg-bd-strong"
                       }`}
                     />
                   ))}
                 </div>
 
-                {/* White circular thumb */}
+                {/* Clean elevated thumb */}
                 <div
-                  className={`pointer-events-none absolute top-[3px] h-[22px] w-[22px] rounded-full bg-white transition-[left,box-shadow] duration-150 ${
-                    isMax ? "pragent-effort-thumb-max" : "shadow-[0_1px_4px_rgba(0,0,0,0.28)]"
-                  }`}
+                  className="pointer-events-none absolute top-1/2 z-[2] h-[14px] w-[14px] -translate-y-1/2 rounded-full border border-bd-strong/70 bg-elevated shadow-[0_1px_3px_rgba(0,0,0,0.28)] transition-[left] duration-150 dark:bg-tx-primary"
                   style={{
-                    left: `calc(${progress * 100}% - ${progress * 28}px + 3px)`,
+                    left: `calc(${progress * 100}% - ${progress * 14}px)`,
                   }}
                 />
 

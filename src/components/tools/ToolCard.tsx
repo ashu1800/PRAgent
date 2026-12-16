@@ -648,13 +648,13 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
 
           {details?.exitCode !== undefined && details.exitCode !== null ? (
             <span
-              className={`inline-flex items-center gap-0.5 rounded-full px-1.5 py-0 font-mono text-[10px] leading-4 ${
+              className={`inline-flex items-center gap-0.5 font-mono text-[10.5px] leading-4 ${
                 details.exitCode === 0
-                  ? "bg-success-bg text-success"
-                  : "bg-danger-bg text-danger"
+                  ? "text-tx-muted"
+                  : "rounded-full bg-danger-bg px-1.5 py-0 text-[10px] text-danger"
               }`}
             >
-              {details.exitCode === 0 && <Check className="w-2.5 h-2.5" />}
+              {details.exitCode === 0 && <Check className="w-2.5 h-2.5 text-success/80" />}
               exit {details.exitCode}
             </span>
           ) : questionResult ? (
@@ -662,8 +662,8 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
               {t(questionResult.status === "cancelled" ? "question.cancelled" : "question.answered")}
             </span>
           ) : !isRunning && !isError && status === "done" ? (
-            <span className="inline-flex items-center gap-0.5 rounded-full bg-success-bg px-1.5 py-0 text-[10px] leading-4 text-success">
-              <Check className="w-2.5 h-2.5" />
+            <span className="inline-flex items-center gap-0.5 text-[11px] leading-4 text-tx-muted/85">
+              <Check className="w-3 h-3 text-success/80" />
               {t("tool.status.done")}
             </span>
           ) : isError ? (

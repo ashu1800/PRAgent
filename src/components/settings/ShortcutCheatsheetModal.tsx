@@ -3,12 +3,15 @@ import { Keyboard, X } from "lucide-react";
 import { DEFAULT_HOTKEYS, type HotkeyAction, useAppStore } from "@/stores/useAppStore";
 import { useI18n } from "@/lib/i18n";
 import { useFocusTrap } from "@/lib/useFocusTrap";
+import { Kbd } from "@/components/ui/Kbd";
 
 const isMac =
   typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.platform ?? "");
 
 function formatComboDisplay(combo: string): string {
-  return combo.replace(/\bMod\b/g, isMac ? "⌘" : "Ctrl");
+  return combo
+    .replace(/\bMod\b/g, isMac ? "⌘" : "Ctrl")
+    .replace(/\bEscape\b/g, "Esc");
 }
 
 export const ShortcutCheatsheetModal: React.FC = () => {
@@ -97,35 +100,50 @@ export const ShortcutCheatsheetModal: React.FC = () => {
             type="button"
             aria-label={t("chat.dismiss")}
             onClick={() => setShortcutsOpen(false)}
-            className="rounded-[var(--ui-radius-pill)] p-1 text-tx-muted hover:bg-hover hover:text-tx-primary cursor-pointer"
+            className="rounded-[var(--ui-radius-pill)] p-1 text-tx-muted transition-colors hover:bg-hover hover:text-tx-primary focus:outline-none focus-visible:ring-1 focus-visible:ring-bd-strong cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
         <div className="grid grid-cols-1 gap-4 overflow-y-auto p-5 md:grid-cols-2 text-xs">
-          {groups.map((group) => (
-            <section
-              key={group.title}
-              className="rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)] p-3.5 space-y-2"
-            >
-              <h3 className="text-[11.5px] font-medium text-tx-secondary">{group.title}</h3>
-              <div className="divide-y divide-bd-subtle">
-                {group.items.map((item) => (
-                  <div key={item.label} className="flex items-center justify-between gap-3 py-1.5">
-                    <span className="text-tx-primary truncate">{item.label}</span>
-                    <kbd className="shrink-0 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-canvas px-1.5 py-0.5 font-mono text-[10.5px] text-tx-secondary">
-                      {item.combo}
-                    </kbd>
+          {[groups.slice(0, 2), groups.slice(2)].map((colGroups, colIdx) => (
+            <div key={colIdx} className="flex flex-col gap-4">
+              {colGroups.map((group) => (
+                <section
+                  key={group.title}
+                  className="rounded-[var(--ui-radius-card)] border-[0.5px] border-bd-subtle bg-surface/55 p-3.5 space-y-2"
+                >
+                  <h3 className="text-[11.5px] font-medium text-tx-secondary">{group.title}</h3>
+                  <div className="divide-y divide-bd-divider">
+                    {group.items.map((item) => {
+                      const cleanLabel = item.label.replace(/\s*\(Alt\+[←→]\)$/, "");
+                      return (
+                        <div key={item.label} className="flex items-center justify-between gap-3 py-1.5">
+                          <span className="text-tx-primary truncate">{cleanLabel}</span>
+                          <Kbd className="shrink-0">{item.combo}</Kbd>
+                        </div>
+                      );
+                    })}
                   </div>
-                ))}
-              </div>
-            </section>
+                </section>
+              ))}
+            </div>
           ))}
         </div>
 
         <div className="flex items-center justify-between gap-3 border-t-[0.5px] border-bd-divider px-5 py-3 text-[11.5px]">
-          <span className="text-tx-muted">{t("cheatsheet.hint")}</span>
+          <span className="text-tx-muted">
+            {t("cheatsheet.hint").split(/(Ctrl\\|Ctrl\+\\|⌘\\)/g).map((part, idx) =>
+              /^(Ctrl\+\\|⌘\\)$/.test(part) ? (
+                <Kbd key={idx} className="mx-1 align-baseline">
+                  {part}
+                </Kbd>
+              ) : (
+                <React.Fragment key={idx}>{part}</React.Fragment>
+              )
+            )}
+          </span>
           <button
             type="button"
             onClick={() => {

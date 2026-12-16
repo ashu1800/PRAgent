@@ -5,6 +5,19 @@ import { useI18n } from "@/lib/i18n";
 import { appToast } from "@/lib/toast";
 import { safeCopyText } from "@/lib/clipboard";
 import { PlanReviewCard } from "@/components/chat/PlanReviewCard";
+import { Kbd } from "@/components/ui/Kbd";
+
+function renderPlanHint(text: string): React.ReactNode {
+  return text.split(/(Shift\+Tab|\/plan)/g).map((part, idx) =>
+    part === "Shift+Tab" || part === "/plan" ? (
+      <Kbd key={idx} className="mx-0.5 align-baseline">
+        {part}
+      </Kbd>
+    ) : (
+      <React.Fragment key={idx}>{part}</React.Fragment>
+    )
+  );
+}
 
 export const PlanPaneTab: React.FC = () => {
   const currentPlanMode = useSessionStore((s) => s.current?.planMode);
@@ -94,8 +107,8 @@ export const PlanPaneTab: React.FC = () => {
             <div className="mt-2 text-[12.5px] text-tx-secondary">
               {t(planMode ? "plan.pane.activeDesc" : "plan.pane.idleDesc")}
             </div>
-            <div className="mt-1 max-w-[340px] text-[12px] leading-relaxed text-tx-muted">
-              {t("plan.pane.emptyHint")}
+            <div className="mt-2 max-w-[460px] text-[12px] leading-relaxed text-tx-muted">
+              {renderPlanHint(t("plan.pane.emptyHint"))}
             </div>
           </div>
         </div>

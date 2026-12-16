@@ -55,29 +55,24 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
 
     const runningStatus = page.locator('[role="status"][aria-live="polite"]');
     await expect(runningStatus).toBeVisible();
-    for (const [trigger, title] of [
-      [".dsw-metric-usage button", "缓存与费用"],
-      [".dsw-metric-turns button", "当前轮次"],
-      ['button[aria-label^="上下文已用"]', "上下文窗口"],
-    ]) {
-      await page.locator(trigger).hover();
-      const popover = page.getByRole("tooltip").filter({ hasText: title });
-      await expect(popover).toBeVisible();
+    await page.locator('button[aria-label^="上下文已用"]').hover();
+    const popover = page.getByRole("tooltip").filter({ hasText: "上下文窗口" });
+    await expect(popover).toBeVisible();
+    await expect(popover).toContainText("缓存与费用");
 
-      // 在实际重叠处检查最上层的元素，避免浮层可见但部分文字被状态条挡住。
-      const onTop = await popover.evaluate((panel) => {
-        const status = document.querySelector('[role="status"][aria-live="polite"]')!;
-        const a = status.getBoundingClientRect();
-        const b = panel.getBoundingClientRect();
-        const left = Math.max(a.left, b.left);
-        const right = Math.min(a.right, b.right);
-        const top = Math.max(a.top, b.top);
-        const bottom = Math.min(a.bottom, b.bottom);
-        if (left >= right || top >= bottom) return false;
-        return panel.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2));
-      });
-      expect(onTop, title).toBe(true);
-    }
+    // 在实际重叠处检查最上层的元素，避免浮层可见但部分文字被状态条挡住。
+    const onTop = await popover.evaluate((panel) => {
+      const status = document.querySelector('[role="status"][aria-live="polite"]')!;
+      const a = status.getBoundingClientRect();
+      const b = panel.getBoundingClientRect();
+      const left = Math.max(a.left, b.left);
+      const right = Math.min(a.right, b.right);
+      const top = Math.max(a.top, b.top);
+      const bottom = Math.min(a.bottom, b.bottom);
+      if (left >= right || top >= bottom) return false;
+      return panel.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2));
+    });
+    expect(onTop, "上下文窗口").toBe(true);
   });
 
   test("context meter sits to the left of the model selector", async ({ page }) => {
@@ -88,9 +83,9 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     const meter = page.locator('button[aria-label^="上下文已用"]');
     await expect(meter).toBeVisible();
     const model = meter
-      .locator("xpath=../..")
+      .locator("xpath=../../../..")
       .locator('button[aria-haspopup="menu"]')
-      .first();
+      .last();
     await expect(model).toBeVisible();
 
     const [meterBox, modelBox] = await Promise.all([

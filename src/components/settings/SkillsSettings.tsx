@@ -456,7 +456,7 @@ export const SkillsSettings: React.FC = () => {
             <button
               type="button"
               onClick={openCreateForm}
-              className="inline-flex items-center gap-1 rounded-lg bg-brand px-3 py-1.5 text-[11.5px] font-medium text-brand-fg hover:opacity-90 cursor-pointer"
+              className="pragent-btn-primary inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-[11.5px] font-medium cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>{t("skills.add")}</span>
@@ -506,10 +506,10 @@ export const SkillsSettings: React.FC = () => {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t("skills.searchPlaceholder")}
-            className="w-full rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer pl-8 pr-3 py-1.5 text-[12px] text-tx-primary outline-none focus:border-accent"
+            className="pragent-input w-full pl-8 pr-3 py-1.5 text-[12px] text-tx-primary"
           />
         </div>
-        <div className="inline-flex rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-surface p-0.5">
+        <div className="dsw-settings-segmented">
           {(["all", "global", "project"] as const).map((scope) => {
             const active = scopeFilter === scope;
             const disabled = scope === "project" && !cwd;
@@ -518,11 +518,10 @@ export const SkillsSettings: React.FC = () => {
                 key={scope}
                 type="button"
                 aria-pressed={active}
+                data-active={active || undefined}
                 disabled={disabled}
                 onClick={() => setScopeFilter(scope)}
-                className={`rounded-[4px] px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                  active ? "bg-elevated text-tx-primary shadow-xs" : "text-tx-tertiary hover:text-tx-primary"
-                }`}
+                className="dsw-settings-segment !px-2.5 !text-[11px] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 {t(`skills.filter.${scope}`)}
               </button>

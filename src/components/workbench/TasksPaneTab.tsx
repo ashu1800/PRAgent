@@ -60,7 +60,7 @@ export const TasksPaneTab: React.FC<{ visible: boolean }> = ({ visible }) => {
       {timelinePlugin && <BuiltinPluginPanel plugin={timelinePlugin} />}
       <TeamBoard />
 
-      <div className="rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)] px-3 py-2.5 space-y-2">
+      <div className="rounded-[var(--ui-radius-card)] border-[0.5px] border-bd-subtle bg-surface/45 px-3.5 py-3 space-y-2">
         <div className="flex items-center justify-between">
           <span className="font-medium text-tx-primary">{t("tasks.pane.activity")}</span>
           <span className="font-mono text-[11px] text-tx-muted tabular-nums">

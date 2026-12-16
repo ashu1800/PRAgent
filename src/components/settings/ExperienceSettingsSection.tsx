@@ -20,6 +20,7 @@ const PALETTE_PRESETS: ReadonlyArray<{
   tagZh: string;
   tagEn: string;
   accent: string;
+  accentDark?: string;
   canvasLight: string;
   canvasDark: string;
   surfaceLight: string;
@@ -93,18 +94,18 @@ const PALETTE_PRESETS: ReadonlyArray<{
     id: "forest",
     nameZh: "森野苔绿",
     nameEn: "Forest Sage",
-    tagZh: "自然生态 · 柔润圆角",
-    tagEn: "Botanical Soft",
+    tagZh: "自然生态 · 柔和圆角",
+    tagEn: "Botanical Calm",
     accent: "#3f8f6f",
     canvasLight: "#f7fbf7",
-    canvasDark: "#151a17",
-    surfaceLight: "#ebf3ec",
-    surfaceDark: "#1d221f",
+    canvasDark: "#161c18",
+    surfaceLight: "#eff6f0",
+    surfaceDark: "#1d2420",
     codeLight: "#f4f9f5",
-    codeDark: "#1a201c",
+    codeDark: "#1d221f",
     inkLight: "#101310",
     inkDark: "#f7fffa",
-    radiusPx: 9,
+    radiusPx: 8,
     proseFont: "serif",
     pattern: "dots",
   },
@@ -112,18 +113,18 @@ const PALETTE_PRESETS: ReadonlyArray<{
     id: "dusk",
     nameZh: "暮紫微光",
     nameEn: "Dusk Violet",
-    tagZh: "暗房暮光 · 磨砂微光",
+    tagZh: "暗房暮光 · 克制微光",
     tagEn: "Studio Nocturne",
     accent: "#8a6ae6",
     canvasLight: "#faf8ff",
-    canvasDark: "#18161f",
+    canvasDark: "#1a1821",
     surfaceLight: "#f1edf9",
-    surfaceDark: "#23202d",
+    surfaceDark: "#211f29",
     codeLight: "#f6f3fc",
-    codeDark: "#1b1826",
+    codeDark: "#201e28",
     inkLight: "#121116",
     inkDark: "#fcf9ff",
-    radiusPx: 7,
+    radiusPx: 8,
     proseFont: "sans",
     pattern: "twilight",
   },
@@ -131,18 +132,19 @@ const PALETTE_PRESETS: ReadonlyArray<{
     id: "rose",
     nameZh: "蔷薇绯红",
     nameEn: "Rose Ink",
-    tagZh: "精装画报 · 丰润弧度",
-    tagEn: "Atelier Craft",
-    accent: "#d4577c",
-    canvasLight: "#fdf1f2",
-    canvasDark: "#1d1618",
-    surfaceLight: "#f7e6e8",
-    surfaceDark: "#261e20",
-    codeLight: "#faf0f2",
-    codeDark: "#21181a",
-    inkLight: "#140c0d",
-    inkDark: "#fff9fc",
-    radiusPx: 11,
+    tagZh: "烟粉精装 · 温润弧度",
+    tagEn: "Dusty Rose Editorial",
+    accent: "#b85c75",
+    accentDark: "#c96f88",
+    canvasLight: "#fcfafa",
+    canvasDark: "#1d1a1c",
+    surfaceLight: "#f6f1f2",
+    surfaceDark: "#242022",
+    codeLight: "#f9f6f7",
+    codeDark: "#221e20",
+    inkLight: "#1a1517",
+    inkDark: "#fcf8fa",
+    radiusPx: 9,
     proseFont: "serif",
     pattern: "weave",
   },
@@ -197,9 +199,10 @@ export const PalettePresetGrid: React.FC = () => {
   const setExperiencePrefs = useAppStore((s) => s.setExperiencePrefs);
 
   return (
-    <div className="grid grid-cols-2 gap-2.5 py-3.5 sm:grid-cols-3">
+    <div className="grid grid-cols-2 gap-2.5 py-1 sm:grid-cols-3">
       {PALETTE_PRESETS.map((p) => {
         const active = palettePreset === p.id;
+        const accent = isDark && p.accentDark ? p.accentDark : p.accent;
         const canvas = isDark ? p.canvasDark : p.canvasLight;
         const surface = isDark ? p.surfaceDark : p.surfaceLight;
         const code = isDark ? p.codeDark : p.codeLight;
@@ -221,7 +224,7 @@ export const PalettePresetGrid: React.FC = () => {
               style={{
                 backgroundColor: canvas,
                 borderColor: isDark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.06)",
-                ...previewBackdropStyle(p.pattern, p.accent, isDark),
+                ...previewBackdropStyle(p.pattern, accent, isDark),
               }}
             >
               <div
@@ -234,7 +237,7 @@ export const PalettePresetGrid: React.FC = () => {
                     isDark && p.id === "dusk"
                       ? "inset 0 1px 0 rgba(195,175,255,0.18)"
                       : p.id === "parchment"
-                        ? `inset 2px 0 0 ${p.accent}`
+                        ? `inset 2px 0 0 ${accent}`
                         : undefined,
                 }}
               >
@@ -256,7 +259,7 @@ export const PalettePresetGrid: React.FC = () => {
                     backgroundColor: code,
                     borderColor:
                       p.id === "deepseek"
-                        ? `${p.accent}44`
+                        ? `${accent}44`
                         : isDark
                           ? "rgba(255,255,255,0.08)"
                           : "rgba(0,0,0,0.07)",
@@ -265,7 +268,7 @@ export const PalettePresetGrid: React.FC = () => {
                 <span
                   className="h-2.5 w-2.5 shrink-0"
                   style={{
-                    backgroundColor: p.accent,
+                    backgroundColor: accent,
                     borderRadius:
                       p.id === "deepseek"
                         ? "1.5px"
@@ -298,14 +301,8 @@ export const ExperienceSettingsSection: React.FC = () => {
   const fontSize = useAppStore((s) => s.fontSize);
   const setExperiencePrefs = useAppStore((s) => s.setExperiencePrefs);
 
-  const segmentedWrap =
-    "inline-flex flex-wrap items-center rounded-[7px] border border-bd-subtle bg-composer p-0.5";
-  const segBtn = (active: boolean) =>
-    `rounded-[5px] px-2.5 py-1 text-[12px] transition-colors cursor-pointer ${
-      active
-        ? "bg-active text-tx-primary font-medium"
-        : "text-tx-secondary hover:text-tx-primary"
-    }`;
+  const segmentedWrap = "dsw-settings-segmented flex-wrap";
+  const segBtn = "dsw-settings-segment cursor-pointer";
 
   return (
     <div>
@@ -352,8 +349,9 @@ export const ExperienceSettingsSection: React.FC = () => {
               key={opt.id}
               type="button"
               aria-pressed={exp.homeLayout === opt.id}
+              data-active={exp.homeLayout === opt.id || undefined}
               onClick={() => setExperiencePrefs({ homeLayout: opt.id })}
-              className={segBtn(exp.homeLayout === opt.id)}
+              className={segBtn}
             >
               {opt.label}
             </button>
@@ -379,8 +377,9 @@ export const ExperienceSettingsSection: React.FC = () => {
               key={opt.id}
               type="button"
               aria-pressed={exp.processLayout === opt.id}
+              data-active={exp.processLayout === opt.id || undefined}
               onClick={() => setExperiencePrefs({ processLayout: opt.id })}
-              className={segBtn(exp.processLayout === opt.id)}
+              className={segBtn}
             >
               {opt.label}
             </button>
@@ -406,8 +405,9 @@ export const ExperienceSettingsSection: React.FC = () => {
               key={opt.id}
               type="button"
               aria-pressed={exp.collapseTiming === opt.id}
+              data-active={exp.collapseTiming === opt.id || undefined}
               onClick={() => setExperiencePrefs({ collapseTiming: opt.id })}
-              className={segBtn(exp.collapseTiming === opt.id)}
+              className={segBtn}
             >
               {opt.label}
             </button>
@@ -434,8 +434,9 @@ export const ExperienceSettingsSection: React.FC = () => {
               key={opt.id}
               type="button"
               aria-pressed={(exp.proseFont ?? "auto") === opt.id}
+              data-active={(exp.proseFont ?? "auto") === opt.id || undefined}
               onClick={() => setExperiencePrefs({ proseFont: opt.id })}
-              className={segBtn((exp.proseFont ?? "auto") === opt.id)}
+              className={segBtn}
             >
               {opt.label}
             </button>
@@ -462,8 +463,9 @@ export const ExperienceSettingsSection: React.FC = () => {
               key={opt.id}
               type="button"
               aria-pressed={exp.turnNavPosition === opt.id}
+              data-active={exp.turnNavPosition === opt.id || undefined}
               onClick={() => setExperiencePrefs({ turnNavPosition: opt.id })}
-              className={segBtn(exp.turnNavPosition === opt.id)}
+              className={segBtn}
             >
               {opt.label}
             </button>

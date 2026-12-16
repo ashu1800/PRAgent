@@ -219,7 +219,7 @@ export const SessionTreeModal: React.FC = () => {
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={t("tree.search")}
-              className="w-40 rounded-md border border-bd-subtle bg-surface px-2 py-1 text-xs focus:outline-none focus:border-bd-focus"
+              className="pragent-input w-44 px-2.5 py-1 text-xs text-tx-primary"
             />
             <div className="dsw-settings-segmented text-[11px]">
               {(["all", "user", "labeled"] as const).map((m) => (
@@ -255,7 +255,7 @@ export const SessionTreeModal: React.FC = () => {
           <div
             role="listbox"
             aria-label={t("tree.title")}
-            className="flex-1 min-w-0 overflow-y-auto p-3 space-y-1"
+            className="flex-1 min-w-0 overflow-y-auto p-3 space-y-0"
           >
             {orderedNodes.map(({ node, depth }, idx) => {
               const isSelected = node.id === selectedId;
@@ -290,10 +290,10 @@ export const SessionTreeModal: React.FC = () => {
                       }
                     }
                   }}
-                  className={`relative flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs cursor-pointer transition-all ${
+                  className={`relative flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs cursor-pointer transition-colors ${
                     isSelected
-                      ? "bg-elevated ring-1 ring-inset ring-accent/45 shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_1px_3px_rgba(0,0,0,0.05)]"
-                      : "hover:bg-hover"
+                      ? "bg-[color-mix(in_srgb,var(--ui-text-primary)_7.5%,transparent)] text-tx-primary before:absolute before:left-0 before:top-1.5 before:bottom-1.5 before:w-[2px] before:rounded-full before:bg-accent"
+                      : "hover:bg-hover text-tx-secondary"
                   }`}
                 >
                   {indent > 0 && (
@@ -305,23 +305,43 @@ export const SessionTreeModal: React.FC = () => {
                       {Array.from({ length: indent }).map((_, lvl) => (
                         <span
                           key={lvl}
-                          className="h-full w-4 border-l border-bd-divider relative"
+                          className="h-full w-4 border-l border-bd-strong/60 relative"
                         >
                           {lvl === indent - 1 && (
-                            <span className="absolute left-0 top-1/2 w-2.5 border-t border-bd-divider" />
+                            <span className="absolute left-0 top-1/2 w-2.5 border-t border-bd-strong/60" />
                           )}
                         </span>
                       ))}
                     </span>
                   )}
-                  <span
-                    className={`h-2 w-2 rounded-full shrink-0 ${
-                      node.isOnActivePath
-                        ? "bg-accent ring-[3px] ring-accent/20"
-                        : "bg-bd-strong/80"
-                    }`}
-                  />
-                  <span className="rounded bg-surface px-1.5 py-0.5 font-mono text-[10px] text-tx-secondary shrink-0">
+                  <span className="relative flex w-3.5 shrink-0 items-center justify-center self-stretch">
+                    {idx > 0 && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute left-1/2 -top-2 bottom-1/2 w-px -translate-x-1/2 bg-bd-strong/55"
+                      />
+                    )}
+                    {idx < orderedNodes.length - 1 && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute left-1/2 top-1/2 -bottom-2 w-px -translate-x-1/2 bg-bd-strong/55"
+                      />
+                    )}
+                    <span
+                      className={`relative z-[1] h-2 w-2 rounded-full ${
+                        node.entryType === "user"
+                          ? node.isOnActivePath
+                            ? "bg-accent"
+                            : "bg-tx-primary/80"
+                          : node.entryType === "message" || node.entryType === "assistant"
+                            ? node.isOnActivePath
+                              ? "border-[1.5px] border-accent bg-elevated"
+                              : "border-[1.5px] border-tx-muted bg-elevated"
+                            : "h-1.5 w-1.5 bg-bd-strong"
+                      }`}
+                    />
+                  </span>
+                  <span className="rounded-[5px] bg-surface px-1.5 py-0.5 font-mono text-[10px] text-tx-muted shrink-0">
                     {node.entryType}
                   </span>
                   {node.label && (
@@ -421,7 +441,7 @@ export const SessionTreeModal: React.FC = () => {
               type="button"
               disabled={!selectedNode || isRunning || hasUnsentMessages}
               onClick={handleJump}
-              className="inline-flex items-center gap-1 rounded-lg bg-brand text-brand-fg px-3 py-1.5 font-medium hover:opacity-90 disabled:opacity-40"
+              className="pragent-btn-primary inline-flex items-center gap-1 rounded-lg px-3 py-1.5 font-medium disabled:opacity-40 cursor-pointer"
             >
               <ArrowRight className="w-3.5 h-3.5" />
               <span>{t("tree.btn.jump")}</span>
