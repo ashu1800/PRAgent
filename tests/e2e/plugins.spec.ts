@@ -8,9 +8,9 @@ test("built-in timeline plugin opens its host panel and controls its visibility"
   await enabled.getByRole("button", { name: "时间线" }).click();
   await expect(page.getByText("PRAgent 内置的任务树、批注与进度报告面板。", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "打开任务视图", exact: true }).click();
-  await expect(page.locator("#main-tab-tasks")).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tab", { name: "任务", exact: true })).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("region", { name: "Timeline", exact: true })).toBeVisible();
-  await expect(page.getByText("团队协作任务", { exact: true })).toBeVisible();
+  await expect(page.getByText("团队协作任务", { exact: true })).toHaveCount(0);
 
   const settings = page.getByRole("dialog", { name: "设置" });
   await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
@@ -28,13 +28,14 @@ test("built-in timeline plugin opens its host panel and controls its visibility"
 
   await settings.getByRole("switch", { name: "停用插件 时间线" }).click();
   await expect(page.getByRole("region", { name: "Timeline", exact: true })).toHaveCount(0);
-  await expect(page.getByText("团队协作任务", { exact: true })).toBeVisible();
+  await expect(page.getByRole("tab", { name: "任务", exact: true })).toHaveCount(0);
   await timelineCard.click();
   await expect(settings.getByText("插件已停用。请启用插件后再查看此页面。", { exact: true })).toBeVisible();
   await settings.getByRole("button", { name: "返回插件列表", exact: true }).click();
 
   await settings.getByRole("switch", { name: "启用插件 时间线" }).click();
   await page.keyboard.press("Escape");
+  await openMainView(page, "任务");
   await expect(page.getByRole("region", { name: "Timeline", exact: true })).toBeVisible();
 });
 

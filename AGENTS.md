@@ -21,6 +21,8 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 **Release notes language: always write `--message` in Simplified Chinese (简体中文).** The message becomes the release commit title (`Release vX.Y.Z: <summary>`), the annotated tag message, and the user-facing summary on the GitHub Release page, so it must be readable by Chinese-speaking users. Keep code identifiers, tool names, and version numbers in their original form.
 
+**Release notes detail requirement: 更新日志必须写成详细清单，按功能模块逐项说明具体改动、修复的问题与影响范围，禁止只写模糊概括。**
+
 Use the unified cross-platform release script [`scripts/release.mjs`](scripts/release.mjs):
 
 ```bash

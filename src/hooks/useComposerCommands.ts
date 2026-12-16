@@ -7,7 +7,7 @@ import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useAppStore } from "@/stores/useAppStore";
 import { usePurgeStore } from "@/stores/usePurgeStore";
 import { api } from "@/lib/tauri";
-import { BUILTIN_TIMELINE_PLUGIN_ID, isPluginPromptInvocation, pluginApi } from "@/lib/plugins";
+import { BUILTIN_TIMELINE_PLUGIN_ID, isPluginPromptInvocation, pluginApi, TIMELINE_TOOL_TAB_ID } from "@/lib/plugins";
 import { usePluginStore } from "@/stores/usePluginStore";
 import {
   computeSessionMetrics,
@@ -508,7 +508,7 @@ export function useComposerCommands({
         const rest = raw.slice("/timeline".length).trim();
         if (!rest) {
           setText("");
-          setActiveMainView("tasks");
+          setActiveMainView(TIMELINE_TOOL_TAB_ID);
           flashNotice(t("tl.usage"));
           return;
         }
@@ -568,7 +568,7 @@ export function useComposerCommands({
           if (res.promptToSend && !res.notified) {
             await sendPrompt(res.promptToSend, [], "normal");
           }
-          setActiveMainView("tasks");
+          setActiveMainView(TIMELINE_TOOL_TAB_ID);
           const msg = res.reused
             ? t("tl.importReused", { tree: res.treeId ?? "" })
             : t("tl.importSuccess", { tree: res.treeId ?? "" });

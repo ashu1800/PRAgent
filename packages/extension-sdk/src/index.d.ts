@@ -154,7 +154,7 @@ export interface PluginManifestAgent {
   afterStep?: boolean;
 }
 
-export type PluginPanelPlacement = "workbench" | "tasks" | "chat-dock" | "settings";
+export type PluginPanelPlacement = "workbench" | "tool-tab" | "chat-dock" | "settings";
 
 export interface PluginManifestPanel {
   id: string;

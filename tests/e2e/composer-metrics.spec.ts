@@ -53,6 +53,21 @@ test("composer unified metrics capsule collapses groups in priority order as wid
   await expect(trigger.locator(".dsw-metric-speed")).toBeVisible();
 });
 
+test("metrics capsule aligns its top edge with neighboring composer controls", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  const trigger = page.locator("[data-composer-metrics] button.pragent-metrics-trigger");
+  await expect(trigger).toBeVisible();
+  const alignment = await trigger.evaluate((element) => {
+    const row = element.closest("[data-composer-metrics]")!.parentElement!;
+    const neighbor = row.querySelector(".pragent-composer-pill")!;
+    const a = element.getBoundingClientRect();
+    const b = neighbor.getBoundingClientRect();
+    return { topDelta: Math.abs(a.top - b.top), heightDelta: Math.abs(a.height - b.height) };
+  });
+  expect(alignment.topDelta).toBeLessThan(0.5);
+  expect(alignment.heightDelta).toBeLessThan(0.5);
+});
+
 test("unified context popover shows test tube, 20-call avg speed, and cache/cost details without separate popovers", async ({ page }) => {
   await page.goto("/?scenario=session&theme=dark");
   await page.locator("[data-composer-input]").waitFor();

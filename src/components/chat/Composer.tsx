@@ -1170,7 +1170,7 @@ export const Composer: React.FC<ComposerProps> = ({
 
             {hasSession && (
               <ComposerMetricsBar
-                className="absolute left-1/2 top-1/2 z-10 -translate-x-1/2 -translate-y-1/2"
+                className="absolute left-1/2 top-[calc(50%-0.1875rem)] z-10 -translate-x-1/2 -translate-y-1/2"
                 style={metricsAvailableWidth === null ? undefined : { width: metricsAvailableWidth }}
                 contextStats={contextStats}
                 model={displayModelObj}

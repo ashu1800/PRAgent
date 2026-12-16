@@ -27,7 +27,7 @@ import { formatProgress } from "@/lib/timeline";
 import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useSubagentStore } from "@/stores/useSubagentStore";
-import { BUILTIN_TIMELINE_PLUGIN_ID, pluginApi } from "@/lib/plugins";
+import { BUILTIN_TIMELINE_PLUGIN_ID, pluginApi, TIMELINE_TOOL_TAB_ID } from "@/lib/plugins";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
 import { bashCommandTitle, formatCompactToolName, formatToolDuration, pickCompactToolArg } from "@/lib/agentHelpers";
@@ -140,7 +140,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
   );
   const openSubagentInspector = useSubagentStore((s) => s.openSubagentInspector);
   const openTimelineTask = (treeId: string) => {
-    setActiveMainView("tasks");
+    setActiveMainView(TIMELINE_TOOL_TAB_ID);
     const sid = useSessionStore.getState().current?.sessionId;
     if (!sid) return;
     void pluginApi

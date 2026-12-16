@@ -292,8 +292,8 @@ test("switching main views preserves the chat reading position and draft image",
   await expect.poll(() => distanceFromBottom(page)).toBeGreaterThan(500);
   const before = await scrollMetrics(page);
 
-  await openMainView(page, "上下文");
-  await expect(page.locator("#main-view-context")).toBeVisible();
+  await openMainView(page, "文件");
+  await expect(page.locator("#main-view-files")).toBeVisible();
   await expect(image).toBeHidden();
   await openMainView(page, /^对话$|^Chat$/);
   await expect(image).toBeVisible();

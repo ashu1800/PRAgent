@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { openMainView as openView } from "./main-view-helpers";
 
-test("the pinned session and seven unique tool tabs preserve the chat draft", async ({ page }) => {
+test("the pinned session and six unique tool tabs preserve the chat draft", async ({ page }) => {
   await page.goto("/?scenario=session");
   const composer = page.locator("[data-composer-input]");
   await composer.fill("切换视图后保留的草稿");
@@ -17,15 +17,14 @@ test("the pinned session and seven unique tool tabs preserve the chat draft", as
   const options = page.getByRole("listbox", { name: "添加标签" });
 
   const views = [
-    ["文件", "files"],
-    ["变更", "changes"],
-    ["终端", "terminal"],
-    ["计划", "plan"],
-    ["任务", "tasks"],
-    ["上下文", "context"],
-    ["插件", "plugins"],
+    ["文件", "#main-view-files"],
+    ["变更", "#main-view-changes"],
+    ["终端", "#main-view-terminal"],
+    ["计划", "#main-view-plan"],
+    ["任务", '[id="main-view-plugin:pragent.timeline:timeline"]'],
+    ["插件", "#main-view-plugins"],
   ] as const;
-  for (const [index, [label, id]] of views.entries()) {
+  for (const [index, [label, selector]] of views.entries()) {
     await add.click();
     await expect(add).toHaveAttribute("aria-controls", "main-view-options");
     await expect(options).toHaveCSS("app-region", "no-drag");
@@ -34,7 +33,7 @@ test("the pinned session and seven unique tool tabs preserve the chat draft", as
     await options.getByRole("option", { name: label, exact: true }).click();
     await expect(tabs.getByRole("tab").last()).toHaveAccessibleName(label);
     await expect(tabs.getByRole("tab", { selected: true })).toHaveAccessibleName(label);
-    await expect(page.locator(`#main-view-${id}`)).toBeVisible();
+    await expect(page.locator(selector)).toBeVisible();
     await expect(composer).toBeHidden();
   }
   await expect(add).toBeDisabled();

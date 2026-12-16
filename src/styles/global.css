@@ -3485,7 +3485,7 @@ html:not([data-palette]) .pragent-turn-nav-index,
   box-shadow: inset 0 1px 0 color-mix(in srgb, var(--ui-accent) 14%, transparent);
 }
 
-/* Workbench PlanPaneTab & TeamBoard identity */
+/* Workbench PlanPaneTab identity */
 [data-palette="deepseek"] .pragent-plan-medallion {
   border-radius: 10px;
   border-color: color-mix(in srgb, var(--ui-accent) 32%, var(--ui-border-subtle));
@@ -3512,16 +3512,11 @@ html:not([data-palette]) .pragent-turn-nav-index,
   color: var(--ui-accent-ink);
 }
 
-[data-palette="deepseek"] .pragent-plan-card,
-[data-palette="deepseek"] .pragent-team-board {
+[data-palette="deepseek"] .pragent-plan-card {
   border-top: 1.5px solid color-mix(in srgb, var(--ui-accent) 34%, var(--ui-border-card));
 }
-[data-theme="dark"][data-palette="dusk"] .pragent-plan-card,
-[data-theme="dark"][data-palette="dusk"] .pragent-team-board {
+[data-theme="dark"][data-palette="dusk"] .pragent-plan-card {
   box-shadow: inset 0 1px 0 rgba(195, 175, 255, 0.14);
-}
-[data-palette="dusk"] .pragent-team-toggle[aria-pressed="true"] {
-  box-shadow: 0 0 10px -3px color-mix(in srgb, var(--ui-accent) 55%, transparent);
 }
 
 /* Chat floating Ctrl+F bar, ScrollToBottom pill & source-line highlights */

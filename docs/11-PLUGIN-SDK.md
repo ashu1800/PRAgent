@@ -475,7 +475,7 @@ npm run pack:dry    # npm pack --dry-run，检查发布内容
 - `runtime`：`command`（缺省，一次性调用）或 `service`。声明 `tools`、`agent` 时需要 `service`。
 - `tools[]`：≤64 项，`name` 仅允许小写 ASCII、数字、`_`、`-`，不得与宿主内置工具冲突；`parameters` 是 JSON Schema 对象（≤64 KiB）；`scope` 为 `root`（缺省）、`subagent` 或 `all`。
 - `agent`：`systemPrompt` / `workerSystemPrompt` 追加到对应系统提示（各 ≤64 KiB）；`beforeTurn: true` 时每回合向插件请求动态提醒；`requestContext: true` 时每次模型请求前调用 `hook/requestContext`，可返回临时系统提示词段落与临时提醒；`afterStep: true` 时每个助手步骤结束后调用 `hook/afterStep`，可返回 `blockTools` 拦截该步骤待执行的整批工具调用。`requestContext` / `afterStep` 的“根智能体/子智能体是否生效”由插件依据 `isSubagent` 自行决定，宿主只做通用调度。
-- `panels[].ui`：目前仅支持固定文件名 `ui.html`；面板不再只渲染表单 schema，而是加载沙箱 iframe。`placement`：`workbench`（缺省，插件工作台）、`tasks`（任务面板）、`chat-dock`（聊天底部 Dock）、`settings`（设置页，从设置 → 插件中该插件的卡片进入）。安装时宿主会复制 `ui.html` 并把它计入摘要；`ui.html` ≤2 MiB。
+- `panels[].ui`：目前仅支持固定文件名 `ui.html`；面板不再只渲染表单 schema，而是加载沙箱 iframe。`placement`：`workbench`（缺省，插件工作台）、`tool-tab`（通过 `ui: "ui.html"` 声明的工具标签，由宿主动态加入标题栏标签栏和添加菜单，并以整页 iframe 渲染）、`chat-dock`（聊天底部 Dock）、`settings`（设置页，从设置 → 插件中该插件的卡片进入）。安装时宿主会复制 `ui.html` 并把它计入摘要；`ui.html` ≤2 MiB。
 
 ### 11.2 常驻进程与双向协议
 
@@ -564,9 +564,9 @@ iframe → parent：
 
 parent → iframe：
 
-- `{type:"pragent:init", pluginId, panelId, placement, sessionId, locale, theme, resolvedTheme, hasSession, isRunning, cwd, activeMainView}`
+- `{type:"pragent:init", pluginId, panelId, placement, sessionId, locale, theme, resolvedTheme, hasSession, isRunning, cwd, activeMainView, toolTabId}`
 - `{type:"pragent:state", payload}`：插件后端 `ui.publish` 的状态推送
 
-宿主 bridge RPC：`plugin.call`（转发到插件后端 `ui/call`）、`session.sendPrompt`、`shell.setMainView`、`shell.openSettings`、`shell.toast`、`host.getInit`。插件 UI 不能直接访问 Tauri IPC，所有副作用经宿主父容器转发。
+宿主 bridge RPC：`plugin.call`（转发到插件后端 `ui/call`）、`session.sendPrompt`、`shell.setMainView`（内置主视图或已启用的 `tool-tab` 插件标签 ID，如 `plugin:pragent.timeline:timeline`）、`shell.openSettings`、`shell.toast`、`host.getInit`。插件 UI 不能直接访问 Tauri IPC，所有副作用经宿主父容器转发。
 
 内置的时间线插件（`pragent.timeline`）与过程纪律插件（`pragent.progress-rules`）均使用服务运行时、`ui.html` 和本节全部能力实现；过程纪律插件通过 `requestContext` / `afterStep` 钩子提供提示词段落、临时提醒与硬闸，并通过 `settings/get`、`settings/set` 保存私有设置。旧会话中的 `timeline_*` JSONL 条目可由 `session/entries` 回放兼容。

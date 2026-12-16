@@ -137,7 +137,7 @@ pub(crate) struct PluginPanelAction {
 pub(crate) enum PluginPanelPlacement {
     #[default]
     Workbench,
-    Tasks,
+    ToolTab,
     ChatDock,
     Settings,
 }
@@ -2683,7 +2683,7 @@ reader.on("close", () => process.exit(0));
         assert_eq!(timeline.panels.len(), 3);
         assert!(timeline.panels.iter().any(|panel| {
             panel.id == "timeline"
-                && panel.placement == PluginPanelPlacement::Tasks
+                && panel.placement == PluginPanelPlacement::ToolTab
                 && panel.ui.as_deref() == Some("ui.html")
         }));
         assert!(timeline.panels.iter().any(|panel| {

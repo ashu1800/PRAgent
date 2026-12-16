@@ -1,8 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { useAppStore } from "@/stores/useAppStore";
+import { MAIN_VIEWS, useAppStore, type MainView } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
-import { pluginApi, type PluginInfo, type PluginPanelInfo } from "@/lib/plugins";
+import { usePluginStore } from "@/stores/usePluginStore";
+import {
+  listPluginToolTabs,
+  parsePluginToolTabId,
+  pluginToolTabIdForPanel,
+  pluginApi,
+  type PluginInfo,
+  type PluginPanelInfo,
+} from "@/lib/plugins";
 import { appToast } from "@/lib/toast";
 
 interface PluginUiPanelProps {
@@ -28,17 +36,11 @@ function pluginUiUrl(pluginId: string, panelId: string): string {
   return `${base}/${encodeURIComponent(pluginId)}/ui.html?panel=${encodeURIComponent(panelId)}`;
 }
 
-function isHostView(value: unknown): value is "chat" | "files" | "changes" | "terminal" | "plan" | "tasks" | "context" | "plugins" {
-  return (
-    value === "chat" ||
-    value === "files" ||
-    value === "changes" ||
-    value === "terminal" ||
-    value === "plan" ||
-    value === "tasks" ||
-    value === "context" ||
-    value === "plugins"
-  );
+function isHostView(value: unknown): value is MainView {
+  if (typeof value !== "string") return false;
+  if ((MAIN_VIEWS as readonly string[]).includes(value)) return true;
+  if (!parsePluginToolTabId(value)) return false;
+  return listPluginToolTabs(usePluginStore.getState().plugins).some((tab) => tab.id === value);
 }
 
 export const PluginUiPanel: React.FC<PluginUiPanelProps> = ({
@@ -58,6 +60,8 @@ export const PluginUiPanel: React.FC<PluginUiPanelProps> = ({
   const onCollapsedChangeRef = useRef(onCollapsedChange);
   onCollapsedChangeRef.current = onCollapsedChange;
   const effectiveSessionId = sessionId ?? "";
+  const fill = panel.placement === "tool-tab";
+  const toolTabId = pluginToolTabIdForPanel(plugin, panel);
 
   const src = useMemo(() => pluginUiUrl(plugin.id, panel.id), [plugin.id, panel.id]);
 
@@ -93,8 +97,9 @@ export const PluginUiPanel: React.FC<PluginUiPanelProps> = ({
       isRunning: sessionMatches ? session.isRunning : false,
       cwd: sessionMatches ? current?.cwd ?? "" : "",
       activeMainView: app.activeMainView,
+      toolTabId,
     });
-  }, [effectiveSessionId, panel.id, panel.placement, plugin.id, postToFrame]);
+  }, [effectiveSessionId, panel.id, panel.placement, plugin.id, postToFrame, toolTabId]);
 
   // Reset the ready flag when the iframe document itself is (re)loaded.
   useEffect(() => {
@@ -199,13 +204,14 @@ export const PluginUiPanel: React.FC<PluginUiPanelProps> = ({
             isRunning: sessionMatches ? session.isRunning : false,
             cwd: sessionMatches ? current?.cwd ?? "" : "",
             activeMainView: app.activeMainView,
+            toolTabId,
           };
         }
         default:
           throw new Error(`Unknown host bridge method: ${method}`);
       }
     },
-    [effectiveSessionId, panel.id, panel.placement, plugin.id]
+    [effectiveSessionId, panel.id, panel.placement, plugin.id, toolTabId]
   );
 
   useEffect(() => {
@@ -224,6 +230,7 @@ export const PluginUiPanel: React.FC<PluginUiPanelProps> = ({
         return;
       }
       if (message.type === "pragent:resize") {
+        if (fill) return;
         const next = Number(message.height);
         if (Number.isFinite(next) && next > 0) {
           const rounded = Math.round(next);
@@ -262,7 +269,7 @@ export const PluginUiPanel: React.FC<PluginUiPanelProps> = ({
 
   return (
     <section
-      className={className ?? "min-w-0"}
+      className={className ?? (fill ? "h-full w-full" : "min-w-0")}
       aria-label={panel.title}
       data-plugin-ui={plugin.id}
       data-plugin-panel={panel.id}
@@ -280,7 +287,7 @@ export const PluginUiPanel: React.FC<PluginUiPanelProps> = ({
         sandbox="allow-scripts allow-forms allow-downloads"
         style={{
           width: "100%",
-          height: height ?? defaultHeight ?? 320,
+          height: fill ? "100%" : height ?? defaultHeight ?? 320,
           border: 0,
           display: "block",
           background: "transparent",

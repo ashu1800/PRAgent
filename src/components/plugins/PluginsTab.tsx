@@ -13,7 +13,7 @@ import { useSessionStore } from "@/stores/useSessionStore";
 import { useAppStore } from "@/stores/useAppStore";
 import { appendComposerReference } from "@/lib/composerDraft";
 import { appToast } from "@/lib/toast";
-import { builtinPluginKey, type PluginInfo } from "@/lib/plugins";
+import { builtinPluginKey, pluginToolTabId, type PluginInfo } from "@/lib/plugins";
 import { Select } from "@/components/ui/Select";
 import { PluginUiPanel } from "./PluginUiPanel";
 
@@ -137,6 +137,9 @@ export const PluginsTab: React.FC = () => {
   const args = plugin ? commandArgs[plugin.id] ?? "" : "";
   const running = plugin && busyKeys.has(`${plugin.id}\u0000${selectedCommand}`);
   const description = plugin ? pluginDescription(plugin) : undefined;
+  const toolTabPanel = plugin?.panels?.find(
+    (panel) => panel.ui === "ui.html" && panel.placement === "tool-tab"
+  );
   const result = lastResult && lastResult.pluginId === plugin?.id ? lastResult.result : undefined;
   const hasData = result?.data !== undefined;
   const hasResult =
@@ -342,14 +345,11 @@ export const PluginsTab: React.FC = () => {
                     )}
                   </div>
                   {description && <p className="break-words text-[12.5px] leading-relaxed text-tx-secondary">{description}</p>}
-                  {plugin.panels?.some(
-                    (panel) =>
-                      panel.ui === "ui.html" && panel.placement === "tasks"
-                  ) && (
+                  {plugin && toolTabPanel && (
                     <div className="pt-2">
                       <button
                         type="button"
-                        onClick={() => setActiveMainView("tasks")}
+                        onClick={() => setActiveMainView(pluginToolTabId(plugin.id, toolTabPanel.id))}
                         className="pragent-btn-primary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium cursor-pointer"
                       >
                         {t("plugins.openBuiltinPanel")}

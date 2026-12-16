@@ -152,13 +152,10 @@ export function summarizeComposerMetrics(
       }
       continue;
     }
-    if (entry.message.role === "toolResult") {
-      steps += 1;
-      latestTurnSteps += 1;
-      continue;
-    }
+    if (entry.message.role === "toolResult") continue;
     if (entry.message.role !== "assistant") continue;
 
+    // 一次模型请求落一条 assistant 记录；工具结果只是该次请求的执行产物，不算一步。
     steps += 1;
     latestTurnSteps += 1;
     assistantCalls += 1;

@@ -5,7 +5,7 @@ import { useTimelineUiStore } from "@/stores/useTimelineUiStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useAppStore } from "@/stores/useAppStore";
 import { useI18n } from "@/lib/i18n";
-import { BUILTIN_TIMELINE_PLUGIN_ID } from "@/lib/plugins";
+import { BUILTIN_TIMELINE_PLUGIN_ID, TIMELINE_TOOL_TAB_ID } from "@/lib/plugins";
 import { usePluginStore } from "@/stores/usePluginStore";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { formatProgress, measureAll } from "@/lib/timeline";
@@ -114,7 +114,7 @@ export const TaskDock: React.FC<TaskDockProps> = ({ docked = false }) => {
     );
 
   const showingTree =
-    activeMainView === "tasks" &&
+    activeMainView === TIMELINE_TOOL_TAB_ID &&
     (timelineUi.treeId ?? view.activeTreeId) === activeTree.id &&
     timelineUi.tab === "tasks" &&
     timelineUi.detail === null;
@@ -124,7 +124,7 @@ export const TaskDock: React.FC<TaskDockProps> = ({ docked = false }) => {
       setActiveMainView("chat");
     } else {
       setTimelineUi({ treeId: activeTree.id, tab: "tasks", detail: null });
-      setActiveMainView("tasks");
+      setActiveMainView(TIMELINE_TOOL_TAB_ID);
     }
   };
 

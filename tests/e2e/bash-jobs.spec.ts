@@ -1,21 +1,4 @@
 import { expect, test } from "@playwright/test";
-import { openMainView } from "./main-view-helpers";
-
-test("task panel omits background job and saved receipt lists", async ({ page }) => {
-  await page.goto("/?scenario=session&jobs=sample", { waitUntil: "domcontentloaded" });
-  await openMainView(page, "任务");
-
-  await expect(page.getByRole("region", { name: "Shell 后台作业" })).toHaveCount(0);
-  await expect(page.getByRole("region", { name: "已保存的结束回执" })).toHaveCount(0);
-  await expect(page.getByText("pnpm test --watch")).toHaveCount(0);
-});
-
-test("saved job receipts are omitted from the task panel", async ({ page }) => {
-  await page.goto("/?scenario=session&jobs=receipts");
-  await openMainView(page, "任务");
-  await expect(page.getByRole("region", { name: "已保存的结束回执" })).toHaveCount(0);
-  await expect(page.getByText("previous-run-id")).toHaveCount(0);
-});
 
 test("hides background job completion notices from chat body while keeping subagent results visible", async ({ page }) => {
   await page.goto("/?scenario=session&jobs=wake");
@@ -279,15 +262,4 @@ test("a job finishing mid-run wakes the model silently instead of queueing a vis
   await expect(
     page.getByRole("status").filter({ hasText: /正在处理|Working/ })
   ).toBeVisible();
-});
-
-test("shows jobs without a recorded outcome and never offers to re-attach or stop them", async ({ page }) => {
-  await page.goto("/?scenario=session&jobs=recovered");
-  await openMainView(page, "任务");
-  const recovered = page.getByRole("region", { name: "上次未正常结束的作业" });
-  await expect(recovered).toContainText("结果未知");
-  await expect(recovered).toContainText("pnpm test --watch");
-  await expect(recovered.getByRole("button", { name: "停止作业", exact: true })).toHaveCount(0);
-  await recovered.getByRole("button", { name: /pnpm test --watch/ }).click();
-  await expect(recovered).toContainText("✓ first.test.ts");
 });

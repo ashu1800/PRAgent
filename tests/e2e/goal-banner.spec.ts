@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openMainView, setTimelineDockHeight } from "./main-view-helpers";
+import { setTimelineDockHeight } from "./main-view-helpers";
 
 test("dismisses the goal banner once the goal is complete", async ({ page }) => {
   await page.goto("/?scenario=session&goal=complete");
@@ -72,7 +72,7 @@ test("pauses and resumes the active-only goal timer visually", async ({ page }) 
   await expect(bar.locator('[data-goal-elapsed="true"]')).toHaveText(frozen!);
 });
 
-test("shows the stalled goal bar with frozen time in chat and on the tasks page", async ({
+test("shows the stalled goal bar with frozen time in chat", async ({
   page,
 }) => {
   await page.goto("/?scenario=session&goal=stalled");
@@ -84,9 +84,4 @@ test("shows the stalled goal bar with frozen time in chat and on the tasks page"
   await expect(bar.getByRole("button", { name: "暂停", exact: true })).toHaveCount(0);
   await page.waitForTimeout(1100);
   await expect(bar.locator('[data-goal-elapsed="true"]')).toHaveText("4h 9m 1s");
-
-  await openMainView(page, "任务");
-  const tasksBar = page.locator('[data-goal-bar="true"]:visible');
-  await expect(tasksBar).toContainText("目标已停滞");
-  await expect(tasksBar.locator('[data-goal-elapsed="true"]')).toHaveText("4h 9m 1s");
 });

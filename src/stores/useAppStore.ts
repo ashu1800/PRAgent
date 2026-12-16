@@ -9,10 +9,11 @@ import {
   type ExperiencePrefs,
 } from "@/lib/experiencePrefs";
 import type { AppLocale, ThinkingLevel, UiPreferences } from "@/types/ipc";
+import type { PluginToolTabId } from "@/lib/plugins";
 
-export const MAIN_VIEWS = ["chat", "files", "changes", "terminal", "plan", "tasks", "context", "plugins"] as const;
-export type MainView = (typeof MAIN_VIEWS)[number];
-export type ToolMainView = Exclude<MainView, "chat">;
+export const MAIN_VIEWS = ["chat", "files", "changes", "terminal", "plan", "plugins"] as const;
+export type MainView = (typeof MAIN_VIEWS)[number] | PluginToolTabId;
+export type ToolMainView = Exclude<(typeof MAIN_VIEWS)[number], "chat"> | PluginToolTabId;
 export type SettingsSection =
   | "general"
   | "agent"
@@ -110,6 +111,7 @@ interface AppStoreState {
   closeToolTab: (view: ToolMainView) => void;
   moveToolTab: (view: ToolMainView, target: ToolMainView) => void;
   clearSessionTabs: (sessionId: string) => void;
+  reconcileToolTabs: (validViews: ReadonlySet<string>) => void;
   toggleRecentToolView: () => void;
   setSessionSettingsOpen: (open: boolean) => void;
   toggleTranscriptExpanded: () => void;
@@ -615,6 +617,28 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     const next = { ...get().toolTabsBySession };
     delete next[sessionId];
     set({ toolTabsBySession: next });
+  },
+
+  reconcileToolTabs(validViews) {
+    const { activeMainView, toolTabsBySession } = get();
+    const next: typeof toolTabsBySession = {};
+    let changed = false;
+    for (const [sessionId, state] of Object.entries(toolTabsBySession)) {
+      const order = state.order.filter((view) => validViews.has(view));
+      if (order.length === 0) {
+        if (state.order.length !== 0) changed = true;
+        continue;
+      }
+      const recent = validViews.has(state.recent) ? state.recent : order[order.length - 1];
+      if (order.length !== state.order.length || recent !== state.recent) changed = true;
+      next[sessionId] = { order, recent };
+    }
+    const nextActive = validViews.has(activeMainView) ? activeMainView : "chat";
+    if (!changed && nextActive === activeMainView) return;
+    set({
+      ...(changed ? { toolTabsBySession: next } : {}),
+      ...(nextActive !== activeMainView ? { activeMainView: nextActive } : {}),
+    });
   },
 
   toggleRecentToolView() {

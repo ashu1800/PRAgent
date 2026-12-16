@@ -29,7 +29,8 @@ export interface PluginPanelActionInfo {
 }
 
 export type PluginRuntime = "command" | "service";
-export type PluginPanelPlacement = "workbench" | "tasks" | "chat-dock" | "settings";
+export type PluginPanelPlacement = "workbench" | "tool-tab" | "chat-dock" | "settings";
+export type PluginToolTabId = `plugin:${string}:${string}`;
 
 export interface PluginToolInfo {
   name: string;
@@ -100,7 +101,7 @@ export const BUILTIN_PLUGINS: PluginInfo[] = [
     isBuiltin: true,
     enabled: true,
     panels: [
-      { id: "timeline", title: "Timeline", actions: [], placement: "tasks", ui: "ui.html" },
+      { id: "timeline", title: "Timeline", actions: [], placement: "tool-tab", ui: "ui.html" },
       { id: "dock", title: "Task dock", actions: [], placement: "chat-dock", ui: "ui.html" },
       { id: "settings", title: "Timeline settings", actions: [], placement: "settings", ui: "ui.html" },
     ],
@@ -123,6 +124,61 @@ export const BUILTIN_PLUGINS: PluginInfo[] = [
 
 export function isBuiltinPluginId(id: string): boolean {
   return BUILTIN_PLUGINS.some((plugin) => plugin.id === id);
+}
+
+export function pluginToolTabId(pluginId: string, panelId: string): PluginToolTabId {
+  return `plugin:${pluginId}:${panelId}`;
+}
+
+export function parsePluginToolTabId(value: string): { pluginId: string; panelId: string } | null {
+  if (!value.startsWith("plugin:")) return null;
+  const rest = value.slice("plugin:".length);
+  const separator = rest.indexOf(":");
+  if (separator <= 0 || separator === rest.length - 1 || rest.indexOf(":", separator + 1) !== -1) {
+    return null;
+  }
+  return { pluginId: rest.slice(0, separator), panelId: rest.slice(separator + 1) };
+}
+
+export function isPluginToolTabId(value: string): value is PluginToolTabId {
+  return parsePluginToolTabId(value) !== null;
+}
+
+export const TIMELINE_TOOL_TAB_ID = pluginToolTabId(BUILTIN_TIMELINE_PLUGIN_ID, "timeline");
+
+export interface PluginToolTabInfo {
+  id: PluginToolTabId;
+  plugin: PluginInfo;
+  panel: PluginPanelInfo;
+}
+
+export function listPluginToolTabs(plugins: readonly PluginInfo[]): PluginToolTabInfo[] {
+  return plugins.flatMap((plugin) => {
+    if (!plugin.enabled || plugin.error) return [];
+    return (plugin.panels ?? [])
+      .filter((panel) => panel.ui === "ui.html" && panel.placement === "tool-tab")
+      .map((panel) => ({ id: pluginToolTabId(plugin.id, panel.id), plugin, panel }));
+  });
+}
+
+export function pluginToolTabIdForPanel(
+  plugin: PluginInfo,
+  panel: PluginPanelInfo
+): PluginToolTabId | null {
+  const own = panel.ui === "ui.html" && panel.placement === "tool-tab";
+  const target = own
+    ? panel
+    : (plugin.panels ?? []).find((item) => item.ui === "ui.html" && item.placement === "tool-tab");
+  return target ? pluginToolTabId(plugin.id, target.id) : null;
+}
+
+export function pluginToolTabLabel(
+  plugin: PluginInfo,
+  panel: PluginPanelInfo,
+  translate: (key: "plugins.timelineTabTitle") => string
+): string {
+  const key = builtinPluginKey(plugin);
+  return key === "timeline" && panel.id === "timeline" ? translate("plugins.timelineTabTitle") : panel.title;
 }
 
 export type BuiltinPluginKey = "timeline" | "progressRules";

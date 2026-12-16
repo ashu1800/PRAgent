@@ -357,7 +357,7 @@ pub(crate) fn parse_manifest(bytes: &[u8]) -> Result<ValidatedManifest, String> 
         };
         let placement = match panel.placement.as_deref().map(str::trim) {
             None | Some("") | Some("workbench") => PluginPanelPlacement::Workbench,
-            Some("tasks") => PluginPanelPlacement::Tasks,
+            Some("tool-tab") => PluginPanelPlacement::ToolTab,
             Some("chat-dock") => PluginPanelPlacement::ChatDock,
             Some("settings") => PluginPanelPlacement::Settings,
             Some(other) => {
@@ -366,6 +366,12 @@ pub(crate) fn parse_manifest(bytes: &[u8]) -> Result<ValidatedManifest, String> 
                 ))
             }
         };
+
+        if placement == PluginPanelPlacement::ToolTab && ui.is_none() {
+            return Err(format!(
+                "panel `{panel_id}` tool-tab placement requires `ui: \"ui.html\"`"
+            ));
+        }
 
         panels.push(PluginPanel {
             id: panel_id,

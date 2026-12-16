@@ -4,6 +4,7 @@ import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useAppStore } from "@/stores/useAppStore";
 import { translate } from "@/lib/i18n";
 import { appToast } from "@/lib/toast";
+import { TIMELINE_TOOL_TAB_ID } from "@/lib/plugins";
 import { useBashJobsStore } from "@/stores/useBashJobsStore";
 import { disposeBashJobPoller } from "@/hooks/useBashJobs";
 import { normalizeWorkspacePathKey, stripAttachedFilesXml } from "@/lib/agentHelpers";
@@ -1668,7 +1669,7 @@ function handleStreamEvent(
       const updated = applySessionWorkspaceEvent(current, ev);
       set({ current: updated.current });
       const { activeMainView, locale } = useAppStore.getState();
-      if (updated.tasksAppeared && activeMainView !== "tasks") {
+      if (updated.tasksAppeared && activeMainView !== TIMELINE_TOOL_TAB_ID) {
         appToast.info(translate(locale, "mainView.tasksAvailable"));
       }
       break;

@@ -1,27 +1,41 @@
-import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import {
-  Compass, FileDiff, FolderTree, Gauge, ListTodo, MessageSquareText, Plus, Puzzle, Terminal, X,
+  Compass, FileDiff, FolderTree, ListTree, MessageSquareText, Plus, Puzzle, Terminal, X,
 } from "lucide-react";
 import { Kbd } from "@/components/ui/Kbd";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
 import { useI18n } from "@/lib/i18n";
+import {
+  builtinPluginKey,
+  isPluginToolTabId,
+  listPluginToolTabs,
+  pluginToolTabLabel,
+} from "@/lib/plugins";
+import { usePluginStore } from "@/stores/usePluginStore";
 import { DEFAULT_HOTKEYS, MAIN_VIEWS, useAppStore, type MainView, type ToolMainView } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useTerminalStore } from "@/stores/useTerminalStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 
-const TOOL_ICONS = {
+type BuiltinToolView = Exclude<(typeof MAIN_VIEWS)[number], "chat">;
+
+const TOOL_ICONS: Record<BuiltinToolView, typeof Terminal> = {
   files: FolderTree,
   changes: FileDiff,
   terminal: Terminal,
   plan: Compass,
-  tasks: ListTodo,
-  context: Gauge,
   plugins: Puzzle,
-} satisfies Record<ToolMainView, typeof Terminal>;
+};
 
 const EMPTY_TABS: ToolMainView[] = [];
+
+interface ToolTabOption {
+  id: ToolMainView;
+  label: string;
+  Icon: typeof Terminal;
+  badge?: ReactNode;
+}
 
 function focusTab(view: MainView) {
   document.getElementById(`main-tab-${view}`)?.focus({ preventScroll: true });
@@ -36,10 +50,12 @@ interface MainViewTabsProps {
 export function MainViewTabs({ title, renaming, children }: MainViewTabsProps) {
   const { t } = useI18n();
   const active = useAppStore((s) => s.activeMainView);
-  const tabs = useAppStore((s) => s.toolTabsBySession[s.currentSessionId ?? ""]?.order) ?? EMPTY_TABS;
+  const storedTabs = useAppStore((s) => s.toolTabsBySession[s.currentSessionId ?? ""]?.order) ?? EMPTY_TABS;
   const setView = useAppStore((s) => s.setActiveMainView);
   const closeToolTab = useAppStore((s) => s.closeToolTab);
   const moveToolTab = useAppStore((s) => s.moveToolTab);
+  const reconcileToolTabs = useAppStore((s) => s.reconcileToolTabs);
+  const plugins = usePluginStore((s) => s.plugins);
   const cwd = useWorkspaceStore((s) => normalizeWorkspacePathKey(s.cwd));
   const changes = useWorkspaceStore((s) => s.gitDiff?.files.length ?? 0);
   const terminals = useTerminalStore((s) => s.tabs.filter((tab) => !tab.exited && normalizeWorkspacePathKey(tab.cwd) === cwd).length);
@@ -47,6 +63,19 @@ export function MainViewTabs({ title, renaming, children }: MainViewTabsProps) {
   const toolsRef = useRef<HTMLDivElement>(null);
   const press = useRef({ start: 0, moved: false });
   const [drag, setDrag] = useState<{ from: number; to: number; offset: number } | null>(null);
+
+  const pluginTabs = useMemo(() => listPluginToolTabs(plugins), [plugins]);
+  const pluginTabById = useMemo(() => new Map(pluginTabs.map((tab) => [tab.id, tab])), [pluginTabs]);
+  const tabs = useMemo(
+    () => storedTabs.filter((view) => isPluginToolTabId(view) ? pluginTabById.has(view) : MAIN_VIEWS.includes(view)),
+    [storedTabs, pluginTabById]
+  );
+
+  useEffect(() => {
+    const valid = new Set<string>(MAIN_VIEWS);
+    for (const tab of pluginTabs) valid.add(tab.id);
+    reconcileToolTabs(valid);
+  }, [active, pluginTabs, reconcileToolTabs]);
 
   useLayoutEffect(() => {
     const strip = toolsRef.current;
@@ -58,6 +87,53 @@ export function MainViewTabs({ title, renaming, children }: MainViewTabsProps) {
     return () => observer.disconnect();
   }, [active, tabs]);
 
+  const labelFor = (view: ToolMainView): string => {
+    if (isPluginToolTabId(view)) {
+      const tab = pluginTabById.get(view);
+      return tab ? pluginToolTabLabel(tab.plugin, tab.panel, t) : view;
+    }
+    return t(`wb.tab.${view as BuiltinToolView}`);
+  };
+
+  const iconFor = (view: ToolMainView): typeof Terminal => {
+    if (isPluginToolTabId(view)) {
+      const tab = pluginTabById.get(view);
+      return tab && builtinPluginKey(tab.plugin) === "timeline" ? ListTree : Puzzle;
+    }
+    return TOOL_ICONS[view as BuiltinToolView];
+  };
+
+  const badge = (view: ToolMainView) => {
+    const count = view === "changes" ? changes : view === "terminal" ? terminals : 0;
+    if (count) {
+      return (
+        <span
+          aria-hidden="true"
+          data-count={count}
+          className="rounded-[5px] bg-hover px-1 font-mono text-[10.5px] tabular-nums after:content-[attr(data-count)] @max-[120px]/tab:hidden"
+        />
+      );
+    }
+    if (view === "plan" && planMode) return <span className="size-1.5 shrink-0 rounded-full bg-warning" title={t("mainView.planActive")} />;
+  };
+
+  const builtinOptions: ToolTabOption[] = MAIN_VIEWS
+    .filter((view): view is BuiltinToolView => view !== "chat")
+    .map((view) => ({
+      id: view as ToolMainView,
+      label: t(`wb.tab.${view}`),
+      Icon: TOOL_ICONS[view],
+      badge: badge(view as ToolMainView),
+    }));
+  const pluginOptions: ToolTabOption[] = pluginTabs.map((tab) => ({
+    id: tab.id,
+    label: pluginToolTabLabel(tab.plugin, tab.panel, t),
+    Icon: builtinPluginKey(tab.plugin) === "timeline" ? ListTree : Puzzle,
+  }));
+  const pluginsIndex = builtinOptions.findIndex((option) => option.id === "plugins");
+  const allOptions = [...builtinOptions.slice(0, pluginsIndex), ...pluginOptions, ...builtinOptions.slice(pluginsIndex)];
+  const availableOptions = allOptions.filter((option) => !tabs.includes(option.id));
+
   const close = (view: ToolMainView) => {
     closeToolTab(view);
     focusTab(useAppStore.getState().activeMainView);
@@ -68,13 +144,13 @@ export function MainViewTabs({ title, renaming, children }: MainViewTabsProps) {
     const views: MainView[] = ["chat", ...tabs];
     const { key } = event;
     if (key === "Delete" && view !== "chat") {
-      close(view);
+      close(view as ToolMainView);
     } else if (key === "Home" || key === "End" || key === "ArrowLeft" || key === "ArrowRight") {
       const step = key === "ArrowRight" ? 1 : -1;
       const index = key === "Home" ? 0 : key === "End" ? tabs.length : views.indexOf(view) + step;
       if (event.shiftKey) {
         const target = views[index];
-        if (view !== "chat" && target && target !== "chat" && target !== view) moveToolTab(view, target);
+        if (view !== "chat" && target && target !== "chat" && target !== view) moveToolTab(view as ToolMainView, target as ToolMainView);
       } else {
         const target = views[(index + views.length) % views.length];
         setView(target);
@@ -118,20 +194,6 @@ export function MainViewTabs({ title, renaming, children }: MainViewTabsProps) {
     if (drag.to <= index && index < drag.from) return "translateX(100%)";
   };
 
-  const badge = (view: ToolMainView) => {
-    const count = view === "changes" ? changes : view === "terminal" ? terminals : 0;
-    if (count) {
-      return (
-        <span
-          aria-hidden="true"
-          data-count={count}
-          className="rounded-[5px] bg-hover px-1 font-mono text-[10.5px] tabular-nums after:content-[attr(data-count)] @max-[120px]/tab:hidden"
-        />
-      );
-    }
-    if (view === "plan" && planMode) return <span className="size-1.5 shrink-0 rounded-full bg-warning" title={t("mainView.planActive")} />;
-  };
-
   return (
     <>
       <div data-tauri-drag-region="false" className="flex h-full min-w-0 items-center gap-0.5">
@@ -161,8 +223,8 @@ export function MainViewTabs({ title, renaming, children }: MainViewTabsProps) {
             }}
           >
             {tabs.map((view, index) => {
-              const Icon = TOOL_ICONS[view];
-              const label = t(`wb.tab.${view}`);
+              const Icon = iconFor(view);
+              const label = labelFor(view);
               const closeLabel = t("mainView.closeTab", { view: label });
               return (
                 <div
@@ -208,20 +270,19 @@ export function MainViewTabs({ title, renaming, children }: MainViewTabsProps) {
           </div>
         )}
       </div>
-      <AddTabButton key={active} tabs={tabs} badge={badge} />
+      <AddTabButton key={active} options={availableOptions} />
     </>
   );
 }
 
-function AddTabButton({ tabs, badge }: { tabs: ToolMainView[]; badge: (view: ToolMainView) => ReactNode }) {
+function AddTabButton({ options }: { options: ToolTabOption[] }) {
   const { t } = useI18n();
   const setView = useAppStore((s) => s.setActiveMainView);
   const shortcut = useAppStore((s) => s.hotkeys.toggleWorkbench ?? DEFAULT_HOTKEYS.toggleWorkbench);
   const combo = shortcut.replace(/\bMod\b/i, /mac|iphone|ipad/i.test(navigator.platform) ? "⌘" : "Ctrl");
   const returnHintParts = combo ? t("mainView.returnHint", { combo: "\u0000" }).split("\u0000") : [];
-  const available = MAIN_VIEWS.filter((view): view is ToolMainView => view !== "chat" && !tabs.includes(view));
   const [highlighted, setHighlighted] = useState<ToolMainView | null>(null);
-  const open = highlighted !== null && available.includes(highlighted);
+  const open = highlighted !== null && options.some((option) => option.id === highlighted);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -238,14 +299,15 @@ function AddTabButton({ tabs, badge }: { tabs: ToolMainView[]; badge: (view: Too
   };
   const handleKeyDown = (event: KeyboardEvent) => {
     const { key } = event;
+    if (!options.length) return;
     if (key === "ArrowDown" || key === "ArrowUp") {
-      const index = open ? available.indexOf(highlighted) : key === "ArrowDown" ? -1 : 0;
+      const index = open ? options.findIndex((option) => option.id === highlighted) : key === "ArrowDown" ? -1 : 0;
       const next = index + (key === "ArrowDown" ? 1 : -1);
-      setHighlighted(available[(next + available.length) % available.length]);
+      setHighlighted(options[(next + options.length) % options.length].id);
     } else if (open && (key === "Home" || key === "End")) {
-      setHighlighted(available[key === "Home" ? 0 : available.length - 1]);
+      setHighlighted(options[key === "Home" ? 0 : options.length - 1].id);
     } else if (open && (key === "Enter" || key === " ")) {
-      choose(highlighted);
+      if (highlighted) choose(highlighted);
     } else if (open && key === "Escape") {
       setHighlighted(null);
       triggerRef.current?.focus();
@@ -263,7 +325,7 @@ function AddTabButton({ tabs, badge }: { tabs: ToolMainView[]; badge: (view: Too
       onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setHighlighted(null); }}
       onKeyDown={handleKeyDown}
     >
-      <Tooltip content={t(available.length ? "mainView.addTab" : "mainView.allOpen")} side="bottom" disabled={open}>
+      <Tooltip content={t(options.length ? "mainView.addTab" : "mainView.allOpen")} side="bottom" disabled={open}>
         <button
           ref={triggerRef}
           type="button"
@@ -271,8 +333,8 @@ function AddTabButton({ tabs, badge }: { tabs: ToolMainView[]; badge: (view: Too
           aria-haspopup="listbox"
           aria-expanded={open}
           aria-controls={open ? "main-view-options" : undefined}
-          disabled={!available.length}
-          onClick={() => setHighlighted(open ? null : available[0])}
+          disabled={!options.length}
+          onClick={() => setHighlighted(open ? null : options[0]?.id ?? null)}
           className="grid size-7 cursor-pointer place-items-center rounded-full text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary aria-expanded:bg-hover disabled:cursor-default disabled:opacity-40"
         >
           <Plus className="size-[17px]" strokeWidth={1.75} aria-hidden="true" />
@@ -290,26 +352,23 @@ function AddTabButton({ tabs, badge }: { tabs: ToolMainView[]; badge: (view: Too
             aria-activedescendant={`main-option-${highlighted}`}
             className="outline-none"
           >
-            {available.map((view) => {
-              const Icon = TOOL_ICONS[view];
-              return (
-                <div
-                  key={view}
-                  id={`main-option-${view}`}
-                  role="option"
-                  aria-label={t(`wb.tab.${view}`)}
-                  aria-selected={highlighted === view}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onMouseMove={() => setHighlighted(view)}
-                  onClick={() => choose(view)}
-                  className="flex h-9 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 text-tx-secondary aria-selected:bg-hover aria-selected:text-tx-primary"
-                >
-                  <Icon className="size-4 shrink-0 text-tx-tertiary" strokeWidth={1.65} aria-hidden="true" />
-                  <span className="flex-1">{t(`wb.tab.${view}`)}</span>
-                  {badge(view)}
-                </div>
-              );
-            })}
+            {options.map(({ id, label, Icon, badge }) => (
+              <div
+                key={id}
+                id={`main-option-${id}`}
+                role="option"
+                aria-label={label}
+                aria-selected={highlighted === id}
+                onMouseDown={(event) => event.preventDefault()}
+                onMouseMove={() => setHighlighted(id)}
+                onClick={() => choose(id)}
+                className="flex h-9 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 text-tx-secondary aria-selected:bg-hover aria-selected:text-tx-primary"
+              >
+                <Icon className="size-4 shrink-0 text-tx-tertiary" strokeWidth={1.65} aria-hidden="true" />
+                <span className="flex-1">{label}</span>
+                {badge}
+              </div>
+            ))}
           </div>
           {combo && (
             <div className="mt-1 flex items-center gap-1.5 border-t border-bd-subtle px-2.5 pb-0.5 pt-1.5 text-[11px] text-tx-muted">

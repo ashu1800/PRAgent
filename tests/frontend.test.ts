@@ -157,7 +157,7 @@ import {
 } from "../src/stores/sessionEntryEvents.ts";
 import { renameSessionInState } from "../src/stores/sessionRenameEvents.ts";
 import { createSessionTimelineActions } from "../src/stores/sessionTimelineActions.ts";
-import { BUILTIN_PROGRESS_RULES_PLUGIN_ID, BUILTIN_TIMELINE_PLUGIN_ID, builtinPluginKey, listBuiltinPlugins, mergeBuiltinPlugins, setBuiltinPluginEnabled, pluginCommandSyntax, pluginPromptSyntax, isPluginPromptInvocation } from "../src/lib/plugins.ts";
+import { BUILTIN_PROGRESS_RULES_PLUGIN_ID, BUILTIN_TIMELINE_PLUGIN_ID, builtinPluginKey, listBuiltinPlugins, listPluginToolTabs, mergeBuiltinPlugins, setBuiltinPluginEnabled, pluginCommandSyntax, pluginPromptSyntax, isPluginPromptInvocation, TIMELINE_TOOL_TAB_ID } from "../src/lib/plugins.ts";
 import { createSubagentActions, type SubagentStoreState } from "../src/stores/subagentActions.ts";
 import { createSessionModelActions } from "../src/stores/sessionModelActions.ts";
 import { createSessionPlanActions } from "../src/stores/sessionPlanActions.ts";
@@ -1509,7 +1509,8 @@ describe("built-in timeline plugin host", () => {
       assert.equal(plugin.runtime, "service");
       assert.equal(plugin.panels?.length, 3);
       assert.equal(plugin.panels?.[0]?.ui, "ui.html");
-      assert.equal(plugin.panels?.[0]?.placement, "tasks");
+      assert.equal(plugin.panels?.[0]?.placement, "tool-tab");
+      assert.deepEqual(listPluginToolTabs([plugin]).map((tab) => tab.id), [TIMELINE_TOOL_TAB_ID]);
       assert.equal(plugin.panels?.[1]?.id, "dock");
       assert.equal(plugin.panels?.[1]?.placement, "chat-dock");
       assert.equal(setBuiltinPluginEnabled(BUILTIN_TIMELINE_PLUGIN_ID, false).enabled, false);
@@ -1889,7 +1890,7 @@ describe("timeline UI store", () => {
       treeId: "tree",
       detail: { kind: "task", tree: "tree", task: "task-b" },
     });
-    assert.deepEqual(harness.activeTabs, ["tasks"]);
+    assert.deepEqual(harness.activeTabs, [TIMELINE_TOOL_TAB_ID]);
   });
 
   it("resets navigation and clears selection for a removed tree", () => {
@@ -4201,6 +4202,59 @@ describe("modelPricing", () => {
     const m = summarizeComposerMetrics(entries as any, undefined);
     assert.equal(m.assistantCalls, 25);
     assert.equal(m.recent20StreamTokPerSec, 310 / 19.5);
+  });
+
+  it("counts one step per model request rather than per tool result", () => {
+    const entries = [
+      {
+        kind: "message" as const,
+        id: "u1",
+        timestamp: "2026-12-01T00:00:00Z",
+        message: { role: "user" as const, content: [{ type: "text" as const, text: "run tools" }], timestamp: 1 },
+      },
+      {
+        kind: "message" as const,
+        id: "a1",
+        timestamp: "2026-12-01T00:00:01Z",
+        message: {
+          role: "assistant" as const,
+          content: [
+            { type: "toolCall" as const, id: "c1", name: "read", arguments: { path: "a.ts" } },
+            { type: "toolCall" as const, id: "c2", name: "read", arguments: { path: "b.ts" } },
+          ],
+          stopReason: "toolUse" as const,
+          timestamp: 2,
+        },
+      },
+      {
+        kind: "message" as const,
+        id: "t1",
+        timestamp: "2026-12-01T00:00:02Z",
+        message: { role: "toolResult" as const, toolCallId: "c1", toolName: "read", content: [{ type: "text" as const, text: "a" }], isError: false, timestamp: 3 },
+      },
+      {
+        kind: "message" as const,
+        id: "t2",
+        timestamp: "2026-12-01T00:00:03Z",
+        message: { role: "toolResult" as const, toolCallId: "c2", toolName: "read", content: [{ type: "text" as const, text: "b" }], isError: false, timestamp: 4 },
+      },
+      {
+        kind: "message" as const,
+        id: "a2",
+        timestamp: "2026-12-01T00:00:04Z",
+        message: {
+          role: "assistant" as const,
+          content: [{ type: "text" as const, text: "done" }],
+          stopReason: "stop" as const,
+          timestamp: 5,
+        },
+      },
+    ];
+    const m = summarizeComposerMetrics(entries as any, undefined);
+    assert.equal(m.turns, 1);
+    assert.equal(m.steps, 2);
+    assert.equal(m.assistantCalls, 2);
+    assert.equal(m.latestTurnSteps, 2);
   });
 
   it("counts only user-authored turns, not agent relays or internal continuation notices", () => {

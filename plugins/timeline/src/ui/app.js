@@ -115,6 +115,10 @@ const S = {
 
 document.body.dataset.panel = S.panel;
 
+function toolTabId() {
+  return (S.init && S.init.toolTabId) || "plugin:pragent.timeline:timeline";
+}
+
 function uiLang() {
   const loc = (S.init && S.init.locale) || navigator.language || "en";
   return String(loc).toLowerCase().startsWith("zh") ? "zh" : "en";
@@ -598,7 +602,7 @@ function computeDockHtml() {
   const progress = overall ? overall.progress : 0;
   const status = overall ? overall.status : "pending";
   const dec = decimals();
-  const showing = S.init.activeMainView === "tasks";
+  const showing = S.init.activeMainView === toolTabId();
   const activeCount = (tree.tasks || []).filter((task) => task.status !== "retired").length;
   const isBlankDraft = !S.init.isRunning && activeCount === 0;
   const removeFailed = S.dock.removeFailedTree === tree.id;
@@ -1670,7 +1674,7 @@ async function syncHostInit() {
     return;
   }
   if (!fresh || typeof fresh !== "object") return;
-  const keys = ["isRunning", "activeMainView", "resolvedTheme", "theme", "locale", "hasSession"];
+  const keys = ["isRunning", "activeMainView", "toolTabId", "resolvedTheme", "theme", "locale", "hasSession"];
   const before = keys.map((key) => S.init[key]).join("|");
   const sid = S.init.sessionId || fresh.sessionId || "";
   S.init = { ...S.init, ...fresh, sessionId: sid };
@@ -2141,6 +2145,7 @@ async function handleDockToggle() {
   try {
     let showing = false;
     let fresh = null;
+    let tabId = toolTabId();
     try {
       fresh = await rpc("host.getInit", {});
     } catch {
@@ -2149,17 +2154,18 @@ async function handleDockToggle() {
     if (fresh && typeof fresh === "object") {
       const sid = (S.init && S.init.sessionId) || "";
       S.init = { ...S.init, ...fresh, sessionId: sid };
-      showing = fresh.activeMainView === "tasks";
+      tabId = fresh.toolTabId || tabId;
+      showing = fresh.activeMainView === tabId;
     } else {
-      showing = !!(S.init && S.init.activeMainView === "tasks");
+      showing = !!(S.init && S.init.activeMainView === tabId);
     }
     if (showing) {
       await rpc("shell.setMainView", { view: "chat" });
       if (S.init) S.init.activeMainView = "chat";
     } else {
       await sessionCall("focusTree", { treeId: tree.id });
-      await rpc("shell.setMainView", { view: "tasks" });
-      if (S.init) S.init.activeMainView = "tasks";
+      await rpc("shell.setMainView", { view: tabId });
+      if (S.init) S.init.activeMainView = tabId;
     }
   } catch (err) {
     toast(errorMessage(err) || t("tl.taskRequestFailed"), "error");
