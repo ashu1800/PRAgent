@@ -20,10 +20,12 @@ import { ProcessActionIcon } from "./ProcessActionIcon";
 import type { ToolResultContentPart, ToolResultDetails } from "@/types/ipc";
 import { DiffView } from "./DiffView";
 import { TaskReceiptCard } from "@/components/timeline/TaskReceiptCard";
+import { TodoChecklist } from "@/components/todo/TodoChecklist";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { FlipDiffDigits, SwappingText, TextShimmer } from "@/components/chat/MotionPrimitives";
 import { LiveFileProgress } from "./LiveFileProgress";
 import { formatProgress } from "@/lib/timeline";
+import { TODO_WRITE_TOOL_NAME, summarizeTodoList } from "@/lib/todoList";
 import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useSubagentStore } from "@/stores/useSubagentStore";
@@ -242,6 +244,8 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
         case "create_goal":
         case "update_goal":
           return t("tool.running.goal");
+        case TODO_WRITE_TOOL_NAME:
+          return t("tool.running.todoList");
         case "bash":
           return t("tool.running.bash");
         case "subagent":
@@ -300,6 +304,8 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
         case "create_goal":
         case "update_goal":
           return t("tool.verb.goal");
+        case TODO_WRITE_TOOL_NAME:
+          return t("tool.verb.todoList");
         case "bash":
           return t("tool.verb.bash");
         case "subagent":
@@ -352,6 +358,8 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
                   ? t("tool.plan")
                   : toolName === "get_goal" || toolName === "create_goal" || toolName === "update_goal"
                     ? t("tool.goal")
+                    : toolName === TODO_WRITE_TOOL_NAME
+                      ? t("tool.todoList")
                     : toolName === "subagent"
                       ? t("tool.subagent.spawn")
                       : toolName === "subagent_fork"
@@ -418,6 +426,16 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
       return `${act}`;
     }
     if (toolName === "get_goal") return "inspect";
+    if (toolName === TODO_WRITE_TOOL_NAME) {
+      const list = details?.todoList?.todos;
+      if (!list) return isRunning ? "…" : t("tool.noOutput");
+      if (list.length === 0) return t("tool.todoListEmpty");
+      const summary = summarizeTodoList(list);
+      return t("tool.todoListSummary", {
+        completed: summary.completed,
+        total: summary.total,
+      });
+    }
     if (toolName === "subagent" || toolName === "subagent_fork") {
       const namePart =
         typeof details?.name === "string"
@@ -715,6 +733,16 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
                     (label, index) => <p key={`${label}-${index}`}>{label}</p>
                   )}
                   {questionResult.text && <p>{questionResult.text}</p>}
+                </div>
+              )}
+            </div>
+          ) : toolName === TODO_WRITE_TOOL_NAME && !isError ? (
+            <div className="bg-canvas p-3" data-todo-tool-card="true">
+              {details?.todoList?.todos?.length ? (
+                <TodoChecklist todos={details.todoList.todos} />
+              ) : (
+                <div className="text-[12px] text-tx-muted">
+                  {t(details?.todoList ? "tool.todoListEmpty" : "tool.noOutput")}
                 </div>
               )}
             </div>

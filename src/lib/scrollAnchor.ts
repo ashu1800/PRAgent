@@ -116,20 +116,33 @@ export function bottomScrollTop(snapshot: Pick<ScrollSnapshot, "scrollHeight" | 
 }
 
 /**
- * Whether conversation is hidden below the reader, i.e. whether "back to bottom" has anything
- * to scroll to.
- *
- * Purely positional on purpose. The auto-stick flag remembers that the reader once scrolled up
- * and only clears on a deliberate gesture, so it cannot answer this: a jump that clamps at the
- * floor, or a collapse that raises the floor past the reader, leaves them at the bottom with the
- * flag still down. `slack` defaults to the tail-following tolerance so the two agree on what
- * "at the bottom" means.
+ * Raw distance to the scroll floor; used only as a fallback when the DOM content/composer
+ * anchors are unavailable. Product visibility comes from `hasHiddenConversationTail`, because
+ * bottom spacer air makes the scroll floor a misleading proxy for hidden conversation.
  */
 export function hasHiddenTail(
   snapshot: Pick<ScrollSnapshot, "scrollTop" | "scrollHeight" | "clientHeight">,
   slack: number = BOTTOM_SLACK_PX
 ): boolean {
   return maxScrollTop(snapshot) - snapshot.scrollTop > slack;
+}
+
+/**
+ * Whether real conversation content is hidden below the visible reading area.
+ *
+ * The scroller can contain bottom spacer air (used to hold prose steady while a
+ * thinking block collapses) and the docked composer. Measuring against the scroll
+ * floor would count that blank air as content and show "back to bottom" while the
+ * latest reply is still fully visible. Compare the content bottom with the top of
+ * the sticky composer instead, so only content pushed behind/below the composer
+ * counts as hidden.
+ */
+export function hasHiddenConversationTail(
+  contentBottom: number,
+  visibleBottom: number,
+  slack: number = BOTTOM_SLACK_PX
+): boolean {
+  return contentBottom - visibleBottom > slack;
 }
 
 export interface BottomSpacerAdjustment {

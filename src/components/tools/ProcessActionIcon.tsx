@@ -13,6 +13,7 @@ import {
   GitFork,
   Globe,
   ListTree,
+  ListTodo,
   MessageCircleQuestion,
   OctagonX,
   Search,
@@ -48,6 +49,7 @@ const ICON_COMPONENTS: Record<ProcessIconKind, LucideIcon> = {
   clock: Clock,
   interrupt: OctagonX,
   timeline: ListTree,
+  todo: ListTodo,
   error: AlertCircle,
 };
 

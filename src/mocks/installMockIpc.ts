@@ -24,6 +24,7 @@ import type {
   SessionLoadedState,
   SessionPurgeState,
   TerminalEvent,
+  TodoItem,
   UiPreferences,
   UserQuestion,
   UserQuestionReply,
@@ -109,6 +110,7 @@ const mockRuns = new Map<string, {
 }>();
 
 const mockRecovered = new Map<string, QueuedInput[]>();
+let mockActiveSession: SessionLoadedState | null = null;
 
 /**
  * Prompt purge mirrors the backend: the switch lives on the session object, so enabling
@@ -347,6 +349,44 @@ async function streamReply(
     probe.activeRuns--;
     return;
   }
+  if (text === "测试待办清单" || text === "清空待办清单") {
+    const timestamp = Date.now();
+    const isoTime = new Date(timestamp).toISOString();
+    const todos: TodoItem[] = text === "清空待办清单" ? [] : [
+      { id: "inspect", content: "梳理现有对话与停靠条布局", status: "completed" },
+      { id: "edit", content: "实现内置 todoList 停靠条与工具卡片", status: "in_progress" },
+      { id: "verify", content: "补充测试并运行验证", status: "pending" },
+    ];
+    const args = { todos };
+    const details = { todoList: { todos } };
+    const content = [{ type: "text" as const, text: JSON.stringify({ todos }) }];
+    const toolName = "todo_write";
+    if (mockActiveSession?.sessionId === sessionId) {
+      mockActiveSession.todoList = todos;
+    }
+    emit({ type: "toolCallStart", contentIndex: 0, toolCallId, toolName });
+    emit({ type: "toolCallReady", toolCallId, toolName, arguments: args });
+    emit({ type: "messageEnd", entryId, stopReason: "toolUse", api: "anthropic-messages", provider: MOCK_PROVIDER, modelId: MOCK_MODEL });
+    emit({ type: "toolExecStart", toolCallId, toolName });
+    await sleep(120);
+    emit({ type: "todoListUpdated", todos });
+    emit({ type: "toolExecEnd", toolCallId, toolName, isError: false, durationMs: 120, result: { content, details } });
+    persist([
+      { kind: "message", id: `${entryId}-user`, timestamp: isoTime,
+        message: { role: "user", timestamp, content: [{ type: "text", text }] } },
+      { kind: "message", id: entryId, timestamp: isoTime, message: {
+        role: "assistant", content: [{ type: "toolCall", id: toolCallId, name: toolName, arguments: args }],
+        timestamp, stopReason: "toolUse", api: "anthropic-messages", provider: MOCK_PROVIDER, model: MOCK_MODEL,
+      } },
+      { kind: "message", id: `${entryId}-result`, timestamp: isoTime,
+        message: { role: "toolResult", toolCallId, toolName, content, details, isError: false, timestamp } },
+    ]);
+    mockRuns.delete(sessionId);
+    emit({ type: "runFinished", sessionId, runId, status: "completed" });
+    out.end();
+    probe.activeRuns--;
+    return;
+  }
   if (text.startsWith("测试问答")) {
     if (text.includes("延迟")) await sleep(300);
     const question: UserQuestion = {
@@ -545,6 +585,7 @@ export function installMockIpc() {
     });
   }
   const session = buildSession(scenario);
+  mockActiveSession = session;
   const mockSearchBranch = new URLSearchParams(window.location.search).has("searchBranch");
   const oldSearchEntry: DisplayEntry = {
     kind: "message", id: "old-search-user", timestamp: new Date().toISOString(),

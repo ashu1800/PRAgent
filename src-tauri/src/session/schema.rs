@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::agent::purge::SessionPurgeState;
+use crate::agent::todo::TodoItem;
 use crate::config::settings::ThinkingLevel;
 use crate::llm::{AgentMessage, TokenUsage, UserContentPart};
 use crate::session::goal::GoalState;
@@ -297,6 +298,10 @@ pub enum SessionPayload {
     },
     GoalUpdate {
         goal: Option<GoalState>,
+    },
+    /// 当前会话 todoList；沿活动分支回放，最后一条生效。
+    TodoListUpdate {
+        todos: Vec<TodoItem>,
     },
     /// 非对话请求的计量信息，不加入模型上下文或聊天记录。
     AuxiliaryUsage(AuxiliaryUsage),

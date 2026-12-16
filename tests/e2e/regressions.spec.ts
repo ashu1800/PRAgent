@@ -83,11 +83,19 @@ test("scrolling up mid-stream is respected, and reaching the bottom re-pins", as
   await expect(scrollBtn).toBeVisible();
   const btnBox = await scrollBtn.boundingBox();
   const composerBox = await page.locator("[data-composer-input]").boundingBox();
+  const composerCardBox = await page.locator(".dsw-shadow-composer").boundingBox();
   expect(btnBox).not.toBeNull();
   expect(composerBox).not.toBeNull();
+  expect(composerCardBox).not.toBeNull();
   // Button sits right above the composer card (~8px above its top border), not far up in the viewport
   expect(composerBox!.y - (btnBox!.y + btnBox!.height)).toBeLessThanOrEqual(24);
   expect(composerBox!.y - (btnBox!.y + btnBox!.height)).toBeGreaterThanOrEqual(4);
+  // And it is horizontally centered over the composer card, not pinned to the right edge.
+  expect(
+    Math.abs(
+      btnBox!.x + btnBox!.width / 2 - (composerCardBox!.x + composerCardBox!.width / 2)
+    )
+  ).toBeLessThanOrEqual(2);
 
   await scrollBtn.click();
   await expect.poll(() => distanceFromBottom(page)).toBeLessThan(4);

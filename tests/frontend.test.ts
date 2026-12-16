@@ -97,6 +97,7 @@ import { generateProviderId, getProviderDisplayName } from "../src/components/se
 import { wheelTargetsNestedScroller } from "../src/lib/scroll.ts";
 import { bytesToBase64, parseImageDataUrl } from "../src/lib/imageData.ts";
 import { formatGoalDuration, goalActiveElapsedMs } from "../src/lib/goalDuration.ts";
+import { normalizeTodoText, summarizeTodoList, todoStatusI18nKey } from "../src/lib/todoList.ts";
 import {
   HERO_DRAFT_KEY,
   MAX_IMAGE_BASE64_CHARS,
@@ -177,6 +178,7 @@ import {
   adjustBottomSpacerForAutoCollapse,
   BOTTOM_SLACK_PX,
   bottomScrollTop,
+  hasHiddenConversationTail,
   hasHiddenTail,
   planScrollCorrection,
   trimBottomSpacerOnIdleScroll,
@@ -4538,6 +4540,17 @@ describe("chat scroll reconciliation", () => {
     assert.equal(hasHiddenTail(snap({ scrollTop: 0, scrollHeight: 0 })), false);
   });
 
+  it("counts only real conversation hidden behind the composer, not bottom spacer air", () => {
+    // The composer begins at y=700. With a 220px bottom spacer the latest content ends
+    // above the composer (bottom=480) even though the scroller is 220px above its floor.
+    assert.equal(hasHiddenConversationTail(480, 700), false);
+    // Scrolling up inside that blank spacer still leaves the newest content fully visible.
+    assert.equal(hasHiddenConversationTail(630, 700), false);
+    // Moving the spacer + slack pushes real content behind the composer and enables the hint.
+    assert.equal(hasHiddenConversationTail(700 + BOTTOM_SLACK_PX, 700), false);
+    assert.equal(hasHiddenConversationTail(700 + BOTTOM_SLACK_PX + 1, 700), true);
+  });
+
   it("reads the live position after a collapse clamps the reader to the bottom", () => {
     // The reader parked 200px up; a collapse raised the floor past them and the browser clamped
     // scrollTop down to it. The sticky "reader scrolled up" flag still says yes; the position does not.
@@ -5705,6 +5718,7 @@ describe("UX polish, layout hysteresis, command palette, and toast queue", () =>
       web_search: "web",
       web_fetch: "web",
       record_verification: "verify",
+      todo_write: "todo",
       timeline_tree: "timeline",
       unknown_tool: "bash",
       find: "find",
@@ -5884,6 +5898,55 @@ describe("progress rules plugin contract", () => {
     assert.equal(modal.includes("ProgressRulesSettings"), false);
     const store = fs.readFileSync(path.join(ROOT, "src/stores/useAppStore.ts"), "utf8");
     assert.equal(store.includes('| "progressRules"'), false);
+  });
+});
+
+describe("todoList helpers", () => {
+  it("summarizes progress and selects the current item", () => {
+    const summary = summarizeTodoList([
+      { id: "inspect", content: "Inspect files", status: "completed" },
+      { id: "edit", content: "Implement todoList", status: "in_progress" },
+      { id: "test", content: "Run tests", status: "pending" },
+      { id: "docs", content: "Update docs", status: "pending" },
+    ]);
+    assert.equal(summary.total, 4);
+    assert.equal(summary.completed, 1);
+    assert.equal(summary.inProgress, 1);
+    assert.equal(summary.pending, 2);
+    assert.equal(summary.progress, 0.25);
+    assert.equal(summary.allCompleted, false);
+    assert.equal(summary.current?.id, "edit");
+
+    const noActive = summarizeTodoList([
+      { id: "done", content: "Done", status: "completed" },
+      { id: "next", content: "Next", status: "pending" },
+      { id: "later", content: "Later", status: "pending" },
+    ]);
+    assert.equal(noActive.current?.id, "next");
+  });
+
+  it("handles empty and completed lists", () => {
+    const empty = summarizeTodoList(undefined);
+    assert.equal(empty.total, 0);
+    assert.equal(empty.progress, 0);
+    assert.equal(empty.allCompleted, false);
+    assert.equal(empty.current, null);
+
+    const done = summarizeTodoList([
+      { id: "a", content: "A", status: "completed" },
+      { id: "b", content: "B", status: "completed" },
+    ]);
+    assert.equal(done.completed, 2);
+    assert.equal(done.progress, 1);
+    assert.equal(done.allCompleted, true);
+    assert.equal(done.current, null);
+  });
+
+  it("normalizes task text and maps status labels", () => {
+    assert.equal(normalizeTodoText("  run   tests\n now "), "run tests now");
+    assert.equal(todoStatusI18nKey("pending"), "todo.status.pending");
+    assert.equal(todoStatusI18nKey("in_progress"), "todo.status.inProgress");
+    assert.equal(todoStatusI18nKey("completed"), "todo.status.completed");
   });
 });
 

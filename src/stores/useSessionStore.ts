@@ -1657,6 +1657,14 @@ function handleStreamEvent(
       }
       break;
 
+    case "todoListUpdated":
+      set((s) =>
+        s.current?.sessionId === originSessionId
+          ? { current: { ...s.current, todoList: ev.todos } }
+          : {}
+      );
+      break;
+
     case "goalUpdated":
     case "timelineUpdated":
     case "teamUpdated": {

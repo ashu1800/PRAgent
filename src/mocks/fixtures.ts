@@ -9,6 +9,7 @@ import type {
   GitWorkspaceDiff,
   SessionLoadedState,
   SessionSummary,
+  TodoItem,
   UiPreferences,
 } from "@/types/ipc";
 
@@ -179,7 +180,27 @@ export function contextStats(entries: number): ContextStats {
 }
 
 export function buildSession(scenario: MockScenario): SessionLoadedState {
-  const linearEntries = scenario === "empty" ? [] : scenario === "long" ? longEntries() : sessionEntries();
+  let linearEntries = scenario === "empty" ? [] : scenario === "long" ? longEntries() : sessionEntries();
+  let todoList: TodoItem[] | undefined;
+  if (new URLSearchParams(window.location.search).get("todo") === "sample" && scenario !== "empty") {
+    const todos: TodoItem[] = [
+      { id: "inspect", content: "梳理现有对话与停靠条布局", status: "completed" },
+      { id: "edit", content: "实现内置 todoList 停靠条与工具卡片", status: "in_progress" },
+      { id: "verify", content: "补充测试并运行验证", status: "pending" },
+    ];
+    todoList = todos;
+    const args = { todos };
+    linearEntries = [
+      ...linearEntries,
+      assistant("todo-a1", 24, [
+        { type: "toolCall", id: "todo-c1", name: "todo_write", arguments: args },
+      ]),
+      toolResult("todo-r1", 25, "todo-c1", "todo_write", JSON.stringify({ todos }), {
+        todoList: { todos },
+      }),
+      assistant("todo-a2", 26, [{ type: "text", text: "待办清单已更新。" }]),
+    ];
+  }
   return {
     sessionId: `mock-${scenario}`,
     sessionPath: `${MOCK_CWD}/.pragent/sessions/mock-${scenario}.jsonl`,
@@ -191,6 +212,7 @@ export function buildSession(scenario: MockScenario): SessionLoadedState {
     thinkingLevel: "medium",
     planMode: false,
     goalState: null,
+    ...(todoList ? { todoList } : {}),
     timelineView: {
       trees: [],
       annotations: [],

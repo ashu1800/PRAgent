@@ -183,6 +183,61 @@ test("keeps the hint hidden while the click animates to the bottom, then restore
   await expectScrollerNeverMissing(page);
 });
 
+test("keeps the hint hidden while only bottom spacer air is below the visible conversation", async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  await open(page, "scenario=long&theme=dark&speed=slow");
+  const composer = page.locator("[data-composer-input]");
+  await composer.fill("再检查下一个模块");
+  await composer.press("Enter");
+  await expect
+    .poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.activeRuns ?? 0))
+    .toBe(1);
+
+  // Wait for an auto-collapsed thinking block to leave bottom spacer air while the run
+  // continues, with the viewport still pinned to the scroll floor.
+  await page.waitForFunction(
+    () => {
+      const spacerPx =
+        document.querySelector<HTMLElement>('[data-bottom-spacer="true"]')?.getBoundingClientRect().height ?? 0;
+      const turn = document.querySelector("[data-turn-id]");
+      let el = turn?.parentElement ?? null;
+      while (el && getComputedStyle(el).overflowY !== "auto") el = el.parentElement;
+      return (
+        Boolean(el) &&
+        spacerPx >= 90 &&
+        !document.querySelector("[data-stream-turn]") &&
+        (window.__PRAGENT_MOCK__?.activeRuns ?? 0) === 1 &&
+        Math.abs(el!.scrollHeight - el!.clientHeight - el!.scrollTop) < 4
+      );
+    },
+    undefined,
+    { timeout: 60_000 }
+  );
+  expect(await hintShown(page)).toBe(false);
+  const liveSpacerPx = await page.evaluate(() =>
+    Math.round(
+      document.querySelector<HTMLElement>('[data-bottom-spacer="true"]')?.getBoundingClientRect().height ?? 0
+    )
+  );
+
+  // Park just inside the blank spacer, more than the 64px slack above the floor while the
+  // newest content is still fully visible above the composer. There is nothing to return to.
+  const insideAir = Math.max(70, liveSpacerPx - 5);
+  await parkAboveFloor(page, insideAir);
+  await frames(page);
+  const parkedInAir = await metrics(page);
+  expect(parkedInAir).not.toBeNull();
+  expect(parkedInAir!.distance).toBeGreaterThan(64);
+  expect(await hintShown(page)).toBe(false);
+
+  // Scrolling past the blank spacer pushes real conversation behind the composer: now show it.
+  await parkAboveFloor(page, liveSpacerPx + 150);
+  await frames(page);
+  await expect.poll(() => hintShown(page)).toBe(true);
+});
+
 test("keeps a small upward hold during streaming and brings the hint back once content passes the slack", async ({
   page,
 }) => {

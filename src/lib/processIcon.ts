@@ -20,6 +20,7 @@ export type ProcessIconKind =
   | "clock"
   | "interrupt"
   | "timeline"
+  | "todo"
   | "error";
 
 const SUMMARY_ICON_PRIORITY: readonly ProcessIconKind[] = [
@@ -33,6 +34,7 @@ const SUMMARY_ICON_PRIORITY: readonly ProcessIconKind[] = [
   "web",
   "subagent",
   "fork",
+  "todo",
   "timeline",
   "read",
   "grep",
@@ -88,6 +90,8 @@ export function resolveToolIconKind(toolName: string): ProcessIconKind {
       return "web";
     case "record_verification":
       return "verify";
+    case "todo_write":
+      return "todo";
     default:
       if (toolName.startsWith("timeline_")) return "timeline";
       return "bash";

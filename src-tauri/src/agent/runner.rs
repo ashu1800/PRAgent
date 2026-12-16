@@ -27,6 +27,7 @@ use crate::agent::timeline_exec::{build_timeline_turn_reminder, handle_timeline_
 use crate::agent::timeline_reports::{
     check_and_emit_due_reports, resolve_report_language, ReportSnapshot,
 };
+use crate::agent::todo::{self, TodoItem};
 use crate::agent::user_question::{self, UserQuestion};
 use crate::config::auth::AuthStore;
 use crate::config::models::{
@@ -50,6 +51,7 @@ use crate::mcp::discovery::{self, Discovery};
 use crate::mcp::manager::McpCatalogTool;
 use crate::mcp::resources::{self as mcp_resources, ResourceAction};
 use crate::mcp::{load_mcp_config, McpManager, McpToolExposure};
+use crate::plugins::BUILTIN_TIMELINE_PLUGIN_ID;
 use crate::session::compaction::{
     commit_compaction_summary, complete_text_once, execute_compaction_job, keep_recent_tokens,
     prepare_compaction_job_for_active_turn, should_auto_compact,
@@ -247,6 +249,9 @@ pub enum AgentStreamEvent {
     },
     GoalUpdated {
         goal: Option<GoalState>,
+    },
+    TodoListUpdated {
+        todos: Vec<TodoItem>,
     },
     TimelineUpdated {
         #[serde(rename = "sessionId")]
@@ -1451,6 +1456,11 @@ async fn run_loop(
             && !options.non_interactive
             && options.subagent_meta.is_none()
             && channel.is_tauri();
+        let timeline_plugin_enabled = state
+            .plugins()
+            .is_some_and(|plugins| plugins.is_enabled(BUILTIN_TIMELINE_PLUGIN_ID));
+        let todo_enabled =
+            allow_special_tools && options.subagent_meta.is_none() && !timeline_plugin_enabled;
         let mut turn_tools = tool_definitions_for_run_with_delegation(
             effective_tool_selection.as_deref(),
             include_goal_tools,
@@ -1473,6 +1483,9 @@ async fn run_loop(
                         tl_cfg.effective_task_prompt(),
                         DEFAULT_MAX_TASKS,
                     ));
+                }
+                if todo_enabled {
+                    turn_tools.push(todo::todo_write_tool_definition());
                 }
             }
             if team_enabled {
@@ -1568,6 +1581,10 @@ async fn run_loop(
                     system_prompt.push_str(&lang_inst);
                 }
             }
+        }
+        if todo_enabled {
+            system_prompt.push_str("\n\n");
+            system_prompt.push_str(todo::TODO_PLANNING_INSTRUCTIONS);
         }
         if team_enabled {
             system_prompt.push_str("\n\n");
@@ -1761,6 +1778,13 @@ async fn run_loop(
                     let trimmed = reminder.trim();
                     if !trimmed.is_empty() {
                         parts.push(trimmed.to_string());
+                    }
+                }
+                if todo_enabled {
+                    if let Some(reminder) =
+                        todo::format_current_todo_reminder(&context_build.todo_list)
+                    {
+                        parts.push(reminder);
                     }
                 }
                 (!parts.is_empty()).then(|| parts.join("\n\n"))
@@ -2801,6 +2825,27 @@ async fn run_loop(
                 }
             } else if matches!(tc_name.as_str(), "get_goal" | "create_goal" | "update_goal") {
                 handle_goal_tool(tc_name, tc_args, session_arc, &settings, channel).await
+            } else if tc_name == todo::TODO_WRITE_TOOL_NAME {
+                if !allow_special_tools {
+                    Ok(error_tool_output(
+                        "`todo_write` is unavailable in this request.".to_string(),
+                    ))
+                } else if options.subagent_meta.is_some() {
+                    Ok(error_tool_output(
+                        "The root agent owns the session todoList; report progress to your parent instead."
+                            .to_string(),
+                    ))
+                } else if state
+                    .plugins()
+                    .is_some_and(|plugins| plugins.is_enabled(BUILTIN_TIMELINE_PLUGIN_ID))
+                {
+                    Ok(error_tool_output(
+                        "`todo_write` is disabled while the Timeline plugin is enabled."
+                            .to_string(),
+                    ))
+                } else {
+                    handle_todo_write_tool(tc_args, session_arc, channel).await
+                }
             } else if let Some(plugin_id) = state
                 .plugins()
                 .and_then(|plugins| plugins.tool_owner(tc_name, options.subagent_meta.is_some()))
@@ -3593,6 +3638,34 @@ async fn handle_exit_plan_mode_tool(
             })),
         })
     }
+}
+
+/// Handles `todo_write` with durable per-session todoList updates.
+async fn handle_todo_write_tool(
+    tc_args: &serde_json::Value,
+    session_arc: &Arc<tokio::sync::Mutex<SessionManager>>,
+    channel: &EventSink,
+) -> AppResult<ToolExecutionOutput> {
+    let todos = match todo::parse_todo_write_args(tc_args) {
+        Ok(todos) => todos,
+        Err(error) => {
+            return Ok(error_tool_output(format!(
+                "Invalid `todo_write` arguments: {error}"
+            )))
+        }
+    };
+    {
+        let mut mgr = session_arc.lock().await;
+        mgr.append_payload(SessionPayload::TodoListUpdate {
+            todos: todos.clone(),
+        })?;
+    }
+    channel.send(AgentStreamEvent::TodoListUpdated {
+        todos: todos.clone(),
+    });
+    let payload = serde_json::json!({ "todos": &todos });
+    let details = serde_json::json!({ "todoList": { "todos": &todos } });
+    Ok(ToolExecutionOutput::json(&payload, Some(details)))
 }
 
 /// Handles `get_goal`, `create_goal`, and `update_goal` tools with durable session updates.

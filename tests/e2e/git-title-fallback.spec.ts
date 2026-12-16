@@ -1,5 +1,35 @@
 import { expect, test } from "@playwright/test";
 
+test("Git badge starts where the composer's left rounded corner ends", async ({ page }) => {
+  await page.goto("/?scenario=session&theme=dark");
+  const badge = page.getByRole("button", {
+    name: /点击在变更视图查看当前分支改动|View current branch changes/i,
+  });
+  const composer = page.locator(".dsw-shadow-composer");
+  await expect(badge).toBeVisible();
+  await expect(composer).toBeVisible();
+  const geometry = await page.evaluate(() => {
+    const badgeEl = document.querySelector<HTMLElement>(
+      'button[aria-label*="查看当前分支改动"], button[aria-label*="View current branch changes"]'
+    );
+    const composerEl = document.querySelector<HTMLElement>(".dsw-shadow-composer");
+    if (!badgeEl || !composerEl) return null;
+    const badgeBox = badgeEl.getBoundingClientRect();
+    const composerBox = composerEl.getBoundingClientRect();
+    const radius = parseFloat(getComputedStyle(composerEl).borderTopLeftRadius) || 0;
+    return {
+      radius,
+      leftDelta: Math.abs(badgeBox.left - (composerBox.left + radius)),
+      verticalGap: composerBox.top - badgeBox.bottom,
+    };
+  });
+  expect(geometry).not.toBeNull();
+  expect(geometry!.radius).toBeGreaterThan(0);
+  expect(geometry!.leftDelta).toBeLessThanOrEqual(1);
+  expect(geometry!.verticalGap).toBeGreaterThanOrEqual(4);
+  expect(geometry!.verticalGap).toBeLessThanOrEqual(16);
+});
+
 test("a clean Git snapshot clears the titlebar line counts instead of replaying edit-tool stats", async ({
   page,
 }) => {

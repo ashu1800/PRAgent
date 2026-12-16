@@ -27,6 +27,7 @@ import {
   adjustBottomSpacerForAutoCollapse,
   BOTTOM_SLACK_PX,
   bottomScrollTop,
+  hasHiddenConversationTail,
   hasHiddenTail,
   planScrollCorrection,
   trimBottomSpacerOnIdleScroll,
@@ -68,6 +69,7 @@ import { PlanReviewCard } from "./PlanReviewCard";
 import { ToolApprovalCard } from "./ToolApprovalCard";
 import { UserQuestionCard } from "./UserQuestionCard";
 import { GoalBanner } from "./GoalBanner";
+import { TodoDock } from "@/components/todo/TodoDock";
 import { PluginPanels } from "@/components/plugins/PluginPanels";
 import { Tooltip } from "@/components/ui/Tooltip";
 import type { ToolCardProps } from "@/components/tools/ToolCard";
@@ -376,19 +378,6 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   const smoothToBottomRef = useRef(false);
   const smoothToBottomTimerRef = useRef<number | null>(null);
   const suppressAutoStickUntilRef = useRef(0);
-  /**
-   * Re-derives the "back to bottom" hint from where the reader actually is.
-   *
-   * Skipped while the smooth animation owns the position: for its duration the reader is still
-   * outside the slack, and reporting that would make the button they just pressed reappear
-   * mid-flight. An interrupted animation clears the flag first, so a reader who scrolls back up
-   * gets the hint again.
-   */
-  const syncTailBelow = useCallback((el: HTMLDivElement) => {
-    if (smoothToBottomRef.current) return;
-    const hidden = hasHiddenTail(el);
-    setHasTailBelow((prev) => (prev === hidden ? prev : hidden));
-  }, []);
   // Streaming glide: the content is pushed back down by each pinned growth and
   // drawn back to rest on the compositor via WAAPI, so the text walks instead of jumping.
   const slideAnimRef = useRef<{
@@ -741,6 +730,33 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   }, []);
 
   /**
+   * Whether real conversation content sits below the visible reading area above the docked
+   * composer. Excludes bottom spacer air and the compositor glide transform so neither blank
+   * space nor the streaming animation can make the "back to bottom" hint appear.
+   */
+  const hiddenBelowComposer = useCallback((el: HTMLDivElement): boolean => {
+    const content = contentRef.current;
+    const footer = footerRef.current;
+    if (!content || !footer) return hasHiddenTail(el);
+    const contentBottom = content.getBoundingClientRect().bottom - currentSlideOffset();
+    return hasHiddenConversationTail(contentBottom, footer.getBoundingClientRect().top);
+  }, [currentSlideOffset]);
+
+  /**
+   * Re-derives the "back to bottom" hint from where the reader actually is.
+   *
+   * Skipped while the smooth animation owns the position: for its duration the reader is still
+   * outside the slack, and reporting that would make the button they just pressed reappear
+   * mid-flight. An interrupted animation clears the flag first, so a reader who scrolls back up
+   * gets the hint again.
+   */
+  const syncTailBelow = useCallback((el: HTMLDivElement) => {
+    if (smoothToBottomRef.current) return;
+    const hidden = hiddenBelowComposer(el);
+    setHasTailBelow((prev) => (prev === hidden ? prev : hidden));
+  }, [hiddenBelowComposer]);
+
+  /**
    * Draw this commit's growth as a compositor glide (borrowed from `dsh-claude-style` D95):
    * `scrollTop` stays pinned at the end, and the column is translated down by the
    * actual scroll jump and glided back to rest on the GPU compositor.
@@ -891,7 +907,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       // opens underneath it. Only automatic collapses are compensated.
       if (mode === "auto" && isUserLayoutIntent()) {
         const floor = Math.max(0, next.scrollHeight - next.clientHeight);
-        if (autoStickRef.current && floor - el.scrollTop >= BOTTOM_SLACK_PX) {
+        if (autoStickRef.current && hiddenBelowComposer(el)) {
           releaseAutoStick();
         }
         scrollSnapshotRef.current = next;
@@ -1066,6 +1082,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       answerAnchorEnabled,
       captureScrollSnapshot,
       currentSlideOffset,
+      hiddenBelowComposer,
       isRunningInSession,
       releaseAutoStick,
       startSlide,
@@ -1738,7 +1755,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
             <div className="pointer-events-none absolute bottom-full left-0 right-0 z-10 mb-1.5 flex justify-center">
               <StickyRunningStatus visible={isRunningInSession && autoStick} />
             </div>
-            <div className="absolute bottom-full right-0 z-10 mb-1.5">
+            <div className="absolute bottom-full left-[var(--ui-radius-composer)] z-10 mb-1.5">
               <ComposerGitBadge />
             </div>
             <div
@@ -1752,6 +1769,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
                 panelClassName="min-w-0"
                 defaultHeight={40}
               />
+              <TodoDock />
             </div>
             <QueueBanner />
             {/* Keep the Composer mounted while a question is pending: steering/follow-up
@@ -1896,7 +1914,7 @@ const ScrollToBottomPill: React.FC<{
 
   return (
     <div
-      className={`pointer-events-none absolute -top-11 right-2 z-20 transition-all duration-150 ${
+      className={`pointer-events-none absolute -top-11 inset-x-0 z-20 flex justify-center transition-all duration-150 ${
         visible ? "opacity-100 translate-y-0" : "opacity-0 translate-y-1.5 invisible"
       }`}
     >

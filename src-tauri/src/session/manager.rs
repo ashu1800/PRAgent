@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::input_queue::SessionInputQueue;
 use crate::agent::purge::SessionPurgeState;
 use crate::agent::state::QueuedInput;
+use crate::agent::todo::TodoItem;
 use crate::config::models::{resolve_session_model, ResolvedProvider};
 use crate::config::paths::PiPaths;
 use crate::config::settings::{PiSettings, ThinkingLevel};
@@ -59,6 +60,8 @@ pub struct SessionLoadedState {
     /// Per-session prompt purge; defaults to off, strict mode.
     pub purge: SessionPurgeState,
     pub goal_state: Option<GoalState>,
+    #[serde(default)]
+    pub todo_list: Vec<TodoItem>,
     pub timeline_view: TimelineView,
     pub team_view: TeamView,
     pub linear_entries: Vec<DisplayEntry>,
@@ -111,6 +114,7 @@ pub struct SessionContextBuild {
     pub plan_mode: bool,
     pub purge: SessionPurgeState,
     pub goal_state: Option<GoalState>,
+    pub todo_list: Vec<TodoItem>,
     pub timeline_state: TimelineState,
     pub team_state: TeamState,
     pub compaction_count: usize,
@@ -920,6 +924,7 @@ impl SessionManager {
         let mut plan_mode = false;
         let mut purge = SessionPurgeState::default();
         let mut goal_state: Option<GoalState> = None;
+        let mut todo_list: Vec<TodoItem> = Vec::new();
         let header_created_ms = chrono::DateTime::parse_from_rfc3339(&self.header.timestamp)
             .map(|dt| dt.timestamp_millis())
             .unwrap_or(0);
@@ -964,6 +969,9 @@ impl SessionManager {
                 }
                 SessionPayload::GoalUpdate { goal } => {
                     goal_state = goal.clone();
+                }
+                SessionPayload::TodoListUpdate { todos } => {
+                    todo_list = todos.clone();
                 }
                 SessionPayload::Message {
                     message:
@@ -1119,6 +1127,7 @@ impl SessionManager {
             plan_mode,
             purge,
             goal_state,
+            todo_list,
             timeline_state,
             team_state,
             compaction_count,
@@ -1261,6 +1270,7 @@ impl SessionManager {
             plan_mode: built.plan_mode,
             purge: built.purge,
             goal_state: built.goal_state,
+            todo_list: built.todo_list,
             timeline_view: built.timeline_state.view,
             team_view: built.team_state.to_view(),
             linear_entries: built.display_entries,
@@ -2457,6 +2467,69 @@ mod tests {
         mgr.append_payload(SessionPayload::GoalUpdate { goal: None })
             .unwrap();
         assert_eq!(mgr.last_goal_state(), None);
+    }
+
+    #[test]
+    fn todo_list_replays_updates_and_restores_per_branch() {
+        use crate::agent::todo::{TodoItem, TodoStatus};
+
+        let mut mgr = in_memory_mgr();
+        let settings = PiSettings::default();
+        let initial = vec![
+            TodoItem {
+                id: "inspect".into(),
+                content: "Inspect files".into(),
+                status: TodoStatus::Completed,
+            },
+            TodoItem {
+                id: "edit".into(),
+                content: "Implement todoList".into(),
+                status: TodoStatus::InProgress,
+            },
+        ];
+        let first_update = mgr
+            .append_payload(SessionPayload::TodoListUpdate {
+                todos: initial.clone(),
+            })
+            .unwrap();
+        assert_eq!(mgr.build_context(&settings).todo_list, initial);
+        assert_eq!(mgr.to_loaded_state(&settings, 128_000).todo_list, initial);
+
+        let updated = vec![
+            TodoItem {
+                id: "inspect".into(),
+                content: "Inspect files".into(),
+                status: TodoStatus::Completed,
+            },
+            TodoItem {
+                id: "edit".into(),
+                content: "Implement todoList".into(),
+                status: TodoStatus::Completed,
+            },
+            TodoItem {
+                id: "verify".into(),
+                content: "Run tests".into(),
+                status: TodoStatus::InProgress,
+            },
+        ];
+        mgr.append_payload(SessionPayload::TodoListUpdate {
+            todos: updated.clone(),
+        })
+        .unwrap();
+        assert_eq!(mgr.build_context(&settings).todo_list, updated);
+        assert_eq!(mgr.to_loaded_state(&settings, 128_000).todo_list, updated);
+
+        let forked = mgr.fork_from(&first_update.id).unwrap();
+        assert_eq!(forked.build_context(&settings).todo_list, initial);
+
+        mgr.append_payload(SessionPayload::TodoListUpdate { todos: vec![] })
+            .unwrap();
+        assert!(mgr.build_context(&settings).todo_list.is_empty());
+        assert!(mgr.to_loaded_state(&settings, 128_000).todo_list.is_empty());
+        assert_eq!(
+            forked.to_loaded_state(&settings, 128_000).todo_list,
+            initial
+        );
     }
 
     #[test]

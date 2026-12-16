@@ -850,6 +850,18 @@ export type UserQuestionResult =
     }
   | { status: "cancelled" };
 
+export type TodoStatus = "pending" | "in_progress" | "completed";
+
+export interface TodoItem {
+  id: string;
+  content: string;
+  status: TodoStatus;
+}
+
+export interface TodoListDetails {
+  todos: TodoItem[];
+}
+
 export interface ToolResultDetails {
   path?: string;
   fileUnchanged?: boolean;
@@ -886,6 +898,7 @@ export interface ToolResultDetails {
   background?: boolean;
   status?: string;
   timeline?: TimelineTaskReceipt | null;
+  todoList?: TodoListDetails;
   userQuestion?: UserQuestionResult;
   webSearch?: {
     query: string;
@@ -1151,6 +1164,7 @@ export interface SessionLoadedState {
   /** Per-session prompt purge; absent means off in strict mode. */
   purge?: SessionPurgeState;
   goalState?: GoalState | null;
+  todoList?: TodoItem[];
   timelineView?: TimelineView;
   teamView?: TeamView;
   linearEntries: DisplayEntry[];
@@ -1424,6 +1438,7 @@ export type AgentStreamEvent =
   | { type: "userQuestionRequested"; runId: string; requestId: string; question: UserQuestion }
   | { type: "userQuestionResolved"; runId: string; requestId: string }
   | { type: "goalUpdated"; goal?: GoalState | null }
+  | { type: "todoListUpdated"; todos: TodoItem[] }
   | { type: "timelineUpdated"; sessionId: string; timeline: TimelineView }
   | { type: "teamUpdated"; sessionId: string; team: TeamView }
   | {

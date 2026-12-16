@@ -638,6 +638,10 @@ impl PluginManager {
         Ok(info)
     }
 
+    pub(crate) fn is_enabled(&self, id: &str) -> bool {
+        enabled_entry(&lock(&self.state), id).is_ok()
+    }
+
     pub(crate) fn list_development(&self) -> AppResult<Vec<PluginInfo>> {
         self.checked_root()?;
         let state = lock(&self.state).clone();
@@ -2693,11 +2697,14 @@ reader.on("close", () => process.exit(0));
         }));
         let html = manager.load_enabled_ui("pragent.timeline").unwrap();
         assert!(html.contains("PRAgent Timeline"));
+        assert!(manager.is_enabled("pragent.timeline"));
         assert!(manager.uninstall("pragent.timeline").is_err());
 
         // 再次启动不应覆盖用户禁用状态，也不重复改写已匹配的摘要。
         manager.set_enabled("pragent.timeline", false).unwrap();
+        assert!(!manager.is_enabled("pragent.timeline"));
         manager.ensure_builtin_plugins().unwrap();
+        assert!(!manager.is_enabled("pragent.timeline"));
         let disabled = manager
             .list()
             .unwrap()
