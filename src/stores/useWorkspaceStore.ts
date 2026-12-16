@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { api } from "@/lib/tauri";
 import type { FileLineRange } from "@/lib/filePresentation";
 import { useConfigStore } from "@/stores/useConfigStore";
+import { useImagePreviewStore } from "@/stores/useImagePreviewStore";
 import type { FilePreviewPayload, FileTreeNode, GitWorkspaceDiff } from "@/types/ipc";
 
 interface WorkspaceStoreState {
@@ -30,7 +31,7 @@ interface WorkspaceStoreState {
   setFileFilter: (filter: string) => void;
   setTreeSplitPct: (pct: number) => void;
   setSelectedChangeFile: (path: string | null) => void;
-  openFilePreview: (path: string, range?: FileLineRange) => Promise<boolean>;
+  openFilePreview: (path: string, range?: FileLineRange) => Promise<"file" | "image" | null>;
   refreshGitDiff: () => Promise<void>;
 }
 
@@ -145,18 +146,29 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
 
   async openFilePreview(path, range) {
     const cwd = get().cwd;
-    if (!cwd) return false;
+    if (!cwd) return null;
     const seq = ++previewSeq;
     const activeCwdSeq = cwdSeq;
     set({ loadingPreview: true });
     try {
       const payload = await api.workspaceReadFilePreview(cwd, path);
-      if (seq !== previewSeq || activeCwdSeq !== cwdSeq || get().cwd !== cwd) return false;
+      if (seq !== previewSeq || activeCwdSeq !== cwdSeq || get().cwd !== cwd) return null;
+      if (payload.kind === "image" && payload.content) {
+        useImagePreviewStore.getState().openGallery([
+          {
+            data: payload.content,
+            mimeType: payload.mimeType ?? "image/png",
+            name: payload.relPath,
+          },
+        ]);
+        set({ loadingPreview: false });
+        return "image";
+      }
       set({ selectedFile: payload, selectedFileRange: range, loadingPreview: false });
-      return true;
+      return "file";
     } catch {
       if (seq === previewSeq) set({ loadingPreview: false });
-      return false;
+      return null;
     }
   },
 

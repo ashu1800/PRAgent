@@ -177,8 +177,8 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
     const normCwd = curCwd ? normalizeWorkspacePathKey(curCwd) : "";
     if (curCwd && normCwd && normFull.startsWith(`${normCwd}/`)) {
       const rel = fullPath.replace(/\\/g, "/").slice(curCwd.replace(/\\/g, "/").replace(/\/+$/, "").length).replace(/^\/+/, "");
-      void openFilePreview(rel).then((ok) => {
-        if (ok) setActiveMainView("files");
+      void openFilePreview(rel).then((result) => {
+        if (result === "file") setActiveMainView("files");
       });
       return;
     }
@@ -491,7 +491,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
     e.stopPropagation();
     if (!pathArg) return;
     const opened = await openFilePreview(pathArg);
-    if (opened) {
+    if (opened === "file") {
       setActiveMainView("files");
     }
   };

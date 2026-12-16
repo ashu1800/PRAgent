@@ -20,7 +20,6 @@ import {
   RefreshCw,
   AlertCircle,
   History,
-  GitBranch,
 } from "lucide-react";
 import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
@@ -28,7 +27,6 @@ import { useUpdateStore } from "@/stores/useUpdateStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { api } from "@/lib/tauri";
 import { deriveFallbackSessionTitle } from "@/lib/agentHelpers";
-import { useGitChangeTotals } from "@/hooks/useGitChangeTotals";
 import { appConfirm } from "@/components/ui/AppDialog";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { appToast } from "@/lib/toast";
@@ -57,8 +55,6 @@ export const TitleBar: React.FC = () => {
   const renameSession = useSessionStore((s) => s.renameSession);
   const deleteSession = useSessionStore((s) => s.deleteSession);
   const cwd = useWorkspaceStore((s) => s.projectCwd);
-  const gitBranch = useWorkspaceStore((s) => s.gitDiff?.branch);
-  const gitTotals = useGitChangeTotals();
   const updateStatus = useUpdateStore((s) => s.status);
   const availableUpdate = useUpdateStore((s) => s.availableUpdate);
   const updateProgressPct = useUpdateStore((s) => s.progressPct);
@@ -548,44 +544,6 @@ export const TitleBar: React.FC = () => {
           )}
         </div>
       )}
-
-      {hasSession && (() => {
-        const wsPath = sessionCwd || cwd;
-        const wsName = wsPath ? wsPath.split(/[\\/]/).filter(Boolean).pop() || wsPath : "";
-        const branchName = worktree?.branch || gitBranch || "";
-        if (!wsName && !branchName) return null;
-        const branchLabel = branchName ? `${wsName ? `${wsName} · ` : ""}${branchName}` : wsName;
-        const diffLabel = [
-          gitTotals.added > 0 ? `+${gitTotals.added}` : "",
-          gitTotals.removed > 0 ? `-${gitTotals.removed}` : "",
-        ].filter(Boolean).join(" ");
-        const branchAriaLabel = `${t("titlebar.branchTip")}: ${branchLabel}${diffLabel ? ` ${diffLabel}` : ""}`;
-        return (
-          <Tooltip content={t("titlebar.branchTip")} side="bottom">
-            <button
-              type="button"
-              data-tauri-drag-region="false"
-              aria-label={branchAriaLabel}
-              onClick={() => useAppStore.getState().setActiveMainView("changes")}
-              className="ml-1.5 hidden h-[22px] min-w-0 max-w-[260px] items-center gap-1 rounded-full border-[0.5px] border-bd-subtle bg-surface/75 px-2 text-[11px] text-tx-secondary backdrop-blur-xs shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] transition-colors hover:border-bd-strong hover:bg-hover hover:text-tx-primary cursor-pointer @min-[700px]:inline-flex"
-            >
-              {branchName && <GitBranch className="h-3 w-3 shrink-0 text-accent" strokeWidth={1.7} />}
-              <span className="truncate font-mono">{branchLabel}</span>
-              {(gitTotals.added > 0 || gitTotals.removed > 0) && (
-                <span className="ml-0.5 flex shrink-0 items-center gap-1 font-mono text-[10px] tabular-nums">
-                  {gitTotals.added > 0 ? (
-                    <span className="text-success">+{gitTotals.added}</span>
-                  ) : null}
-                  {gitTotals.removed > 0 ? (
-                    <span className="text-danger">-{gitTotals.removed}</span>
-                  ) : null}
-                </span>
-              )}
-              <ChevronDown className="h-3 w-3 shrink-0 text-tx-tertiary" strokeWidth={1.7} />
-            </button>
-          </Tooltip>
-        );
-      })()}
 
       <div aria-hidden="true" data-titlebar-spacer className="h-full min-w-[32px] flex-1" />
       <div className="flex h-full shrink-0 items-center gap-2 pr-2">

@@ -1,5 +1,5 @@
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Scissors, Zap } from "lucide-react";
+import { Scissors } from "lucide-react";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
@@ -222,7 +222,6 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
         ? thinkingOptions.find((o) => o.value === thinkingLevel)?.label
         : undefined;
     const displayModelName = model?.name ?? unlistedModelId ?? "";
-    const displayModelId = model?.id ?? unlistedModelId ?? "";
 
     const renderRingChip = () =>
       contextStats ? (
@@ -275,14 +274,6 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
           <span className="font-mono text-[11px] font-semibold leading-none tabular-nums text-tx-primary">
             {pct}%
           </span>
-          {reasoningActive && (
-            <span
-              className="inline-flex h-[15px] w-[15px] shrink-0 items-center justify-center rounded-[4px] bg-accent-subtle text-accent"
-              aria-hidden="true"
-            >
-              <Zap className="h-2.5 w-2.5 fill-current" strokeWidth={1.8} />
-            </span>
-          )}
         </span>
       ) : null;
 
@@ -446,33 +437,14 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
                 </div>
               )}
 
-              {/* Active model & reasoning/id badge */}
-              {(displayModelName || displayModelId) && (
-                <div className="mt-2 space-y-1">
-                  {displayModelName && (
-                    <div className="flex items-center gap-1.5 text-[11.5px] text-tx-secondary">
-                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
-                      <span className="truncate font-medium text-tx-primary">
-                        {displayModelName}
-                        {thinkingLabel ? ` (${thinkingLabel})` : ""}
-                      </span>
-                    </div>
-                  )}
-                  {displayModelId && (
-                    <div className="flex items-center gap-1.5">
-                      {reasoningActive && (
-                        <span
-                          className="inline-flex h-[18px] w-[22px] shrink-0 items-center justify-center rounded-[5px] border-[0.5px] border-accent/25 bg-accent-subtle text-accent"
-                          aria-hidden="true"
-                        >
-                          <Zap className="h-2.5 w-2.5 fill-current" strokeWidth={1.8} />
-                        </span>
-                      )}
-                      <span className="truncate font-mono text-[11.5px] font-medium text-accent-ink">
-                        {displayModelId}
-                      </span>
-                    </div>
-                  )}
+              {/* Active model & reasoning label */}
+              {displayModelName && (
+                <div className="mt-2 flex items-center gap-1.5 text-[11.5px] text-tx-secondary">
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
+                  <span className="truncate font-medium text-tx-primary">
+                    {displayModelName}
+                    {thinkingLabel ? ` (${thinkingLabel})` : ""}
+                  </span>
                 </div>
               )}
 

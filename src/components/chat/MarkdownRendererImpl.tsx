@@ -77,10 +77,10 @@ function openLocalFileHref(href: string) {
       notify("chat.fileLinkNoWorkspace");
       return;
     }
-    void openFilePreview(relPath, fileLineRange(href)).then((ok) => {
-      if (ok) {
+    void openFilePreview(relPath, fileLineRange(href)).then((result) => {
+      if (result === "file") {
         useAppStore.getState().setActiveMainView("files");
-      } else {
+      } else if (result === null) {
         notify("chat.fileOpenFailed");
       }
     });

@@ -86,8 +86,13 @@ export function TaskArtifacts({ sessionId, target }: { sessionId: string; target
           return;
         }
         await openUrl(link.url);
-      } else if (isWorkspace() && await useWorkspaceStore.getState().openFilePreview(link.path)) {
-        if (isCurrent() && isWorkspace()) useAppStore.getState().setActiveMainView("files");
+      } else if (isWorkspace()) {
+        const result = await useWorkspaceStore.getState().openFilePreview(link.path);
+        if (result === "file") {
+          if (isCurrent() && isWorkspace()) useAppStore.getState().setActiveMainView("files");
+        } else if (result === null && isCurrent()) {
+          setError(t("taskArtifacts.openError"));
+        }
       } else if (isCurrent()) {
         setError(t("taskArtifacts.openError"));
       }

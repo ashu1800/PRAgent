@@ -100,7 +100,7 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
 
   const openActiveFile = async () => {
     if (!activeDiff || activeDiff.status === "D") return;
-    if (await openFilePreview(activeDiff.path)) setActiveMainView("files");
+    if ((await openFilePreview(activeDiff.path)) === "file") setActiveMainView("files");
   };
 
   const runAction = async (action: () => Promise<void>) => {

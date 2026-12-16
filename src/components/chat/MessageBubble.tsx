@@ -314,7 +314,10 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
   const [summaryOpen, setSummaryOpen] = useState(false);
   const [bashOpen, setBashOpen] = useState(true);
   const [openAttachmentKey, setOpenAttachmentKey] = useState<string | null>(null);
-  const [previewImage, setPreviewImage] = useState<PreviewImageData | null>(null);
+  const [previewGallery, setPreviewGallery] = useState<{
+    images: PreviewImageData[];
+    index: number;
+  } | null>(null);
   const [copied, setCopied] = useState(false);
   const [inlineEditing, setInlineEditing] = useState(false);
   const [inlineDraft, setInlineDraft] = useState("");
@@ -912,7 +915,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
                     key={`imgs-${gIdx}`}
                     images={group.images}
                     previewLabel={t("composer.previewImage")}
-                    onPreview={(img) => setPreviewImage(img)}
+                    onPreview={(images, index) => setPreviewGallery({ images, index })}
                   />
                 );
               }
@@ -962,8 +965,17 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
         )}
         <div className="mt-0.5">{ActionBar}</div>
         <ImagePreviewModal
-          image={previewImage}
-          onClose={() => setPreviewImage(null)}
+          gallery={
+            previewGallery
+              ? {
+                  items: previewGallery.images,
+                  index: previewGallery.index,
+                  onIndexChange: (index) =>
+                    setPreviewGallery((prev) => (prev ? { ...prev, index } : prev)),
+                }
+              : null
+          }
+          onClose={() => setPreviewGallery(null)}
         />
         <RewindConfirmModal request={rewindReq} onClose={() => setRewindReq(null)} />
         <RevisionHistoryModal
@@ -1211,19 +1223,23 @@ UserRichText.displayName = "UserRichText";
 const UserImageGallery: React.FC<{
   images: UserImageItem[];
   previewLabel: string;
-  onPreview: (img: PreviewImageData) => void;
+  onPreview: (images: PreviewImageData[], index: number) => void;
 }> = memo(({ images, previewLabel, onPreview }) => {
   const single = images.length === 1;
+  const previewImages = useMemo<PreviewImageData[]>(() =>
+    images.map((im) => ({ data: im.data, mimeType: im.mimeType })),
+    [images]
+  );
   return (
     <div
       data-user-image-gallery
       className={single ? "flex flex-col items-start" : "flex flex-wrap gap-2"}
     >
-      {images.map((im) => (
+      {images.map((im, idx) => (
         <Tooltip key={im.sourceIndex} content={previewLabel}>
           <button
             type="button"
-            onClick={() => onPreview({ data: im.data, mimeType: im.mimeType })}
+            onClick={() => onPreview(previewImages, idx)}
             onContextMenu={copyImageOnContextMenu}
             aria-label={previewLabel}
             className="group/img relative block w-fit max-w-full overflow-hidden rounded-xl border-[0.5px] border-bd-strong/85 bg-surface/50 shadow-[0_2px_8px_rgba(0,0,0,0.07)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_2px_10px_rgba(0,0,0,0.3)] cursor-zoom-in transition-[border-color,box-shadow] hover:border-accent/60"

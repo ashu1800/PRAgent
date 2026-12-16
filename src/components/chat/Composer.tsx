@@ -259,8 +259,8 @@ export const Composer: React.FC<ComposerProps> = ({
   const {
     images,
     setImages,
-    previewImage,
-    setPreviewImage,
+    previewGallery,
+    setPreviewGallery,
     fileInputRef,
     handleFilesToImages,
     handlePaste,
@@ -461,11 +461,7 @@ export const Composer: React.FC<ComposerProps> = ({
             setPermMenuOpen(false);
             setPlusMenuOpen((open) => !open);
           }}
-          className={`grid h-7 w-7 place-items-center shrink-0 rounded-[var(--ui-radius-pill)] transition-colors disabled:opacity-40 cursor-pointer ${
-            plusMenuOpen
-              ? "bg-hover text-tx-primary"
-              : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
-          }`}
+          className="pragent-composer-pill grid h-7 w-7 shrink-0 cursor-pointer place-items-center p-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent disabled:opacity-40"
           aria-label={t("composer.actionsMenu")}
         >
           <Plus
@@ -613,7 +609,7 @@ export const Composer: React.FC<ComposerProps> = ({
               type="button"
               onClick={(event) => {
                 event.stopPropagation();
-                setPreviewImage(im);
+                setPreviewGallery({ images, index: idx });
               }}
               aria-label={t("composer.previewImage")}
               className="block cursor-zoom-in"
@@ -915,7 +911,7 @@ export const Composer: React.FC<ComposerProps> = ({
           onPointerLeave={(event) => {
             delete event.currentTarget.dataset.glowActive;
           }}
-          className={`pragent-composer-shell group/composer dsw-shadow-composer relative has-[[role=tooltip]]:z-20 flex flex-col bg-composer transition-[border-color,box-shadow] ${
+          className={`pragent-composer-shell group/composer dsw-shadow-composer relative has-[[role=tooltip]]:z-20 has-[[role=menu]]:z-40 has-[[role=listbox]]:z-40 flex flex-col bg-composer transition-[border-color,box-shadow] ${
             isInline
               ? "rounded-[var(--ui-radius-composer)]"
               : bottomTray
@@ -1227,8 +1223,17 @@ export const Composer: React.FC<ComposerProps> = ({
       </div>
 
       <ImagePreviewModal
-        image={previewImage}
-        onClose={() => setPreviewImage(null)}
+        gallery={
+          previewGallery
+            ? {
+                items: previewGallery.images,
+                index: previewGallery.index,
+                onIndexChange: (index) =>
+                  setPreviewGallery((prev) => (prev ? { ...prev, index } : prev)),
+              }
+            : null
+        }
+        onClose={() => setPreviewGallery(null)}
       />
     </div>
   );

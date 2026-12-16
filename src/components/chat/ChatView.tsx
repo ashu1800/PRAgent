@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ChevronDown,
   ChevronUp,
+  GitBranch,
   RefreshCw,
   RotateCcw,
   Search,
@@ -13,6 +14,8 @@ import {
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
+import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
+import { useGitChangeTotals } from "@/hooks/useGitChangeTotals";
 import { api } from "@/lib/tauri";
 import { useI18n } from "@/lib/i18n";
 import { appendFilesToComposer } from "@/lib/imageAttachments";
@@ -310,6 +313,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   const loadWarnings = useSessionStore((s) => s.current?.loadWarnings);
   const hasUnknownToolOutcomes = useSessionStore((s) => s.current?.hasUnknownToolOutcomes);
   const worktreeUnavailable = useSessionStore((s) => Boolean(s.current?.worktreeUnavailable));
+  const hasPendingQuestion = useSessionStore((s) => Boolean(s.pendingUserQuestion));
   const worktreeBranch = useSessionStore((s) => s.current?.worktree?.branch);
   const createNewSession = useSessionStore((s) => s.createNewSession);
   const sessionCwd = useSessionStore((s) => s.current?.cwd);
@@ -1720,11 +1724,14 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
         </div>
 
         {/* Sticky Docked Composer */}
-        <div ref={footerRef} className="sticky bottom-0 z-30 mt-auto min-w-0 dsw-composer-seat pt-9 pb-2.5">
+        <div ref={footerRef} className="sticky bottom-0 z-30 mt-auto min-w-0 dsw-composer-seat pt-9 pb-3.5">
           <div className="relative mx-auto w-full min-w-0 max-w-[var(--dsh-composer-card-max-width)]">
             <ScrollToBottomPill visible={hasTailBelow} isRunning={isRunningInSession} onClick={scrollToBottom} />
             <div className="pointer-events-none absolute bottom-full left-0 right-0 z-10 mb-1.5 flex justify-center">
               <StickyRunningStatus visible={isRunningInSession && autoStick} />
+            </div>
+            <div className="absolute bottom-full right-0 z-10 mb-1.5">
+              <ComposerGitBadge />
             </div>
             <div
               data-composer-context-tray="true"
@@ -1734,10 +1741,14 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
               <TaskDock docked />
             </div>
             <QueueBanner />
-            <UserQuestionCard />
             {/* Keep the Composer mounted while a question is pending: steering/follow-up
                 queueing and its recovery rely on the composer being usable mid-run. */}
-            {!worktreeUnavailable && <Composer variant="inline" />}
+            <div className={hasPendingQuestion ? "absolute inset-x-0 bottom-0 z-0" : undefined}>
+              {!worktreeUnavailable && <Composer variant="inline" />}
+            </div>
+            <div className="relative z-10 empty:hidden">
+              <UserQuestionCard />
+            </div>
           </div>
         </div>
       </div>
@@ -1899,6 +1910,43 @@ const ScrollToBottomPill: React.FC<{
   );
 });
 ScrollToBottomPill.displayName = "ScrollToBottomPill";
+
+const ComposerGitBadge: React.FC = memo(() => {
+  const { t } = useI18n();
+  const worktree = useSessionStore((s) => s.current?.worktree);
+  const gitBranch = useWorkspaceStore((s) => s.gitDiff?.branch);
+  const gitTotals = useGitChangeTotals();
+  const branchName = worktree?.branch || gitBranch || "";
+  if (!branchName) return null;
+  const diffLabel = [
+    gitTotals.added > 0 ? `+${gitTotals.added}` : "",
+    gitTotals.removed > 0 ? `-${gitTotals.removed}` : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const branchAriaLabel = `${t("titlebar.branchTip")}: ${branchName}${diffLabel ? ` ${diffLabel}` : ""}`;
+  return (
+    <Tooltip content={t("titlebar.branchTip")}>
+      <button
+        type="button"
+        aria-label={branchAriaLabel}
+        onClick={() => useAppStore.getState().setActiveMainView("changes")}
+        className="inline-flex max-w-[260px] items-center gap-1.5 rounded-full border-[0.5px] border-bd-subtle/80 bg-elevated/95 px-3 py-1 text-[11.5px] text-tx-secondary transition-colors hover:border-bd-strong hover:text-tx-primary cursor-pointer"
+      >
+        <GitBranch className="h-3 w-3 shrink-0 text-accent" strokeWidth={1.7} />
+        <span className="truncate font-mono">{branchName}</span>
+        {(gitTotals.added > 0 || gitTotals.removed > 0) && (
+          <span className="flex shrink-0 items-center gap-1 font-mono text-[10px] tabular-nums">
+            {gitTotals.added > 0 ? <span className="text-success">+{gitTotals.added}</span> : null}
+            {gitTotals.removed > 0 ? <span className="text-danger">-{gitTotals.removed}</span> : null}
+          </span>
+        )}
+        <ChevronDown className="h-3 w-3 shrink-0 text-tx-tertiary" strokeWidth={1.7} />
+      </button>
+    </Tooltip>
+  );
+});
+ComposerGitBadge.displayName = "ComposerGitBadge";
 
 const ChatDropOverlay: React.FC = () => {
   const { t } = useI18n();

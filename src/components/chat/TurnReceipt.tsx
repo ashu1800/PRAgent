@@ -110,8 +110,8 @@ export function TurnReceipt({ summary, turnId }: { summary: TurnDiffSummary; tur
                   title={t("turn.openFile")}
                   aria-label={`${t("turn.openFile")}: ${relPath}`}
                   onClick={() => {
-                    void useWorkspaceStore.getState().openFilePreview(relPath).then((ok) => {
-                      if (ok) useAppStore.getState().setActiveMainView("files");
+                    void useWorkspaceStore.getState().openFilePreview(relPath).then((result) => {
+                      if (result === "file") useAppStore.getState().setActiveMainView("files");
                     });
                   }}
                   className="mr-1 grid h-6 w-6 shrink-0 place-items-center rounded text-tx-muted hover:bg-hover hover:text-accent cursor-pointer"

@@ -93,7 +93,7 @@ function QuestionForm({ request }: { request: PendingUserQuestion }) {
           void submit(answerReply());
         }
       }}
-      className="mb-2 overflow-hidden rounded-[14px] border border-bd-strong bg-elevated dsw-shadow-popover"
+      className="overflow-hidden rounded-[14px] border border-bd-strong bg-elevated dsw-shadow-popover"
     >
       <h3
         id={`${formId}-title`}

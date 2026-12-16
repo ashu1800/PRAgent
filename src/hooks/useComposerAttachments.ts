@@ -23,7 +23,10 @@ export function useComposerAttachments({
 }: UseComposerAttachmentsOptions) {
   const images = useSessionStore((s) => s.composerImages);
   const setImages = useSessionStore((s) => s.setComposerImages);
-  const [previewImage, setPreviewImage] = useState<ImageAttachment | null>(null);
+  const [previewGallery, setPreviewGallery] = useState<{
+    images: ImageAttachment[];
+    index: number;
+  } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pasteRevision = useRef(0);
   const shortcutTimerRef = useRef<number | null>(null);
@@ -39,15 +42,15 @@ export function useComposerAttachments({
   }, []);
 
   useEffect(() => {
-    if (!previewImage) return;
+    if (!previewGallery) return;
     const onKeyDown = (e: KeyboardEvent) => {
       // IME: Esc cancels the candidate list, not the preview (matches Composer / inspector).
       if (e.isComposing || e.keyCode === 229) return;
-      if (e.key === "Escape") setPreviewImage(null);
+      if (e.key === "Escape") setPreviewGallery(null);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [previewImage]);
+  }, [previewGallery]);
 
   const handleFilesToImages = async (files: FileList | File[]) => {
     appendFilesToComposer(files, {
@@ -188,8 +191,8 @@ export function useComposerAttachments({
   return {
     images,
     setImages,
-    previewImage,
-    setPreviewImage,
+    previewGallery,
+    setPreviewGallery,
     fileInputRef,
     handleFilesToImages,
     handlePaste,

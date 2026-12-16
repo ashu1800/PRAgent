@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
-  ExternalLink,
+  Github,
   Loader2,
   Minus,
   Monitor,
@@ -59,6 +59,8 @@ import { ExperienceSettingsSection, PalettePresetGrid } from "./ExperienceSettin
 import { SettingsGroup } from "./SettingsGroup";
 import { SettingsPageHeader } from "./SettingsPageHeader";
 import type { PiSettings, ShellOption, ThinkingLevel } from "@/types/ipc";
+
+const PROJECT_HOME_URL = "https://github.com/ashu1800/PRAgent";
 
 interface NavItem {
   id: SettingsSection;
@@ -260,7 +262,6 @@ export const SettingsModal: React.FC = () => {
   const setSystemNotifications = useAppStore((s) => s.setSystemNotifications);
 
   const currentVersion = useUpdateStore((s) => s.currentVersion);
-  const releaseUrl = useUpdateStore((s) => s.releaseUrl);
   const availableUpdate = useUpdateStore((s) => s.availableUpdate);
   const updateProgressPct = useUpdateStore((s) => s.progressPct);
   const updateError = useUpdateStore((s) => s.error);
@@ -617,13 +618,12 @@ export const SettingsModal: React.FC = () => {
             ))}
           </nav>
 
-          <div className="mt-3 rounded-xl border border-bd-subtle bg-surface/70 px-2.5 py-2.5">
+          <div className="mt-3 rounded-xl border border-bd-subtle bg-surface/70 p-2">
             <button
               type="button"
               data-testid="settings-about-update-card"
               onClick={openUpdateModal}
-              className="flex w-full min-w-0 items-center gap-2.5 rounded-lg text-left transition-colors hover:bg-hover/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
-              title={bundle ? `${t("settings.section.updates")} · ${bundle.agentDir}` : t("settings.section.updates")}
+              className="flex w-full min-w-0 items-center gap-2.5 rounded-lg px-1.5 py-1.5 text-left transition-colors hover:bg-hover/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
             >
               <BrandLogo variant="badge" size={28} className="rounded-[7px]" />
               <span className="min-w-0 flex-1">
@@ -638,18 +638,21 @@ export const SettingsModal: React.FC = () => {
                 </span>
               </span>
             </button>
-            <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-bd-subtle/70 pt-1.5">
+            <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-bd-subtle/70 px-1 pt-1.5">
               <button
                 type="button"
-                onClick={() => openUrl(releaseUrl).catch(() => {})}
-                className="inline-flex min-w-0 items-center gap-1 rounded-md py-1 text-[10.5px] text-tx-muted transition-colors hover:text-tx-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+                aria-label="GitHub"
+                title="GitHub"
+                onClick={() => openUrl(PROJECT_HOME_URL).catch(() => {})}
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-tx-muted transition-colors hover:bg-hover hover:text-tx-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
               >
-                <span className="truncate">{t("settings.updates.githubReleases")}</span>
-                <ExternalLink className="h-3 w-3 shrink-0" />
+                <Github className="h-3.5 w-3.5" strokeWidth={1.75} />
               </button>
               <button
                 type="button"
                 disabled={updateStatus === "checking" || updateStatus === "installing"}
+                aria-label={updateStatus === "checking" ? t("settings.updates.checking") : t("settings.updates.checkNow")}
+                title={updateStatus === "checking" ? t("settings.updates.checking") : t("settings.updates.checkNow")}
                 onClick={() => {
                   if (updateStatus === "available" || updateStatus === "downloading" || updateStatus === "ready") {
                     openUpdateModal();
@@ -659,18 +662,17 @@ export const SettingsModal: React.FC = () => {
                     if (result?.available) openUpdateModal();
                   });
                 }}
-                className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-[10.5px] font-medium text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
               >
                 {updateStatus === "checking" || updateStatus === "downloading" ? (
-                  <Loader2 className="h-3 w-3 animate-spin" />
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 ) : updateStatus === "ready" || updateStatus === "installing" ? (
-                  <RefreshCw className={`h-3 w-3 ${updateStatus === "installing" ? "animate-spin" : ""}`} />
+                  <RefreshCw className={`h-3.5 w-3.5 ${updateStatus === "installing" ? "animate-spin" : ""}`} />
                 ) : updateStatus === "error" ? (
-                  <AlertCircle className="h-3 w-3" />
+                  <AlertCircle className="h-3.5 w-3.5" />
                 ) : (
-                  <RefreshCw className="h-3 w-3" />
+                  <RefreshCw className="h-3.5 w-3.5" />
                 )}
-                <span>{updateStatus === "checking" ? t("settings.updates.checking") : t("settings.updates.checkNow")}</span>
               </button>
             </div>
           </div>

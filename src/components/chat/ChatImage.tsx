@@ -1,19 +1,40 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { ImageOff } from "lucide-react";
-import { ImagePreviewModal } from "@/components/ui/ImagePreviewModal";
+import { ImagePreviewModal, type PreviewImageItem } from "@/components/ui/ImagePreviewModal";
 import { useI18n } from "@/lib/i18n";
 import { copyImageOnContextMenu } from "@/lib/imageClipboard";
+import { useImagePreviewStore } from "@/stores/useImagePreviewStore";
 
-type Preview = { src: string; name: string };
-const OpenImagePreview = createContext<((image: Preview) => void) | null>(null);
+export interface ChatImagePreviewGallery {
+  items: PreviewImageItem[];
+  index: number;
+}
+type OpenImagePreview = ((image: PreviewImageItem, gallery?: ChatImagePreviewGallery) => void) | null;
+const OpenImagePreview = createContext<OpenImagePreview>(null);
+
+export function useOpenImagePreview(): OpenImagePreview {
+  return useContext(OpenImagePreview);
+}
 
 // Streaming rows are replaced when the reply finishes. Keep the open image independent of them.
 export function ChatImagePreviewProvider({ children }: { children: ReactNode }) {
-  const [preview, setPreview] = useState<Preview | null>(null);
+  const gallery = useImagePreviewStore((s) => s.gallery);
+  const setIndex = useImagePreviewStore((s) => s.setIndex);
+  const close = useImagePreviewStore((s) => s.close);
+  const openPreview = useCallback((image: PreviewImageItem, group?: ChatImagePreviewGallery) => {
+    useImagePreviewStore
+      .getState()
+      .openGallery(group ? group.items : [image], group ? group.index : 0);
+  }, []);
   return (
-    <OpenImagePreview.Provider value={setPreview}>
+    <OpenImagePreview.Provider value={openPreview}>
       {children}
-      {preview && <ImagePreviewModal image={preview} onClose={() => setPreview(null)} />}
+      {gallery && (
+        <ImagePreviewModal
+          gallery={{ items: gallery.items, index: gallery.index, onIndexChange: setIndex }}
+          onClose={close}
+        />
+      )}
     </OpenImagePreview.Provider>
   );
 }
@@ -23,9 +44,10 @@ interface ChatImageProps {
   alt: string;
   title?: string;
   thumbnail?: boolean;
+  onOpen?: () => void;
 }
 
-export function ChatImage({ source, alt, title, thumbnail }: ChatImageProps) {
+export function ChatImage({ source, alt, title, thumbnail, onOpen }: ChatImageProps) {
   const { t } = useI18n();
   const placeholder = useRef<HTMLSpanElement>(null);
   const [loaded, setLoaded] = useState<string>();
@@ -74,7 +96,8 @@ export function ChatImage({ source, alt, title, thumbnail }: ChatImageProps) {
       onClick={(event) => {
         event.preventDefault();
         event.stopPropagation();
-        openPreview?.({ src, name: alt });
+        if (onOpen) onOpen();
+        else openPreview?.({ src, name: alt });
       }}
       onContextMenu={copyImageOnContextMenu}
     >

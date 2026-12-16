@@ -57,6 +57,8 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
     lastIdx: number;
   } | null>(null);
   const suppressClickRef = useRef(false);
+  const closeTimerRef = useRef<number | null>(null);
+  const openedByHoverRef = useRef(false);
 
   const [open, setOpen] = useState(false);
   const [effortMode, setEffortMode] = useState(false);
@@ -66,11 +68,31 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
   const onOpenChangeRef = useRef(onOpenChange);
   onOpenChangeRef.current = onOpenChange;
 
+  const clearCloseTimer = useCallback(() => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }, []);
+
   const close = useCallback(() => {
+    clearCloseTimer();
+    openedByHoverRef.current = false;
     setOpen(false);
     setEffortMode(false);
     setDragIdx(null);
-  }, []);
+  }, [clearCloseTimer]);
+
+  const scheduleClose = useCallback(() => {
+    clearCloseTimer();
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      if (dragStateRef.current) return;
+      close();
+    }, 120);
+  }, [clearCloseTimer, close]);
+
+  useEffect(() => clearCloseTimer, [clearCloseTimer]);
 
   useEffect(() => {
     onOpenChangeRef.current?.(open);
@@ -158,6 +180,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
       if (mod && event.shiftKey && !event.altKey && keyLower === "i") {
         event.preventDefault();
         const nextOpen = !openRef.current;
+        openedByHoverRef.current = false;
         setEffortMode(false);
         setOpen(nextOpen);
         return;
@@ -167,6 +190,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
         if (!selected?.reasoning || thinkingOptions.length <= 1) return;
         event.preventDefault();
         const nextEffort = !(openRef.current && effortModeRef.current);
+        openedByHoverRef.current = false;
         setEffortMode(nextEffort);
         setOpen(nextEffort);
         return;
@@ -239,32 +263,45 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
   const isOff = activeThinking?.value === "off";
 
   return (
-    <div ref={rootRef} className="relative">
+    <div
+      ref={rootRef}
+      className="relative"
+      onMouseEnter={() => {
+        if (suppressed) return;
+        clearCloseTimer();
+        if (!open) {
+          openedByHoverRef.current = true;
+          setEffortMode(false);
+          setOpen(true);
+        }
+      }}
+      onMouseLeave={() => {
+        if (open) scheduleClose();
+      }}
+    >
       <Tooltip content="Ctrl+Shift+I / Ctrl+Shift+E" disabled={open}>
         <button
           type="button"
           onClick={(e) => {
             e.stopPropagation();
+            if (suppressed) return;
             if (open) {
+              if (openedByHoverRef.current) {
+                openedByHoverRef.current = false;
+                return;
+              }
               close();
-            } else {
-              setOpen(true);
-              setEffortMode(false);
+              return;
             }
+            openedByHoverRef.current = false;
+            setEffortMode(false);
+            setOpen(true);
           }}
           className="pragent-composer-pill inline-flex h-7 items-center gap-1.5 pl-2 pr-2.5 text-[12px] leading-none cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
           aria-haspopup="menu"
           aria-expanded={open}
         >
           {selected && <ProviderIcon model={selected} size={14} />}
-          {selected?.contextWindow ? (
-            <span
-              aria-hidden="true"
-              className="pragent-composer-chip hidden shrink-0 sm:inline-flex"
-            >
-              {formatContextTokens(selected.contextWindow)}
-            </span>
-          ) : null}
           <span
             className={`max-w-[128px] sm:max-w-[172px] truncate font-medium ${
               selected || unlistedModelId ? "text-tx-primary" : "text-tx-tertiary"

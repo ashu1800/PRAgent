@@ -801,7 +801,6 @@ body:has([aria-modal="true"]) [data-titlebar-chrome="true"] {
 /* 4-stop canvas fade band above inline composer seat */
 .dsw-composer-seat {
   background: color-mix(in srgb, var(--ui-bg-canvas) 92%, transparent);
-  backdrop-filter: blur(10px);
 }
 
 .dsw-composer-seat::before {

@@ -110,7 +110,7 @@ test("supports text-only answers, cancelling a question, and stopping the run", 
   expect(await page.evaluate(() => window.__PRAGENT_MOCK__?.calls.filter((cmd) => cmd === "agent_resolve_user_question").length)).toBe(2);
 });
 
-test("question card stays docked directly above the composer even when scrolling up", async ({ page }) => {
+test("question card overlays the composer even when scrolling up", async ({ page }) => {
   await page.goto("/?scenario=long");
   const form = await ask(page);
 
@@ -125,8 +125,9 @@ test("question card stays docked directly above the composer even when scrolling
   await page.waitForTimeout(150);
 
   const formBox = await form.boundingBox();
-  const seatBox = await page.locator(".dsw-composer-seat").boundingBox();
+  const inputBox = await page.locator("[data-composer-input]").boundingBox();
   expect(formBox).not.toBeNull();
-  expect(seatBox).not.toBeNull();
-  expect(formBox!.y).toBeGreaterThan(seatBox!.y);
+  expect(inputBox).not.toBeNull();
+  expect(formBox!.y).toBeLessThanOrEqual(inputBox!.y);
+  expect(formBox!.y + formBox!.height).toBeGreaterThanOrEqual(inputBox!.y + inputBox!.height - 1);
 });

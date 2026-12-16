@@ -6,22 +6,20 @@ async function openFiles(page: Page) {
   await openMainView(page, "文件");
 }
 
-test("workspace image previews open in a dedicated dialog and close accessibly", async ({ page }) => {
+test("workspace image previews open directly in a dialog and close accessibly", async ({ page }) => {
   await page.goto("/?scenario=session&imagePreview");
   await openFiles(page);
   await page.getByRole("button", { name: "preview.png", exact: true }).click();
 
-  const previewButton = page.getByRole("button", { name: "预览图片：preview.png", exact: true });
-  await expect(previewButton).toBeVisible();
-  await previewButton.click();
-
   let dialog = page.getByRole("dialog", { name: "预览图片", exact: true });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole("img", { name: "preview.png", exact: true })).toBeVisible();
+  // Image files open in the overlay instead of replacing the Files view with an inline preview.
+  await expect(page.getByTestId("files-preview-pane")).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
 
-  await previewButton.click();
+  await page.getByRole("button", { name: "preview.png", exact: true }).click();
   dialog = page.getByRole("dialog", { name: "预览图片", exact: true });
   await dialog.getByRole("button", { name: "关闭预览", exact: true }).click();
   await expect(dialog).toHaveCount(0);

@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Copy, RotateCcw, X, ZoomIn, ZoomOut } from "lucide-react";
+import { ChevronLeft, ChevronRight, Copy, RotateCcw, X, ZoomIn, ZoomOut } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { useFocusTrap } from "@/lib/useFocusTrap";
 import { Tooltip } from "@/components/ui/Tooltip";
@@ -10,28 +10,80 @@ import type { ImageAttachment } from "@/types/ipc";
 
 export type PreviewImageData = ImageAttachment;
 
+export type PreviewImageItem =
+  | PreviewImageData
+  | { src: string; name?: string }
+  | { load: () => Promise<string>; name?: string; cacheKey?: string };
+
+export interface PreviewImageGallery {
+  items: PreviewImageItem[];
+  index: number;
+  onIndexChange: (index: number) => void;
+}
+
 interface ImagePreviewModalProps {
-  image: PreviewImageData | { src: string; name?: string } | null;
+  image?: PreviewImageItem | null;
+  gallery?: PreviewImageGallery | null;
   onClose: () => void;
 }
 
+function previewItemKey(item: PreviewImageItem | null): string {
+  if (!item) return "";
+  if ("src" in item) return `src:${item.src}`;
+  if ("data" in item) return `data:${item.mimeType}:${item.data.length}:${item.data.slice(0, 32)}`;
+  return `load:${item.cacheKey ?? item.name ?? ""}`;
+}
+
 /** Lightbox modal for inspecting an attached or sent image with zoom, pan & copy controls. */
-export function ImagePreviewModal({ image, onClose }: ImagePreviewModalProps) {
+export function ImagePreviewModal({ image = null, gallery = null, onClose }: ImagePreviewModalProps) {
   const { t } = useI18n();
   const backdropRef = useRef<HTMLDivElement>(null);
-  const dialogRef = useFocusTrap<HTMLDivElement>(Boolean(image));
+  const galleryCount = gallery?.items.length ?? 0;
+  const galleryIndex =
+    gallery && galleryCount > 0
+      ? ((gallery.index % galleryCount) + galleryCount) % galleryCount
+      : 0;
+  const current: PreviewImageItem | null = gallery
+    ? galleryCount > 0
+      ? gallery.items[galleryIndex]
+      : null
+    : image;
+  const hasImage = Boolean(current);
+  const currentKey = previewItemKey(current);
+  const onGalleryIndexChange = gallery?.onIndexChange;
+  const dialogRef = useFocusTrap<HTMLDivElement>(hasImage);
   const overlayPressRef = useRef(false);
   const [scale, setScale] = useState(1);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const [loaded, setLoaded] = useState<{ key: string; src: string } | null>(null);
+  const [failedKey, setFailedKey] = useState<string | null>(null);
   const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setScale(1);
     setOffset({ x: 0, y: 0 });
-  }, [image]);
+  }, [currentKey]);
 
   useEffect(() => {
-    if (!image) return;
+    if (!current || !("load" in current)) return;
+    let active = true;
+    current.load().then(
+      (src) => {
+        if (active) setLoaded({ key: currentKey, src });
+      },
+      () => {
+        if (active) setFailedKey(currentKey);
+      }
+    );
+    return () => {
+      active = false;
+    };
+    // Keyed by the stable item identity so parent re-renders do not refetch.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentKey]);
+
+  useEffect(() => {
+    if (!hasImage) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape") {
@@ -48,11 +100,17 @@ export function ImagePreviewModal({ image, onClose }: ImagePreviewModalProps) {
         event.preventDefault();
         setScale(1);
         setOffset({ x: 0, y: 0 });
+      } else if (event.key === "ArrowLeft" && galleryCount > 1 && onGalleryIndexChange) {
+        event.preventDefault();
+        onGalleryIndexChange((galleryIndex - 1 + galleryCount) % galleryCount);
+      } else if (event.key === "ArrowRight" && galleryCount > 1 && onGalleryIndexChange) {
+        event.preventDefault();
+        onGalleryIndexChange((galleryIndex + 1) % galleryCount);
       }
     };
     window.addEventListener("keydown", handleKeyDown, true);
     return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, [image, onClose]);
+  }, [currentKey, hasImage, galleryCount, galleryIndex, onGalleryIndexChange, onClose]);
 
   useEffect(() => {
     if (scale <= 1) setOffset({ x: 0, y: 0 });
@@ -60,7 +118,7 @@ export function ImagePreviewModal({ image, onClose }: ImagePreviewModalProps) {
 
   useEffect(() => {
     const el = backdropRef.current;
-    if (!el || !image) return;
+    if (!el || !hasImage) return;
     const onWheel = (event: WheelEvent) => {
       event.preventDefault();
       const delta = event.deltaY < 0 ? 0.2 : -0.2;
@@ -68,14 +126,26 @@ export function ImagePreviewModal({ image, onClose }: ImagePreviewModalProps) {
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
-  }, [image]);
+  }, [hasImage, currentKey]);
 
-  if (!image || typeof document === "undefined") return null;
+  if (!current || typeof document === "undefined") return null;
 
-  const srcUrl = "src" in image ? image.src : toImageDataUrl(image);
+  const srcUrl =
+    "src" in current
+      ? current.src
+      : "data" in current
+        ? toImageDataUrl(current)
+        : loaded?.key === currentKey
+          ? loaded.src
+          : null;
+  const loadFailed = failedKey === currentKey;
   const resetView = () => {
     setScale(1);
     setOffset({ x: 0, y: 0 });
+  };
+  const stepGallery = (delta: number) => {
+    if (galleryCount <= 1 || !onGalleryIndexChange) return;
+    onGalleryIndexChange((galleryIndex + delta + galleryCount) % galleryCount);
   };
 
   return createPortal(
@@ -132,18 +202,52 @@ export function ImagePreviewModal({ image, onClose }: ImagePreviewModalProps) {
             else setScale(2);
           }}
         >
-          <img
-            src={srcUrl}
-            alt={image.name || t("composer.previewImage")}
-            title={t("imageCopy.hint")}
-            draggable={false}
-            onContextMenu={copyImageOnContextMenu}
-            style={{
-              transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})`,
-            }}
-            className="max-h-[82vh] max-w-[88vw] rounded-xl object-contain shadow-2xl transition-transform duration-100"
-          />
+          {srcUrl ? (
+            <img
+              src={srcUrl}
+              alt={current.name || t("composer.previewImage")}
+              title={t("imageCopy.hint")}
+              draggable={false}
+              onContextMenu={copyImageOnContextMenu}
+              style={{
+                transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})`,
+              }}
+              className="max-h-[82vh] max-w-[88vw] rounded-xl object-contain shadow-2xl transition-transform duration-100"
+            />
+          ) : (
+            <div
+              role="status"
+              className="grid h-56 w-80 max-w-[80vw] place-items-center rounded-xl bg-black/40 text-xs text-white/80"
+            >
+              {loadFailed ? t("image.loadFailed") : t("common.loading")}
+            </div>
+          )}
         </div>
+
+        {galleryCount > 1 && (
+          <>
+            <Tooltip content={t("image.previous")}>
+              <button
+                type="button"
+                onClick={() => stepGallery(-1)}
+                aria-label={t("image.previous")}
+                className="fixed left-4 top-1/2 z-10 grid h-10 w-10 -translate-y-1/2 place-items-center rounded-full border border-white/15 bg-black/55 text-white shadow-lg backdrop-blur-md transition-colors hover:bg-black/75 cursor-pointer"
+              >
+                <ChevronLeft className="h-5 w-5" />
+              </button>
+            </Tooltip>
+            <Tooltip content={t("image.next")}>
+              <button
+                type="button"
+                onClick={() => stepGallery(1)}
+                aria-label={t("image.next")}
+                className="fixed right-4 top-1/2 z-10 grid h-10 w-10 -translate-y-1/2 place-items-center rounded-full border border-white/15 bg-black/55 text-white shadow-lg backdrop-blur-md transition-colors hover:bg-black/75 cursor-pointer"
+              >
+                <ChevronRight className="h-5 w-5" />
+              </button>
+            </Tooltip>
+          </>
+        )}
 
         <Tooltip content={t("composer.closePreview")}>
           <button
@@ -194,12 +298,26 @@ export function ImagePreviewModal({ image, onClose }: ImagePreviewModalProps) {
             </button>
           </Tooltip>
           <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-white/20" />
+          {galleryCount > 1 && (
+            <>
+              <span
+                aria-live="polite"
+                className="min-w-[46px] text-center font-mono text-[11px] tabular-nums text-white/85"
+              >
+                {galleryIndex + 1} / {galleryCount}
+              </span>
+              <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-white/20" />
+            </>
+          )}
           <Tooltip content={t("image.copy")}>
             <button
               type="button"
-              onClick={() => void copyImageFromSrc(srcUrl)}
+              disabled={!srcUrl}
+              onClick={() => {
+                if (srcUrl) void copyImageFromSrc(srcUrl);
+              }}
               aria-label={t("image.copy")}
-              className="inline-flex h-7 items-center gap-1 rounded-full px-2 hover:bg-white/15 transition-colors cursor-pointer"
+              className="inline-flex h-7 items-center gap-1 rounded-full px-2 hover:bg-white/15 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-default"
             >
               <Copy className="h-3.5 w-3.5" />
               <span className="text-[11px]">{t("image.copy")}</span>
