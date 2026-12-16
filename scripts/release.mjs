@@ -1690,7 +1690,7 @@ async function main() {
   runInherit("git", commitArgs, rootDir);
   // The annotated tag message is the source of the GitHub Release body, so it
   // receives the formatted Markdown notes instead of the one-line commit subject.
-  runInherit("git", ["tag", "-a", tag, "-m", tagMessage], rootDir);
+  runInherit("git", ["tag", "-a", "--cleanup=verbatim", tag, "-m", tagMessage], rootDir);
 
   if (!opts.noPush) {
     runInherit("git", ["push", "--atomic", "origin", branch, tag], rootDir);
