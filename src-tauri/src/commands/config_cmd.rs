@@ -72,7 +72,6 @@ pub async fn config_save_settings(
     settings.project_doc_max_bytes = None;
     settings.project_doc_fallback_filenames = None;
     settings.enable_codex_global_guidance = None;
-    settings.progress_rules = None;
     save_settings(&target, &settings)
 }
 

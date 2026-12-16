@@ -17,6 +17,7 @@ pub(crate) const API_VERSION: u32 = 1;
 const MAX_ID_LEN: usize = 64;
 const MAX_TOOL_NAME_LEN: usize = 64;
 const BUILTIN_TIMELINE_PLUGIN_ID: &str = "pragent.timeline";
+const BUILTIN_PROGRESS_RULES_PLUGIN_ID: &str = "pragent.progress-rules";
 const MAX_NAME_CHARS: usize = 120;
 const MAX_VERSION_CHARS: usize = 64;
 const MAX_DESCRIPTION_CHARS: usize = 4096;
@@ -146,6 +147,10 @@ struct RawAgent {
     worker_system_prompt: Option<String>,
     #[serde(default)]
     before_turn: bool,
+    #[serde(default)]
+    request_context: bool,
+    #[serde(default)]
+    after_step: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -431,7 +436,13 @@ pub(crate) fn parse_manifest(bytes: &[u8]) -> Result<ValidatedManifest, String> 
         });
     }
 
-    let (agent_system_prompt, agent_worker_system_prompt, agent_before_turn) = match raw.agent {
+    let (
+        agent_system_prompt,
+        agent_worker_system_prompt,
+        agent_before_turn,
+        agent_request_context,
+        agent_after_step,
+    ) = match raw.agent {
         Some(agent) => (
             optional_body(
                 agent.system_prompt,
@@ -444,17 +455,23 @@ pub(crate) fn parse_manifest(bytes: &[u8]) -> Result<ValidatedManifest, String> 
                 MAX_AGENT_PROMPT_BYTES,
             )?,
             agent.before_turn,
+            agent.request_context,
+            agent.after_step,
         ),
-        None => (None, None, false),
+        None => (None, None, false, false, false),
     };
     let agent = PluginAgent {
         system_prompt: agent_system_prompt,
         worker_system_prompt: agent_worker_system_prompt,
         before_turn: agent_before_turn,
+        request_context: agent_request_context,
+        after_step: agent_after_step,
     };
     if runtime == PluginRuntime::Command
         && (!tools.is_empty()
             || agent.before_turn
+            || agent.request_context
+            || agent.after_step
             || agent.system_prompt.is_some()
             || agent.worker_system_prompt.is_some())
     {
@@ -630,7 +647,7 @@ pub(crate) fn validate_plugin_id(id: &str) -> Result<(), String> {
 
 pub(crate) fn validate_installable_plugin_id(id: &str) -> Result<(), String> {
     validate_plugin_id(id)?;
-    if id == BUILTIN_TIMELINE_PLUGIN_ID {
+    if id == BUILTIN_TIMELINE_PLUGIN_ID || id == BUILTIN_PROGRESS_RULES_PLUGIN_ID {
         return Err(format!("plugin id `{id}` is reserved by the host"));
     }
     Ok(())
@@ -770,7 +787,9 @@ mod tests {
     #[test]
     fn rejects_reserved_builtin_id_for_new_plugins() {
         assert!(validate_installable_plugin_id(BUILTIN_TIMELINE_PLUGIN_ID).is_err());
+        assert!(validate_installable_plugin_id(BUILTIN_PROGRESS_RULES_PLUGIN_ID).is_err());
         assert!(validate_plugin_id(BUILTIN_TIMELINE_PLUGIN_ID).is_ok());
+        assert!(validate_plugin_id(BUILTIN_PROGRESS_RULES_PLUGIN_ID).is_ok());
     }
 
     #[test]

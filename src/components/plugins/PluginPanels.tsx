@@ -5,6 +5,7 @@ import { PluginUiPanel } from "./PluginUiPanel";
 
 interface PluginPanelsProps {
   placement: PluginPanelPlacement;
+  pluginId?: string;
   sessionId?: string;
   className?: string;
   panelClassName?: string;
@@ -14,6 +15,7 @@ interface PluginPanelsProps {
 /** Renders enabled SDK plugin UI panels for one host placement. */
 export const PluginPanels: React.FC<PluginPanelsProps> = ({
   placement,
+  pluginId,
   sessionId,
   className,
   panelClassName,
@@ -21,6 +23,7 @@ export const PluginPanels: React.FC<PluginPanelsProps> = ({
 }) => {
   const plugins = usePluginStore((state) => state.plugins);
   const panels = plugins.flatMap((plugin) => {
+    if (pluginId && plugin.id !== pluginId) return [];
     if (!plugin.enabled || plugin.error) return [];
     return (plugin.panels ?? [])
       .filter(

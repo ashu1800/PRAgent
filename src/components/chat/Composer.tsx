@@ -17,7 +17,6 @@ import {
   Shield,
   ShieldAlert,
   ShieldCheck,
-  Target,
   Terminal,
   X,
 } from "lucide-react";
@@ -80,12 +79,15 @@ interface ComposerProps {
   variant?: "inline" | "card";
   /** Optional seamless bottom tray attached under the hero card (`border-radius: 0 0 18px 18px`). */
   bottomTray?: React.ReactNode;
+  /** Optional header rendered inside the composer shell, attached above the input. */
+  topSlot?: React.ReactNode;
 }
 
 export const Composer: React.FC<ComposerProps> = ({
   onPickWorkspace,
   variant = "inline",
   bottomTray,
+  topSlot,
 }) => {
   const hasSession = useSessionStore((s) => Boolean(s.current));
   const activeProvider = useSessionStore((s) => s.current?.activeProvider);
@@ -93,7 +95,6 @@ export const Composer: React.FC<ComposerProps> = ({
   const sessionId = useSessionStore((s) => s.current?.sessionId);
   const currentPlanMode = useSessionStore((s) => s.current?.planMode);
   const thinkingLevel = useSessionStore((s) => s.current?.thinkingLevel);
-  const goalState = useSessionStore((s) => s.current?.goalState);
   const { model: activeModelObj, contextStats } = useSessionModelContext();
   const isRunning = useSessionStore((s) => s.isRunning);
   const liveInlineBash = useSessionStore((s) => Boolean(s.liveInlineBash));
@@ -965,6 +966,7 @@ export const Composer: React.FC<ComposerProps> = ({
           {planMode && !isWorkspaceTrigger && (
             <span aria-hidden="true" className="pragent-plan-brackets pointer-events-none" />
           )}
+          {topSlot}
           {imageRail}
           <div
             data-composer-box="true"
@@ -1145,32 +1147,6 @@ export const Composer: React.FC<ComposerProps> = ({
                   >
                     <Compass className="w-3.5 h-3.5" strokeWidth={1.6} />
                     <span>{t("plan.badgeOn")}</span>
-                  </button>
-                </Tooltip>
-              )}
-
-              {goalState && goalState.phase !== "complete" && (
-                <Tooltip content={t("goal.toggleTip")}>
-                  <button
-                    type="button"
-                    disabled={isWorkspaceTrigger}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      const g = goalState!;
-                      flashNotice(
-                        `${t("goal.statusPrefix")}: ${g.objective} (${g.roundsUsed}/${g.maxGoalRounds})`
-                      );
-                    }}
-                    className={`inline-flex h-7 items-center gap-1 rounded-[var(--ui-radius-pill)] border-[0.5px] px-2 text-[11.5px] font-medium transition-colors disabled:opacity-40 cursor-pointer ${
-                      goalState.phase === "active"
-                        ? "border-accent/30 bg-accent-subtle/75 text-accent"
-                        : "border-bd-subtle/80 bg-surface/80 text-tx-secondary hover:bg-hover hover:text-tx-primary"
-                    }`}
-                  >
-                    <Target className="w-3.5 h-3.5" strokeWidth={1.6} />
-                    <span>
-                      {`${t("goal.badge")} ${goalState.roundsUsed}/${goalState.maxGoalRounds}`}
-                    </span>
                   </button>
                 </Tooltip>
               )}

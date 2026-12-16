@@ -2,7 +2,9 @@ import React, { useCallback, useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   AlertTriangle,
+  ArrowLeft,
   CheckCircle2,
+  ChevronRight,
   FolderCode,
   Loader2,
   Puzzle,
@@ -12,15 +14,24 @@ import {
 } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { usePluginStore } from "@/stores/usePluginStore";
-import type { PluginInfo } from "@/lib/plugins";
+import { builtinPluginKey, type PluginInfo } from "@/lib/plugins";
 import { appConfirm } from "@/components/ui/AppDialog";
 import { ToggleSwitch } from "@/components/ui/FormControls";
+import { PluginPanels } from "@/components/plugins/PluginPanels";
 import { SettingsPageHeader } from "./SettingsPageHeader";
 
 interface PluginPreview {
   info: PluginInfo;
   source: string;
   development: boolean;
+}
+
+function pluginHasSettingsPage(plugin: PluginInfo): boolean {
+  return Boolean(
+    plugin.panels?.some(
+      (panel) => panel.ui === "ui.html" && panel.placement === "settings"
+    )
+  );
 }
 
 export const PluginsSettings: React.FC = () => {
@@ -35,11 +46,26 @@ export const PluginsSettings: React.FC = () => {
   const setEnabled = usePluginStore((s) => s.setEnabled);
   const uninstall = usePluginStore((s) => s.uninstall);
   const pluginName = useCallback(
-    (plugin: PluginInfo) => plugin.isBuiltin ? t("plugins.timelineName") : plugin.name,
+    (plugin: PluginInfo) => {
+      const key = builtinPluginKey(plugin);
+      if (key === "timeline") return t("plugins.timelineName");
+      if (key === "progressRules") return t("plugins.progressRulesName");
+      return plugin.name;
+    },
+    [t]
+  );
+  const pluginDescription = useCallback(
+    (plugin: PluginInfo) => {
+      const key = builtinPluginKey(plugin);
+      if (key === "timeline") return t("plugins.timelineDescription");
+      if (key === "progressRules") return t("plugins.progressRulesDescription");
+      return plugin.description;
+    },
     [t]
   );
 
   const [preview, setPreview] = useState<PluginPreview | null>(null);
+  const [activePluginId, setActivePluginId] = useState<string | null>(null);
   const [inspecting, setInspecting] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -161,6 +187,40 @@ export const PluginsSettings: React.FC = () => {
     },
     [pluginName, t, uninstall]
   );
+
+  const activePlugin = activePluginId
+    ? plugins.find((plugin) => plugin.id === activePluginId)
+    : undefined;
+
+  if (activePlugin) {
+    const name = pluginName(activePlugin);
+    const canShowPage =
+      activePlugin.enabled && !activePlugin.error && pluginHasSettingsPage(activePlugin);
+    return (
+      <div className="space-y-4">
+        <button
+          type="button"
+          onClick={() => setActivePluginId(null)}
+          className="-ml-1.5 inline-flex items-center gap-1 rounded-lg px-1.5 py-1 text-[11.5px] text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent cursor-pointer"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>{t("plugins.backToList")}</span>
+        </button>
+        <SettingsPageHeader title={name} />
+        {canShowPage ? (
+          <PluginPanels
+            placement="settings"
+            pluginId={activePlugin.id}
+            defaultHeight={620}
+          />
+        ) : (
+          <div className="rounded-[var(--ui-radius-card)] border border-dashed border-bd-subtle bg-surface px-4 py-8 text-center text-[12px] leading-relaxed text-tx-tertiary">
+            {activePlugin.error ?? t("plugins.pageDisabled")}
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-4">
@@ -311,8 +371,9 @@ export const PluginsSettings: React.FC = () => {
         <ul className="space-y-2">
           {plugins.map((plugin) => {
             const name = pluginName(plugin);
-            const description = plugin.isBuiltin ? t("plugins.timelineDescription") : plugin.description;
+            const description = pluginDescription(plugin);
             const busy = busyId === plugin.id;
+            const hasSettingsPage = pluginHasSettingsPage(plugin);
             const counts = {
               commands: plugin.commands?.length ?? 0,
               prompts: plugin.prompts?.length ?? 0,
@@ -321,9 +382,25 @@ export const PluginsSettings: React.FC = () => {
             return (
               <li
                 key={plugin.id}
-                className="rounded-[var(--ui-radius-card)] border-[0.5px] border-bd-subtle bg-surface/65 p-4 dsw-shadow-card"
+                className={`group relative rounded-[var(--ui-radius-card)] border-[0.5px] border-bd-subtle bg-surface/65 p-4 dsw-shadow-card ${
+                  hasSettingsPage
+                    ? "transition-colors hover:border-accent/40 hover:bg-surface/85"
+                    : ""
+                }`}
               >
-                <div className="flex flex-wrap items-start justify-between gap-3">
+                {hasSettingsPage && (
+                  <button
+                    type="button"
+                    onClick={() => setActivePluginId(plugin.id)}
+                    aria-label={t("plugins.openPageAria", { name })}
+                    className="absolute inset-0 z-0 rounded-[var(--ui-radius-card)] bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 cursor-pointer"
+                  />
+                )}
+                <div
+                  className={`flex flex-wrap items-start justify-between gap-3 ${
+                    hasSettingsPage ? "pointer-events-none relative z-10" : ""
+                  }`}
+                >
                   <div className="flex min-w-0 items-start gap-3">
                     <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border-[0.5px] border-bd-subtle bg-canvas text-accent">
                       <Puzzle className="h-4 w-4" strokeWidth={1.65} aria-hidden="true" />
@@ -390,15 +467,17 @@ export const PluginsSettings: React.FC = () => {
                     {busy ? (
                       <Loader2 className="h-4 w-4 animate-spin text-tx-tertiary" />
                     ) : (
-                      <ToggleSwitch
-                        checked={plugin.enabled}
-                        onChange={(next) => void handleToggle(plugin, next)}
-                        ariaLabel={
-                          plugin.enabled
-                            ? t("plugins.disableAria", { name })
-                            : t("plugins.enableAria", { name })
-                        }
-                      />
+                      <div className="pointer-events-auto">
+                        <ToggleSwitch
+                          checked={plugin.enabled}
+                          onChange={(next) => void handleToggle(plugin, next)}
+                          ariaLabel={
+                            plugin.enabled
+                              ? t("plugins.disableAria", { name })
+                              : t("plugins.enableAria", { name })
+                          }
+                        />
+                      </div>
                     )}
                     {!plugin.isBuiltin && (
                       <button
@@ -406,7 +485,7 @@ export const PluginsSettings: React.FC = () => {
                         onClick={() => void handleUninstall(plugin)}
                         disabled={busy}
                         aria-label={t(plugin.developmentPath ? "plugins.dev.disconnect" : "plugins.uninstallAria", { name })}
-                        className="inline-flex items-center gap-1 rounded-lg bg-hover px-2 py-1 text-[11px] text-tx-secondary transition-colors hover:bg-danger/10 hover:text-danger disabled:opacity-60 cursor-pointer"
+                        className="pointer-events-auto inline-flex items-center gap-1 rounded-lg bg-hover px-2 py-1 text-[11px] text-tx-secondary transition-colors hover:bg-danger/10 hover:text-danger disabled:opacity-60 cursor-pointer"
                       >
                         {plugin.developmentPath
                           ? <Unlink2 className="h-3 w-3" aria-hidden="true" />
@@ -414,13 +493,23 @@ export const PluginsSettings: React.FC = () => {
                         <span>{t(plugin.developmentPath ? "plugins.dev.disconnect" : "plugins.uninstall")}</span>
                       </button>
                     )}
+                    {hasSettingsPage && (
+                      <ChevronRight
+                        aria-hidden="true"
+                        className="h-4 w-4 shrink-0 text-tx-muted transition-colors group-hover:text-tx-primary"
+                      />
+                    )}
                   </div>
                 </div>
 
                 {(plugin.commands?.length ||
                   plugin.prompts?.length ||
                   plugin.panels?.length) ? (
-                  <div className="mt-2.5 flex flex-wrap gap-x-4 gap-y-1 pl-12 text-[11px] text-tx-tertiary">
+                  <div
+                    className={`mt-2.5 flex flex-wrap gap-x-4 gap-y-1 pl-12 text-[11px] text-tx-tertiary ${
+                      hasSettingsPage ? "pointer-events-none relative z-10" : ""
+                    }`}
+                  >
                     {plugin.commands?.map((command) => (
                       <span key={`command-${command.id}`} className="font-mono">
                         /plugin:{plugin.id}:{command.id}

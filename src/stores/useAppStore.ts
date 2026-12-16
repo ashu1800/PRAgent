@@ -16,8 +16,6 @@ export type ToolMainView = Exclude<MainView, "chat">;
 export type SettingsSection =
   | "general"
   | "agent"
-  | "timeline"
-  | "progressRules"
   | "models"
   | "usage"
   | "instructions"

@@ -1737,7 +1737,6 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
               data-composer-context-tray="true"
               className="mb-2 overflow-hidden rounded-[14px] border-[0.5px] border-bd-strong bg-elevated/95 divide-y divide-bd-subtle/75 dsw-shadow-card transition-opacity duration-300 empty:hidden [&:has(>*:only-child[data-fading='true'])]:opacity-0"
             >
-              <GoalBanner docked />
               <PluginPanels
                 placement="chat-dock"
                 sessionId={sessionId}
@@ -1750,7 +1749,11 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
             {/* Keep the Composer mounted while a question is pending: steering/follow-up
                 queueing and its recovery rely on the composer being usable mid-run. */}
             <div className={hasPendingQuestion ? "absolute inset-x-0 bottom-0 z-0" : undefined}>
-              {!worktreeUnavailable && <Composer variant="inline" />}
+              {worktreeUnavailable ? (
+                <GoalBanner />
+              ) : (
+                <Composer variant="inline" topSlot={<GoalBanner attached />} />
+              )}
             </div>
             <div className="relative z-10 empty:hidden">
               <UserQuestionCard />

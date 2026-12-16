@@ -41,6 +41,12 @@ pub struct GoalState {
     pub summary: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
+    /// Milliseconds accumulated while the goal was in the `active` phase.
+    #[serde(default)]
+    pub active_ms: i64,
+    /// Start of the current active span; absent while paused, blocked, or complete.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_since: Option<i64>,
 }
 
 impl GoalState {
@@ -58,6 +64,28 @@ impl GoalState {
             summary: None,
             created_at: now,
             updated_at: now,
+            active_ms: 0,
+            active_since: Some(now),
+        }
+    }
+
+    fn enter_phase(&mut self, phase: GoalPhase, now: i64) {
+        if self.phase == GoalPhase::Active && phase != GoalPhase::Active {
+            if let Some(started) = self.active_since.take() {
+                self.active_ms = self
+                    .active_ms
+                    .saturating_add(now.saturating_sub(started).max(0));
+            }
+        } else if self.phase != GoalPhase::Active && phase == GoalPhase::Active {
+            self.active_since = Some(now);
+        }
+        self.phase = phase;
+        if phase == GoalPhase::Active {
+            if self.active_since.is_none() {
+                self.active_since = Some(now);
+            }
+        } else {
+            self.active_since = None;
         }
     }
 }
@@ -101,7 +129,12 @@ pub fn agent_create_goal(
 
 /// Validates compare-and-set revision and applies a model-initiated `update_goal` transition.
 /// Shared `edit` transition for the model and human entry points.
-fn apply_goal_edit(next: &mut GoalState, objective: Option<&str>, max_goal_rounds: Option<u32>) {
+fn apply_goal_edit(
+    next: &mut GoalState,
+    objective: Option<&str>,
+    max_goal_rounds: Option<u32>,
+    now: i64,
+) {
     if let Some(obj) = objective.map(str::trim).filter(|s| !s.is_empty()) {
         next.objective = obj.to_string();
     }
@@ -112,7 +145,7 @@ fn apply_goal_edit(next: &mut GoalState, objective: Option<&str>, max_goal_round
             && next.blocked_code.as_deref() == Some("round-limit")
             && next.max_goal_rounds > next.rounds_used
         {
-            next.phase = GoalPhase::Active;
+            next.enter_phase(GoalPhase::Active, now);
             next.blocked_code = None;
             next.blocked_reason = None;
         }
@@ -122,7 +155,7 @@ fn apply_goal_edit(next: &mut GoalState, objective: Option<&str>, max_goal_round
 /// Shared `pause` transition: clone, flip phase, and bump revision/time.
 fn paused_goal(prev: &GoalState, now: i64) -> GoalState {
     let mut next = prev.clone();
-    next.phase = GoalPhase::Paused;
+    next.enter_phase(GoalPhase::Paused, now);
     next.revision += 1;
     next.updated_at = now;
     next
@@ -152,9 +185,14 @@ pub fn agent_update_goal(
     let now = Utc::now().timestamp_millis();
 
     match args.action.trim() {
-        "edit" => apply_goal_edit(&mut next, args.objective.as_deref(), args.max_goal_rounds),
+        "edit" => apply_goal_edit(
+            &mut next,
+            args.objective.as_deref(),
+            args.max_goal_rounds,
+            now,
+        ),
         "pause" => {
-            next.phase = GoalPhase::Paused;
+            next.enter_phase(GoalPhase::Paused, now);
         }
         "resume" => {
             if let Some(max_r) = args.max_goal_rounds {
@@ -166,13 +204,13 @@ pub fn agent_update_goal(
                     next.rounds_used, next.max_goal_rounds
                 ));
             }
-            next.phase = GoalPhase::Active;
+            next.enter_phase(GoalPhase::Active, now);
             next.blocked_code = None;
             next.blocked_reason = None;
         }
         "complete" => {
             // Tolerate echoed unchanged objective/max_goal_rounds fields gracefully
-            next.phase = GoalPhase::Complete;
+            next.enter_phase(GoalPhase::Complete, now);
             next.blocked_code = None;
             next.blocked_reason = None;
             if let Some(s) = args
@@ -193,7 +231,7 @@ pub fn agent_update_goal(
                 .ok_or_else(|| {
                     "Missing required `blocked_reason` for action `blocked`.".to_string()
                 })?;
-            next.phase = GoalPhase::Blocked;
+            next.enter_phase(GoalPhase::Blocked, now);
             next.blocked_code = Some("model-blocked".to_string());
             next.blocked_reason = Some(reason.to_string());
         }
@@ -242,7 +280,7 @@ pub fn human_goal_action(
         "edit" => {
             let prev = current.ok_or_else(|| "No active goal to edit.".to_string())?;
             let mut next = prev.clone();
-            apply_goal_edit(&mut next, objective, max_goal_rounds);
+            apply_goal_edit(&mut next, objective, max_goal_rounds, now);
             next.revision += 1;
             next.updated_at = now;
             Ok(Some(next))
@@ -263,7 +301,7 @@ pub fn human_goal_action(
                     return Err("Goal already reached the hard round limit (2000).".to_string());
                 }
             }
-            next.phase = GoalPhase::Active;
+            next.enter_phase(GoalPhase::Active, now);
             next.blocked_code = None;
             next.blocked_reason = None;
             next.revision += 1;
@@ -273,7 +311,7 @@ pub fn human_goal_action(
         "complete" => {
             let prev = current.ok_or_else(|| "No goal to complete.".to_string())?;
             let mut next = prev.clone();
-            next.phase = GoalPhase::Complete;
+            next.enter_phase(GoalPhase::Complete, now);
             next.blocked_code = None;
             next.blocked_reason = None;
             next.revision += 1;
@@ -292,7 +330,7 @@ pub fn advance_continuation_round(goal: &GoalState) -> (GoalState, bool) {
     next.revision += 1;
     next.updated_at = now;
     if next.rounds_used >= next.max_goal_rounds {
-        next.phase = GoalPhase::Blocked;
+        next.enter_phase(GoalPhase::Blocked, now);
         next.blocked_code = Some("round-limit".to_string());
         next.blocked_reason = Some(format!(
             "Goal reached its configured limit of {} rounds.",
@@ -301,13 +339,16 @@ pub fn advance_continuation_round(goal: &GoalState) -> (GoalState, bool) {
         (next, false)
     } else {
         next.rounds_used += 1;
+        if next.active_since.is_none() {
+            next.active_since = Some(now);
+        }
         (next, true)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{pause_goal_on_abort, GoalPhase, GoalState};
+    use super::{pause_goal_on_abort, paused_goal, GoalPhase, GoalState};
 
     #[test]
     fn pauses_an_active_goal_and_bumps_revision() {
@@ -327,5 +368,47 @@ mod tests {
             assert_eq!(pause_goal_on_abort(Some(&goal)), None);
         }
         assert_eq!(pause_goal_on_abort(None), None);
+    }
+
+    #[test]
+    fn accumulates_active_time_only_and_freezes_outside_active() {
+        let mut goal = GoalState::new("obj".to_string(), 8);
+        let start = 1_000_000;
+        goal.created_at = start;
+        goal.updated_at = start;
+        goal.active_ms = 0;
+        goal.active_since = Some(start);
+
+        let paused = paused_goal(&goal, start + 2_500);
+        assert_eq!(paused.phase, GoalPhase::Paused);
+        assert_eq!(paused.active_ms, 2_500);
+        assert_eq!(paused.active_since, None);
+
+        let mut resumed = paused.clone();
+        resumed.enter_phase(GoalPhase::Active, start + 10_000);
+        assert_eq!(resumed.active_ms, 2_500);
+        assert_eq!(resumed.active_since, Some(start + 10_000));
+
+        let mut blocked = resumed.clone();
+        blocked.enter_phase(GoalPhase::Blocked, start + 13_000);
+        assert_eq!(blocked.active_ms, 5_500);
+        assert_eq!(blocked.active_since, None);
+    }
+
+    #[test]
+    fn deserializes_legacy_goal_without_active_timing_fields() {
+        let legacy = r#"{
+            "goalId": "g1",
+            "revision": 1,
+            "objective": "legacy",
+            "phase": "paused",
+            "roundsUsed": 0,
+            "maxGoalRounds": 8,
+            "createdAt": 1,
+            "updatedAt": 2
+        }"#;
+        let goal: GoalState = serde_json::from_str(legacy).expect("legacy goal");
+        assert_eq!(goal.active_ms, 0);
+        assert_eq!(goal.active_since, None);
     }
 }

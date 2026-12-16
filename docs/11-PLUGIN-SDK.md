@@ -460,7 +460,9 @@ npm run pack:dry    # npm pack --dry-run，检查发布内容
   "agent": {
     "systemPrompt": "Extra instructions for the root agent.",
     "workerSystemPrompt": "Extra instructions for delegated agents.",
-    "beforeTurn": true
+    "beforeTurn": true,
+    "requestContext": true,
+    "afterStep": true
   },
   "panels": [
     { "id": "main", "title": "Main", "ui": "ui.html", "placement": "workbench" },
@@ -472,8 +474,8 @@ npm run pack:dry    # npm pack --dry-run，检查发布内容
 
 - `runtime`：`command`（缺省，一次性调用）或 `service`。声明 `tools`、`agent` 时需要 `service`。
 - `tools[]`：≤64 项，`name` 仅允许小写 ASCII、数字、`_`、`-`，不得与宿主内置工具冲突；`parameters` 是 JSON Schema 对象（≤64 KiB）；`scope` 为 `root`（缺省）、`subagent` 或 `all`。
-- `agent`：`systemPrompt` / `workerSystemPrompt` 追加到对应系统提示（各 ≤64 KiB）；`beforeTurn: true` 时每回合向插件请求动态提醒。
-- `panels[].ui`：目前仅支持固定文件名 `ui.html`；面板不再只渲染表单 schema，而是加载沙箱 iframe。`placement`：`workbench`（缺省，插件工作台）、`tasks`（任务面板）、`chat-dock`（聊天底部 Dock）、`settings`（设置页）。安装时宿主会复制 `ui.html` 并把它计入摘要；`ui.html` ≤2 MiB。
+- `agent`：`systemPrompt` / `workerSystemPrompt` 追加到对应系统提示（各 ≤64 KiB）；`beforeTurn: true` 时每回合向插件请求动态提醒；`requestContext: true` 时每次模型请求前调用 `hook/requestContext`，可返回临时系统提示词段落与临时提醒；`afterStep: true` 时每个助手步骤结束后调用 `hook/afterStep`，可返回 `blockTools` 拦截该步骤待执行的整批工具调用。`requestContext` / `afterStep` 的“根智能体/子智能体是否生效”由插件依据 `isSubagent` 自行决定，宿主只做通用调度。
+- `panels[].ui`：目前仅支持固定文件名 `ui.html`；面板不再只渲染表单 schema，而是加载沙箱 iframe。`placement`：`workbench`（缺省，插件工作台）、`tasks`（任务面板）、`chat-dock`（聊天底部 Dock）、`settings`（设置页，从设置 → 插件中该插件的卡片进入）。安装时宿主会复制 `ui.html` 并把它计入摘要；`ui.html` ≤2 MiB。
 
 ### 11.2 常驻进程与双向协议
 
@@ -486,6 +488,8 @@ npm run pack:dry    # npm pack --dry-run，检查发布内容
 | `command/run` | `{command, args, inputs, sessionId?}` | `{message?, prompt?, data?}` |
 | `tool/call` | `{tool, sessionId, toolCallId, arguments}` | `{content?: [{type:"text",text}], text?, isError?, details?}` |
 | `hook/beforeTurn` | `{sessionId, includePlanSnapshot}` | `{reminder?}` |
+| `hook/requestContext` | `{sessionId, runId, isSubagent}` | `{systemPrompt?, reminder?}` |
+| `hook/afterStep` | `{sessionId, runId, isSubagent, hasText, hasToolCalls, toolCalls, stopReason?}` | `{blockTools?: {message?}}` |
 | `ui/call` | `{sessionId, method, params}` | 任意可序列化 JSON |
 | `event/notify`（通知，无 id） | `{event, sessionId?, payload}` | 无响应 |
 
@@ -517,6 +521,16 @@ await runService({
   hooks: {
     async beforeTurn({ sessionId, includePlanSnapshot }) {
       return { reminder: "Check the task tree before finishing." };
+    },
+    async requestContext({ sessionId, runId, isSubagent }) {
+      if (isSubagent) return {};
+      return { systemPrompt: "Follow the project workflow.", reminder: "" };
+    },
+    async afterStep({ hasText, hasToolCalls, toolCalls, isSubagent }) {
+      if (!isSubagent && !hasText && hasToolCalls && toolCalls.every((call) => call.name !== "ask_user")) {
+        return { blockTools: { message: "Narrate progress before calling tools." } };
+      }
+      return {};
     }
   },
   ui: {
@@ -534,6 +548,8 @@ await runService({
 ```
 
 `context.host` 提供 `session`、`sessions`、`llm`、`ui`、`settings`、`workspace` 命名空间；处理器抛错时宿主收到 JSON-RPC error，`stdout` 仍只由 SDK 写出。与一次性插件不同，服务插件进程在 stdin 关闭前常驻，可持有内存状态和定时器，但必须在退出时清理定时器/句柄。
+
+钩子语义：`hook/requestContext` 每次模型请求前调用，返回的 `systemPrompt` 追加到该次请求的系统提示，`reminder` 作为临时用户上下文注入且不写入会话记录；宿主会清除并限制返回文本长度。`hook/afterStep` 在每个助手步骤保存后调用（即使没有工具调用），返回非空 `blockTools` 时该步骤的全部待执行工具调用不会运行，而是各自收到一条包含 `message` 的错误工具结果；是否只对根智能体生效由插件自行判断。旧版全局设置中的 `progressRules` 会在首次启动时迁移到内置插件 `pragent.progress-rules` 的私有设置，随后以插件设置为准。
 
 ### 11.4 插件 UI 桥接与沙箱
 
@@ -553,4 +569,4 @@ parent → iframe：
 
 宿主 bridge RPC：`plugin.call`（转发到插件后端 `ui/call`）、`session.sendPrompt`、`shell.setMainView`、`shell.openSettings`、`shell.toast`、`host.getInit`。插件 UI 不能直接访问 Tauri IPC，所有副作用经宿主父容器转发。
 
-内置的时间线插件（`pragent.timeline`）即使用服务运行时、`ui.html` 和本节全部能力实现；旧会话中的 `timeline_*` JSONL 条目可由 `session/entries` 回放兼容。
+内置的时间线插件（`pragent.timeline`）与过程纪律插件（`pragent.progress-rules`）均使用服务运行时、`ui.html` 和本节全部能力实现；过程纪律插件通过 `requestContext` / `afterStep` 钩子提供提示词段落、临时提醒与硬闸，并通过 `settings/get`、`settings/set` 保存私有设置。旧会话中的 `timeline_*` JSONL 条目可由 `session/entries` 回放兼容。

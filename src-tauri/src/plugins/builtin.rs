@@ -11,12 +11,24 @@ pub(crate) struct BuiltinPlugin {
 const TIMELINE_MANIFEST: &[u8] = include_bytes!("../../../plugins/timeline/plugin.json");
 const TIMELINE_BUNDLE: &[u8] = include_bytes!("../../../plugins/timeline/bundle.mjs");
 const TIMELINE_UI: &[u8] = include_bytes!("../../../plugins/timeline/ui.html");
+const PROGRESS_RULES_MANIFEST: &[u8] =
+    include_bytes!("../../../plugins/progress-rules/plugin.json");
+const PROGRESS_RULES_BUNDLE: &[u8] = include_bytes!("../../../plugins/progress-rules/bundle.mjs");
+const PROGRESS_RULES_UI: &[u8] = include_bytes!("../../../plugins/progress-rules/ui.html");
 
 pub(crate) fn builtin_plugins() -> Vec<BuiltinPlugin> {
-    vec![BuiltinPlugin {
-        id: "pragent.timeline",
-        manifest: TIMELINE_MANIFEST,
-        bundle: TIMELINE_BUNDLE,
-        ui: Some(TIMELINE_UI),
-    }]
+    vec![
+        BuiltinPlugin {
+            id: "pragent.timeline",
+            manifest: TIMELINE_MANIFEST,
+            bundle: TIMELINE_BUNDLE,
+            ui: Some(TIMELINE_UI),
+        },
+        BuiltinPlugin {
+            id: "pragent.progress-rules",
+            manifest: PROGRESS_RULES_MANIFEST,
+            bundle: PROGRESS_RULES_BUNDLE,
+            ui: Some(PROGRESS_RULES_UI),
+        },
+    ]
 }

@@ -20,8 +20,6 @@ import {
   Sparkles,
   Plug,
   Keyboard,
-  GitBranch,
-  ListChecks,
   Archive,
   Puzzle,
 } from "lucide-react";
@@ -51,9 +49,6 @@ import { SkillsSettings } from "./SkillsSettings";
 import { PluginsSettings } from "./PluginsSettings";
 import { UsageSettings } from "./UsageSettings";
 import { ArchivedSessionsSettings } from "./ArchivedSessionsSettings";
-import { PluginPanels } from "@/components/plugins/PluginPanels";
-import { usePluginStore } from "@/stores/usePluginStore";
-import { ProgressRulesSettings } from "./ProgressRulesSettings";
 import { ProjectMcpSettings } from "./ProjectMcpSettings";
 import { WebSearchSettings } from "./WebSearchSettings";
 import { ExperienceSettingsSection, PalettePresetGrid } from "./ExperienceSettingsSection";
@@ -68,8 +63,6 @@ interface NavItem {
   labelKey:
     | "settings.nav.general"
     | "settings.nav.agent"
-    | "settings.nav.timeline"
-    | "settings.nav.progressRules"
     | "settings.nav.models"
     | "settings.nav.usage"
     | "settings.nav.instructions"
@@ -91,8 +84,6 @@ const SETTINGS_NAV_ICONS: Record<SettingsSection, React.FC<{ className?: string;
   mcp: Plug,
   plugins: Puzzle,
   hotkeys: Keyboard,
-  timeline: GitBranch,
-  progressRules: ListChecks,
   archived: Archive,
 };
 
@@ -100,7 +91,6 @@ const SETTINGS_NAV_GROUPS: ReadonlyArray<{
   groupKey:
     | "settings.group.settings"
     | "settings.group.system"
-    | "settings.group.other"
     | "settings.group.data";
   items: ReadonlyArray<NavItem>;
 }> = [
@@ -158,23 +148,6 @@ const SETTINGS_NAV_GROUPS: ReadonlyArray<{
         id: "hotkeys",
         labelKey: "settings.nav.hotkeys",
         keywords: "hotkeys shortcuts keybindings 快捷键",
-      },
-    ],
-  },
-  {
-    groupKey: "settings.group.other",
-    items: [
-      {
-        id: "timeline",
-        labelKey: "settings.nav.timeline",
-        keywords:
-          "timeline tasks tree progress report other advanced 时间线 任务树 进度条 报告 其他 高级",
-      },
-      {
-        id: "progressRules",
-        labelKey: "settings.nav.progressRules",
-        keywords:
-          "progress rules narration nudge gate silent steps discipline other advanced 过程纪律 提醒 硬闸 沉默 通报 其他 高级",
       },
     ],
   },
@@ -276,16 +249,6 @@ export const SettingsModal: React.FC = () => {
 
 
   const bundle = useConfigStore((s) => s.bundle);
-  const hasPluginSettingsPanel = usePluginStore((s) =>
-    s.plugins.some(
-      (plugin) =>
-        plugin.enabled &&
-        !plugin.error &&
-        plugin.panels?.some(
-          (panel) => panel.ui === "ui.html" && panel.placement === "settings"
-        )
-    )
-  );
   const saveSettings = useConfigStore((s) => s.saveSettings);
   const cwd = useWorkspaceStore((s) => s.cwd);
   const { locale, setLocale, t } = useI18n();
@@ -1432,13 +1395,6 @@ export const SettingsModal: React.FC = () => {
             )}
 
             {section === "usage" && <UsageSettings />}
-            {section === "timeline" &&
-              (hasPluginSettingsPanel ? (
-                <PluginPanels placement="settings" defaultHeight={620} />
-              ) : (
-                <p className="text-[12px] text-tx-tertiary">{t("plugins.timelineDisabled")}</p>
-              ))}
-            {section === "progressRules" && <ProgressRulesSettings />}
 
             {section === "hotkeys" && (
               <div className="max-w-[720px] space-y-6 text-xs">

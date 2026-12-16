@@ -324,19 +324,22 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     await expect(page.getByRole("button", { name: /提示词已重写|Purge On/ })).toHaveCount(0);
   });
 
-  test("unifies GoalBanner and TaskDock in one tray with a centered compact StickyRunningStatus pill", async ({
+  test("attaches the goal bar to the composer and keeps timeline dock out of chat", async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
 
     await page.goto("/?scenario=session");
     await expect(page.locator('[data-composer-context-tray="true"]')).toBeHidden();
+    await expect(page.locator('[data-goal-bar="true"]')).toHaveCount(0);
 
     await page.goto("/?scenario=session&dock=both&speed=slow");
     const tray = page.locator('[data-composer-context-tray="true"]');
-    await expect(tray).toBeVisible();
-    await expect(tray.getByText("优化任务树与目标卡片的复合展示布局")).toBeVisible();
-    await expect(tray.getByText("底部托盘改版")).toBeVisible();
+    await expect(tray).toBeHidden();
+    const goalBar = page.locator('[data-goal-bar="true"]');
+    await expect(goalBar).toBeVisible();
+    await expect(goalBar).toContainText("优化任务树与目标卡片的复合展示布局");
+    await expect(page.getByText("目标 1/20", { exact: true })).toHaveCount(0);
 
     const editor = page.locator("[data-composer-input]");
     await editor.fill("继续执行");
@@ -345,25 +348,29 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     const statusPill = page.locator('[role="status"][aria-live="polite"]').last();
     await expect(statusPill).toBeVisible();
     const geometry = await page.evaluate(() => {
-      const trayEl = document.querySelector<HTMLElement>('[data-composer-context-tray="true"]');
+      const barEl = document.querySelector<HTMLElement>('[data-goal-bar="true"]');
+      const shellEl = barEl?.closest<HTMLElement>(".pragent-composer-shell");
       const pillEl = Array.from(
         document.querySelectorAll<HTMLElement>('[role="status"][aria-live="polite"]')
       ).at(-1);
-      if (!trayEl || !pillEl) return null;
-      const trayBox = trayEl.getBoundingClientRect();
+      if (!barEl || !shellEl || !pillEl) return null;
+      const barBox = barEl.getBoundingClientRect();
+      const shellBox = shellEl.getBoundingClientRect();
       const pillBox = pillEl.getBoundingClientRect();
       return {
-        trayWidth: Math.round(trayBox.width),
-        trayHeight: Math.round(trayBox.height),
+        barWidth: Math.round(barBox.width),
+        shellWidth: Math.round(shellBox.width),
         pillWidth: Math.round(pillBox.width),
         pillBottom: Math.round(pillBox.bottom),
-        trayTop: Math.round(trayBox.top),
+        barTop: Math.round(barBox.top),
+        attachedToShell: shellEl.contains(barEl),
       };
     });
     expect(geometry).not.toBeNull();
-    expect(geometry!.pillWidth).toBeLessThan(geometry!.trayWidth * 0.65);
-    expect(geometry!.pillBottom).toBeLessThanOrEqual(geometry!.trayTop);
-    expect(geometry!.trayHeight).toBeLessThanOrEqual(80);
+    expect(geometry!.attachedToShell).toBe(true);
+    expect(Math.abs(geometry!.barWidth - geometry!.shellWidth)).toBeLessThanOrEqual(3);
+    expect(geometry!.pillWidth).toBeLessThan(geometry!.shellWidth * 0.65);
+    expect(geometry!.pillBottom).toBeLessThanOrEqual(geometry!.barTop + 1);
   });
 
   test("sidebar keeps new session at the top, opens projects from the workspace header and settings from the logo", async ({ page }) => {

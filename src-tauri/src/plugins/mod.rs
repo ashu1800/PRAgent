@@ -48,9 +48,13 @@ const MAX_CONCURRENT_PER_PLUGIN: usize = 2;
 const SEMAPHORE_WAIT: Duration = Duration::from_secs(10);
 
 pub(crate) const BUILTIN_TIMELINE_PLUGIN_ID: &str = "pragent.timeline";
+pub(crate) const BUILTIN_PROGRESS_RULES_PLUGIN_ID: &str = "pragent.progress-rules";
 
 pub(crate) fn is_builtin_plugin_id(id: &str) -> bool {
-    id == BUILTIN_TIMELINE_PLUGIN_ID
+    matches!(
+        id,
+        BUILTIN_TIMELINE_PLUGIN_ID | BUILTIN_PROGRESS_RULES_PLUGIN_ID
+    )
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -93,6 +97,10 @@ pub(crate) struct PluginAgent {
     pub worker_system_prompt: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub before_turn: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub request_context: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub after_step: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -239,6 +247,12 @@ pub(crate) struct PluginToolResult {
     pub details: Option<Value>,
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct PluginRequestContext {
+    pub system_prompts: Vec<String>,
+    pub reminders: Vec<String>,
+}
+
 /// 共享给常驻服务子进程的宿主上下文；不持有 `PluginManager` 强引用以避免循环。
 pub(crate) struct PluginHostShared {
     pub(crate) root: PathBuf,
@@ -327,6 +341,11 @@ impl PluginManager {
                     plugin.id
                 )));
             }
+            let legacy_enabled = if plugin.id == BUILTIN_PROGRESS_RULES_PLUGIN_ID {
+                migrate_legacy_progress_rules(&self.root)
+            } else {
+                None
+            };
             let digest =
                 store::compute_files_digest_with_ui(plugin.manifest, plugin.bundle, plugin.ui);
             let target = self.root.join(plugin.id);
@@ -374,7 +393,10 @@ impl PluginManager {
             }) {
                 continue;
             }
-            let enabled = existing.as_ref().map(|entry| entry.enabled).unwrap_or(true);
+            let enabled = existing
+                .as_ref()
+                .map(|entry| entry.enabled)
+                .unwrap_or_else(|| legacy_enabled.unwrap_or(true));
             let mut updated = state.clone();
             updated.plugins.insert(
                 plugin.id.to_string(),
@@ -1130,6 +1152,137 @@ impl PluginManager {
         reminders
     }
 
+    pub(crate) async fn request_context(
+        &self,
+        session_id: &str,
+        run_id: &str,
+        is_subagent: bool,
+    ) -> PluginRequestContext {
+        let plugins: Vec<String> = self
+            .enabled_manifests()
+            .into_iter()
+            .filter(|(_, manifest)| {
+                manifest.runtime == PluginRuntime::Service && manifest.agent.request_context
+            })
+            .map(|(id, _)| id)
+            .collect();
+        let mut context = PluginRequestContext::default();
+        for id in plugins {
+            let worker = match self.ensure_service(&id).await {
+                Ok(worker) => worker,
+                Err(error) => {
+                    tracing::warn!(target: "plugins", "requestContext hook for `{id}` skipped: {error}");
+                    continue;
+                }
+            };
+            let value = match worker
+                .request(
+                    "hook/requestContext",
+                    serde_json::json!({
+                        "sessionId": session_id,
+                        "runId": run_id,
+                        "isSubagent": is_subagent,
+                    }),
+                    Duration::from_secs(5),
+                    None,
+                )
+                .await
+            {
+                Ok(value) => value,
+                Err(error) => {
+                    tracing::warn!(target: "plugins", "requestContext hook for `{id}` failed: {error}");
+                    continue;
+                }
+            };
+            if let Some(prompt) = value.get("systemPrompt").and_then(Value::as_str) {
+                let trimmed = prompt.trim();
+                if !trimmed.is_empty() {
+                    context
+                        .system_prompts
+                        .push(trimmed.chars().take(64 * 1024).collect());
+                }
+            }
+            if let Some(reminder) = value.get("reminder").and_then(Value::as_str) {
+                let trimmed = reminder.trim();
+                if !trimmed.is_empty() {
+                    context
+                        .reminders
+                        .push(trimmed.chars().take(32 * 1024).collect());
+                }
+            }
+        }
+        context
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn after_step(
+        &self,
+        session_id: &str,
+        run_id: &str,
+        is_subagent: bool,
+        has_text: bool,
+        has_tool_calls: bool,
+        tool_calls: Vec<Value>,
+        stop_reason: Option<&str>,
+    ) -> Option<String> {
+        let plugins: Vec<String> = self
+            .enabled_manifests()
+            .into_iter()
+            .filter(|(_, manifest)| {
+                manifest.runtime == PluginRuntime::Service && manifest.agent.after_step
+            })
+            .map(|(id, _)| id)
+            .collect();
+        let mut blocks: Vec<String> = Vec::new();
+        for id in plugins {
+            let worker = match self.ensure_service(&id).await {
+                Ok(worker) => worker,
+                Err(error) => {
+                    tracing::warn!(target: "plugins", "afterStep hook for `{id}` skipped: {error}");
+                    continue;
+                }
+            };
+            let value = match worker
+                .request(
+                    "hook/afterStep",
+                    serde_json::json!({
+                        "sessionId": session_id,
+                        "runId": run_id,
+                        "isSubagent": is_subagent,
+                        "hasText": has_text,
+                        "hasToolCalls": has_tool_calls,
+                        "toolCalls": tool_calls,
+                        "stopReason": stop_reason,
+                    }),
+                    Duration::from_secs(5),
+                    None,
+                )
+                .await
+            {
+                Ok(value) => value,
+                Err(error) => {
+                    tracing::warn!(target: "plugins", "afterStep hook for `{id}` failed: {error}");
+                    continue;
+                }
+            };
+            let Some(block) = value.get("blockTools") else {
+                continue;
+            };
+            if !block.is_object() && block.as_bool() != Some(true) {
+                continue;
+            }
+            let message = block
+                .get("message")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|message| !message.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("Tool calls were blocked by plugin `{id}`."));
+            blocks.push(message.chars().take(32 * 1024).collect());
+        }
+        (!blocks.is_empty()).then(|| blocks.join("\n\n"))
+    }
+
     pub(crate) async fn call_tool(
         &self,
         plugin_id: &str,
@@ -1381,6 +1534,68 @@ pub(crate) fn attach_default_plugin_runtime(
     state.attach_plugins(Arc::clone(&manager));
     manager.attach_host_state(Arc::downgrade(state));
     manager
+}
+
+/// One-time migration of the old host-owned progress discipline settings into the
+/// built-in plugin's private data file. Returns the legacy enabled flag when a
+/// migration ran (used only when the plugin has no state entry yet).
+fn migrate_legacy_progress_rules(root: &Path) -> Option<bool> {
+    let data_dir = root.join(".data");
+    let target = data_dir.join(format!("{BUILTIN_PROGRESS_RULES_PLUGIN_ID}.json"));
+    if std::fs::symlink_metadata(&target).is_ok() {
+        return None;
+    }
+    let settings_path = root
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())?
+        .join("settings.json");
+    let raw = std::fs::read_to_string(&settings_path).ok()?;
+    let text = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    let document: Value = serde_json::from_str(text).ok()?;
+    let legacy_value = document.get("progressRules")?;
+    let legacy = legacy_value.as_object();
+    match std::fs::symlink_metadata(&data_dir) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => return None,
+        Err(_) => std::fs::create_dir_all(&data_dir).ok()?,
+        Ok(_) => {}
+    }
+    let mut migrated = serde_json::Map::new();
+    if let Some(legacy) = legacy {
+        for key in [
+            "everySteps",
+            "nudge",
+            "failOnSilent",
+            "reminder",
+            "gateMessage",
+            "text",
+        ] {
+            if let Some(value) = legacy.get(key).filter(|value| !value.is_null()) {
+                migrated.insert(key.to_string(), value.clone());
+            }
+        }
+    }
+    let bytes = serde_json::to_vec_pretty(&Value::Object(migrated)).ok()?;
+    if let Err(error) = crate::config::write_file_atomic(&target, &bytes) {
+        tracing::warn!(
+            target: "plugins",
+            "failed to migrate legacy progress rules settings: {error}"
+        );
+        return None;
+    }
+    let enabled = legacy
+        .and_then(|legacy| legacy.get("enabled"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    if let Err(error) = crate::config::settings::update_global_settings(
+        &settings_path,
+        |_| serde_json::json!({ "progressRules": null }),
+    ) {
+        tracing::warn!(
+            target: "plugins",
+            "failed to remove legacy progress rules settings: {error}"
+        );
+    }
+    Some(enabled)
 }
 
 fn bump_generation(generations: &mut HashMap<String, u64>, id: &str) {
@@ -2313,7 +2528,7 @@ console.log(JSON.stringify({ jsonrpc: "2.0", id: request.id, result: { message: 
   "runtime": "service",
   "commands": [{"id": "run", "title": "Run"}],
   "tools": [{"name": "svc_echo", "description": "Echo arguments", "parameters": {"type": "object"}}],
-  "agent": {"systemPrompt": "Service prompt", "beforeTurn": true},
+  "agent": {"systemPrompt": "Service prompt", "beforeTurn": true, "requestContext": true, "afterStep": true},
   "panels": [{"id": "main", "title": "Main", "ui": "ui.html", "placement": "workbench"}]
 }"#,
         );
@@ -2338,6 +2553,15 @@ reader.on("line", (line) => {
     };
   } else if (request.method === "hook/beforeTurn") {
     result = { reminder: `reminder:${request.params.sessionId}` };
+  } else if (request.method === "hook/requestContext") {
+    result = {
+      systemPrompt: `ctx:${request.params.isSubagent}`,
+      reminder: `ctxrem:${request.params.runId}`,
+    };
+  } else if (request.method === "hook/afterStep") {
+    result = request.params.hasToolCalls
+      ? { blockTools: { message: `blocked:${request.params.toolCalls[0].name}` } }
+      : {};
   } else if (request.method === "ui/call") {
     result = { method: request.params.method };
   }
@@ -2402,6 +2626,27 @@ reader.on("close", () => process.exit(0));
 
         let reminders = manager.before_turn_reminders("s1", true).await;
         assert_eq!(reminders, vec!["reminder:s1".to_string()]);
+        let context = manager.request_context("s1", "run-1", false).await;
+        assert_eq!(context.system_prompts, vec!["ctx:false".to_string()]);
+        assert_eq!(context.reminders, vec!["ctxrem:run-1".to_string()]);
+        let block = manager
+            .after_step(
+                "s1",
+                "run-1",
+                false,
+                false,
+                true,
+                vec![serde_json::json!({"id": "c1", "name": "bash"})],
+                Some("toolUse"),
+            )
+            .await;
+        assert_eq!(block.as_deref(), Some("blocked:bash"));
+        assert_eq!(
+            manager
+                .after_step("s1", "run-1", true, true, false, Vec::new(), Some("stop"))
+                .await,
+            None
+        );
         let ui = manager
             .ui_call("svc.demo", "s1", "hello", serde_json::json!({"a": 1}))
             .await
@@ -2435,12 +2680,16 @@ reader.on("close", () => process.exit(0));
             .system_prompt
             .as_deref()
             .is_some_and(|text| text.contains("Timeline")));
-        assert_eq!(timeline.panels.len(), 3);
+        assert_eq!(timeline.panels.len(), 2);
         assert!(timeline.panels.iter().any(|panel| {
             panel.id == "timeline"
                 && panel.placement == PluginPanelPlacement::Tasks
                 && panel.ui.as_deref() == Some("ui.html")
         }));
+        assert!(timeline
+            .panels
+            .iter()
+            .all(|panel| panel.placement != PluginPanelPlacement::ChatDock));
         let html = manager.load_enabled_ui("pragent.timeline").unwrap();
         assert!(html.contains("PRAgent Timeline"));
         assert!(manager.uninstall("pragent.timeline").is_err());
@@ -2456,5 +2705,143 @@ reader.on("close", () => process.exit(0));
             .unwrap();
         assert!(!disabled.enabled);
         assert!(disabled.error.is_none());
+    }
+
+    #[test]
+    fn embedded_progress_rules_plugin_migrates_legacy_settings_once() {
+        let root = TempRoot::new("builtin-progress-rules");
+        let plugins = root.0.join("plugins");
+        let settings = root.0.join("settings.json");
+        write_file(
+            &settings,
+            br#"{
+  "progressRules": {
+    "enabled": false,
+    "everySteps": 4,
+    "nudge": false,
+    "failOnSilent": true,
+    "reminder": "legacy reminder",
+    "gateMessage": "legacy gate",
+    "text": "legacy prompt"
+  },
+  "permissionMode": "readOnly"
+}"#,
+        );
+        let manager = PluginManager::new(plugins.clone());
+        manager.ensure_builtin_plugins().unwrap();
+
+        let listed = manager.list().unwrap();
+        let progress = listed
+            .iter()
+            .find(|plugin| plugin.id == BUILTIN_PROGRESS_RULES_PLUGIN_ID)
+            .expect("bundled progress rules plugin");
+        assert!(progress.is_builtin);
+        assert!(
+            !progress.enabled,
+            "legacy enabled=false should migrate to plugin state"
+        );
+        assert_eq!(progress.version, "2.0.0");
+        assert_eq!(progress.runtime, PluginRuntime::Service);
+        assert!(progress.agent.request_context);
+        assert!(progress.agent.after_step);
+        assert!(progress.tools.is_empty());
+        assert_eq!(progress.panels.len(), 1);
+        assert_eq!(progress.panels[0].placement, PluginPanelPlacement::Settings);
+        assert!(progress.panels[0].ui.as_deref() == Some("ui.html"));
+        let html = manager.load_enabled_ui(BUILTIN_PROGRESS_RULES_PLUGIN_ID);
+        assert!(
+            html.is_err(),
+            "disabled migrated plugin should not load UI yet"
+        );
+        assert!(manager.uninstall(BUILTIN_PROGRESS_RULES_PLUGIN_ID).is_err());
+
+        let plugin_data: Value = serde_json::from_str(
+            &std::fs::read_to_string(
+                plugins
+                    .join(".data")
+                    .join(format!("{BUILTIN_PROGRESS_RULES_PLUGIN_ID}.json")),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(plugin_data["everySteps"], 4);
+        assert_eq!(plugin_data["nudge"], false);
+        assert_eq!(plugin_data["failOnSilent"], true);
+        assert_eq!(plugin_data["reminder"], "legacy reminder");
+        assert_eq!(plugin_data["gateMessage"], "legacy gate");
+        assert_eq!(plugin_data["text"], "legacy prompt");
+        assert!(plugin_data.get("enabled").is_none());
+
+        let saved_settings: Value =
+            serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+        assert!(saved_settings.get("progressRules").is_none());
+        assert_eq!(saved_settings["permissionMode"], "readOnly");
+
+        // Re-running startup must not overwrite the migrated data or user state.
+        write_file(
+            &plugins
+                .join(".data")
+                .join(format!("{BUILTIN_PROGRESS_RULES_PLUGIN_ID}.json")),
+            br#"{"everySteps": 9}"#,
+        );
+        write_file(&settings, br#"{"progressRules":{"everySteps":2}}"#);
+        manager
+            .set_enabled(BUILTIN_PROGRESS_RULES_PLUGIN_ID, true)
+            .unwrap();
+        manager.ensure_builtin_plugins().unwrap();
+        let reloaded = manager
+            .list()
+            .unwrap()
+            .into_iter()
+            .find(|plugin| plugin.id == BUILTIN_PROGRESS_RULES_PLUGIN_ID)
+            .unwrap();
+        assert!(reloaded.enabled);
+        assert!(reloaded.error.is_none());
+        let kept: Value = serde_json::from_str(
+            &std::fs::read_to_string(
+                plugins
+                    .join(".data")
+                    .join(format!("{BUILTIN_PROGRESS_RULES_PLUGIN_ID}.json")),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(kept["everySteps"], 9);
+    }
+
+    #[test]
+    fn embedded_progress_rules_plugin_cleans_null_legacy_setting() {
+        let root = TempRoot::new("builtin-progress-rules-null");
+        let plugins = root.0.join("plugins");
+        let settings = root.0.join("settings.json");
+        write_file(
+            &settings,
+            br#"{"progressRules":null,"permissionMode":"readOnly"}"#,
+        );
+        let manager = PluginManager::new(plugins.clone());
+        manager.ensure_builtin_plugins().unwrap();
+
+        let progress = manager
+            .list()
+            .unwrap()
+            .into_iter()
+            .find(|plugin| plugin.id == BUILTIN_PROGRESS_RULES_PLUGIN_ID)
+            .unwrap();
+        assert!(progress.enabled);
+        assert!(progress.error.is_none());
+        let saved: Value =
+            serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+        assert!(saved.get("progressRules").is_none());
+        assert_eq!(saved["permissionMode"], "readOnly");
+        let data: Value = serde_json::from_str(
+            &std::fs::read_to_string(
+                plugins
+                    .join(".data")
+                    .join(format!("{BUILTIN_PROGRESS_RULES_PLUGIN_ID}.json")),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(data, serde_json::json!({}));
     }
 }

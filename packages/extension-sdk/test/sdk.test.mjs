@@ -252,6 +252,28 @@ describe("@pragent/extension-sdk service mode", () => {
       assert.equal(hook.id, 2);
       assert.deepEqual(hook.result, { reminder: "turn:s1:true" });
 
+      service.send({ jsonrpc: "2.0", id: 5, method: "hook/requestContext", params: { sessionId: "s1", runId: "r1", isSubagent: false } });
+      const requestContext = await service.nextMessage();
+      assert.equal(requestContext.id, 5);
+      assert.deepEqual(requestContext.result, { systemPrompt: "ctx:false", reminder: "ctxrem:r1" });
+
+      service.send({
+        jsonrpc: "2.0",
+        id: 6,
+        method: "hook/afterStep",
+        params: {
+          sessionId: "s1",
+          runId: "r1",
+          isSubagent: false,
+          hasText: false,
+          hasToolCalls: true,
+          toolCalls: [{ id: "c1", name: "bash", ignored: true }]
+        }
+      });
+      const afterStep = await service.nextMessage();
+      assert.equal(afterStep.id, 6);
+      assert.deepEqual(afterStep.result, { blockTools: { message: "blocked:bash" } });
+
       service.send({ jsonrpc: "2.0", id: 3, method: "ui/call", params: { sessionId: "s1", method: "echo", params: { a: 1 } } });
       const ui = await service.nextMessage();
       assert.equal(ui.id, 3);

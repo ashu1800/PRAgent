@@ -120,17 +120,6 @@ export interface TimelineSettings {
   reportMaxTokens?: number;
 }
 
-/** Process discipline: system-prompt section plus a silent-step reminder / hard gate. */
-export interface ProgressRulesSettings {
-  enabled?: boolean;
-  everySteps?: number;
-  nudge?: boolean;
-  failOnSilent?: boolean;
-  reminder?: string;
-  gateMessage?: string;
-  text?: string;
-}
-
 export type TimelineTaskStatus =
   | "pending"
   | "active"
@@ -420,7 +409,6 @@ export interface PiSettings {
   retry?: RetrySettings;
   subagent?: SubagentSettings;
   timeline?: TimelineSettings;
-  progressRules?: ProgressRulesSettings;
   webSearch?: WebSearchSettings;
   defaultMaxGoalRounds?: number;
   projectDocMaxBytes?: number;
@@ -1140,6 +1128,10 @@ export interface GoalState {
   summary?: string;
   createdAt: number;
   updatedAt: number;
+  /** Milliseconds accumulated while the goal was in the `active` phase. */
+  activeMs?: number;
+  /** Start of the current active span; absent while paused, blocked, or complete. */
+  activeSince?: number;
 }
 
 export interface SessionLoadedState {

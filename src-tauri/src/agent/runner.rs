@@ -12,7 +12,6 @@ use tokio_util::sync::CancellationToken;
 type RepeatedFailureTracker = (String, serde_json::Value, u32, Option<(String, u32)>);
 
 use crate::agent::diagnostics::{RunErrorKind, RunRecorder};
-use crate::agent::progress_rules::{assistant_step_is_silent, is_gate_exempt, ProgressTracker};
 use crate::agent::state::{
     ActiveRunHandle, AppRuntimeState, PendingPlanReview, PendingSubagentInput, PendingToolApproval,
     PlanReviewDecision, QueuedInput, ToolApprovalDecision,
@@ -1151,7 +1150,6 @@ async fn run_loop(
         Option<Vec<String>>,
         Option<String>,
         Option<String>,
-        String,
     );
     let mut cached_system_key: Option<SystemPromptCacheKey> = None;
     let mut cached_system_prompt = String::new();
@@ -1167,7 +1165,6 @@ async fn run_loop(
     let project_mcp = project_mcp.as_ref();
     let mut turn_index = 0usize;
     let mut turn_config_cache = TurnConfigCache::default();
-    let mut progress_tracker = ProgressTracker::default();
     let mut stale_timeline_steps: u32 = 0;
     let mut last_failed_call: Option<RepeatedFailureTracker> = None;
     struct ReportContext {
@@ -1309,13 +1306,13 @@ async fn run_loop(
             api_key,
             model,
         } = resolve_turn_llm_setup(session_arc, options, &mut turn_config_cache).await?;
-        let progress_cfg = settings.progress_rules.clone().unwrap_or_default();
-        // Only the root agent advises the user directly; delegated agents report to
-        // their parent, so the section's `ask_user` guidance would be wrong there.
-        let progress_text = if options.subagent_meta.is_none() {
-            progress_cfg.effective_text()
-        } else {
-            String::new()
+        let plugin_context = match state.plugins() {
+            Some(plugins) => {
+                plugins
+                    .request_context(&session_id, &handle.run_id, options.subagent_meta.is_some())
+                    .await
+            }
+            None => Default::default(),
         };
 
         let provider = registry.get(model.api);
@@ -1506,7 +1503,6 @@ async fn run_loop(
             effective_tool_selection.clone(),
             options.custom_system_prompt.clone(),
             options.append_system_prompt.clone(),
-            progress_text.clone(),
         );
         if cached_system_key.as_ref() != Some(&sys_key) {
             cached_system_prompt = if workspace_read_only {
@@ -1577,11 +1573,11 @@ async fn run_loop(
             system_prompt.push_str("\n\n");
             system_prompt.push_str(TEAM_POLICY_INSTRUCTIONS);
         }
-        // Process discipline is a user preference: it is rendered on every request so
-        // conversation compaction can never summarize the rule away.
-        if !progress_text.is_empty() {
+        // Dynamic plugin prompts are re-rendered on every request so conversation
+        // compaction cannot summarize them away.
+        for prompt in &plugin_context.system_prompts {
             system_prompt.push_str("\n\n");
-            system_prompt.push_str(&progress_text);
+            system_prompt.push_str(prompt);
         }
         if allow_special_tools {
             if let Some(plugins) = state.plugins() {
@@ -1606,7 +1602,7 @@ async fn run_loop(
 
         // pi-purge port: rewrite the fully assembled prompt at the last moment, exactly
         // where pi's `before_agent_start` hook runs. `strict` therefore drops every host
-        // section (tool list, skills, project context, progress text) and keeps only the
+        // section (tool list, skills, project context, plugin prompts) and keeps only the
         // persona plus the working directory.
         let system_prompt =
             crate::agent::purge::apply_purge(&system_prompt, &cwd, &context_build.purge);
@@ -1614,9 +1610,8 @@ async fn run_loop(
         // 触发与保留预算都只取自对话模型。专用模型仅负责生成摘要。
         let keep_recent = keep_recent_tokens(&model, &settings);
 
-        // Progress discipline: one reminder per silent run, injected as transient
-        // user context so it never pollutes the persisted conversation.
-        let progress_reminder = progress_tracker.take_reminder(&progress_cfg);
+        // Request-scoped plugin reminders are transient and never persisted.
+        let plugin_request_reminder = plugin_context.reminders.join("\n\n");
 
         // 3. Call LLM with retry & overflow recovery loop
         let retry_policy = resolve_provider_retry(
@@ -1778,8 +1773,8 @@ async fn run_loop(
                 append_transient_user_reminder(&mut req_messages, reminder);
             }
 
-            if let Some(reminder) = progress_reminder.as_deref() {
-                append_transient_user_reminder(&mut req_messages, reminder.to_string());
+            if !plugin_request_reminder.is_empty() {
+                append_transient_user_reminder(&mut req_messages, plugin_request_reminder.clone());
             }
 
             // A stored level the active model no longer advertises is clamped to the nearest
@@ -2054,7 +2049,7 @@ async fn run_loop(
             }
         };
 
-        let (tool_calls, usage_opt, stop_reason, step_silent) = match &assistant_msg {
+        let (tool_calls, usage_opt, stop_reason, has_text) = match &assistant_msg {
             AgentMessage::Assistant {
                 content,
                 usage,
@@ -2072,11 +2067,14 @@ async fn run_loop(
                         _ => None,
                     })
                     .collect();
+                let has_text = content.iter().any(|part| {
+                    matches!(part, AssistantContentPart::Text { text } if !text.trim().is_empty())
+                });
                 (
                     tcs,
                     usage.clone(),
                     stop_reason.clone().unwrap_or(StopReason::Stop),
-                    assistant_step_is_silent(content),
+                    has_text,
                 )
             }
             _ => (Vec::new(), None, StopReason::Stop, false),
@@ -2139,34 +2137,44 @@ async fn run_loop(
                 .await;
         }
 
-        // Progress discipline: every step is recorded so a narration that ends the
-        // turn also resets the counter (goal continuation and queued follow-ups
-        // re-enter the loop and must not inherit a stale silent run). Only a batch
-        // of tool calls can then be denied, so the model must narrate before it can
-        // retry. Delegated agents and `ask_user` batches are exempt: a child reports
-        // to its parent, and asking the human is not a progress step.
+        // Generic after-step hook: plugins can observe each assistant step and deny
+        // the pending tool batch before execution. Steps are reported even without tool
+        // calls so stateful plugins can reset on narration or turn endings.
         if !handle.cancel.is_cancelled() {
-            progress_tracker.record_step(step_silent, !tool_calls.is_empty());
-        }
-        if !tool_calls.is_empty() && !handle.cancel.is_cancelled() {
-            let gate_applicable = options.subagent_meta.is_none()
-                && tool_calls.iter().all(|(_, name, _)| !is_gate_exempt(name));
-            if gate_applicable && progress_tracker.should_gate(&progress_cfg) {
-                let message = progress_cfg.effective_gate_message();
-                for (tc_id, tc_name, _) in &tool_calls {
-                    persist_and_emit_tool_result(
-                        session_arc,
-                        channel,
-                        tc_id,
-                        tc_name,
-                        0,
-                        error_tool_output(message.clone()),
+            if let Some(plugins) = state.plugins() {
+                let step_tool_calls: Vec<serde_json::Value> = tool_calls
+                    .iter()
+                    .map(|(id, name, _)| serde_json::json!({ "id": id, "name": name }))
+                    .collect();
+                let stop_reason_name = serde_json::to_value(&stop_reason)
+                    .ok()
+                    .and_then(|value| value.as_str().map(str::to_string));
+                let block_message = plugins
+                    .after_step(
+                        &session_id,
+                        &handle.run_id,
+                        options.subagent_meta.is_some(),
+                        has_text,
+                        !tool_calls.is_empty(),
+                        step_tool_calls,
+                        stop_reason_name.as_deref(),
                     )
-                    .await?;
+                    .await;
+                if let Some(message) = block_message.filter(|_| !tool_calls.is_empty()) {
+                    for (tc_id, tc_name, _) in &tool_calls {
+                        persist_and_emit_tool_result(
+                            session_arc,
+                            channel,
+                            tc_id,
+                            tc_name,
+                            0,
+                            error_tool_output(message.clone()),
+                        )
+                        .await?;
+                    }
+                    session_arc.lock().await.sync_session_log()?;
+                    continue;
                 }
-                progress_tracker.mark_gated();
-                session_arc.lock().await.sync_session_log()?;
-                continue;
             }
         }
 

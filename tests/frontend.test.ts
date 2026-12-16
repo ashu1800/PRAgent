@@ -96,6 +96,7 @@ import { resolveProviderIconKey } from "../src/lib/providerBrand.ts";
 import { generateProviderId, getProviderDisplayName } from "../src/components/settings/providerConfig.ts";
 import { wheelTargetsNestedScroller } from "../src/lib/scroll.ts";
 import { bytesToBase64, parseImageDataUrl } from "../src/lib/imageData.ts";
+import { formatGoalDuration, goalActiveElapsedMs } from "../src/lib/goalDuration.ts";
 import {
   HERO_DRAFT_KEY,
   MAX_IMAGE_BASE64_CHARS,
@@ -156,7 +157,7 @@ import {
 } from "../src/stores/sessionEntryEvents.ts";
 import { renameSessionInState } from "../src/stores/sessionRenameEvents.ts";
 import { createSessionTimelineActions } from "../src/stores/sessionTimelineActions.ts";
-import { BUILTIN_TIMELINE_PLUGIN_ID, listBuiltinPlugins, mergeBuiltinPlugins, setBuiltinPluginEnabled, pluginCommandSyntax, pluginPromptSyntax, isPluginPromptInvocation } from "../src/lib/plugins.ts";
+import { BUILTIN_PROGRESS_RULES_PLUGIN_ID, BUILTIN_TIMELINE_PLUGIN_ID, builtinPluginKey, listBuiltinPlugins, mergeBuiltinPlugins, setBuiltinPluginEnabled, pluginCommandSyntax, pluginPromptSyntax, isPluginPromptInvocation } from "../src/lib/plugins.ts";
 import { createSubagentActions, type SubagentStoreState } from "../src/stores/subagentActions.ts";
 import { createSessionModelActions } from "../src/stores/sessionModelActions.ts";
 import { createSessionPlanActions } from "../src/stores/sessionPlanActions.ts";
@@ -263,12 +264,6 @@ import {
   saveExperiencePrefs,
 } from "../src/lib/experiencePrefs.ts";
 import { getRevisionChain, isSupersededSessionPath, recordRevision } from "../src/lib/revisionHistory.ts";
-import {
-  DEFAULT_PROGRESS_EVERY_STEPS,
-  DEFAULT_PROGRESS_GATE_MESSAGE,
-  DEFAULT_PROGRESS_REMINDER,
-  DEFAULT_PROGRESS_TEXT,
-} from "../src/lib/progressRules.ts";
 import {
   bumpCargoTomlVersion,
   bumpJsonVersion,
@@ -1511,11 +1506,30 @@ describe("built-in timeline plugin host", () => {
       assert.ok(plugin);
       assert.equal(plugin.isBuiltin, true);
       assert.equal(plugin.runtime, "service");
+      assert.equal(plugin.panels?.length, 2);
       assert.equal(plugin.panels?.[0]?.ui, "ui.html");
       assert.equal(plugin.panels?.[0]?.placement, "tasks");
+      assert.equal(plugin.panels?.some((panel) => panel.placement === "chat-dock"), false);
       assert.equal(setBuiltinPluginEnabled(BUILTIN_TIMELINE_PLUGIN_ID, false).enabled, false);
       assert.equal(listBuiltinPlugins().find((item) => item.id === BUILTIN_TIMELINE_PLUGIN_ID)?.enabled, false);
       assert.equal(setBuiltinPluginEnabled(BUILTIN_TIMELINE_PLUGIN_ID, true).enabled, true);
+
+      const progress = listBuiltinPlugins().find(
+        (item) => item.id === BUILTIN_PROGRESS_RULES_PLUGIN_ID
+      );
+      assert.ok(progress);
+      assert.equal(progress.isBuiltin, true);
+      assert.equal(progress.runtime, "service");
+      assert.equal(progress.agent?.requestContext, true);
+      assert.equal(progress.agent?.afterStep, true);
+      assert.deepEqual(progress.panels?.map((panel) => panel.id), ["settings"]);
+      assert.equal(progress.panels?.[0]?.placement, "settings");
+      assert.equal(builtinPluginKey(progress), "progressRules");
+      assert.equal(setBuiltinPluginEnabled(BUILTIN_PROGRESS_RULES_PLUGIN_ID, false).enabled, false);
+      assert.equal(
+        listBuiltinPlugins().find((item) => item.id === BUILTIN_PROGRESS_RULES_PLUGIN_ID)?.enabled,
+        false
+      );
     } finally {
       if (originalStorage) {
         Object.defineProperty(globalThis, "localStorage", originalStorage);
@@ -1538,10 +1552,37 @@ describe("built-in timeline plugin host", () => {
     };
 
     const merged = mergeBuiltinPlugins([legacy]);
-    assert.equal(merged.length, 1);
-    assert.equal(merged[0].name, "Legacy extension");
-    assert.equal(merged[0].legacyBuiltinIdConflict, true);
+    assert.equal(merged.length, 2);
+    const timeline = merged.find((item) => item.id === BUILTIN_TIMELINE_PLUGIN_ID)!;
+    assert.equal(timeline.name, "Legacy extension");
+    assert.equal(timeline.legacyBuiltinIdConflict, true);
+    assert.ok(merged.some((item) => item.id === BUILTIN_PROGRESS_RULES_PLUGIN_ID && item.isBuiltin));
     assert.equal(mergeBuiltinPlugins([])[0].isBuiltin, true);
+  });
+
+  it("drops a stale built-in chat-dock panel returned by an older backend", () => {
+    const canonical = listBuiltinPlugins().find(
+      (item) => item.id === BUILTIN_TIMELINE_PLUGIN_ID
+    )!;
+    const stale = {
+      ...canonical,
+      panels: [
+        ...(canonical.panels ?? []),
+        {
+          id: "dock",
+          title: "Task dock",
+          actions: [],
+          placement: "chat-dock" as const,
+          ui: "ui.html",
+        },
+      ],
+    };
+
+    const merged = mergeBuiltinPlugins([stale]);
+    assert.equal(merged.length, 2);
+    const timeline = merged.find((item) => item.id === BUILTIN_TIMELINE_PLUGIN_ID)!;
+    assert.deepEqual(timeline.panels?.map((panel) => panel.id), ["timeline", "settings"]);
+    assert.equal(timeline.panels?.some((panel) => panel.placement === "chat-dock"), false);
   });
 
   it("keeps timeline results scoped to the session that initiated an action", async () => {
@@ -2094,6 +2135,34 @@ describe("session plan actions", () => {
     assert.equal(await pending, true);
     assert.deepEqual(harness.updates, [["first", true]]);
     assert.deepEqual(harness.getCurrent(), { sessionId: "second", planMode: false });
+  });
+});
+
+
+describe("goal duration", () => {
+  it("counts only active spans and freezes outside active", () => {
+    const base = {
+      phase: "active" as const,
+      activeMs: 5_000,
+      activeSince: 10_000,
+      updatedAt: 10_000,
+    };
+    assert.equal(goalActiveElapsedMs(base, 14_500), 9_500);
+    assert.equal(goalActiveElapsedMs({ ...base, phase: "paused", activeSince: undefined }, 99_999), 5_000);
+    assert.equal(goalActiveElapsedMs({ ...base, phase: "blocked", activeSince: undefined }, 99_999), 5_000);
+    assert.equal(goalActiveElapsedMs({ ...base, phase: "complete", activeSince: undefined }, 99_999), 5_000);
+    // Legacy active goals without timing fields fall back to their last update timestamp.
+    assert.equal(
+      goalActiveElapsedMs({ phase: "active", updatedAt: 1_000 }, 2_500),
+      1_500
+    );
+  });
+
+  it("formats compact elapsed durations", () => {
+    assert.equal(formatGoalDuration(0), "0s");
+    assert.equal(formatGoalDuration(65_000), "1m 5s");
+    assert.equal(formatGoalDuration(14_941_000), "4h 9m 1s");
+    assert.equal(formatGoalDuration(90_061_000), "1d 1h 1m 1s");
   });
 });
 
@@ -5723,72 +5792,40 @@ describe("UX polish, layout hysteresis, command palette, and toast queue", () =>
   });
 });
 
-describe("progress rules contract", () => {
-  it("keeps frontend defaults aligned with the Rust implementation", () => {
-    const rust = fs.readFileSync(
-      path.join(ROOT, "src-tauri/src/config/settings.rs"),
-      "utf8"
-    );
-
-    const rustSteps = /pub const DEFAULT_PROGRESS_EVERY_STEPS: u32 = (\d+);/.exec(rust);
-    assert.ok(rustSteps, "DEFAULT_PROGRESS_EVERY_STEPS missing in settings.rs");
-    assert.equal(String(DEFAULT_PROGRESS_EVERY_STEPS), rustSteps[1]);
-
-    // Every user-editable default text must exist verbatim on both sides, otherwise
-    // the settings page would show one string while the model receives another.
-    // Rust splits long literals across lines, so decode the literal first.
-    const rustStrConst = (name: string): string => {
-      const marker = `pub const ${name}: &str = "`;
-      const start = rust.indexOf(marker);
-      assert.ok(start >= 0, `${name} missing in settings.rs`);
-      let raw = "";
-      let i = start + marker.length;
-      while (i < rust.length && rust[i] !== '"') {
-        if (rust[i] === "\\") {
-          const next = rust[i + 1];
-          if (next === "\n" || next === "\r") {
-            // `\` + newline: line continuation, drops the newline and indentation.
-            i += next === "\r" && rust[i + 2] === "\n" ? 3 : 2;
-            continue;
-          }
-          if (next === "n") raw += "\n";
-          else if (next === "t") raw += "\t";
-          else raw += next;
-          i += 2;
-          continue;
-        }
-        raw += rust[i];
-        i += 1;
-      }
-      return raw;
+describe("progress rules plugin contract", () => {
+  it("keeps the built-in plugin manifest and host settings shell aligned", () => {
+    const pluginJson = JSON.parse(
+      fs.readFileSync(path.join(ROOT, "plugins/progress-rules/plugin.json"), "utf8")
+    ) as {
+      id: string;
+      version: string;
+      runtime: string;
+      agent?: { requestContext?: boolean; afterStep?: boolean };
+      panels?: Array<{ id: string; placement?: string; ui?: string }>;
     };
-    const flatten = (value: string) => value.replace(/\s+/g, " ").trim();
-    for (const [name, value] of [
-      ["DEFAULT_PROGRESS_TEXT", DEFAULT_PROGRESS_TEXT],
-      ["DEFAULT_PROGRESS_REMINDER", DEFAULT_PROGRESS_REMINDER],
-      ["DEFAULT_PROGRESS_GATE_MESSAGE", DEFAULT_PROGRESS_GATE_MESSAGE],
-    ] as const) {
-      assert.equal(flatten(rustStrConst(name)), flatten(value), `${name} drifted`);
-    }
-  });
+    assert.equal(pluginJson.id, BUILTIN_PROGRESS_RULES_PLUGIN_ID);
+    assert.equal(pluginJson.runtime, "service");
+    assert.equal(pluginJson.agent?.requestContext, true);
+    assert.equal(pluginJson.agent?.afterStep, true);
+    assert.deepEqual(pluginJson.panels?.map((panel) => panel.id), ["settings"]);
+    assert.equal(pluginJson.panels?.[0]?.placement, "settings");
+    assert.equal(pluginJson.panels?.[0]?.ui, "ui.html");
 
-  it("registers the settings section and its copy in both locales", () => {
+    const builtin = listBuiltinPlugins().find(
+      (item) => item.id === BUILTIN_PROGRESS_RULES_PLUGIN_ID
+    );
+    assert.ok(builtin);
+    assert.equal(builtin.version, pluginJson.version);
+    assert.deepEqual(builtin.panels?.map((panel) => panel.id), ["settings"]);
+
     const modal = fs.readFileSync(
       path.join(ROOT, "src/components/settings/SettingsModal.tsx"),
       "utf8"
     );
-    assert.ok(modal.includes('id: "progressRules"'));
-    assert.ok(modal.includes('{section === "progressRules" && <ProgressRulesSettings />}'));
+    assert.equal(modal.includes('id: "progressRules"'), false);
+    assert.equal(modal.includes("ProgressRulesSettings"), false);
     const store = fs.readFileSync(path.join(ROOT, "src/stores/useAppStore.ts"), "utf8");
-    assert.ok(store.includes('| "progressRules"'));
-
-    const i18n = fs.readFileSync(path.join(ROOT, "src/lib/i18n.ts"), "utf8");
-    const zhKeys = i18n.split("const en: Record<I18nKey, string>")[0];
-    const enKeys = i18n.split("const en: Record<I18nKey, string>")[1];
-    for (const key of ["title", "desc", "everySteps", "gate", "text", "reminder"]) {
-      assert.ok(zhKeys.includes(`"progressRules.${key}"`), `zh label progressRules.${key} missing`);
-      assert.ok(enKeys.includes(`"progressRules.${key}"`), `en label progressRules.${key} missing`);
-    }
+    assert.equal(store.includes('| "progressRules"'), false);
   });
 });
 

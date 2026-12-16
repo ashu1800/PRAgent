@@ -555,10 +555,15 @@ export const HeroView: React.FC<HeroViewProps> = ({
         {/* Sticky Inline Composer anchored at bottom */}
         <div className="relative z-10 mt-auto dsw-composer-seat pt-6 pb-3 px-4">
           <div className="mx-auto w-full max-w-[var(--dsh-composer-card-max-width)] space-y-2">
-            <GoalBanner />
             <QueueBanner />
-            {!worktreeUnavailable && (
-              <Composer variant="inline" onPickWorkspace={() => handleOpenFolder()} />
+            {worktreeUnavailable ? (
+              <GoalBanner />
+            ) : (
+              <Composer
+                variant="inline"
+                topSlot={<GoalBanner attached />}
+                onPickWorkspace={() => handleOpenFolder()}
+              />
             )}
           </div>
         </div>
@@ -599,11 +604,13 @@ export const HeroView: React.FC<HeroViewProps> = ({
         </div>
 
         {worktreeNotice}
-        <GoalBanner />
         <QueueBanner />
-        {!worktreeUnavailable && (
+        {worktreeUnavailable ? (
+          <GoalBanner />
+        ) : (
           <Composer
             variant="card"
+            topSlot={<GoalBanner attached />}
             onPickWorkspace={() => handleOpenFolder()}
             bottomTray={classicWorkspaceTray}
           />

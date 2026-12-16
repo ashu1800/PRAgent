@@ -150,6 +150,8 @@ export interface PluginManifestAgent {
   systemPrompt?: string;
   workerSystemPrompt?: string;
   beforeTurn?: boolean;
+  requestContext?: boolean;
+  afterStep?: boolean;
 }
 
 export type PluginPanelPlacement = "workbench" | "tasks" | "chat-dock" | "settings";
@@ -273,6 +275,36 @@ export interface ServiceHookContext extends ServiceBaseContext {
   includePlanSnapshot: boolean;
 }
 
+export interface ServiceRequestContext extends ServiceBaseContext {
+  sessionId?: string;
+  runId?: string;
+  isSubagent: boolean;
+}
+
+export interface ServiceRequestHookResult {
+  systemPrompt?: string;
+  reminder?: string;
+}
+
+export interface ServiceStepToolCall {
+  id: string;
+  name: string;
+}
+
+export interface ServiceAfterStepContext extends ServiceBaseContext {
+  sessionId?: string;
+  runId?: string;
+  isSubagent: boolean;
+  hasText: boolean;
+  hasToolCalls: boolean;
+  toolCalls: ServiceStepToolCall[];
+  stopReason?: string;
+}
+
+export interface ServiceAfterStepHookResult {
+  blockTools?: { message?: string };
+}
+
 export interface ServiceUiContext extends ServiceBaseContext {
   sessionId?: string;
   method: string;
@@ -293,8 +325,12 @@ export interface ServiceHandlers {
   tool?: (context: ServiceToolContext) => ServiceToolResult | void | Promise<ServiceToolResult | void>;
   hooks?: {
     beforeTurn?: (context: ServiceHookContext) => { reminder?: string } | void | Promise<{ reminder?: string } | void>;
+    requestContext?: (context: ServiceRequestContext) => ServiceRequestHookResult | void | Promise<ServiceRequestHookResult | void>;
+    afterStep?: (context: ServiceAfterStepContext) => ServiceAfterStepHookResult | void | Promise<ServiceAfterStepHookResult | void>;
   };
   beforeTurn?: (context: ServiceHookContext) => { reminder?: string } | void | Promise<{ reminder?: string } | void>;
+  requestContext?: (context: ServiceRequestContext) => ServiceRequestHookResult | void | Promise<ServiceRequestHookResult | void>;
+  afterStep?: (context: ServiceAfterStepContext) => ServiceAfterStepHookResult | void | Promise<ServiceAfterStepHookResult | void>;
   ui?: {
     call?: (context: ServiceUiContext) => JsonValue | void | Promise<JsonValue | void>;
   };

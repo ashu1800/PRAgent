@@ -9,21 +9,33 @@ test("built-in timeline plugin opens its host panel and controls its visibility"
   await expect(page.getByText("PRAgent 内置的任务树、批注与进度报告面板。", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "打开任务视图", exact: true }).click();
   await expect(page.getByRole("button", { name: /切换主视图: 任务/ })).toBeVisible();
-  await expect(page.getByRole("region", { name: "内置插件：时间线" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Timeline", exact: true })).toBeVisible();
   await expect(page.getByText("团队协作任务", { exact: true })).toBeVisible();
 
   const settings = page.getByRole("dialog", { name: "设置" });
   await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
   await settings.getByRole("button", { name: "插件", exact: true }).click();
-  await expect(settings.getByText("内置插件", { exact: true })).toBeVisible();
+  await expect(settings.getByRole("navigation").getByRole("button", { name: "时间线", exact: true })).toHaveCount(0);
+  const timelineCard = settings.getByRole("listitem").filter({ hasText: "pragent.timeline" });
+  await expect(timelineCard.getByText("内置插件", { exact: true })).toBeVisible();
   await expect(settings.getByRole("button", { name: /卸载插件 时间线/ })).toHaveCount(0);
+
+  await expect(settings.getByRole("button", { name: "打开插件页面 时间线", exact: true })).toBeVisible();
+  await timelineCard.click();
+  await expect(settings.getByRole("heading", { name: "时间线", exact: true })).toBeVisible();
+  await expect(settings.getByRole("region", { name: "Timeline settings", exact: true })).toBeVisible();
+  await settings.getByRole("button", { name: "返回插件列表", exact: true }).click();
+
   await settings.getByRole("switch", { name: "停用插件 时间线" }).click();
-  await expect(page.getByRole("region", { name: "内置插件：时间线" })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Timeline", exact: true })).toHaveCount(0);
   await expect(page.getByText("团队协作任务", { exact: true })).toBeVisible();
+  await timelineCard.click();
+  await expect(settings.getByText("插件已停用。请启用插件后再查看此页面。", { exact: true })).toBeVisible();
+  await settings.getByRole("button", { name: "返回插件列表", exact: true }).click();
 
   await settings.getByRole("switch", { name: "启用插件 时间线" }).click();
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("region", { name: "内置插件：时间线" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Timeline", exact: true })).toBeVisible();
 });
 
 test("built-in timeline plugin follows the English locale", async ({ page }) => {
@@ -36,7 +48,12 @@ test("built-in timeline plugin follows the English locale", async ({ page }) => 
   await settings.getByRole("button", { name: "General", exact: true }).click();
   await settings.getByRole("button", { name: "Plugins", exact: true }).click();
   await expect(settings.getByRole("heading", { name: "Timeline", exact: true })).toBeVisible();
-  await expect(settings.getByText("Built-in", { exact: true })).toBeVisible();
+  await expect(
+    settings.getByRole("listitem").filter({ hasText: "pragent.timeline" }).getByText("Built-in", { exact: true })
+  ).toBeVisible();
+  await settings.getByRole("button", { name: "Open plugin page Timeline", exact: true }).click();
+  await expect(settings.getByRole("region", { name: "Timeline settings", exact: true })).toBeVisible();
+  await settings.getByRole("button", { name: "Back to plugins", exact: true }).click();
   await settings.getByRole("button", { name: "Dismiss", exact: true }).click();
 
   await openMainView(page, "Plugins");

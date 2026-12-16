@@ -13,7 +13,7 @@ import { useSessionStore } from "@/stores/useSessionStore";
 import { useAppStore } from "@/stores/useAppStore";
 import { appendComposerReference } from "@/lib/composerDraft";
 import { appToast } from "@/lib/toast";
-import type { PluginInfo } from "@/lib/plugins";
+import { builtinPluginKey, type PluginInfo } from "@/lib/plugins";
 import { Select } from "@/components/ui/Select";
 import { PluginUiPanel } from "./PluginUiPanel";
 
@@ -111,7 +111,24 @@ export const PluginsTab: React.FC = () => {
     [lastResult?.sessionId, t]
   );
 
-  const pluginName = (item: PluginInfo) => item.isBuiltin ? t("plugins.timelineName") : item.name;
+  const pluginName = (item: PluginInfo) => {
+    const key = builtinPluginKey(item);
+    if (key === "timeline") return t("plugins.timelineName");
+    if (key === "progressRules") return t("plugins.progressRulesName");
+    return item.name;
+  };
+  const pluginDescription = (item: PluginInfo) => {
+    const key = builtinPluginKey(item);
+    if (key === "timeline") return t("plugins.timelineDescription");
+    if (key === "progressRules") return t("plugins.progressRulesDescription");
+    return item.description;
+  };
+  const pluginIcon = (item: PluginInfo) => {
+    const key = builtinPluginKey(item);
+    if (key === "timeline") return ListTree;
+    if (key === "progressRules") return SlidersHorizontal;
+    return Puzzle;
+  };
   const plugin = enabledPlugins.find((item) => item.id === selectedId) ?? enabledPlugins[0];
   const commands = plugin?.commands ?? [];
   const selectedCommand = plugin
@@ -119,7 +136,7 @@ export const PluginsTab: React.FC = () => {
     : "";
   const args = plugin ? commandArgs[plugin.id] ?? "" : "";
   const running = plugin && busyKeys.has(`${plugin.id}\u0000${selectedCommand}`);
-  const description = plugin?.isBuiltin ? t("plugins.timelineDescription") : plugin?.description;
+  const description = plugin ? pluginDescription(plugin) : undefined;
   const result = lastResult && lastResult.pluginId === plugin?.id ? lastResult.result : undefined;
   const hasData = result?.data !== undefined;
   const hasResult =
@@ -239,7 +256,7 @@ export const PluginsTab: React.FC = () => {
           <div className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2">
             {enabledPlugins.map((item) => {
               const selected = plugin.id === item.id;
-              const Icon = item.isBuiltin ? ListTree : Puzzle;
+              const Icon = pluginIcon(item);
               return (
                 <button
                   key={item.id}
@@ -305,11 +322,12 @@ export const PluginsTab: React.FC = () => {
             <div className="mx-auto w-full max-w-[840px] px-4 py-6 @min-[760px]:px-9 @min-[760px]:py-8">
               <div className="flex flex-wrap items-start gap-4 rounded-xl border-[0.5px] border-bd-subtle bg-surface/55 p-5">
                 <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border-[0.5px] border-bd-subtle bg-canvas text-accent">
-                  {plugin.isBuiltin ? (
-                    <ListTree className="h-4 w-4" strokeWidth={1.65} aria-hidden="true" />
-                  ) : (
-                    <Puzzle className="h-4 w-4" strokeWidth={1.65} aria-hidden="true" />
-                  )}
+                  {(() => {
+                    const Icon = pluginIcon(plugin);
+                    return (
+                      <Icon className="h-4 w-4" strokeWidth={1.65} aria-hidden="true" />
+                    );
+                  })()}
                 </div>
                 <div className="min-w-0 flex-1 space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2">

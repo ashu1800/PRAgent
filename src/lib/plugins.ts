@@ -44,6 +44,8 @@ export interface PluginAgentInfo {
   systemPrompt?: string;
   workerSystemPrompt?: string;
   beforeTurn?: boolean;
+  requestContext?: boolean;
+  afterStep?: boolean;
 }
 
 export interface PluginPanelInfo {
@@ -84,6 +86,7 @@ export interface PluginInfo extends PluginManifest {
 }
 
 export const BUILTIN_TIMELINE_PLUGIN_ID = "pragent.timeline";
+export const BUILTIN_PROGRESS_RULES_PLUGIN_ID = "pragent.progress-rules";
 const BUILTIN_PLUGIN_STATE_KEY = "pragent-builtin-plugin-state";
 
 export const BUILTIN_PLUGINS: PluginInfo[] = [
@@ -98,11 +101,37 @@ export const BUILTIN_PLUGINS: PluginInfo[] = [
     enabled: true,
     panels: [
       { id: "timeline", title: "Timeline", actions: [], placement: "tasks", ui: "ui.html" },
-      { id: "dock", title: "Task dock", actions: [], placement: "chat-dock", ui: "ui.html" },
       { id: "settings", title: "Timeline settings", actions: [], placement: "settings", ui: "ui.html" },
     ],
   },
+  {
+    apiVersion: 1,
+    id: BUILTIN_PROGRESS_RULES_PLUGIN_ID,
+    name: "Progress rules",
+    version: "2.0.0",
+    description: "PRAgent's built-in progress discipline rules as an SDK service plugin.",
+    runtime: "service",
+    isBuiltin: true,
+    enabled: true,
+    agent: { requestContext: true, afterStep: true },
+    panels: [
+      { id: "settings", title: "Progress rules", actions: [], placement: "settings", ui: "ui.html" },
+    ],
+  },
 ];
+
+export function isBuiltinPluginId(id: string): boolean {
+  return BUILTIN_PLUGINS.some((plugin) => plugin.id === id);
+}
+
+export type BuiltinPluginKey = "timeline" | "progressRules";
+
+export function builtinPluginKey(plugin: PluginInfo): BuiltinPluginKey | null {
+  if (!plugin.isBuiltin) return null;
+  if (plugin.id === BUILTIN_TIMELINE_PLUGIN_ID) return "timeline";
+  if (plugin.id === BUILTIN_PROGRESS_RULES_PLUGIN_ID) return "progressRules";
+  return null;
+}
 
 function readBuiltinState(): Record<string, boolean> {
   if (typeof localStorage === "undefined") return {};
@@ -128,15 +157,19 @@ export function listBuiltinPlugins(): PluginInfo[] {
 }
 
 export function mergeBuiltinPlugins(inventory: PluginInfo[]): PluginInfo[] {
-  const existing = inventory.find((plugin) => plugin.id === BUILTIN_TIMELINE_PLUGIN_ID);
-  if (existing) {
-    if (existing.isBuiltin) return inventory;
-    return [
-      { ...existing, legacyBuiltinIdConflict: true },
-      ...inventory.filter((plugin) => plugin.id !== BUILTIN_TIMELINE_PLUGIN_ID),
-    ];
-  }
-  return [...listBuiltinPlugins(), ...inventory];
+  const merged = inventory.map((plugin) => {
+    const canonical = BUILTIN_PLUGINS.find((item) => item.id === plugin.id);
+    if (!canonical) return plugin;
+    if (!plugin.isBuiltin) return { ...plugin, legacyBuiltinIdConflict: true };
+    // Built-in UI panels are host-owned: ignore stale manifest panels returned by an
+    // older backend (such as the removed chat-dock dock) until it refreshes its copy.
+    if (!canonical.panels) return plugin;
+    return { ...plugin, panels: canonical.panels };
+  });
+  const missing = listBuiltinPlugins().filter(
+    (plugin) => !inventory.some((item) => item.id === plugin.id)
+  );
+  return [...missing, ...merged];
 }
 
 export function setBuiltinPluginEnabled(id: string, enabled: boolean): PluginInfo {

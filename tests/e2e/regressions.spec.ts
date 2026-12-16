@@ -829,7 +829,6 @@ test("settings pages render a single page-level heading", async ({ page }) => {
     ["Skills", "Skills 管理"],
     ["MCP", "MCP 服务器"],
     ["快捷键", "快捷键"],
-    ["时间线", "时间线"],
     ["归档会话", "归档会话"],
   ] as const) {
     await settings.getByRole("button", { name: nav, exact: true }).click();
@@ -1785,37 +1784,14 @@ test("stalled model shows the wait hint only after a long silence and clears on 
   await expect(hint).toHaveCount(0, { timeout: 15_000 });
 });
 
-test("segmented progress tooltip escapes the composer tray and stays fully visible", async ({ page }) => {
+test("timeline dock stays out of chat while the tasks view keeps the timeline panel", async ({ page }) => {
   await open(page, "scenario=session&theme=dark&dock=both");
-  const bar = page.getByRole("progressbar", { name: "进度", exact: true }).first();
-  await expect(bar).toBeVisible();
-  const barBox = await bar.boundingBox();
-  expect(barBox).not.toBeNull();
-  await bar.hover({ position: { x: barBox!.width / 2, y: barBox!.height / 2 } });
+  await expect(page.locator('[data-composer-context-tray="true"]')).toBeHidden();
+  await expect(page.locator('[data-goal-bar="true"]')).toBeVisible();
+  await expect(page.getByRole("progressbar", { name: "进度", exact: true })).toHaveCount(0);
 
-  const tooltip = page.getByRole("tooltip");
-  await expect(tooltip).toBeVisible();
-  await expect(tooltip).toContainText(/已完成|进行中/);
-
-  // The popup must live on <body>, not inside the overflow-hidden composer tray,
-  // so its full box stays on-screen instead of being clipped to a bottom sliver.
-  const geometry = await tooltip.evaluate((el) => {
-    const rect = el.getBoundingClientRect();
-    const tray = document.querySelector('[data-composer-context-tray="true"]');
-    return {
-      attachedToBody: el.parentElement === document.body,
-      top: rect.top,
-      bottom: rect.bottom,
-      height: rect.height,
-      viewportHeight: window.innerHeight,
-      clippedByTray: tray ? tray.contains(el) : false,
-    };
-  });
-  expect(geometry.attachedToBody).toBe(true);
-  expect(geometry.clippedByTray).toBe(false);
-  expect(geometry.height).toBeGreaterThan(24);
-  expect(geometry.top).toBeGreaterThanOrEqual(0);
-  expect(geometry.bottom).toBeLessThanOrEqual(geometry.viewportHeight);
+  await openMainView(page, "任务");
+  await expect(page.getByRole("region", { name: "Timeline", exact: true })).toBeVisible();
 });
 
 test("frameless titlebar drags from empty space while controls and popovers stay out", async ({ page }) => {
@@ -1895,38 +1871,31 @@ test("frameless titlebar drags from empty space while controls and popovers stay
   await expect(titlebar).toHaveCSS("app-region", "drag");
 });
 
-test("progress rules settings page exposes the prompt, reminder and gate controls", async ({ page }) => {
+test("progress rules opens as a built-in plugin page from its plugin card", async ({ page }) => {
   await open(page, "scenario=session&theme=dark");
   await page.keyboard.press("Control+Comma");
   const settings = page.getByRole("dialog", { name: /设置|Settings/i });
   await expect(settings).toBeVisible();
 
-  await settings.getByRole("button", { name: /过程纪律|Progress rules/ }).click();
-  await expect(settings.getByRole("heading", { name: /过程纪律|Progress rules/ })).toBeVisible();
-  await expect(settings.getByLabel(/提醒间隔|Reminder interval/)).toBeVisible();
-  // The enable toggle's hint also contains "提示词段落", so scope to the textbox.
-  await expect(settings.getByRole("textbox", { name: /提示词段落|Prompt section/ })).toHaveValue(
-    /过程纪律|Process discipline/
-  );
-  await expect(settings.getByRole("textbox", { name: /硬闸失败文本|Gate failure text/ })).toHaveValue(
-    /过程纪律|Process discipline/
-  );
+  await expect(
+    settings.getByRole("navigation").getByRole("button", { name: /过程纪律|Progress rules/, exact: true })
+  ).toHaveCount(0);
+  await settings.getByRole("button", { name: "插件", exact: true }).click();
+  await expect(settings.getByRole("heading", { name: "过程纪律", exact: true })).toBeVisible();
+  await settings.getByRole("button", { name: "打开插件页面 过程纪律", exact: true }).click();
+  await expect(settings.getByRole("heading", { name: "过程纪律", exact: true })).toBeVisible();
+  await expect(settings.getByRole("region", { name: "Progress rules", exact: true })).toBeVisible();
+  await settings.getByRole("button", { name: "返回插件列表", exact: true }).click();
+  await expect(settings.getByRole("heading", { name: "过程纪律", exact: true })).toBeVisible();
 
-  // The interval is persisted through the same global settings patch as the rest.
-  const interval = settings.getByLabel(/提醒间隔|Reminder interval/);
-  await interval.fill("4");
-  await interval.blur();
-  await expect
-    .poll(() =>
-      page.evaluate(async () => {
-        const ipc = (window as unknown as {
-          __TAURI_INTERNALS__: { invoke(cmd: string): Promise<import("../../src/types/ipc").PiSettings> };
-        }).__TAURI_INTERNALS__;
-        return (await ipc.invoke("config_get_state") as unknown as { globalSettings: { progressRules?: { everySteps?: number } } })
-          .globalSettings.progressRules?.everySteps;
-      })
-    )
-    .toBe(4);
+  const progressCard = settings.getByRole("listitem").filter({ hasText: "pragent.progress-rules" });
+  await settings.getByRole("switch", { name: "停用插件 过程纪律" }).click();
+  await progressCard.click();
+  await expect(settings.getByText("插件已停用。请启用插件后再查看此页面。", { exact: true })).toBeVisible();
+  await settings.getByRole("button", { name: "返回插件列表", exact: true }).click();
+  await settings.getByRole("switch", { name: "启用插件 过程纪律" }).click();
+  await progressCard.click();
+  await expect(settings.getByRole("region", { name: "Progress rules", exact: true })).toBeVisible();
 });
 
 test("switching across workspaces shows the target conversation, never the previous one", async ({

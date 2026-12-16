@@ -458,7 +458,7 @@ function isPlainObject(value) {
  * @param {{
  *   commands?: Record<string, Function>,
  *   tools?: Record<string, Function>,
- *   hooks?: { beforeTurn?: Function },
+ *   hooks?: { beforeTurn?: Function, requestContext?: Function, afterStep?: Function },
  *   ui?: { call?: Function },
  *   events?: { onEvent?: Function },
  *   fallback?: Function
@@ -581,6 +581,68 @@ export async function runService(handlers) {
           ...baseContext,
           sessionId: typeof params.sessionId === "string" ? params.sessionId : undefined,
           includePlanSnapshot: params.includePlanSnapshot === true
+        });
+        const normalized = result === undefined ? {} : result;
+        if (!isPlainObject(normalized)) {
+          throw new ResultError("钩子返回结果必须是对象");
+        }
+        assertJsonValue(normalized, new Set(), 0);
+        respond(id, normalized);
+        return;
+      }
+      if (method === "hook/requestContext") {
+        const handler =
+          handlers.hooks && typeof handlers.hooks.requestContext === "function"
+            ? handlers.hooks.requestContext
+            : typeof handlers.requestContext === "function"
+              ? handlers.requestContext
+              : undefined;
+        if (!handler) {
+          respond(id, {});
+          return;
+        }
+        const result = await handler({
+          ...baseContext,
+          sessionId: typeof params.sessionId === "string" ? params.sessionId : undefined,
+          runId: typeof params.runId === "string" ? params.runId : undefined,
+          isSubagent: params.isSubagent === true
+        });
+        const normalized = result === undefined ? {} : result;
+        if (!isPlainObject(normalized)) {
+          throw new ResultError("钩子返回结果必须是对象");
+        }
+        assertJsonValue(normalized, new Set(), 0);
+        respond(id, normalized);
+        return;
+      }
+      if (method === "hook/afterStep") {
+        const handler =
+          handlers.hooks && typeof handlers.hooks.afterStep === "function"
+            ? handlers.hooks.afterStep
+            : typeof handlers.afterStep === "function"
+              ? handlers.afterStep
+              : undefined;
+        if (!handler) {
+          respond(id, {});
+          return;
+        }
+        const toolCalls = Array.isArray(params.toolCalls)
+          ? params.toolCalls
+              .filter(isPlainObject)
+              .map((call) => ({
+                id: typeof call.id === "string" ? call.id : "",
+                name: typeof call.name === "string" ? call.name : ""
+              }))
+          : [];
+        const result = await handler({
+          ...baseContext,
+          sessionId: typeof params.sessionId === "string" ? params.sessionId : undefined,
+          runId: typeof params.runId === "string" ? params.runId : undefined,
+          isSubagent: params.isSubagent === true,
+          hasText: params.hasText === true,
+          hasToolCalls: params.hasToolCalls === true,
+          toolCalls,
+          stopReason: typeof params.stopReason === "string" ? params.stopReason : undefined
         });
         const normalized = result === undefined ? {} : result;
         if (!isPlainObject(normalized)) {

@@ -4,6 +4,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
+import { isBuiltinPluginId, setBuiltinPluginEnabled } from "@/lib/plugins";
 import type { NavigationRequest, NavigationResult, PullRequestLookup, RunReport, SessionSearchFilters, TaskArtifactEdit, TaskArtifactLink, TaskArtifacts, TaskEvidence, TaskEvidenceTarget } from "@/types/ipc";
 import { appendTraceEvent, type TraceRow } from "@/lib/runTrace";
 import type {
@@ -607,6 +608,8 @@ export function installMockIpc() {
       maxGoalRounds: 20,
       createdAt: at,
       updatedAt: at,
+      activeMs: 14_941_000,
+      activeSince: at,
     };
     session.timelineView = {
       activeTreeId: "dock-tree",
@@ -631,6 +634,20 @@ export function installMockIpc() {
           },
         ],
       }],
+    };
+  }
+  if (new URLSearchParams(window.location.search).get("goal") === "stalled") {
+    const at = Date.now();
+    session.goalState = {
+      goalId: "goal-stalled-1",
+      revision: 1,
+      objective: "优化任务树与目标卡片的复合展示布局",
+      phase: "paused",
+      roundsUsed: 1,
+      maxGoalRounds: 20,
+      createdAt: at - 15_000_000,
+      updatedAt: at - 60_000,
+      activeMs: 14_941_000,
     };
   }
   if (new URLSearchParams(window.location.search).get("queue") === "sample") {
@@ -1228,6 +1245,9 @@ export function installMockIpc() {
           developmentPlugin = { ...pluginFixture, enabled: false, developmentPath: MOCK_PLUGIN_SOURCE };
           return developmentPlugin;
         case "plugin_set_enabled":
+          if (isBuiltinPluginId(p.id)) {
+            return setBuiltinPluginEnabled(p.id, p.enabled === true);
+          }
           if (developmentPlugin && p.id === developmentPlugin.id) {
             developmentPlugin = { ...developmentPlugin, enabled: p.enabled === true };
             return developmentPlugin;
@@ -2125,8 +2145,54 @@ export function installMockIpc() {
         case "agent_set_thinking":
         case "agent_resolve_plan_review":
           return null;
-        case "agent_goal_command":
-          return null;
+        case "agent_goal_command": {
+          const now = Date.now();
+          const action = String(p.action ?? "");
+          if (action === "clear") {
+            session.goalState = null;
+            return null;
+          }
+          if (action === "set") {
+            const objective = String(p.objective ?? "").trim();
+            if (!objective) throw new Error("Goal objective cannot be empty.");
+            const next: NonNullable<typeof session.goalState> = {
+              goalId: `goal-mock-${now}`,
+              revision: 1,
+              objective,
+              phase: "active",
+              roundsUsed: 0,
+              maxGoalRounds: Number(p.maxGoalRounds ?? 20),
+              createdAt: now,
+              updatedAt: now,
+              activeMs: 0,
+              activeSince: now,
+            };
+            session.goalState = next;
+            return next;
+          }
+          const current = session.goalState;
+          if (!current) return null;
+          const next: NonNullable<typeof session.goalState> = { ...current };
+          if (action === "edit" && typeof p.objective === "string" && p.objective.trim()) {
+            next.objective = p.objective.trim();
+          }
+          if (action === "pause" || action === "complete" || action === "blocked") {
+            if (next.phase === "active") {
+              next.activeMs =
+                (next.activeMs ?? 0) + Math.max(0, now - (next.activeSince ?? next.updatedAt));
+              next.activeSince = undefined;
+            }
+            next.phase = action === "pause" ? "paused" : action === "complete" ? "complete" : "blocked";
+          }
+          if (action === "resume") {
+            next.phase = "active";
+            next.activeSince = now;
+          }
+          next.revision += 1;
+          next.updatedAt = now;
+          session.goalState = next;
+          return next;
+        }
 
         // Workspace
         case "workspace_list_tree": {
