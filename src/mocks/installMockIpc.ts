@@ -278,7 +278,7 @@ async function streamReply(
     return;
   }
   if (text === "测试文件右键菜单") {
-    const reply = "打开 [HTML 报告](docs/report.html) 或 [样式表](docs/theme.css)，行内文件 `docs/note.md` 也可用。";
+    const reply = "打开 [HTML 报告](docs/report.html) 或 [样式表](docs/theme.css)，行内文件 `docs/note.md` 也可用，源码 [Composer.tsx](src/components/chat/Composer.tsx) 仅在文件页预览。";
     const timestamp = Date.now();
     const isoTime = new Date(timestamp).toISOString();
     emit({ type: "messageStart", entryId, role: "assistant" });

@@ -11,6 +11,8 @@ interface PluginUiPanelProps {
   sessionId?: string;
   className?: string;
   defaultHeight?: number;
+  collapsed?: boolean;
+  onCollapsedChange?: (collapsed: boolean) => void;
 }
 
 interface UiStateEventPayload {
@@ -45,12 +47,16 @@ export const PluginUiPanel: React.FC<PluginUiPanelProps> = ({
   sessionId,
   className,
   defaultHeight,
+  collapsed = false,
+  onCollapsedChange,
 }) => {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState<number | undefined>(defaultHeight);
   const [frameError, setFrameError] = useState<string | null>(null);
   const stateRef = useRef<unknown>(null);
   const readyRef = useRef(false);
+  const onCollapsedChangeRef = useRef(onCollapsedChange);
+  onCollapsedChangeRef.current = onCollapsedChange;
   const effectiveSessionId = sessionId ?? "";
 
   const src = useMemo(() => pluginUiUrl(plugin.id, panel.id), [plugin.id, panel.id]);
@@ -220,7 +226,14 @@ export const PluginUiPanel: React.FC<PluginUiPanelProps> = ({
       if (message.type === "pragent:resize") {
         const next = Number(message.height);
         if (Number.isFinite(next) && next > 0) {
-          setHeight(Math.min(20_000, Math.max(36, Math.round(next))));
+          const rounded = Math.round(next);
+          if (panel.placement === "chat-dock") {
+            const nextCollapsed = rounded <= 1;
+            onCollapsedChangeRef.current?.(nextCollapsed);
+            if (!nextCollapsed) setHeight(Math.min(20_000, Math.max(36, rounded)));
+            return;
+          }
+          setHeight(Math.min(20_000, Math.max(36, rounded)));
         }
         return;
       }
@@ -245,7 +258,7 @@ export const PluginUiPanel: React.FC<PluginUiPanelProps> = ({
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [handleRpc, postToFrame, sendInit]);
+  }, [handleRpc, panel.placement, postToFrame, sendInit]);
 
   return (
     <section
@@ -253,6 +266,7 @@ export const PluginUiPanel: React.FC<PluginUiPanelProps> = ({
       aria-label={panel.title}
       data-plugin-ui={plugin.id}
       data-plugin-panel={panel.id}
+      style={collapsed ? { display: "none" } : undefined}
     >
       {frameError && (
         <div role="alert" className="mb-1 rounded-lg bg-danger-bg px-2.5 py-1.5 text-[11px] text-danger">

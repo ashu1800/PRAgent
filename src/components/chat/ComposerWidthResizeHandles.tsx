@@ -33,7 +33,9 @@ function measureComposerGeometry(
   if (rect.width <= 0 || rect.height <= 0) return null;
 
   let available = window.innerWidth;
-  const container = rootEl?.parentElement?.parentElement;
+  const container =
+    rootEl?.closest<HTMLElement>(".dsw-composer-seat") ??
+    rootEl?.parentElement?.parentElement;
   if (container) {
     const style = getComputedStyle(container);
     const padLeft = parseFloat(style.paddingLeft) || 0;
@@ -109,7 +111,9 @@ export const ComposerWidthResizeHandles: React.FC<ComposerWidthResizeHandlesProp
       const ro = new ResizeObserver(remeasure);
       if (rootRef.current) ro.observe(rootRef.current);
       if (shellRef.current) ro.observe(shellRef.current);
-      const container = rootRef.current?.parentElement?.parentElement;
+      const container =
+        rootRef.current?.closest<HTMLElement>(".dsw-composer-seat") ??
+        rootRef.current?.parentElement?.parentElement;
       if (container) ro.observe(container);
       const onResize = () => remeasure();
       window.addEventListener("resize", onResize);

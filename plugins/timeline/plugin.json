@@ -498,6 +498,12 @@
       "ui": "ui.html"
     },
     {
+      "id": "dock",
+      "title": "Task dock",
+      "placement": "chat-dock",
+      "ui": "ui.html"
+    },
+    {
       "id": "settings",
       "title": "Timeline settings",
       "placement": "settings",

@@ -2680,16 +2680,17 @@ reader.on("close", () => process.exit(0));
             .system_prompt
             .as_deref()
             .is_some_and(|text| text.contains("Timeline")));
-        assert_eq!(timeline.panels.len(), 2);
+        assert_eq!(timeline.panels.len(), 3);
         assert!(timeline.panels.iter().any(|panel| {
             panel.id == "timeline"
                 && panel.placement == PluginPanelPlacement::Tasks
                 && panel.ui.as_deref() == Some("ui.html")
         }));
-        assert!(timeline
-            .panels
-            .iter()
-            .all(|panel| panel.placement != PluginPanelPlacement::ChatDock));
+        assert!(timeline.panels.iter().any(|panel| {
+            panel.id == "dock"
+                && panel.placement == PluginPanelPlacement::ChatDock
+                && panel.ui.as_deref() == Some("ui.html")
+        }));
         let html = manager.load_enabled_ui("pragent.timeline").unwrap();
         assert!(html.contains("PRAgent Timeline"));
         assert!(manager.uninstall("pragent.timeline").is_err());

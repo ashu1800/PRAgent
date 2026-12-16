@@ -468,7 +468,7 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
                 data-scrolled-top={scrolledFromTop ? "true" : "false"}
                 data-capped={inProcessColumn ? "true" : undefined}
                 data-thinking-streaming={isStreaming ? "true" : undefined}
-                className={`dsh-thinking-scroll max-h-[260px] overflow-y-auto overscroll-contain border-l-2 border-accent/25 rounded-r-xl bg-surface/35 py-1.5 ${
+                className={`dsh-thinking-scroll max-h-[260px] overflow-y-auto border-l-2 border-accent/25 rounded-r-xl bg-surface/35 py-1.5 ${
                   inProcessColumn || suppressHeader ? "ml-1 pl-2.5 pr-2" : "ml-5 pl-3 pr-2"
                 } ${suppressHeader ? "mt-0" : "mt-0.5"} text-[13px] leading-[1.65] text-tx-secondary whitespace-pre-wrap break-words [overflow-anchor:none]`}
               >

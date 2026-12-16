@@ -194,6 +194,50 @@ export function isMarkdownFileRef(raw: string): boolean {
   return lower.endsWith(".md") || lower.endsWith(".mdx");
 }
 
+const BROWSER_OPENABLE_EXTENSIONS = new Set([
+  "html",
+  "htm",
+  "xhtml",
+  "css",
+  "js",
+  "mjs",
+  "cjs",
+  "json",
+  "jsonc",
+  "json5",
+  "xml",
+  "txt",
+  "text",
+  "md",
+  "mdx",
+  "rst",
+  "log",
+  "csv",
+  "tsv",
+  "svg",
+  "png",
+  "jpg",
+  "jpeg",
+  "gif",
+  "webp",
+  "bmp",
+  "ico",
+  "avif",
+  "pdf",
+  "mp4",
+  "webm",
+  "mp3",
+  "wav",
+]);
+
+/** File types a browser can display or play directly; source files are previewed in Files instead. */
+export function isBrowserOpenableFile(rawPathOrName: string): boolean {
+  const lower = extractFileName(rawPathOrName).toLowerCase();
+  const dot = lower.lastIndexOf(".");
+  if (dot <= 0 || dot === lower.length - 1) return false;
+  return BROWSER_OPENABLE_EXTENSIONS.has(lower.slice(dot + 1));
+}
+
 export function isProbableInlineFileCode(raw: string): boolean {
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > 180 || /[\s"'`<>]/.test(trimmed)) {

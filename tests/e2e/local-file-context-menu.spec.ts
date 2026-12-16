@@ -73,3 +73,23 @@ test("prose local file links expose the custom right-click menu and file actions
   await page.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
 });
+
+test("source file links skip the context menu and open the Files preview on left click", async ({
+  page,
+}) => {
+  await page.goto("/?scenario=session&theme=light");
+  await sendPrompt(page);
+
+  const sourceLink = page.locator(
+    'a[data-local-file-link="src/components/chat/Composer.tsx"]'
+  );
+  await expect(sourceLink).toBeVisible();
+
+  await sourceLink.click({ button: "right" });
+  await expect(page.getByRole("menu", { name: "文件链接操作" })).toHaveCount(0);
+
+  await sourceLink.click();
+  await expect(page.locator("#main-view-files")).toBeVisible();
+  const preview = page.getByTestId("files-preview-pane");
+  await expect(preview.getByText("src/components/chat/Composer.tsx").first()).toBeVisible();
+});

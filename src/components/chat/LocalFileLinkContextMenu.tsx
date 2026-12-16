@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { AppWindow, Copy, FolderOpen, Globe, Link2 } from "lucide-react";
 import { api } from "@/lib/tauri";
 import { safeCopyText } from "@/lib/clipboard";
-import { parseFileHrefPath } from "@/lib/filePresentation";
+import { isBrowserOpenableFile, parseFileHrefPath } from "@/lib/filePresentation";
 import { translate, useI18n } from "@/lib/i18n";
 import { resolveLocalFileAbsolutePath } from "@/lib/localFileLinks";
 import { appToast } from "@/lib/toast";
@@ -139,7 +139,7 @@ export function LocalFileLinkContextMenu() {
       if (!target || menuRef.current?.contains(target)) return;
       const link = target.closest<HTMLElement>("[data-local-file-link]");
       const href = link?.getAttribute("data-local-file-link");
-      if (!href) {
+      if (!href || !isBrowserOpenableFile(parseFileHrefPath(href))) {
         setMenu((current) => (current ? null : current));
         return;
       }

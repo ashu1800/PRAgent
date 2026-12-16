@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useCallback, useState } from "react";
 import type { PluginPanelPlacement } from "@/lib/plugins";
 import { usePluginStore } from "@/stores/usePluginStore";
 import { PluginUiPanel } from "./PluginUiPanel";
@@ -22,6 +22,17 @@ export const PluginPanels: React.FC<PluginPanelsProps> = ({
   defaultHeight,
 }) => {
   const plugins = usePluginStore((state) => state.plugins);
+  const [expandedDock, setExpandedDock] = useState<ReadonlySet<string>>(() => new Set<string>());
+  const handleCollapsedChange = useCallback((key: string, collapsed: boolean) => {
+    setExpandedDock((prev) => {
+      const expanded = prev.has(key);
+      if (collapsed === !expanded) return prev;
+      const next = new Set(prev);
+      if (collapsed) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
   const panels = plugins.flatMap((plugin) => {
     if (pluginId && plugin.id !== pluginId) return [];
     if (!plugin.enabled || plugin.error) return [];
@@ -33,17 +44,28 @@ export const PluginPanels: React.FC<PluginPanelsProps> = ({
       )
       .map((panel) => ({ plugin, panel }));
   });
-  if (panels.length === 0) return null;
+  const entries = panels.map(({ plugin, panel }) => {
+    const key = `${plugin.id}:${panel.id}`;
+    const isDock = (panel.placement ?? "workbench") === "chat-dock";
+    return { plugin, panel, key, isDock, collapsed: isDock && !expandedDock.has(key) };
+  });
+  if (entries.length === 0) return null;
+  const allCollapsed = entries.every((entry) => entry.collapsed);
   return (
-    <div className={className}>
-      {panels.map(({ plugin, panel }) => (
+    <div
+      className={className}
+      data-plugin-panels-collapsed={allCollapsed ? "true" : undefined}
+    >
+      {entries.map(({ plugin, panel, key, isDock, collapsed }) => (
         <PluginUiPanel
-          key={`${plugin.id}:${panel.id}`}
+          key={key}
           plugin={plugin}
           panel={panel}
           sessionId={sessionId}
           className={panelClassName}
           defaultHeight={defaultHeight}
+          collapsed={isDock ? collapsed : undefined}
+          onCollapsedChange={isDock ? (next) => handleCollapsedChange(key, next) : undefined}
         />
       ))}
     </div>

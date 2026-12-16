@@ -216,6 +216,7 @@ import {
 import {
   extractFileName,
   getFileTypeTone,
+  isBrowserOpenableFile,
   isLocalFileHref,
   isMarkdownFileRef,
   isProbableInlineFileCode,
@@ -1506,10 +1507,11 @@ describe("built-in timeline plugin host", () => {
       assert.ok(plugin);
       assert.equal(plugin.isBuiltin, true);
       assert.equal(plugin.runtime, "service");
-      assert.equal(plugin.panels?.length, 2);
+      assert.equal(plugin.panels?.length, 3);
       assert.equal(plugin.panels?.[0]?.ui, "ui.html");
       assert.equal(plugin.panels?.[0]?.placement, "tasks");
-      assert.equal(plugin.panels?.some((panel) => panel.placement === "chat-dock"), false);
+      assert.equal(plugin.panels?.[1]?.id, "dock");
+      assert.equal(plugin.panels?.[1]?.placement, "chat-dock");
       assert.equal(setBuiltinPluginEnabled(BUILTIN_TIMELINE_PLUGIN_ID, false).enabled, false);
       assert.equal(listBuiltinPlugins().find((item) => item.id === BUILTIN_TIMELINE_PLUGIN_ID)?.enabled, false);
       assert.equal(setBuiltinPluginEnabled(BUILTIN_TIMELINE_PLUGIN_ID, true).enabled, true);
@@ -1560,29 +1562,20 @@ describe("built-in timeline plugin host", () => {
     assert.equal(mergeBuiltinPlugins([])[0].isBuiltin, true);
   });
 
-  it("drops a stale built-in chat-dock panel returned by an older backend", () => {
+  it("restores host-owned built-in panels including the chat-dock panel", () => {
     const canonical = listBuiltinPlugins().find(
       (item) => item.id === BUILTIN_TIMELINE_PLUGIN_ID
     )!;
     const stale = {
       ...canonical,
-      panels: [
-        ...(canonical.panels ?? []),
-        {
-          id: "dock",
-          title: "Task dock",
-          actions: [],
-          placement: "chat-dock" as const,
-          ui: "ui.html",
-        },
-      ],
+      panels: (canonical.panels ?? []).filter((panel) => panel.id !== "dock"),
     };
 
     const merged = mergeBuiltinPlugins([stale]);
     assert.equal(merged.length, 2);
     const timeline = merged.find((item) => item.id === BUILTIN_TIMELINE_PLUGIN_ID)!;
-    assert.deepEqual(timeline.panels?.map((panel) => panel.id), ["timeline", "settings"]);
-    assert.equal(timeline.panels?.some((panel) => panel.placement === "chat-dock"), false);
+    assert.deepEqual(timeline.panels?.map((panel) => panel.id), ["timeline", "dock", "settings"]);
+    assert.equal(timeline.panels?.some((panel) => panel.placement === "chat-dock"), true);
   });
 
   it("keeps timeline results scoped to the session that initiated an action", async () => {
@@ -3528,6 +3521,17 @@ describe("filePresentation", () => {
     assert.equal(isProbableInlineFileCode("res.json"), false);
     assert.equal(isProbableInlineFileCode("logs/app.log"), true);
     assert.equal(isProbableInlineFileCode("settings.json"), true);
+  });
+
+  it("distinguishes browser-openable files from source files", () => {
+    assert.equal(isBrowserOpenableFile("docs/report.html"), true);
+    assert.equal(isBrowserOpenableFile("docs/theme.css"), true);
+    assert.equal(isBrowserOpenableFile("docs/note.md"), true);
+    assert.equal(isBrowserOpenableFile("preview.png"), true);
+    assert.equal(isBrowserOpenableFile("report.pdf"), true);
+    assert.equal(isBrowserOpenableFile("src/components/chat/Composer.tsx"), false);
+    assert.equal(isBrowserOpenableFile("src/main.rs"), false);
+    assert.equal(isBrowserOpenableFile("Dockerfile"), false);
   });
 
   it("keeps one-based line ranges and ignores columns and invalid ranges", () => {

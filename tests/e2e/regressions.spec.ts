@@ -1,4 +1,4 @@
-import { openMainView } from "./main-view-helpers";
+import { openMainView, setTimelineDockHeight } from "./main-view-helpers";
 import { expect, test, type Page } from "@playwright/test";
 import { pickOption } from "./select-helpers";
 
@@ -95,17 +95,15 @@ test("scrolling up mid-stream is respected, and reaching the bottom re-pins", as
   await expect.poll(() => distanceFromBottom(page)).toBeLessThan(4);
 });
 
-test("wheeling inside the streaming thinking block does not drop auto-stick or hide it under the composer", async ({
+test("wheeling inside the streaming thinking block keeps auto-stick until its scroll reaches the top, then scrolls the chat", async ({
   page,
 }) => {
-  await open(page, "scenario=session&theme=dark&speed=slow");
-  await composer(page).fill("长思考：在思考块内部滚动，对话要保持贴底");
+  await open(page, "scenario=long&theme=dark&speed=slow");
+  await composer(page).fill("长思考：在思考块内部滚动，随后继续查看旧正文");
   await composer(page).press("Enter");
   await expect.poll(async () => (await probe(page)).activeRuns).toBe(1);
 
-  // Geometry of the live thinking area relative to the sticky composer (`ready` is false until
-  // the first reasoning delta has rendered the block).
-  const thinkingVsComposer = async () =>
+  const thinkingGeometry = async () =>
     page.evaluate(() => {
       const inner = document.querySelector<HTMLElement>(".dsh-thinking-scroll");
       const composerBox = document.querySelector("[data-composer-input]")?.closest(".dsw-shadow-composer");
@@ -123,18 +121,18 @@ test("wheeling inside the streaming thinking block does not drop auto-stick or h
       };
     });
   const readyGeometry = async () => {
-    const g = await thinkingVsComposer(page);
+    const g = await thinkingGeometry();
     if (!g.ready) throw new Error("thinking area or composer not found");
     return g;
   };
   // Inside expect.poll an exception aborts the poll, so report "not yet" as a number instead.
   const innerOverflow = async () => {
-    const g = await thinkingVsComposer(page);
+    const g = await thinkingGeometry();
     return g.ready ? g.innerOverflow : -1;
   };
 
   // Wait until the block exceeds its 260px scroll cap, so a wheel tick really scrolls it.
-  await expect.poll(innerOverflow, { timeout: 60_000 }).toBeGreaterThan(60);
+  await expect.poll(innerOverflow, { timeout: 60_000 }).toBeGreaterThan(120);
   await expect.poll(() => distanceFromBottom(page)).toBeLessThan(4);
   // Ensure inner thinking viewport actively tracks the latest streamed output near the bottom.
   await expect
@@ -144,26 +142,33 @@ test("wheeling inside the streaming thinking block does not drop auto-stick or h
   expect(before.jumpButton).toBe(false);
   expect(before.innerScrollTop).toBeGreaterThan(0);
 
-  // Scroll up inside the block (reading earlier reasoning), then keep going past its top edge.
+  // A tick consumed by the thinking block only scrolls that block; the chat keeps following.
   const inner = page.locator(".dsh-thinking-scroll");
   await inner.hover();
-  await page.mouse.wheel(0, -120);
+  await page.mouse.wheel(0, -80);
   await page.waitForTimeout(300);
-  await page.mouse.wheel(0, -600);
-  await page.waitForTimeout(300);
-  const afterWheel = await readyGeometry();
-  expect(afterWheel.innerScrollTop).toBe(0);
-  expect(afterWheel.jumpButton).toBe(false);
+  const afterInnerWheel = await readyGeometry();
+  expect(afterInnerWheel.innerScrollTop).toBeLessThan(before.innerScrollTop);
+  expect(afterInnerWheel.jumpButton).toBe(false);
   expect(await distanceFromBottom(page)).toBeLessThan(4);
+  expect(afterInnerWheel.thinkingBottom).toBeLessThan(afterInnerWheel.composerTop);
 
-  // More reasoning keeps streaming: the chat must keep following, with the block fully above
-  // the composer instead of growing underneath it.
-  await page.waitForTimeout(3000);
-  const later = await readyGeometry();
-  expect(later.jumpButton).toBe(false);
-  expect(await distanceFromBottom(page)).toBeLessThan(4);
-  expect(later.thinkingBottom).toBeLessThan(later.composerTop);
-  await page.screenshot({ path: "test-results/thinking-above-composer.png" });
+  // Once the nested scroll reaches its top, further wheel ticks chain to the conversation
+  // instead of being trapped, releasing auto-stick so older prose can be read.
+  for (let i = 0; i < 12; i++) {
+    await page.mouse.wheel(0, -350);
+    await page.waitForTimeout(120);
+  }
+  await expect.poll(() => distanceFromBottom(page), { timeout: 5_000 }).toBeGreaterThan(200);
+  const scrolled = await scrollMetrics(page);
+  expect((await readyGeometry()).innerScrollTop).toBe(0);
+  await expect(page.getByRole("button", { name: /^(回到底部|Scroll to bottom)$/i })).toBeVisible();
+
+  // More reasoning keeps streaming: the reader's position in older prose must hold.
+  await page.waitForTimeout(1500);
+  const later = await scrollMetrics(page);
+  expect(later.scrollTop).toBeLessThanOrEqual(scrolled.scrollTop + 4);
+  expect(later.distanceFromBottom).toBeGreaterThan(scrolled.distanceFromBottom - 64);
 
   await waitForRunsToFinish(page);
 });
@@ -1784,11 +1789,24 @@ test("stalled model shows the wait hint only after a long silence and clears on 
   await expect(hint).toHaveCount(0, { timeout: 15_000 });
 });
 
-test("timeline dock stays out of chat while the tasks view keeps the timeline panel", async ({ page }) => {
+test("restores the timeline dock card above the goal card while the tasks view keeps the timeline panel", async ({ page }) => {
   await open(page, "scenario=session&theme=dark&dock=both");
-  await expect(page.locator('[data-composer-context-tray="true"]')).toBeHidden();
+  const tray = page.locator('[data-composer-context-tray="true"]');
+  await expect(tray).toBeHidden();
+  await setTimelineDockHeight(page, 40);
+  await expect(tray).toBeVisible();
   await expect(page.locator('[data-goal-bar="true"]')).toBeVisible();
-  await expect(page.getByRole("progressbar", { name: "进度", exact: true })).toHaveCount(0);
+  const order = await page.evaluate(() => {
+    const trayEl = document.querySelector<HTMLElement>('[data-composer-context-tray="true"]');
+    const goalEl = document.querySelector<HTMLElement>('[data-goal-bar="true"]');
+    if (!trayEl || !goalEl) return null;
+    return {
+      trayBottom: Math.round(trayEl.getBoundingClientRect().bottom),
+      goalTop: Math.round(goalEl.getBoundingClientRect().top),
+    };
+  });
+  expect(order).not.toBeNull();
+  expect(order!.trayBottom).toBeLessThanOrEqual(order!.goalTop);
 
   await openMainView(page, "任务");
   await expect(page.getByRole("region", { name: "Timeline", exact: true })).toBeVisible();

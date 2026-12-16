@@ -680,9 +680,8 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     const el = e.currentTarget;
     if (el.scrollHeight <= el.clientHeight) return;
     // A wheel tick that a nested scroller can consume (streaming thinking area, code blocks,
-    // tool output) scrolls that element only: overscroll containment keeps the chat still.
-    // Releasing auto-stick here would leave the chat parked while new content keeps growing
-    // underneath the composer, so only a tick aimed at the conversation itself counts.
+    // tool output) scrolls that element only. Keep auto-stick for that tick; once the nested
+    // scroll reaches its edge, the next tick targets the conversation and releases it.
     if (wheelTargetsNestedScroller(e.target, el, e.deltaY)) return;
     if (e.deltaY > 0) {
       reclaimIdleBottomSpacer(el, true);
@@ -1735,7 +1734,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
             </div>
             <div
               data-composer-context-tray="true"
-              className="mb-2 overflow-hidden rounded-[14px] border-[0.5px] border-bd-strong bg-elevated/95 divide-y divide-bd-subtle/75 dsw-shadow-card transition-opacity duration-300 empty:hidden [&:has(>*:only-child[data-fading='true'])]:opacity-0"
+              className="mb-2 overflow-hidden rounded-[14px] border-[0.5px] border-bd-strong bg-elevated/95 divide-y divide-bd-subtle/75 dsw-shadow-card transition-opacity duration-300 [&:has(>[data-plugin-panels-collapsed='true'])]:hidden empty:hidden [&:has(>*:only-child[data-fading='true'])]:opacity-0"
             >
               <PluginPanels
                 placement="chat-dock"

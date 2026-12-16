@@ -101,6 +101,7 @@ export const BUILTIN_PLUGINS: PluginInfo[] = [
     enabled: true,
     panels: [
       { id: "timeline", title: "Timeline", actions: [], placement: "tasks", ui: "ui.html" },
+      { id: "dock", title: "Task dock", actions: [], placement: "chat-dock", ui: "ui.html" },
       { id: "settings", title: "Timeline settings", actions: [], placement: "settings", ui: "ui.html" },
     ],
   },
@@ -162,7 +163,7 @@ export function mergeBuiltinPlugins(inventory: PluginInfo[]): PluginInfo[] {
     if (!canonical) return plugin;
     if (!plugin.isBuiltin) return { ...plugin, legacyBuiltinIdConflict: true };
     // Built-in UI panels are host-owned: ignore stale manifest panels returned by an
-    // older backend (such as the removed chat-dock dock) until it refreshes its copy.
+    // older backend until it refreshes its copy.
     if (!canonical.panels) return plugin;
     return { ...plugin, panels: canonical.panels };
   });

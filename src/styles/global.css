@@ -3938,11 +3938,6 @@ html[data-composer-resizing="true"] *::after {
   border-color: color-mix(in srgb, var(--ui-text-primary) 16%, transparent);
 }
 
-.pragent-metrics-trigger:hover .pragent-ctx-chip,
-.pragent-metrics-trigger:focus-visible .pragent-ctx-chip {
-  border-color: color-mix(in srgb, var(--ui-accent) 40%, var(--ui-border-strong));
-}
-
 @keyframes pragent-tube-bubble-rise {
   0% {
     transform: translateY(0);
