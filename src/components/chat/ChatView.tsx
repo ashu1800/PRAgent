@@ -61,6 +61,7 @@ import { ProcessActionIcon } from "@/components/tools/ProcessActionIcon";
 import { Composer } from "./Composer";
 import { QueueBanner } from "./QueueBanner";
 import { ActivityRail } from "./ActivityRail";
+import { AuroraWaveBackdrop } from "./AuroraWaveBackdrop";
 import { TurnNavigator } from "./TurnNavigator";
 import { ChatWidthResizeHandles } from "./ChatWidthResizeHandles";
 import { HeroView } from "./HeroView";
@@ -1749,7 +1750,8 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
         </div>
 
         {/* Sticky Docked Composer */}
-        <div ref={footerRef} className="sticky bottom-0 z-30 mt-auto min-w-0 dsw-composer-seat pt-9 pb-3.5">
+        <div ref={footerRef} className="sticky bottom-0 z-30 mt-auto min-w-0 dsw-composer-seat -mx-4 px-4 xl:-ml-3 xl:pl-3 pt-9 pb-3.5">
+          <AuroraWaveBackdrop />
           <div className="relative mx-auto w-full min-w-0 max-w-[var(--dsh-composer-card-max-width)]">
             <ScrollToBottomPill visible={hasTailBelow} isRunning={isRunningInSession} onClick={scrollToBottom} />
             <div className="pointer-events-none absolute bottom-full left-0 right-0 z-10 mb-1.5 flex justify-center">

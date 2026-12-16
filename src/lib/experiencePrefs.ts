@@ -5,7 +5,7 @@
  * existing Tauri UiPreferences serialization.
  */
 
-export type PalettePreset = "claude" | "deepseek" | "parchment" | "forest" | "dusk" | "rose";
+export type PalettePreset = "aurora" | "claude" | "deepseek" | "forest" | "dusk" | "rose";
 export type HomeLayoutMode = "classic" | "studio";
 export type ProcessLayoutMode = "column" | "flat";
 export type CollapseTimingMode = "immediate" | "next-input";
@@ -47,7 +47,7 @@ export interface ExperiencePrefs {
 }
 
 export const DEFAULT_EXPERIENCE_PREFS: ExperiencePrefs = {
-  palettePreset: "claude",
+  palettePreset: "aurora",
   homeLayout: "classic",
   homeRipple: true,
   processLayout: "column",
@@ -67,7 +67,7 @@ export const DEFAULT_EXPERIENCE_PREFS: ExperiencePrefs = {
 
 const STORAGE_KEY = "pragent-experience-prefs-v1";
 
-const VALID_PALETTES = new Set<PalettePreset>(["claude", "deepseek", "parchment", "forest", "dusk", "rose"]);
+const VALID_PALETTES = new Set<PalettePreset>(["aurora", "claude", "deepseek", "forest", "dusk", "rose"]);
 const VALID_HOME_LAYOUTS = new Set<HomeLayoutMode>(["classic", "studio"]);
 const VALID_PROCESS_LAYOUTS = new Set<ProcessLayoutMode>(["column", "flat"]);
 const VALID_COLLAPSE_TIMINGS = new Set<CollapseTimingMode>(["immediate", "next-input"]);
@@ -77,9 +77,10 @@ const VALID_PROSE_FONTS = new Set<ProseFontMode>(["auto", "serif", "sans"]);
 export function sanitizeExperiencePrefs(raw: unknown): ExperiencePrefs {
   if (!raw || typeof raw !== "object") return { ...DEFAULT_EXPERIENCE_PREFS };
   const obj = raw as Record<string, unknown>;
+  const migratedPalette = obj.palettePreset === "parchment" ? "aurora" : obj.palettePreset;
   return {
-    palettePreset: VALID_PALETTES.has(obj.palettePreset as PalettePreset)
-      ? (obj.palettePreset as PalettePreset)
+    palettePreset: VALID_PALETTES.has(migratedPalette as PalettePreset)
+      ? (migratedPalette as PalettePreset)
       : DEFAULT_EXPERIENCE_PREFS.palettePreset,
     homeLayout: VALID_HOME_LAYOUTS.has(obj.homeLayout as HomeLayoutMode)
       ? (obj.homeLayout as HomeLayoutMode)

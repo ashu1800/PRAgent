@@ -182,21 +182,31 @@ const PaletteWaitLoader: React.FC<{ palettePreset: PalettePreset }> = ({ palette
     );
   }
 
-  if (palettePreset === "parchment") {
+  if (palettePreset === "aurora") {
     return (
       <svg aria-hidden="true" viewBox="0 0 16 16" className="h-3.5 w-3.5 shrink-0 text-accent">
-        <path
-          d="M4.5 2.5h7M4.5 13.5h7M5.2 2.7c0 2.7 2.8 4.2 2.8 5.3s-2.8 2.6-2.8 5.3M10.8 2.7c0 2.7-2.8 4.2-2.8 5.3s2.8 2.6 2.8 5.3"
+        <circle
+          cx="8"
+          cy="8"
+          r="5.2"
           fill="none"
           stroke="currentColor"
           strokeWidth="1.2"
+          opacity="0.32"
+        />
+        <path
+          d="M8 2.8a5.2 5.2 0 0 1 5.2 5.2"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.35"
           strokeLinecap="round"
-          opacity="0.88"
+          className={reduced ? "" : "pragent-wait-orbit-spin"}
+          style={{ transformOrigin: "8px 8px" }}
         />
         <circle
           cx="8"
           cy="8"
-          r="1.35"
+          r="1.5"
           fill="currentColor"
           className={reduced ? "" : "pragent-wait-pulse"}
         />

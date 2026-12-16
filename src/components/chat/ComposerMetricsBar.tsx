@@ -284,7 +284,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
     const renderCapsuleBody = (mode: MetricsLayout) => (
       <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
         {hasMetrics && (mode === "full" || mode === "compact") && (
-          <span className="dsw-metric-tokens inline-flex items-center gap-1 pl-1.5 font-mono tabular-nums text-tx-primary">
+          <span className="dsw-metric-tokens inline-flex items-center gap-1 font-mono tabular-nums text-tx-primary">
             <span className="font-semibold">{totalTokensLabel}</span>
           </span>
         )}
@@ -300,19 +300,18 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
         {hasMetrics && (mode === "full" || mode === "compact") && (
           <>
             <span className="text-tx-muted/60" aria-hidden="true">·</span>
-            <span
-              className={`dsw-metric-cache inline-flex items-center gap-1 tabular-nums text-tx-secondary ${
-                contextStats ? "pr-0.5" : "pr-1.5"
-              }`}
-            >
+            <span className="dsw-metric-cache inline-flex items-center gap-1 tabular-nums text-tx-secondary">
               <span>{t("composer.cachePrefix").trim()}</span>
               <span className="font-mono font-semibold text-tx-primary">{cacheTurnStr}%</span>
             </span>
           </>
         )}
+        {hasMetrics && (mode === "full" || mode === "compact") && contextStats && (
+          <span className="text-tx-muted/60" aria-hidden="true">·</span>
+        )}
         {renderRingChip()}
         {!contextStats && mode === "ctx" && (
-          <span className="px-1.5 font-mono font-semibold tabular-nums text-tx-primary">
+          <span className="font-mono font-semibold tabular-nums text-tx-primary">
             {totalTokensLabel}
           </span>
         )}
@@ -402,7 +401,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
             onMouseEnter={popover.show}
             onMouseLeave={popover.scheduleHide}
             onClick={(e) => e.stopPropagation()}
-            className="pragent-animate-popover absolute bottom-full left-1/2 z-40 mb-2.5 flex w-[448px] -translate-x-1/2 max-w-[calc(100vw-2rem)] overflow-hidden rounded-[calc(var(--ui-radius-popover)+4px)] border-[0.5px] border-bd-strong bg-elevated text-[11.5px] leading-5 dsw-shadow-popover"
+            className="pragent-animate-popover absolute bottom-full left-1/2 z-40 mb-2.5 flex w-[472px] -translate-x-1/2 max-w-[calc(100vw-2rem)] overflow-hidden rounded-[var(--ui-radius-composer)] border-[0.5px] border-bd-strong bg-elevated text-[11.5px] leading-5 dsw-shadow-popover"
           >
             {/* Left test-tube gauge column */}
             {contextStats && (
@@ -556,7 +555,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
                       </span>
                     )}
                   </div>
-                  <span className="shrink-0 rounded-full bg-success-bg px-2 py-[1px] font-mono text-[10px] font-medium text-success tabular-nums">
+                  <span className="shrink-0 rounded-full border-[0.5px] border-accent-border bg-accent-subtle px-2 py-[1px] font-mono text-[10px] font-medium text-accent-ink tabular-nums">
                     {t("stats.composer.avgCache", {
                       pct: formatCacheHitRate(metrics.avgCachePct),
                     })}
@@ -572,7 +571,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
                   </div>
                   <div className="flex items-center justify-between gap-2">
                     <span className="truncate">{t("chat.usage.cacheRead")}</span>
-                    <span className="font-mono tabular-nums text-success">
+                    <span className="font-mono tabular-nums text-accent-ink">
                       {formatContextTokens(metrics.totalCacheRead)}
                     </span>
                   </div>

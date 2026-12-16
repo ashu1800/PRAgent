@@ -64,11 +64,11 @@ const PaletteThinkingGlyph: React.FC<{
       </svg>
     );
   }
-  if (palettePreset === "parchment") {
+  if (palettePreset === "aurora") {
     return (
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.35} strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
-        <path d="M12.5 2.5C9 2.5 6.3 5 5.4 8.3l-.9 3.2 3.2-.9C11 9.7 13.5 7 13.5 3.5l-1-1Z" />
-        <path d="M4.5 11.5 2.5 13.5M7.2 8.8l1.6-1.6" />
+        <path d="M8 2.2c.55 2.75 1.85 4.05 4.6 4.6-2.75.55-4.05 1.85-4.6 4.6-.55-2.75-1.85-4.05-4.6-4.6 2.75-.55 4.05-1.85 4.6-4.6Z" />
+        <path d="M12.6 11.4v2.2M11.5 12.5h2.2" />
       </svg>
     );
   }

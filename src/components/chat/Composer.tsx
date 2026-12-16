@@ -771,10 +771,12 @@ export const Composer: React.FC<ComposerProps> = ({
             onClick={() => {
               void abortRun().catch((err) => flashNotice(String(err), true));
             }}
-            className="grid h-7 w-7 place-items-center rounded-[var(--ui-radius-pill)] bg-tx-primary text-canvas shadow-[0_1px_2px_rgba(0,0,0,0.12)] transition-[opacity,transform] hover:opacity-90 active:scale-[0.96] cursor-pointer"
+            className="pragent-stop-btn grid h-7 w-7 shrink-0 cursor-pointer place-items-center rounded-full active:scale-[0.95]"
             aria-label={t("composer.stop")}
           >
-            <span className="block h-2.5 w-2.5 rounded-[2px] bg-current" />
+            <span aria-hidden="true" className="pragent-stop-ring" />
+            <span aria-hidden="true" className="pragent-stop-core" />
+            <span aria-hidden="true" className="pragent-stop-glyph" />
           </button>
         </Tooltip>
       ) : (
@@ -795,17 +797,17 @@ export const Composer: React.FC<ComposerProps> = ({
               e.stopPropagation();
               void handleSubmit();
             }}
-            className={`grid h-7 w-7 place-items-center rounded-[var(--ui-radius-pill)] transition-[background-color,color,transform,box-shadow] ${
+            className={`grid h-7 w-7 shrink-0 place-items-center rounded-full transition-[background-color,color,opacity,transform,box-shadow] ${
               hasDraft && cwd
-                ? "pragent-send-btn bg-accent text-white shadow-[0_1px_2px_rgba(0,0,0,0.14)] hover:bg-accent-hover active:scale-[0.96] cursor-pointer"
-                : "bg-hover-solid/90 text-tx-muted/75 cursor-default"
+                ? "pragent-send-btn active:scale-[0.95] cursor-pointer"
+                : "pragent-send-btn-idle cursor-default"
             }`}
             aria-label={t("composer.sendTip")}
           >
             {isRunning ? (
-              <FastForward className="w-3.5 h-3.5" />
+              <FastForward className="w-3.5 h-3.5" strokeWidth={2.1} />
             ) : (
-              <ArrowUp className="w-4 h-4" strokeWidth={2} />
+              <ArrowUp className="w-[15px] h-[15px]" strokeWidth={2.2} />
             )}
           </button>
         </Tooltip>

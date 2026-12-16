@@ -22,8 +22,13 @@ interface Activity {
 const ITEM_HEIGHT = 44;
 const statusMark = {
   running: "rounded-full bg-success",
-  waiting: "rounded-full border-2 border-warning bg-elevated",
-  stopping: "rounded-xs bg-warning",
+  waiting: "rounded-full border-[1.5px] border-warning bg-[var(--activity-tab-bg)]",
+  stopping: "rounded-[2px] bg-warning",
+};
+const inlineStatusMark = {
+  running: "rounded-full bg-success",
+  waiting: "rounded-full border-[1.5px] border-warning bg-transparent",
+  stopping: "rounded-[1.5px] bg-warning",
 };
 
 export const ActivityRail = memo(function ActivityRail({ sessionId, running }: {
@@ -150,7 +155,8 @@ export const ActivityRail = memo(function ActivityRail({ sessionId, running }: {
       >
         {items.map((item) => {
           const expanded = item === active;
-          const Icon = item.subagent ? Bot : Terminal;
+          const isSubagent = Boolean(item.subagent);
+          const Icon = isSubagent ? Bot : Terminal;
           return (
             <Tooltip
               key={item.id}
@@ -167,12 +173,25 @@ export const ActivityRail = memo(function ActivityRail({ sessionId, running }: {
                 aria-controls={expanded ? dialogId : undefined}
                 onClick={() => setOpenId(expanded ? null : item.id)}
                 style={{ height: ITEM_HEIGHT }}
-                className="group flex w-[44px] snap-start cursor-pointer items-center justify-end rounded-l-full focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+                className="pragent-activity-trigger group flex w-[44px] snap-start cursor-pointer items-center justify-end rounded-l-full focus-visible:outline-none"
               >
-                <span className="flex h-[36px] w-[40px] items-center rounded-l-full border border-r-0 border-bd-subtle bg-elevated pl-[3px] shadow-md transition-colors group-hover:border-bd-strong group-aria-expanded:border-accent group-aria-expanded:bg-accent-subtle">
-                  <span className={`relative grid size-[28px] place-items-center rounded-full ${item.subagent ? "bg-brand text-brand-fg" : "bg-tx-primary text-canvas"}`}>
-                    <Icon className="size-[17px]" aria-hidden="true" />
-                    <span aria-hidden="true" className={`absolute right-0 bottom-0 size-2 ring-2 ring-elevated ${statusMark[item.status]}`} />
+                <span
+                  data-kind={isSubagent ? "subagent" : "process"}
+                  className="pragent-activity-tab"
+                >
+                  <span
+                    data-kind={isSubagent ? "subagent" : "process"}
+                    className="pragent-activity-badge"
+                  >
+                    <Icon
+                      className={isSubagent ? "size-[15px]" : "size-[14px]"}
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
+                    <span
+                      aria-hidden="true"
+                      className={`absolute -right-[1px] -bottom-[1px] size-[7px] ring-[1.5px] ring-[var(--activity-tab-bg)] transition-shadow duration-150 ${statusMark[item.status]}`}
+                    />
                   </span>
                 </span>
               </button>
@@ -190,35 +209,57 @@ export const ActivityRail = memo(function ActivityRail({ sessionId, running }: {
             id={dialogId}
             tabIndex={-1}
             aria-label={`${kind(active)}: ${active.name}`}
-            className="pragent-animate-popover pointer-events-auto max-h-full shrink-0 overflow-y-auto overscroll-contain rounded-xl border border-bd-strong bg-elevated p-3 text-xs text-tx-primary outline-none dsw-shadow-popover"
+            className="pragent-animate-popover pointer-events-auto max-h-full shrink-0 overflow-y-auto overscroll-contain rounded-[calc(var(--ui-radius-popover)+4px)] border-[0.5px] border-bd-strong bg-elevated p-3 text-xs text-tx-primary outline-none dsw-shadow-popover"
           >
-            <div className="flex items-center gap-2 text-[11px] text-tx-secondary">
-              <span className="font-medium">{kind(active)}</span>
-              <span className={`mr-auto ${active.status === "running" ? "text-success" : "text-warning"}`}>
+            <div className="flex items-center gap-1.5 text-[11px] text-tx-secondary">
+              <span
+                data-kind={sub ? "subagent" : "process"}
+                className="pragent-activity-kind-pill"
+              >
+                {sub ? (
+                  <Bot className="size-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                ) : (
+                  <Terminal className="size-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                )}
+                <span>{kind(active)}</span>
+              </span>
+              <span
+                className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-1.5 py-[1px] text-[10px] font-medium leading-4 ${
+                  active.status === "running"
+                    ? "bg-success-bg text-success"
+                    : "bg-warning-bg text-warning"
+                }`}
+              >
+                <span aria-hidden="true" className={`size-1.5 shrink-0 ${inlineStatusMark[active.status]}`} />
                 {status(active)}
               </span>
-              <LiveElapsedDuration startedAt={active.startedAt} active className="font-mono tabular-nums" />
+              <LiveElapsedDuration
+                startedAt={active.startedAt}
+                active
+                className="pragent-composer-chip ml-auto shrink-0"
+              />
               <button
                 type="button"
                 aria-label={t("chat.dismiss")}
                 onClick={close}
-                className="-mr-1 grid size-6 cursor-pointer place-items-center rounded-md hover:bg-hover focus-visible:outline-accent"
+                className="-mr-1 grid size-6 shrink-0 cursor-pointer place-items-center rounded-full text-tx-tertiary transition-colors hover:bg-hover hover:text-tx-primary focus-visible:outline-accent"
               >
                 <X className="size-3.5" aria-hidden="true" />
               </button>
             </div>
-            <div className={`mt-1 whitespace-pre-wrap wrap-anywhere ${sub ? "font-semibold" : "font-mono"}`}>{active.name}</div>
-            {sub && sub.label !== sub.name && <p className="mt-1 wrap-anywhere text-tx-secondary">{sub.label}</p>}
-            <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-tx-secondary empty:hidden">
+            <div className={`mt-2 whitespace-pre-wrap wrap-anywhere text-[12px] leading-snug ${sub ? "font-semibold" : "font-mono"}`}>{active.name}</div>
+            {sub && sub.label !== sub.name && <p className="mt-1 wrap-anywhere text-[11px] text-tx-secondary">{sub.label}</p>}
+            <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-tx-secondary empty:hidden">
               {active.detail && <span className="wrap-anywhere">{active.detail}</span>}
               {sub && (
                 <button
                   type="button"
+                  data-tone="accent"
                   onClick={() => {
                     close();
                     openInspector(sub.rootSessionId, sub.childId);
                   }}
-                  className="flex shrink-0 cursor-pointer items-center gap-1 rounded-md bg-accent-subtle px-2 py-1 font-medium text-accent-ink hover:bg-accent-tint focus-visible:outline-accent"
+                  className="pragent-composer-pill inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 px-2.5 text-[11px] font-medium focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
                 >
                   {t("tool.subagent.inspect")}
                   <ArrowUpRight className="size-3" aria-hidden="true" />

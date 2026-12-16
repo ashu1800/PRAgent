@@ -1,6 +1,6 @@
 /*
  * Design tokens aligned 1:1 with DeepSeek Harness + dsh-claude-style (docs/STYLE.md).
- * Six built-in palette cards (claude default, deepseek, parchment, forest, dusk, rose),
+ * Six built-in palette cards (aurora default, claude, deepseek, forest, dusk, rose),
  * dual light/dark canvases, semantic context/diff tones, and unified motion tokens.
  * Legacy --dsw-* names alias to --ui-* at the bottom of this file.
  */
@@ -16,8 +16,9 @@
   --ui-control-h-sm: 28px;
   --ui-control-h-xs: 24px;
   --ui-radius: 10px;
-  --ui-radius-composer: 22px;
-  --ui-radius-hero-composer: 26px;
+  --ui-radius-composer: 10px;
+  --ui-radius-hero-composer: 12px;
+  --ui-radius-user-bubble: 22px;
   --ui-radius-card: 10px;
   --ui-radius-dialog: 16px;
   --ui-radius-popover: 12px;
@@ -506,156 +507,156 @@
 }
 
 /* =========================================================
- * Palette: Parchment (羊皮纸)
+ * Palette: Aurora Glass (极光磨砂)
  * ========================================================= */
-[data-theme="light"][data-palette="parchment"] {
-  --ui-accent: #b5673a;
-  --ui-accent-hover: #a15425;
-  --ui-accent-subtle: rgba(181, 103, 58, 0.14);
-  --ui-accent-border: rgba(181, 103, 58, 0.28);
-  --ui-accent-tint: #f4dfd4;
-  --ui-accent-ink: #9c542a;
-  --ui-brand: #b5673a;
-  --ui-brand-fg: #f7f1e3;
-  --ui-bg-sidebar: #efe7d6;
-  --ui-bg-canvas: #f8f3e7;
-  --ui-bg-surface: #f2ebdc;
-  --ui-bg-elevated: #fdfaf2;
-  --ui-bg-composer: #fdfaf2;
-  --ui-bg-popover: #fdfaf2;
-  --ui-bg-selector: #f6f0e2;
-  --ui-bg-user-bubble: #ebe5d5;
-  --ui-bg-hover: rgba(3, 1, 0, 0.08);
-  --ui-bg-hover-solid: #ece6d8;
-  --ui-bg-active: rgba(208, 121, 68, 0.26);
-  --ui-bg-code: #f3ecde;
-  --ui-bg-card: #f7f1e3;
-  --ui-chip: #f1ebdd;
-  --ui-table-head: #ece6d8;
-  --ui-text-primary: #100c04;
-  --ui-text-secondary: #665e4c;
-  --ui-text-tertiary: #867d6a;
-  --ui-text-muted: #a7a08e;
-  --ui-border-subtle: #e1dbcd;
-  --ui-border-strong: #d7d1c3;
-  --ui-border-divider: rgba(16, 12, 4, 0.05);
-  --ui-border-l3: #c8c2b5;
-  --dsh-claude-link: #8f4a1c;
-  --dsh-claude-link-underline: rgba(143, 74, 28, 0.6);
-  --dsh-claude-link-hover: #824117;
-  --dsh-claude-inline-code-bg: rgba(3, 1, 0, 0.05);
-  --dsh-claude-inline-code-fg: #2a241c;
-  --dsh-claude-logo-ink: #100c04;
-  --dsh-claude-shimmer: #100c04;
-  --ui-diff-add-bg: rgba(47, 111, 68, 0.11);
-  --ui-diff-add-text: #2f6f44;
-  --ui-diff-del-bg: rgba(168, 56, 43, 0.11);
-  --ui-diff-del-text: #a8382b;
-  --dsh-claude-context-messages: #3f5c8a;
-  --dsh-claude-context-assistant: #7c5238;
-  --dsh-claude-context-tool-call: #8a4b68;
-  --dsh-claude-context-tool-result: #2e756e;
-  --dsh-claude-context-tools: #b5673a;
-  --dsh-claude-context-attachment: #4c733d;
-  --dsh-claude-context-system: #a8761d;
-  --dsh-claude-context-fixed: #867d6a;
-  --ui-scrollbar: rgba(205, 199, 186, 0.9);
-  --ui-scrollbar-hover: rgba(130, 125, 113, 0.8);
-  --ui-term-bg: #f7f1e3;
-  --ui-term-fg: #100c04;
-  --ui-term-cursor: #b5673a;
-  --ui-term-selection: rgba(181, 103, 58, 0.24);
-  --ui-term-black: #2b2116;
-  --ui-term-red: #9e3124;
-  --ui-term-green: #2c663f;
-  --ui-term-yellow: #966114;
-  --ui-term-blue: #2f557d;
-  --ui-term-magenta: #7d3e5e;
-  --ui-term-cyan: #24665f;
-  --ui-term-white: #6e6350;
-  --ui-term-bright-black: #7a6f5d;
-  --ui-term-bright-red: #b83d2e;
-  --ui-term-bright-green: #387a4e;
-  --ui-term-bright-yellow: #b07419;
-  --ui-term-bright-blue: #3f6b99;
-  --ui-term-bright-magenta: #964e73;
-  --ui-term-bright-cyan: #2f7d75;
-  --ui-term-bright-white: #100c04;
+[data-theme="light"][data-palette="aurora"] {
+  --ui-accent: #3f63e0;
+  --ui-accent-hover: #3354cf;
+  --ui-accent-subtle: rgba(76, 110, 245, 0.11);
+  --ui-accent-border: rgba(76, 110, 245, 0.24);
+  --ui-accent-tint: #e3e9ff;
+  --ui-accent-ink: #2f4ec0;
+  --ui-brand: #3f63e0;
+  --ui-brand-fg: #ffffff;
+  --ui-bg-sidebar: #f5f7fb;
+  --ui-bg-canvas: #ffffff;
+  --ui-bg-surface: #f3f5fa;
+  --ui-bg-elevated: #ffffff;
+  --ui-bg-composer: #ffffff;
+  --ui-bg-popover: #ffffff;
+  --ui-bg-selector: #fafbfe;
+  --ui-bg-user-bubble: #f4f6fc;
+  --ui-bg-hover: rgba(23, 26, 33, 0.055);
+  --ui-bg-hover-solid: #eef1f7;
+  --ui-bg-active: rgba(76, 110, 245, 0.14);
+  --ui-bg-code: #f5f7fc;
+  --ui-bg-card: #fcfdff;
+  --ui-chip: #f2f4f9;
+  --ui-table-head: #f4f6fb;
+  --ui-text-primary: #171a21;
+  --ui-text-secondary: #535b6b;
+  --ui-text-tertiary: #6d7688;
+  --ui-text-muted: #8690a3;
+  --ui-border-subtle: rgba(23, 26, 33, 0.08);
+  --ui-border-strong: rgba(23, 26, 33, 0.14);
+  --ui-border-divider: rgba(23, 26, 33, 0.055);
+  --ui-border-l3: rgba(23, 26, 33, 0.22);
+  --dsh-claude-link: #3354cf;
+  --dsh-claude-link-underline: rgba(51, 84, 207, 0.45);
+  --dsh-claude-link-hover: #2540a8;
+  --dsh-claude-inline-code-bg: rgba(76, 110, 245, 0.07);
+  --dsh-claude-inline-code-fg: #1e2940;
+  --dsh-claude-logo-ink: #3f63e0;
+  --dsh-claude-shimmer: #171a21;
+  --ui-diff-add-bg: rgba(16, 163, 108, 0.10);
+  --ui-diff-add-text: #0f7d54;
+  --ui-diff-del-bg: rgba(220, 56, 85, 0.09);
+  --ui-diff-del-text: #c42b47;
+  --dsh-claude-context-messages: #4c6ef5;
+  --dsh-claude-context-assistant: #7c6cf0;
+  --dsh-claude-context-tool-call: #b565c7;
+  --dsh-claude-context-tool-result: #0f9fb8;
+  --dsh-claude-context-tools: #ea8859;
+  --dsh-claude-context-attachment: #19a374;
+  --dsh-claude-context-system: #cf8a1d;
+  --dsh-claude-context-fixed: #6d7688;
+  --ui-scrollbar: rgba(182, 190, 207, 0.85);
+  --ui-scrollbar-hover: rgba(124, 134, 156, 0.85);
+  --ui-term-bg: #fafbfe;
+  --ui-term-fg: #171a21;
+  --ui-term-cursor: #3f63e0;
+  --ui-term-selection: rgba(76, 110, 245, 0.18);
+  --ui-term-black: #1e2430;
+  --ui-term-red: #c42b47;
+  --ui-term-green: #0f7d54;
+  --ui-term-yellow: #a86b0d;
+  --ui-term-blue: #3354cf;
+  --ui-term-magenta: #8c46b8;
+  --ui-term-cyan: #0f7d94;
+  --ui-term-white: #5d6678;
+  --ui-term-bright-black: #6e788c;
+  --ui-term-bright-red: #dc3f5b;
+  --ui-term-bright-green: #169967;
+  --ui-term-bright-yellow: #c27e14;
+  --ui-term-bright-blue: #4c6ef5;
+  --ui-term-bright-magenta: #a55dd1;
+  --ui-term-bright-cyan: #1694ad;
+  --ui-term-bright-white: #171a21;
 }
 
-[data-theme="dark"][data-palette="parchment"] {
-  --ui-accent: #b5673a;
-  --ui-accent-hover: #c78055;
-  --ui-accent-subtle: rgba(181, 103, 58, 0.18);
-  --ui-accent-border: rgba(181, 103, 58, 0.35);
-  --ui-accent-tint: #462716;
-  --ui-accent-ink: #c78d6e;
-  --ui-brand: #b5673a;
-  --ui-brand-fg: #fffdf7;
-  --ui-bg-sidebar: #181614;
-  --ui-bg-canvas: #201d1a;
-  --ui-bg-surface: #26231f;
-  --ui-bg-elevated: #2d2924;
-  --ui-bg-composer: #171511;
-  --ui-bg-popover: #2d2925;
-  --ui-bg-selector: #36332f;
-  --ui-bg-user-bubble: rgba(255, 255, 250, 0.06);
-  --ui-bg-hover: rgba(255, 255, 250, 0.08);
-  --ui-bg-hover-solid: #36332f;
-  --ui-bg-active: rgba(181, 103, 58, 0.3);
-  --ui-bg-code: #26221e;
-  --ui-bg-card: #282420;
-  --ui-chip: #36332f;
-  --ui-table-head: #2d2925;
-  --ui-text-primary: #fffef9;
-  --ui-text-secondary: #bcbaae;
-  --ui-text-tertiary: #99978a;
-  --ui-text-muted: #747267;
-  --ui-border-subtle: rgba(255, 255, 250, 0.09);
-  --ui-border-strong: rgba(255, 255, 250, 0.18);
-  --ui-border-divider: rgba(255, 255, 250, 0.06);
-  --ui-border-l3: rgba(255, 255, 250, 0.3);
-  --dsh-claude-link: #e3a676;
-  --dsh-claude-link-underline: rgba(227, 166, 118, 0.6);
-  --dsh-claude-link-hover: #e4a98a;
-  --dsh-claude-inline-code-bg: rgba(255, 255, 250, 0.05);
-  --dsh-claude-inline-code-fg: #f3ecdf;
-  --dsh-claude-logo-ink: #fffef9;
-  --dsh-claude-shimmer: #fffef9;
-  --ui-diff-add-bg: rgba(126, 196, 149, 0.15);
-  --ui-diff-add-text: #7ec495;
-  --ui-diff-del-bg: rgba(240, 139, 125, 0.16);
-  --ui-diff-del-text: #f08b7d;
-  --dsh-claude-context-messages: #7aa0d6;
-  --dsh-claude-context-assistant: #d69369;
-  --dsh-claude-context-tool-call: #cc80a1;
-  --dsh-claude-context-tool-result: #5ab3a8;
-  --dsh-claude-context-tools: #e3915d;
-  --dsh-claude-context-attachment: #87bc76;
-  --dsh-claude-context-system: #d9a441;
-  --dsh-claude-context-fixed: #99978a;
-  --ui-scrollbar: rgba(64, 63, 59, 0.9);
-  --ui-scrollbar-hover: rgba(115, 114, 109, 0.9);
-  --ui-term-bg: #1d1a16;
-  --ui-term-fg: #fffef9;
-  --ui-term-cursor: #b5673a;
-  --ui-term-selection: rgba(181, 103, 58, 0.3);
-  --ui-term-black: #28231d;
-  --ui-term-red: #ea7867;
-  --ui-term-green: #8fc47a;
-  --ui-term-yellow: #deb154;
-  --ui-term-blue: #7aa0cc;
-  --ui-term-magenta: #cc86a3;
-  --ui-term-cyan: #6db8ab;
-  --ui-term-white: #dfd8c8;
-  --ui-term-bright-black: #7a7265;
-  --ui-term-bright-red: #f59283;
-  --ui-term-bright-green: #a6d991;
-  --ui-term-bright-yellow: #edc46d;
-  --ui-term-bright-blue: #96b8e0;
-  --ui-term-bright-magenta: #de9eb9;
-  --ui-term-bright-cyan: #87cec1;
-  --ui-term-bright-white: #fffef9;
+[data-theme="dark"][data-palette="aurora"] {
+  --ui-accent: #7da2ff;
+  --ui-accent-hover: #9bb8ff;
+  --ui-accent-subtle: rgba(125, 162, 255, 0.14);
+  --ui-accent-border: rgba(125, 162, 255, 0.30);
+  --ui-accent-tint: #1f2842;
+  --ui-accent-ink: #b4c8ff;
+  --ui-brand: #6384fa;
+  --ui-brand-fg: #ffffff;
+  --ui-bg-sidebar: #0b0c10;
+  --ui-bg-canvas: #0f1014;
+  --ui-bg-surface: #16181e;
+  --ui-bg-elevated: #1c1f27;
+  --ui-bg-composer: #14161b;
+  --ui-bg-popover: #1a1d24;
+  --ui-bg-selector: #22252e;
+  --ui-bg-user-bubble: rgba(255, 255, 255, 0.055);
+  --ui-bg-hover: rgba(255, 255, 255, 0.07);
+  --ui-bg-hover-solid: #20232c;
+  --ui-bg-active: rgba(125, 162, 255, 0.18);
+  --ui-bg-code: #14161b;
+  --ui-bg-card: #16181e;
+  --ui-chip: #1e2129;
+  --ui-table-head: #191c23;
+  --ui-text-primary: #eceef4;
+  --ui-text-secondary: #a1a7b8;
+  --ui-text-tertiary: #7e8598;
+  --ui-text-muted: #5e6576;
+  --ui-border-subtle: rgba(255, 255, 255, 0.08);
+  --ui-border-strong: rgba(255, 255, 255, 0.14);
+  --ui-border-divider: rgba(255, 255, 255, 0.055);
+  --ui-border-l3: rgba(255, 255, 255, 0.24);
+  --dsh-claude-link: #8fb0ff;
+  --dsh-claude-link-underline: rgba(143, 176, 255, 0.48);
+  --dsh-claude-link-hover: #b0c7ff;
+  --dsh-claude-inline-code-bg: rgba(255, 255, 255, 0.065);
+  --dsh-claude-inline-code-fg: #e2e8f6;
+  --dsh-claude-logo-ink: #8fb0ff;
+  --dsh-claude-shimmer: #eceef4;
+  --ui-diff-add-bg: rgba(52, 211, 153, 0.13);
+  --ui-diff-add-text: #4ade80;
+  --ui-diff-del-bg: rgba(251, 113, 133, 0.14);
+  --ui-diff-del-text: #fb7185;
+  --dsh-claude-context-messages: #60a5fa;
+  --dsh-claude-context-assistant: #a78bfa;
+  --dsh-claude-context-tool-call: #e879b9;
+  --dsh-claude-context-tool-result: #2dd4bf;
+  --dsh-claude-context-tools: #fb923c;
+  --dsh-claude-context-attachment: #4ade80;
+  --dsh-claude-context-system: #fbbf24;
+  --dsh-claude-context-fixed: #7e8598;
+  --ui-scrollbar: rgba(62, 66, 78, 0.85);
+  --ui-scrollbar-hover: rgba(102, 108, 124, 0.9);
+  --ui-term-bg: #0c0e12;
+  --ui-term-fg: #eceef4;
+  --ui-term-cursor: #7da2ff;
+  --ui-term-selection: rgba(125, 162, 255, 0.24);
+  --ui-term-black: #181a21;
+  --ui-term-red: #f7768e;
+  --ui-term-green: #73daca;
+  --ui-term-yellow: #e0af68;
+  --ui-term-blue: #7aa2f7;
+  --ui-term-magenta: #bb9af7;
+  --ui-term-cyan: #7dcfff;
+  --ui-term-white: #c0caf5;
+  --ui-term-bright-black: #6e7794;
+  --ui-term-bright-red: #ff8ea5;
+  --ui-term-bright-green: #8ee8d8;
+  --ui-term-bright-yellow: #f0c27d;
+  --ui-term-bright-blue: #96b8ff;
+  --ui-term-bright-magenta: #d0b5ff;
+  --ui-term-bright-cyan: #9ddcff;
+  --ui-term-bright-white: #eceef4;
 }
 
 /* =========================================================
@@ -1121,8 +1122,7 @@
 [data-palette="deepseek"] {
   --ui-font-prose: var(--ui-font-sans);
   --ui-radius: 6px;
-  --ui-radius-composer: 14px;
-  --ui-radius-hero-composer: 16px;
+  --ui-radius-user-bubble: 14px;
   --ui-radius-card: 6px;
   --ui-radius-dialog: 10px;
   --ui-radius-popover: 8px;
@@ -1145,38 +1145,36 @@
   --ui-shadow-composer-focus: 0 0 0 1px rgba(77, 107, 254, 0.35), 0 4px 14px rgba(0, 0, 0, 0.4);
 }
 
-[data-palette="parchment"] {
-  --ui-font-prose: var(--ui-font-serif);
-  --ui-radius: 6px;
-  --ui-radius-composer: 14px;
-  --ui-radius-hero-composer: 16px;
-  --ui-radius-card: 6px;
-  --ui-radius-dialog: 10px;
-  --ui-radius-popover: 8px;
-  --ui-radius-pill: 5px;
-  --ui-radius-canvas: 8px;
-  --ui-logo-leg-start: #c97b49;
-  --ui-logo-leg-end: #9a5029;
-  --ui-logo-badge-bg-start: #292017;
-  --ui-logo-badge-bg-end: #1a140e;
-  --ui-logo-badge-border: #473726;
+[data-palette="aurora"] {
+  --ui-font-prose: var(--ui-font-sans);
+  --ui-radius: 10px;
+  --ui-radius-user-bubble: 20px;
+  --ui-radius-card: 12px;
+  --ui-radius-dialog: 16px;
+  --ui-radius-popover: 14px;
+  --ui-radius-pill: 8px;
+  --ui-radius-canvas: 12px;
+  --ui-logo-leg-start: #6b8cff;
+  --ui-logo-leg-end: #3f63e0;
+  --ui-logo-badge-bg-start: #1e2438;
+  --ui-logo-badge-bg-end: #131724;
+  --ui-logo-badge-border: #334066;
 }
 
-[data-theme="light"][data-palette="parchment"] {
-  --ui-shadow-composer: 0 2px 6px rgba(72, 46, 20, 0.06), 0 1px 0 rgba(72, 46, 20, 0.08);
-  --ui-shadow-composer-focus: 0 0 0 1px rgba(181, 103, 58, 0.25), 0 4px 12px rgba(72, 46, 20, 0.08);
+[data-theme="light"][data-palette="aurora"] {
+  --ui-shadow-composer: 0 8px 28px rgba(68, 92, 160, 0.08), 0 2px 6px rgba(23, 26, 33, 0.04);
+  --ui-shadow-composer-focus: 0 0 0 1px rgba(76, 110, 245, 0.34), 0 10px 32px rgba(99, 102, 241, 0.13), 0 2px 8px rgba(23, 26, 33, 0.05);
 }
 
-[data-theme="dark"][data-palette="parchment"] {
-  --ui-shadow-composer: 0 2px 10px rgba(0, 0, 0, 0.34);
-  --ui-shadow-composer-focus: 0 0 0 1px rgba(181, 103, 58, 0.3), 0 4px 14px rgba(0, 0, 0, 0.42);
+[data-theme="dark"][data-palette="aurora"] {
+  --ui-shadow-composer: 0 12px 36px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.34);
+  --ui-shadow-composer-focus: 0 0 0 1px rgba(125, 162, 255, 0.32), 0 14px 40px rgba(0, 0, 0, 0.58);
 }
 
 [data-palette="forest"] {
   --ui-font-prose: var(--ui-font-serif);
   --ui-radius: 9px;
-  --ui-radius-composer: 18px;
-  --ui-radius-hero-composer: 20px;
+  --ui-radius-user-bubble: 18px;
   --ui-radius-card: 10px;
   --ui-radius-dialog: 14px;
   --ui-radius-popover: 12px;
@@ -1202,8 +1200,7 @@
 [data-palette="dusk"] {
   --ui-font-prose: var(--ui-font-sans);
   --ui-radius: 9px;
-  --ui-radius-composer: 18px;
-  --ui-radius-hero-composer: 20px;
+  --ui-radius-user-bubble: 18px;
   --ui-radius-card: 10px;
   --ui-radius-dialog: 14px;
   --ui-radius-popover: 12px;
@@ -1230,8 +1227,7 @@
 [data-palette="rose"] {
   --ui-font-prose: var(--ui-font-serif);
   --ui-radius: 10px;
-  --ui-radius-composer: 18px;
-  --ui-radius-hero-composer: 20px;
+  --ui-radius-user-bubble: 18px;
   --ui-radius-card: 10px;
   --ui-radius-dialog: 14px;
   --ui-radius-popover: 12px;

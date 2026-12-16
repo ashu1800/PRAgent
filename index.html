@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-palette="aurora">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -26,13 +26,15 @@
           }
           var locale = localStorage.getItem("pragent-locale") || "zh-CN";
           document.documentElement.lang = locale;
+          var palettes = ["aurora", "claude", "deepseek", "forest", "dusk", "rose"];
+          var activePalette = "aurora";
           var expRaw = localStorage.getItem("pragent-experience-prefs-v1");
           if (expRaw) {
             var exp = JSON.parse(expRaw);
             if (exp && typeof exp === "object") {
-              var palettes = ["claude", "deepseek", "parchment", "forest", "dusk", "rose"];
-              if (palettes.indexOf(exp.palettePreset) !== -1) {
-                document.documentElement.setAttribute("data-palette", exp.palettePreset);
+              var palette = exp.palettePreset === "parchment" ? "aurora" : exp.palettePreset;
+              if (palettes.indexOf(palette) !== -1) {
+                activePalette = palette;
               }
               if (exp.processLayout === "column" || exp.processLayout === "flat") {
                 document.documentElement.setAttribute("data-process-layout", exp.processLayout);
@@ -54,6 +56,7 @@
               }
             }
           }
+          document.documentElement.setAttribute("data-palette", activePalette);
         } catch (e) {}
       })();
     </script>

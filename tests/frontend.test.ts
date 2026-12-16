@@ -5130,8 +5130,8 @@ describe("UX polish, layout hysteresis, command palette, and toast queue", () =>
     assert.equal(resolveShikiThemeName("dark", "claude"), "vesper");
     assert.equal(resolveShikiThemeName("light", "deepseek"), "github-light-default");
     assert.equal(resolveShikiThemeName("dark", "deepseek"), "tokyo-night");
-    assert.equal(resolveShikiThemeName("light", "parchment"), "gruvbox-light-soft");
-    assert.equal(resolveShikiThemeName("dark", "parchment"), "gruvbox-dark-soft");
+    assert.equal(resolveShikiThemeName("light", "aurora"), "catppuccin-latte");
+    assert.equal(resolveShikiThemeName("dark", "aurora"), "tokyo-night");
     assert.equal(resolveShikiThemeName("light", "forest"), "everforest-light");
     assert.equal(resolveShikiThemeName("dark", "forest"), "everforest-dark");
     assert.equal(resolveShikiThemeName("light", "dusk"), "catppuccin-latte");

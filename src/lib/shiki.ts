@@ -89,7 +89,7 @@ let highlightCacheBytes = 0;
 const PALETTE_SHIKI_THEMES: Record<PalettePreset, { light: string; dark: string }> = {
   claude: { light: "github-light-default", dark: "vesper" },
   deepseek: { light: "github-light-default", dark: "tokyo-night" },
-  parchment: { light: "gruvbox-light-soft", dark: "gruvbox-dark-soft" },
+  aurora: { light: "catppuccin-latte", dark: "tokyo-night" },
   forest: { light: "everforest-light", dark: "everforest-dark" },
   dusk: { light: "catppuccin-latte", dark: "catppuccin-mocha" },
   rose: { light: "rose-pine-dawn", dark: "rose-pine-moon" },
@@ -118,9 +118,9 @@ const inFlightThemes = new Map<string, Promise<void>>();
 
 export function resolveShikiThemeName(
   themeMode: "light" | "dark",
-  palettePreset: PalettePreset = "claude"
+  palettePreset: PalettePreset = "aurora"
 ): string {
-  const pair = PALETTE_SHIKI_THEMES[palettePreset] ?? PALETTE_SHIKI_THEMES.claude;
+  const pair = PALETTE_SHIKI_THEMES[palettePreset] ?? PALETTE_SHIKI_THEMES.aurora;
   return themeMode === "dark" ? pair.dark : pair.light;
 }
 
@@ -277,7 +277,7 @@ export function peekHighlightedHtml(
   code: string,
   lang: string,
   themeMode: "light" | "dark",
-  palettePreset: PalettePreset = "claude"
+  palettePreset: PalettePreset = "aurora"
 ): string | null {
   const normalized = lang.toLowerCase();
   if (!normalized || normalized === "text" || normalized === "plain") {
@@ -298,7 +298,7 @@ export async function highlightCodeHtml(
   code: string,
   lang: string,
   themeMode: "light" | "dark",
-  palettePreset: PalettePreset = "claude"
+  palettePreset: PalettePreset = "aurora"
 ): Promise<string | null> {
   const normalized = lang.toLowerCase();
   if (!normalized || normalized === "text" || normalized === "plain") {

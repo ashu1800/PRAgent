@@ -14,6 +14,7 @@ import {
 import { formatUsd } from "@/lib/modelPricing";
 import { BrandLogo } from "@/components/ui/BrandLogo";
 import { Composer } from "./Composer";
+import { AuroraWaveBackdrop } from "./AuroraWaveBackdrop";
 import { GoalBanner } from "./GoalBanner";
 import { QueueBanner } from "./QueueBanner";
 import type { UsageStatsReport } from "@/types/ipc";
@@ -24,7 +25,7 @@ const PALETTE_RIPPLE_CONFIG: Record<
 > = {
   claude: { glyphs: ["·", "+", "◦", "×", "∗", "◇"], gap: 42, freq: 0.055, speed: 0.0045, radius: 210 },
   deepseek: { glyphs: ["·", "+", "×", "◇", "÷", "≡"], gap: 36, freq: 0.072, speed: 0.0056, radius: 195 },
-  parchment: { glyphs: ["·", "∗", "※", "—", "◦", "·"], gap: 46, freq: 0.038, speed: 0.0028, radius: 225 },
+  aurora: { glyphs: ["·", "✦", "·", "◦", "·", "✧"], gap: 48, freq: 0.032, speed: 0.0024, radius: 225 },
   forest: { glyphs: ["·", "◦", "∘", "✳", "·", "◦"], gap: 44, freq: 0.044, speed: 0.0033, radius: 220 },
   dusk: { glyphs: ["·", "✦", "✧", "◦", "·", "∗"], gap: 48, freq: 0.048, speed: 0.0038, radius: 230 },
   rose: { glyphs: ["·", "◇", "◦", "∗", "·", "◈"], gap: 42, freq: 0.046, speed: 0.0035, radius: 215 },
@@ -147,7 +148,7 @@ const HomeRippleCanvas: React.FC<{ enabled: boolean }> = ({ enabled }) => {
           ctx.moveTo(pointer.x, pointer.y + 6);
           ctx.lineTo(pointer.x, pointer.y + 14);
           ctx.stroke();
-        } else if (palettePreset === "parchment") {
+        } else if (palettePreset === "aurora") {
           ctx.strokeStyle = accent;
           ctx.lineWidth = 0.7;
           ctx.globalAlpha = 0.1 * idleFade;
@@ -554,6 +555,7 @@ export const HeroView: React.FC<HeroViewProps> = ({
 
         {/* Sticky Inline Composer anchored at bottom */}
         <div className="relative z-10 mt-auto dsw-composer-seat pt-6 pb-3 px-4">
+          <AuroraWaveBackdrop />
           <div className="mx-auto w-full max-w-[var(--dsh-composer-card-max-width)] space-y-2">
             <QueueBanner />
             {worktreeUnavailable ? (

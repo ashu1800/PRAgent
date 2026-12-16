@@ -31,8 +31,28 @@ const PALETTE_PRESETS: ReadonlyArray<{
   inkDark: string;
   radiusPx: number;
   proseFont: "serif" | "sans";
-  pattern: "grid" | "blueprint" | "ruled" | "dots" | "twilight" | "weave";
+  pattern: "grid" | "blueprint" | "ruled" | "dots" | "twilight" | "weave" | "aurora";
 }> = [
+  {
+    id: "aurora",
+    nameZh: "极光磨砂",
+    nameEn: "Aurora Glass",
+    tagZh: "冷白极简 · 弥散光晕",
+    tagEn: "Minimal Aurora Glass",
+    accent: "#3f63e0",
+    accentDark: "#7da2ff",
+    canvasLight: "#ffffff",
+    canvasDark: "#0f1014",
+    surfaceLight: "#f4f6fc",
+    surfaceDark: "#16181e",
+    codeLight: "#f5f7fc",
+    codeDark: "#14161b",
+    inkLight: "#171a21",
+    inkDark: "#eceef4",
+    radiusPx: 8,
+    proseFont: "sans",
+    pattern: "aurora",
+  },
   {
     id: "claude",
     nameZh: "Claude 暖陶",
@@ -70,25 +90,6 @@ const PALETTE_PRESETS: ReadonlyArray<{
     radiusPx: 4,
     proseFont: "sans",
     pattern: "blueprint",
-  },
-  {
-    id: "parchment",
-    nameZh: "羊皮纸砚",
-    nameEn: "Parchment",
-    tagZh: "古典手稿 · 信笺横格",
-    tagEn: "Ruled Manuscript",
-    accent: "#b5673a",
-    canvasLight: "#f7f1e3",
-    canvasDark: "#1d1a16",
-    surfaceLight: "#efe7d4",
-    surfaceDark: "#26221e",
-    codeLight: "#f3ecde",
-    codeDark: "#1a1713",
-    inkLight: "#100c04",
-    inkDark: "#fffef9",
-    radiusPx: 4,
-    proseFont: "serif",
-    pattern: "ruled",
   },
   {
     id: "forest",
@@ -162,6 +163,17 @@ function previewBackdropStyle(
       backgroundSize: "12px 12px",
     };
   }
+  if (pattern === "aurora") {
+    return dark
+      ? {
+          backgroundImage:
+            "radial-gradient(56% 96% at 10% 108%, rgba(168,85,148,0.42), transparent 70%), radial-gradient(52% 90% at 36% 114%, rgba(99,102,241,0.34), transparent 70%), radial-gradient(54% 96% at 74% 110%, rgba(28,168,184,0.34), transparent 72%), radial-gradient(40% 80% at 96% 104%, rgba(245,158,11,0.24), transparent 74%)",
+        }
+      : {
+          backgroundImage:
+            "radial-gradient(60% 105% at 15% 112%, rgba(147,197,253,0.52), transparent 72%), radial-gradient(55% 100% at 55% 116%, rgba(165,180,252,0.42), transparent 70%), radial-gradient(52% 98% at 92% 112%, rgba(253,186,162,0.42), transparent 70%)",
+        };
+  }
   if (pattern === "ruled") {
     return {
       backgroundImage: `linear-gradient(to bottom, ${accent}24 1px, transparent 1px)`,
@@ -230,17 +242,39 @@ export const PalettePresetGrid: React.FC = () => {
               <div
                 className="flex h-6 flex-1 items-center justify-between gap-1.5 border px-2"
                 style={{
-                  backgroundColor: surface,
-                  borderColor: isDark ? "rgba(255,255,255,0.14)" : "rgba(0,0,0,0.1)",
+                  backgroundColor:
+                    p.id === "aurora"
+                      ? isDark
+                        ? "rgba(28,33,46,0.72)"
+                        : "rgba(255,255,255,0.78)"
+                      : surface,
+                  backdropFilter: p.id === "aurora" ? "blur(8px)" : undefined,
+                  borderColor:
+                    p.id === "aurora"
+                      ? isDark
+                        ? "rgba(180,198,255,0.22)"
+                        : "rgba(68,92,160,0.16)"
+                      : isDark
+                        ? "rgba(255,255,255,0.14)"
+                        : "rgba(0,0,0,0.1)",
                   borderRadius: `${p.radiusPx}px`,
                   boxShadow:
                     isDark && p.id === "dusk"
                       ? "inset 0 1px 0 rgba(195,175,255,0.18)"
-                      : p.id === "parchment"
-                        ? `inset 2px 0 0 ${accent}`
+                      : p.id === "aurora"
+                        ? isDark
+                          ? "inset 0 1px 0 rgba(255,255,255,0.14), 0 2px 8px rgba(0,0,0,0.28)"
+                          : "inset 0 1px 0 rgba(255,255,255,0.95), 0 2px 8px rgba(68,92,160,0.11)"
                         : undefined,
                 }}
               >
+                {p.id === "aurora" && (
+                  <span
+                    aria-hidden="true"
+                    className="h-3 w-[2.5px] shrink-0 rounded-full"
+                    style={{ background: `linear-gradient(180deg, #60a5fa, ${accent}, #e89bb8)` }}
+                  />
+                )}
                 <span
                   className="text-[11px] font-semibold leading-none"
                   style={{

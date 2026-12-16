@@ -102,8 +102,8 @@ export const EffortSliderMotif = memo(function EffortSliderMotif({
         {sparkle(78, 8, 3.2, "0.5s", "2.6s")}
       </g>
 
-      {/* Parchment — paper grain, warm dust, and a fine ruled texture. */}
-      <g className="pragent-effort-motif pragent-effort-motif-parchment">
+      {/* Aurora — airy soft bokeh dots and delicate shimmer lines. */}
+      <g className="pragent-effort-motif pragent-effort-motif-aurora">
         {Array.from({ length: 30 }, (_, i) => {
           const x = 5 + ((i * 53) % 284);
           const y = 3 + ((i * 17) % 23);
