@@ -4,7 +4,6 @@ import {
   Github,
   Loader2,
   Minus,
-  Monitor,
   Moon,
   Plus,
   RefreshCw,
@@ -717,7 +716,6 @@ export const SettingsModal: React.FC = () => {
                     <div className={segmentedWrap}>
                       {(
                         [
-                          { id: "system", label: t("settings.theme.system"), Icon: Monitor },
                           { id: "light", label: t("settings.theme.light"), Icon: Sun },
                           { id: "dark", label: t("settings.theme.dark"), Icon: Moon },
                         ] as const

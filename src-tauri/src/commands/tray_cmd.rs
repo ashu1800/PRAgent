@@ -20,11 +20,8 @@ pub async fn tray_new_session(app: AppHandle) {
 }
 
 #[tauri::command]
-pub async fn tray_toggle_theme(
-    app: AppHandle,
-    resolved_dark: Option<bool>,
-) -> AppResult<UiPreferences> {
-    crate::tray::toggle_theme_from_tray(&app, resolved_dark)
+pub async fn tray_toggle_theme(app: AppHandle) -> AppResult<UiPreferences> {
+    crate::tray::toggle_theme_from_tray(&app)
 }
 
 #[tauri::command]

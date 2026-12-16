@@ -213,22 +213,13 @@ pub fn new_session_from_tray(app: &AppHandle) {
     let _ = app.emit_to("main", "tray://new-session", ());
 }
 
-pub fn toggle_theme_from_tray(
-    app: &AppHandle,
-    resolved_dark: Option<bool>,
-) -> AppResult<UiPreferences> {
+pub fn toggle_theme_from_tray(app: &AppHandle) -> AppResult<UiPreferences> {
     let paths = PiPaths::resolve();
     let mut prefs = load_ui_prefs(&paths.ui_prefs_path()).unwrap_or_default();
-    let next_theme = match prefs.theme.as_str() {
-        "dark" => "light",
-        "light" => "dark",
-        _ => {
-            if resolved_dark.unwrap_or(false) {
-                "light"
-            } else {
-                "dark"
-            }
-        }
+    let next_theme = if prefs.theme == "dark" {
+        "light"
+    } else {
+        "dark"
     };
     prefs.theme = next_theme.to_string();
     save_ui_prefs(&paths.ui_prefs_path(), &prefs)?;

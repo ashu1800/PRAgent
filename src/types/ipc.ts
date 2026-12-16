@@ -656,7 +656,7 @@ export type AppLocale = "zh-CN" | "en";
 
 export interface UiPreferences {
   locale: AppLocale;
-  theme: "system" | "light" | "dark";
+  theme: "light" | "dark";
   fontSize: number;
   sidebarCollapsed: boolean;
   sidebarWidth?: number;
@@ -1491,6 +1491,6 @@ export interface TrayMenuLabels {
 
 export interface TrayUiState {
   locale: string;
-  theme: "system" | "light" | "dark" | string;
+  theme: "light" | "dark";
   labels: TrayMenuLabels;
 }

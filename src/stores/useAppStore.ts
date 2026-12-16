@@ -51,7 +51,7 @@ export type HotkeyAction = keyof typeof DEFAULT_HOTKEYS;
 
 interface AppStoreState {
   locale: AppLocale;
-  theme: "system" | "light" | "dark";
+  theme: "light" | "dark";
   resolvedTheme: "light" | "dark";
   fontSize: number;
   preferLocalAnthropicFonts: boolean;
@@ -97,7 +97,7 @@ interface AppStoreState {
   hydrateFromPrefs: (prefs: UiPreferences) => void;
   setExperiencePrefs: (patch: Partial<ExperiencePrefs>) => void;
   setLocale: (locale: AppLocale) => void;
-  setTheme: (theme: "system" | "light" | "dark") => void;
+  setTheme: (theme: "light" | "dark") => void;
   setFontSize: (size: number) => void;
   setPreferLocalAnthropicFonts: (enabled: boolean) => void;
   setFontFamilySans: (family: string) => void;
@@ -276,26 +276,14 @@ function initialMotionMode(): "system" | "reduced" {
   return applyDomMotion(saved === "reduced" ? "reduced" : "system");
 }
 
-function resolveThemeValue(pref: "system" | "light" | "dark"): "light" | "dark" {
-  if (pref === "system") {
-    return typeof window !== "undefined" &&
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-color-scheme: dark)").matches
-      ? "dark"
-      : "light";
-  }
-  return pref;
-}
-
-function applyDomTheme(pref: "system" | "light" | "dark", fontSize: number): "light" | "dark" {
-  const resolved = resolveThemeValue(pref);
+function applyDomTheme(pref: "light" | "dark", fontSize: number): "light" | "dark" {
   if (typeof document !== "undefined") {
-    document.documentElement.setAttribute("data-theme", resolved);
+    document.documentElement.setAttribute("data-theme", pref);
     document.documentElement.style.setProperty("--dsw-font-size-base", `${fontSize}px`);
   }
   writeStorageItem("pragent-theme", pref);
   writeStorageItem("pragent-font-size", String(fontSize));
-  return resolved;
+  return pref;
 }
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
@@ -304,7 +292,6 @@ let persistChain: Promise<void> = Promise.resolve();
 // archives/pins/workspace order on disk with empty lists (seen after an update restart).
 let prefsHydrated = false;
 let persistFailureNotified = false;
-let systemThemeListenerBound = false;
 let motionListenerBound = false;
 let beforeUnloadBound = false;
 let settingsGuardSeq = 0;
@@ -337,9 +324,9 @@ function initialLocale(): AppLocale {
   return locale;
 }
 
-function initialTheme(): "system" | "light" | "dark" {
+function initialTheme(): "light" | "dark" {
   const saved = readStorageItem("pragent-theme");
-  return saved === "light" || saved === "dark" ? saved : "system";
+  return saved === "dark" ? "dark" : "light";
 }
 
 function initialFontSize(): number {
@@ -348,19 +335,7 @@ function initialFontSize(): number {
 }
 
 export const useAppStore = create<AppStoreState>((set, get) => {
-  if (typeof window !== "undefined" && !systemThemeListenerBound) {
-    systemThemeListenerBound = true;
-    const mq = window.matchMedia("(prefers-color-scheme: dark)");
-    const onSystemThemeChange = () => {
-      if (get().theme === "system") {
-        const resolved = applyDomTheme("system", get().fontSize);
-        set({ resolvedTheme: resolved });
-      }
-    };
-    mq.addEventListener?.("change", onSystemThemeChange);
-  }
-
-  // Mirror the theme listener above: re-resolve `data-motion` when the OS flips reduced-motion.
+  // Re-resolve `data-motion` when the OS flips reduced-motion.
   if (typeof window !== "undefined" && !motionListenerBound && typeof window.matchMedia === "function") {
     motionListenerBound = true;
     const motionMq = window.matchMedia(REDUCED_MOTION_QUERY);
@@ -391,7 +366,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   return {
   locale: initialLocale(),
   theme: initialTheme(),
-  resolvedTheme: resolveThemeValue(initialTheme()),
+  resolvedTheme: initialTheme(),
   fontSize: initialFontSize(),
   preferLocalAnthropicFonts: (() => {
     const pref = initialPreferLocalFonts();
@@ -457,7 +432,8 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     const hasPendingDebounce = persistTimer !== null;
     const cur = get();
     const effectiveFontSize = hasPendingDebounce ? cur.fontSize : clampedFontSize;
-    const resolved = applyDomTheme(prefs.theme, effectiveFontSize);
+    const theme = prefs.theme === "dark" ? "dark" : "light";
+    const resolved = applyDomTheme(theme, effectiveFontSize);
     const sidebarWidth = applyDomSidebarWidth(prefs.sidebarWidth);
     const preferLocalAnthropicFonts = prefs.preferLocalAnthropicFonts ?? true;
     const fontFamilySans = hasPendingDebounce ? cur.fontFamilySans : (prefs.fontFamilySans ?? "");
@@ -474,7 +450,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
         : undefined;
     set({
       locale,
-      theme: prefs.theme,
+      theme,
       resolvedTheme: resolved,
       fontSize: effectiveFontSize,
       preferLocalAnthropicFonts,

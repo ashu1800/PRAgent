@@ -25,16 +25,8 @@ function hasLiveTauriEvents(): boolean {
   );
 }
 
-function resolveEffectiveTheme(themePref: string): "light" | "dark" {
-  if (themePref === "light" || themePref === "dark") return themePref;
-  if (typeof window !== "undefined" && window.matchMedia) {
-    return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-  }
-  return "light";
-}
-
 function applyTrayDomTheme(themePref: string): "light" | "dark" {
-  const resolved = resolveEffectiveTheme(themePref);
+  const resolved = themePref === "dark" ? "dark" : "light";
   if (typeof document !== "undefined") {
     document.documentElement.dataset.window = "tray-menu";
     document.documentElement.setAttribute("data-theme", resolved);
@@ -61,7 +53,7 @@ export const TrayMenuWindow: React.FC = () => {
   const [trayState, setTrayState] = useState<TrayUiState>(() => {
     const params = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
     const initialLocale = params?.get("locale") || "zh-CN";
-    const initialTheme = params?.get("theme") || "system";
+    const initialTheme = params?.get("theme") === "dark" ? "dark" : "light";
     return {
       locale: initialLocale,
       theme: initialTheme,
@@ -73,8 +65,6 @@ export const TrayMenuWindow: React.FC = () => {
   );
   const [openKey, setOpenKey] = useState(0);
   const menuRef = useRef<HTMLDivElement>(null);
-  const themeRef = useRef(trayState.theme);
-  themeRef.current = trayState.theme;
 
   const syncFromState = useCallback((next: TrayUiState) => {
     setTrayState(next);
@@ -96,19 +86,11 @@ export const TrayMenuWindow: React.FC = () => {
       })
       .catch(() => {});
 
-    const mq =
-      typeof window !== "undefined" && window.matchMedia
-        ? window.matchMedia("(prefers-color-scheme: dark)")
-        : null;
     const motionMq =
       typeof window !== "undefined" && window.matchMedia
         ? window.matchMedia("(prefers-reduced-motion: reduce)")
         : null;
-    const onMediaChange = () => {
-      setResolvedTheme(applyTrayDomTheme(themeRef.current));
-    };
     const onMotionChange = () => applyTrayDomMotion();
-    mq?.addEventListener?.("change", onMediaChange);
     motionMq?.addEventListener?.("change", onMotionChange);
 
     let unlistenOpened: (() => void) | undefined;
@@ -136,7 +118,6 @@ export const TrayMenuWindow: React.FC = () => {
 
     return () => {
       active = false;
-      mq?.removeEventListener?.("change", onMediaChange);
       motionMq?.removeEventListener?.("change", onMotionChange);
       unlistenOpened?.();
       unlistenPrefs?.();
@@ -152,7 +133,7 @@ export const TrayMenuWindow: React.FC = () => {
 
   const handleToggleTheme = useCallback(async () => {
     try {
-      const updated = await api.trayToggleTheme(resolvedTheme === "dark");
+      const updated = await api.trayToggleTheme();
       if (updated) {
         const nextTheme = updated.theme || (resolvedTheme === "dark" ? "light" : "dark");
         const nextLocale = updated.locale || trayState.locale;

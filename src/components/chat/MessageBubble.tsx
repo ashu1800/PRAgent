@@ -181,8 +181,9 @@ const MESSAGE_FOLD_THRESHOLD_PX = 360;
 const FoldableUserBubble: React.FC<{
   isImageOnly: boolean;
   pendingFlight?: boolean;
+  media?: React.ReactNode;
   children: React.ReactNode;
-}> = ({ isImageOnly, pendingFlight = false, children }) => {
+}> = ({ isImageOnly, pendingFlight = false, media, children }) => {
   const messageFoldEnabled = useAppStore((s) => s.experience.messageFoldEnabled);
   const { t } = useI18n();
   const bubbleRef = useRef<HTMLDivElement>(null);
@@ -220,14 +221,17 @@ const FoldableUserBubble: React.FC<{
 
   return (
     <div className="flex w-full flex-col items-end">
-      <div
-        ref={bubbleRef}
-        data-user-bubble
-        className={`max-w-[85%] rounded-[var(--ui-radius-user-bubble)] bg-user-bubble text-[14px] leading-[22px] text-tx-primary flex flex-col ${
-          isImageOnly ? "p-2 gap-2" : "px-3.5 py-2.5 gap-2.5"
-        } ${folded ? "dsh-message-fold-collapsed" : preFoldClamp ? "max-h-[360px] overflow-hidden" : ""}`}
-      >
-        {children}
+      <div className="flex w-full flex-col items-end gap-2.5">
+        {media}
+        <div
+          ref={bubbleRef}
+          data-user-bubble
+          className={`max-w-[85%] rounded-[var(--ui-radius-user-bubble)] bg-user-bubble text-[14px] leading-[22px] text-tx-primary flex flex-col ${
+            isImageOnly ? "p-2 gap-2" : "px-3.5 py-2.5 gap-2.5"
+          } ${folded ? "dsh-message-fold-collapsed" : preFoldClamp ? "max-h-[360px] overflow-hidden" : ""}`}
+        >
+          {children}
+        </div>
       </div>
       {messageFoldEnabled && overflowing && (
         <button
@@ -834,6 +838,65 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
     const userGroups = groupUserMessageContent(message.content);
     const isImageOnlyUserMsg =
       userGroups.length === 1 && userGroups[0].kind === "images";
+    const hasMixedMedia =
+      userGroups.some((group) => group.kind === "images") &&
+      userGroups.some((group) => group.kind === "text");
+    const imageGroups = userGroups.filter(
+      (group): group is { kind: "images"; images: UserImageItem[] } => group.kind === "images"
+    );
+    const renderTextGroup = (group: (typeof userGroups)[number]) => {
+      if (group.kind !== "text") return null;
+      const { prompt, files, sourceIndex } = group.block;
+      const activeAttachment = openAttachmentKey?.startsWith(`${sourceIndex}:`)
+        ? files[Number(openAttachmentKey.slice(`${sourceIndex}:`.length))]
+        : undefined;
+      return (
+        <div key={`txt-${sourceIndex}`} className="flex flex-col gap-2">
+          {prompt && <UserRichText text={prompt} />}
+          {files.length > 0 && (
+            <div
+              className={`flex flex-col gap-1.5 ${
+                prompt ? "border-t-[0.5px] border-bd-subtle pt-2" : ""
+              }`}
+            >
+              <div className="flex flex-wrap gap-1.5">
+                {files.map((af, fIdx) => {
+                  const key = `${sourceIndex}:${fIdx}`;
+                  return (
+                    <button
+                      key={fIdx}
+                      type="button"
+                      onClick={() =>
+                        setOpenAttachmentKey((prev) => (prev === key ? null : key))
+                      }
+                      className="inline-flex items-center gap-1 rounded-lg border-[0.5px] border-bd-strong bg-surface/80 px-2 py-0.5 text-[11px] font-mono text-tx-secondary hover:bg-hover hover:text-tx-primary cursor-pointer"
+                    >
+                      <Paperclip className="w-3 h-3 text-accent shrink-0" />
+                      <span>{af.path}</span>
+                      {af.note && <span className="text-tx-muted">({af.note})</span>}
+                    </button>
+                  );
+                })}
+              </div>
+              {activeAttachment && activeAttachment.body && (
+                <pre className="max-h-56 overflow-auto rounded-xl border-[0.5px] border-bd-subtle bg-surface/90 p-2.5 text-[11px] font-mono text-tx-secondary whitespace-pre-wrap break-words">
+                  {activeAttachment.body}
+                </pre>
+              )}
+            </div>
+          )}
+        </div>
+      );
+    };
+    const imageNodes = imageGroups.map((group, gIdx) => (
+      <UserImageGallery
+        key={`imgs-${gIdx}-${group.images[0]?.sourceIndex ?? gIdx}`}
+        images={group.images}
+        previewLabel={t("composer.previewImage")}
+        onPreview={(images, index) => setPreviewGallery({ images, index })}
+      />
+    ));
+    const textNodes = userGroups.map((group) => renderTextGroup(group));
 
     return (
       <div className="group my-4 flex flex-col items-end">
@@ -907,60 +970,9 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
           <FoldableUserBubble
             isImageOnly={isImageOnlyUserMsg}
             pendingFlight={entry.id.startsWith("pending-")}
+            media={hasMixedMedia ? imageNodes : undefined}
           >
-            {userGroups.map((group, gIdx) => {
-              if (group.kind === "images") {
-                return (
-                  <UserImageGallery
-                    key={`imgs-${gIdx}`}
-                    images={group.images}
-                    previewLabel={t("composer.previewImage")}
-                    onPreview={(images, index) => setPreviewGallery({ images, index })}
-                  />
-                );
-              }
-              const { prompt, files, sourceIndex } = group.block;
-              const activeAttachment = openAttachmentKey?.startsWith(`${sourceIndex}:`)
-                ? files[Number(openAttachmentKey.slice(`${sourceIndex}:`.length))]
-                : undefined;
-              return (
-                <div key={`txt-${sourceIndex}`} className="flex flex-col gap-2">
-                  {prompt && <UserRichText text={prompt} />}
-                  {files.length > 0 && (
-                    <div
-                      className={`flex flex-col gap-1.5 ${
-                        prompt ? "border-t-[0.5px] border-bd-subtle pt-2" : ""
-                      }`}
-                    >
-                      <div className="flex flex-wrap gap-1.5">
-                        {files.map((af, fIdx) => {
-                          const key = `${sourceIndex}:${fIdx}`;
-                          return (
-                            <button
-                              key={fIdx}
-                              type="button"
-                              onClick={() =>
-                                setOpenAttachmentKey((prev) => (prev === key ? null : key))
-                              }
-                              className="inline-flex items-center gap-1 rounded-lg border-[0.5px] border-bd-strong bg-surface/80 px-2 py-0.5 text-[11px] font-mono text-tx-secondary hover:bg-hover hover:text-tx-primary cursor-pointer"
-                            >
-                              <Paperclip className="w-3 h-3 text-accent shrink-0" />
-                              <span>{af.path}</span>
-                              {af.note && <span className="text-tx-muted">({af.note})</span>}
-                            </button>
-                          );
-                        })}
-                      </div>
-                      {activeAttachment && activeAttachment.body && (
-                        <pre className="max-h-56 overflow-auto rounded-xl border-[0.5px] border-bd-subtle bg-surface/90 p-2.5 text-[11px] font-mono text-tx-secondary whitespace-pre-wrap break-words">
-                          {activeAttachment.body}
-                        </pre>
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+            {hasMixedMedia ? textNodes : [...imageNodes, ...textNodes]}
           </FoldableUserBubble>
         )}
         <div className="mt-0.5">{ActionBar}</div>

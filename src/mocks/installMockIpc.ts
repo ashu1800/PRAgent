@@ -593,7 +593,7 @@ export function installMockIpc() {
   };
   const mockTaskEvidence = new URLSearchParams(window.location.search).get("taskEvidence");
   let mockTrayLocale = new URLSearchParams(window.location.search).get("locale") || "zh-CN";
-  let mockTrayTheme: "system" | "light" | "dark" = theme;
+  let mockTrayTheme: "light" | "dark" = theme;
   const mockTaskArtifacts = new Map<string, TaskArtifacts>();
   const mockNavigation = new URLSearchParams(window.location.search).get("navigation");
   const mockImagePreview = new URLSearchParams(window.location.search).has("imagePreview");
@@ -980,7 +980,7 @@ export function installMockIpc() {
     const saved = raw ? (JSON.parse(raw) as Partial<UiPreferences>) : null;
     if (saved) {
       mockConfig = { ...mockConfig, uiPrefs: { ...mockConfig.uiPrefs, ...saved } };
-      if (saved.theme) mockTrayTheme = saved.theme;
+      if (saved.theme) mockTrayTheme = saved.theme === "dark" ? "dark" : "light";
       if (saved.locale) mockTrayLocale = saved.locale;
     }
   } catch {
@@ -1112,7 +1112,7 @@ export function installMockIpc() {
           if (next) {
             mockConfig = { ...mockConfig, uiPrefs: next };
             mockTrayLocale = next.locale || mockTrayLocale;
-            mockTrayTheme = next.theme || mockTrayTheme;
+            mockTrayTheme = next.theme === "dark" ? "dark" : "light";
             try {
               localStorage.setItem("pragent-mock-ui-prefs", JSON.stringify(next));
             } catch {
@@ -1130,8 +1130,7 @@ export function installMockIpc() {
               : { show: "显示窗口", newSession: "新建会话", toggleTheme: "切换主题", quit: "退出应用" },
           };
         case "tray_toggle_theme": {
-          const currentlyDark = mockTrayTheme === "dark" || (mockTrayTheme === "system" && Boolean(p.resolvedDark));
-          mockTrayTheme = currentlyDark ? "light" : "dark";
+          mockTrayTheme = mockTrayTheme === "dark" ? "light" : "dark";
           mockConfig = {
             ...mockConfig,
             uiPrefs: { ...mockConfig.uiPrefs, theme: mockTrayTheme },

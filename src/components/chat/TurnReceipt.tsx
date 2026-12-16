@@ -64,32 +64,32 @@ export function TurnReceipt({ summary, turnId }: { summary: TurnDiffSummary; tur
     <section aria-label={t("turn.receipt")} className="pragent-turn-receipt my-2 min-w-0 rounded-[var(--ui-radius-card)] border border-bd-subtle bg-surface/65">
       <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
         <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}
-          className="inline-flex min-h-8 items-center gap-1.5 rounded-md px-1 text-left text-xs font-medium text-tx-secondary hover:bg-hover hover:text-tx-primary focus-visible:ring-1 focus-visible:ring-accent">
+          className="inline-flex min-h-8 items-center gap-1.5 rounded-md px-1 text-left text-sm font-medium text-tx-secondary hover:bg-hover hover:text-tx-primary focus-visible:ring-1 focus-visible:ring-accent">
           <ChevronRight aria-hidden="true" className={`size-3.5 ${expanded ? "rotate-90" : ""}`} />
           <span>{t("turn.receipt")}</span>
           <span className="font-normal text-tx-muted">{t("turn.receiptCounts", { files: summary.fileCount, commands: summary.commands.length })}</span>
-          {summary.fileCount > 0 && <span className="shrink-0 font-mono tabular-nums"><span className="text-success">+{summary.addedLines}</span> <span className="text-danger">−{summary.removedLines}</span></span>}
+          {summary.fileCount > 0 && <span className="shrink-0 font-mono text-base tabular-nums"><span className="text-success">+{summary.addedLines}</span> <span className="text-danger">−{summary.removedLines}</span></span>}
         </button>
         <div className="flex flex-wrap items-center gap-1">
           {summary.canRewind && sessionId && turnId && rewound === null && (
             <button type="button" disabled={busy || runActive || planMode} onClick={() => void rewind()}
-              className="inline-flex min-h-8 items-center gap-1.5 rounded-md px-2 text-xs text-tx-secondary hover:bg-hover hover:text-tx-primary focus-visible:ring-1 focus-visible:ring-accent disabled:opacity-50">
+              className="inline-flex min-h-8 items-center gap-1.5 rounded-md px-2 text-sm text-tx-secondary hover:bg-hover hover:text-tx-primary focus-visible:ring-1 focus-visible:ring-accent disabled:opacity-50">
               <RotateCcw aria-hidden="true" className="size-3.5" />{t(busy ? "turn.rewindPending" : "turn.previewRewind")}
             </button>
           )}
           <button type="button" onClick={() => {
             useAppStore.getState().setActiveMainView("changes");
             void useWorkspaceStore.getState().refreshGitDiff();
-          }} className="inline-flex min-h-8 items-center gap-1.5 rounded-md px-2 text-xs text-tx-secondary hover:bg-hover hover:text-tx-primary focus-visible:ring-1 focus-visible:ring-accent">
+          }} className="inline-flex min-h-8 items-center gap-1.5 rounded-md px-2 text-sm text-tx-secondary hover:bg-hover hover:text-tx-primary focus-visible:ring-1 focus-visible:ring-accent">
             <FileDiff aria-hidden="true" className="size-3.5" />{t("turn.repositoryChanges")}
           </button>
         </div>
       </div>
-      {rewound !== null && <p role="status" className="px-3 pb-2 text-xs text-success">{t("turn.rewindDone", { count: rewound })}</p>}
-      {error && <p role="alert" className="break-words px-3 pb-2 text-xs text-danger">{error}</p>}
+      {rewound !== null && <p role="status" className="px-3 pb-2 text-sm text-success">{t("turn.rewindDone", { count: rewound })}</p>}
+      {error && <p role="alert" className="break-words px-3 pb-2 text-sm text-danger">{error}</p>}
       {expanded && (
         <div className="space-y-2 border-t border-bd-subtle px-3 py-2">
-          <p className="text-xs leading-relaxed text-tx-muted">{t("turn.receiptScope")}</p>
+          <p className="text-sm leading-relaxed text-tx-muted">{t("turn.receiptScope")}</p>
           {summary.files.map((file) => {
             const relPath = toRelativeDisplayPath(file.path, cwd) || file.path;
             return (
@@ -97,7 +97,7 @@ export function TurnReceipt({ summary, turnId }: { summary: TurnDiffSummary; tur
               <div className="flex items-center gap-1">
                 <button type="button" aria-expanded={selectedFile === file.path}
                   onClick={() => setSelectedFile(selectedFile === file.path ? null : file.path)}
-                  className="flex min-h-8 min-w-0 flex-1 items-center justify-between gap-2 px-2 text-left text-xs hover:bg-hover focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent cursor-pointer">
+                  className="flex min-h-8 min-w-0 flex-1 items-center justify-between gap-2 px-2 text-left text-sm hover:bg-hover focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent cursor-pointer">
                   <span className="flex min-w-0 items-center gap-1.5 font-mono">
                     <ChevronRight aria-hidden="true" className={`size-3.5 shrink-0 ${selectedFile === file.path ? "rotate-90" : ""}`} />
                     <FileTypeIcon filename={file.path} size={13} />
@@ -121,7 +121,7 @@ export function TurnReceipt({ summary, turnId }: { summary: TurnDiffSummary; tur
               </div>
               {selectedFile === file.path && file.edits.map((edit, index) => (
                 <div key={edit.id} className="border-t border-bd-subtle">
-                  <p className="px-2 py-1 font-mono text-[11px] text-tx-muted">{index + 1}. {edit.tool}</p>
+                  <p className="px-2 py-1 font-mono text-xs text-tx-muted">{index + 1}. {edit.tool}</p>
                   <DiffView hunks={edit.hunks} />
                 </div>
               ))}
@@ -129,10 +129,10 @@ export function TurnReceipt({ summary, turnId }: { summary: TurnDiffSummary; tur
             );
           })}
           <div className="space-y-1">
-            <p className="text-xs font-medium text-tx-secondary">{t("turn.commands")}</p>
-            {summary.commands.length === 0 && <p className="text-xs text-tx-muted">{t("turn.noCommands")}</p>}
+            <p className="text-sm font-medium text-tx-secondary">{t("turn.commands")}</p>
+            {summary.commands.length === 0 && <p className="text-sm text-tx-muted">{t("turn.noCommands")}</p>}
             {summary.commands.map((command) => (
-              <div key={command.id} className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1 rounded-md bg-elevated/65 px-2 py-1 text-xs">
+              <div key={command.id} className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1 rounded-md bg-elevated/65 px-2 py-1 text-sm">
                 <code className="min-w-0 break-all">{command.command ?? "bash"}</code>
                 <span className={command.failed ? "text-danger" : "text-tx-muted"}>
                   {command.exitCode != null ? t("turn.exitCode", { code: command.exitCode }) : command.failed ? t("turn.commandFailed") : t("turn.noExitCode", { state: command.status ?? "—" })}

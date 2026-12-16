@@ -26,7 +26,7 @@ fn default_motion_mode() -> String {
 pub struct UiPreferences {
     #[serde(default = "default_locale")]
     pub locale: String, // "zh-CN" | "en"
-    pub theme: String, // "system" | "light" | "dark"
+    pub theme: String, // "light" | "dark"
     pub font_size: u8, // 12..17
     pub sidebar_collapsed: bool,
     #[serde(default = "default_sidebar_width")]
@@ -73,7 +73,7 @@ impl Default for UiPreferences {
     fn default() -> Self {
         Self {
             locale: default_locale(),
-            theme: "system".to_string(),
+            theme: "light".to_string(),
             font_size: 14,
             sidebar_collapsed: false,
             sidebar_width: default_sidebar_width(),
@@ -108,7 +108,11 @@ pub fn load_ui_prefs(path: &Path) -> AppResult<UiPreferences> {
     if content.trim().is_empty() {
         return Ok(UiPreferences::default());
     }
-    Ok(serde_json::from_str(&content)?)
+    let mut prefs: UiPreferences = serde_json::from_str(&content)?;
+    if prefs.theme != "dark" {
+        prefs.theme = "light".to_string();
+    }
+    Ok(prefs)
 }
 
 pub fn save_ui_prefs(path: &Path, prefs: &UiPreferences) -> AppResult<()> {

@@ -31,8 +31,8 @@ test("renders mixed images + text cleanly and styles user links as blue clickabl
   const bubble = page.locator("[data-user-bubble]").last();
   await expect(bubble).toBeVisible();
 
-  // Image gallery sits above the prompt text with 2 thumbnails arranged side-by-side.
-  const gallery = bubble.locator("[data-user-image-gallery]");
+  // Images sit separately above the text bubble with 2 thumbnails arranged side-by-side.
+  const gallery = page.locator("[data-user-image-gallery]").last();
   const thumbs = gallery.locator("img");
   await expect(thumbs).toHaveCount(2);
 
@@ -49,10 +49,13 @@ test("renders mixed images + text cleanly and styles user links as blue clickabl
   await expect(mdLink).toHaveAttribute("href", "https://github.com/Nwflower/dsh-claude-style");
 
   const galleryBox = await gallery.boundingBox();
+  const bubbleBox = await bubble.boundingBox();
   const linkBox = await firstLink.boundingBox();
   expect(galleryBox).not.toBeNull();
+  expect(bubbleBox).not.toBeNull();
   expect(linkBox).not.toBeNull();
-  expect(galleryBox!.y + galleryBox!.height).toBeLessThanOrEqual(linkBox!.y);
+  expect(galleryBox!.y + galleryBox!.height).toBeLessThan(bubbleBox!.y);
+  expect(linkBox!.y).toBeGreaterThanOrEqual(bubbleBox!.y);
 
   // Clicking a link opens it via the Tauri opener plugin rather than navigating the webview.
   await firstLink.click();

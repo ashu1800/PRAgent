@@ -8,7 +8,6 @@ import {
   GitBranch,
   Sun,
   Moon,
-  Monitor,
   Search,
   ChevronRight,
   ChevronDown,
@@ -1347,11 +1346,11 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   );
 
   const cycleTheme = () => {
-    const next = theme === "system" ? "light" : theme === "light" ? "dark" : "system";
-    setTheme(next);
+    setTheme(theme === "light" ? "dark" : "light");
   };
 
-  const ThemeIcon = theme === "light" ? Sun : theme === "dark" ? Moon : Monitor;
+  const ThemeIcon = theme === "light" ? Sun : Moon;
+  const themeLabel = theme === "light" ? t("settings.theme.light") : t("settings.theme.dark");
 
   return (
     <aside
@@ -2029,26 +2028,12 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         )}
 
         <div className="flex items-center gap-0.5 shrink-0">
-          <Tooltip
-            content={`${t("settings.theme")}: ${
-              theme === "light"
-                ? t("settings.theme.light")
-                : theme === "dark"
-                ? t("settings.theme.dark")
-                : t("settings.theme.system")
-            }`}
-          >
+          <Tooltip content={`${t("settings.theme")}: ${themeLabel}`}>
             <button
               type="button"
               onClick={cycleTheme}
               className="flex h-8 w-8 items-center justify-center rounded-[var(--ui-radius-pill)] text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
-              aria-label={`${t("settings.theme")}: ${
-                theme === "light"
-                  ? t("settings.theme.light")
-                  : theme === "dark"
-                  ? t("settings.theme.dark")
-                  : t("settings.theme.system")
-              }`}
+              aria-label={`${t("settings.theme")}: ${themeLabel}`}
             >
               <ThemeIcon className="w-4 h-4" strokeWidth={1.5} />
             </button>

@@ -1244,9 +1244,9 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     });
   };
 
-  // Session switch / first paint / new user turn: land on the newest message. A new
-  // user turn while the reader is up in history must not yank them back to the bottom,
-  // and `reconcileScroll` identity updates or optimistic-ID swaps mid-turn stay in `"auto"`
+  // Session switch / first paint / new user turn: land on the newest message. Sending a
+  // message always returns to the bottom even when the reader was up in history.
+  // `reconcileScroll` identity updates or optimistic-ID swaps mid-turn stay in `"auto"`
   // mode so automatic collapse spacer absorption stays intact.
   const landedSessionRef = useRef<string | null>(null);
   useLayoutEffect(() => {
@@ -1267,8 +1267,19 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     }
     if (isNewUserPromptTurn) {
       resetBottomSpacer();
-    }
-    if (isInitialSessionLanding || isNewUserPromptTurn) {
+      suppressAutoStickUntilRef.current = 0;
+      smoothToBottomRef.current = false;
+      if (smoothToBottomTimerRef.current !== null) {
+        clearTimeout(smoothToBottomTimerRef.current);
+        smoothToBottomTimerRef.current = null;
+      }
+      answerHoldRef.current = null;
+      autoStickRef.current = true;
+      userScrolledUpRef.current = false;
+      setAutoStick(true);
+      setHasTailBelow(false);
+      reconcileScroll("bottom");
+    } else if (isInitialSessionLanding) {
       reconcileScroll(autoStickRef.current ? "bottom" : "auto");
     } else {
       reconcileScroll("auto");

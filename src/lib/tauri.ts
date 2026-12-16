@@ -881,8 +881,8 @@ export const api = {
     return invoke("tray_new_session");
   },
 
-  trayToggleTheme(resolvedDark?: boolean): Promise<UiPreferences> {
-    return invoke("tray_toggle_theme", { resolvedDark });
+  trayToggleTheme(): Promise<UiPreferences> {
+    return invoke("tray_toggle_theme");
   },
 
   trayHideMenu(): Promise<void> {

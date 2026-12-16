@@ -210,12 +210,11 @@ export const CommandPalette: React.FC = () => {
         id: "act:theme",
         category: "action",
         title: t("palette.actionToggleTheme"),
-        keywords: "theme light dark system",
+        keywords: "theme light dark",
         priorityBoost: 12,
         icon: <Moon className="h-3.5 w-3.5 text-tx-tertiary shrink-0" />,
         run: () => {
-          const next = theme === "system" ? "light" : theme === "light" ? "dark" : "system";
-          setTheme(next);
+          setTheme(theme === "light" ? "dark" : "light");
         },
       },
       {
