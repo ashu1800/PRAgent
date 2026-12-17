@@ -2741,6 +2741,112 @@ async fn e2e_stale_provider_is_not_silently_replaced() {
     let _ = std::fs::remove_dir_all(base);
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn e2e_computer_requires_fresh_approval_even_in_full_mode() {
+    let (base, agent_dir, workspace) = new_temp_env("computer_approval");
+    // 失效的窗口标识确保即使测试失败，也不会向真实窗口发送输入。
+    let args = json!({"window": "expired", "x": 12, "y": 34});
+    let server = MockServer::start(vec![
+        openai_chat_tool_sse(vec![("first", "computer_click", args.clone())]),
+        openai_chat_tool_sse(vec![("again", "computer_click", args.clone())]),
+        openai_chat_tool_sse(vec![("in_plan", "computer_click", args.clone())]),
+        openai_chat_text_sse("Stopped."),
+    ])
+    .await;
+    write_mock_provider_config(
+        &agent_dir,
+        "oai",
+        &server.base_url,
+        ApiProtocol::OpenaiCompletions,
+        "m",
+        128_000,
+    );
+    let manager =
+        SessionManager::create_in_memory(&workspace, "oai", "m", ThinkingLevel::Off, None).unwrap();
+    let session_id = manager.header.id.clone();
+    let session = Arc::new(tokio::sync::Mutex::new(manager));
+    let handle = ActiveRunHandle::new("computer-approval".into());
+    let state = Arc::new(AppRuntimeState::new());
+    state.active_runs.insert(session_id.clone(), handle.clone());
+    let (sender, mut receiver) = mpsc::unbounded_channel();
+    let channel = tauri::ipc::Channel::new(move |body| {
+        let event: AgentStreamEvent = body.deserialize().unwrap();
+        let _ = sender.send(event);
+        Ok(())
+    });
+    let task = tokio::spawn(start_agent_run_with_sink(
+        state,
+        Arc::clone(&session),
+        session_id,
+        handle.run_id.clone(),
+        AgentMessage::User {
+            content: vec![UserContentPart::Text {
+                text: "Click the test window.".into(),
+            }],
+            timestamp: Utc::now().timestamp_millis(),
+        },
+        handle.clone(),
+        AgentRunOptions {
+            agent_dir_override: Some(agent_dir),
+            permission_mode_override: Some("full".into()),
+            ..Default::default()
+        },
+        EventSink::Tauri(channel),
+    ));
+    let mut approvals = Vec::new();
+    while let Some(event) = recv_ev(&mut receiver).await {
+        match event {
+            AgentStreamEvent::ToolApprovalRequested {
+                tool_call_id,
+                tool_name,
+                arguments,
+                ..
+            } => {
+                assert_eq!(tool_name, "computer_click");
+                assert_eq!(arguments, args);
+                let first = tool_call_id == "first";
+                if !first {
+                    session
+                        .lock()
+                        .await
+                        .append_payload(SessionPayload::PlanModeChange { plan_mode: true })
+                        .unwrap();
+                }
+                approvals.push(tool_call_id);
+                let pending = handle.pending_tool_approval.lock().unwrap().take().unwrap();
+                pending
+                    .responder
+                    .send(ToolApprovalDecision {
+                        approved: first,
+                        allow_for_session: first,
+                        feedback: (!first).then(|| "Do not click again.".into()),
+                    })
+                    .unwrap();
+            }
+            AgentStreamEvent::ToolExecEnd { is_error, .. } => assert!(is_error),
+            AgentStreamEvent::RunFinished { status, .. } => {
+                assert_eq!(status, "completed");
+                break;
+            }
+            _ => {}
+        }
+    }
+    task.await.unwrap();
+    assert_eq!(approvals, ["first", "again"]);
+    let requests = server.requests.lock().await;
+    assert!(requests[0]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|tool| tool["function"]["name"] == "computer_click"));
+    assert!(requests[2]["messages"]
+        .to_string()
+        .contains("Do not click again."));
+    assert!(!requests[2]["tools"].to_string().contains("computer_click"));
+    let _ = std::fs::remove_dir_all(base);
+}
+
 #[tokio::test]
 async fn e2e_desktop_question_round_trip_does_not_approve_or_run_sibling_tools() {
     let (base, agent_dir, workspace) = new_temp_env("desktop_question");
@@ -3017,6 +3123,9 @@ async fn e2e_question_without_desktop_answer_channel_fails_without_waiting() {
         .unwrap()
         .iter()
         .any(|tool| tool["function"]["name"] == "ask_user"));
+    assert!(!requests[0]["tools"]
+        .to_string()
+        .contains("computer_windows"));
     let _ = std::fs::remove_dir_all(base);
 }
 

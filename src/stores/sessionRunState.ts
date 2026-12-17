@@ -39,6 +39,7 @@ export interface PendingToolApproval {
   toolName: string;
   arguments: Record<string, unknown>;
   projectMcpUrl?: string;
+  windowLabel?: string;
 }
 
 export type PendingUserQuestion = Omit<

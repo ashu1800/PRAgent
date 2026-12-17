@@ -34,6 +34,7 @@ import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
 import { bashCommandTitle, formatCompactToolName, formatToolDuration, pickCompactToolArg } from "@/lib/agentHelpers";
 import { markUserLayoutIntent } from "@/lib/layoutIntent";
+import { computerToolAction, isComputerToolName } from "@/lib/computerTool";
 
 /** Both task-writing tools return the same `details.timeline` receipt payload. */
 export const isTimelineTaskTool = (name: string): boolean =>
@@ -218,6 +219,13 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
   const isDone = status === "done";
   const titleLabel = (() => {
     if (toolName === "ask_user") return t("question.title");
+    if (isComputerToolName(toolName)) {
+      return isRunning
+        ? t("tool.running.computer")
+        : isDone
+          ? t("tool.verb.computer")
+          : t("tool.computer");
+    }
     if (isRunning) {
       switch (toolName) {
         case "read":
@@ -393,6 +401,11 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
 
   const summaryText = useMemo(() => {
     if (toolName === "ask_user") return questionTitle || "…";
+    if (isComputerToolName(toolName)) {
+      const action = computerToolAction(toolName, argumentsObj, t);
+      const window = typeof argumentsObj?.window === "string" ? argumentsObj.window : "";
+      return window ? `${action} · ${window}` : action;
+    }
     if (toolName === "bash") return bashTitle || cmdArg || (bashJobArg ? `job:${bashJobArg}` : "...");
     if (toolName === "grep") {
       const pat = typeof argumentsObj?.pattern === "string" ? argumentsObj.pattern : "";

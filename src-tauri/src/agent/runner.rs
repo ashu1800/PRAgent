@@ -69,10 +69,11 @@ use crate::subagent::names::ROOT_AGENT_NAME;
 use crate::subagent::RootSessionSpec;
 use crate::tools::jobs::JobRegistry;
 use crate::tools::{
-    exit_plan_mode_tool_definition, is_subagent_tool_name, is_team_tool_name,
-    is_timeline_tool_name, team_tool_definitions, timeline_tool_definitions,
-    tool_definitions_for_run_with_delegation, tools_for_selection_with_paths, truncate_utf8_prefix,
-    ToolContext, ToolExecutionOutput, MAX_TOOL_BYTES,
+    computer_approval_window_label, exit_plan_mode_tool_definition, is_computer_tool_name,
+    is_subagent_tool_name, is_team_tool_name, is_timeline_tool_name, team_tool_definitions,
+    timeline_tool_definitions, tool_definitions_for_run_with_delegation,
+    tools_for_selection_with_paths, truncate_utf8_prefix, ToolContext, ToolExecutionOutput,
+    MAX_TOOL_BYTES,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -228,6 +229,11 @@ pub enum AgentStreamEvent {
         arguments: serde_json::Value,
         #[serde(rename = "projectMcpUrl", skip_serializing_if = "Option::is_none")]
         project_mcp_url: Option<String>,
+        /// Trusted window description resolved from the native window registry for display
+        /// in the approval card. Never read from model-supplied arguments and never passed
+        /// to tool execution.
+        #[serde(rename = "windowLabel", skip_serializing_if = "Option::is_none")]
+        window_label: Option<String>,
     },
     ToolApprovalResolved {
         #[serde(rename = "approvalId")]
@@ -1379,10 +1385,8 @@ async fn run_loop(
             settings.web_search.as_ref(),
             auth_for_web_search,
         );
-        let tools_impl = Arc::new(tools_for_selection_with_paths(
-            effective_tool_selection.as_deref(),
-            paths.clone(),
-        ));
+        let tools_impl =
+            tools_for_selection_with_paths(effective_tool_selection.as_deref(), paths.clone());
         let allow_special_tools = !workspace_read_only
             && effective_tool_selection
                 .as_ref()
@@ -1452,7 +1456,7 @@ async fn run_loop(
         let include_goal_tools = options.include_goal_tools && allow_special_tools;
         let include_subagent_tools = subagent_enabled && allow_special_tools;
         let can_delegate_subagent = include_subagent_tools && current_depth < max_depth;
-        let allow_user_questions = allow_special_tools
+        let interactive_desktop = allow_special_tools
             && !options.non_interactive
             && options.subagent_meta.is_none()
             && channel.is_tauri();
@@ -1471,7 +1475,27 @@ async fn run_loop(
         if read_only || context_build.plan_mode {
             turn_tools.retain(|tool| tool.name != "code_navigate");
         }
-        if allow_user_questions {
+        // 使用用户指定的工具范围，避免禁用网页搜索时生成的列表影响桌面工具。
+        let desktop_enabled =
+            cfg!(windows) && interactive_desktop && !read_only && !context_build.plan_mode;
+        let computer_allowed = |name: &str| {
+            desktop_enabled
+                && options
+                    .tools_override
+                    .as_ref()
+                    .or(settings.default_tools.as_ref())
+                    .is_none_or(|names| names.iter().any(|n| n.trim().eq_ignore_ascii_case(name)))
+        };
+        #[cfg(windows)]
+        let tools_impl = {
+            let mut tools_impl = tools_impl;
+            let extra = crate::tools::computer::tools_for(computer_allowed);
+            turn_tools.extend(extra.iter().map(|tool| tool.definition()));
+            tools_impl.extend(extra);
+            tools_impl
+        };
+        let tools_impl = Arc::new(tools_impl);
+        if interactive_desktop {
             turn_tools.push(user_question::definition());
         }
         if allow_special_tools {
@@ -2616,10 +2640,12 @@ async fn run_loop(
                 });
             // MCP annotations are untrusted hints from the server; treat every MCP
             // tool as mutating for local permission policy.
+            let is_computer_tool = is_computer_tool_name(tc_name);
             let is_mutating_tool = matches!(
                 tc_name.as_str(),
                 "write" | "edit" | "bash" | "code_navigate"
-            ) || is_mcp_tool;
+            ) || is_mcp_tool
+                || is_computer_tool;
 
             let malformed_json_err = tc_args
                 .get("__pragent_json_error")
@@ -2743,6 +2769,10 @@ async fn run_loop(
                     Ok(Some(error_tool_output(format!(
                         "Blocked by Read-Only permission policy: `{tc_name}` is disabled in Read-Only mode."
                     ))))
+                } else if is_computer_tool && !computer_allowed(tc_name) {
+                    Ok(Some(error_tool_output(format!(
+                        "Computer tool `{tc_name}` is unavailable in this request: desktop tools require the interactive main agent on Windows with a desktop approval channel."
+                    ))))
                 } else if is_mcp_tool
                     && !mcp_target.is_some_and(|(manager, tool)| {
                         manager.load_configuration().ok().is_some_and(|config| {
@@ -2753,7 +2783,9 @@ async fn run_loop(
                     Ok(Some(error_tool_output(format!(
                         "MCP tool `{tc_name}` is unavailable for this request. Search with `mcp_search` if it is available, then use the tool on a later request."
                     ))))
-                } else if perm_mode == "confirm" || mcp_target.is_some_and(|(_, tool)| tool.project)
+                } else if perm_mode == "confirm"
+                    || is_computer_tool
+                    || mcp_target.is_some_and(|(_, tool)| tool.project)
                 {
                     check_tool_approval(
                         tc_id,
@@ -2773,6 +2805,7 @@ async fn run_loop(
                     Err(err) => Err(err),
                     Ok(None) => {
                         if (perm_mode == "confirm"
+                            || is_computer_tool
                             || mcp_target.is_some_and(|(_, tool)| tool.project))
                             && plan_mode_active(session_arc).await
                         {
@@ -2800,7 +2833,7 @@ async fn run_loop(
                     }
                 }
             } else if tc_name == user_question::TOOL_NAME {
-                if allow_user_questions {
+                if interactive_desktop {
                     user_question::ask(tc_args, handle, channel).await
                 } else {
                     Ok(error_tool_output(
@@ -3080,7 +3113,7 @@ async fn check_tool_approval(
     non_interactive: bool,
     project_mcp_url: Option<&str>,
 ) -> AppResult<Option<ToolExecutionOutput>> {
-    let remember = project_mcp_url.is_none();
+    let remember = !is_computer_tool_name(tool_name) && project_mcp_url.is_none();
     let approval_key = (tool_name.to_string(), arguments.clone());
     if remember {
         let approved_set = handle
@@ -3122,6 +3155,7 @@ async fn check_tool_approval(
         tool_name: tool_name.to_string(),
         arguments: arguments.clone(),
         project_mcp_url: project_mcp_url.map(str::to_owned),
+        window_label: computer_approval_window_label(tool_name, arguments),
     });
 
     let decision = tokio::select! {

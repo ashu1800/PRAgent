@@ -10,6 +10,9 @@ pub mod verification;
 pub mod web;
 pub mod write;
 
+#[cfg(windows)]
+pub mod computer;
+
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
@@ -122,6 +125,37 @@ pub trait AgentTool: Send + Sync {
         ctx: &ToolContext,
         cancel: CancellationToken,
     ) -> AppResult<ToolExecutionOutput>;
+}
+
+/// Native Windows desktop tools. Kept separately from the portable list so non-Windows
+/// hosts and non-desktop entry points can still reason about the names without compiling
+/// any Windows API code.
+pub const COMPUTER_TOOL_NAMES: &[&str] = &[
+    "computer_windows",
+    "computer_observe",
+    "computer_inspect",
+    "computer_click",
+    "computer_type",
+    "computer_key",
+    "computer_scroll",
+];
+
+pub fn is_computer_tool_name(name: &str) -> bool {
+    COMPUTER_TOOL_NAMES.contains(&name)
+}
+
+/// Resolve the trusted window description for an approval card. The label comes from the
+/// native window registry, never from model-supplied arguments, and is used for display only.
+pub fn computer_approval_window_label(tool_name: &str, args: &serde_json::Value) -> Option<String> {
+    #[cfg(windows)]
+    {
+        computer::window_label_for_approval(tool_name, args)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (tool_name, args);
+        None
+    }
 }
 
 pub const ALL_BUILTIN_TOOL_NAMES: &[&str] = &[

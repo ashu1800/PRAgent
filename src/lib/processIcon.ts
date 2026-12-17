@@ -21,6 +21,7 @@ export type ProcessIconKind =
   | "interrupt"
   | "timeline"
   | "todo"
+  | "computer"
   | "error";
 
 const SUMMARY_ICON_PRIORITY: readonly ProcessIconKind[] = [
@@ -35,6 +36,7 @@ const SUMMARY_ICON_PRIORITY: readonly ProcessIconKind[] = [
   "subagent",
   "fork",
   "todo",
+  "computer",
   "timeline",
   "read",
   "grep",
@@ -93,6 +95,7 @@ export function resolveToolIconKind(toolName: string): ProcessIconKind {
     case "todo_write":
       return "todo";
     default:
+      if (toolName.startsWith("computer_")) return "computer";
       if (toolName.startsWith("timeline_")) return "timeline";
       return "bash";
   }

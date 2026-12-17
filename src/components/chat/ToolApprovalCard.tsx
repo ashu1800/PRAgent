@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from "react";
-import { ShieldAlert, Check, CheckCheck, X, Terminal, FileCode2 } from "lucide-react";
+import { ShieldAlert, Check, CheckCheck, X, Terminal, FileCode2, Monitor } from "lucide-react";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useI18n } from "@/lib/i18n";
 import { taskReminderKey } from "@/lib/taskReminders";
+import { computerToolAction, isComputerToolName } from "@/lib/computerTool";
 
 export const ToolApprovalCard: React.FC = () => {
   const approval = useSessionStore((s) => s.pendingToolApproval);
@@ -27,16 +28,25 @@ export const ToolApprovalCard: React.FC = () => {
   const isFileEdit =
     (approval.toolName === "edit" || approval.toolName === "write") &&
     typeof args.path === "string";
+  const isComputer = isComputerToolName(approval.toolName);
 
   let formattedArgs = "";
   if (!isBash && !isFileEdit) {
     try {
-      const rawJson = JSON.stringify(args, null, 2);
+      const displayArgs =
+        isComputer && approval.toolName === "computer_type" && typeof args.text === "string"
+          ? Object.fromEntries(Object.entries(args).filter(([key]) => key !== "text"))
+          : args;
+      const rawJson = JSON.stringify(displayArgs, null, 2);
       formattedArgs = rawJson.length > 20_000 ? `${rawJson.slice(0, 20_000)}\n…` : rawJson;
     } catch {
       formattedArgs = "{}";
     }
   }
+
+  const computerSummary = isComputer
+    ? computerToolAction(approval.toolName, args, t)
+    : "";
 
   const handleDecision = async (approved: boolean, allowForSession = false) => {
     if (submitting) return;
@@ -54,6 +64,55 @@ export const ToolApprovalCard: React.FC = () => {
   };
 
   const renderSemanticPreview = () => {
+    if (isComputer) {
+      const typedText = typeof args.text === "string" ? args.text : "";
+      const showsStoredResult =
+        approval.toolName === "computer_windows" ||
+        approval.toolName === "computer_observe" ||
+        approval.toolName === "computer_inspect";
+      return (
+        <div className="space-y-2">
+          {approval.windowLabel && (
+            <div className="flex items-center gap-1.5 rounded-xl border-[0.5px] border-bd-subtle bg-canvas px-3 py-2">
+              <Monitor className="h-3.5 w-3.5 shrink-0 text-accent" />
+              <span className="shrink-0 text-[11px] text-tx-muted">
+                {t("approval.computer.windowLabel")}
+              </span>
+              <span className="break-words font-medium text-tx-primary">
+                {approval.windowLabel}
+              </span>
+            </div>
+          )}
+          {computerSummary && (
+            <div className="text-xs font-medium text-tx-primary">{computerSummary}</div>
+          )}
+          {showsStoredResult && (
+            <div className="text-[11px] leading-relaxed text-tx-muted">
+              {t("approval.computer.resultStored")}
+            </div>
+          )}
+          {approval.toolName === "computer_type" && typedText && (
+            <div>
+              <div className="mb-1 text-[11px] text-tx-secondary">
+                {t("approval.computer.text")}
+              </div>
+              <pre className="whitespace-pre-wrap break-words rounded-xl border-[0.5px] border-bd-subtle bg-canvas px-3 py-2 font-mono text-[11px] leading-relaxed text-tx-primary">
+                {typedText}
+              </pre>
+            </div>
+          )}
+          <div>
+            <div className="mb-1 text-[11px] text-tx-secondary">
+              {t("approval.computer.arguments")}
+            </div>
+            <pre className="whitespace-pre-wrap break-words rounded-xl border-[0.5px] border-bd-subtle bg-canvas p-3 font-mono text-[11.5px] leading-relaxed text-tx-secondary">
+              {formattedArgs}
+            </pre>
+          </div>
+        </div>
+      );
+    }
+
     if (isBash) {
       const cmd = String(args.command);
       const desc = typeof args.description === "string" ? args.description : "";
@@ -165,6 +224,12 @@ export const ToolApprovalCard: React.FC = () => {
           </div>
         )}
 
+        {isComputer && (
+          <p className="text-[11px] leading-relaxed text-tx-muted">
+            {t("approval.computer.perAction")}
+          </p>
+        )}
+
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="hidden sm:inline font-mono text-[10.5px] text-tx-muted">
             {t("approval.shortcutApprove")}
@@ -188,7 +253,7 @@ export const ToolApprovalCard: React.FC = () => {
               <Check className="w-3.5 h-3.5" />
               <span>{t("approval.approveOnceBtn")}</span>
             </button>
-            {!approval.projectMcpUrl && <button
+            {!approval.projectMcpUrl && !isComputer && <button
               type="button"
               disabled={submitting}
               onClick={() => handleDecision(true, true)}

@@ -10,6 +10,7 @@
 - **Agent 循环**：流式输出、工具调用、运行中插队引导（steering）、follow-up 队列、中断与指数退避重试
 - **队列恢复**：持久化会话里的插队和追问在确认入队前保存。停止、失败或重启后，未消费的消息显示在输入框上方，可编辑、丢弃或手动发送，发送时保留原附件快照。未发送的内容不进入上下文，不随导出或分叉复制；同会话切分支前须先处理。每会话最多 32 条、合计 64 MiB；临时会话不落盘，同一会话不支持多进程同时写入。没有结果回执的工具调用按结果未知处理，不会自动重放。
 - **内置工具**：`read`、`write`、`edit`、`bash`，以及 MCP 服务器工具（stdio / Streamable HTTP）
+- **[Windows 桌面操作](#windows-桌面操作)**：主会话可在逐次授权后查看和操作指定窗口，支持截图、控件检查、点击、输入、按键和滚动。
 - **MCP 按需暴露**：在「设置 → MCP 服务器」为服务器选择默认方式，或展开工具列表逐个覆盖。按需工具不随初始模型请求发送，搜索命中后才加载；隐藏工具不能通过 Agent 调用。
 - **子代理**：并行派生、消息收发、冷恢复，权限不超过父代理
 - **错误后的子代理**：主运行因供应商错误或内部异常提前结束时，已在运行的子代理继续完成，结果写入各自会话和父会话；用户主动停止仍取消整棵子代理树。
@@ -79,6 +80,32 @@ PRAgent 在应用数据目录的 `worktrees/` 创建 Git linked worktree 和独�
 ### 按模型设置压缩保留量
 
 在 `models.json` 的模型条目中设置 `compactionKeepRecentTokens`（正整数），可以覆盖该模型的压缩保留量。删除该字段后恢复继承：可信工作区的 `compaction.keepRecentTokens` 优先于全局设置，未配置时默认 `20,000`。该值用于自动压缩、桌面和 RPC 手动压缩及溢出恢复，不改变触发阈值。当对话模型的上下文窗口已知时，保留目标不超过窗口的一半，以便给系统提示、工具和回复留出空间。切分优先保持工具调用与结果配对；普通历史不足目标时跳过压缩，遇到实际溢出时则尝试缩小保留量，仍保留最近的完整消息组。
+
+### Windows 桌面操作
+
+在 Windows 桌面版主会话中，可以直接提出「找到测试程序的设置窗口，检查保存按钮，点击后再截图确认结果」。PRAgent 通过原生 Rust 工具操作窗口，无需安装 Freefall、Python 或 MCP 服务。截图理解需要当前模型支持图片。
+
+1. `computer_windows` 列出可见窗口的标题、进程名和临时窗口标识，排除最小化窗口和 Windows Terminal。目标关闭或标识失效时需重新选择。
+2. `computer_inspect` 读取 UI Automation 控件信息，`computer_observe` 获取指定窗口的截图。执行 `computer_click` 或 `computer_scroll` 前需先截图，坐标为截图内像素。窗口移动或缩放后需重新截图。
+3. `computer_type` 一次输入最多 2,000 个字符，不含控制字符。回车、Tab、Esc、退格、删除和方向键需通过 `computer_key` 单独发送，不支持组合键。滚动每次 1 到 20 格，正数向上，负数向下。
+
+工具只向目标窗口发送后台操作，不注入全局键鼠事件。支持识别 Wry 承载的 WebView2 子窗口和 UWP 的 CoreWindow。应用对后台输入的支持各不相同，操作后应重新检查界面确认结果。
+
+每次调用都需要单独批准，包括列出窗口和截图，完全权限模式也一样。Plan 模式、只读模式、子代理、CLI 和 RPC 不提供这些工具。停止运行会取消待审批和后续操作，已发出的输入无法撤销。
+
+**隐私提醒**　窗口标题、控件文字和截图可能包含敏感内容。批准后，工具结果可随会话保存并发送给当前模型供应商。请先检查目标窗口及内容，避免在含有密钥、密码或私人资料的窗口使用。
+
+**开发验证**　以下用例需要交互式 Windows 桌面，常规 `cargo test` 默认跳过。WebView2 和 Electron 使用临时配置目录与本地测试页，按页面实际内容验证按钮、中文输入、退格和滚动。UWP 用例要求 Windows 计算器处于标准模式且运行前没有打开的计算器窗口，运行时会新开实例，检查算术结果后关闭。实测 Windows 计算器 11.2607.0.0 能接收数字输入，但忽略后台退格键。此时可重新检查控件树并点击界面上的退格按钮。标准键盘没有可滚动区域。
+
+```bash
+# Git Bash。将路径换成用于测试的 Electron 可执行文件。
+export PRAGENT_TEST_ELECTRON='C:\path\to\electron.exe'
+cargo test --manifest-path src-tauri/Cargo.toml --lib tools::computer::native:: -- --ignored --nocapture --test-threads=1
+```
+
+也可以把上面的测试过滤条件替换为 `native::fixture_tests`、`native::web_tests::webview2`、`native::web_tests::electron` 或 `native::uwp_tests` 单独运行。只有 Electron 用例需要设置该环境变量。
+
+Windows 后端改编自 [Freefall 的 Rust 客户端](https://github.com/walidboulanouar/freefall/tree/8fc22dd0255aebf05d1aa777dd2920ebdcdd472a/clients/windows)，采用 MIT 许可。
 
 ### 插件系统
 

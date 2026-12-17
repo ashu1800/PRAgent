@@ -6,6 +6,7 @@ import {
   pickCompactToolArg,
 } from "./agentHelpers.ts";
 import { extractToolFilePath } from "./fileRowMerge.ts";
+import { computerToolAction, isComputerToolName } from "./computerTool.ts";
 
 export type ToolSummaryTranslateFn = (
   key: I18nKey,
@@ -100,6 +101,10 @@ export function summarizeCompletedCalls(
     if (!actions.includes(label)) actions.push(label);
   };
   for (const c of calls) {
+    if (isComputerToolName(c.toolName)) {
+      pushUnique(t("tool.verb.computer"));
+      continue;
+    }
     switch (c.toolName) {
       case "bash":
         pushUnique(t("tool.verb.bash"));
@@ -186,6 +191,9 @@ export function describeRunningCall(
   t: ToolSummaryTranslateFn
 ): string {
   if (c.toolName === "ask_user") return t("question.title");
+  if (isComputerToolName(c.toolName)) {
+    return computerToolAction(c.toolName, c.argumentsObj, t);
+  }
   const rawArg =
     c.toolName === "read" || c.toolName === "write" || c.toolName === "edit"
       ? // File tools must never preview body fields (`content`/`oldText`/`newText`)

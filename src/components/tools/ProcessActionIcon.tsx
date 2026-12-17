@@ -15,6 +15,7 @@ import {
   ListTree,
   ListTodo,
   MessageCircleQuestion,
+  Monitor,
   OctagonX,
   Search,
   Send,
@@ -50,6 +51,7 @@ const ICON_COMPONENTS: Record<ProcessIconKind, LucideIcon> = {
   interrupt: OctagonX,
   timeline: ListTree,
   todo: ListTodo,
+  computer: Monitor,
   error: AlertCircle,
 };
 

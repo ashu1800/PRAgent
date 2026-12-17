@@ -491,15 +491,21 @@ async function streamReply(
     emit({ type: "textDelta", contentIndex: 1, delta: reply.slice(i, i + 6) });
   }
 
-  const toolName = wantsApproval ? "bash" : "read";
-  const args = wantsApproval ? { command: "pnpm test" } : { path: showImage ? "live.png" : "src/lib/format.ts" };
+  const desktop = text === "测试桌面输入审批";
+  const toolName = desktop ? "computer_type" : wantsApproval ? "bash" : "read";
+  const args = desktop
+    ? { window: "mock-window", text: "保存到草稿" }
+    : wantsApproval ? { command: "pnpm test" } : { path: showImage ? "live.png" : "src/lib/format.ts" };
   emit({ type: "toolCallStart", contentIndex: 2, toolCallId, toolName });
   emit({ type: "toolCallReady", toolCallId, toolName, arguments: args });
   emit({ type: "messageEnd", entryId, stopReason: "toolUse", api: "anthropic-messages", provider: MOCK_PROVIDER, modelId: MOCK_MODEL });
 
   if (wantsApproval) {
     const approvalId = `approval-${runSeq}`;
-    emit({ type: "toolApprovalRequested", approvalId, toolCallId, toolName, arguments: args });
+    emit({
+      type: "toolApprovalRequested", approvalId, toolCallId, toolName, arguments: args,
+      windowLabel: desktop ? "测试窗口 — fixture.exe (PID 123)" : undefined,
+    });
     await new Promise<void>((resolve) => pendingApprovals.set(approvalId, resolve));
     emit({ type: "toolApprovalResolved", approvalId, approved: true });
   }

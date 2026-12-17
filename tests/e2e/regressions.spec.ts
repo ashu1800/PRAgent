@@ -225,6 +225,19 @@ test("one Enter burst submits exactly once", async ({ page }) => {
   expect(await callCount(page, "agent_prompt")).toBe(1);
 });
 
+test("desktop approval shows the target and text and only allows one action", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+  await composer(page).fill("测试桌面输入审批");
+  await composer(page).press("Enter");
+  await expect(page.getByText("测试窗口 — fixture.exe (PID 123)", { exact: true })).toBeVisible();
+  await expect(page.getByText("保存到草稿", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "本次运行允许相同操作" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "拒绝", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "本次允许", exact: true }).click();
+  await waitForRunsToFinish(page);
+  expect(await callCount(page, "agent_resolve_tool_approval")).toBe(1);
+});
+
 test("edits queued text in place and safely restores the original image to the draft", async ({ page }) => {
   await open(page, "scenario=session&theme=dark");
   await expect(page.locator('aside [aria-current="page"]')).toContainText("修复 formatDuration");

@@ -1433,7 +1433,7 @@ export type AgentStreamEvent =
   | { type: "planModeChanged"; planMode: boolean }
   | { type: "planReviewRequested"; reviewId: string; title?: string; plan: string }
   | { type: "planReviewResolved"; reviewId: string; approved: boolean }
-  | { type: "toolApprovalRequested"; approvalId: string; toolCallId: string; toolName: string; arguments: Record<string, unknown>; projectMcpUrl?: string }
+  | { type: "toolApprovalRequested"; approvalId: string; toolCallId: string; toolName: string; arguments: Record<string, unknown>; projectMcpUrl?: string; windowLabel?: string }
   | { type: "toolApprovalResolved"; approvalId: string; approved: boolean }
   | { type: "userQuestionRequested"; runId: string; requestId: string; question: UserQuestion }
   | { type: "userQuestionResolved"; runId: string; requestId: string }

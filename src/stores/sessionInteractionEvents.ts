@@ -55,6 +55,7 @@ export function applySessionInteractionEvent(
           toolName: event.toolName,
           arguments: event.arguments,
           projectMcpUrl: event.projectMcpUrl,
+          windowLabel: event.windowLabel,
         },
       };
 
