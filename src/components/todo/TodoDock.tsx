@@ -66,10 +66,10 @@ export const TodoDock: React.FC = () => {
           </span>
           <span
             aria-hidden="true"
-            className="hidden h-1 min-w-[44px] flex-1 overflow-hidden rounded-full bg-elevated min-[420px]:block"
+            className="pragent-todo-track hidden h-1 min-w-[44px] flex-1 overflow-hidden rounded-full bg-elevated min-[420px]:block"
           >
             <span
-              className="block h-full rounded-full bg-accent transition-[width] duration-200"
+              className="pragent-todo-fill block h-full rounded-full bg-accent transition-[width] duration-200"
               style={{ width: `${Math.round(summary.progress * 100)}%` }}
             />
           </span>
@@ -95,7 +95,7 @@ export const TodoDock: React.FC = () => {
       {expanded && (
         <div
           data-todo-details="true"
-          className="border-t border-bd-subtle/75 bg-canvas/35 px-3 py-2"
+          className="pragent-todo-details border-t border-bd-subtle/75 bg-canvas/35 px-3 py-2"
         >
           <TodoChecklist todos={items} />
         </div>

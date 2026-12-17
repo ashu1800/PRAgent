@@ -14,13 +14,12 @@ const PREVIEW_LIMIT = 360;
 interface DraftShelfProps {
   scope: string;
   open: boolean;
-  hasInput: boolean;
   composer: RefObject<HTMLDivElement | null>;
   setOpen: (open: boolean) => void;
   restore: (id: string) => string | undefined;
 }
 
-export function ComposerDraftShelf({ scope, open, hasInput, composer, setOpen, restore }: DraftShelfProps) {
+export function ComposerDraftShelf({ scope, open, composer, setOpen, restore }: DraftShelfProps) {
   const drafts = useDraftShelf((s) => s.scope === scope ? s.drafts : undefined);
   const { t } = useI18n();
   const trigger = useRef<HTMLButtonElement>(null);
@@ -62,7 +61,6 @@ export function ComposerDraftShelf({ scope, open, hasInput, composer, setOpen, r
           anchor={trigger}
           composer={composer}
           drafts={drafts}
-          hasInput={hasInput}
           setOpen={setOpen}
           restore={restore}
         />
@@ -71,12 +69,11 @@ export function ComposerDraftShelf({ scope, open, hasInput, composer, setOpen, r
   );
 }
 
-function DraftShelfPanel({ id, anchor, composer, drafts, hasInput, setOpen, restore }: {
+function DraftShelfPanel({ id, anchor, composer, drafts, setOpen, restore }: {
   id: string;
   anchor: RefObject<HTMLButtonElement | null>;
   composer: DraftShelfProps["composer"];
   drafts: ReturnType<typeof useDraftShelf.getState>["drafts"];
-  hasInput: boolean;
   setOpen: DraftShelfProps["setOpen"];
   restore: DraftShelfProps["restore"];
 }) {
@@ -174,46 +171,44 @@ function DraftShelfPanel({ id, anchor, composer, drafts, hasInput, setOpen, rest
 
   if (!position) return null;
   const titleId = `${id}-title`;
-  const hintId = `${id}-hint`;
   return createPortal(
     <div
       ref={panel}
       id={id}
       role="dialog"
       aria-labelledby={titleId}
-      aria-describedby={hintId}
       onKeyDown={navigate}
       style={{ ...position, width: PANEL_WIDTH, maxHeight: Math.min(PANEL_MAX_HEIGHT, position.maxHeight) }}
-      className="pragent-animate-popover fixed z-50 flex max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-[var(--ui-radius-popover)] border border-bd-strong bg-elevated text-tx-primary dsw-shadow-popover"
+      className="pragent-draft-shelf pragent-animate-popover fixed z-50 flex max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-[var(--ui-radius-popover)] border border-bd-strong bg-elevated text-tx-primary dsw-shadow-popover"
     >
-      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-bd-divider px-4 py-2">
+      <header className="pragent-draft-head flex shrink-0 items-center justify-between gap-2 border-b border-bd-divider px-4 py-2">
         <div className="flex items-baseline gap-2">
-          <h2 id={titleId} className="text-sm font-semibold">{t("composer.savedDrafts")}</h2>
-          <span className="text-xs text-tx-secondary tabular-nums">{drafts.length}</span>
+          <h2 id={titleId} className="pragent-draft-title text-sm font-semibold">{t("composer.savedDrafts")}</h2>
+          <span className="pragent-draft-count text-xs text-tx-secondary tabular-nums">{drafts.length}</span>
         </div>
         <button
           type="button"
           aria-label={t("composer.closeDrafts")}
           onClick={dismiss}
-          className="grid size-8 shrink-0 cursor-pointer place-items-center rounded-lg text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary focus-visible:outline-2 focus-visible:outline-accent"
+          className="pragent-draft-close grid size-8 shrink-0 cursor-pointer place-items-center rounded-lg text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary focus-visible:outline-2 focus-visible:outline-accent"
         >
           <X className="size-4" strokeWidth={1.6} aria-hidden="true" />
         </button>
       </header>
-      <ul ref={list} role="list" className="min-h-0 divide-y divide-bd-divider overflow-y-auto overscroll-contain px-2 py-1">
+      <ul ref={list} role="list" className="pragent-draft-list min-h-0 divide-y divide-bd-divider overflow-y-auto overscroll-contain px-2 py-1">
         {drafts.map((draft) => {
           const [image] = draft.images;
           const text = draft.text.trim();
           const preview = text.length > PREVIEW_LIMIT ? `${text.slice(0, PREVIEW_LIMIT)}…` : text;
           return (
-            <li key={draft.id} className="py-1">
+            <li key={draft.id} className="pragent-draft-row py-1">
               <button
                 type="button"
                 onClick={() => setError(restore(draft.id))}
-                className="group/draft flex min-h-11 w-full cursor-pointer items-center gap-3 rounded-lg px-2 py-2 text-start transition-colors hover:bg-hover focus-visible:bg-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+                className="pragent-draft-item group/draft flex min-h-11 w-full cursor-pointer items-center gap-3 rounded-lg px-2 py-2 text-start transition-colors hover:bg-hover focus-visible:bg-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
               >
                 {image && (
-                  <span aria-hidden="true" className="relative grid size-10 shrink-0 place-items-center overflow-hidden rounded-md border border-bd-subtle bg-surface text-tx-secondary">
+                  <span aria-hidden="true" className="pragent-draft-thumb relative grid size-10 shrink-0 place-items-center overflow-hidden rounded-md border border-bd-subtle bg-surface text-tx-secondary">
                     <Images className="size-4" strokeWidth={1.6} />
                     <img src={toImageDataUrl(image)} alt="" loading="lazy" decoding="async" className="absolute inset-0 size-full object-cover" onError={(event) => { event.currentTarget.hidden = true; }} />
                   </span>
@@ -223,7 +218,7 @@ function DraftShelfPanel({ id, anchor, composer, drafts, hasInput, setOpen, rest
                   {!preview && image?.name && <span className="truncate text-sm" title={image.name}>{image.name}</span>}
                   {image && <span className="text-xs text-tx-secondary tabular-nums">{t("composer.draftImages", { count: draft.images.length })}</span>}
                 </span>
-                <span className="flex shrink-0 items-center gap-1 text-xs font-medium text-tx-secondary group-hover/draft:text-accent-ink group-focus-visible/draft:text-accent-ink">
+                <span className="pragent-draft-restore flex shrink-0 items-center gap-1 text-xs font-medium text-tx-secondary group-hover/draft:text-accent-ink group-focus-visible/draft:text-accent-ink">
                   {t("composer.restoreDraft")}
                   <CornerDownLeft className="size-3.5" strokeWidth={1.6} aria-hidden="true" />
                 </span>
@@ -232,10 +227,11 @@ function DraftShelfPanel({ id, anchor, composer, drafts, hasInput, setOpen, rest
           );
         })}
       </ul>
-      <footer className="shrink-0 border-t border-bd-divider px-4 py-2 text-xs leading-relaxed text-tx-secondary">
-        <p id={hintId}>{t(hasInput ? "composer.draftSwapHint" : "composer.draftRestoreHint")}</p>
-        {error && <p role="alert" className="mt-1 text-danger">{error}</p>}
-      </footer>
+      {error && (
+        <footer className="pragent-draft-footer shrink-0 border-t border-bd-divider px-4 py-2 text-xs leading-relaxed text-tx-secondary">
+          <p role="alert" className="text-danger">{error}</p>
+        </footer>
+      )}
     </div>,
     document.body,
   );

@@ -1068,7 +1068,6 @@ export const Composer: React.FC<ComposerProps> = ({
                 <ComposerDraftShelf
                   scope={draftScope}
                   open={draftShelfOpen}
-                  hasInput={hasDraft}
                   composer={composerRootRef}
                   setOpen={setDraftShelfOpen}
                   restore={moveDraft}

@@ -89,7 +89,7 @@ test("navigates drafts by keyboard and closes without stealing the next focus ta
   await trigger.focus();
   await page.keyboard.press("Enter");
   await expect(panel.getByRole("button", { name: /最近的草稿/ })).toBeFocused();
-  await expect(panel.getByText(/原输入会另存为草稿|Current input will be saved as a draft/)).toBeVisible();
+  await expect(panel.getByText(/点选草稿即可继续编辑|原输入会另存为草稿|Select a draft to edit|Current input will be saved/)).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(panel).toBeHidden();
   await expect(trigger).toBeFocused();

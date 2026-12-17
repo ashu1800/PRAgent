@@ -95,16 +95,16 @@ function QuestionForm({ request }: { request: PendingUserQuestion }) {
           void submit(answerReply());
         }
       }}
-      className="overflow-hidden rounded-[14px] border border-bd-strong bg-elevated dsw-shadow-popover"
+      className="pragent-question-card overflow-hidden rounded-[14px] border border-bd-strong bg-elevated dsw-shadow-popover"
     >
       <h3
         id={`${formId}-title`}
-        style={{ backgroundColor: "var(--ui-table-head, var(--ui-bg-surface))" }}
-        className={`flex items-center gap-2 px-4 py-2.5 text-[13.5px] font-semibold text-tx-primary ${
+        data-collapsed={collapsed ? "true" : "false"}
+        className={`pragent-question-head flex items-center gap-2 px-4 py-2.5 text-[13.5px] font-semibold text-tx-primary ${
           collapsed ? "" : "border-b-[0.5px] border-bd-subtle"
         }`}
       >
-        <MessageCircleQuestion aria-hidden="true" className="h-4 w-4 shrink-0 text-accent" />
+        <MessageCircleQuestion aria-hidden="true" className="pragent-question-icon h-4 w-4 shrink-0 text-accent" />
         <span className="shrink-0">{t("question.title")}</span>
         {collapsed && (
           <>
@@ -117,7 +117,7 @@ function QuestionForm({ request }: { request: PendingUserQuestion }) {
             </span>
           </>
         )}
-        <span role="status" className="ml-auto shrink-0 text-[11.5px] font-normal text-tx-secondary">
+        <span role="status" className="pragent-card-badge ml-auto shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium">
           {t("session.status.awaitingAnswer")}
         </span>
         {isRunningForQuestion && (
@@ -163,7 +163,7 @@ function QuestionForm({ request }: { request: PendingUserQuestion }) {
           <fieldset
             aria-describedby={`${formId}-question`}
             disabled={submitting}
-            className="overflow-hidden rounded-xl border-[0.5px] border-bd-subtle bg-canvas divide-y-[0.5px] divide-bd-subtle"
+            className="pragent-question-options overflow-hidden rounded-xl border-[0.5px] border-bd-subtle bg-canvas divide-y-[0.5px] divide-bd-subtle"
           >
             <legend className={multiSelect ? "ml-3 px-1 text-[11px] text-tx-secondary" : "sr-only"}>
               {t(multiSelect ? "question.optionsMulti" : "question.options")}
@@ -173,7 +173,8 @@ function QuestionForm({ request }: { request: PendingUserQuestion }) {
               return (
                 <label
                   key={option.id}
-                  className={`flex cursor-pointer items-center gap-3 px-3.5 py-2.5 text-[13.5px] transition-colors ${
+                  data-selected={selected ? "true" : undefined}
+                  className={`pragent-question-option flex cursor-pointer items-center gap-3 px-3.5 py-2.5 text-[13.5px] transition-colors ${
                     selected ? "bg-accent-subtle/35 text-tx-primary" : "text-tx-primary hover:bg-hover"
                   }`}
                 >
@@ -185,8 +186,9 @@ function QuestionForm({ request }: { request: PendingUserQuestion }) {
                     ) : (
                       <span
                         aria-hidden="true"
-                        className="block h-full w-full rounded-full bg-canvas transition-all duration-150"
-                        style={{ border: selected ? "5px solid var(--dsh-claude-field-ring, var(--ui-accent))" : "1.5px solid var(--ui-border-strong)" }}
+                        className="pragent-question-radio block h-full w-full rounded-full bg-canvas transition-all duration-150"
+                        data-selected={selected ? "true" : undefined}
+                        style={{ border: selected ? "5px solid var(--ui-accent)" : "1.5px solid var(--ui-border-strong)" }}
                       />
                     )}
                     <input
@@ -208,7 +210,7 @@ function QuestionForm({ request }: { request: PendingUserQuestion }) {
                   {idx < 9 && (
                     <kbd
                       aria-hidden="true"
-                      className="shrink-0 rounded border border-bd-subtle bg-surface px-1.5 py-0 font-mono text-[10px] leading-4 text-tx-muted"
+                      className="pragent-question-kbd shrink-0 rounded border border-bd-subtle bg-surface px-1.5 py-0 font-mono text-[10px] leading-4 text-tx-muted"
                     >
                       {idx + 1}
                     </kbd>
@@ -244,7 +246,7 @@ function QuestionForm({ request }: { request: PendingUserQuestion }) {
             aria-invalid={tooLong || undefined}
             aria-describedby={`${formId}-question${tooLong ? ` ${formId}-length-error` : ""}`}
             onChange={(event) => setText(event.target.value)}
-            className="mt-1.5 block min-h-14 w-full resize-y rounded-[10px] border border-bd-strong bg-canvas px-3 py-2 text-[13.5px] text-tx-primary outline-none transition-colors focus:border-accent"
+            className="pragent-card-input mt-1.5 block min-h-14 w-full resize-y rounded-[10px] border border-bd-strong bg-canvas px-3 py-2 text-[13.5px] text-tx-primary outline-none transition-colors focus:border-accent"
           />
         </label>
         {tooLong && (
@@ -259,19 +261,19 @@ function QuestionForm({ request }: { request: PendingUserQuestion }) {
         )}
       </div>
 
-      <div className="flex flex-wrap justify-end gap-2 border-t-[0.5px] border-bd-subtle bg-surface/50 px-4 py-2.5">
+      <div className="pragent-card-footer flex flex-wrap justify-end gap-2 border-t-[0.5px] border-bd-subtle bg-surface/50 px-4 py-2.5">
         <button
           type="button"
           disabled={submitting}
           onClick={() => void submit({ type: "cancel" })}
-          className="h-8 cursor-pointer rounded-[var(--ui-radius-pill)] border border-bd-strong bg-canvas px-3.5 text-[12px] font-medium text-tx-secondary hover:bg-hover focus-visible:outline-2 focus-visible:outline-bd-focus disabled:opacity-40"
+          className="pragent-card-btn-secondary h-8 cursor-pointer rounded-[var(--ui-radius-pill)] border border-bd-strong bg-canvas px-3.5 text-[12px] font-medium text-tx-secondary hover:bg-hover focus-visible:outline-2 focus-visible:outline-bd-focus disabled:opacity-40"
         >
           {t("question.cancel")}
         </button>
         <button
           type="submit"
           disabled={submitting || tooLong || (!hasSelection && !answer)}
-          className="h-8 cursor-pointer rounded-[var(--ui-radius-pill)] bg-accent px-4 text-[12px] font-semibold text-white hover:bg-accent-hover focus-visible:outline-2 focus-visible:outline-bd-focus disabled:opacity-40"
+          className="pragent-card-btn-primary h-8 cursor-pointer rounded-[var(--ui-radius-pill)] bg-accent px-4 text-[12px] font-semibold text-white hover:bg-accent-hover focus-visible:outline-2 focus-visible:outline-bd-focus disabled:opacity-40"
         >
           {t("question.submit")}
         </button>

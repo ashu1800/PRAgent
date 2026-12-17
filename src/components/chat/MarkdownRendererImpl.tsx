@@ -595,7 +595,7 @@ const TableScrollFrame: React.FC<{ children: React.ReactNode }> = ({ children })
         onClick={handleCopyTsv}
         title={copied ? t("table.copied") : t("table.copyTsv")}
         aria-label={copied ? t("table.copied") : t("table.copyTsv")}
-        className="absolute right-2 top-1.5 z-10 inline-flex items-center gap-1 rounded-md border border-bd-subtle bg-elevated/90 px-1.5 py-0.5 text-[10.5px] text-tx-secondary opacity-0 shadow-sm backdrop-blur-xs transition-opacity group-hover/tbl:opacity-100 focus-visible:opacity-100 hover:bg-hover hover:text-tx-primary cursor-pointer"
+        className="pragent-table-copy-btn absolute right-2 top-1.5 z-10 inline-flex items-center gap-1 rounded-md border border-bd-subtle bg-elevated/90 px-1.5 py-0.5 text-[10.5px] text-tx-secondary opacity-0 shadow-sm backdrop-blur-xs transition-opacity group-hover/tbl:opacity-100 focus-visible:opacity-100 hover:bg-hover hover:text-tx-primary cursor-pointer"
       >
         {copied ? <Check className="h-3 w-3 text-success" /> : <Copy className="h-3 w-3" />}
         <span>{copied ? t("table.copied") : t("table.copyTsv")}</span>

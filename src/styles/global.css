@@ -1450,57 +1450,469 @@ html:not([data-palette]) .pragent-code-header {
   background: linear-gradient(135deg, color-mix(in srgb, var(--ui-accent) 65%, #fff0f5), var(--ui-accent));
 }
 
-/* Palette-specific table, process card & heading materiality (clean flat surfaces, zero muddy shadows) */
-[data-palette="deepseek"] .pragent-table-shell,
+/* Palette-specific process card & heading materiality */
 [data-palette="deepseek"] .dsh-process-column-body {
   border-color: color-mix(in srgb, var(--ui-accent) 14%, var(--ui-border-subtle));
-}
-[data-palette="deepseek"] .pragent-md-table thead {
-  background: color-mix(in srgb, var(--ui-accent) 3.5%, transparent);
-}
-[data-palette="deepseek"] .pragent-md-table th {
-  border-bottom: 0.5px solid color-mix(in srgb, var(--ui-accent) 18%, var(--ui-border-strong));
-}
-
-[data-palette="aurora"] .pragent-md-table thead {
-  background: color-mix(in srgb, var(--ui-accent) 3%, transparent);
-}
-[data-palette="aurora"] .pragent-md-table th {
-  border-bottom: 0.5px solid color-mix(in srgb, var(--ui-accent) 16%, var(--ui-border-strong));
 }
 [data-palette="aurora"] .prose-dsh h2 {
   border-bottom-color: color-mix(in srgb, var(--ui-accent) 14%, var(--ui-border-divider));
 }
-
-[data-palette="forest"] .pragent-md-table thead {
-  background: color-mix(in srgb, var(--ui-accent) 3.5%, transparent);
-}
-[data-palette="forest"] .pragent-md-table tbody tr:hover {
-  background: color-mix(in srgb, var(--ui-accent) 4%, var(--ui-bg-hover));
-}
-[data-theme="dark"][data-palette="forest"] .pragent-table-shell,
 [data-theme="dark"][data-palette="forest"] .dsh-process-column-body {
   box-shadow: none;
 }
-
-[data-theme="dark"][data-palette="dusk"] .pragent-table-shell,
 [data-theme="dark"][data-palette="dusk"] .dsh-process-column-body {
   box-shadow: none;
 }
 [data-palette="dusk"] .prose-dsh h2 {
   border-bottom-color: color-mix(in srgb, var(--ui-accent) 18%, var(--ui-border-divider));
 }
-
-[data-palette="rose"] .pragent-md-table thead {
-  background: color-mix(in srgb, var(--ui-accent) 3%, transparent);
-}
-[data-palette="rose"] .pragent-table-shell,
-[data-palette="rose"] .dsh-process-column-body {
-  box-shadow: none;
-}
-[data-theme="dark"][data-palette="rose"] .pragent-table-shell,
+[data-palette="rose"] .dsh-process-column-body,
 [data-theme="dark"][data-palette="rose"] .dsh-process-column-body {
   box-shadow: none;
+}
+
+/* =========================================================
+ * 六套主题专属 Markdown 表格样式（亮/暗双模式）
+ * ========================================================= */
+[data-palette] .pragent-table-shell {
+  border-width: var(--tbl-border-width, 1px);
+  border-color: var(--tbl-border, var(--ui-border-subtle));
+  border-radius: var(--tbl-radius, var(--ui-radius-card));
+  background: var(--tbl-bg, var(--ui-bg-surface));
+  backdrop-filter: var(--tbl-blur, none);
+  -webkit-backdrop-filter: var(--tbl-blur, none);
+  box-shadow: var(--tbl-shadow, none);
+}
+[data-palette] .pragent-table-shell[data-scroll-left="true"]::before {
+  background: linear-gradient(90deg, var(--tbl-fade, var(--ui-bg-canvas)) 0%, transparent 100%);
+}
+[data-palette] .pragent-table-shell[data-scroll-right="true"]::after {
+  background: linear-gradient(270deg, var(--tbl-fade, var(--ui-bg-canvas)) 0%, transparent 100%);
+}
+[data-palette] .pragent-md-table thead {
+  background: var(--tbl-head-bg, transparent);
+}
+[data-palette] .pragent-md-table th {
+  font-family: var(--tbl-head-font, var(--ui-font-sans));
+  font-size: var(--tbl-head-size, calc(var(--dsw-font-size-base) - 1.5px));
+  font-weight: var(--tbl-head-weight, 550);
+  letter-spacing: var(--tbl-head-tracking, 0.01em);
+  color: var(--tbl-head-color, var(--ui-text-secondary));
+  border-bottom: var(--tbl-head-border, 1px solid var(--ui-border-strong));
+}
+[data-palette] .pragent-md-table tbody tr:not(:last-child) {
+  border-bottom-color: var(--tbl-row-border, var(--ui-border-divider));
+}
+[data-palette] .pragent-md-table tbody tr:nth-child(even) {
+  background: var(--tbl-row-even, transparent);
+}
+[data-palette] .pragent-md-table tbody tr:hover {
+  background: var(--tbl-row-hover, var(--ui-bg-hover));
+  box-shadow: var(--tbl-row-hover-shadow, none);
+}
+[data-palette] .pragent-md-table :is(th, td) code:not(.pragent-file-chip) {
+  background: var(--tbl-code-bg, color-mix(in srgb, var(--ui-text-primary) 5.5%, transparent));
+  border-radius: var(--tbl-code-radius, 5px);
+  box-shadow: var(--tbl-code-shadow, none);
+}
+[data-palette] .pragent-table-copy-btn {
+  top: var(--tbl-copy-top, 7px);
+  border-color: var(--tbl-copy-border, var(--ui-border-subtle));
+  border-radius: var(--tbl-copy-radius, 7px);
+  background: var(--tbl-copy-bg, var(--ui-bg-elevated));
+  color: var(--tbl-copy-color, var(--ui-text-secondary));
+  backdrop-filter: var(--tbl-copy-blur, none);
+  -webkit-backdrop-filter: var(--tbl-copy-blur, none);
+  box-shadow: var(--tbl-copy-shadow, none);
+  transition:
+    opacity var(--ui-dur-fast) ease,
+    background-color var(--ui-dur-fast) ease,
+    border-color var(--ui-dur-fast) ease,
+    color var(--ui-dur-fast) ease,
+    box-shadow var(--ui-dur-fast) ease;
+}
+[data-palette] .pragent-table-copy-btn:hover {
+  background: var(--tbl-copy-hover-bg, var(--ui-bg-hover-solid));
+  border-color: var(--tbl-copy-hover-border, var(--ui-border-strong));
+  color: var(--ui-text-primary);
+  box-shadow: var(--tbl-copy-hover-shadow, var(--tbl-copy-shadow, none));
+}
+
+/* 1. 极光磨砂 (Aurora Glass)：冰霜玻璃 + 极淡棱镜刃缘与表头洗色 */
+[data-palette="aurora"] {
+  --tbl-radius: 12px;
+  --tbl-border: rgba(68, 92, 160, 0.13);
+  --tbl-bg:
+    linear-gradient(
+      90deg,
+      rgba(96, 165, 250, 0.34) 0%,
+      rgba(129, 140, 248, 0.32) 48%,
+      rgba(244, 155, 184, 0.40) 80%,
+      rgba(253, 186, 116, 0.42) 100%
+    ) top / 100% 1px no-repeat,
+    linear-gradient(180deg, rgba(255, 255, 255, 0.86) 0%, rgba(255, 255, 255, 0.86) 100%) 0 1px / 100% 1px no-repeat,
+    linear-gradient(180deg, rgba(255, 255, 255, 0.80) 0%, rgba(248, 250, 255, 0.68) 100%);
+  --tbl-blur: blur(14px) saturate(140%);
+  --tbl-shadow: 0 6px 22px rgba(68, 92, 160, 0.06), 0 1px 3px rgba(23, 26, 33, 0.03);
+  --tbl-fade: rgba(252, 253, 255, 0.92);
+  --tbl-head-bg:
+    linear-gradient(
+      90deg,
+      rgba(96, 165, 250, 0.075) 0%,
+      rgba(99, 102, 241, 0.055) 50%,
+      rgba(244, 155, 184, 0.065) 100%
+    ),
+    rgba(255, 255, 255, 0.36);
+  --tbl-head-weight: 550;
+  --tbl-head-color: color-mix(in srgb, var(--ui-text-primary) 54%, var(--ui-text-secondary));
+  --tbl-head-border: 1px solid rgba(68, 92, 160, 0.11);
+  --tbl-row-border: rgba(68, 92, 160, 0.075);
+  --tbl-row-even: rgba(76, 110, 245, 0.022);
+  --tbl-row-hover: rgba(76, 110, 245, 0.055);
+  --tbl-code-bg: rgba(76, 110, 245, 0.075);
+  --tbl-code-shadow: inset 0 0 0 0.5px rgba(76, 110, 245, 0.12);
+  --tbl-copy-border: rgba(68, 92, 160, 0.15);
+  --tbl-copy-radius: 7px;
+  --tbl-copy-bg: rgba(255, 255, 255, 0.80);
+  --tbl-copy-blur: blur(12px) saturate(140%);
+  --tbl-copy-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.94), 0 2px 8px rgba(68, 92, 160, 0.08);
+  --tbl-copy-hover-bg: rgba(255, 255, 255, 0.94);
+  --tbl-copy-hover-border: rgba(76, 110, 245, 0.28);
+}
+[data-theme="dark"][data-palette="aurora"] {
+  --tbl-border: rgba(255, 255, 255, 0.10);
+  --tbl-bg:
+    linear-gradient(
+      90deg,
+      rgba(56, 189, 248, 0.28) 0%,
+      rgba(129, 140, 248, 0.34) 44%,
+      rgba(244, 114, 182, 0.40) 76%,
+      rgba(251, 146, 60, 0.56) 100%
+    ) top / 100% 1px no-repeat,
+    linear-gradient(180deg, rgba(255, 255, 255, 0.055) 0%, rgba(255, 255, 255, 0.055) 100%) 0 1px / 100% 1px no-repeat,
+    linear-gradient(180deg, rgba(26, 29, 38, 0.72) 0%, rgba(17, 19, 25, 0.78) 100%);
+  --tbl-blur: blur(16px) saturate(145%);
+  --tbl-shadow: 0 8px 26px rgba(0, 0, 0, 0.34), 0 1px 4px rgba(0, 0, 0, 0.22);
+  --tbl-fade: rgba(21, 23, 30, 0.92);
+  --tbl-head-bg:
+    linear-gradient(
+      90deg,
+      rgba(56, 189, 248, 0.075) 0%,
+      rgba(129, 140, 248, 0.07) 50%,
+      rgba(244, 114, 182, 0.06) 82%,
+      rgba(251, 146, 60, 0.055) 100%
+    ),
+    rgba(255, 255, 255, 0.03);
+  --tbl-head-color: rgba(236, 238, 244, 0.76);
+  --tbl-head-border: 1px solid rgba(255, 255, 255, 0.10);
+  --tbl-row-border: rgba(255, 255, 255, 0.06);
+  --tbl-row-even: rgba(255, 255, 255, 0.024);
+  --tbl-row-hover: rgba(125, 162, 255, 0.08);
+  --tbl-code-bg: rgba(255, 255, 255, 0.075);
+  --tbl-code-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.10);
+  --tbl-copy-border: rgba(255, 255, 255, 0.13);
+  --tbl-copy-bg: rgba(28, 31, 40, 0.84);
+  --tbl-copy-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 4px 12px rgba(0, 0, 0, 0.36);
+  --tbl-copy-hover-bg: rgba(38, 42, 54, 0.92);
+  --tbl-copy-hover-border: rgba(125, 162, 255, 0.36);
+}
+
+/* 2. Claude 暖陶 (Claude Editorial)：人文社论三线表（Booktabs），无左右边框与斑马纹 */
+[data-palette="claude"] {
+  --tbl-radius: 0;
+  --tbl-bg: rgba(253, 250, 246, 0.45);
+  --tbl-shadow: none;
+  --tbl-fade: rgba(253, 250, 246, 0.92);
+  --tbl-head-bg: rgba(217, 119, 87, 0.035);
+  --tbl-head-font: var(--ui-font-serif);
+  --tbl-head-weight: 600;
+  --tbl-head-tracking: 0.025em;
+  --tbl-head-color: #3f3028;
+  --tbl-head-border: 1px solid rgba(110, 72, 52, 0.22);
+  --tbl-row-border: rgba(110, 72, 52, 0.10);
+  --tbl-row-even: transparent;
+  --tbl-row-hover: rgba(217, 119, 87, 0.055);
+  --tbl-row-hover-shadow: inset 2px 0 0 rgba(180, 83, 50, 0.68);
+  --tbl-code-bg: rgba(180, 83, 50, 0.068);
+  --tbl-code-radius: 4px;
+  --tbl-copy-top: 6px;
+  --tbl-copy-border: rgba(140, 84, 58, 0.22);
+  --tbl-copy-radius: 4px;
+  --tbl-copy-bg: rgba(253, 250, 246, 0.94);
+  --tbl-copy-color: #6b4e40;
+  --tbl-copy-shadow: none;
+  --tbl-copy-hover-bg: rgba(217, 119, 87, 0.09);
+  --tbl-copy-hover-border: rgba(180, 83, 50, 0.42);
+}
+[data-palette="claude"] .pragent-table-shell {
+  border-left: none;
+  border-right: none;
+  border-top: 1.5px solid rgba(180, 83, 50, 0.56);
+  border-bottom: 1px solid rgba(22, 22, 22, 0.20);
+}
+[data-palette="claude"] .pragent-md-table tr > :first-child {
+  padding-left: 10px;
+}
+[data-palette="claude"] .pragent-md-table tr > :last-child {
+  padding-right: 10px;
+}
+[data-theme="dark"][data-palette="claude"] {
+  --tbl-bg: rgba(255, 240, 226, 0.018);
+  --tbl-fade: rgba(30, 28, 26, 0.94);
+  --tbl-head-bg: rgba(217, 119, 87, 0.065);
+  --tbl-head-color: #ead7cb;
+  --tbl-head-border: 1px solid rgba(235, 196, 172, 0.20);
+  --tbl-row-border: rgba(255, 232, 212, 0.08);
+  --tbl-row-hover: rgba(217, 119, 87, 0.085);
+  --tbl-row-hover-shadow: inset 2px 0 0 rgba(235, 145, 112, 0.72);
+  --tbl-code-bg: rgba(255, 235, 215, 0.075);
+  --tbl-copy-border: rgba(235, 190, 162, 0.22);
+  --tbl-copy-bg: rgba(38, 34, 31, 0.92);
+  --tbl-copy-color: #d6c3b7;
+  --tbl-copy-hover-bg: rgba(217, 119, 87, 0.16);
+  --tbl-copy-hover-border: rgba(235, 145, 112, 0.48);
+}
+[data-theme="dark"][data-palette="claude"] .pragent-table-shell {
+  border-top-color: rgba(235, 145, 112, 0.62);
+  border-bottom-color: rgba(255, 238, 222, 0.20);
+}
+
+/* 3. DeepSeek 澄蓝 (DeepSeek Blue)：精密工程规格表（锐角 + 纵横细网格 + 顶部信号线 + 左侧游标） */
+[data-palette="deepseek"] {
+  --tbl-radius: 6px;
+  --tbl-border: rgba(77, 107, 254, 0.18);
+  --tbl-bg:
+    linear-gradient(90deg, rgba(14, 165, 233, 0.78) 0%, rgba(77, 107, 254, 0.82) 56%, rgba(45, 212, 191, 0.72) 100%) top / 100% 1.5px no-repeat,
+    rgba(249, 251, 255, 0.84);
+  --tbl-blur: blur(10px) saturate(125%);
+  --tbl-shadow: 0 2px 10px rgba(45, 84, 245, 0.055);
+  --tbl-fade: rgba(249, 251, 255, 0.94);
+  --tbl-head-bg:
+    linear-gradient(180deg, rgba(77, 107, 254, 0.085) 0%, rgba(14, 165, 233, 0.04) 100%);
+  --tbl-head-size: calc(var(--dsw-font-size-base) - 2px);
+  --tbl-head-weight: 600;
+  --tbl-head-tracking: 0.03em;
+  --tbl-head-color: #243678;
+  --tbl-head-border: 1px solid rgba(77, 107, 254, 0.22);
+  --tbl-row-border: rgba(77, 107, 254, 0.09);
+  --tbl-row-even: rgba(77, 107, 254, 0.028);
+  --tbl-row-hover: rgba(77, 107, 254, 0.075);
+  --tbl-row-hover-shadow: inset 2px 0 0 var(--ui-accent);
+  --tbl-code-bg: rgba(77, 107, 254, 0.075);
+  --tbl-code-radius: 4px;
+  --tbl-code-shadow: inset 0 0 0 0.5px rgba(77, 107, 254, 0.22);
+  --tbl-copy-border: rgba(77, 107, 254, 0.28);
+  --tbl-copy-radius: 4px;
+  --tbl-copy-bg: rgba(251, 252, 255, 0.92);
+  --tbl-copy-color: #344a9e;
+  --tbl-copy-shadow: none;
+  --tbl-copy-hover-bg: rgba(77, 107, 254, 0.10);
+  --tbl-copy-hover-border: rgba(77, 107, 254, 0.48);
+}
+[data-palette="deepseek"] .pragent-md-table :is(th, td):not(:last-child) {
+  border-right: 1px solid rgba(77, 107, 254, 0.08);
+}
+[data-theme="dark"][data-palette="deepseek"] {
+  --tbl-border: rgba(117, 148, 253, 0.19);
+  --tbl-bg:
+    linear-gradient(90deg, rgba(56, 189, 248, 0.80) 0%, rgba(77, 107, 254, 0.88) 54%, rgba(45, 212, 191, 0.72) 100%) top / 100% 1.5px no-repeat,
+    rgba(19, 24, 35, 0.80);
+  --tbl-blur: blur(12px) saturate(135%);
+  --tbl-shadow: 0 4px 16px rgba(0, 0, 0, 0.34);
+  --tbl-fade: rgba(19, 24, 35, 0.94);
+  --tbl-head-bg:
+    linear-gradient(180deg, rgba(77, 107, 254, 0.14) 0%, rgba(56, 189, 248, 0.055) 100%);
+  --tbl-head-color: #a9c0ff;
+  --tbl-head-border: 1px solid rgba(117, 148, 253, 0.24);
+  --tbl-row-border: rgba(117, 148, 253, 0.10);
+  --tbl-row-even: rgba(77, 107, 254, 0.036);
+  --tbl-row-hover: rgba(77, 107, 254, 0.12);
+  --tbl-code-bg: rgba(77, 107, 254, 0.14);
+  --tbl-code-shadow: inset 0 0 0 0.5px rgba(117, 148, 253, 0.28);
+  --tbl-copy-border: rgba(117, 148, 253, 0.30);
+  --tbl-copy-bg: rgba(24, 30, 44, 0.90);
+  --tbl-copy-color: #a9c0ff;
+  --tbl-copy-hover-bg: rgba(77, 107, 254, 0.22);
+  --tbl-copy-hover-border: rgba(117, 148, 253, 0.56);
+}
+[data-theme="dark"][data-palette="deepseek"] .pragent-md-table :is(th, td):not(:last-child) {
+  border-right-color: rgba(117, 148, 253, 0.09);
+}
+
+/* 4. 森野苔绿 (Forest Sage)：植物标本册柔和圆角卡片 + 晨露苔绿渐变 + 叶片胶囊按钮 */
+[data-palette="forest"] {
+  --tbl-radius: 12px;
+  --tbl-border: rgba(63, 143, 111, 0.18);
+  --tbl-bg:
+    linear-gradient(90deg, rgba(45, 152, 136, 0.30) 0%, rgba(63, 143, 111, 0.34) 54%, rgba(122, 184, 78, 0.42) 100%) top / 100% 1px no-repeat,
+    linear-gradient(180deg, rgba(255, 255, 255, 0.72) 0%, rgba(255, 255, 255, 0.72) 100%) 0 1px / 100% 1px no-repeat,
+    linear-gradient(180deg, rgba(250, 253, 250, 0.84) 0%, rgba(240, 248, 242, 0.74) 100%);
+  --tbl-blur: blur(12px) saturate(130%);
+  --tbl-shadow: 0 5px 18px rgba(36, 104, 76, 0.055), 0 1px 2px rgba(16, 24, 18, 0.025);
+  --tbl-fade: rgba(247, 252, 248, 0.94);
+  --tbl-head-bg:
+    linear-gradient(90deg, rgba(45, 152, 136, 0.065) 0%, rgba(63, 143, 111, 0.085) 56%, rgba(122, 184, 78, 0.07) 100%);
+  --tbl-head-font: var(--ui-font-serif);
+  --tbl-head-weight: 600;
+  --tbl-head-tracking: 0.02em;
+  --tbl-head-color: #21523e;
+  --tbl-head-border: 1px solid rgba(63, 143, 111, 0.16);
+  --tbl-row-border: rgba(63, 143, 111, 0.09);
+  --tbl-row-even: rgba(63, 143, 111, 0.028);
+  --tbl-row-hover: rgba(63, 143, 111, 0.072);
+  --tbl-code-bg: rgba(63, 143, 111, 0.085);
+  --tbl-code-radius: 6px;
+  --tbl-code-shadow: inset 0 0 0 0.5px rgba(63, 143, 111, 0.16);
+  --tbl-copy-border: rgba(63, 143, 111, 0.22);
+  --tbl-copy-radius: 999px;
+  --tbl-copy-bg: rgba(250, 254, 251, 0.86);
+  --tbl-copy-color: #2d6a50;
+  --tbl-copy-blur: blur(10px);
+  --tbl-copy-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.88), 0 2px 6px rgba(36, 104, 76, 0.07);
+  --tbl-copy-hover-bg: rgba(63, 143, 111, 0.10);
+  --tbl-copy-hover-border: rgba(63, 143, 111, 0.36);
+}
+[data-theme="dark"][data-palette="forest"] {
+  --tbl-border: rgba(110, 218, 170, 0.14);
+  --tbl-bg:
+    linear-gradient(90deg, rgba(45, 152, 136, 0.30) 0%, rgba(82, 196, 146, 0.38) 54%, rgba(163, 224, 118, 0.46) 100%) top / 100% 1px no-repeat,
+    linear-gradient(180deg, rgba(190, 242, 214, 0.06) 0%, rgba(190, 242, 214, 0.06) 100%) 0 1px / 100% 1px no-repeat,
+    linear-gradient(180deg, rgba(25, 34, 29, 0.78) 0%, rgba(18, 25, 21, 0.84) 100%);
+  --tbl-blur: blur(14px) saturate(135%);
+  --tbl-shadow: 0 6px 22px rgba(0, 0, 0, 0.32);
+  --tbl-fade: rgba(23, 30, 26, 0.94);
+  --tbl-head-bg:
+    linear-gradient(90deg, rgba(45, 152, 136, 0.09) 0%, rgba(82, 196, 146, 0.10) 56%, rgba(163, 224, 118, 0.075) 100%);
+  --tbl-head-color: #a4dfc3;
+  --tbl-head-border: 1px solid rgba(110, 218, 170, 0.15);
+  --tbl-row-border: rgba(190, 242, 214, 0.07);
+  --tbl-row-even: rgba(110, 218, 170, 0.026);
+  --tbl-row-hover: rgba(110, 218, 170, 0.085);
+  --tbl-code-bg: rgba(110, 218, 170, 0.10);
+  --tbl-code-shadow: inset 0 0 0 0.5px rgba(110, 218, 170, 0.18);
+  --tbl-copy-border: rgba(110, 218, 170, 0.22);
+  --tbl-copy-bg: rgba(26, 36, 31, 0.86);
+  --tbl-copy-color: #9dd4b9;
+  --tbl-copy-shadow: inset 0 1px 0 rgba(190, 242, 214, 0.08), 0 3px 10px rgba(0, 0, 0, 0.30);
+  --tbl-copy-hover-bg: rgba(63, 143, 111, 0.22);
+  --tbl-copy-hover-border: rgba(110, 218, 170, 0.42);
+}
+
+/* 5. 暮紫微光 (Dusk Violet)：暗房星雾微光玻璃 + 紫罗兰星云刃缘 */
+[data-palette="dusk"] {
+  --tbl-radius: 10px;
+  --tbl-border: rgba(138, 106, 230, 0.19);
+  --tbl-bg:
+    linear-gradient(90deg, rgba(104, 126, 242, 0.34) 0%, rgba(138, 106, 230, 0.38) 52%, rgba(192, 92, 188, 0.42) 100%) top / 100% 1px no-repeat,
+    linear-gradient(180deg, rgba(255, 255, 255, 0.80) 0%, rgba(255, 255, 255, 0.80) 100%) 0 1px / 100% 1px no-repeat,
+    linear-gradient(180deg, rgba(252, 250, 255, 0.82) 0%, rgba(244, 240, 253, 0.72) 100%);
+  --tbl-blur: blur(14px) saturate(142%);
+  --tbl-shadow: 0 6px 22px rgba(96, 68, 180, 0.075), 0 1px 3px rgba(20, 16, 36, 0.03);
+  --tbl-fade: rgba(250, 247, 255, 0.94);
+  --tbl-head-bg:
+    linear-gradient(90deg, rgba(104, 126, 242, 0.075) 0%, rgba(138, 106, 230, 0.085) 54%, rgba(192, 92, 188, 0.07) 100%);
+  --tbl-head-weight: 560;
+  --tbl-head-color: #46327e;
+  --tbl-head-border: 1px solid rgba(138, 106, 230, 0.16);
+  --tbl-row-border: rgba(138, 106, 230, 0.09);
+  --tbl-row-even: rgba(138, 106, 230, 0.028);
+  --tbl-row-hover: rgba(138, 106, 230, 0.07);
+  --tbl-code-bg: rgba(138, 106, 230, 0.082);
+  --tbl-code-shadow: inset 0 0 0 0.5px rgba(138, 106, 230, 0.16);
+  --tbl-copy-border: rgba(138, 106, 230, 0.22);
+  --tbl-copy-radius: 8px;
+  --tbl-copy-bg: rgba(252, 250, 255, 0.86);
+  --tbl-copy-color: #5c43a3;
+  --tbl-copy-blur: blur(12px) saturate(140%);
+  --tbl-copy-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 2px 8px rgba(96, 68, 180, 0.09);
+  --tbl-copy-hover-bg: rgba(255, 255, 255, 0.95);
+  --tbl-copy-hover-border: rgba(138, 106, 230, 0.38);
+  --tbl-copy-hover-shadow: 0 0 10px rgba(138, 106, 230, 0.16);
+}
+[data-theme="dark"][data-palette="dusk"] {
+  --tbl-border: rgba(186, 162, 255, 0.16);
+  --tbl-bg:
+    linear-gradient(90deg, rgba(129, 140, 248, 0.34) 0%, rgba(162, 124, 252, 0.42) 48%, rgba(232, 134, 212, 0.48) 100%) top / 100% 1px no-repeat,
+    linear-gradient(180deg, rgba(212, 198, 255, 0.065) 0%, rgba(212, 198, 255, 0.065) 100%) 0 1px / 100% 1px no-repeat,
+    linear-gradient(180deg, rgba(32, 28, 45, 0.78) 0%, rgba(22, 19, 32, 0.84) 100%);
+  --tbl-blur: blur(16px) saturate(150%);
+  --tbl-shadow: 0 8px 26px rgba(8, 6, 18, 0.38), 0 0 18px rgba(138, 106, 230, 0.08);
+  --tbl-fade: rgba(27, 24, 38, 0.94);
+  --tbl-head-bg:
+    linear-gradient(90deg, rgba(129, 140, 248, 0.10) 0%, rgba(162, 124, 252, 0.10) 52%, rgba(232, 134, 212, 0.085) 100%);
+  --tbl-head-color: #d6caff;
+  --tbl-head-border: 1px solid rgba(186, 162, 255, 0.16);
+  --tbl-row-border: rgba(212, 198, 255, 0.075);
+  --tbl-row-even: rgba(169, 142, 255, 0.03);
+  --tbl-row-hover: rgba(169, 142, 255, 0.10);
+  --tbl-code-bg: rgba(182, 156, 255, 0.12);
+  --tbl-code-shadow: inset 0 0 0 0.5px rgba(186, 162, 255, 0.22);
+  --tbl-copy-border: rgba(186, 162, 255, 0.24);
+  --tbl-copy-bg: rgba(34, 30, 48, 0.88);
+  --tbl-copy-color: #cfc0ff;
+  --tbl-copy-shadow: inset 0 1px 0 rgba(212, 198, 255, 0.10), 0 3px 12px rgba(8, 6, 18, 0.36);
+  --tbl-copy-hover-bg: rgba(48, 42, 68, 0.94);
+  --tbl-copy-hover-border: rgba(186, 162, 255, 0.44);
+  --tbl-copy-hover-shadow: 0 0 12px rgba(162, 124, 252, 0.24);
+}
+
+/* 6. 蔷薇绯红 (Rose Ink)：法式烟粉精装画册 + 香槟玫瑰金顶缘 + 衬线表头 + 丝缎胶囊 */
+[data-palette="rose"] {
+  --tbl-radius: 14px;
+  --tbl-border: rgba(184, 92, 117, 0.17);
+  --tbl-bg:
+    linear-gradient(90deg, rgba(184, 92, 117, 0.30) 0%, rgba(206, 102, 134, 0.36) 50%, rgba(226, 162, 124, 0.46) 100%) top / 100% 1px no-repeat,
+    linear-gradient(180deg, rgba(255, 252, 253, 0.86) 0%, rgba(255, 252, 253, 0.86) 100%) 0 1px / 100% 1px no-repeat,
+    linear-gradient(180deg, rgba(255, 251, 252, 0.86) 0%, rgba(247, 239, 242, 0.75) 100%);
+  --tbl-blur: blur(12px) saturate(135%);
+  --tbl-shadow: 0 6px 20px rgba(154, 66, 92, 0.055), 0 1px 2px rgba(32, 18, 22, 0.025);
+  --tbl-fade: rgba(252, 247, 249, 0.94);
+  --tbl-head-bg:
+    linear-gradient(90deg, rgba(206, 102, 134, 0.07) 0%, rgba(184, 92, 117, 0.055) 54%, rgba(226, 162, 124, 0.075) 100%);
+  --tbl-head-font: var(--ui-font-serif);
+  --tbl-head-weight: 600;
+  --tbl-head-tracking: 0.025em;
+  --tbl-head-color: #6d2d41;
+  --tbl-head-border: 1px solid rgba(184, 92, 117, 0.16);
+  --tbl-row-border: rgba(184, 92, 117, 0.085);
+  --tbl-row-even: rgba(184, 92, 117, 0.024);
+  --tbl-row-hover: rgba(184, 92, 117, 0.062);
+  --tbl-code-bg: rgba(184, 92, 117, 0.08);
+  --tbl-code-radius: 6px;
+  --tbl-code-shadow: inset 0 0 0 0.5px rgba(184, 92, 117, 0.15);
+  --tbl-copy-border: rgba(184, 92, 117, 0.22);
+  --tbl-copy-radius: 999px;
+  --tbl-copy-bg: rgba(255, 251, 252, 0.88);
+  --tbl-copy-color: #873e55;
+  --tbl-copy-blur: blur(10px);
+  --tbl-copy-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 2px 6px rgba(154, 66, 92, 0.07);
+  --tbl-copy-hover-bg: rgba(184, 92, 117, 0.09);
+  --tbl-copy-hover-border: rgba(184, 92, 117, 0.36);
+}
+[data-theme="dark"][data-palette="rose"] {
+  --tbl-border: rgba(236, 160, 182, 0.15);
+  --tbl-bg:
+    linear-gradient(90deg, rgba(208, 108, 136, 0.32) 0%, rgba(224, 118, 152, 0.40) 50%, rgba(242, 194, 152, 0.50) 100%) top / 100% 1px no-repeat,
+    linear-gradient(180deg, rgba(252, 218, 228, 0.06) 0%, rgba(252, 218, 228, 0.06) 100%) 0 1px / 100% 1px no-repeat,
+    linear-gradient(180deg, rgba(39, 30, 35, 0.78) 0%, rgba(27, 21, 24, 0.84) 100%);
+  --tbl-blur: blur(14px) saturate(140%);
+  --tbl-shadow: 0 7px 24px rgba(0, 0, 0, 0.32);
+  --tbl-fade: rgba(33, 26, 30, 0.94);
+  --tbl-head-bg:
+    linear-gradient(90deg, rgba(224, 118, 152, 0.10) 0%, rgba(201, 111, 136, 0.08) 54%, rgba(242, 194, 152, 0.085) 100%);
+  --tbl-head-color: #f2c2d0;
+  --tbl-head-border: 1px solid rgba(236, 160, 182, 0.16);
+  --tbl-row-border: rgba(252, 218, 228, 0.075);
+  --tbl-row-even: rgba(236, 160, 182, 0.025);
+  --tbl-row-hover: rgba(224, 118, 152, 0.09);
+  --tbl-code-bg: rgba(236, 160, 182, 0.11);
+  --tbl-code-shadow: inset 0 0 0 0.5px rgba(236, 160, 182, 0.20);
+  --tbl-copy-border: rgba(236, 160, 182, 0.24);
+  --tbl-copy-bg: rgba(42, 33, 38, 0.88);
+  --tbl-copy-color: #eab8c7;
+  --tbl-copy-shadow: inset 0 1px 0 rgba(252, 218, 228, 0.08), 0 3px 10px rgba(0, 0, 0, 0.30);
+  --tbl-copy-hover-bg: rgba(201, 111, 136, 0.22);
+  --tbl-copy-hover-border: rgba(236, 160, 182, 0.44);
 }
 
 [data-palette="aurora"] [data-user-bubble] {
@@ -3597,17 +4009,9 @@ html:not([data-palette]) .pragent-turn-nav-index,
     0 4px 18px color-mix(in srgb, var(--ui-accent) 15%, transparent);
 }
 
-/* LeftSidebar active bookmark & branch guide lines per palette */
-[data-palette="deepseek"] .pragent-sidebar-indicator {
-  width: 3px;
-  border-radius: 9999px;
-}
+/* LeftSidebar branch guide lines per palette */
 [data-palette="aurora"] .pragent-sidebar-branch {
   border-left-color: color-mix(in srgb, var(--ui-accent) 22%, transparent);
-}
-[data-palette="aurora"] .pragent-sidebar-indicator {
-  width: 3px;
-  border-radius: 9999px;
 }
 [data-palette="forest"] .pragent-sidebar-branch {
   border-left-color: color-mix(in srgb, var(--ui-accent) 22%, transparent);
@@ -3708,19 +4112,224 @@ html:not([data-palette]) .pragent-turn-nav-index,
   color: #c3ace0;
 }
 
-/* Composer popovers */
-[data-palette="deepseek"] .dsw-composer-menu {
-  border-color: color-mix(in srgb, var(--ui-accent) 18%, var(--ui-border-subtle));
+/* =========================================================
+ * 六套主题专属输入框弹窗：左侧 + 菜单、权限弹窗、草稿弹窗（复用 --card-* 令牌）
+ * ========================================================= */
+[data-palette] .dsw-composer-menu,
+[data-palette] .pragent-draft-shelf {
+  border-width: 1px;
+  border-style: solid;
+  border-color: var(--card-border, var(--ui-border-subtle));
+  border-radius: var(--menu-radius, var(--card-radius, var(--ui-radius-popover)));
+  background: var(--card-tray-bg, var(--card-bg-question, var(--ui-bg-popover)));
+  backdrop-filter: var(--card-blur, none);
+  -webkit-backdrop-filter: var(--card-blur, none);
+  box-shadow: var(--card-shadow, var(--ui-shadow-popover));
 }
-[data-palette="aurora"] .dsw-composer-menu {
-  border-color: color-mix(in srgb, var(--ui-accent) 16%, var(--ui-border-subtle));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), var(--ui-shadow-popover);
+[data-palette] .pragent-draft-shelf {
+  padding-top: 1px;
 }
-[data-theme="dark"][data-palette="aurora"] .dsw-composer-menu {
-  box-shadow: inset 0 1px 0 rgba(210, 224, 255, 0.09), var(--ui-shadow-popover);
+[data-palette] .dsw-composer-menu-head {
+  font-family: var(--card-title-font, var(--ui-font-sans));
+  letter-spacing: var(--card-title-tracking, 0);
+  color: var(--menu-head-color, var(--ui-text-secondary));
 }
-[data-theme="dark"][data-palette="dusk"] .dsw-composer-menu {
-  box-shadow: inset 0 1px 0 rgba(195, 175, 255, 0.07), var(--ui-shadow-popover);
+[data-palette] .dsw-composer-menu-item {
+  border-radius: var(--menu-item-radius, var(--card-btn-radius, 8px));
+  transition: background-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
+}
+[data-palette] .dsw-composer-menu-item:hover:not(:disabled):not([data-tone="warning"]):not(.text-danger) {
+  background: var(--card-option-hover, color-mix(in srgb, var(--ui-text-primary) 5%, transparent));
+  color: var(--ui-text-primary);
+}
+[data-palette] .dsw-composer-menu-item[data-selected="true"],
+[data-palette] .dsw-composer-menu-item[data-selected="true"]:hover {
+  background: var(--card-option-selected-bg, var(--ui-accent-subtle));
+  box-shadow: inset 0 0 0 1px var(--card-badge-border, transparent);
+  color: var(--ui-text-primary);
+}
+[data-palette] .dsw-composer-menu-item:not([data-tone="warning"]):not([data-tone="success"]):not(.text-danger) .dsw-composer-menu-icon {
+  border: 1px solid var(--menu-icon-border, transparent);
+  border-radius: var(--menu-icon-radius, var(--card-kbd-radius, 6px));
+  background: var(--menu-icon-bg, var(--card-kbd-bg, color-mix(in srgb, var(--ui-text-primary) 6%, transparent)));
+  color: var(--menu-icon-color, var(--ui-text-tertiary));
+}
+[data-palette] .dsw-composer-menu-item:hover:not(:disabled):not([data-tone="warning"]):not([data-tone="success"]):not(.text-danger) .dsw-composer-menu-icon {
+  border-color: var(--menu-icon-hover-border, var(--card-kbd-border, transparent));
+  background: var(--menu-icon-hover-bg, var(--card-badge-bg, var(--ui-accent-subtle)));
+  color: var(--menu-icon-hover-color, var(--ui-accent-ink));
+}
+[data-palette] .dsw-composer-menu-kbd {
+  border-width: 1px;
+  border-color: var(--card-kbd-border, var(--ui-border-subtle));
+  border-radius: var(--card-kbd-radius, 5px);
+  background: var(--card-kbd-bg, var(--ui-chip));
+  color: var(--card-kbd-color, var(--ui-text-muted));
+}
+[data-palette] .dsw-composer-menu-item[data-selected="true"] .dsw-composer-menu-kbd {
+  border-color: var(--card-badge-border, var(--card-kbd-border, transparent));
+  background: var(--card-badge-bg, var(--ui-accent-subtle));
+  color: var(--card-badge-color, var(--ui-accent-ink));
+}
+[data-palette] .dsw-composer-menu-sep {
+  background: var(--card-divider, var(--ui-border-divider));
+}
+
+/* 草稿弹窗内部细节 */
+[data-palette] .pragent-draft-head {
+  background: var(--card-head-question-bg, transparent);
+  border-bottom: 1px solid var(--card-divider, var(--ui-border-divider));
+}
+[data-palette] .pragent-draft-title {
+  font-family: var(--card-title-font, var(--ui-font-sans));
+  letter-spacing: var(--card-title-tracking, 0);
+}
+[data-palette] .pragent-draft-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  padding: 0 6px;
+  border: 1px solid var(--card-badge-border, transparent);
+  border-radius: var(--card-badge-radius, 999px);
+  background: var(--card-badge-bg, var(--ui-accent-subtle));
+  color: var(--card-badge-color, var(--ui-accent-ink));
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 18px;
+}
+[data-palette] .pragent-draft-close {
+  border-radius: var(--menu-item-radius, var(--card-btn-radius, 8px));
+}
+[data-palette] .pragent-draft-close:hover {
+  background: var(--card-option-hover, var(--ui-bg-hover));
+  color: var(--ui-text-primary);
+}
+[data-palette] .pragent-draft-list > .pragent-draft-row:not(:last-child) {
+  border-bottom-color: var(--card-divider, var(--ui-border-divider));
+}
+[data-palette] .pragent-draft-item {
+  border-radius: var(--menu-item-radius, var(--card-btn-radius, 8px));
+}
+[data-palette] .pragent-draft-item:hover,
+[data-palette] .pragent-draft-item:focus-visible {
+  background: var(--card-option-hover, var(--ui-bg-hover));
+  box-shadow: inset 0 0 0 1px var(--card-badge-border, transparent);
+}
+[data-palette] .pragent-draft-thumb {
+  border-color: var(--card-options-border, var(--ui-border-subtle));
+  border-radius: var(--menu-icon-radius, 6px);
+  background: var(--card-kbd-bg, var(--ui-bg-surface));
+}
+[data-palette] .pragent-draft-item:hover .pragent-draft-restore,
+[data-palette] .pragent-draft-item:focus-visible .pragent-draft-restore {
+  color: var(--ui-accent-ink);
+}
+[data-palette] .pragent-draft-footer {
+  background: var(--card-footer-bg, transparent);
+  border-top: 1px solid var(--card-divider, var(--ui-border-divider));
+}
+
+/* 各主题弹层圆角与图标槽微调 */
+[data-palette="aurora"] {
+  --menu-radius: 14px;
+  --menu-item-radius: 9px;
+  --menu-icon-radius: 7px;
+  --menu-icon-border: rgba(68, 92, 160, 0.14);
+  --menu-icon-bg: rgba(76, 110, 245, 0.065);
+  --menu-icon-color: #4f5f82;
+  --menu-icon-hover-border: rgba(76, 110, 245, 0.28);
+}
+[data-theme="dark"][data-palette="aurora"] {
+  --menu-icon-border: rgba(255, 255, 255, 0.10);
+  --menu-icon-bg: rgba(255, 255, 255, 0.055);
+  --menu-icon-color: #a9b2c7;
+  --menu-icon-hover-border: rgba(125, 162, 255, 0.34);
+}
+[data-palette="claude"] {
+  --menu-radius: 10px;
+  --menu-item-radius: 6px;
+  --menu-icon-radius: 5px;
+  --menu-head-color: #7c5c4b;
+  --menu-icon-border: rgba(110, 72, 52, 0.15);
+  --menu-icon-bg: rgba(217, 119, 87, 0.07);
+  --menu-icon-color: #7b5642;
+  --menu-icon-hover-border: rgba(180, 83, 50, 0.30);
+}
+[data-theme="dark"][data-palette="claude"] {
+  --menu-head-color: #c7ab99;
+  --menu-icon-border: rgba(255, 232, 212, 0.12);
+  --menu-icon-bg: rgba(217, 119, 87, 0.10);
+  --menu-icon-color: #d6baaa;
+  --menu-icon-hover-border: rgba(235, 145, 112, 0.36);
+}
+[data-palette="deepseek"] {
+  --menu-radius: 7px;
+  --menu-item-radius: 4px;
+  --menu-icon-radius: 4px;
+  --menu-head-color: #344a9e;
+  --menu-icon-border: rgba(77, 107, 254, 0.20);
+  --menu-icon-bg: rgba(77, 107, 254, 0.075);
+  --menu-icon-color: #3b52ad;
+  --menu-icon-hover-border: rgba(77, 107, 254, 0.38);
+}
+[data-theme="dark"][data-palette="deepseek"] {
+  --menu-head-color: #9db6ff;
+  --menu-icon-border: rgba(117, 148, 253, 0.22);
+  --menu-icon-bg: rgba(77, 107, 254, 0.14);
+  --menu-icon-color: #9db6ff;
+  --menu-icon-hover-border: rgba(117, 148, 253, 0.42);
+}
+[data-palette="forest"] {
+  --menu-radius: 13px;
+  --menu-item-radius: 9px;
+  --menu-icon-radius: 999px;
+  --menu-head-color: #2f6b52;
+  --menu-icon-border: rgba(63, 143, 111, 0.18);
+  --menu-icon-bg: rgba(63, 143, 111, 0.085);
+  --menu-icon-color: #2d6a50;
+  --menu-icon-hover-border: rgba(63, 143, 111, 0.34);
+}
+[data-theme="dark"][data-palette="forest"] {
+  --menu-head-color: #96d2b4;
+  --menu-icon-border: rgba(110, 218, 170, 0.18);
+  --menu-icon-bg: rgba(82, 196, 146, 0.11);
+  --menu-icon-color: #9dd4b9;
+  --menu-icon-hover-border: rgba(110, 218, 170, 0.36);
+}
+[data-palette="dusk"] {
+  --menu-radius: 12px;
+  --menu-item-radius: 8px;
+  --menu-icon-radius: 7px;
+  --menu-head-color: #5b439f;
+  --menu-icon-border: rgba(138, 106, 230, 0.19);
+  --menu-icon-bg: rgba(138, 106, 230, 0.08);
+  --menu-icon-color: #5c43a3;
+  --menu-icon-hover-border: rgba(138, 106, 230, 0.36);
+}
+[data-theme="dark"][data-palette="dusk"] {
+  --menu-head-color: #c6b5ff;
+  --menu-icon-border: rgba(186, 162, 255, 0.19);
+  --menu-icon-bg: rgba(162, 124, 252, 0.12);
+  --menu-icon-color: #cfc0ff;
+  --menu-icon-hover-border: rgba(186, 162, 255, 0.38);
+}
+[data-palette="rose"] {
+  --menu-radius: 15px;
+  --menu-item-radius: 10px;
+  --menu-icon-radius: 999px;
+  --menu-head-color: #873e55;
+  --menu-icon-border: rgba(184, 92, 117, 0.18);
+  --menu-icon-bg: rgba(184, 92, 117, 0.08);
+  --menu-icon-color: #873e55;
+  --menu-icon-hover-border: rgba(184, 92, 117, 0.34);
+}
+[data-theme="dark"][data-palette="rose"] {
+  --menu-head-color: #e6b4c3;
+  --menu-icon-border: rgba(236, 160, 182, 0.18);
+  --menu-icon-bg: rgba(201, 111, 136, 0.12);
+  --menu-icon-color: #eab8c7;
+  --menu-icon-hover-border: rgba(236, 160, 182, 0.36);
 }
 
 /* Toast notifications per palette */
@@ -3972,11 +4581,814 @@ html:not([data-palette]) .pragent-turn-nav-index,
   color: var(--ui-accent-ink);
 }
 
-[data-palette="deepseek"] .pragent-plan-card {
-  border-top: 1.5px solid color-mix(in srgb, var(--ui-accent) 34%, var(--ui-border-card));
+/* =========================================================
+ * 六套主题专属卡片样式：提问卡片、计划审批卡片、目标条与待办托盘（亮/暗双模式）
+ * ========================================================= */
+[data-palette] .pragent-question-card,
+[data-palette] .pragent-plan-card {
+  border-width: var(--card-border-width, 1px);
+  border-style: solid;
+  border-color: var(--card-border, var(--ui-border-strong));
+  border-radius: var(--card-radius, 14px);
+  background: var(--card-bg, var(--ui-bg-elevated));
+  backdrop-filter: var(--card-blur, none);
+  -webkit-backdrop-filter: var(--card-blur, none);
+  box-shadow: var(--card-shadow, var(--dsw-shadow-popover));
 }
-[data-theme="dark"][data-palette="dusk"] .pragent-plan-card {
-  box-shadow: inset 0 1px 0 rgba(195, 175, 255, 0.14);
+[data-palette] .pragent-question-card {
+  background: var(--card-bg-question, var(--card-bg, var(--ui-bg-elevated)));
+}
+[data-palette] .pragent-plan-card {
+  background: var(--card-bg-plan, var(--card-bg, var(--ui-bg-elevated)));
+}
+
+[data-palette] .pragent-question-head {
+  background: var(--card-head-question-bg, var(--ui-bg-surface));
+  border-bottom: 1px solid var(--card-divider, var(--ui-border-subtle));
+  font-family: var(--card-title-font, var(--ui-font-sans));
+  letter-spacing: var(--card-title-tracking, 0);
+}
+[data-palette] .pragent-question-head[data-collapsed="true"] {
+  border-bottom: none;
+}
+[data-palette] .pragent-plan-head {
+  background: var(--card-head-plan-bg, var(--ui-bg-surface));
+  border-bottom: 1px solid var(--card-divider, var(--ui-border-subtle));
+}
+[data-palette] .pragent-plan-title {
+  font-family: var(--card-title-font, var(--ui-font-sans));
+  letter-spacing: var(--card-title-tracking, 0);
+  font-size: var(--card-plan-title-size, 12.5px);
+}
+[data-palette] .pragent-question-icon {
+  color: var(--ui-accent);
+}
+[data-palette] .pragent-plan-icon {
+  color: var(--card-plan-accent, var(--ui-accent));
+}
+
+[data-palette] .pragent-card-badge {
+  border: 1px solid var(--card-badge-border, transparent);
+  border-radius: var(--card-badge-radius, 999px);
+  background: var(--card-badge-bg, var(--ui-accent-subtle));
+  color: var(--card-badge-color, var(--ui-accent-ink));
+}
+[data-palette] .pragent-plan-badge {
+  border: 1px solid var(--card-plan-badge-border, transparent);
+  border-radius: var(--card-badge-radius, 999px);
+  background: var(--card-plan-badge-bg, var(--ui-accent-subtle));
+  color: var(--card-plan-badge-color, var(--ui-accent-ink));
+}
+[data-palette] .pragent-plan-copy {
+  border-color: var(--card-btn-sec-border, var(--ui-border-subtle));
+  border-radius: var(--card-badge-radius, 999px);
+  background: var(--card-btn-sec-bg, var(--ui-bg-canvas));
+  color: var(--ui-text-secondary);
+}
+[data-palette] .pragent-plan-copy:hover {
+  background: var(--card-btn-sec-hover-bg, var(--ui-bg-hover));
+  border-color: var(--card-btn-sec-hover-border, var(--ui-border-strong));
+  color: var(--ui-text-primary);
+}
+
+[data-palette] .pragent-question-options {
+  border-width: 1px;
+  border-color: var(--card-options-border, var(--ui-border-subtle));
+  border-radius: var(--card-options-radius, 11px);
+  background: var(--card-options-bg, var(--ui-bg-canvas));
+}
+[data-palette] .pragent-question-options > .pragent-question-option:not(:last-child) {
+  border-bottom-color: var(--card-divider, var(--ui-border-subtle));
+}
+[data-palette] .pragent-question-options > .pragent-question-option + .pragent-question-option {
+  border-top-color: var(--card-divider, var(--ui-border-subtle));
+}
+[data-palette] .pragent-question-option:hover:not([data-selected="true"]) {
+  background: var(--card-option-hover, var(--ui-bg-hover));
+}
+[data-palette] .pragent-question-option[data-selected="true"] {
+  background: var(--card-option-selected-bg, var(--ui-accent-subtle));
+  box-shadow: var(--card-option-selected-shadow, none);
+}
+[data-palette] .pragent-question-kbd {
+  border-color: var(--card-kbd-border, var(--ui-border-subtle));
+  border-radius: var(--card-kbd-radius, 5px);
+  background: var(--card-kbd-bg, var(--ui-bg-surface));
+  color: var(--card-kbd-color, var(--ui-text-muted));
+}
+
+[data-palette] .pragent-card-input {
+  border-width: 1px;
+  border-color: var(--card-input-border, var(--ui-border-strong));
+  border-radius: var(--card-input-radius, 10px);
+  background: var(--card-input-bg, var(--ui-bg-canvas));
+  transition: border-color var(--ui-dur-fast) ease, box-shadow var(--ui-dur-fast) ease, background-color var(--ui-dur-fast) ease;
+}
+[data-palette] .pragent-card-input:focus {
+  border-color: var(--ui-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ui-accent) 18%, transparent);
+}
+
+[data-palette] .pragent-card-footer {
+  background: var(--card-footer-bg, color-mix(in srgb, var(--ui-bg-surface) 60%, transparent));
+  border-top: 1px solid var(--card-divider, var(--ui-border-subtle));
+}
+[data-palette] .pragent-plan-pane-bar {
+  background: var(--card-footer-bg, color-mix(in srgb, var(--ui-bg-sidebar) 45%, transparent));
+  border-top: 1px solid var(--card-divider, var(--ui-border-subtle));
+  backdrop-filter: var(--card-blur, none);
+  -webkit-backdrop-filter: var(--card-blur, none);
+}
+
+[data-palette] .pragent-card-btn-secondary {
+  border-width: 1px;
+  border-color: var(--card-btn-sec-border, var(--ui-border-strong));
+  border-radius: var(--card-btn-radius, var(--ui-radius-pill));
+  background: var(--card-btn-sec-bg, var(--ui-bg-canvas));
+  color: var(--ui-text-secondary);
+  transition: background-color var(--ui-dur-fast) ease, border-color var(--ui-dur-fast) ease, color var(--ui-dur-fast) ease;
+}
+[data-palette] .pragent-card-btn-secondary:hover:not(:disabled) {
+  background: var(--card-btn-sec-hover-bg, var(--ui-bg-hover));
+  border-color: var(--card-btn-sec-hover-border, var(--ui-border-strong));
+  color: var(--ui-text-primary);
+}
+[data-palette] .pragent-card-btn-primary {
+  border: 1px solid var(--card-btn-pri-border, transparent);
+  border-radius: var(--card-btn-radius, var(--ui-radius-pill));
+  background: var(--card-btn-pri-bg, var(--ui-accent));
+  color: var(--card-btn-pri-fg, #ffffff);
+  box-shadow: var(--card-btn-pri-shadow, none);
+  transition: filter var(--ui-dur-fast) ease, box-shadow var(--ui-dur-fast) ease, opacity var(--ui-dur-fast) ease;
+}
+[data-palette] .pragent-card-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.06);
+  box-shadow: var(--card-btn-pri-hover-shadow, var(--card-btn-pri-shadow, none));
+}
+
+/* 待办清单托盘与目标任务条 */
+[data-palette] [data-composer-context-tray="true"] {
+  border-width: 1px;
+  border-color: var(--card-tray-border, var(--card-border, var(--ui-border-strong)));
+  border-radius: var(--card-tray-radius, var(--ui-radius-composer));
+  background: var(--card-tray-bg, var(--ui-bg-elevated));
+  backdrop-filter: var(--card-blur, none);
+  -webkit-backdrop-filter: var(--card-blur, none);
+  box-shadow: var(--card-tray-shadow, var(--dsw-shadow-card));
+}
+[data-palette] .pragent-todo-track {
+  height: var(--card-progress-h, 4px);
+  border-radius: var(--card-progress-radius, 999px);
+  background: var(--card-progress-track, var(--ui-bg-elevated));
+}
+[data-palette] .pragent-todo-fill {
+  border-radius: var(--card-progress-radius, 999px);
+  background: var(--card-progress-fill, var(--ui-accent));
+}
+[data-palette] .pragent-todo-details {
+  border-top-color: var(--card-divider, var(--ui-border-subtle));
+  background: var(--card-todo-details-bg, color-mix(in srgb, var(--ui-bg-canvas) 35%, transparent));
+}
+[data-palette] .pragent-goal-card {
+  border-width: 1px;
+  border-color: var(--card-tray-border, var(--card-border, var(--ui-border-strong)));
+  border-radius: var(--card-tray-radius, var(--ui-radius-composer));
+  background: var(--card-tray-bg, var(--ui-bg-elevated));
+  backdrop-filter: var(--card-blur, none);
+  -webkit-backdrop-filter: var(--card-blur, none);
+  box-shadow: var(--card-tray-shadow, var(--dsw-shadow-card));
+}
+[data-palette] .pragent-goal-strip {
+  background: var(--card-goal-strip-bg, transparent);
+  border-bottom-color: var(--card-divider, var(--ui-border-divider));
+}
+
+/* 1. 极光磨砂 (Aurora Glass)：冰霜玻璃 + 右上聚光棱镜顶缘 + 蓝靛渐变操作 */
+[data-palette="aurora"] {
+  --card-radius: 14px;
+  --card-border: rgba(68, 92, 160, 0.14);
+  --card-bg-question:
+    linear-gradient(90deg, rgba(96, 165, 250, 0.42) 0%, rgba(129, 140, 248, 0.38) 48%, rgba(244, 155, 184, 0.44) 80%, rgba(253, 186, 116, 0.46) 100%) top / 100% 1px no-repeat,
+    linear-gradient(180deg, rgba(255, 255, 255, 0.90) 0%, rgba(255, 255, 255, 0.90) 100%) 0 1px / 100% 1px no-repeat,
+    linear-gradient(180deg, rgba(255, 255, 255, 0.88) 0%, rgba(248, 250, 255, 0.82) 100%);
+  --card-bg-plan:
+    linear-gradient(90deg, rgba(56, 189, 248, 0.46) 0%, rgba(99, 102, 241, 0.42) 48%, rgba(244, 155, 184, 0.40) 78%, rgba(251, 146, 60, 0.50) 100%) top / 100% 1px no-repeat,
+    linear-gradient(180deg, rgba(255, 255, 255, 0.90) 0%, rgba(255, 255, 255, 0.90) 100%) 0 1px / 100% 1px no-repeat,
+    linear-gradient(180deg, rgba(255, 255, 255, 0.88) 0%, rgba(248, 250, 255, 0.82) 100%);
+  --card-blur: blur(18px) saturate(150%);
+  --card-shadow: 0 12px 34px rgba(68, 92, 160, 0.11), 0 2px 8px rgba(23, 26, 33, 0.045);
+  --card-divider: rgba(68, 92, 160, 0.10);
+  --card-head-question-bg:
+    linear-gradient(90deg, rgba(96, 165, 250, 0.08) 0%, rgba(99, 102, 241, 0.06) 54%, rgba(244, 155, 184, 0.06) 100%),
+    rgba(255, 255, 255, 0.35);
+  --card-head-plan-bg:
+    linear-gradient(90deg, rgba(56, 189, 248, 0.08) 0%, rgba(99, 102, 241, 0.065) 52%, rgba(251, 146, 60, 0.07) 100%),
+    rgba(255, 255, 255, 0.35);
+  --card-plan-accent: #4c6ef5;
+  --card-badge-border: rgba(76, 110, 245, 0.22);
+  --card-badge-radius: 999px;
+  --card-badge-bg: rgba(76, 110, 245, 0.09);
+  --card-badge-color: #2f4ec0;
+  --card-plan-badge-border: rgba(217, 119, 6, 0.24);
+  --card-plan-badge-bg: linear-gradient(90deg, rgba(76, 110, 245, 0.09), rgba(251, 146, 60, 0.12));
+  --card-plan-badge-color: #9a520c;
+  --card-options-border: rgba(68, 92, 160, 0.12);
+  --card-options-radius: 11px;
+  --card-options-bg: rgba(255, 255, 255, 0.72);
+  --card-option-hover: rgba(76, 110, 245, 0.05);
+  --card-option-selected-bg: linear-gradient(90deg, rgba(76, 110, 245, 0.10), rgba(129, 140, 248, 0.05));
+  --card-option-selected-shadow: inset 2.5px 0 0 #3f63e0;
+  --card-kbd-border: rgba(68, 92, 160, 0.15);
+  --card-kbd-radius: 5px;
+  --card-kbd-bg: rgba(255, 255, 255, 0.85);
+  --card-kbd-color: #6d7688;
+  --card-input-border: rgba(68, 92, 160, 0.16);
+  --card-input-radius: 10px;
+  --card-input-bg: rgba(255, 255, 255, 0.82);
+  --card-footer-bg: linear-gradient(180deg, rgba(246, 248, 254, 0.65), rgba(241, 245, 253, 0.78));
+  --card-btn-radius: 8px;
+  --card-btn-sec-border: rgba(68, 92, 160, 0.16);
+  --card-btn-sec-bg: rgba(255, 255, 255, 0.82);
+  --card-btn-sec-hover-bg: rgba(255, 255, 255, 0.96);
+  --card-btn-sec-hover-border: rgba(76, 110, 245, 0.30);
+  --card-btn-pri-bg: linear-gradient(135deg, #4f73f0 0%, #3b5bdb 100%);
+  --card-btn-pri-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 2px 8px rgba(63, 99, 224, 0.24);
+  --card-btn-pri-hover-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32), 0 4px 12px rgba(63, 99, 224, 0.32);
+  --card-tray-border: rgba(68, 92, 160, 0.14);
+  --card-tray-bg:
+    linear-gradient(90deg, rgba(96, 165, 250, 0.30) 0%, rgba(129, 140, 248, 0.26) 50%, rgba(244, 155, 184, 0.30) 100%) top / 100% 1px no-repeat,
+    linear-gradient(180deg, rgba(255, 255, 255, 0.82) 0%, rgba(246, 248, 254, 0.72) 100%);
+  --card-tray-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.82), 0 6px 20px rgba(68, 92, 160, 0.08);
+  --card-progress-track: rgba(68, 92, 160, 0.12);
+  --card-progress-fill: linear-gradient(90deg, #38bdf8, #4f6ef5 60%, #818cf8);
+  --card-todo-details-bg: rgba(255, 255, 255, 0.45);
+  --card-goal-strip-bg: linear-gradient(90deg, rgba(96, 165, 250, 0.06), rgba(129, 140, 248, 0.04) 55%, rgba(244, 155, 184, 0.05));
+}
+[data-theme="dark"][data-palette="aurora"] {
+  --card-border: rgba(255, 255, 255, 0.11);
+  --card-bg-question:
+    linear-gradient(90deg, rgba(56, 189, 248, 0.32) 0%, rgba(129, 140, 248, 0.38) 44%, rgba(244, 114, 182, 0.44) 76%, rgba(251, 146, 60, 0.62) 100%) top / 100% 1px no-repeat,
+    linear-gradient(180deg, rgba(255, 255, 255, 0.06) 0%, rgba(255, 255, 255, 0.06) 100%) 0 1px / 100% 1px no-repeat,
+    linear-gradient(180deg, rgba(26, 29, 38, 0.86) 0%, rgba(17, 19, 25, 0.90) 100%);
+  --card-bg-plan:
+    linear-gradient(90deg, rgba(56, 189, 248, 0.38) 0%, rgba(129, 140, 248, 0.42) 44%, rgba(244, 114, 182, 0.40) 74%, rgba(251, 146, 60, 0.68) 100%) top / 100% 1px no-repeat,
+    linear-gradient(180deg, rgba(255, 255, 255, 0.06) 0%, rgba(255, 255, 255, 0.06) 100%) 0 1px / 100% 1px no-repeat,
+    linear-gradient(180deg, rgba(26, 29, 38, 0.86) 0%, rgba(17, 19, 25, 0.90) 100%);
+  --card-shadow: 0 16px 42px rgba(0, 0, 0, 0.50), 0 2px 10px rgba(0, 0, 0, 0.30);
+  --card-divider: rgba(255, 255, 255, 0.08);
+  --card-head-question-bg:
+    linear-gradient(90deg, rgba(56, 189, 248, 0.08) 0%, rgba(129, 140, 248, 0.08) 52%, rgba(244, 114, 182, 0.065) 84%, rgba(251, 146, 60, 0.055) 100%),
+    rgba(255, 255, 255, 0.025);
+  --card-head-plan-bg:
+    linear-gradient(90deg, rgba(56, 189, 248, 0.085) 0%, rgba(129, 140, 248, 0.08) 50%, rgba(251, 146, 60, 0.09) 100%),
+    rgba(255, 255, 255, 0.025);
+  --card-plan-accent: #8fb0ff;
+  --card-badge-border: rgba(125, 162, 255, 0.28);
+  --card-badge-bg: rgba(125, 162, 255, 0.14);
+  --card-badge-color: #b4c8ff;
+  --card-plan-badge-border: rgba(251, 146, 60, 0.30);
+  --card-plan-badge-bg: linear-gradient(90deg, rgba(125, 162, 255, 0.14), rgba(251, 146, 60, 0.16));
+  --card-plan-badge-color: #fdba74;
+  --card-options-border: rgba(255, 255, 255, 0.09);
+  --card-options-bg: rgba(255, 255, 255, 0.03);
+  --card-option-hover: rgba(125, 162, 255, 0.075);
+  --card-option-selected-bg: linear-gradient(90deg, rgba(125, 162, 255, 0.16), rgba(129, 140, 248, 0.05));
+  --card-option-selected-shadow: inset 2.5px 0 0 #7da2ff;
+  --card-kbd-border: rgba(255, 255, 255, 0.13);
+  --card-kbd-bg: rgba(255, 255, 255, 0.06);
+  --card-kbd-color: #9ba3b6;
+  --card-input-border: rgba(255, 255, 255, 0.12);
+  --card-input-bg: rgba(12, 14, 19, 0.68);
+  --card-footer-bg: rgba(14, 16, 22, 0.56);
+  --card-btn-sec-border: rgba(255, 255, 255, 0.13);
+  --card-btn-sec-bg: rgba(255, 255, 255, 0.05);
+  --card-btn-sec-hover-bg: rgba(255, 255, 255, 0.10);
+  --card-btn-sec-hover-border: rgba(125, 162, 255, 0.34);
+  --card-btn-pri-bg: linear-gradient(135deg, #6384fa 0%, #4f6ef5 100%);
+  --card-btn-pri-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 2px 10px rgba(99, 132, 250, 0.28);
+  --card-tray-border: rgba(255, 255, 255, 0.10);
+  --card-tray-bg:
+    linear-gradient(90deg, rgba(56, 189, 248, 0.24) 0%, rgba(129, 140, 248, 0.28) 50%, rgba(251, 146, 60, 0.32) 100%) top / 100% 1px no-repeat,
+    linear-gradient(180deg, rgba(24, 26, 34, 0.80) 0%, rgba(15, 17, 23, 0.86) 100%);
+  --card-tray-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 10px 28px rgba(0, 0, 0, 0.44);
+  --card-progress-track: rgba(255, 255, 255, 0.10);
+  --card-progress-fill: linear-gradient(90deg, #38bdf8, #818cf8 60%, #f472b6);
+  --card-todo-details-bg: rgba(10, 12, 16, 0.40);
+  --card-goal-strip-bg: linear-gradient(90deg, rgba(56, 189, 248, 0.05), rgba(129, 140, 248, 0.05) 55%, rgba(251, 146, 60, 0.05));
+}
+
+/* 2. Claude 暖陶 (Claude Editorial)：人文社论纸感卡片 + 顶缘暖陶墨线 + 衬线标题 */
+[data-palette="claude"] {
+  --card-radius: 8px;
+  --card-border: rgba(110, 72, 52, 0.18);
+  --card-bg-question:
+    linear-gradient(90deg, rgba(180, 83, 50, 0.72), rgba(217, 119, 87, 0.62) 65%, rgba(232, 179, 111, 0.48)) top / 100% 2px no-repeat,
+    #fcfaf7;
+  --card-bg-plan:
+    linear-gradient(90deg, rgba(154, 65, 38, 0.82), rgba(217, 119, 87, 0.68) 60%, rgba(196, 134, 62, 0.56)) top / 100% 2px no-repeat,
+    #fcfaf7;
+  --card-shadow: 0 6px 20px rgba(72, 42, 26, 0.07), 0 1px 3px rgba(22, 22, 22, 0.035);
+  --card-divider: rgba(110, 72, 52, 0.12);
+  --card-title-font: var(--ui-font-serif);
+  --card-title-tracking: 0.02em;
+  --card-plan-title-size: 13.5px;
+  --card-head-question-bg: rgba(217, 119, 87, 0.045);
+  --card-head-plan-bg: rgba(217, 119, 87, 0.065);
+  --card-plan-accent: #b45332;
+  --card-badge-border: rgba(180, 83, 50, 0.24);
+  --card-badge-radius: 4px;
+  --card-badge-bg: rgba(217, 119, 87, 0.09);
+  --card-badge-color: #9a4126;
+  --card-plan-badge-border: rgba(180, 83, 50, 0.28);
+  --card-plan-badge-bg: rgba(217, 119, 87, 0.11);
+  --card-plan-badge-color: #8f3a1e;
+  --card-options-border: rgba(110, 72, 52, 0.14);
+  --card-options-radius: 6px;
+  --card-options-bg: #ffffff;
+  --card-option-hover: rgba(217, 119, 87, 0.055);
+  --card-option-selected-bg: rgba(217, 119, 87, 0.09);
+  --card-option-selected-shadow: inset 2.5px 0 0 #b45332;
+  --card-kbd-border: rgba(110, 72, 52, 0.20);
+  --card-kbd-radius: 3px;
+  --card-kbd-bg: #f6f2ed;
+  --card-kbd-color: #6b5346;
+  --card-input-border: rgba(110, 72, 52, 0.20);
+  --card-input-radius: 6px;
+  --card-input-bg: #ffffff;
+  --card-footer-bg: #f7f3ee;
+  --card-btn-radius: 6px;
+  --card-btn-sec-border: rgba(110, 72, 52, 0.22);
+  --card-btn-sec-bg: #fcfaf7;
+  --card-btn-sec-hover-bg: rgba(217, 119, 87, 0.08);
+  --card-btn-sec-hover-border: rgba(180, 83, 50, 0.42);
+  --card-btn-pri-bg: #b45332;
+  --card-btn-pri-shadow: none;
+  --card-tray-border: rgba(110, 72, 52, 0.18);
+  --card-tray-bg:
+    linear-gradient(90deg, rgba(180, 83, 50, 0.56), rgba(232, 179, 111, 0.42)) top / 100% 1.5px no-repeat,
+    #fbf8f4;
+  --card-tray-shadow: 0 3px 12px rgba(72, 42, 26, 0.05);
+  --card-progress-h: 3px;
+  --card-progress-radius: 2px;
+  --card-progress-track: rgba(110, 72, 52, 0.12);
+  --card-progress-fill: #b45332;
+  --card-todo-details-bg: rgba(255, 253, 250, 0.72);
+  --card-goal-strip-bg: rgba(217, 119, 87, 0.04);
+}
+[data-theme="dark"][data-palette="claude"] {
+  --card-border: rgba(255, 232, 212, 0.13);
+  --card-bg-question:
+    linear-gradient(90deg, rgba(235, 145, 112, 0.76), rgba(217, 119, 87, 0.56) 65%, rgba(160, 92, 68, 0.36)) top / 100% 2px no-repeat,
+    #24211e;
+  --card-bg-plan:
+    linear-gradient(90deg, rgba(240, 178, 122, 0.80), rgba(217, 119, 87, 0.62) 60%, rgba(160, 92, 68, 0.36)) top / 100% 2px no-repeat,
+    #24211e;
+  --card-shadow: 0 12px 32px rgba(0, 0, 0, 0.44);
+  --card-divider: rgba(255, 232, 212, 0.09);
+  --card-head-question-bg: rgba(217, 119, 87, 0.08);
+  --card-head-plan-bg: rgba(217, 119, 87, 0.105);
+  --card-plan-accent: #f0a87e;
+  --card-badge-border: rgba(235, 145, 112, 0.28);
+  --card-badge-bg: rgba(217, 119, 87, 0.16);
+  --card-badge-color: #f3b89b;
+  --card-plan-badge-border: rgba(240, 178, 122, 0.30);
+  --card-plan-badge-bg: rgba(217, 119, 87, 0.18);
+  --card-plan-badge-color: #f6c89d;
+  --card-options-border: rgba(255, 232, 212, 0.11);
+  --card-options-bg: #1e1c1a;
+  --card-option-hover: rgba(217, 119, 87, 0.08);
+  --card-option-selected-bg: rgba(217, 119, 87, 0.15);
+  --card-option-selected-shadow: inset 2.5px 0 0 #eb9170;
+  --card-kbd-border: rgba(255, 232, 212, 0.16);
+  --card-kbd-bg: #2c2824;
+  --card-kbd-color: #c8b6ab;
+  --card-input-border: rgba(255, 232, 212, 0.15);
+  --card-input-bg: #1b1917;
+  --card-footer-bg: #1f1c19;
+  --card-btn-sec-border: rgba(255, 232, 212, 0.16);
+  --card-btn-sec-bg: #292522;
+  --card-btn-sec-hover-bg: rgba(217, 119, 87, 0.15);
+  --card-btn-sec-hover-border: rgba(235, 145, 112, 0.42);
+  --card-btn-pri-bg: #c66240;
+  --card-tray-border: rgba(255, 232, 212, 0.13);
+  --card-tray-bg:
+    linear-gradient(90deg, rgba(235, 145, 112, 0.62), rgba(217, 119, 87, 0.36)) top / 100% 1.5px no-repeat,
+    #23201d;
+  --card-tray-shadow: 0 6px 20px rgba(0, 0, 0, 0.36);
+  --card-progress-track: rgba(255, 232, 212, 0.12);
+  --card-progress-fill: #eb9170;
+  --card-todo-details-bg: rgba(20, 18, 16, 0.45);
+  --card-goal-strip-bg: rgba(217, 119, 87, 0.06);
+}
+
+/* 3. DeepSeek 澄蓝 (DeepSeek Blue)：锐角工程规格卡 + 青蓝信号顶线 + 游标高亮 */
+[data-palette="deepseek"] {
+  --card-radius: 6px;
+  --card-border: rgba(77, 107, 254, 0.24);
+  --card-bg-question:
+    linear-gradient(90deg, rgba(14, 165, 233, 0.85) 0%, rgba(77, 107, 254, 0.88) 58%, rgba(45, 212, 191, 0.72) 100%) top / 100% 2px no-repeat,
+    rgba(250, 252, 255, 0.90);
+  --card-bg-plan:
+    linear-gradient(90deg, rgba(45, 212, 191, 0.82) 0%, rgba(77, 107, 254, 0.90) 52%, rgba(14, 165, 233, 0.84) 100%) top / 100% 2px no-repeat,
+    rgba(250, 252, 255, 0.90);
+  --card-blur: blur(12px) saturate(130%);
+  --card-shadow: 0 6px 20px rgba(45, 84, 245, 0.08), 0 1px 3px rgba(13, 18, 30, 0.04);
+  --card-divider: rgba(77, 107, 254, 0.13);
+  --card-title-tracking: 0.02em;
+  --card-head-question-bg: linear-gradient(180deg, rgba(77, 107, 254, 0.08), rgba(14, 165, 233, 0.035));
+  --card-head-plan-bg: linear-gradient(180deg, rgba(14, 165, 233, 0.085), rgba(77, 107, 254, 0.04));
+  --card-plan-accent: #0284c7;
+  --card-badge-border: rgba(77, 107, 254, 0.28);
+  --card-badge-radius: 4px;
+  --card-badge-bg: rgba(77, 107, 254, 0.09);
+  --card-badge-color: #2f49c6;
+  --card-plan-badge-border: rgba(14, 165, 233, 0.34);
+  --card-plan-badge-bg: rgba(14, 165, 233, 0.10);
+  --card-plan-badge-color: #0369a1;
+  --card-options-border: rgba(77, 107, 254, 0.18);
+  --card-options-radius: 5px;
+  --card-options-bg: #ffffff;
+  --card-option-hover: rgba(77, 107, 254, 0.055);
+  --card-option-selected-bg: rgba(77, 107, 254, 0.10);
+  --card-option-selected-shadow: inset 2.5px 0 0 #4d6bfe;
+  --card-kbd-border: rgba(77, 107, 254, 0.24);
+  --card-kbd-radius: 3px;
+  --card-kbd-bg: #f2f5ff;
+  --card-kbd-color: #3a51b0;
+  --card-input-border: rgba(77, 107, 254, 0.22);
+  --card-input-radius: 5px;
+  --card-input-bg: #ffffff;
+  --card-footer-bg: rgba(240, 244, 255, 0.72);
+  --card-btn-radius: 4px;
+  --card-btn-sec-border: rgba(77, 107, 254, 0.26);
+  --card-btn-sec-bg: #fcfdff;
+  --card-btn-sec-hover-bg: rgba(77, 107, 254, 0.09);
+  --card-btn-sec-hover-border: rgba(77, 107, 254, 0.48);
+  --card-btn-pri-bg: linear-gradient(90deg, #4d6bfe 0%, #3b56e6 100%);
+  --card-btn-pri-shadow: 0 2px 6px rgba(77, 107, 254, 0.24);
+  --card-tray-border: rgba(77, 107, 254, 0.22);
+  --card-tray-bg:
+    linear-gradient(90deg, rgba(14, 165, 233, 0.72), rgba(77, 107, 254, 0.76), rgba(45, 212, 191, 0.60)) top / 100% 1.5px no-repeat,
+    rgba(248, 251, 255, 0.88);
+  --card-tray-shadow: 0 4px 14px rgba(45, 84, 245, 0.07);
+  --card-progress-h: 3px;
+  --card-progress-radius: 1px;
+  --card-progress-track: rgba(77, 107, 254, 0.14);
+  --card-progress-fill: linear-gradient(90deg, #0ea5e9, #4d6bfe);
+  --card-todo-details-bg: rgba(255, 255, 255, 0.68);
+  --card-goal-strip-bg: rgba(77, 107, 254, 0.045);
+}
+[data-theme="dark"][data-palette="deepseek"] {
+  --card-border: rgba(117, 148, 253, 0.24);
+  --card-bg-question:
+    linear-gradient(90deg, rgba(56, 189, 248, 0.85) 0%, rgba(77, 107, 254, 0.90) 56%, rgba(45, 212, 191, 0.76) 100%) top / 100% 2px no-repeat,
+    rgba(19, 24, 35, 0.88);
+  --card-bg-plan:
+    linear-gradient(90deg, rgba(45, 212, 191, 0.86) 0%, rgba(77, 107, 254, 0.90) 50%, rgba(56, 189, 248, 0.86) 100%) top / 100% 2px no-repeat,
+    rgba(19, 24, 35, 0.88);
+  --card-shadow: 0 12px 32px rgba(0, 0, 0, 0.48), 0 0 0 0.5px rgba(77, 107, 254, 0.14);
+  --card-divider: rgba(117, 148, 253, 0.14);
+  --card-head-question-bg: linear-gradient(180deg, rgba(77, 107, 254, 0.15), rgba(56, 189, 248, 0.05));
+  --card-head-plan-bg: linear-gradient(180deg, rgba(56, 189, 248, 0.14), rgba(77, 107, 254, 0.06));
+  --card-plan-accent: #38bdf8;
+  --card-badge-border: rgba(117, 148, 253, 0.32);
+  --card-badge-bg: rgba(77, 107, 254, 0.18);
+  --card-badge-color: #a9c0ff;
+  --card-plan-badge-border: rgba(56, 189, 248, 0.36);
+  --card-plan-badge-bg: rgba(56, 189, 248, 0.15);
+  --card-plan-badge-color: #7dd3fc;
+  --card-options-border: rgba(117, 148, 253, 0.18);
+  --card-options-bg: rgba(12, 16, 24, 0.72);
+  --card-option-hover: rgba(77, 107, 254, 0.10);
+  --card-option-selected-bg: rgba(77, 107, 254, 0.18);
+  --card-option-selected-shadow: inset 2.5px 0 0 #6a84ff;
+  --card-kbd-border: rgba(117, 148, 253, 0.26);
+  --card-kbd-bg: rgba(77, 107, 254, 0.14);
+  --card-kbd-color: #9db6ff;
+  --card-input-border: rgba(117, 148, 253, 0.22);
+  --card-input-bg: rgba(11, 15, 23, 0.80);
+  --card-footer-bg: rgba(14, 18, 28, 0.76);
+  --card-btn-sec-border: rgba(117, 148, 253, 0.28);
+  --card-btn-sec-bg: rgba(24, 30, 44, 0.90);
+  --card-btn-sec-hover-bg: rgba(77, 107, 254, 0.20);
+  --card-btn-sec-hover-border: rgba(117, 148, 253, 0.52);
+  --card-btn-pri-bg: linear-gradient(90deg, #4d6bfe 0%, #3b82f6 100%);
+  --card-tray-border: rgba(117, 148, 253, 0.22);
+  --card-tray-bg:
+    linear-gradient(90deg, rgba(56, 189, 248, 0.72), rgba(77, 107, 254, 0.78), rgba(45, 212, 191, 0.62)) top / 100% 1.5px no-repeat,
+    rgba(18, 22, 32, 0.86);
+  --card-tray-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+  --card-progress-track: rgba(117, 148, 253, 0.16);
+  --card-progress-fill: linear-gradient(90deg, #38bdf8, #4d6bfe);
+  --card-todo-details-bg: rgba(12, 16, 24, 0.50);
+  --card-goal-strip-bg: rgba(77, 107, 254, 0.08);
+}
+
+/* 4. 森野苔绿 (Forest Sage)：植物标本册磨砂卡 + 翡翠晨露顶缘 + 衬线标题 + 叶片胶囊 */
+[data-palette="forest"] {
+  --card-radius: 14px;
+  --card-border: rgba(63, 143, 111, 0.20);
+  --card-bg-question:
+    linear-gradient(90deg, rgba(45, 152, 136, 0.36) 0%, rgba(63, 143, 111, 0.44) 54%, rgba(122, 184, 78, 0.52) 100%) top / 100% 1.5px no-repeat,
+    linear-gradient(180deg, rgba(251, 254, 251, 0.90) 0%, rgba(240, 248, 242, 0.82) 100%);
+  --card-bg-plan:
+    linear-gradient(90deg, rgba(63, 143, 111, 0.42) 0%, rgba(122, 184, 78, 0.48) 58%, rgba(184, 146, 56, 0.46) 100%) top / 100% 1.5px no-repeat,
+    linear-gradient(180deg, rgba(251, 254, 251, 0.90) 0%, rgba(240, 248, 242, 0.82) 100%);
+  --card-blur: blur(14px) saturate(135%);
+  --card-shadow: 0 10px 28px rgba(36, 104, 76, 0.09), 0 2px 6px rgba(16, 24, 18, 0.03);
+  --card-divider: rgba(63, 143, 111, 0.12);
+  --card-title-font: var(--ui-font-serif);
+  --card-title-tracking: 0.015em;
+  --card-plan-title-size: 13.5px;
+  --card-head-question-bg: linear-gradient(90deg, rgba(45, 152, 136, 0.07), rgba(63, 143, 111, 0.085) 56%, rgba(122, 184, 78, 0.07));
+  --card-head-plan-bg: linear-gradient(90deg, rgba(63, 143, 111, 0.08), rgba(122, 184, 78, 0.08) 58%, rgba(184, 146, 56, 0.075));
+  --card-plan-accent: #2f7f5e;
+  --card-badge-border: rgba(63, 143, 111, 0.24);
+  --card-badge-radius: 999px;
+  --card-badge-bg: rgba(63, 143, 111, 0.10);
+  --card-badge-color: #215a43;
+  --card-plan-badge-border: rgba(160, 128, 36, 0.26);
+  --card-plan-badge-bg: linear-gradient(90deg, rgba(63, 143, 111, 0.09), rgba(184, 146, 56, 0.12));
+  --card-plan-badge-color: #7c5f12;
+  --card-options-border: rgba(63, 143, 111, 0.15);
+  --card-options-radius: 12px;
+  --card-options-bg: rgba(255, 255, 255, 0.72);
+  --card-option-hover: rgba(63, 143, 111, 0.06);
+  --card-option-selected-bg: rgba(63, 143, 111, 0.11);
+  --card-option-selected-shadow: inset 2.5px 0 0 #3f8f6f;
+  --card-kbd-border: rgba(63, 143, 111, 0.20);
+  --card-kbd-radius: 999px;
+  --card-kbd-bg: rgba(244, 250, 245, 0.90);
+  --card-kbd-color: #3a6b55;
+  --card-input-border: rgba(63, 143, 111, 0.18);
+  --card-input-radius: 11px;
+  --card-input-bg: rgba(255, 255, 255, 0.80);
+  --card-footer-bg: rgba(235, 245, 238, 0.72);
+  --card-btn-radius: 999px;
+  --card-btn-sec-border: rgba(63, 143, 111, 0.22);
+  --card-btn-sec-bg: rgba(252, 255, 252, 0.86);
+  --card-btn-sec-hover-bg: rgba(63, 143, 111, 0.10);
+  --card-btn-sec-hover-border: rgba(63, 143, 111, 0.38);
+  --card-btn-pri-bg: linear-gradient(135deg, #3f8f6f 0%, #2d795c 100%);
+  --card-btn-pri-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 2px 8px rgba(45, 121, 92, 0.22);
+  --card-tray-border: rgba(63, 143, 111, 0.18);
+  --card-tray-bg:
+    linear-gradient(90deg, rgba(45, 152, 136, 0.32), rgba(122, 184, 78, 0.38)) top / 100% 1px no-repeat,
+    linear-gradient(180deg, rgba(250, 254, 251, 0.86) 0%, rgba(239, 247, 241, 0.78) 100%);
+  --card-tray-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.82), 0 5px 18px rgba(36, 104, 76, 0.07);
+  --card-progress-track: rgba(63, 143, 111, 0.14);
+  --card-progress-fill: linear-gradient(90deg, #3f8f6f, #7ab84e);
+  --card-todo-details-bg: rgba(255, 255, 255, 0.45);
+  --card-goal-strip-bg: linear-gradient(90deg, rgba(63, 143, 111, 0.06), rgba(122, 184, 78, 0.05));
+}
+[data-theme="dark"][data-palette="forest"] {
+  --card-border: rgba(110, 218, 170, 0.16);
+  --card-bg-question:
+    linear-gradient(90deg, rgba(45, 152, 136, 0.38) 0%, rgba(82, 196, 146, 0.48) 54%, rgba(163, 224, 118, 0.54) 100%) top / 100% 1.5px no-repeat,
+    linear-gradient(180deg, rgba(25, 34, 29, 0.88) 0%, rgba(17, 24, 20, 0.92) 100%);
+  --card-bg-plan:
+    linear-gradient(90deg, rgba(82, 196, 146, 0.44) 0%, rgba(163, 224, 118, 0.48) 56%, rgba(223, 180, 86, 0.48) 100%) top / 100% 1.5px no-repeat,
+    linear-gradient(180deg, rgba(25, 34, 29, 0.88) 0%, rgba(17, 24, 20, 0.92) 100%);
+  --card-shadow: 0 14px 36px rgba(0, 0, 0, 0.46);
+  --card-divider: rgba(190, 242, 214, 0.09);
+  --card-head-question-bg: linear-gradient(90deg, rgba(45, 152, 136, 0.10), rgba(82, 196, 146, 0.11) 56%, rgba(163, 224, 118, 0.075));
+  --card-head-plan-bg: linear-gradient(90deg, rgba(82, 196, 146, 0.10), rgba(163, 224, 118, 0.085) 56%, rgba(223, 180, 86, 0.085));
+  --card-plan-accent: #7fcfae;
+  --card-badge-border: rgba(110, 218, 170, 0.28);
+  --card-badge-bg: rgba(82, 196, 146, 0.15);
+  --card-badge-color: #a4dfc3;
+  --card-plan-badge-border: rgba(223, 180, 86, 0.30);
+  --card-plan-badge-bg: linear-gradient(90deg, rgba(82, 196, 146, 0.12), rgba(223, 180, 86, 0.16));
+  --card-plan-badge-color: #ebd096;
+  --card-options-border: rgba(110, 218, 170, 0.13);
+  --card-options-bg: rgba(16, 22, 19, 0.65);
+  --card-option-hover: rgba(110, 218, 170, 0.075);
+  --card-option-selected-bg: rgba(82, 196, 146, 0.15);
+  --card-option-selected-shadow: inset 2.5px 0 0 #66d4a8;
+  --card-kbd-border: rgba(110, 218, 170, 0.22);
+  --card-kbd-bg: rgba(82, 196, 146, 0.10);
+  --card-kbd-color: #9dd4b9;
+  --card-input-border: rgba(110, 218, 170, 0.18);
+  --card-input-bg: rgba(14, 19, 16, 0.72);
+  --card-footer-bg: rgba(15, 21, 18, 0.64);
+  --card-btn-sec-border: rgba(110, 218, 170, 0.22);
+  --card-btn-sec-bg: rgba(26, 36, 31, 0.86);
+  --card-btn-sec-hover-bg: rgba(63, 143, 111, 0.22);
+  --card-btn-sec-hover-border: rgba(110, 218, 170, 0.42);
+  --card-btn-pri-bg: linear-gradient(135deg, #439b78 0%, #2f7c5d 100%);
+  --card-tray-border: rgba(110, 218, 170, 0.14);
+  --card-tray-bg:
+    linear-gradient(90deg, rgba(45, 152, 136, 0.34), rgba(163, 224, 118, 0.40)) top / 100% 1px no-repeat,
+    linear-gradient(180deg, rgba(24, 32, 27, 0.84) 0%, rgba(17, 23, 19, 0.88) 100%);
+  --card-tray-shadow: 0 8px 24px rgba(0, 0, 0, 0.38);
+  --card-progress-track: rgba(190, 242, 214, 0.12);
+  --card-progress-fill: linear-gradient(90deg, #4dc494, #a3e076);
+  --card-todo-details-bg: rgba(12, 17, 14, 0.42);
+  --card-goal-strip-bg: rgba(82, 196, 146, 0.065);
+}
+
+/* 5. 暮紫微光 (Dusk Violet)：暗房星雾微光玻璃 + 紫罗兰星云刃缘 */
+[data-palette="dusk"] {
+  --card-radius: 12px;
+  --card-border: rgba(138, 106, 230, 0.20);
+  --card-bg-question:
+    linear-gradient(90deg, rgba(104, 126, 242, 0.42) 0%, rgba(138, 106, 230, 0.46) 52%, rgba(192, 92, 188, 0.48) 100%) top / 100% 1.5px no-repeat,
+    linear-gradient(180deg, rgba(252, 250, 255, 0.90) 0%, rgba(244, 240, 253, 0.82) 100%);
+  --card-bg-plan:
+    linear-gradient(90deg, rgba(138, 106, 230, 0.46) 0%, rgba(192, 92, 188, 0.44) 56%, rgba(232, 162, 108, 0.48) 100%) top / 100% 1.5px no-repeat,
+    linear-gradient(180deg, rgba(252, 250, 255, 0.90) 0%, rgba(244, 240, 253, 0.82) 100%);
+  --card-blur: blur(16px) saturate(146%);
+  --card-shadow: 0 12px 32px rgba(96, 68, 180, 0.11), 0 2px 6px rgba(20, 16, 36, 0.04);
+  --card-divider: rgba(138, 106, 230, 0.12);
+  --card-head-question-bg: linear-gradient(90deg, rgba(104, 126, 242, 0.08), rgba(138, 106, 230, 0.09) 54%, rgba(192, 92, 188, 0.07));
+  --card-head-plan-bg: linear-gradient(90deg, rgba(138, 106, 230, 0.09), rgba(192, 92, 188, 0.07) 56%, rgba(232, 162, 108, 0.08));
+  --card-plan-accent: #7856d1;
+  --card-badge-border: rgba(138, 106, 230, 0.25);
+  --card-badge-radius: 8px;
+  --card-badge-bg: rgba(138, 106, 230, 0.10);
+  --card-badge-color: #5b3fc4;
+  --card-plan-badge-border: rgba(192, 92, 188, 0.25);
+  --card-plan-badge-bg: linear-gradient(90deg, rgba(138, 106, 230, 0.10), rgba(232, 146, 108, 0.12));
+  --card-plan-badge-color: #7a3e8f;
+  --card-options-border: rgba(138, 106, 230, 0.15);
+  --card-options-radius: 10px;
+  --card-options-bg: rgba(255, 255, 255, 0.72);
+  --card-option-hover: rgba(138, 106, 230, 0.06);
+  --card-option-selected-bg: linear-gradient(90deg, rgba(138, 106, 230, 0.12), rgba(192, 92, 188, 0.05));
+  --card-option-selected-shadow: inset 2.5px 0 0 #8a6ae6;
+  --card-kbd-border: rgba(138, 106, 230, 0.20);
+  --card-kbd-radius: 5px;
+  --card-kbd-bg: rgba(248, 244, 255, 0.90);
+  --card-kbd-color: #6750ab;
+  --card-input-border: rgba(138, 106, 230, 0.20);
+  --card-input-radius: 9px;
+  --card-input-bg: rgba(255, 255, 255, 0.80);
+  --card-footer-bg: rgba(241, 236, 252, 0.74);
+  --card-btn-radius: 8px;
+  --card-btn-sec-border: rgba(138, 106, 230, 0.22);
+  --card-btn-sec-bg: rgba(252, 250, 255, 0.86);
+  --card-btn-sec-hover-bg: rgba(138, 106, 230, 0.10);
+  --card-btn-sec-hover-border: rgba(138, 106, 230, 0.40);
+  --card-btn-pri-bg: linear-gradient(135deg, #8a6ae6 0%, #6d52d4 100%);
+  --card-btn-pri-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 2px 10px rgba(124, 90, 224, 0.24);
+  --card-tray-border: rgba(138, 106, 230, 0.18);
+  --card-tray-bg:
+    linear-gradient(90deg, rgba(104, 126, 242, 0.34), rgba(138, 106, 230, 0.38), rgba(192, 92, 188, 0.34)) top / 100% 1px no-repeat,
+    linear-gradient(180deg, rgba(252, 250, 255, 0.85) 0%, rgba(242, 238, 252, 0.76) 100%);
+  --card-tray-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.82), 0 6px 20px rgba(96, 68, 180, 0.08);
+  --card-progress-track: rgba(138, 106, 230, 0.14);
+  --card-progress-fill: linear-gradient(90deg, #687ef2, #8a6ae6 58%, #d966c4);
+  --card-todo-details-bg: rgba(255, 255, 255, 0.44);
+  --card-goal-strip-bg: linear-gradient(90deg, rgba(104, 126, 242, 0.06), rgba(138, 106, 230, 0.06));
+}
+[data-theme="dark"][data-palette="dusk"] {
+  --card-border: rgba(186, 162, 255, 0.18);
+  --card-bg-question:
+    linear-gradient(90deg, rgba(129, 140, 248, 0.40) 0%, rgba(162, 124, 252, 0.50) 48%, rgba(232, 134, 212, 0.56) 100%) top / 100% 1.5px no-repeat,
+    linear-gradient(180deg, rgba(32, 28, 45, 0.88) 0%, rgba(21, 18, 31, 0.92) 100%);
+  --card-bg-plan:
+    linear-gradient(90deg, rgba(162, 124, 252, 0.48) 0%, rgba(232, 134, 212, 0.48) 54%, rgba(246, 176, 124, 0.52) 100%) top / 100% 1.5px no-repeat,
+    linear-gradient(180deg, rgba(32, 28, 45, 0.88) 0%, rgba(21, 18, 31, 0.92) 100%);
+  --card-shadow: 0 16px 40px rgba(8, 6, 18, 0.54), 0 0 22px rgba(138, 106, 230, 0.12);
+  --card-divider: rgba(212, 198, 255, 0.095);
+  --card-head-question-bg: linear-gradient(90deg, rgba(129, 140, 248, 0.11), rgba(162, 124, 252, 0.11) 52%, rgba(232, 134, 212, 0.085));
+  --card-head-plan-bg: linear-gradient(90deg, rgba(162, 124, 252, 0.11), rgba(232, 134, 212, 0.085) 56%, rgba(246, 176, 124, 0.085));
+  --card-plan-accent: #b39dff;
+  --card-badge-border: rgba(186, 162, 255, 0.30);
+  --card-badge-bg: rgba(162, 124, 252, 0.16);
+  --card-badge-color: #d6caff;
+  --card-plan-badge-border: rgba(232, 134, 212, 0.32);
+  --card-plan-badge-bg: linear-gradient(90deg, rgba(162, 124, 252, 0.16), rgba(246, 176, 124, 0.15));
+  --card-plan-badge-color: #f4c6e8;
+  --card-options-border: rgba(186, 162, 255, 0.14);
+  --card-options-bg: rgba(18, 15, 27, 0.68);
+  --card-option-hover: rgba(169, 142, 255, 0.085);
+  --card-option-selected-bg: linear-gradient(90deg, rgba(169, 142, 255, 0.18), rgba(232, 134, 212, 0.06));
+  --card-option-selected-shadow: inset 2.5px 0 0 #a98eff;
+  --card-kbd-border: rgba(186, 162, 255, 0.22);
+  --card-kbd-bg: rgba(162, 124, 252, 0.12);
+  --card-kbd-color: #cfc0ff;
+  --card-input-border: rgba(186, 162, 255, 0.20);
+  --card-input-bg: rgba(16, 13, 24, 0.78);
+  --card-footer-bg: rgba(18, 15, 27, 0.68);
+  --card-btn-sec-border: rgba(186, 162, 255, 0.24);
+  --card-btn-sec-bg: rgba(34, 30, 48, 0.88);
+  --card-btn-sec-hover-bg: rgba(162, 124, 252, 0.22);
+  --card-btn-sec-hover-border: rgba(186, 162, 255, 0.44);
+  --card-btn-pri-bg: linear-gradient(135deg, #8766f2 0%, #6b49d4 100%);
+  --card-btn-pri-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 0 14px rgba(138, 106, 230, 0.28);
+  --card-tray-border: rgba(186, 162, 255, 0.16);
+  --card-tray-bg:
+    linear-gradient(90deg, rgba(129, 140, 248, 0.36), rgba(162, 124, 252, 0.42), rgba(232, 134, 212, 0.38)) top / 100% 1px no-repeat,
+    linear-gradient(180deg, rgba(30, 27, 42, 0.84) 0%, rgba(20, 17, 29, 0.88) 100%);
+  --card-tray-shadow: 0 10px 28px rgba(8, 6, 18, 0.46), 0 0 16px rgba(138, 106, 230, 0.08);
+  --card-progress-track: rgba(212, 198, 255, 0.12);
+  --card-progress-fill: linear-gradient(90deg, #818cf8, #a98eff 55%, #f472b6);
+  --card-todo-details-bg: rgba(14, 12, 22, 0.44);
+  --card-goal-strip-bg: linear-gradient(90deg, rgba(129, 140, 248, 0.07), rgba(162, 124, 252, 0.07));
+}
+
+/* 6. 蔷薇绯红 (Rose Ink)：烟粉精装画册 + 香槟玫瑰金顶缘 + 衬线标题 + 丝缎胶囊 */
+[data-palette="rose"] {
+  --card-radius: 16px;
+  --card-border: rgba(184, 92, 117, 0.19);
+  --card-bg-question:
+    linear-gradient(90deg, rgba(184, 92, 117, 0.36) 0%, rgba(206, 102, 134, 0.42) 50%, rgba(226, 162, 124, 0.54) 100%) top / 100% 1.5px no-repeat,
+    linear-gradient(180deg, rgba(255, 251, 252, 0.92) 0%, rgba(247, 239, 242, 0.84) 100%);
+  --card-bg-plan:
+    linear-gradient(90deg, rgba(206, 102, 134, 0.42) 0%, rgba(226, 162, 124, 0.56) 60%, rgba(212, 152, 92, 0.50) 100%) top / 100% 1.5px no-repeat,
+    linear-gradient(180deg, rgba(255, 251, 252, 0.92) 0%, rgba(247, 239, 242, 0.84) 100%);
+  --card-blur: blur(14px) saturate(140%);
+  --card-shadow: 0 10px 28px rgba(154, 66, 92, 0.085), 0 2px 6px rgba(32, 18, 22, 0.03);
+  --card-divider: rgba(184, 92, 117, 0.11);
+  --card-title-font: var(--ui-font-serif);
+  --card-title-tracking: 0.02em;
+  --card-plan-title-size: 13.5px;
+  --card-head-question-bg: linear-gradient(90deg, rgba(206, 102, 134, 0.075), rgba(184, 92, 117, 0.06) 54%, rgba(226, 162, 124, 0.075));
+  --card-head-plan-bg: linear-gradient(90deg, rgba(206, 102, 134, 0.07), rgba(226, 162, 124, 0.10));
+  --card-plan-accent: #b85c75;
+  --card-badge-border: rgba(184, 92, 117, 0.24);
+  --card-badge-radius: 999px;
+  --card-badge-bg: rgba(184, 92, 117, 0.09);
+  --card-badge-color: #933c55;
+  --card-plan-badge-border: rgba(196, 122, 86, 0.28);
+  --card-plan-badge-bg: linear-gradient(90deg, rgba(206, 102, 134, 0.10), rgba(226, 162, 124, 0.16));
+  --card-plan-badge-color: #8f472d;
+  --card-options-border: rgba(184, 92, 117, 0.14);
+  --card-options-radius: 13px;
+  --card-options-bg: rgba(255, 255, 255, 0.76);
+  --card-option-hover: rgba(184, 92, 117, 0.055);
+  --card-option-selected-bg: linear-gradient(90deg, rgba(184, 92, 117, 0.10), rgba(226, 162, 124, 0.06));
+  --card-option-selected-shadow: inset 2.5px 0 0 #b85c75;
+  --card-kbd-border: rgba(184, 92, 117, 0.18);
+  --card-kbd-radius: 999px;
+  --card-kbd-bg: rgba(252, 245, 247, 0.92);
+  --card-kbd-color: #8f5062;
+  --card-input-border: rgba(184, 92, 117, 0.18);
+  --card-input-radius: 12px;
+  --card-input-bg: rgba(255, 255, 255, 0.82);
+  --card-footer-bg: rgba(246, 237, 240, 0.74);
+  --card-btn-radius: 999px;
+  --card-btn-sec-border: rgba(184, 92, 117, 0.22);
+  --card-btn-sec-bg: rgba(255, 251, 252, 0.88);
+  --card-btn-sec-hover-bg: rgba(184, 92, 117, 0.09);
+  --card-btn-sec-hover-border: rgba(184, 92, 117, 0.38);
+  --card-btn-pri-bg: linear-gradient(135deg, #c76983 0%, #a44962 100%);
+  --card-btn-pri-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 2px 8px rgba(164, 73, 98, 0.22);
+  --card-tray-border: rgba(184, 92, 117, 0.17);
+  --card-tray-bg:
+    linear-gradient(90deg, rgba(184, 92, 117, 0.32), rgba(226, 162, 124, 0.42)) top / 100% 1px no-repeat,
+    linear-gradient(180deg, rgba(255, 251, 252, 0.88) 0%, rgba(247, 239, 242, 0.80) 100%);
+  --card-tray-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.88), 0 5px 18px rgba(154, 66, 92, 0.07);
+  --card-progress-track: rgba(184, 92, 117, 0.13);
+  --card-progress-fill: linear-gradient(90deg, #b85c75, #e2a27c);
+  --card-todo-details-bg: rgba(255, 252, 253, 0.48);
+  --card-goal-strip-bg: linear-gradient(90deg, rgba(206, 102, 134, 0.055), rgba(226, 162, 124, 0.06));
+}
+[data-theme="dark"][data-palette="rose"] {
+  --card-border: rgba(236, 160, 182, 0.16);
+  --card-bg-question:
+    linear-gradient(90deg, rgba(208, 108, 136, 0.40) 0%, rgba(224, 118, 152, 0.48) 50%, rgba(242, 194, 152, 0.56) 100%) top / 100% 1.5px no-repeat,
+    linear-gradient(180deg, rgba(39, 30, 35, 0.88) 0%, rgba(26, 20, 23, 0.92) 100%);
+  --card-bg-plan:
+    linear-gradient(90deg, rgba(224, 118, 152, 0.46) 0%, rgba(242, 194, 152, 0.56) 60%, rgba(224, 162, 118, 0.48) 100%) top / 100% 1.5px no-repeat,
+    linear-gradient(180deg, rgba(39, 30, 35, 0.88) 0%, rgba(26, 20, 23, 0.92) 100%);
+  --card-shadow: 0 14px 36px rgba(0, 0, 0, 0.46);
+  --card-divider: rgba(252, 218, 228, 0.095);
+  --card-head-question-bg: linear-gradient(90deg, rgba(224, 118, 152, 0.11), rgba(201, 111, 136, 0.085) 54%, rgba(242, 194, 152, 0.085));
+  --card-head-plan-bg: linear-gradient(90deg, rgba(224, 118, 152, 0.10), rgba(242, 194, 152, 0.11));
+  --card-plan-accent: #f2a5bc;
+  --card-badge-border: rgba(236, 160, 182, 0.28);
+  --card-badge-bg: rgba(201, 111, 136, 0.18);
+  --card-badge-color: #f2c2d0;
+  --card-plan-badge-border: rgba(242, 194, 152, 0.30);
+  --card-plan-badge-bg: linear-gradient(90deg, rgba(224, 118, 152, 0.15), rgba(242, 194, 152, 0.18));
+  --card-plan-badge-color: #f6d1ad;
+  --card-options-border: rgba(236, 160, 182, 0.14);
+  --card-options-bg: rgba(24, 18, 21, 0.68);
+  --card-option-hover: rgba(224, 118, 152, 0.08);
+  --card-option-selected-bg: linear-gradient(90deg, rgba(224, 118, 152, 0.16), rgba(242, 194, 152, 0.06));
+  --card-option-selected-shadow: inset 2.5px 0 0 #d8839a;
+  --card-kbd-border: rgba(236, 160, 182, 0.22);
+  --card-kbd-bg: rgba(201, 111, 136, 0.14);
+  --card-kbd-color: #eab8c7;
+  --card-input-border: rgba(236, 160, 182, 0.18);
+  --card-input-bg: rgba(21, 16, 19, 0.76);
+  --card-footer-bg: rgba(24, 18, 21, 0.68);
+  --card-btn-sec-border: rgba(236, 160, 182, 0.24);
+  --card-btn-sec-bg: rgba(42, 33, 38, 0.88);
+  --card-btn-sec-hover-bg: rgba(201, 111, 136, 0.22);
+  --card-btn-sec-hover-border: rgba(236, 160, 182, 0.44);
+  --card-btn-pri-bg: linear-gradient(135deg, #bd5c78 0%, #99415c 100%);
+  --card-tray-border: rgba(236, 160, 182, 0.15);
+  --card-tray-bg:
+    linear-gradient(90deg, rgba(208, 108, 136, 0.34), rgba(242, 194, 152, 0.44)) top / 100% 1px no-repeat,
+    linear-gradient(180deg, rgba(37, 29, 33, 0.84) 0%, rgba(25, 19, 22, 0.88) 100%);
+  --card-tray-shadow: 0 8px 24px rgba(0, 0, 0, 0.38);
+  --card-progress-track: rgba(252, 218, 228, 0.12);
+  --card-progress-fill: linear-gradient(90deg, #e07a98, #f2c298);
+  --card-todo-details-bg: rgba(20, 15, 18, 0.44);
+  --card-goal-strip-bg: linear-gradient(90deg, rgba(224, 118, 152, 0.07), rgba(242, 194, 152, 0.065));
 }
 
 /* Chat floating Ctrl+F bar, ScrollToBottom pill & source-line highlights */
@@ -4857,17 +6269,35 @@ html[data-composer-resizing="true"] *::after {
 }
 
 /* =========================================================
- * Sidebar Active Session Card, Prism Indicator & Running Orb
- * ========================================================= */
+ * Sidebar Active Session Card, Indicator & Running Orb
+ * =========================================================
+ * 只有「极光磨砂 (aurora)」保留多色棱镜流光卡片、流动彩虹竖条与模糊彩虹光环；
+ * 其余 5 套主题各自呈现符合自身气质的纸卡/工程/植物/暮紫/丝缎专属样式。 */
 :root {
+  --pragent-prism-1: #b45332;
+  --pragent-prism-2: #d97757;
+  --pragent-prism-3: #e8b36f;
+  --pragent-prism-core: #b45332;
+  --pragent-prism-wash-alpha: 10%;
+}
+
+[data-theme="dark"] {
+  --pragent-prism-1: #d97757;
+  --pragent-prism-2: #eb9170;
+  --pragent-prism-3: #f0b27a;
+  --pragent-prism-core: #eb9170;
+  --pragent-prism-wash-alpha: 14%;
+}
+
+/* 1. 极光磨砂 (aurora)：专属棱镜彩虹卡片 + 流动竖条 + 彩虹光环运行球 */
+[data-palette="aurora"] {
   --pragent-prism-1: #ea7835;
   --pragent-prism-2: #b94db8;
   --pragent-prism-3: #3b6ef6;
   --pragent-prism-core: #2f72f2;
   --pragent-prism-wash-alpha: 13%;
 }
-
-[data-theme="dark"] {
+[data-theme="dark"][data-palette="aurora"] {
   --pragent-prism-1: #f59457;
   --pragent-prism-2: #d66fd6;
   --pragent-prism-3: #6495ff;
@@ -4875,74 +6305,74 @@ html[data-composer-resizing="true"] *::after {
   --pragent-prism-wash-alpha: 18%;
 }
 
+/* 2. Claude 暖陶 (claude)：温润社论纸签 */
+[data-palette="claude"] {
+  --pragent-prism-1: #b45332;
+  --pragent-prism-2: #d97757;
+  --pragent-prism-3: #e8b36f;
+  --pragent-prism-core: #b45332;
+}
+[data-theme="dark"][data-palette="claude"] {
+  --pragent-prism-1: #d97757;
+  --pragent-prism-2: #eb9170;
+  --pragent-prism-3: #f0b27a;
+  --pragent-prism-core: #eb9170;
+}
+
+/* 3. DeepSeek 澄蓝 (deepseek)：精密工程蓝游标 */
 [data-palette="deepseek"] {
   --pragent-prism-1: #0ea5e9;
   --pragent-prism-2: #4d6bfe;
-  --pragent-prism-3: #7c5cff;
+  --pragent-prism-3: #3b56e6;
   --pragent-prism-core: #4d6bfe;
 }
-
 [data-theme="dark"][data-palette="deepseek"] {
   --pragent-prism-1: #38bdf8;
   --pragent-prism-2: #6a84ff;
-  --pragent-prism-3: #a78bfa;
+  --pragent-prism-3: #4d6bfe;
   --pragent-prism-core: #7594fd;
 }
 
-[data-palette="aurora"] {
-  --pragent-prism-1: #60a5fa;
-  --pragent-prism-2: #4f6ef5;
-  --pragent-prism-3: #e89bb8;
-  --pragent-prism-core: #4f6ef5;
-}
-
-[data-theme="dark"][data-palette="aurora"] {
-  --pragent-prism-1: #38bdf8;
-  --pragent-prism-2: #818cf8;
-  --pragent-prism-3: #f59e7a;
-  --pragent-prism-core: #818cf8;
-}
-
+/* 4. 森野苔绿 (forest)：松绿植物书签 */
 [data-palette="forest"] {
   --pragent-prism-1: #2f9b6f;
-  --pragent-prism-2: #1f8a96;
+  --pragent-prism-2: #3f8f6f;
   --pragent-prism-3: #76b852;
-  --pragent-prism-core: #2b8f68;
+  --pragent-prism-core: #2d795c;
 }
-
 [data-theme="dark"][data-palette="forest"] {
   --pragent-prism-1: #4dc494;
-  --pragent-prism-2: #3cc0cc;
-  --pragent-prism-3: #9be07a;
+  --pragent-prism-2: #66d4a8;
+  --pragent-prism-3: #a3e076;
   --pragent-prism-core: #66d4a8;
 }
 
+/* 5. 暮紫微光 (dusk)：暗房星轨微光 */
 [data-palette="dusk"] {
-  --pragent-prism-1: #e8609e;
+  --pragent-prism-1: #687ef2;
   --pragent-prism-2: #8a6ae6;
-  --pragent-prism-3: #38bdf8;
-  --pragent-prism-core: #8a6ae6;
+  --pragent-prism-3: #b58cff;
+  --pragent-prism-core: #7856d1;
 }
-
 [data-theme="dark"][data-palette="dusk"] {
-  --pragent-prism-1: #f472b6;
+  --pragent-prism-1: #818cf8;
   --pragent-prism-2: #a98eff;
-  --pragent-prism-3: #56d0ff;
+  --pragent-prism-3: #c4a6ff;
   --pragent-prism-core: #b39dff;
 }
 
+/* 6. 蔷薇绯红 (rose)：烟粉丝缎香槟玫瑰金 */
 [data-palette="rose"] {
-  --pragent-prism-1: #e05a84;
-  --pragent-prism-2: #b46ec4;
-  --pragent-prism-3: #eb9362;
-  --pragent-prism-core: #d4577c;
+  --pragent-prism-1: #b85c75;
+  --pragent-prism-2: #ce6686;
+  --pragent-prism-3: #e2a27c;
+  --pragent-prism-core: #b85c75;
 }
-
 [data-theme="dark"][data-palette="rose"] {
-  --pragent-prism-1: #f27aa0;
-  --pragent-prism-2: #cf92e0;
-  --pragent-prism-3: #f5ab80;
-  --pragent-prism-core: #f492b0;
+  --pragent-prism-1: #d8839a;
+  --pragent-prism-2: #e07698;
+  --pragent-prism-3: #f2c298;
+  --pragent-prism-core: #f2a5bc;
 }
 
 @keyframes pragent-prism-flow {
@@ -4975,7 +6405,22 @@ html[data-composer-resizing="true"] *::after {
   }
 }
 
+/* 基础态（极光专属规则在下方显式启用多色流光） */
 .pragent-session-row[data-active="true"] {
+  background-color: var(--ui-bg-elevated);
+  border: 1px solid var(--ui-border-subtle);
+}
+
+.pragent-sidebar-indicator {
+  width: 2.5px;
+  height: 16px;
+  border-radius: 9999px;
+  background-image: linear-gradient(180deg, var(--pragent-prism-1) 0%, var(--pragent-prism-2) 100%);
+}
+
+/* 1. 极光磨砂：专属多色棱镜浮卡 + 流动彩虹竖条 + 模糊彩虹光环 */
+[data-palette="aurora"] .pragent-session-row[data-active="true"] {
+  border-radius: 10px;
   background-color: var(--ui-bg-elevated);
   background-image:
     radial-gradient(
@@ -4999,8 +6444,7 @@ html[data-composer-resizing="true"] *::after {
     0 2px 6px color-mix(in srgb, var(--ui-text-primary) 6%, transparent),
     0 1px 1.5px color-mix(in srgb, var(--ui-text-primary) 4%, transparent);
 }
-
-[data-theme="dark"] .pragent-session-row[data-active="true"] {
+[data-theme="dark"][data-palette="aurora"] .pragent-session-row[data-active="true"] {
   background-color: color-mix(in srgb, var(--ui-bg-elevated) 92%, var(--ui-bg-canvas));
   border-color: color-mix(in srgb, var(--ui-text-primary) 13%, transparent);
   box-shadow:
@@ -5008,8 +6452,7 @@ html[data-composer-resizing="true"] *::after {
     0 2px 8px rgba(0, 0, 0, 0.32),
     0 0 12px color-mix(in srgb, var(--pragent-prism-2) 12%, transparent);
 }
-
-.pragent-sidebar-indicator {
+[data-palette="aurora"] .pragent-sidebar-indicator {
   width: 3px;
   height: 18px;
   border-radius: 9999px;
@@ -5023,15 +6466,117 @@ html[data-composer-resizing="true"] *::after {
   box-shadow: 0 0 8px color-mix(in srgb, var(--pragent-prism-2) 38%, transparent);
   animation: pragent-prism-flow 4.2s ease-in-out infinite;
 }
-
-.pragent-session-row[data-running="true"] .pragent-sidebar-indicator {
+[data-palette="aurora"] .pragent-session-row[data-running="true"] .pragent-sidebar-indicator {
   animation-duration: 2.2s;
   box-shadow:
     0 0 6px color-mix(in srgb, var(--pragent-prism-1) 42%, transparent),
     0 0 10px color-mix(in srgb, var(--pragent-prism-3) 42%, transparent);
 }
 
-/* Right-side animated conic orbit ring + pulsing core dot for running sessions */
+/* 2. Claude 暖陶：温润社论纸卡 + 暖陶书签竖条（无彩虹光晕） */
+[data-palette="claude"] .pragent-session-row[data-active="true"] {
+  border-radius: 7px;
+  background: linear-gradient(90deg, rgba(217, 119, 87, 0.085) 0%, #fcfaf7 46%, #fcfaf7 100%);
+  border: 1px solid rgba(110, 72, 52, 0.16);
+  box-shadow: 0 1px 2px rgba(72, 42, 26, 0.045);
+}
+[data-theme="dark"][data-palette="claude"] .pragent-session-row[data-active="true"] {
+  background: linear-gradient(90deg, rgba(217, 119, 87, 0.14) 0%, #26221f 48%, #24211e 100%);
+  border-color: rgba(255, 232, 212, 0.13);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.24);
+}
+[data-palette="claude"] .pragent-sidebar-indicator {
+  width: 2.5px;
+  height: 16px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, var(--pragent-prism-1), var(--pragent-prism-2));
+  box-shadow: none;
+}
+
+/* 3. DeepSeek 澄蓝：锐角工程选区 + 直角钴蓝游标 */
+[data-palette="deepseek"] .pragent-session-row[data-active="true"] {
+  border-radius: 5px;
+  background: linear-gradient(90deg, rgba(77, 107, 254, 0.10) 0%, rgba(248, 251, 255, 0.94) 60%);
+  border: 1px solid rgba(77, 107, 254, 0.24);
+  box-shadow: 0 1px 3px rgba(45, 84, 245, 0.06);
+}
+[data-theme="dark"][data-palette="deepseek"] .pragent-session-row[data-active="true"] {
+  background: linear-gradient(90deg, rgba(77, 107, 254, 0.20) 0%, rgba(23, 29, 42, 0.94) 65%);
+  border-color: rgba(117, 148, 253, 0.26);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28);
+}
+[data-palette="deepseek"] .pragent-sidebar-indicator {
+  width: 2.5px;
+  height: 20px;
+  border-radius: 1px;
+  background: linear-gradient(180deg, var(--pragent-prism-1) 0%, var(--pragent-prism-2) 100%);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--ui-accent) 28%, transparent);
+}
+
+/* 4. 森野苔绿：柔雾薄荷软卡 + 翠绿短叶胶囊 */
+[data-palette="forest"] .pragent-session-row[data-active="true"] {
+  border-radius: 12px;
+  background: linear-gradient(90deg, rgba(63, 143, 111, 0.115) 0%, rgba(250, 254, 250, 0.94) 60%);
+  border: 1px solid rgba(63, 143, 111, 0.20);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8), 0 2px 6px rgba(36, 104, 76, 0.05);
+}
+[data-theme="dark"][data-palette="forest"] .pragent-session-row[data-active="true"] {
+  background: linear-gradient(90deg, rgba(82, 196, 146, 0.16) 0%, rgba(24, 34, 29, 0.92) 64%);
+  border-color: rgba(110, 218, 170, 0.16);
+  box-shadow: inset 0 1px 0 rgba(190, 242, 214, 0.06), 0 2px 8px rgba(0, 0, 0, 0.28);
+}
+[data-palette="forest"] .pragent-sidebar-indicator {
+  width: 3px;
+  height: 14px;
+  border-radius: 9999px;
+  background: linear-gradient(180deg, var(--pragent-prism-3), var(--pragent-prism-1));
+  box-shadow: none;
+}
+
+/* 5. 暮紫微光：星雾紫罗兰卡片 + 克制紫微光竖线 */
+[data-palette="dusk"] .pragent-session-row[data-active="true"] {
+  border-radius: 10px;
+  background: linear-gradient(90deg, rgba(138, 106, 230, 0.12) 0%, rgba(252, 250, 255, 0.94) 62%);
+  border: 1px solid rgba(138, 106, 230, 0.22);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.82), 0 2px 8px rgba(96, 68, 180, 0.07);
+}
+[data-theme="dark"][data-palette="dusk"] .pragent-session-row[data-active="true"] {
+  background: linear-gradient(90deg, rgba(162, 124, 252, 0.20) 0%, rgba(30, 26, 44, 0.92) 66%);
+  border-color: rgba(186, 162, 255, 0.20);
+  box-shadow:
+    inset 0 1px 0 rgba(212, 198, 255, 0.08),
+    0 2px 10px rgba(8, 6, 18, 0.34),
+    0 0 10px rgba(138, 106, 230, 0.10);
+}
+[data-palette="dusk"] .pragent-sidebar-indicator {
+  width: 2.5px;
+  height: 18px;
+  border-radius: 9999px;
+  background: linear-gradient(180deg, var(--pragent-prism-1) 0%, var(--pragent-prism-2) 60%, var(--pragent-prism-3) 100%);
+  box-shadow: 0 0 7px color-mix(in srgb, var(--pragent-prism-2) 34%, transparent);
+}
+
+/* 6. 蔷薇绯红：法式烟粉丝缎卡片 + 玫瑰金细签 */
+[data-palette="rose"] .pragent-session-row[data-active="true"] {
+  border-radius: 13px;
+  background: linear-gradient(90deg, rgba(206, 102, 134, 0.105) 0%, rgba(255, 251, 252, 0.95) 62%);
+  border: 1px solid rgba(184, 92, 117, 0.19);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.88), 0 2px 7px rgba(154, 66, 92, 0.055);
+}
+[data-theme="dark"][data-palette="rose"] .pragent-session-row[data-active="true"] {
+  background: linear-gradient(90deg, rgba(224, 118, 152, 0.165) 0%, rgba(39, 30, 35, 0.92) 64%);
+  border-color: rgba(236, 160, 182, 0.18);
+  box-shadow: inset 0 1px 0 rgba(252, 218, 228, 0.07), 0 2px 8px rgba(0, 0, 0, 0.28);
+}
+[data-palette="rose"] .pragent-sidebar-indicator {
+  width: 2.5px;
+  height: 15px;
+  border-radius: 9999px;
+  background: linear-gradient(180deg, var(--pragent-prism-1) 0%, var(--pragent-prism-3) 100%);
+  box-shadow: none;
+}
+
+/* 右侧运行指示器：仅「极光磨砂」使用模糊彩虹光环，其余主题回归简洁同色系指示器 */
 .pragent-running-orb {
   position: relative;
   display: inline-flex;
@@ -5047,6 +6592,11 @@ html[data-composer-resizing="true"] *::after {
   position: absolute;
   inset: -1px;
   border-radius: 9999px;
+  display: none;
+}
+
+[data-palette="aurora"] .pragent-running-orb::before {
+  display: block;
   background: conic-gradient(
     from 0deg,
     var(--pragent-prism-1),
@@ -5059,7 +6609,7 @@ html[data-composer-resizing="true"] *::after {
   animation: pragent-orb-spin 2.2s linear infinite;
 }
 
-[data-theme="dark"] .pragent-running-orb::before {
+[data-theme="dark"][data-palette="aurora"] .pragent-running-orb::before {
   opacity: 0.42;
 }
 
@@ -5070,14 +6620,46 @@ html[data-composer-resizing="true"] *::after {
   border-radius: 9999px;
   background: conic-gradient(
     from 0deg,
+    transparent 0deg 72deg,
+    color-mix(in srgb, var(--ui-accent) 28%, transparent) 120deg,
+    var(--ui-accent) 320deg,
+    transparent 360deg
+  );
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px));
+  animation: pragent-orb-spin 1.5s linear infinite;
+}
+
+[data-palette="aurora"] .pragent-running-orb-ring {
+  background: conic-gradient(
+    from 0deg,
     var(--pragent-prism-1),
     var(--pragent-prism-2),
     var(--pragent-prism-3),
     var(--pragent-prism-1)
   );
-  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px));
-  mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px));
-  animation: pragent-orb-spin 1.8s linear infinite;
+  animation-duration: 1.8s;
+}
+
+[data-palette="deepseek"] .pragent-running-orb-ring {
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg 55deg,
+    var(--pragent-prism-1) 180deg,
+    var(--pragent-prism-2) 330deg,
+    transparent 360deg
+  );
+  animation-duration: 1.1s;
+}
+
+[data-palette="rose"] .pragent-running-orb-ring {
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg 65deg,
+    var(--pragent-prism-3) 170deg,
+    var(--pragent-prism-1) 325deg,
+    transparent 360deg
+  );
 }
 
 .pragent-running-orb-dot {
@@ -5088,8 +6670,20 @@ html[data-composer-resizing="true"] *::after {
   height: 4.5px;
   border-radius: 9999px;
   background: var(--pragent-prism-core);
-  box-shadow: 0 0 6px color-mix(in srgb, var(--pragent-prism-core) 65%, transparent);
+  box-shadow: none;
   animation: pragent-orb-pulse 1.6s ease-in-out infinite;
+}
+
+[data-palette="aurora"] .pragent-running-orb-dot {
+  box-shadow: 0 0 6px color-mix(in srgb, var(--pragent-prism-core) 65%, transparent);
+}
+
+[data-palette="deepseek"] .pragent-running-orb-dot {
+  border-radius: 1px;
+}
+
+[data-palette="dusk"] .pragent-running-orb-dot {
+  box-shadow: 0 0 5px color-mix(in srgb, var(--pragent-prism-core) 55%, transparent);
 }
 
 @media (prefers-reduced-motion: reduce) {
