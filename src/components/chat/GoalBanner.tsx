@@ -72,7 +72,7 @@ export const GoalBanner: React.FC<GoalBannerProps> = ({ attached = false }) => {
         className={
           attached
             ? "flex items-center justify-between gap-2 rounded-t-[inherit] border-b border-bd-divider bg-accent-subtle/40 px-3.5 py-1.5 text-xs"
-            : "mb-2 flex items-center justify-between gap-2 rounded-2xl border-[0.5px] border-accent/30 bg-accent-subtle/50 px-3.5 py-2 text-xs"
+            : "mb-2 flex items-center justify-between gap-2 rounded-[var(--ui-radius-composer)] border-[0.5px] border-accent/30 bg-accent-subtle/50 px-3.5 py-2 text-xs"
         }
       >
         <div className="flex items-center gap-2 min-w-0">
@@ -167,7 +167,7 @@ export const GoalBanner: React.FC<GoalBannerProps> = ({ attached = false }) => {
       className={
         attached
           ? "group/goal rounded-t-[inherit] border-b border-bd-divider px-3.5 py-1.5 text-xs"
-          : "group/goal mb-2 rounded-[14px] border-[0.5px] border-bd-strong bg-elevated px-3 py-1.5 text-xs dsw-shadow-card"
+          : "group/goal mb-2 rounded-[var(--ui-radius-composer)] border-[0.5px] border-bd-strong bg-elevated px-3 py-1.5 text-xs dsw-shadow-card"
       }
     >
       <div className="flex min-w-0 items-center gap-2">

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/tauri";
 import { formatComposerFileReference, getComposerOffsets, getComposerRange, insertComposerText } from "@/lib/composerEditor";
-import { appendFilesToComposer } from "@/lib/imageAttachments";
+import { appendFilesToComposer, appendStagedFilesAsReferences } from "@/lib/imageAttachments";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import type { ImageAttachment } from "@/types/ipc";
@@ -93,7 +93,13 @@ export function useComposerAttachments({
         }
         const before = original.slice(0, getComposerOffsets(input, selection, original.length).start);
         const separator = before && !/\s$/u.test(before) ? " " : "";
-        insert(`${separator}${paths.map(formatComposerFileReference).join(" ")} `);
+        const targetCwd = useSessionStore.getState().current?.cwd || useWorkspaceStore.getState().cwd;
+        void api.composerStagePaths(targetCwd, paths).then((staged) => {
+          if (!stillCurrent()) return;
+          insert(`${separator}${staged.map(formatComposerFileReference).join(" ")} `);
+        }, (err) => {
+          if (stillCurrent()) flashNotice(err instanceof Error ? err.message : String(err), true);
+        });
       }, () => {
         if (stillCurrent()) fallback?.(insert);
       });
@@ -125,6 +131,36 @@ export function useComposerAttachments({
     }
 
     const hasImageFiles = files.some((file) => file.type.startsWith("image/"));
+    const nonImageFiles = files.filter((file) => !file.type.startsWith("image/"));
+    const insertReferencesAtCaret = (paths: string[]) => {
+      if (paths.length === 0) return;
+      const range = currentTarget.isConnected && document.activeElement === currentTarget && currentTarget.isContentEditable
+        ? getComposerRange(currentTarget)
+        : null;
+      const storeNow = useSessionStore.getState();
+      const original = storeNow.composerDraft;
+      const cursorPos = range
+        ? getComposerOffsets(currentTarget, range, original.length).start
+        : original.length;
+      const before = original.slice(0, cursorPos);
+      const separator = before && !/\s$/u.test(before) ? " " : "";
+      const formatted = `${separator}${paths.map(formatComposerFileReference).join(" ")} `;
+      if (range) {
+        insertComposerText(currentTarget, formatted);
+      } else {
+        storeNow.setComposerDraft(`${original}${formatted}`);
+      }
+    };
+    const importFilesWithoutPaths = () => {
+      void handleFilesToImages(files);
+      if (nonImageFiles.length > 0) {
+        void appendStagedFilesAsReferences(nonImageFiles, {
+          t,
+          onError: (msg) => flashNotice(msg, true),
+          onStaged: insertReferencesAtCaret,
+        });
+      }
+    };
     if (hasImageFiles && !clipboardData.types.includes("text/uri-list")) {
       const revision = pasteRevision.current;
       const originSessionId = useSessionStore.getState().current?.sessionId;
@@ -139,30 +175,23 @@ export function useComposerAttachments({
           (paths) => {
             if (!stillValidContext()) return;
             if (paths.length > 0) {
-              const range = currentTarget.isConnected && document.activeElement === currentTarget && currentTarget.isContentEditable
-                ? getComposerRange(currentTarget)
-                : null;
-              const storeNow = useSessionStore.getState();
-              const original = storeNow.composerDraft;
-              const cursorPos = range
-                ? getComposerOffsets(currentTarget, range, original.length).start
-                : original.length;
-              const before = original.slice(0, cursorPos);
-              const separator = before && !/\s$/u.test(before) ? " " : "";
-              const formatted = `${separator}${paths.map(formatComposerFileReference).join(" ")} `;
-              if (range) {
-                insertComposerText(currentTarget, formatted);
-              } else {
-                storeNow.setComposerDraft(`${original}${formatted}`);
-              }
+              const targetCwd = useSessionStore.getState().current?.cwd || useWorkspaceStore.getState().cwd;
+              void api.composerStagePaths(targetCwd, paths).then(
+                (staged) => {
+                  if (stillValidContext()) insertReferencesAtCaret(staged);
+                },
+                (err) => {
+                  if (stillValidContext()) {
+                    flashNotice(err instanceof Error ? err.message : String(err), true);
+                  }
+                }
+              );
               return;
             }
-            void handleFilesToImages(files);
+            importFilesWithoutPaths();
           },
           () => {
-            if (stillValidContext()) {
-              void handleFilesToImages(files);
-            }
+            if (stillValidContext()) importFilesWithoutPaths();
           }
         );
       return;
@@ -170,7 +199,13 @@ export function useComposerAttachments({
 
     pastePaths(currentTarget, (insert) => {
       if (hasImageFiles) {
-        void handleFilesToImages(files);
+        importFilesWithoutPaths();
+      } else if (nonImageFiles.length > 0) {
+        void appendStagedFilesAsReferences(nonImageFiles, {
+          t,
+          onError: (msg) => flashNotice(msg, true),
+          onStaged: insertReferencesAtCaret,
+        });
       } else if (plainText) {
         insert(plainText);
       } else if (hasFileFormat) {

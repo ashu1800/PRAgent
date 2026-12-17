@@ -326,8 +326,8 @@ export const AppShell: React.FC = () => {
         )}
 
         {/* Center Canvas: inset card floating on the app backdrop (gutter + rounded corners + hairline border) */}
-        <div className="relative flex flex-1 min-w-0 flex-col p-2">
-          <div className="relative flex flex-1 min-h-0 min-w-0 flex-col overflow-hidden rounded-[var(--ui-radius-canvas)] border border-bd-strong bg-canvas">
+        <div className="relative flex flex-1 min-w-0 flex-col p-2 pt-0">
+          <div className="relative flex flex-1 min-h-0 min-w-0 flex-col overflow-hidden rounded-tl-[var(--ui-radius-canvas)] rounded-b-[var(--ui-radius-canvas)] border border-t-0 border-bd-strong bg-canvas">
             {/* 保留实际尺寸，避免隐藏时滚动锚点和输入框被重新测量为零。 */}
             <div
               id="main-view-chat"

@@ -14,12 +14,12 @@ async function selectRange(input: Locator, start: number, end: number) {
 }
 
 /** Paste `type`-typed file data without any usable path payload. */
-async function pasteFile(input: Locator, type: string) {
-  await input.evaluate((element, mimeType) => {
+async function pasteFile(input: Locator, type: string, name = "clipboard-file") {
+  await input.evaluate((element, [mimeType, fileName]) => {
     const clipboardData = new DataTransfer();
-    clipboardData.items.add(new File(["fixture"], "clipboard-file", { type: mimeType }));
+    clipboardData.items.add(new File(["fixture"], fileName, { type: mimeType }));
     element.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
-  }, type);
+  }, [type, name]);
 }
 
 /** Intercept `agent_prompt` payloads without touching the IPC mock fixture. */
@@ -88,9 +88,12 @@ test("sends the full @-quoted paths and keeps the tokens when the draft is resto
   await input.dispatchEvent("keydown", { key: "v", ctrlKey: true });
   const chips = input.locator("[data-composer-file]");
   await expect(chips).toHaveCount(2);
-  await expect(chips.nth(0)).toHaveAttribute("data-composer-file", "C:\\Users\\Ashu\\Desktop\\Hero.txt");
+  const heroPath = await chips.nth(0).getAttribute("data-composer-file");
+  const folderPath = await chips.nth(1).getAttribute("data-composer-file");
+  // Paths outside the workspace are staged into the attachment store before referencing.
+  expect(heroPath).toMatch(/^E:\/demo\/pragent-attachments\/[0-9a-f]{8}\/Hero\.txt$/);
+  expect(folderPath).toMatch(/^E:\/demo\/pragent-attachments\/[0-9a-f]{8}\/项目 目录$/);
   await expect(chips.nth(0)).toHaveText("Hero.txt");
-  await expect(chips.nth(1)).toHaveAttribute("data-composer-file", "C:\\Users\\Ashu\\Desktop\\项目 目录");
   await expect(input).not.toContainText("C:\\Users\\Ashu\\Desktop\\Hero.txt");
   expect(await page.evaluate(() => window.__PRAGENT_MOCK__?.calls.filter((c) => c === "composer_clipboard_paths")))
     .toHaveLength(1);
@@ -98,7 +101,7 @@ test("sends the full @-quoted paths and keeps the tokens when the draft is resto
   await capturePrompts(page);
   await page.getByRole("button", { name: "发送消息", exact: true }).click();
   await expect.poll(() => capturedPrompts(page)).toEqual([
-    String.raw`查看 @"C:\Users\Ashu\Desktop\Hero.txt" @"C:\Users\Ashu\Desktop\项目 目录"`,
+    `查看 @"${heroPath}" @"${folderPath}"`,
   ]);
 
   // The draft is empty after sending; switching sessions away and back must not resurrect chips.
@@ -123,7 +126,7 @@ test("restores inline tokens with an unsent draft across session switches", asyn
   const original = page.locator("aside").first().getByRole("button", { name: /修复 formatDuration/ });
   await original.click();
   await expect(chips).toHaveCount(2);
-  await expect(chips.nth(0)).toHaveAttribute("data-composer-file", "C:\\Users\\Ashu\\Desktop\\Hero.txt");
+  await expect(chips.nth(0)).toHaveAttribute("data-composer-file", /\/Hero\.txt$/);
   await expect(chips.nth(0)).toHaveText("Hero.txt");
   await expect(input).toContainText("查看");
 });
@@ -226,13 +229,46 @@ test("keeps the draft text intact when the clipboard carries image files only", 
   await expect(input.locator("[data-composer-file]")).toHaveCount(0);
 });
 
-test("reports unavailable clipboard paths for non-image file pastes", async ({ page }) => {
+test("stages pasted non-image file bytes as a file reference", async ({ page }) => {
   await page.goto("/?scenario=session");
   const input = page.locator("[data-composer-input]");
   await input.fill("原草稿");
-  await pasteFile(input, "text/plain");
-  await expect(page.getByText("无法读取文件路径。请从系统文件管理器复制文件或文件夹。")).toBeVisible();
-  await expect(input).toHaveText("原草稿");
+  await pasteFile(input, "video/mp4", "clip.mp4");
+  const chips = input.locator("[data-composer-file]");
+  await expect(chips).toHaveCount(1);
+  await expect(chips).toHaveText("clip.mp4");
+  await expect(chips).toHaveAttribute("data-composer-file", /\/clip\.mp4$/);
+  await expect(input).toContainText("原草稿");
+  expect(await page.evaluate(() => window.__PRAGENT_MOCK__?.calls)).toContain("composer_stage_files");
+});
+
+test("inserts a staged non-image file reference at the caret", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  const input = page.locator("[data-composer-input]");
+  await input.fill("看看然后");
+  await input.focus();
+  await selectRange(input, 2, 2);
+  await pasteFile(input, "video/mp4", "clip.mp4");
+  const chips = input.locator("[data-composer-file]");
+  await expect(chips).toHaveCount(1);
+  await expect(chips).toHaveText("clip.mp4");
+  await expect(input).toHaveText("看看 clip.mp4 然后");
+});
+
+test("keeps both image and non-image files from a mixed paste without paths", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  const input = page.locator("[data-composer-input]");
+  await input.focus();
+  await input.evaluate((element) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.items.add(new File(["image-bytes"], "mix.png", { type: "image/png" }));
+    clipboardData.items.add(new File(["video-bytes"], "mix.mp4", { type: "video/mp4" }));
+    element.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+  });
+  await expect(page.getByRole("img", { name: "mix.png" })).toBeVisible();
+  const chips = input.locator("[data-composer-file]");
+  await expect(chips).toHaveCount(1);
+  await expect(chips).toHaveText("mix.mp4");
 });
 
 test("copies a draft selection back as plain @-quoted references", async ({ page }) => {
@@ -251,7 +287,9 @@ test("copies a draft selection back as plain @-quoted references", async ({ page
     element.dispatchEvent(event);
     return event.clipboardData!.getData("text/plain");
   });
-  expect(copied).toBe('A @"C:\\Users\\Ashu\\Desktop\\Hero.txt" @"C:\\Users\\Ashu\\Desktop\\项目 目录" ');
+  expect(copied).toMatch(
+    /^A @"E:\/demo\/pragent-attachments\/[0-9a-f]{8}\/Hero\.txt" @"E:\/demo\/pragent-attachments\/[0-9a-f]{8}\/项目 目录" $/
+  );
 });
 
 /** Defer the actual FileReader work so a send can happen while an image is still decoding. */

@@ -804,8 +804,9 @@ pub fn prepare_user_prompt_parts(
         } else {
             cwd.join(candidate)
         };
-        // Security invariant: @file auto-inlining must never escape the active workspace
-        let Ok(canon) = crate::workspace::ensure_within_workspace(cwd, &raw_abs) else {
+        // Security invariant: @file auto-inlining never escapes the active workspace, except
+        // for files the user explicitly staged into the composer attachment store.
+        let Some(canon) = resolve_inline_reference_path(cwd, &raw_abs) else {
             continue;
         };
         if !canon.is_file() {
@@ -891,6 +892,15 @@ pub fn prepare_user_prompt_parts(
         blocks.join("\n")
     );
     (final_text, out_images)
+}
+
+fn resolve_inline_reference_path(cwd: &Path, raw_abs: &Path) -> Option<std::path::PathBuf> {
+    let canon = std::fs::canonicalize(raw_abs).ok()?;
+    if crate::workspace::ensure_within_workspace(cwd, raw_abs).is_ok() {
+        return Some(canon);
+    }
+    let attachments = std::fs::canonicalize(PiPaths::resolve().attachments_dir()).ok()?;
+    (canon != attachments && canon.starts_with(&attachments)).then_some(canon)
 }
 
 fn normalize_attachment(img: ImageAttachment) -> ImageAttachment {

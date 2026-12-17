@@ -106,12 +106,82 @@ pub async fn workspace_open_file(app: tauri::AppHandle, path: String) -> AppResu
 /// Open an existing file in the default browser through its file:// URL.
 #[tauri::command]
 pub async fn workspace_open_file_in_browser(app: tauri::AppHandle, path: String) -> AppResult<()> {
-    use tauri_plugin_opener::OpenerExt;
     let target = existing_absolute_file(&path)?;
     let url = url::Url::from_file_path(&target)
         .map_err(|_| AppError::InvalidArg(format!("Invalid file path: {path}")))?;
+    open_file_in_browser(&app, url.as_str(), &path)
+}
+
+#[cfg(windows)]
+fn default_browser_executable() -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::UI::Shell::{AssocQueryStringW, ASSOCF_NONE, ASSOCSTR_EXECUTABLE};
+
+    let assoc: Vec<u16> = "http".encode_utf16().chain(std::iter::once(0)).collect();
+    let mut len: u32 = 0;
+    unsafe {
+        AssocQueryStringW(
+            ASSOCF_NONE,
+            ASSOCSTR_EXECUTABLE,
+            assoc.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            &mut len,
+        );
+    }
+    if len == 0 {
+        return None;
+    }
+    let mut buf = vec![0u16; len as usize];
+    let hr = unsafe {
+        AssocQueryStringW(
+            ASSOCF_NONE,
+            ASSOCSTR_EXECUTABLE,
+            assoc.as_ptr(),
+            std::ptr::null(),
+            buf.as_mut_ptr(),
+            &mut len,
+        )
+    };
+    if hr < 0 {
+        return None;
+    }
+    let end = buf.iter().position(|ch| *ch == 0).unwrap_or(buf.len());
+    let path = std::path::PathBuf::from(std::ffi::OsString::from_wide(&buf[..end]));
+    path.is_file().then_some(path)
+}
+
+#[cfg(windows)]
+fn open_file_in_browser(app: &tauri::AppHandle, url: &str, path: &str) -> AppResult<()> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
+    use tauri_plugin_opener::OpenerExt;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+    // ShellExecute/Start-Process/FileProtocolHandler treat percent-encoded file URLs as literal
+    // filenames on Windows, so Chinese paths fail. Launch the default browser executable directly
+    // with the file URL argument instead; fall back to the opener for UWP/alias registrations.
+    if let Some(browser) = default_browser_executable() {
+        return std::process::Command::new(browser)
+            .arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| AppError::InvalidArg(format!("Failed to open {path}: {e}")));
+    }
     app.opener()
-        .open_url(url.as_str(), None::<&str>)
+        .open_url(url, None::<&str>)
+        .map_err(|e| AppError::InvalidArg(format!("Failed to open {path}: {e}")))
+}
+
+#[cfg(not(windows))]
+fn open_file_in_browser(app: &tauri::AppHandle, url: &str, path: &str) -> AppResult<()> {
+    use tauri_plugin_opener::OpenerExt;
+    app.opener()
+        .open_url(url, None::<&str>)
         .map_err(|e| AppError::InvalidArg(format!("Failed to open {path}: {e}")))
 }
 

@@ -106,6 +106,10 @@ impl PiPaths {
         self.agent_dir.join("worktrees")
     }
 
+    pub fn attachments_dir(&self) -> PathBuf {
+        self.agent_dir.join("attachments")
+    }
+
     pub fn global_skills_dir(&self) -> PathBuf {
         self.agent_dir.join("skills")
     }

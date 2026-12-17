@@ -1,4 +1,20 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+async function waitForRailCentered(page: Page, rail: Locator) {
+  await expect
+    .poll(async () =>
+      page.locator("[data-activity-rail]").evaluate((el) => el.getAnimations({ subtree: true }).length)
+    )
+    .toBe(0);
+  await expect
+    .poll(async () => {
+      const box = await rail.boundingBox();
+      const chat = await page.locator("#main-view-chat").boundingBox();
+      if (!box || !chat) return Number.POSITIVE_INFINITY;
+      return Math.abs(box.y + box.height / 2 - (chat.y + chat.height / 2));
+    })
+    .toBeLessThan(0.25);
+}
 
 test("hides background job completion notices from chat body while keeping subagent results visible", async ({ page }) => {
   await page.goto("/?scenario=session&jobs=wake");
@@ -24,6 +40,7 @@ test("chat pins one icon per live activity and opens only the selected details t
   await expect(titlebar.getByRole("button", { name: "添加标签" })).toBeVisible();
 
   const chatBox = (await chat.boundingBox())!;
+  await waitForRailCentered(page, rail);
   const iconBox = (await process.boundingBox())!;
   expect(iconBox.x + iconBox.width).toBeCloseTo(chatBox.x + chatBox.width, 0);
   const railBox = (await rail.boundingBox())!;
@@ -66,6 +83,7 @@ test("mixed activities append below existing icons and recenter without covering
   const icons = rail.getByRole("button");
   await expect(icons).toHaveCount(4);
   const labels = () => icons.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("aria-label")));
+  await waitForRailCentered(page, rail);
   const initial = await labels();
   const before = (await rail.boundingBox())!;
   await page.evaluate(async () => {
@@ -81,6 +99,7 @@ test("mixed activities append below existing icons and recenter without covering
   });
   await expect(icons).toHaveCount(5);
   expect(await labels()).toEqual([...initial, expect.stringContaining("worker-4")]);
+  await waitForRailCentered(page, rail);
   const after = (await rail.boundingBox())!;
   const chat = (await page.locator("#main-view-chat").boundingBox())!;
   expect(after.y + after.height / 2).toBeCloseTo(chat.y + chat.height / 2, 0);
@@ -112,6 +131,7 @@ test("overflowing activities stay centered and scroll by whole icons above the c
   });
   await expect(icons).toHaveCount(11);
   const view = (await chat.boundingBox())!;
+  await waitForRailCentered(page, rail);
   const list = (await rail.boundingBox())!;
   expect(list.y + list.height / 2).toBeCloseTo(view.y + view.height / 2, 0);
   expect(list.y + list.height).toBeLessThan((await chat.locator(".dsw-composer-seat").boundingBox())!.y);
@@ -153,9 +173,110 @@ test("scrolling the conversation keeps the icons fixed, and settled subagents le
   await expect(details).toHaveCount(0);
   await expect(rail.getByRole("button")).toHaveCount(1);
   await expect(rail.getByRole("button", { name: /worker-2.*等待中/ })).toBeVisible();
+  await waitForRailCentered(page, rail);
   const remaining = (await rail.boundingBox())!;
   const view = (await page.locator("#main-view-chat").boundingBox())!;
   expect(remaining.y + remaining.height / 2).toBeCloseTo(view.y + view.height / 2, 0);
+});
+
+test("activity rail animates entry, exit, reflow, and honors reduced motion", async ({ page }) => {
+  await page.goto("/?scenario=long&jobs=sample&subagents=running");
+  const railGroup = page.getByRole("group", { name: "后台活动" });
+  const rail = page.locator("[data-activity-rail]");
+  const icons = railGroup.getByRole("button");
+  await expect(icons).toHaveCount(4);
+  await waitForRailCentered(page, railGroup);
+  await expect.poll(async () => rail.evaluate((el) => el.getAnimations({ subtree: true }).length)).toBe(0);
+
+  await page.evaluate(async () => {
+    const { useSubagentStore } = await import("/src/stores/useSubagentStore.ts");
+    const store = useSubagentStore.getState();
+    const tree = Object.values(store.subagentTrees)[0];
+    const next = { ...tree.subagents[0], name: "worker-4", childId: "worker-4", startedAt: Date.now() };
+    store.updateSubagentTree(tree.rootSessionId, {
+      ...tree, running: 4, subagents: [next, ...tree.subagents.slice().reverse()],
+    });
+  });
+  await expect(icons).toHaveCount(5);
+  const added = icons.last();
+  expect(await added.evaluate((el) => el.getAnimations().length)).toBeGreaterThan(0);
+  expect(await added.locator(".pragent-activity-badge").evaluate((el) => el.getAnimations().length)).toBeGreaterThan(0);
+  expect(await rail.evaluate((el) => el.getAnimations().length)).toBeGreaterThan(0);
+  await waitForRailCentered(page, railGroup);
+  await expect.poll(async () => rail.evaluate((el) => el.getAnimations({ subtree: true }).length)).toBe(0);
+
+  const labels = await icons.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("aria-label") ?? ""));
+  const targetIndex = labels.findIndex((label, index) => label.startsWith("子智能体:") && index < labels.length - 1);
+  const targetLabel = labels[targetIndex];
+  const targetName = targetLabel.slice("子智能体: ".length, targetLabel.lastIndexOf(" · "));
+  await page.evaluate(async (name) => {
+    const { useSubagentStore } = await import("/src/stores/useSubagentStore.ts");
+    const store = useSubagentStore.getState();
+    const tree = Object.values(store.subagentTrees)[0];
+    store.updateSubagentTree(tree.rootSessionId, {
+      ...tree,
+      running: Math.max(0, (tree.running ?? tree.subagents.length) - 1),
+      subagents: tree.subagents.map((sub) => (sub.name === name ? { ...sub, status: "completed" } : sub)),
+    });
+  }, targetName);
+  await expect(icons).toHaveCount(4);
+  await expect(page.locator("[data-activity-exit]")).toHaveCount(1);
+  expect(await icons.evaluateAll((nodes) => nodes.some((node) => node.getAnimations().length > 0))).toBe(true);
+  await expect(page.locator("[data-activity-exit]")).toHaveCount(0);
+  await waitForRailCentered(page, railGroup);
+  await expect.poll(async () => rail.evaluate((el) => el.getAnimations({ subtree: true }).length)).toBe(0);
+
+  await page.evaluate(() => document.documentElement.setAttribute("data-motion", "reduced"));
+  await page.evaluate(async () => {
+    const { useSubagentStore } = await import("/src/stores/useSubagentStore.ts");
+    const store = useSubagentStore.getState();
+    const tree = Object.values(store.subagentTrees)[0];
+    const next = { ...tree.subagents[0], name: "worker-5", childId: "worker-5", startedAt: Date.now() };
+    store.updateSubagentTree(tree.rootSessionId, {
+      ...tree, running: 5, subagents: [...tree.subagents, next],
+    });
+  });
+  await expect(icons).toHaveCount(5);
+  expect(await icons.last().evaluate((el) => el.getAnimations().length)).toBe(0);
+  expect(await rail.evaluate((el) => el.getAnimations().length)).toBe(0);
+  await page.evaluate(async () => {
+    const { useSubagentStore } = await import("/src/stores/useSubagentStore.ts");
+    const store = useSubagentStore.getState();
+    const tree = Object.values(store.subagentTrees)[0];
+    store.updateSubagentTree(tree.rootSessionId, {
+      ...tree,
+      running: 4,
+      subagents: tree.subagents.map((sub) => (sub.childId === "worker-5" ? { ...sub, status: "completed" } : sub)),
+    });
+  });
+  await expect(icons).toHaveCount(4);
+  await expect(page.locator("[data-activity-exit]")).toHaveCount(0);
+});
+
+test("last activity exits in place before the rail unmounts", async ({ page }) => {
+  await page.goto("/?scenario=long&subagents=running");
+  const rail = page.getByRole("group", { name: "后台活动" });
+  const icons = rail.getByRole("button");
+  await expect(icons).toHaveCount(3);
+  await waitForRailCentered(page, rail);
+  const before = (await icons.first().boundingBox())!;
+
+  const exit = await page.evaluate(async () => {
+    const { useSubagentStore } = await import("/src/stores/useSubagentStore.ts");
+    const store = useSubagentStore.getState();
+    const tree = Object.values(store.subagentTrees)[0];
+    store.updateSubagentTree(tree.rootSessionId, {
+      ...tree,
+      running: 0,
+      subagents: tree.subagents.map((sub) => ({ ...sub, status: "completed" })),
+    });
+    await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    const ghosts = document.querySelectorAll("[data-activity-exit]");
+    return { count: ghosts.length, top: ghosts[0]?.getBoundingClientRect().top ?? null };
+  });
+  expect(exit.count).toBe(3);
+  expect(exit.top).toBeCloseTo(before.y, 0);
+  await expect(page.locator("[data-activity-rail]")).toHaveCount(0);
 });
 
 test("status pill says it is waiting for background jobs instead of calling the model silent", async ({

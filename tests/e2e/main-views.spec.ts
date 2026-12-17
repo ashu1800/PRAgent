@@ -144,6 +144,33 @@ test("keyboard navigation and recent tools stay session-scoped", async ({ page }
   await expect(page.locator("#main-view-files")).toBeVisible();
 });
 
+test("fallback code preview stacks long files vertically instead of hiding lines off-screen", async ({ page }) => {
+  const lines = Array.from({ length: 520 }, (_, i) => `line ${String(i).padStart(3, "0")} ${"x".repeat(190)}`);
+  await page.goto("/?scenario=session");
+  await page.waitForSelector("[data-composer-input]");
+  await page.evaluate((content) => {
+    const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: (...args: unknown[]) => unknown } }).__TAURI_INTERNALS__;
+    const prev = internals.invoke;
+    internals.invoke = (cmd: unknown, args: unknown, opts: unknown) =>
+      cmd === "workspace_read_file_preview"
+        ? { relPath: "src/lib/format.ts", kind: "text", content, size: content.length, truncated: false, revision: "src-1" }
+        : prev.call(internals, cmd, args, opts);
+  }, lines.join("\n"));
+  await openView(page, "文件");
+  const files = page.locator("#main-view-files");
+  await files.getByRole("textbox", { name: "过滤文件名..." }).fill("format.ts");
+  await files.getByRole("button", { name: "format.ts", exact: true }).click();
+  const preview = page.getByTestId("files-preview-pane");
+  await expect(preview.locator(".pragent-code-lines pre.shiki")).toHaveCount(0);
+  const lineSpans = preview.locator(".pragent-code-lines code > .line");
+  await expect(lineSpans).toHaveCount(520);
+  const tops = await lineSpans.evaluateAll((els) =>
+    els.slice(0, 3).map((el) => el.getBoundingClientRect().top)
+  );
+  expect(tops[1] - tops[0]).toBeGreaterThanOrEqual(16);
+  expect(tops[2] - tops[1]).toBeGreaterThanOrEqual(16);
+});
+
 test("files and changes prioritize content at the minimum window size", async ({ page }) => {
   await page.setViewportSize({ width: 820, height: 580 });
   await page.goto("/?scenario=session&git=review&jobs=sample&subagents=running");

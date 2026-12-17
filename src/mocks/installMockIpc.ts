@@ -2,6 +2,7 @@
 // Every command in src/lib/tauri.ts resolves here; unknown commands warn and resolve null so the
 // UI stays up instead of white-screening.
 import { invoke } from "@tauri-apps/api/core";
+import { emit as emitTauriEvent } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
 import { isBuiltinPluginId, setBuiltinPluginEnabled } from "@/lib/plugins";
@@ -96,6 +97,15 @@ function channelSender(ch: ChannelRef) {
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms * SPEED));
+const MOCK_STAGED_ROOT = "E:/demo/pragent-attachments";
+function mockStagedKey(value: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < value.length; i += 1) {
+    hash ^= value.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
 const pendingApprovals = new Map<string, () => void>();
 const pendingQuestions = new Map<string, {
   runId: string;
@@ -1034,6 +1044,33 @@ export function installMockIpc() {
             ? [String.raw`C:\Users\Ashu\Desktop\Hero.txt`, String.raw`C:\Users\Ashu\Desktop\项目 目录`]
             : [`${MOCK_CWD}/测试 文档.txt`, `${MOCK_CWD}/项目 目录`];
           return params.has("slowClipboard") ? sleep(1200).then(() => paths) : paths;
+        }
+        case "composer_stage_paths": {
+          const root = String(p.cwd ?? MOCK_CWD).replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+          const paths = Array.isArray(p.paths) ? (p.paths as string[]) : [];
+          return paths.map((path) => {
+            const normalized = path.replace(/\\/g, "/");
+            const lower = normalized.toLowerCase();
+            if (
+              lower.startsWith(`${root}/`) ||
+              lower.startsWith(`${MOCK_STAGED_ROOT.toLowerCase()}/`)
+            ) {
+              return path;
+            }
+            const name = normalized.split("/").filter(Boolean).pop() || "file";
+            return `${MOCK_STAGED_ROOT}/${mockStagedKey(path)}/${name}`;
+          });
+        }
+        case "composer_stage_files": {
+          const files = Array.isArray(p.files) ? (p.files as Array<{ name?: string; data?: string }>) : [];
+          return files.map((file) => {
+            const name = String(file.name || "file").replace(/[\\/:*?"<>|]/g, "_");
+            return `${MOCK_STAGED_ROOT}/${mockStagedKey(`${name}:${String(file.data ?? "").slice(0, 64)}`)}/${name}`;
+          });
+        }
+        case "__mock_emit_event": {
+          void emitTauriEvent(String(p.event), p.payload);
+          return null;
         }
         // Config / startup
         case "config_get_state":

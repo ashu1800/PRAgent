@@ -69,3 +69,21 @@ test("renders mixed images + text cleanly and styles user links as blue clickabl
   await gallery.locator("button").first().click();
   await expect(page.getByRole("dialog", { name: "预览图片" })).toBeVisible();
 });
+
+test("composer seat backdrop never extends above the footer to fade body text", async ({ page }) => {
+  await page.goto("/?scenario=long&theme=light");
+  const seat = page.locator("#main-view-chat .dsw-composer-seat");
+  await expect(seat).toHaveCount(1);
+  const pseudo = await seat.evaluate((el) => {
+    const style = getComputedStyle(el, "::before");
+    return {
+      top: Number.parseFloat(style.top),
+      bottom: Number.parseFloat(style.bottom),
+      height: Number.parseFloat(style.height),
+      seatHeight: el.getBoundingClientRect().height,
+    };
+  });
+  expect(pseudo.top).toBeGreaterThanOrEqual(0);
+  expect(pseudo.bottom).toBeLessThanOrEqual(0);
+  expect(pseudo.height).toBeLessThanOrEqual(pseudo.seatHeight + 1);
+});

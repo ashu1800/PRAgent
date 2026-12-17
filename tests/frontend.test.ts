@@ -78,8 +78,11 @@ import {
   splitSidebarSessions,
 } from "../src/lib/sidebarSessions.ts";
 import {
+  computeSendFlightArch,
+  computeSendFlightControlPoint,
   computeSendFlightGeometry,
   SEND_FLIGHT_DURATION_MS,
+  sendFlightCurvePoint,
 } from "../src/lib/sendFlightGeometry.ts";
 import {
   formatBackgroundJobNotice,
@@ -2673,6 +2676,24 @@ describe("send flight geometry", () => {
 
   it("keeps the flight short enough to feel instant", () => {
     assert.ok(SEND_FLIGHT_DURATION_MS > 180 && SEND_FLIGHT_DURATION_MS <= 360);
+  });
+
+  it("bows the guide ribbon upward and still lands exactly on the bubble", () => {
+    const startX = 286;
+    const startY = 630;
+    const endX = 420;
+    const endY = 240;
+    const arch = computeSendFlightArch(endX - startX, endY - startY);
+    assert.ok(arch > 20 && arch <= 84);
+    const control = computeSendFlightControlPoint(startX, startY, endX, endY, arch);
+    const mid = sendFlightCurvePoint(startX, startY, control, endX, endY, 0.5);
+    // The midpoint rises above the straight chord so the ribbon gives the card a swept glide.
+    assert.ok(mid.y < (startY + endY) / 2);
+    assert.ok(mid.x < (startX + endX) / 2);
+    const landed = sendFlightCurvePoint(startX, startY, control, endX, endY, 1);
+    assert.ok(Math.abs(landed.x - endX) < 1e-6);
+    assert.ok(Math.abs(landed.y - endY) < 1e-6);
+    assert.equal(computeSendFlightArch(0, 0), 0);
   });
 });
 

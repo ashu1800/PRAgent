@@ -89,4 +89,4 @@ arboard = { version = "3.7", default-features = false }
 [target.'cfg(windows)'.dependencies]
 # Job Objects let us terminate the *whole* process tree of a `bash` call on
 # Windows, including MSYS2 children whose ParentProcessId chain is broken.
-windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading"] }
+windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_Shell"] }

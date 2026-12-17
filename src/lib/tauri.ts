@@ -104,6 +104,12 @@ export const api = {
   composerClipboardPaths(): Promise<string[]> {
     return invoke<string[]>("composer_clipboard_paths");
   },
+  composerStagePaths(cwd: string, paths: string[]): Promise<string[]> {
+    return invoke<string[]>("composer_stage_paths", { cwd, paths });
+  },
+  composerStageFiles(files: Array<{ name: string; data: string }>): Promise<string[]> {
+    return invoke<string[]>("composer_stage_files", { files });
+  },
   previewRemoteImage(url: string): Promise<ImageAttachment> {
     return invoke("preview_remote_image", { url });
   },

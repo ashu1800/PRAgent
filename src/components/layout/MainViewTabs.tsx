@@ -197,13 +197,17 @@ export function MainViewTabs({ title, renaming, children }: MainViewTabsProps) {
   return (
     <>
       <div data-tauri-drag-region="false" className="flex h-full min-w-0 items-center gap-0.5">
-        <div className="pragent-main-tab w-[224px] min-w-[128px]" data-active={active === "chat" || undefined}>
-          {/* 工具区独立滚动；只把标签归入 tablist，菜单和关闭按钮是单独的操作。 */}
+        {children}
+        <div
+          className={renaming ? "hidden" : "pragent-main-tab w-[224px] min-w-[128px]"}
+          data-active={active === "chat" || undefined}
+        >
+          {/* 工具区独立滚动；只把标签归入 tablist。 */}
           <div
             role="tablist"
             aria-label={t("mainView.tabs")}
             aria-owns={tabs.length ? tabs.map((view) => `main-tab-${view}`).join(" ") : undefined}
-            className={renaming ? "sr-only" : "flex h-full min-w-0 flex-1 rounded-[inherit]"}
+            className="flex h-full min-w-0 flex-1 rounded-[inherit]"
           >
             <Tooltip content={title} side="bottom" disabled={renaming}>
               <button type="button" {...tabProps("chat")} onClick={() => setView("chat")}>
@@ -212,7 +216,6 @@ export function MainViewTabs({ title, renaming, children }: MainViewTabsProps) {
               </button>
             </Tooltip>
           </div>
-          {children}
         </div>
         {tabs.length > 0 && (
           <div

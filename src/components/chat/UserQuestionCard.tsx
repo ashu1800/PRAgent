@@ -1,5 +1,6 @@
 import { useId, useRef, useState } from "react";
-import { Check, MessageCircleQuestion } from "lucide-react";
+import { Check, ChevronDown, ChevronUp, MessageCircleQuestion } from "lucide-react";
+import { Collapse } from "@/components/ui/Collapse";
 import { useI18n } from "@/lib/i18n";
 import { taskReminderKey } from "@/lib/taskReminders";
 import { useSessionStore, type PendingUserQuestion } from "@/stores/useSessionStore";
@@ -25,6 +26,7 @@ function QuestionForm({ request }: { request: PendingUserQuestion }) {
   const [optionIds, setOptionIds] = useState<string[]>([]);
   const [text, setText] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
   const [error, setError] = useState<string>();
   const answer = text.trim();
   const tooLong = [...answer].length > MAX_ANSWER_LENGTH;
@@ -98,11 +100,24 @@ function QuestionForm({ request }: { request: PendingUserQuestion }) {
       <h3
         id={`${formId}-title`}
         style={{ backgroundColor: "var(--ui-table-head, var(--ui-bg-surface))" }}
-        className="flex items-center gap-2 border-b-[0.5px] border-bd-subtle px-4 py-2.5 text-[13.5px] font-semibold text-tx-primary"
+        className={`flex items-center gap-2 px-4 py-2.5 text-[13.5px] font-semibold text-tx-primary ${
+          collapsed ? "" : "border-b-[0.5px] border-bd-subtle"
+        }`}
       >
         <MessageCircleQuestion aria-hidden="true" className="h-4 w-4 shrink-0 text-accent" />
-        <span>{t("question.title")}</span>
-        <span role="status" className="ml-auto text-[11.5px] font-normal text-tx-secondary">
+        <span className="shrink-0">{t("question.title")}</span>
+        {collapsed && (
+          <>
+            <span aria-hidden="true" className="shrink-0 text-tx-secondary">·</span>
+            <span
+              className="min-w-0 flex-1 truncate text-[12px] font-normal text-tx-secondary"
+              title={request.question.question}
+            >
+              {request.question.question}
+            </span>
+          </>
+        )}
+        <span role="status" className="ml-auto shrink-0 text-[11.5px] font-normal text-tx-secondary">
           {t("session.status.awaitingAnswer")}
         </span>
         {isRunningForQuestion && (
@@ -119,7 +134,25 @@ function QuestionForm({ request }: { request: PendingUserQuestion }) {
             <span aria-hidden="true" className="block h-2.5 w-2.5 rounded-[2px] bg-current" />
           </button>
         )}
+        <button
+          type="button"
+          aria-expanded={!collapsed}
+          aria-controls={`${formId}-body`}
+          aria-label={t(collapsed ? "question.expand" : "question.collapse")}
+          title={t(collapsed ? "question.expand" : "question.collapse")}
+          onClick={() => setCollapsed((value) => !value)}
+          className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-tx-secondary hover:bg-hover hover:text-tx-primary focus-visible:outline-2 focus-visible:outline-bd-focus"
+        >
+          {collapsed ? (
+            <ChevronDown aria-hidden="true" className="h-3.5 w-3.5" />
+          ) : (
+            <ChevronUp aria-hidden="true" className="h-3.5 w-3.5" />
+          )}
+        </button>
       </h3>
+
+      <div id={`${formId}-body`}>
+        <Collapse open={!collapsed}>
 
       <div className="max-h-[min(42vh,22rem)] space-y-3 overflow-y-auto overscroll-contain px-4 py-3">
         <p id={`${formId}-question`} className="whitespace-pre-wrap break-words text-[13.5px] leading-relaxed text-tx-primary">
@@ -242,6 +275,8 @@ function QuestionForm({ request }: { request: PendingUserQuestion }) {
         >
           {t("question.submit")}
         </button>
+      </div>
+        </Collapse>
       </div>
     </form>
   );

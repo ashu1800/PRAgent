@@ -1073,6 +1073,17 @@ pub fn resolve_workspace_read_path(ctx: &ToolContext, raw_path: &str) -> AppResu
                             return Ok(canon_target);
                         }
                     }
+                    let attachments = crate::config::paths::PiPaths::resolve().attachments_dir();
+                    if let (Ok(canon_attachments), Ok(canon_target)) = (
+                        std::fs::canonicalize(&attachments),
+                        std::fs::canonicalize(&candidate),
+                    ) {
+                        if canon_target.starts_with(&canon_attachments)
+                            && canon_target != canon_attachments
+                        {
+                            return Ok(canon_target);
+                        }
+                    }
                 }
             }
             Err(orig_err)

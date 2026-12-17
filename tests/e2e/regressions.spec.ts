@@ -1778,6 +1778,10 @@ test("send flight lifts an undistorted copy and always hands off to the real bub
   // The flying card is the bubble's exact size (no non-uniform scale, so text never distorts).
   const ghost = page.locator("[data-send-flight-ghost]");
   await expect(ghost).toHaveCount(1, { timeout: 3_000 });
+  const ribbon = page.locator('[data-send-flight-ribbon="true"]');
+  await expect(ribbon).toHaveCount(1);
+  await expect(ribbon.locator("path").nth(1)).toHaveAttribute("d", / Q /);
+  expect(await page.locator("[data-send-flight-sheen]").count()).toBeGreaterThan(0);
   // The optimistic turn is the one the card flies into; a persisted copy (if any) is separate.
   const bubble = page.locator('[data-turn-id^="pending-"] [data-user-bubble]').last();
   const ghostBox = await ghost.boundingBox();
@@ -1787,8 +1791,13 @@ test("send flight lifts an undistorted copy and always hands off to the real bub
   expect(Math.abs(ghostBox!.width - bubbleBox!.width)).toBeLessThanOrEqual(1);
   expect(Math.abs(ghostBox!.height - bubbleBox!.height)).toBeLessThanOrEqual(1);
 
-  // It must clean itself up and leave the real bubble fully opaque.
+  // The landing ring blooms once and the guide, sheen and moving copy clean themselves up.
+  const ring = page.locator('[data-send-flight-ring="true"]');
+  await expect(ring).toHaveCount(1, { timeout: 3_000 });
+  await expect(ring).toHaveCount(0, { timeout: 3_000 });
   await expect(ghost).toHaveCount(0, { timeout: 3_000 });
+  await expect(ribbon).toHaveCount(0);
+  await expect(page.locator("[data-send-flight-sheen]")).toHaveCount(0);
   await expect(bubble).toBeVisible();
   await expect(bubble).toHaveCSS("opacity", "1");
 });

@@ -64,7 +64,7 @@ function openLocalFileHref(href: string) {
   let relPath: string | null = null;
   if (!/^(?:\/|[a-z]:\/)/i.test(cleanParsed)) {
     relPath = cleanParsed.replace(/^\.\//, "");
-  } else if (normCwd && (normParsed === normCwd || normParsed.startsWith(`${normCwd}/`))) {
+  } else if (normCwd && (normParsed === normCwd || normParsed.startsWith(`${normCwd}${normParsed.includes("\\") || normCwd.includes("\\") ? "\\" : "/"}`))) {
     relPath = cleanParsed.slice(cleanCwd.length).replace(/^\/+/, "");
   }
 
@@ -818,10 +818,10 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => 
               <code>
                 {lineNumbers
                   ? lines.map((line, i) => (
-                      <span key={i} className="line">
-                        {line}
+                      <React.Fragment key={i}>
+                        <span className="line">{line}</span>
                         {i < lines.length - 1 ? "\n" : ""}
-                      </span>
+                      </React.Fragment>
                     ))
                   : code}
               </code>

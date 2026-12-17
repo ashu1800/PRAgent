@@ -1,3 +1,4 @@
+import { api } from "@/lib/tauri";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { formatComposerFileReference } from "@/lib/composerEditor";
@@ -9,6 +10,11 @@ import type { ImageAttachment } from "@/types/ipc";
 export const ACCEPTED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 export const MAX_IMAGES = 10;
+// Samples/extensions beyond the cap surface as a toast instead of pinning memory in IPC.
+export const MAX_STAGED_FILE_MB = 200;
+export const MAX_STAGED_FILE_BYTES = MAX_STAGED_FILE_MB * 1024 * 1024;
+export const MAX_STAGED_BATCH_MB = 300;
+export const MAX_STAGED_BATCH_BYTES = MAX_STAGED_BATCH_MB * 1024 * 1024;
 
 // `FileReader` finishes asynchronously, while the draft it was pasted into may already have
 // been sent or cleared. Each paste captures the generation it started in; invalidating bumps
@@ -26,6 +32,124 @@ interface AppendFilesOptions {
   allowFileReferences?: boolean;
 }
 
+interface ComposerImportContext {
+  sessionId: string | undefined;
+  cwd: string;
+  generation: number;
+}
+
+function currentComposerCwd() {
+  return useSessionStore.getState().current?.cwd || useWorkspaceStore.getState().cwd;
+}
+
+function captureImportContext(): ComposerImportContext {
+  return {
+    sessionId: useSessionStore.getState().current?.sessionId,
+    cwd: currentComposerCwd(),
+    generation: pasteGeneration,
+  };
+}
+
+function importContextValid(ctx: ComposerImportContext): boolean {
+  if (ctx.generation !== pasteGeneration) return false;
+  const state = useSessionStore.getState();
+  return state.current?.sessionId === ctx.sessionId && currentComposerCwd() === ctx.cwd;
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** Appends `@path` reference chips to the active draft without touching existing text. */
+export function appendComposerFileReferences(paths: string[]): void {
+  if (paths.length === 0) return;
+  const refs = paths.map(formatComposerFileReference);
+  const state = useSessionStore.getState();
+  const prevDraft = state.composerDraft;
+  const sep = prevDraft && !/\s$/u.test(prevDraft) ? " " : "";
+  state.setComposerDraft(`${prevDraft}${sep}${refs.join(" ")} `);
+}
+
+function readFileBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const value = String(reader.result || "");
+      const comma = value.indexOf(",");
+      if (comma < 0) reject(new Error(file.name || "file"));
+      else resolve(value.slice(comma + 1));
+    };
+    reader.onerror = () => reject(reader.error ?? new Error(file.name || "file"));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function stagePathsAndAppend(
+  paths: string[],
+  ctx: ComposerImportContext,
+  onError: (msg: string) => void
+): Promise<void> {
+  try {
+    const staged = await api.composerStagePaths(ctx.cwd, paths);
+    if (!importContextValid(ctx)) return;
+    appendComposerFileReferences(staged);
+  } catch (err) {
+    if (importContextValid(ctx)) onError(errorMessage(err));
+  }
+}
+
+/** Stages dropped/pasted paths (workspace files stay in place) and appends references. */
+export async function appendNativePathsToComposer(
+  paths: string[],
+  { onError }: { onError: (msg: string) => void }
+): Promise<void> {
+  if (paths.length === 0) return;
+  const ctx = captureImportContext();
+  await stagePathsAndAppend(paths, ctx, onError);
+}
+
+/** Stages in-memory files (no native path) such as pasted or dropped videos as references. */
+export async function appendStagedFilesAsReferences(
+  files: File[],
+  { t, onError, onStaged }: Pick<AppendFilesOptions, "t" | "onError"> & {
+    onStaged?: (paths: string[]) => void;
+  }
+): Promise<void> {
+  if (files.length === 0) return;
+  const ctx = captureImportContext();
+  const accepted: File[] = [];
+  let totalBytes = 0;
+  for (const file of files) {
+    if (file.size > MAX_STAGED_FILE_BYTES) {
+      onError(t("composer.fileTooLarge", { name: file.name || "file", mb: MAX_STAGED_FILE_MB }));
+      continue;
+    }
+    if (totalBytes + file.size > MAX_STAGED_BATCH_BYTES) {
+      onError(t("composer.filesTooLarge", { mb: MAX_STAGED_BATCH_MB }));
+      break;
+    }
+    totalBytes += file.size;
+    accepted.push(file);
+  }
+  const payloads: Array<{ name: string; data: string }> = [];
+  for (const file of accepted) {
+    try {
+      payloads.push({ name: file.name || "file", data: await readFileBase64(file) });
+    } catch (err) {
+      onError(errorMessage(err));
+    }
+  }
+  if (payloads.length === 0 || !importContextValid(ctx)) return;
+  try {
+    const staged = await api.composerStageFiles(payloads);
+    if (!importContextValid(ctx)) return;
+    if (onStaged) onStaged(staged);
+    else appendComposerFileReferences(staged);
+  } catch (err) {
+    if (importContextValid(ctx)) onError(errorMessage(err));
+  }
+}
+
 /**
  * Validates and appends dropped or selected files into the active session composer.
  * Image files become `ImageAttachment`s; optional non-image files append `@path` references.
@@ -38,7 +162,8 @@ export function appendFilesToComposer(
   const initialState = useSessionStore.getState();
   const sid = initialState.current?.sessionId;
   const initialCwd = useWorkspaceStore.getState().cwd;
-  const refs: string[] = [];
+  const nativePaths: string[] = [];
+  const stagedFiles: File[] = [];
   let imageCount = 0;
   let remainingImageSlots = Math.max(0, MAX_IMAGES - initialState.composerImages.length);
   let notifiedLimit = false;
@@ -114,19 +239,18 @@ export function appendFilesToComposer(
     }
 
     if (allowFileReferences) {
-      const nativePath = (f as File & { path?: string }).path || f.name;
-      if (nativePath) {
-        refs.push(formatComposerFileReference(nativePath));
-      }
+      const nativePath = (f as File & { path?: string }).path;
+      if (nativePath) nativePaths.push(nativePath);
+      else stagedFiles.push(f);
     }
   }
 
-  if (refs.length > 0) {
-    const state = useSessionStore.getState();
-    const prevDraft = state.composerDraft;
-    const sep = prevDraft && !/\s$/u.test(prevDraft) ? " " : "";
-    state.setComposerDraft(`${prevDraft}${sep}${refs.join(" ")} `);
+  if (nativePaths.length > 0) {
+    void stagePathsAndAppend(nativePaths, captureImportContext(), onError);
+  }
+  if (stagedFiles.length > 0) {
+    void appendStagedFilesAsReferences(stagedFiles, { t, onError });
   }
 
-  return { imageCount, refCount: refs.length };
+  return { imageCount, refCount: nativePaths.length + stagedFiles.length };
 }

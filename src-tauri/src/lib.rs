@@ -137,6 +137,8 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             commands::agent_cmd::agent_prompt,
             commands::agent_cmd::agent_retry,
             commands::clipboard_cmd::composer_clipboard_paths,
+            commands::composer_cmd::composer_stage_paths,
+            commands::composer_cmd::composer_stage_files,
             commands::clipboard_cmd::copy_image_to_clipboard,
             commands::clipboard_cmd::preview_remote_image,
             commands::agent_cmd::agent_run_report,
@@ -1043,6 +1045,50 @@ mod tests {
         std::fs::remove_dir(folder).unwrap();
         std::fs::remove_dir(root).unwrap();
         std::fs::remove_dir(sandbox).unwrap();
+    }
+
+    #[test]
+    fn test_staged_attachment_references_inline_without_widening_workspace() {
+        use crate::commands::agent_cmd::prepare_user_prompt_parts;
+        use crate::tools::resolve_workspace_read_path;
+        use crate::tools::ToolContext;
+
+        let _guard = TEST_ENV_LOCK.lock().unwrap();
+        let sandbox = std::env::temp_dir().join(format!("pragent_staged_{}", uuid::Uuid::new_v4()));
+        let root = sandbox.join("workspace");
+        let agent = sandbox.join("agent");
+        let staged_dir = agent.join("attachments").join("abc123");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&staged_dir).unwrap();
+        let video = staged_dir.join("clip.mp4");
+        std::fs::write(&video, [0u8, 1, 2, 3, b'v']).unwrap();
+        let outside = sandbox.join("outside.mp4");
+        std::fs::write(&outside, [0u8, 4, 5, 6, b'x']).unwrap();
+
+        let prev = std::env::var("PRAGENT_AGENT_DIR").ok();
+        std::env::set_var("PRAGENT_AGENT_DIR", &agent);
+
+        let draft = format!("@\"{}\" @\"{}\"", video.display(), outside.display());
+        let (prompt, images) = prepare_user_prompt_parts(&root, &draft, Vec::new());
+        assert!(prompt.contains(&format!(
+            "<file path=\"{}\" note=\"binary file skipped\" />",
+            video.display()
+        )));
+        assert!(!prompt.contains(&format!("<file path=\"{}\"", outside.display())));
+        assert!(images.is_empty());
+
+        let ctx = ToolContext {
+            cwd: root.clone(),
+            ..Default::default()
+        };
+        assert!(resolve_workspace_read_path(&ctx, video.to_str().unwrap()).is_ok());
+        assert!(resolve_workspace_read_path(&ctx, outside.to_str().unwrap()).is_err());
+
+        match prev {
+            Some(value) => std::env::set_var("PRAGENT_AGENT_DIR", value),
+            None => std::env::remove_var("PRAGENT_AGENT_DIR"),
+        }
+        let _ = std::fs::remove_dir_all(&sandbox);
     }
 
     #[test]

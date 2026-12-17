@@ -20,8 +20,13 @@ export interface SendFlightGeometry {
   dy: number;
 }
 
-/** Short enough to feel instant, long enough to read as a deliberate lift. */
-export const SEND_FLIGHT_DURATION_MS = 320;
+export interface SendFlightPoint {
+  x: number;
+  y: number;
+}
+
+/** Short enough to feel instant, long enough to read as a deliberate glide. */
+export const SEND_FLIGHT_DURATION_MS = 360;
 /** How long the destination bubble takes to fade in under the flying card. */
 export const SEND_FLIGHT_CROSSFADE_MS = 170;
 /** The card is opaque almost immediately; the fade only softens its first frame. */
@@ -66,5 +71,43 @@ export function computeSendFlightGeometry(
     startTop,
     dx: target.left - startLeft,
     dy: target.top - startTop,
+  };
+}
+
+/** Height of the upward bow for the guide ribbon, bounded for short and long hops. */
+export function computeSendFlightArch(dx: number, dy: number): number {
+  const distance = Math.hypot(dx, dy);
+  if (distance < 1) return 0;
+  return Math.min(84, Math.max(0, distance * 0.18));
+}
+
+/** Quadratic control point that lifts the card off the input and bows it toward the chat center. */
+export function computeSendFlightControlPoint(
+  startX: number,
+  startY: number,
+  endX: number,
+  endY: number,
+  arch: number
+): SendFlightPoint {
+  const dx = endX - startX;
+  return {
+    x: startX + dx * 0.44 - Math.sign(dx || 1) * arch * 0.35,
+    y: startY + (endY - startY) * 0.5 - arch,
+  };
+}
+
+/** Point on the flight's quadratic Bezier at normalized progress `t`. */
+export function sendFlightCurvePoint(
+  startX: number,
+  startY: number,
+  control: SendFlightPoint,
+  endX: number,
+  endY: number,
+  t: number
+): SendFlightPoint {
+  const inv = 1 - t;
+  return {
+    x: inv * inv * startX + 2 * inv * t * control.x + t * t * endX,
+    y: inv * inv * startY + 2 * inv * t * control.y + t * t * endY,
   };
 }

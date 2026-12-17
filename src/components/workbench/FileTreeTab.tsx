@@ -374,10 +374,10 @@ export const FileTreeTab: React.FC = () => {
                 <pre className="font-mono text-[11px] leading-5 text-tx-primary whitespace-pre">
                   <code>
                     {(selectedFile.content || "").split("\n").map((line, i, arr) => (
-                      <span key={i} className="line">
-                        {line}
+                      <React.Fragment key={i}>
+                        <span className="line">{line}</span>
                         {i < arr.length - 1 ? "\n" : ""}
-                      </span>
+                      </React.Fragment>
                     ))}
                   </code>
                 </pre>
@@ -505,37 +505,37 @@ function LocatedTextPreview({
         <code>
           {start > lines.length ? (
             lines.map((line, idx) => (
-              <span key={idx} className="line">
-                {line}
+              <React.Fragment key={idx}>
+                <span className="line">{line}</span>
                 {idx < lines.length - 1 ? "\n" : ""}
-              </span>
+              </React.Fragment>
             ))
           ) : (
             <>
               {start > 1 &&
                 lines.slice(0, start - 1).map((line, idx) => (
-                  <span key={`pre-${idx}`} className="line">
-                    {line}
+                  <React.Fragment key={`pre-${idx}`}>
+                    <span className="line">{line}</span>
                     {"\n"}
-                  </span>
+                  </React.Fragment>
                 ))}
               <mark
                 className="block bg-accent-subtle text-tx-primary"
                 data-source-line={start}
               >
                 {lines.slice(start - 1, end).map((line, idx) => (
-                  <span key={`hit-${idx}`} className="line">
-                    {line}
+                  <React.Fragment key={`hit-${idx}`}>
+                    <span className="line">{line}</span>
                     {idx < end - start || end < lines.length ? "\n" : ""}
-                  </span>
+                  </React.Fragment>
                 ))}
               </mark>
               {end < lines.length &&
                 lines.slice(end).map((line, idx) => (
-                  <span key={`post-${idx}`} className="line">
-                    {line}
+                  <React.Fragment key={`post-${idx}`}>
+                    <span className="line">{line}</span>
                     {end + idx < lines.length - 1 ? "\n" : ""}
-                  </span>
+                  </React.Fragment>
                 ))}
             </>
           )}

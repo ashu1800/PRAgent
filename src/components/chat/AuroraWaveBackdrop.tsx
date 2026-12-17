@@ -127,7 +127,12 @@ function drawRadialWash(
     grad.addColorStop(0.5, `rgba(${r}, ${g}, ${bl}, ${blobAlpha * 0.44})`);
     grad.addColorStop(1, `rgba(${r}, ${g}, ${bl}, 0)`);
     ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, w, h);
+    // Outside the gradient radius the blob is fully transparent; skip those pixels.
+    const x0 = Math.max(0, cx - radius);
+    const y0 = Math.max(0, cy - radius);
+    const x1 = Math.min(w, cx + radius);
+    const y1 = Math.min(h, cy + radius);
+    if (x1 > x0 && y1 > y0) ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
   }
 }
 
@@ -668,32 +673,91 @@ export const AuroraWaveBackdrop: React.FC = memo(() => {
     const isDark = resolvedTheme === "dark";
     let width = 0;
     let height = 0;
+    let dpr = 0;
     let rafId = 0;
     let running = false;
+    let resizing = false;
+    let resizeTimer = 0;
+    let lastDrawAt = 0;
     const originTime = performance.now();
     // 从视觉层次丰富的相位起步，首帧即呈现完整的色彩与律动层次。
     const phaseOffset = 1.6;
+    // 柔和的氛围光层不需要原生 DPR 与 60fps；降低分辨率与帧率给缩放/输入留出余量。
+    const MAX_DPR = 1.5;
+    const MIN_FRAME_MS = 1000 / 30;
+    const RESIZE_SETTLE_MS = 120;
 
-    const resize = () => {
-      const rect = canvas.getBoundingClientRect();
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      width = Math.max(1, Math.round(rect.width));
-      height = Math.max(1, Math.round(rect.height));
-      canvas.width = Math.round(width * dpr);
-      canvas.height = Math.round(height * dpr);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const drawAt = (timeMs: number) => {
+      const elapsed = (timeMs - originTime) / 1000 + phaseOffset;
+      drawThemeBackdrop(ctx, width, height, elapsed, palettePreset, isDark);
     };
 
-    const renderStatic = () => {
-      resize();
+    const drawStatic = () => {
       drawThemeBackdrop(ctx, width, height, phaseOffset, palettePreset, isDark);
     };
 
+    const measureAndResize = () => {
+      const rect = canvas.getBoundingClientRect();
+      const nextWidth = Math.max(1, Math.round(rect.width));
+      const nextHeight = Math.max(1, Math.round(rect.height));
+      const nextDpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
+      const bitmapWidth = Math.max(1, Math.round(nextWidth * nextDpr));
+      const bitmapHeight = Math.max(1, Math.round(nextHeight * nextDpr));
+      if (
+        nextWidth === width &&
+        nextHeight === height &&
+        nextDpr === dpr &&
+        canvas.width === bitmapWidth &&
+        canvas.height === bitmapHeight
+      ) {
+        return false;
+      }
+      width = nextWidth;
+      height = nextHeight;
+      dpr = nextDpr;
+      canvas.width = bitmapWidth;
+      canvas.height = bitmapHeight;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      return true;
+    };
+
     const tick = (now: number) => {
+      rafId = 0;
       if (!running) return;
-      const elapsed = (now - originTime) / 1000 + phaseOffset;
-      drawThemeBackdrop(ctx, width, height, elapsed, palettePreset, isDark);
       rafId = window.requestAnimationFrame(tick);
+      if (resizing || now - lastDrawAt < MIN_FRAME_MS - 1) return;
+      lastDrawAt = now;
+      drawAt(now);
+    };
+
+    // 缩放过程中保留旧位图，让 CSS 盒模型先拉伸显示：不产生空白帧，也避免每一帧
+    // 都重设 canvas 尺寸并重绘整张背景。尺寸稳定后再一次性校正分辨率并重绘。
+    const scheduleResize = () => {
+      const rect = canvas.getBoundingClientRect();
+      const nextWidth = Math.max(1, Math.round(rect.width));
+      const nextHeight = Math.max(1, Math.round(rect.height));
+      const nextDpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
+      if (nextWidth === width && nextHeight === height && nextDpr === dpr) return;
+      resizing = true;
+      lastDrawAt = 0;
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      if (resizeTimer) window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(() => {
+        resizeTimer = 0;
+        resizing = false;
+        const changed = measureAndResize();
+        if (changed) {
+          if (running) drawAt(performance.now());
+          else drawStatic();
+        }
+        if (running && !rafId) {
+          lastDrawAt = 0;
+          rafId = window.requestAnimationFrame(tick);
+        }
+      }, RESIZE_SETTLE_MS);
     };
 
     const syncPlayback = () => {
@@ -704,28 +768,28 @@ export const AuroraWaveBackdrop: React.FC = memo(() => {
 
       if (shouldRun && !running) {
         running = true;
-        rafId = window.requestAnimationFrame(tick);
+        if (!resizing) {
+          lastDrawAt = 0;
+          rafId = window.requestAnimationFrame(tick);
+        }
       } else if (!shouldRun && running) {
         running = false;
         if (rafId) {
           window.cancelAnimationFrame(rafId);
           rafId = 0;
         }
-        drawThemeBackdrop(ctx, width, height, phaseOffset, palettePreset, isDark);
+        if (!resizing) drawStatic();
       }
     };
 
-    renderStatic();
+    measureAndResize();
+    drawStatic();
     syncPlayback();
 
     const ro =
-      typeof ResizeObserver === "function"
-        ? new ResizeObserver(() => {
-            resize();
-            if (!running) drawThemeBackdrop(ctx, width, height, phaseOffset, palettePreset, isDark);
-          })
-        : null;
+      typeof ResizeObserver === "function" ? new ResizeObserver(scheduleResize) : null;
     ro?.observe(canvas);
+    window.addEventListener("resize", scheduleResize);
 
     document.addEventListener("visibilitychange", syncPlayback);
     const motionAttrObserver = new MutationObserver(syncPlayback);
@@ -739,7 +803,9 @@ export const AuroraWaveBackdrop: React.FC = memo(() => {
     return () => {
       running = false;
       if (rafId) window.cancelAnimationFrame(rafId);
+      if (resizeTimer) window.clearTimeout(resizeTimer);
       ro?.disconnect();
+      window.removeEventListener("resize", scheduleResize);
       document.removeEventListener("visibilitychange", syncPlayback);
       motionAttrObserver.disconnect();
       media?.removeEventListener?.("change", syncPlayback);

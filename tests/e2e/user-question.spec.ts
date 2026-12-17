@@ -131,3 +131,32 @@ test("question card overlays the composer even when scrolling up", async ({ page
   expect(formBox!.y).toBeLessThanOrEqual(inputBox!.y);
   expect(formBox!.y + formBox!.height).toBeGreaterThanOrEqual(inputBox!.y + inputBox!.height - 1);
 });
+
+test("collapses and expands the pending question while keeping the draft answer", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  const form = await ask(page);
+  const expandedBox = await form.boundingBox();
+  expect(expandedBox).not.toBeNull();
+
+  const collapse = form.getByRole("button", { name: "收起提问" });
+  await expect(collapse).toHaveAttribute("aria-expanded", "true");
+  await form.getByRole("radio", { name: "保持兼容" }).check();
+  await form.getByRole("textbox", { name: "补充说明（选填）" }).fill("先看正文再决定。");
+
+  await collapse.click();
+  const expand = form.getByRole("button", { name: "展开提问" });
+  await expect(expand).toHaveAttribute("aria-expanded", "false");
+  await expect(form.getByRole("radio")).toHaveCount(0);
+  await expect(form.getByText("这次变更优先兼容还是精简？", { exact: true })).toBeVisible();
+  await expect(form.getByRole("button", { name: "停止生成", exact: true })).toBeVisible();
+  await expect.poll(async () => Math.round((await form.boundingBox())?.height ?? 0)).toBeLessThan(80);
+  const collapsedBox = await form.boundingBox();
+  expect(collapsedBox!.height).toBeLessThan(expandedBox!.height - 100);
+
+  await expand.click();
+  await expect(form.getByRole("button", { name: "收起提问" })).toHaveAttribute("aria-expanded", "true");
+  await expect(form.getByRole("radio", { name: "保持兼容" })).toBeChecked();
+  await expect(form.getByRole("textbox", { name: "补充说明（选填）" })).toHaveValue("先看正文再决定。");
+  await form.getByRole("button", { name: "提交回答" }).click();
+  await expect(form).toHaveCount(0);
+});

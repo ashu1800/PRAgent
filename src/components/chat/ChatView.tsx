@@ -16,9 +16,10 @@ import { useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useGitChangeTotals } from "@/hooks/useGitChangeTotals";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { api } from "@/lib/tauri";
 import { useI18n } from "@/lib/i18n";
-import { appendFilesToComposer } from "@/lib/imageAttachments";
+import { appendFilesToComposer, appendNativePathsToComposer } from "@/lib/imageAttachments";
 import { appToast } from "@/lib/toast";
 import { isBackgroundJobNoticeEntry, isInternalContinuationPrompt } from "@/lib/agentHelpers";
 import { groupEntriesIntoTurns, isUserTurnBoundary, lastRetryablePromptEntry, windowTurnGroups } from "@/lib/chatTurns";
@@ -411,6 +412,61 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       window.removeEventListener("drop", clearDrag);
     };
   }, [isDragOver]);
+  useEffect(() => {
+    // Tauri intercepts native OS file drops (dragDropEnabled defaults to true on Windows/Linux),
+    // so HTML5 drop events never receive Explorer/Finder drags. Listen to the native event.
+    if (!("__TAURI_INTERNALS__" in window)) return;
+    // ChatView stays mounted (and inert) while other main views or modals are open, so
+    // native drops must only attach files when the chat is actually the active surface.
+    const canAcceptNativeDrop = () =>
+      useAppStore.getState().activeMainView === "chat" &&
+      !document.querySelector('[aria-modal="true"]');
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void getCurrentWebview()
+      .onDragDropEvent((event) => {
+        const payload = event.payload;
+        if (payload.type === "enter") {
+          if (
+            canAcceptNativeDrop() &&
+            payload.paths.length > 0 &&
+            !useSessionStore.getState().current?.worktreeUnavailable
+          ) {
+            setIsDragOver(true);
+          }
+          return;
+        }
+        if (payload.type === "leave") {
+          dragDepthRef.current = 0;
+          setIsDragOver(false);
+          return;
+        }
+        if (payload.type === "drop") {
+          dragDepthRef.current = 0;
+          setIsDragOver(false);
+          if (!canAcceptNativeDrop()) return;
+          if (payload.paths.length === 0) return;
+          if (useSessionStore.getState().current?.worktreeUnavailable) return;
+          void appendNativePathsToComposer(payload.paths, {
+            onError: (msg) => appToast.error(msg),
+          });
+        }
+      })
+      .then((stop) => {
+        if (disposed) {
+          void stop();
+          return;
+        }
+        unlisten = () => {
+          void stop();
+        };
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
   const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
   const [showAllEntries, setShowAllEntries] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
@@ -973,10 +1029,11 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       let clampedRestoreTarget: number | null = null;
       if (mode === "auto" && prev && lastContentHeightRef.current !== null && contentRef.current) {
         const prevSpacer = bottomSpacerPxRef.current;
-        const absorbCollapse =
-          isRunningInSession ||
-          isCollapseBusy() ||
-          performance.now() < recentAutoRunUntilRef.current;
+        // Only collapses while the run is still streaming get absorbed into the
+        // bottom spacer. Folding the completed turn's process block must keep
+        // the final answer pinned at the bottom instead of lifting it and
+        // bouncing back when the spacer is reclaimed.
+        const absorbCollapse = isRunningInSession;
         const spacerAdj = adjustBottomSpacerForAutoCollapse({
           currentSpacerPx: prevSpacer,
           prevContentHeight: lastContentHeightRef.current,
@@ -1768,12 +1825,12 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
             <div className="pointer-events-none absolute bottom-full left-0 right-0 z-10 mb-1.5 flex justify-center">
               <StickyRunningStatus visible={isRunningInSession && autoStick} />
             </div>
-            <div className="absolute bottom-full left-[var(--ui-radius-composer)] z-10 mb-1.5">
+            <div className="absolute bottom-full left-0 z-10 mb-1.5">
               <ComposerGitBadge />
             </div>
             <div
               data-composer-context-tray="true"
-              className="mb-2 overflow-hidden rounded-[14px] border-[0.5px] border-bd-strong bg-elevated/95 divide-y divide-bd-subtle/75 dsw-shadow-card transition-opacity duration-300 [&:has(>[data-plugin-panels-collapsed='true'])]:hidden empty:hidden [&:has(>*:only-child[data-fading='true'])]:opacity-0"
+              className="mb-2 overflow-hidden rounded-[var(--ui-radius-composer)] border-[0.5px] border-bd-strong bg-elevated/95 divide-y divide-bd-subtle/75 dsw-shadow-card transition-opacity duration-300 [&:has(>[data-plugin-panels-collapsed='true'])]:hidden empty:hidden [&:has(>*:only-child[data-fading='true'])]:opacity-0"
             >
               <PluginPanels
                 placement="chat-dock"
@@ -1786,8 +1843,9 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
             </div>
             <QueueBanner />
             {/* Keep the Composer mounted while a question is pending: steering/follow-up
-                queueing and its recovery rely on the composer being usable mid-run. */}
-            <div className={hasPendingQuestion ? "absolute inset-x-0 bottom-0 z-0" : undefined}>
+                queueing and its recovery rely on the composer being usable mid-run. It stays
+                visually hidden so a collapsed question bar never exposes it behind the card. */}
+            <div className={hasPendingQuestion ? "pointer-events-none absolute inset-x-0 bottom-0 z-0 opacity-0" : undefined}>
               {worktreeUnavailable ? (
                 <GoalBanner />
               ) : (
@@ -1979,7 +2037,7 @@ const ComposerGitBadge: React.FC = memo(() => {
         type="button"
         aria-label={branchAriaLabel}
         onClick={() => useAppStore.getState().setActiveMainView("changes")}
-        className="inline-flex max-w-[260px] items-center gap-1.5 rounded-full border-[0.5px] border-bd-subtle/80 bg-elevated/95 px-3 py-1 text-[11.5px] text-tx-secondary transition-colors hover:border-bd-strong hover:text-tx-primary cursor-pointer"
+        className="inline-flex max-w-[260px] items-center gap-1.5 rounded-[var(--ui-radius-composer)] border-[0.5px] border-bd-subtle/80 bg-elevated/95 px-3 py-1 text-[11.5px] text-tx-secondary transition-colors hover:border-bd-strong hover:text-tx-primary cursor-pointer"
       >
         <GitBranch className="h-3 w-3 shrink-0 text-accent" strokeWidth={1.7} />
         <span className="truncate font-mono">{branchName}</span>

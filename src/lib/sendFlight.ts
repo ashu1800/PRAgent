@@ -13,6 +13,11 @@
  *   radius, so the hand-off at the end is pixel-identical: only a compositor-friendly
  *   `translate3d` moves, and the text never distorts or reflows.
  *
+ * The card glides along a swept quadratic Bezier while a transient SVG guide ribbon
+ * (gradient core + soft glow) draws ahead and retracts behind it, a diagonal sheen picks
+ * up the accent color across the card, and landing blooms a one-shot outline ring before
+ * the bubble's subtle settle. Every companion layer is removed with the ghost.
+ *
  * The launch waits two animation frames because the optimistic bubble often mounts in the
  * same React commit as ChatView's stick-to-bottom scroll correction; measuring the target
  * before that scroll settles would land the card at a stale position.
@@ -25,12 +30,15 @@
 
 import { isMotionReduced } from "./motion";
 import {
+  computeSendFlightArch,
+  computeSendFlightControlPoint,
   computeSendFlightGeometry,
   FlightRect,
   SEND_FLIGHT_CROSSFADE_AT,
   SEND_FLIGHT_CROSSFADE_MS,
   SEND_FLIGHT_DURATION_MS,
   SEND_FLIGHT_FADE_IN_MS,
+  sendFlightCurvePoint,
 } from "./sendFlightGeometry";
 
 interface FlightSourceSnapshot {
@@ -38,11 +46,19 @@ interface FlightSourceSnapshot {
   capturedAt: number;
 }
 
+interface FlightRibbon {
+  svg: SVGSVGElement;
+  glow: SVGPathElement;
+  main: SVGPathElement;
+  gradient: SVGLinearGradientElement;
+}
+
 interface ActiveFlight {
   target: HTMLElement;
   source: FlightSourceSnapshot;
   /** Created after the two warm-up frames; before that the launch can still be retried. */
   ghost: HTMLDivElement | null;
+  ribbon: FlightRibbon | null;
   frame1: number;
   frame2: number;
   fade: Animation | null;
@@ -52,6 +68,10 @@ interface ActiveFlight {
 let pendingFlight: FlightSourceSnapshot | null = null;
 let activeFlight: ActiveFlight | null = null;
 let flightLockUntil = 0;
+let ribbonSequence = 0;
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+const LANDING_RING_MS = 360;
 
 function rectOf(el: Element): FlightRect {
   const rect = el.getBoundingClientRect();
@@ -61,6 +81,132 @@ function rectOf(el: Element): FlightRect {
     width: rect.width,
     height: rect.height,
   };
+}
+
+function appendSheen(ghost: HTMLDivElement): void {
+  const sheen = document.createElement("span");
+  sheen.setAttribute("aria-hidden", "true");
+  sheen.setAttribute("data-send-flight-sheen", "true");
+  sheen.style.cssText =
+    "position:absolute;inset:0;overflow:hidden;border-radius:inherit;pointer-events:none;";
+  const band = document.createElement("span");
+  band.style.cssText =
+    "position:absolute;top:-30%;bottom:-30%;left:0;width:34%;background:linear-gradient(105deg, transparent, color-mix(in srgb, var(--ui-accent) 18%, rgba(255, 255, 255, 0.9)) 46%, transparent);opacity:0;transform:translateX(-180%) skewX(-18deg);";
+  sheen.appendChild(band);
+  ghost.appendChild(sheen);
+  band.animate(
+    [
+      { transform: "translateX(-180%) skewX(-18deg)", opacity: 0 },
+      { transform: "translateX(-60%) skewX(-18deg)", opacity: 0.55, offset: 0.22 },
+      { transform: "translateX(180%) skewX(-18deg)", opacity: 0.55, offset: 0.62 },
+      { transform: "translateX(360%) skewX(-18deg)", opacity: 0 },
+    ],
+    { duration: 300, delay: 20, easing: "cubic-bezier(0.22, 0.61, 0.36, 1)", fill: "none" }
+  );
+}
+
+function createRibbon(startX: number, startY: number, endX: number, endY: number): FlightRibbon {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("data-send-flight-ribbon", "true");
+  svg.style.cssText =
+    "position:fixed;inset:0;width:100vw;height:100vh;overflow:visible;pointer-events:none;z-index:44;color:var(--ui-accent);opacity:0;";
+
+  const defs = document.createElementNS(SVG_NS, "defs");
+  const gradient = document.createElementNS(SVG_NS, "linearGradient");
+  const gradientId = `pragent-send-ribbon-${++ribbonSequence}`;
+  gradient.setAttribute("id", gradientId);
+  gradient.setAttribute("gradientUnits", "userSpaceOnUse");
+  gradient.setAttribute("x1", String(startX));
+  gradient.setAttribute("y1", String(startY));
+  gradient.setAttribute("x2", String(endX));
+  gradient.setAttribute("y2", String(endY));
+  (
+    [
+      ["0", "0.08"],
+      ["0.5", "0.86"],
+      ["1", "0.12"],
+    ] as const
+  ).forEach(([offset, opacity]) => {
+    const stop = document.createElementNS(SVG_NS, "stop");
+    stop.setAttribute("offset", offset);
+    stop.setAttribute("stop-color", "currentColor");
+    stop.setAttribute("stop-opacity", opacity);
+    gradient.appendChild(stop);
+  });
+  defs.appendChild(gradient);
+  svg.appendChild(defs);
+
+  const makePath = (stroke: string, width: string, opacity: string) => {
+    const path = document.createElementNS(SVG_NS, "path");
+    path.setAttribute("fill", "none");
+    path.setAttribute("stroke", stroke);
+    path.setAttribute("stroke-width", width);
+    path.setAttribute("stroke-linecap", "round");
+    path.setAttribute("stroke-opacity", opacity);
+    path.setAttribute("pathLength", "1");
+    path.setAttribute("stroke-dasharray", "0 2");
+    path.setAttribute("stroke-dashoffset", "0");
+    return path;
+  };
+  const glow = makePath("currentColor", "8", "0.16");
+  const main = makePath(`url(#${gradientId})`, "1.6", "1");
+  svg.appendChild(glow);
+  svg.appendChild(main);
+  document.body.appendChild(svg);
+  return { svg, glow, main, gradient };
+}
+
+function updateRibbon(
+  ribbon: FlightRibbon,
+  startX: number,
+  startY: number,
+  control: { x: number; y: number },
+  end: FlightRect,
+  head: number,
+  tail: number,
+  opacity: number
+): void {
+  const d = `M ${startX} ${startY} Q ${control.x} ${control.y} ${end.left} ${end.top}`;
+  ribbon.glow.setAttribute("d", d);
+  ribbon.main.setAttribute("d", d);
+  ribbon.gradient.setAttribute("x1", String(startX));
+  ribbon.gradient.setAttribute("y1", String(startY));
+  ribbon.gradient.setAttribute("x2", String(end.left));
+  ribbon.gradient.setAttribute("y2", String(end.top));
+  const length = Math.max(0, head - tail);
+  const dash = `${length.toFixed(4)} 2`;
+  const offset = (-tail).toFixed(4);
+  for (const path of [ribbon.glow, ribbon.main]) {
+    path.setAttribute("stroke-dasharray", dash);
+    path.setAttribute("stroke-dashoffset", offset);
+  }
+  ribbon.svg.style.opacity = opacity.toFixed(3);
+}
+
+function spawnLandingEffects(rect: FlightRect, targetEl: HTMLElement): void {
+  if (isMotionReduced()) return;
+  const ring = document.createElement("div");
+  ring.setAttribute("aria-hidden", "true");
+  ring.setAttribute("data-send-flight-ring", "true");
+  ring.style.cssText = `position:fixed;left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;height:${rect.height}px;box-sizing:border-box;border-radius:var(--ui-radius-user-bubble);border:1.5px solid var(--ui-accent);box-shadow:0 0 12px color-mix(in srgb, var(--ui-accent) 22%, transparent);pointer-events:none;z-index:46;opacity:0;`;
+  document.body.appendChild(ring);
+  const ringAnimation = ring.animate(
+    [
+      { opacity: 0, transform: "scale(0.985)" },
+      { opacity: 0.55, transform: "scale(1.004)", offset: 0.24 },
+      { opacity: 0, transform: "scale(1.028)" },
+    ],
+    { duration: LANDING_RING_MS, easing: "cubic-bezier(0.22, 0.61, 0.36, 1)" }
+  );
+  const removeRing = () => ring.remove();
+  ringAnimation.addEventListener("finish", removeRing);
+  ringAnimation.addEventListener("cancel", removeRing);
+  window.setTimeout(removeRing, LANDING_RING_MS + 80);
+  targetEl.animate(
+    [{ transform: "scale(1.012)" }, { transform: "scale(1)" }],
+    { duration: Math.min(260, LANDING_RING_MS), easing: "cubic-bezier(0.22, 0.61, 0.36, 1)" }
+  );
 }
 
 function clearPendingFlightLock(untilMs = 0): void {
@@ -79,6 +225,8 @@ function finishFlight(flight: ActiveFlight, holdLock = true): void {
   if (flight.fade) flight.fade.cancel();
   flight.fade = null;
   window.clearTimeout(flight.crossfadeTimer);
+  flight.ribbon?.svg.remove();
+  flight.ribbon = null;
   flight.ghost?.remove();
   flight.ghost = null;
   flight.target.style.removeProperty("opacity");
@@ -155,6 +303,7 @@ export function launchSendFlight(targetEl: HTMLElement | null): (() => void) | v
     target: targetEl,
     source,
     ghost: null,
+    ribbon: null,
     frame1: 0,
     frame2: 0,
     fade: null,
@@ -213,16 +362,26 @@ export function launchSendFlight(targetEl: HTMLElement | null): (() => void) | v
       ghost.style.willChange = "transform, opacity";
       ghost.style.contain = "layout paint style";
       ghost.style.backfaceVisibility = "hidden";
+      appendSheen(ghost);
       document.body.appendChild(ghost);
       flight.ghost = ghost;
 
-      // Drive the card from rAF instead of one WAAPI keyframe run: the transcript can still
-      // grow (the reply starts streaming) or scroll while the card is airborne, and the
-      // landing must follow the bubble wherever it ends up. Re-measuring each frame keeps
-      // the hand-off pixel-exact; the card's text never reflows because only its transform
-      // changes.
+      const ribbon = createRibbon(geometry.startLeft, geometry.startTop, target.left, target.top);
+      flight.ribbon = ribbon;
+
+      // Drive the card and guide ribbon from rAF instead of one WAAPI keyframe run: the
+      // transcript can still grow (the reply starts streaming) or scroll while the card is
+      // airborne, and the curved landing must follow the bubble wherever it ends up. The
+      // card's text never reflows because only its transform changes.
       const startedAt = performance.now();
       const easeOutCubic = (t: number) => 1 - Math.pow(1 - t, 3);
+      const easeInOutCubic = (t: number) =>
+        t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+      const smoothstep = (edge0: number, edge1: number, value: number) => {
+        const t = Math.min(1, Math.max(0, (value - edge0) / (edge1 - edge0)));
+        return t * t * (3 - 2 * t);
+      };
+      const arch = computeSendFlightArch(geometry.dx, geometry.dy);
       const frame = (now: number) => {
         if (activeFlight !== flight || !flight.ghost) return;
         // The entry can be replaced by its persisted version mid-flight; stop instead of
@@ -234,19 +393,43 @@ export function launchSendFlight(targetEl: HTMLElement | null): (() => void) | v
         const raw = Math.min(1, (now - startedAt) / SEND_FLIGHT_DURATION_MS);
         const eased = easeOutCubic(raw);
         const live = rectOf(targetEl);
-        const dx = live.left - geometry.startLeft;
-        const dy = live.top - geometry.startTop;
-        ghost.style.transform = `translate3d(${dx * eased}px, ${dy * eased}px, 0)`;
+        const control = computeSendFlightControlPoint(
+          geometry.startLeft,
+          geometry.startTop,
+          live.left,
+          live.top,
+          arch
+        );
+        const point = sendFlightCurvePoint(
+          geometry.startLeft,
+          geometry.startTop,
+          control,
+          live.left,
+          live.top,
+          eased
+        );
+        ghost.style.transform = `translate3d(${point.x - geometry.startLeft}px, ${point.y - geometry.startTop}px, 0)`;
         ghost.style.opacity = String(
           Math.min(1, (now - startedAt) / Math.max(1, SEND_FLIGHT_FADE_IN_MS))
         );
+
+        const drawHead = easeOutCubic(Math.min(1, raw / 0.42));
+        const head = Math.max(drawHead, Math.min(1, eased + 0.04));
+        const tail = Math.min(
+          head,
+          easeInOutCubic(Math.min(1, Math.max(0, (raw - 0.16) / 0.72)))
+        );
+        const ribbonOpacity = 1 - smoothstep(0.82, 1, raw);
+        updateRibbon(ribbon, geometry.startLeft, geometry.startTop, control, live, head, tail, ribbonOpacity);
 
         if (raw < 1) {
           flight.frame2 = window.requestAnimationFrame(frame);
           return;
         }
         flight.frame2 = 0;
+        const landedRect = rectOf(targetEl);
         finishFlight(flight);
+        spawnLandingEffects(landedRect, targetEl);
       };
       flight.frame2 = window.requestAnimationFrame(frame);
 

@@ -1,5 +1,6 @@
 pub mod agent_cmd;
 pub mod clipboard_cmd;
+pub mod composer_cmd;
 pub mod config_cmd;
 pub mod instructions_cmd;
 pub mod jobs_cmd;

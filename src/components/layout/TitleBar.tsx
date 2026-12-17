@@ -425,7 +425,7 @@ export const TitleBar: React.FC = () => {
       <div className="@container flex h-full min-w-0 flex-1 items-center bg-sidebar pl-2">
       <MainViewTabs key={sessionId} title={displayedTitle} renaming={renaming}>
         {hasSession && (
-          <div ref={titleMenuRef} className={renaming ? "w-full min-w-0" : "flex shrink-0"}>
+          <div ref={titleMenuRef} className={renaming ? "relative w-[240px] min-w-0 shrink-0" : "relative mr-1 flex shrink-0"}>
           {renaming ? (
             <input
               ref={renameInputRef}
@@ -456,12 +456,12 @@ export const TitleBar: React.FC = () => {
                   setTitleMenuOpen((open) => !open);
                   setOpenInOpen(false);
                 }}
-                className="pragent-tab-action"
+                className="pragent-session-menu-btn"
                 aria-label={t("mainView.sessionMenu")}
                 aria-haspopup="menu"
                 aria-expanded={titleMenuOpen}
               >
-                <ChevronDown className="size-3.5" aria-hidden="true" />
+                <ChevronDown className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
               </button>
             </Tooltip>
           )}
