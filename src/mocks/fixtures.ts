@@ -88,6 +88,23 @@ export const LANDSCAPE_PNG = "iVBORw0KGgoAAAANSUhEUgAAAFAAAAAwCAIAAAAJh2qgAAAAU0
 export const PORTRAIT_PNG = "iVBORw0KGgoAAAANSUhEUgAAADAAAABACAIAAADTQmMRAAAATUlEQVR4nO3OQQ0AIAwAselBDj7xiAuOR5MK6Jy9vjL5QEhISKgeCAkJCdUDISEhoXogJCQkVA+EhISE6oGQkJBQPRASEhKqB0JCQo9dknbsxJ+DfkUAAAAASUVORK5CYII=";
 
 function sessionEntries(): DisplayEntry[] {
+  if (new URLSearchParams(window.location.search).has("fileReference")) {
+    return [
+      user("u1", 0, '请阅读 @"docs/开发需求.md" 并制定开发方案。'),
+      assistant("a1", 2, [{ type: "text", text: "已阅读开发需求文档。" }]),
+    ];
+  }
+  if (new URLSearchParams(window.location.search).has("downloadsLink")) {
+    return [
+      user("u1", 0, "部署完成后把初始密码发给我"),
+      assistant("a1", 2, [
+        {
+          type: "text",
+          text: "初始密码文件已保存到 `下载\\TelBot-首次登录密码.txt`，传输校验通过。",
+        },
+      ]),
+    ];
+  }
   if (new URLSearchParams(window.location.search).has("chatImages")) {
     return [
       user("u1", 0, "查看图片"),
@@ -205,7 +222,12 @@ export function buildSession(scenario: MockScenario): SessionLoadedState {
     sessionId: `mock-${scenario}`,
     sessionPath: `${MOCK_CWD}/.pragent/sessions/mock-${scenario}.jsonl`,
     cwd: MOCK_CWD,
-    name: scenario === "empty" ? undefined : scenario === "long" ? "长会话压力测试" : "修复 formatDuration",
+    name:
+      scenario === "empty" || new URLSearchParams(window.location.search).has("fileReference")
+        ? undefined
+        : scenario === "long"
+          ? "长会话压力测试"
+          : "修复 formatDuration",
     activeLeafId: linearEntries.length ? linearEntries[linearEntries.length - 1].id : null,
     activeProvider: MOCK_PROVIDER,
     activeModelId: MOCK_MODEL,
@@ -232,12 +254,14 @@ export function buildSession(scenario: MockScenario): SessionLoadedState {
 
 export function buildSessionList(scenario: MockScenario): SessionSummary[] {
   const names = ["修复 formatDuration", "长会话压力测试", "重构侧边栏分组", "排查终端乱码", "补充 IPC 单测"];
+  const fileReference = new URLSearchParams(window.location.search).has("fileReference");
+  const fileReferenceTitle = '请阅读 @"docs/开发需求.md" 并制定开发方案。';
   return names.map((name, i) => ({
     sessionId: i === 0 ? `mock-${scenario === "long" ? "long" : "session"}` : `mock-other-${i}`,
     sessionPath: `${MOCK_CWD}/.pragent/sessions/${i === 0 ? `mock-${scenario === "long" ? "long" : "session"}` : `mock-other-${i}`}.jsonl`,
     cwd: i < 3 ? MOCK_CWD : "E:/demo/another-repo",
-    name,
-    previewText: name,
+    name: fileReference && i === 0 ? undefined : name,
+    previewText: fileReference && i === 0 ? fileReferenceTitle : name,
     updatedAt: iso(-i * 3600),
     entryCount: 8 + i,
     hasUserMessage: true,

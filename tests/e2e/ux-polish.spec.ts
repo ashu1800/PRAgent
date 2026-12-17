@@ -75,6 +75,60 @@ test("composer specular edge blade follows the mouse, highlights focus, orbits w
   await expect.poll(glowAnim).toBe("pragent-composer-beam-orbit");
 });
 
+test("plan mode badge matches the permission pill radius and has per-palette styles", async ({ page }) => {
+  await page.goto("/?scenario=session&theme=light");
+  await expect(page.locator("[data-turn-id]").first()).toBeVisible();
+  await page.locator("[data-composer-input]").focus();
+  await page.keyboard.press("Shift+Tab");
+  await expect(page.locator(".pragent-composer-shell")).toHaveAttribute("data-plan-mode", "true");
+
+  const planPill = page.locator(".pragent-plan-mode-pill");
+  await expect(planPill).toBeVisible();
+  const metrics = await page.evaluate(() => {
+    const planEl = document.querySelector<HTMLElement>(".pragent-plan-mode-pill")!;
+    const permissionEl = [...planEl.parentElement!.querySelectorAll<HTMLElement>('.pragent-composer-pill[aria-haspopup="menu"]')]
+      .find((el) => !el.hasAttribute("aria-label"))!;
+    const planStyle = getComputedStyle(planEl);
+    const permissionStyle = getComputedStyle(permissionEl);
+    return {
+      planRadius: planStyle.borderRadius,
+      permissionRadius: permissionStyle.borderRadius,
+      planHeight: planEl.getBoundingClientRect().height,
+      permissionHeight: permissionEl.getBoundingClientRect().height,
+      planBorder: planStyle.borderTopWidth,
+      permissionBorder: permissionStyle.borderTopWidth,
+    };
+  });
+  expect(metrics.planRadius).toBe(metrics.permissionRadius);
+  expect(Number.parseFloat(metrics.planRadius)).toBeGreaterThanOrEqual(metrics.planHeight / 2);
+  expect(metrics.planHeight).toBe(metrics.permissionHeight);
+  expect(metrics.planBorder).toBe(metrics.permissionBorder);
+
+  const signatures = await page.evaluate(() => {
+    const root = document.documentElement;
+    const planEl = document.querySelector<HTMLElement>(".pragent-plan-mode-pill")!;
+    planEl.style.transition = "none";
+    const result: Record<string, string> = {};
+    for (const theme of ["light", "dark"]) {
+      for (const palette of ["claude", "deepseek", "aurora", "forest", "dusk", "rose"]) {
+        root.dataset.theme = theme;
+        root.dataset.palette = palette;
+        const style = getComputedStyle(planEl);
+        result[`${theme}:${palette}`] = [
+          style.backgroundColor,
+          style.backgroundImage,
+          style.borderColor,
+          style.color,
+          style.boxShadow,
+        ].join("|");
+      }
+    }
+    return result;
+  });
+  expect(Object.keys(signatures)).toHaveLength(12);
+  expect(new Set(Object.values(signatures)).size).toBe(12);
+});
+
 test("command palette opens with Ctrl+K, filters sessions, and switches on Enter", async ({ page }) => {
   await page.goto("/?scenario=session");
   await expect(page.locator("[data-composer-input]")).toBeVisible();

@@ -29,6 +29,8 @@ import { api } from "@/lib/tauri";
 import { deriveFallbackSessionTitle } from "@/lib/agentHelpers";
 import { appConfirm } from "@/components/ui/AppDialog";
 import { Tooltip } from "@/components/ui/Tooltip";
+import { UserFileReferenceText } from "@/components/ui/UserFileReference";
+import { openLocalFileHref } from "@/lib/openLocalFileLink";
 import { appToast } from "@/lib/toast";
 import { useI18n, fileManagerLabelKey } from "@/lib/i18n";
 import { MainViewTabs } from "./MainViewTabs";
@@ -409,7 +411,19 @@ export const TitleBar: React.FC = () => {
                           isCurrent ? "bg-active/60 font-medium text-tx-primary" : "text-tx-secondary"
                         }`}
                       >
-                        <span className="truncate">{s.name || s.previewText || t("header.untitledSession")}</span>
+                        <span className="truncate">
+                          <UserFileReferenceText
+                            text={s.name || s.previewText || t("header.untitledSession")}
+                            onOpenFile={
+                              isCurrent
+                                ? (path) => {
+                                    setRecentMenuOpen(false);
+                                    void openLocalFileHref(path);
+                                  }
+                                : null
+                            }
+                          />
+                        </span>
                         <span className="shrink-0 font-mono text-[10px] text-tx-muted">{wsLabel}</span>
                       </button>
                     );

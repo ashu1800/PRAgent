@@ -5,7 +5,7 @@ import { api } from "@/lib/tauri";
 import { safeCopyText } from "@/lib/clipboard";
 import { isBrowserOpenableFile, parseFileHrefPath } from "@/lib/filePresentation";
 import { translate, useI18n } from "@/lib/i18n";
-import { resolveLocalFileAbsolutePath } from "@/lib/localFileLinks";
+import { resolveLocalFileAbsolutePath, resolveDownloadsDir, resolveDownloadsFolderRelativePath } from "@/lib/localFileLinks";
 import { appToast } from "@/lib/toast";
 import { useAppStore } from "@/stores/useAppStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
@@ -32,9 +32,12 @@ export function LocalFileLinkContextMenu() {
   }, []);
 
   const resolveTarget = useCallback(
-    (href: string): string | null => {
+    async (href: string): Promise<string | null> => {
       const cwd = useWorkspaceStore.getState().cwd;
-      const absolute = resolveLocalFileAbsolutePath(href, cwd);
+      const downloadsDir = resolveDownloadsFolderRelativePath(href)
+        ? await resolveDownloadsDir()
+        : null;
+      const absolute = resolveLocalFileAbsolutePath(href, cwd, downloadsDir);
       if (absolute) return absolute;
       const locale = useAppStore.getState().locale;
       showError(
@@ -61,14 +64,14 @@ export function LocalFileLinkContextMenu() {
   );
 
   const runAction = useCallback(
-    (action: FileLinkAction, href: string) => {
+    async (action: FileLinkAction, href: string) => {
       setMenu(null);
       const locale = useAppStore.getState().locale;
       if (action === "copyLink") {
         void copyValue(href, "fileLink.copiedLinkAddress");
         return;
       }
-      const absolute = resolveTarget(href);
+      const absolute = await resolveTarget(href);
       if (!absolute) return;
       if (action === "copyPath") {
         void copyValue(absolute, "fileLink.copiedFilePath");
@@ -241,7 +244,7 @@ export function LocalFileLinkContextMenu() {
             <button
               type="button"
               role="menuitem"
-              onClick={() => runAction(item.action, menu.href)}
+              onClick={() => void runAction(item.action, menu.href)}
               className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-tx-primary transition-colors hover:bg-hover focus-visible:bg-hover focus-visible:outline-none"
             >
               <Icon className="h-3.5 w-3.5 shrink-0 text-tx-secondary" strokeWidth={1.7} />

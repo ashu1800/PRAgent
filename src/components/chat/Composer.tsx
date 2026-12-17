@@ -1088,7 +1088,7 @@ export const Composer: React.FC<ComposerProps> = ({
                         flashNotice(String(err), true);
                       }
                     }}
-                    className="inline-flex h-7 items-center gap-1 rounded-[var(--ui-radius-pill)] border-[0.5px] border-warning/30 bg-warning-bg/75 px-2 text-[11.5px] font-medium text-warning transition-colors hover:bg-warning-bg disabled:opacity-40 cursor-pointer"
+                    className="pragent-composer-pill pragent-plan-mode-pill inline-flex h-7 items-center gap-1.5 px-2.5 text-[11.5px] font-medium leading-4 disabled:opacity-40 cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
                   >
                     <Compass className="w-3.5 h-3.5" strokeWidth={1.6} />
                     <span>{t("plan.badgeOn")}</span>

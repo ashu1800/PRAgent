@@ -1021,6 +1021,9 @@ export function installMockIpc() {
       probe.calls.push(cmd);
       const p = (payload ?? {}) as Record<string, any>;
       switch (cmd) {
+        case "plugin:path|resolve_directory":
+          if (p.directory === 7) return "C:/Users/demo/Downloads";
+          throw new Error("Unsupported mock path directory");
         case "session_get_tool_image":
           if (p.sessionId === session.sessionId && p.entryId === "r1") {
             if (p.contentIndex === 0) return LANDSCAPE_PNG;
@@ -2282,6 +2285,13 @@ export function installMockIpc() {
         case "workspace_search_files":
           return ["src/lib/format.ts", "tests/format.test.ts", "package.json"].filter((f) => f.includes(String(p.query ?? "")));
         case "workspace_read_file_preview":
+          if (String(p.path ?? "").endsWith("TelBot-首次登录密码.txt")) {
+            if (String(p.cwd ?? "").replace(/\\/g, "/").replace(/\/+$/, "") === MOCK_CWD) {
+              throw new Error("Path not found: 下载/TelBot-首次登录密码.txt");
+            }
+            const localText = "初始登录密码：mock-secret\n";
+            return { relPath: p.path, kind: "text", content: localText, size: localText.length, truncated: false };
+          }
           if (!mockImagePreview && p.path === "preview.png") {
             return { relPath: p.path, kind: "image", content: LANDSCAPE_PNG, mimeType: "image/png", size: 140, truncated: false };
           }

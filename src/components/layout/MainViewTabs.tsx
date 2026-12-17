@@ -4,6 +4,7 @@ import {
 } from "lucide-react";
 import { Kbd } from "@/components/ui/Kbd";
 import { Tooltip } from "@/components/ui/Tooltip";
+import { UserFileReferenceText } from "@/components/ui/UserFileReference";
 import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
 import { useI18n } from "@/lib/i18n";
 import {
@@ -209,10 +210,16 @@ export function MainViewTabs({ title, renaming, children }: MainViewTabsProps) {
             aria-owns={tabs.length ? tabs.map((view) => `main-tab-${view}`).join(" ") : undefined}
             className="flex h-full min-w-0 flex-1 rounded-[inherit]"
           >
-            <Tooltip content={title} side="bottom" disabled={renaming}>
-              <button type="button" {...tabProps("chat")} onClick={() => setView("chat")}>
+            <Tooltip content={<UserFileReferenceText text={title} onOpenFile={null} />} side="bottom" disabled={renaming}>
+              <button
+                type="button"
+                {...tabProps("chat")}
+                onClick={() => setView("chat")}
+              >
                 <MessageSquareText aria-hidden="true" className="size-4 shrink-0" strokeWidth={1.65} />
-                <span className="truncate">{title}</span>
+                <span className="truncate">
+                  <UserFileReferenceText text={title} onOpenFile={active === "chat" ? undefined : null} />
+                </span>
               </button>
             </Tooltip>
           </div>

@@ -2765,6 +2765,92 @@ html:not([data-palette]) .pragent-effort-motif-aurora {
   box-shadow: inset 0 1px 0 rgba(195, 175, 255, 0.085), 0 1px 2px rgba(0, 0, 0, 0.28);
 }
 
+/* Active plan-mode badge: shares the permission pill's stadium radius/border,
+   with palette-specific plan colors, gradients and edge treatment (light + dark). */
+.pragent-composer-pill.pragent-plan-mode-pill,
+[data-palette] .pragent-composer-pill.pragent-plan-mode-pill {
+  border-color: var(--plan-pill-border, var(--card-plan-badge-border, color-mix(in srgb, var(--ui-warning) 34%, var(--ui-border-strong))));
+  border-radius: 9999px;
+  background: var(--plan-pill-bg, var(--card-plan-badge-bg, color-mix(in srgb, var(--ui-warning-bg) 80%, var(--ui-bg-elevated))));
+  color: var(--plan-pill-color, var(--card-plan-badge-color, var(--ui-warning)));
+  box-shadow: var(--plan-pill-shadow, inset 0 1px 0 rgba(255, 255, 255, 0.55), 0 1px 2px color-mix(in srgb, var(--ui-text-primary) 6%, transparent));
+  transition:
+    border-color var(--ui-dur-snap) ease,
+    background-color var(--ui-dur-snap) ease,
+    color var(--ui-dur-snap) ease,
+    box-shadow var(--ui-dur-snap) ease,
+    filter var(--ui-dur-snap) ease;
+}
+
+.pragent-composer-pill.pragent-plan-mode-pill:hover,
+[data-palette] .pragent-composer-pill.pragent-plan-mode-pill:hover {
+  border-color: var(--plan-pill-border, var(--card-plan-badge-border, color-mix(in srgb, var(--ui-warning) 48%, transparent)));
+  background: var(--plan-pill-bg, var(--card-plan-badge-bg, color-mix(in srgb, var(--ui-warning-bg) 96%, var(--ui-bg-elevated))));
+  color: var(--plan-pill-color, var(--card-plan-badge-color, var(--ui-warning)));
+  box-shadow: var(--plan-pill-hover-shadow, var(--plan-pill-shadow, inset 0 1px 0 rgba(255, 255, 255, 0.65), 0 1px 3px color-mix(in srgb, var(--ui-text-primary) 8%, transparent)));
+  filter: saturate(1.06) brightness(1.03);
+}
+
+[data-palette="claude"] .pragent-composer-pill.pragent-plan-mode-pill {
+  --plan-pill-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.74), 0 1px 2px rgba(72, 42, 26, 0.08);
+  --plan-pill-hover-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.82), 0 2px 5px rgba(72, 42, 26, 0.12);
+}
+[data-theme="dark"][data-palette="claude"] .pragent-composer-pill.pragent-plan-mode-pill {
+  --plan-pill-shadow: inset 0 1px 0 rgba(255, 232, 212, 0.14), 0 1px 2px rgba(0, 0, 0, 0.28);
+  --plan-pill-hover-shadow: inset 0 1px 0 rgba(255, 232, 212, 0.2), 0 2px 6px rgba(0, 0, 0, 0.34);
+}
+
+[data-palette="aurora"] .pragent-composer-pill.pragent-plan-mode-pill {
+  --plan-pill-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 1px 3px rgba(68, 92, 160, 0.1), 0 0 10px -4px rgba(251, 146, 60, 0.28);
+  --plan-pill-hover-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.96), 0 2px 6px rgba(68, 92, 160, 0.14), 0 0 12px -3px rgba(129, 140, 248, 0.3);
+}
+[data-theme="dark"][data-palette="aurora"] .pragent-composer-pill.pragent-plan-mode-pill {
+  --plan-pill-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 1px 3px rgba(0, 0, 0, 0.32), 0 0 12px -5px rgba(251, 146, 60, 0.35);
+  --plan-pill-hover-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.13), 0 2px 6px rgba(0, 0, 0, 0.38), 0 0 14px -4px rgba(251, 146, 60, 0.42);
+}
+
+[data-palette="deepseek"] .pragent-composer-pill.pragent-plan-mode-pill {
+  --plan-pill-bg:
+    linear-gradient(90deg, rgba(45, 212, 191, 0.68), rgba(77, 107, 254, 0.78) 58%, rgba(14, 165, 233, 0.68)) top / 100% 1px no-repeat,
+    rgba(14, 165, 233, 0.1);
+  --plan-pill-shadow: inset 0 1px 0 rgba(56, 189, 248, 0.18), 0 1px 3px rgba(45, 84, 245, 0.12);
+  --plan-pill-hover-shadow: inset 0 1px 0 rgba(56, 189, 248, 0.24), 0 2px 6px rgba(45, 84, 245, 0.16);
+}
+[data-theme="dark"][data-palette="deepseek"] .pragent-composer-pill.pragent-plan-mode-pill {
+  --plan-pill-bg:
+    linear-gradient(90deg, rgba(45, 212, 191, 0.76), rgba(77, 107, 254, 0.86) 58%, rgba(56, 189, 248, 0.76)) top / 100% 1px no-repeat,
+    rgba(56, 189, 248, 0.15);
+  --plan-pill-shadow: inset 0 1px 0 rgba(56, 189, 248, 0.24), 0 0 10px -4px rgba(56, 189, 248, 0.3);
+  --plan-pill-hover-shadow: inset 0 1px 0 rgba(56, 189, 248, 0.3), 0 0 12px -3px rgba(77, 107, 254, 0.4);
+}
+
+[data-palette="forest"] .pragent-composer-pill.pragent-plan-mode-pill {
+  --plan-pill-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.82), 0 2px 6px rgba(36, 104, 76, 0.1);
+  --plan-pill-hover-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 3px 8px rgba(36, 104, 76, 0.14);
+}
+[data-theme="dark"][data-palette="forest"] .pragent-composer-pill.pragent-plan-mode-pill {
+  --plan-pill-shadow: inset 0 1px 0 rgba(190, 242, 214, 0.12), 0 2px 6px rgba(0, 0, 0, 0.28);
+  --plan-pill-hover-shadow: inset 0 1px 0 rgba(190, 242, 214, 0.18), 0 3px 8px rgba(0, 0, 0, 0.34);
+}
+
+[data-palette="dusk"] .pragent-composer-pill.pragent-plan-mode-pill {
+  --plan-pill-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.78), 0 1px 3px rgba(96, 68, 180, 0.12), 0 0 12px -5px rgba(162, 124, 252, 0.36);
+  --plan-pill-hover-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.88), 0 2px 6px rgba(96, 68, 180, 0.16), 0 0 14px -4px rgba(162, 124, 252, 0.44);
+}
+[data-theme="dark"][data-palette="dusk"] .pragent-composer-pill.pragent-plan-mode-pill {
+  --plan-pill-shadow: inset 0 1px 0 rgba(212, 198, 255, 0.16), 0 0 12px -4px rgba(162, 124, 252, 0.42);
+  --plan-pill-hover-shadow: inset 0 1px 0 rgba(212, 198, 255, 0.22), 0 0 16px -3px rgba(192, 92, 188, 0.5);
+}
+
+[data-palette="rose"] .pragent-composer-pill.pragent-plan-mode-pill {
+  --plan-pill-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.82), 0 1px 3px rgba(154, 66, 92, 0.12);
+  --plan-pill-hover-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 2px 6px rgba(154, 66, 92, 0.16);
+}
+[data-theme="dark"][data-palette="rose"] .pragent-composer-pill.pragent-plan-mode-pill {
+  --plan-pill-shadow: inset 0 1px 0 rgba(252, 218, 228, 0.14), 0 1px 3px rgba(0, 0, 0, 0.28);
+  --plan-pill-hover-shadow: inset 0 1px 0 rgba(252, 218, 228, 0.2), 0 2px 6px rgba(0, 0, 0, 0.34);
+}
+
 /* Recessed mini spec chip nested inside composer pills (e.g. context window / draft count). */
 .pragent-composer-chip {
   display: inline-flex;
@@ -5557,22 +5643,118 @@ html:not([data-palette]) .pragent-turn-nav-index,
   box-shadow: 0 0 8px color-mix(in srgb, var(--ui-accent) 55%, transparent);
 }
 
-/* ModelEffortSelector rows, caps & effort frame */
-[data-palette="deepseek"] .pragent-model-row[data-selected="true"] {
-  box-shadow: inset 2px 0 0 var(--ui-accent);
+/* ModelEffortSelector：六套主题专属模型与推理等级弹窗（复用 --card-* / --menu-* 令牌） */
+[data-palette] .pragent-model-popover {
+  border-width: 1px;
+  border-style: solid;
+  border-color: var(--card-border, var(--ui-border-strong));
+  border-radius: var(--menu-radius, var(--card-radius, 14px));
+  background: var(--card-tray-bg, var(--card-bg-question, var(--ui-bg-popover)));
+  backdrop-filter: var(--card-blur, none);
+  -webkit-backdrop-filter: var(--card-blur, none);
+  box-shadow: var(--card-shadow, var(--dsw-shadow-popover));
 }
-[data-palette="deepseek"] .pragent-model-cap {
-  border-color: color-mix(in srgb, var(--ui-accent) 24%, var(--ui-border-subtle));
-  border-radius: 4px;
+[data-palette] .pragent-model-heading,
+[data-palette] .pragent-effort-heading {
+  font-family: var(--card-title-font, var(--ui-font-sans));
+  letter-spacing: var(--card-title-tracking, 0);
+  color: var(--menu-head-color, var(--ui-text-secondary));
 }
-[data-palette="aurora"] .pragent-model-row[data-selected="true"] {
-  box-shadow: inset 2.5px 0 0 var(--ui-accent);
+[data-palette] .pragent-model-row {
+  border-radius: var(--menu-item-radius, var(--card-btn-radius, 8px));
+  transition: background-color 120ms ease, box-shadow 120ms ease;
 }
-[data-theme="dark"][data-palette="dusk"] .pragent-model-row[data-selected="true"] {
-  box-shadow: inset 0 1px 0 rgba(195, 175, 255, 0.14);
+[data-palette] .pragent-model-row:hover:not([data-selected="true"]) {
+  background: var(--card-option-hover, var(--ui-bg-hover));
 }
-[data-palette="dusk"] .pragent-effort-box {
-  border-color: color-mix(in srgb, var(--ui-accent) 24%, var(--ui-border-subtle));
+[data-palette] .pragent-model-row[data-selected="true"] {
+  background: var(--card-option-selected-bg, var(--ui-accent-subtle));
+  box-shadow: inset 0 0 0 1px var(--card-badge-border, transparent);
+}
+[data-palette] .pragent-model-cap {
+  border-width: 1px;
+  border-color: var(--card-kbd-border, var(--ui-border-subtle));
+  border-radius: var(--card-kbd-radius, 5px);
+  background: var(--card-kbd-bg, var(--ui-bg-surface));
+  color: var(--card-kbd-color, var(--ui-text-tertiary));
+}
+[data-palette] .pragent-model-row[data-selected="true"] .pragent-model-cap {
+  border-color: var(--card-badge-border, var(--card-kbd-border, transparent));
+  background: var(--card-badge-bg, var(--ui-accent-subtle));
+  color: var(--card-badge-color, var(--ui-accent-ink));
+}
+[data-palette] .pragent-model-check {
+  color: var(--ui-accent);
+}
+[data-palette] .pragent-effort-box {
+  border-width: 1px;
+  border-color: var(--card-options-border, var(--ui-border-subtle));
+  border-radius: var(--card-options-radius, 11px);
+  background: var(--card-options-bg, var(--ui-bg-surface));
+}
+[data-palette] .pragent-effort-box[data-effort-mode="true"] {
+  border-color: color-mix(in srgb, var(--ui-accent) 55%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ui-accent) 18%, transparent);
+}
+[data-palette] .pragent-effort-rail {
+  height: var(--card-progress-h, 4px);
+  border-radius: var(--card-progress-radius, 999px);
+  background: var(--card-progress-track, color-mix(in srgb, var(--ui-text-primary) 12%, transparent));
+}
+[data-palette] .pragent-effort-rail-fill {
+  border-radius: var(--card-progress-radius, 999px);
+  background: var(--card-progress-fill, var(--ui-accent));
+}
+[data-palette] .pragent-effort-rail-fill[data-off="true"] {
+  background: color-mix(in srgb, var(--ui-text-muted) 55%, transparent);
+}
+[data-palette] .pragent-effort-stop {
+  background: var(--card-kbd-border, var(--ui-border-strong));
+}
+[data-palette] .pragent-effort-stop[data-active="true"] {
+  background: var(--ui-accent);
+}
+[data-palette] .pragent-effort-stop[data-active="off"] {
+  background: var(--ui-text-muted);
+}
+[data-palette] .pragent-effort-thumb {
+  border-color: color-mix(in srgb, var(--ui-accent) 42%, var(--ui-border-strong));
+  background: var(--ui-bg-elevated);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 1px 4px color-mix(in srgb, var(--ui-accent) 28%, rgba(0, 0, 0, 0.18));
+}
+[data-theme="dark"][data-palette] .pragent-effort-thumb {
+  background: var(--ui-text-primary);
+  border-color: color-mix(in srgb, var(--ui-accent) 55%, rgba(255, 255, 255, 0.35));
+  box-shadow: 0 1px 6px color-mix(in srgb, var(--ui-accent) 36%, rgba(0, 0, 0, 0.46));
+}
+[data-palette] .pragent-effort-thumb[data-off="true"] {
+  border-color: var(--ui-border-strong);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
+}
+[data-palette="deepseek"] .pragent-effort-thumb {
+  border-radius: 3px;
+}
+[data-palette="deepseek"] .pragent-effort-stop {
+  border-radius: 1px;
+}
+[data-palette="aurora"] .pragent-effort-thumb:not([data-off="true"]),
+[data-palette="dusk"] .pragent-effort-thumb:not([data-off="true"]) {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 0 0 2px color-mix(in srgb, var(--ui-accent) 16%, transparent),
+    0 2px 6px color-mix(in srgb, var(--ui-accent) 26%, rgba(0, 0, 0, 0.18));
+}
+[data-theme="dark"][data-palette="aurora"] .pragent-effort-thumb:not([data-off="true"]),
+[data-theme="dark"][data-palette="dusk"] .pragent-effort-thumb:not([data-off="true"]) {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 0 0 2px color-mix(in srgb, var(--ui-accent) 22%, transparent),
+    0 2px 8px color-mix(in srgb, var(--ui-accent) 38%, rgba(0, 0, 0, 0.5));
+}
+[data-palette="claude"] .pragent-effort-thumb {
+  box-shadow: 0 1px 2px rgba(72, 42, 26, 0.22);
 }
 
 /* Message bookmark badges */
@@ -6579,12 +6761,9 @@ html[data-composer-resizing="true"] *::after {
 /* 右侧运行指示器：仅「极光磨砂」使用模糊彩虹光环，其余主题回归简洁同色系指示器 */
 .pragent-running-orb {
   position: relative;
-  display: inline-flex;
   width: 16px;
   height: 16px;
   flex: none;
-  align-items: center;
-  justify-content: center;
 }
 
 .pragent-running-orb::before {

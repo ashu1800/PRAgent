@@ -414,6 +414,13 @@ test("sidebar width is draggable and clamped between 216px and 420px", async ({ 
   expect(Math.round(minBox!.width)).toBe(216);
 });
 
+test("sidebar session list hides its scrollbar while staying scrollable", async ({ page }) => {
+  await open(page, "scenario=long&theme=dark");
+  const list = page.locator("aside").first().getByTestId("sidebar-scroll-area");
+  await expect(list).toHaveCSS("scrollbar-width", "none");
+  await expect(list).toHaveCSS("overflow-y", "auto");
+});
+
 test("session archive action sits left of the menu and confirms before archiving", async ({ page }) => {
   await open(page, "scenario=session&theme=dark");
   const sidebar = page.locator("aside").first();
@@ -455,6 +462,41 @@ test("session archive action sits left of the menu and confirms before archiving
   await row.getByRole("button", { name: "归档会话", exact: true }).click();
   await page.getByRole("alertdialog").getByRole("button", { name: /^归档$/ }).click();
   await expect(row).toHaveCount(0);
+});
+
+test("session card actions hide after mouse leaves and remain keyboard accessible", async ({ page }) => {
+  await open(page, "scenario=long&theme=dark&speed=slow");
+  const sidebar = page.locator("aside").first();
+  const row = sidebar.locator("[data-session-row]:visible").first();
+  const openButton = row.locator("button").first();
+  const archive = row.getByRole("button", { name: "归档会话", exact: true });
+  const more = row.getByRole("button", { name: "更多会话操作", exact: true });
+
+  // Clicking the card leaves focus on its open button; pointer-only users must not keep actions visible.
+  await openButton.click();
+  await page.mouse.move(800, 400);
+  await expect(archive).toHaveCSS("opacity", "0");
+  await expect(archive).toHaveCSS("pointer-events", "none");
+  await expect(more).toHaveCSS("opacity", "0");
+
+  // Keyboard navigation still reveals the actions via :focus-visible.
+  await page.keyboard.press("Tab");
+  await expect(archive).toBeFocused();
+  await expect(archive).toHaveCSS("opacity", "1");
+
+  const orb = row.locator(".pragent-running-orb");
+  await composer(page).fill("测试慢响应");
+  await composer(page).press("Enter");
+  await expect.poll(async () => (await probe(page)).activeRuns).toBe(1);
+  await expect(orb).toBeVisible();
+
+  await row.hover();
+  await expect(archive).toHaveCSS("opacity", "1");
+  await expect(orb).toHaveCSS("display", "none");
+  await page.mouse.move(800, 400);
+  await expect(archive).toHaveCSS("opacity", "0");
+  await expect(more).toHaveCSS("opacity", "0");
+  await expect(orb).toBeVisible();
 });
 
 test("archives many sessions in a row and keeps them archived after a reload", async ({ page }) => {

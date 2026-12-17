@@ -25,10 +25,9 @@ import { ChatImage } from "./ChatImage";
 import { splitStreamingMarkdownBlocks } from "@/lib/markdownBlocks";
 import { remarkGithubAlerts, type GithubAlertKind } from "@/lib/markdownAlerts";
 import { remarkMarkdownFileLinks } from "@/lib/markdownFileLinks";
-import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
+import { openLocalFileHref } from "@/lib/openLocalFileLink";
 import { api } from "@/lib/tauri";
 import {
-  fileLineRange,
   getFileTypeTone,
   isLocalFileHref,
   isMarkdownFileRef,
@@ -36,7 +35,6 @@ import {
   parseFileHrefPath,
 } from "@/lib/filePresentation";
 import { FileTypeIcon } from "@/components/ui/FileTypeIcon";
-import { appAlert } from "@/components/ui/AppDialog";
 import { appToast } from "@/lib/toast";
 import { useAppStore } from "@/stores/useAppStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
@@ -51,44 +49,6 @@ function extractPlainText(node: React.ReactNode): string {
     return extractPlainText(node.props.children);
   }
   return "";
-}
-
-function openLocalFileHref(href: string) {
-  const parsed = parseFileHrefPath(href);
-  const { cwd, openFilePreview } = useWorkspaceStore.getState();
-  const normParsed = normalizeWorkspacePathKey(parsed);
-  const normCwd = cwd ? normalizeWorkspacePathKey(cwd) : "";
-  const cleanParsed = parsed.replace(/\\/g, "/").replace(/\/+$/, "");
-  const cleanCwd = cwd ? cwd.replace(/\\/g, "/").replace(/\/+$/, "") : "";
-
-  let relPath: string | null = null;
-  if (!/^(?:\/|[a-z]:\/)/i.test(cleanParsed)) {
-    relPath = cleanParsed.replace(/^\.\//, "");
-  } else if (normCwd && (normParsed === normCwd || normParsed.startsWith(`${normCwd}${normParsed.includes("\\") || normCwd.includes("\\") ? "\\" : "/"}`))) {
-    relPath = cleanParsed.slice(cleanCwd.length).replace(/^\/+/, "");
-  }
-
-  const notify = (key: "chat.fileLinkNoWorkspace" | "chat.fileOpenFailed") => {
-    void appAlert({ title: translate(useAppStore.getState().locale, key, { path: parsed }) });
-  };
-
-  if (relPath) {
-    if (!cwd) {
-      notify("chat.fileLinkNoWorkspace");
-      return;
-    }
-    void openFilePreview(relPath, fileLineRange(href)).then((result) => {
-      if (result === "file") {
-        useAppStore.getState().setActiveMainView("files");
-      } else if (result === null) {
-        notify("chat.fileOpenFailed");
-      }
-    });
-    return;
-  }
-
-  const parentDir = parsed.replace(/[\\/][^\\/]*$/, "") || parsed;
-  api.workspaceOpenDir(parentDir).catch(() => notify("chat.fileOpenFailed"));
 }
 
 function isSafeExternalUrl(raw?: string): raw is string {
@@ -323,7 +283,7 @@ const MARKDOWN_COMPONENTS: Components = {
                   data-in-parens={inParens ? "true" : undefined}
                   onClick={(e) => {
                     e.preventDefault();
-                    openLocalFileHref(href);
+                    void openLocalFileHref(href);
                   }}
                   className={`pragent-file-chip pragent-file-tone-${tone}`}
                 >
@@ -515,7 +475,7 @@ const InlineCodeChip: React.FC<{
           data-in-parens={inParens ? "true" : undefined}
           onClick={(e) => {
             e.preventDefault();
-            openLocalFileHref(plain);
+            void openLocalFileHref(plain);
           }}
           className={`pragent-file-chip pragent-file-chip-clickable pragent-file-tone-${tone}${className ? ` ${className}` : ""}`}
         >

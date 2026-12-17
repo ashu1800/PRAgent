@@ -4,9 +4,14 @@ export interface ParsedAttachedFile {
   body: string;
 }
 
+export type UserFileReferenceSegment =
+  | { type: "text"; text: string }
+  | { type: "file"; path: string; label: string };
+
 export type UserTextSegment =
   | { type: "text"; text: string }
-  | { type: "link"; label: string; href: string };
+  | { type: "link"; label: string; href: string }
+  | { type: "file"; path: string; label: string };
 
 export interface UserImageItem {
   data: string;
@@ -115,12 +120,60 @@ function trimTrailingUrlPunctuation(raw: string): { url: string; trailing: strin
 const USER_LINK_TOKEN_RE =
   /\[([^\]\r\n]+)\]\((https?:\/\/[^\s<>()]+(?:\([^\s<>()]*\)[^\s<>()]*)*)\)|<(https?:\/\/[^\s<>]+)>|https?:\/\/[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+|(^|[\s([{<"'“‘（【《「『\u4e00-\u9fff])(www\.[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::\d+)?(?:\/[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]*)?)/g;
 
+const USER_FILE_REFERENCE_RE = /(^|[\s([{,'"])@"([^"\r\n]+)"/gu;
+
+export function referencedFileName(path: string): string {
+  const trimmed = path.replace(/[\\/]+$/, "");
+  return trimmed.split(/[\\/]/).pop() || path;
+}
+
 /**
- * Tokenizes plain user prompt text into text runs and validated clickable links
- * (supports Markdown links, angle-bracket links, bare http(s) URLs, and standalone `www.` URLs).
+ * Splits user prompt text into plain text and `@"path"` file references.
+ * Boundary and quoting match the composer's folded file references.
  */
-export function parseUserTextSegments(input: string): UserTextSegment[] {
+export function parseUserFileReferenceSegments(input: string): UserFileReferenceSegment[] {
   if (!input) return [];
+  const segments: UserFileReferenceSegment[] = [];
+  let cursor = 0;
+
+  const pushText = (text: string) => {
+    if (!text) return;
+    const prev = segments[segments.length - 1];
+    if (prev && prev.type === "text") {
+      prev.text += text;
+    } else {
+      segments.push({ type: "text", text });
+    }
+  };
+
+  for (const match of input.matchAll(USER_FILE_REFERENCE_RE)) {
+    const start = match.index ?? 0;
+    const prefix = match[1];
+    const path = match[2];
+    if (!path.trim()) continue;
+    const fileStart = start + prefix.length;
+    if (fileStart > cursor) {
+      pushText(input.slice(cursor, fileStart));
+    }
+    segments.push({ type: "file", path, label: referencedFileName(path) });
+    cursor = start + match[0].length;
+  }
+
+  if (cursor < input.length) {
+    pushText(input.slice(cursor));
+  }
+  return segments;
+}
+
+/** Replaces `@"path"` references with their displayed filename (for plain-text attributes/inputs). */
+export function stripUserFileReferences(input: string): string {
+  if (!input || !input.includes('@"')) return input;
+  return parseUserFileReferenceSegments(input)
+    .map((segment) => (segment.type === "file" ? segment.label : segment.text))
+    .join("");
+}
+
+function parseUserLinkSegments(input: string): UserTextSegment[] {
   const segments: UserTextSegment[] = [];
   let cursor = 0;
 
@@ -192,6 +245,37 @@ export function parseUserTextSegments(input: string): UserTextSegment[] {
 
   if (cursor < input.length) {
     pushText(input.slice(cursor));
+  }
+  return segments;
+}
+
+/**
+ * Tokenizes plain user prompt text into text runs, `@"path"` file references, and validated clickable links
+ * (supports Markdown links, angle-bracket links, bare http(s) URLs, and standalone `www.` URLs).
+ */
+export function parseUserTextSegments(input: string): UserTextSegment[] {
+  if (!input) return [];
+  const segments: UserTextSegment[] = [];
+
+  const pushText = (text: string) => {
+    if (!text) return;
+    const prev = segments[segments.length - 1];
+    if (prev && prev.type === "text") {
+      prev.text += text;
+    } else {
+      segments.push({ type: "text", text });
+    }
+  };
+
+  for (const segment of parseUserFileReferenceSegments(input)) {
+    if (segment.type === "file") {
+      segments.push(segment);
+      continue;
+    }
+    for (const linkSegment of parseUserLinkSegments(segment.text)) {
+      if (linkSegment.type === "text") pushText(linkSegment.text);
+      else segments.push(linkSegment);
+    }
   }
   return segments;
 }

@@ -2430,7 +2430,7 @@ mod tests {
             let translated = resolve_tool_path(&ws, "/e/PRAgent/Cargo.toml");
             assert_eq!(
                 translated,
-                std::path::PathBuf::from("E:/PRAgent/Cargo.toml")
+                std::path::PathBuf::from(r"E:\PRAgent\Cargo.toml")
             );
             let non_drive = resolve_tool_path(&ws, "/Users/me/app");
             let non_drive_norm = non_drive.to_string_lossy().replace('\\', "/");

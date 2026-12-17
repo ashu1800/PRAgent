@@ -31,7 +31,7 @@ interface WorkspaceStoreState {
   setFileFilter: (filter: string) => void;
   setTreeSplitPct: (pct: number) => void;
   setSelectedChangeFile: (path: string | null) => void;
-  openFilePreview: (path: string, range?: FileLineRange) => Promise<"file" | "image" | null>;
+  openFilePreview: (path: string, range?: FileLineRange, rootCwd?: string) => Promise<"file" | "image" | null>;
   refreshGitDiff: () => Promise<void>;
 }
 
@@ -144,15 +144,22 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
     set({ selectedChangeFile });
   },
 
-  async openFilePreview(path, range) {
-    const cwd = get().cwd;
-    if (!cwd) return null;
+  async openFilePreview(path, range, rootCwd) {
+    const workspaceCwd = get().cwd;
+    const previewRoot = rootCwd ?? workspaceCwd;
+    if (!previewRoot) return null;
     const seq = ++previewSeq;
     const activeCwdSeq = cwdSeq;
     set({ loadingPreview: true });
     try {
-      const payload = await api.workspaceReadFilePreview(cwd, path);
-      if (seq !== previewSeq || activeCwdSeq !== cwdSeq || get().cwd !== cwd) return null;
+      const payload = await api.workspaceReadFilePreview(previewRoot, path);
+      if (
+        seq !== previewSeq ||
+        activeCwdSeq !== cwdSeq ||
+        (!rootCwd && get().cwd !== workspaceCwd)
+      ) {
+        return null;
+      }
       if (payload.kind === "image" && payload.content) {
         useImagePreviewStore.getState().openGallery([
           {

@@ -54,6 +54,8 @@ import { appToast } from "@/lib/toast";
 import { BrandLogo } from "@/components/ui/BrandLogo";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { Select } from "@/components/ui/Select";
+import { UserFileReferenceText } from "@/components/ui/UserFileReference";
+import { stripUserFileReferences } from "@/lib/userMessageLayout";
 import type { InstalledIde, SessionSearchFilters, SessionSearchHit, SessionSearchResult, SessionSummary } from "@/types/ipc";
 
 interface LeftSidebarProps {
@@ -146,7 +148,7 @@ const SessionRowRightBadge: React.FC<{
 }> = memo(({ sessionId, unread, relTime, isActive, menuOpen }) => {
   const { badge } = useSidebarSessionBadge(sessionId, unread);
   const { t } = useI18n();
-  const hideClass = menuOpen ? "hidden" : "group-hover:hidden group-focus-within:hidden";
+  const hideClass = menuOpen ? "hidden" : "group-hover:hidden group-has-[:focus-visible]:hidden";
 
   if (badge === "running") {
     const label = t("session.status.running");
@@ -156,7 +158,11 @@ const SessionRowRightBadge: React.FC<{
         role="img"
         aria-label={label}
         title={label}
-        className={`pragent-running-orb ${hideClass}`}
+        className={`pragent-running-orb ${
+          menuOpen
+            ? "hidden"
+            : "inline-flex items-center justify-center group-hover:hidden group-has-[:focus-visible]:hidden"
+        }`}
       >
         <span aria-hidden="true" className="pragent-running-orb-ring" />
         <span aria-hidden="true" className="pragent-running-orb-dot" />
@@ -372,6 +378,7 @@ const SessionRow: React.FC<SessionRowProps> = memo(
     };
 
     const isRunningBadge = useSessionStore((s) => Boolean(s.activeRunSessionIds[sessionId]));
+    const plainLabel = stripUserFileReferences(label);
 
     return (
       <div
@@ -383,7 +390,7 @@ const SessionRow: React.FC<SessionRowProps> = memo(
             ? "text-tx-primary font-medium"
             : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
         }`}
-        title={relTime ? `${label} · ${relTime}` : label}
+        title={relTime ? `${plainLabel} · ${relTime}` : plainLabel}
       >
         {isActive && (
           <span
@@ -396,13 +403,15 @@ const SessionRow: React.FC<SessionRowProps> = memo(
           aria-current={isActive ? "page" : undefined}
           onClick={() => onOpen(sessionPath)}
           className={`flex h-full min-w-0 flex-1 items-center gap-1.5 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent ${
-            menuOpen ? "pr-12" : "group-hover:pr-12 group-focus-within:pr-12"
+            menuOpen ? "pr-12" : "group-hover:pr-12 group-has-[:focus-visible]:pr-12"
           }`}
         >
           {isPinned && <Pin className="w-3.5 h-3.5 shrink-0 text-accent" strokeWidth={1.5} />}
           {isolated && <GitBranch className="size-3.5 shrink-0 text-accent" role="img" aria-label={t("worktree.label")}><title>{cwd}</title></GitBranch>}
           <SidebarSessionStatus sessionId={sessionId} />
-          <span className={`truncate min-w-0 flex-1 ${unread > 0 && !isActive ? "font-medium text-tx-primary" : ""}`}>{label}</span>
+          <span className={`truncate min-w-0 flex-1 ${unread > 0 && !isActive ? "font-medium text-tx-primary" : ""}`}>
+            <UserFileReferenceText text={label} onOpenFile={isActive ? undefined : null} />
+          </span>
           <SessionRowRightBadge
             sessionId={sessionId}
             unread={unread}
@@ -419,7 +428,7 @@ const SessionRow: React.FC<SessionRowProps> = memo(
               const rowEl = e.currentTarget.closest<HTMLElement>("[data-session-row]");
               onArchive(sessionId, (rowEl ?? e.currentTarget).getBoundingClientRect());
             }}
-            className="absolute right-7 top-1/2 -translate-y-1/2 inline-flex h-5 w-5 items-center justify-center rounded-md opacity-0 pointer-events-none text-tx-tertiary transition-opacity group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto focus:opacity-100 focus:pointer-events-auto hover:bg-hover-solid hover:text-tx-primary shrink-0 cursor-pointer"
+            className="absolute right-7 top-1/2 -translate-y-1/2 inline-flex h-5 w-5 items-center justify-center rounded-md opacity-0 pointer-events-none text-tx-tertiary transition-opacity group-hover:opacity-100 group-hover:pointer-events-auto group-has-[:focus-visible]:opacity-100 group-has-[:focus-visible]:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto hover:bg-hover-solid hover:text-tx-primary shrink-0 cursor-pointer"
             aria-label={t("sidebar.archiveSession")}
           >
             <Archive className="w-3.5 h-3.5" strokeWidth={1.5} />
@@ -445,7 +454,7 @@ const SessionRow: React.FC<SessionRowProps> = memo(
             className={`${
               menuOpen
                 ? "opacity-100 pointer-events-auto"
-                : "opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto focus:opacity-100 focus:pointer-events-auto"
+                : "opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-has-[:focus-visible]:opacity-100 group-has-[:focus-visible]:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto"
             } absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex h-5 w-5 items-center justify-center rounded-md hover:bg-hover-solid text-tx-tertiary hover:text-tx-primary shrink-0 transition-opacity cursor-pointer`}
             aria-label={t("sidebar.moreActions")}
             aria-haspopup="menu"
@@ -1603,7 +1612,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       )}
 
       {/* Project Groups + Session Rows */}
-      <div className="flex-1 overflow-y-auto pb-2">
+      <div data-testid="sidebar-scroll-area" className="no-scrollbar flex-1 overflow-y-auto pb-2">
         {searchOpen && messageSearch !== null && (
           <section aria-label={t("sidebar.searchMessages")} className="mb-2 border-b border-bd-subtle pb-2">
             {messageSearch === "loading" || messageSearch === "error" ? (

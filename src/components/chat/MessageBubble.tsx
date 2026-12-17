@@ -54,6 +54,7 @@ import { appToast } from "@/lib/toast";
 import { getRevisionChain } from "@/lib/revisionHistory";
 import { ImagePreviewModal, type PreviewImageData } from "@/components/ui/ImagePreviewModal";
 import { Tooltip } from "@/components/ui/Tooltip";
+import { UserFileReferenceButton } from "@/components/ui/UserFileReference";
 import { safeCopyText } from "@/lib/clipboard";
 import { toImageDataUrl } from "@/lib/imageData";
 import { copyImageOnContextMenu } from "@/lib/imageClipboard";
@@ -1208,7 +1209,9 @@ const UserRichText: React.FC<{ text: string }> = memo(({ text }) => {
   return (
     <div className="whitespace-pre-wrap break-words">
       {segments.map((seg, idx) =>
-        seg.type === "link" ? (
+        seg.type === "file" ? (
+          <UserFileReferenceButton key={idx} path={seg.path} label={seg.label} />
+        ) : seg.type === "link" ? (
           <a
             key={idx}
             href={seg.href}

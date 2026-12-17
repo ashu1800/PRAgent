@@ -1004,7 +1004,7 @@ pub fn resolve_tool_path(cwd: &Path, raw_path: &str) -> PathBuf {
     let stripped_cow: std::borrow::Cow<'_, str> = {
         let bytes = stripped.as_bytes();
         // Translate Git Bash / MSYS2 drive paths like `/e/PRAgent/src` to `E:/PRAgent/src`.
-        if bytes.len() >= 2
+        let translated = if bytes.len() >= 2
             && bytes[0] == b'/'
             && bytes[1].is_ascii_alphabetic()
             && (bytes.len() == 2 || bytes[2] == b'/')
@@ -1018,6 +1018,13 @@ pub fn resolve_tool_path(cwd: &Path, raw_path: &str) -> PathBuf {
             }
         } else {
             std::borrow::Cow::Borrowed(stripped)
+        };
+        // Windows rejects forward slashes after verbatim `\\?\` prefixes.
+        // Normalize separators before tilde expansion and path joining.
+        if translated.contains('/') {
+            std::borrow::Cow::Owned(translated.replace('/', "\\"))
+        } else {
+            translated
         }
     };
     #[cfg(not(windows))]
@@ -1296,6 +1303,41 @@ mod strict_workspace_read_tests {
         };
         let outside_arg = fixture.outside().to_string_lossy().into_owned();
         assert!(resolve_workspace_read_path(&ctx, &outside_arg).is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_mixed_separators_resolve_under_verbatim_workspace() {
+        let fixture = Fixture::new();
+        let workspace = fixture.workspace();
+        let nested = workspace.join("backend").join("internal");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("boot.go"), "package main").unwrap();
+        let canonical = std::fs::canonicalize(&workspace).unwrap();
+        assert!(canonical.to_string_lossy().starts_with(r"\\?"));
+        let ctx = ToolContext {
+            cwd: canonical.clone(),
+            ..Default::default()
+        };
+        let absolute_mixed = format!("{}/backend/internal/boot.go", canonical.display());
+        for raw in [
+            "backend/internal/boot.go".to_string(),
+            r"backend\internal\boot.go".to_string(),
+            r"backend\internal/boot.go".to_string(),
+            absolute_mixed,
+        ] {
+            let resolved = resolve_workspace_read_path(&ctx, &raw)
+                .unwrap_or_else(|err| panic!("{raw}: {err}"));
+            assert_eq!(std::fs::read_to_string(resolved).unwrap(), "package main");
+            let parsed = resolve_tool_path(&ctx.cwd, &raw);
+            assert!(
+                !parsed.to_string_lossy().contains('/'),
+                "path still has forward slashes: {}",
+                parsed.display()
+            );
+        }
+        let target = resolve_workspace_write_path(&ctx, r"backend\internal/new.go").unwrap();
+        assert!(target.ends_with("new.go"));
     }
 }
 

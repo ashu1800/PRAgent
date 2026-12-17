@@ -13,6 +13,7 @@ import {
 } from "@/lib/usageStats";
 import { formatUsd } from "@/lib/modelPricing";
 import { BrandLogo } from "@/components/ui/BrandLogo";
+import { UserFileReferenceText } from "@/components/ui/UserFileReference";
 import { Composer } from "./Composer";
 import { AuroraWaveBackdrop } from "./AuroraWaveBackdrop";
 import { GoalBanner } from "./GoalBanner";
@@ -538,7 +539,10 @@ export const HeroView: React.FC<HeroViewProps> = ({
                         <div className="flex items-center gap-1.5 min-w-0">
                           <MessageSquare className="h-3 w-3 shrink-0 text-tx-muted" aria-hidden="true" />
                           <span className="truncate text-[12px] font-medium text-tx-primary">
-                            {sess.name || sess.previewText || t("header.untitledSession")}
+                            <UserFileReferenceText
+                              text={sess.name || sess.previewText || t("header.untitledSession")}
+                              onOpenFile={null}
+                            />
                           </span>
                         </div>
                         <span className="truncate font-mono text-[10.5px] text-tx-muted pl-[18px]">

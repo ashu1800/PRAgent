@@ -328,14 +328,14 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
         <div
           role="menu"
           onClick={(e) => e.stopPropagation()}
-          className="absolute bottom-full right-0 z-40 mb-2 max-h-[min(60vh,460px)] w-[336px] max-w-[calc(100vw-2rem)] overflow-y-auto rounded-2xl border-[0.5px] border-bd-strong bg-elevated p-2 text-xs dsw-shadow-popover"
+          className="pragent-model-popover absolute bottom-full right-0 z-40 mb-2 max-h-[min(60vh,460px)] w-[336px] max-w-[calc(100vw-2rem)] overflow-y-auto rounded-2xl border-[0.5px] border-bd-strong bg-elevated p-2 text-xs dsw-shadow-popover"
         >
           <div className="flex items-center justify-between px-2 pt-0.5 pb-1">
-            <span className="text-[12px] font-medium text-tx-secondary">
+            <span className="pragent-model-heading text-[12px] font-medium text-tx-secondary">
               {t("composer.modelHeading")}
             </span>
             {isScoped && (
-              <span className="rounded-md bg-accent-subtle px-1.5 py-0.5 text-[10px] font-medium text-accent">
+              <span className="pragent-card-badge rounded-md bg-accent-subtle px-1.5 py-0.5 text-[10px] font-medium text-accent">
                 {t("composer.scopedBadge")}
               </span>
             )}
@@ -369,7 +369,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                     }
                     className={`pragent-model-row relative group/row flex w-full items-center gap-2 rounded-[10px] px-2 py-1.5 text-left transition-colors cursor-pointer ${
                       isSelectedModel
-                        ? "bg-[color-mix(in_srgb,var(--ui-text-primary)_7.5%,transparent)] before:absolute before:left-0 before:top-1.5 before:bottom-1.5 before:w-[2px] before:rounded-full before:bg-accent"
+                        ? "bg-[color-mix(in_srgb,var(--ui-text-primary)_7.5%,transparent)]"
                         : "hover:bg-hover"
                     }`}
                   >
@@ -405,8 +405,8 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
 
                     {isSelectedModel && (
                       <Check
-                        className="ml-1 h-4 w-4 shrink-0 text-tx-primary"
-                        strokeWidth={1.85}
+                        className="pragent-model-check ml-1 h-4 w-4 shrink-0 text-accent"
+                        strokeWidth={2}
                       />
                     )}
                   </button>
@@ -417,6 +417,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
 
           {hasEffortSlider && activeThinking && (
             <div
+              data-effort-mode={effortMode ? "true" : undefined}
               className={`pragent-effort-box mt-1.5 rounded-xl border-[0.5px] px-3 py-2.5 transition-colors ${
                 effortMode
                   ? "border-accent/60 bg-surface/90 ring-1 ring-accent/20"
@@ -424,7 +425,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
               }`}
             >
               <div className="mb-2 flex items-center justify-between gap-2">
-                <span className="text-[12px] font-medium text-tx-secondary">
+                <span className="pragent-effort-heading text-[12px] font-medium text-tx-secondary">
                   {t("composer.reasoningLevel")}
                 </span>
                 <span
@@ -492,9 +493,10 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                 className="relative flex h-5 w-full items-center select-none cursor-pointer"
               >
                 {/* Minimal precision rail */}
-                <div className="pointer-events-none absolute inset-x-0 top-1/2 h-[4px] -translate-y-1/2 rounded-full bg-[color-mix(in_srgb,var(--ui-text-primary)_12%,transparent)]">
+                <div className="pragent-effort-rail pointer-events-none absolute inset-x-0 top-1/2 h-[4px] -translate-y-1/2 rounded-full bg-[color-mix(in_srgb,var(--ui-text-primary)_12%,transparent)]">
                   <div
-                    className={`h-full rounded-full transition-[width] duration-150 ${
+                    data-off={isOff ? "true" : undefined}
+                    className={`pragent-effort-rail-fill h-full rounded-full transition-[width] duration-150 ${
                       isOff ? "bg-tx-muted/50" : "bg-accent"
                     }`}
                     style={{
@@ -513,7 +515,8 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                   {thinkingOptions.map((opt, idx) => (
                     <span
                       key={opt.value}
-                      className={`h-1.5 w-1.5 rounded-full transition-colors ${
+                      data-active={idx <= displayIdx ? (isOff ? "off" : "true") : undefined}
+                      className={`pragent-effort-stop h-1.5 w-1.5 rounded-full transition-colors ${
                         idx <= displayIdx
                           ? isOff
                             ? "bg-tx-muted"
@@ -526,7 +529,8 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
 
                 {/* Clean elevated thumb */}
                 <div
-                  className="pointer-events-none absolute top-1/2 z-[2] h-[14px] w-[14px] -translate-y-1/2 rounded-full border border-bd-strong/70 bg-elevated shadow-[0_1px_3px_rgba(0,0,0,0.28)] transition-[left] duration-150 dark:bg-tx-primary"
+                  data-off={isOff ? "true" : undefined}
+                  className="pragent-effort-thumb pointer-events-none absolute top-1/2 z-[2] h-[14px] w-[14px] -translate-y-1/2 rounded-full border border-bd-strong/70 bg-elevated shadow-[0_1px_3px_rgba(0,0,0,0.28)] transition-[left] duration-150 dark:bg-tx-primary"
                   style={{
                     left: `calc(${progress * 100}% - ${progress * 14}px)`,
                   }}

@@ -214,8 +214,10 @@ import {
 import {
   groupUserMessageContent,
   isSafeUserLinkUrl,
+  parseUserFileReferenceSegments,
   parseUserTextSegments,
   splitAttachedFiles,
+  stripUserFileReferences,
 } from "../src/lib/userMessageLayout.ts";
 
 import {
@@ -229,7 +231,7 @@ import {
   fileLineRange,
   stripFileLocationSuffix,
 } from "../src/lib/filePresentation.ts";
-import { resolveLocalFileAbsolutePath } from "../src/lib/localFileLinks.ts";
+import { resolveDownloadsFolderRelativePath, resolveLocalFileAbsolutePath } from "../src/lib/localFileLinks.ts";
 import {
   buildHeatmapGrid,
   buildModelChartData,
@@ -3604,6 +3606,34 @@ describe("localFileLinks", () => {
     );
     assert.equal(resolveLocalFileAbsolutePath("docs/note.md", null), null);
   });
+
+  it("resolves localized Downloads folder aliases to the user Downloads directory", () => {
+    assert.equal(
+      resolveDownloadsFolderRelativePath("下载\\TelBot-首次登录密码.txt"),
+      "TelBot-首次登录密码.txt"
+    );
+    assert.equal(
+      resolveDownloadsFolderRelativePath("Downloads/sub/report.html#L3"),
+      "sub/report.html"
+    );
+    assert.equal(resolveDownloadsFolderRelativePath("./下载/note.txt"), "note.txt");
+    assert.equal(resolveDownloadsFolderRelativePath("docs/下载/note.txt"), null);
+    assert.equal(resolveDownloadsFolderRelativePath("D:\\下载\\note.txt"), null);
+    assert.equal(resolveDownloadsFolderRelativePath("file:///C:/Users/demo/Downloads/note.txt"), null);
+    assert.equal(
+      resolveLocalFileAbsolutePath(
+        "下载\\TelBot-首次登录密码.txt",
+        String.raw`E:\demo\project`,
+        "C:/Users/demo/Downloads"
+      ),
+      String.raw`C:\Users\demo\Downloads\TelBot-首次登录密码.txt`
+    );
+    assert.equal(
+      resolveLocalFileAbsolutePath("Downloads/sub/report.html#L3", "/home/demo/project", "/home/demo/Downloads"),
+      "/home/demo/Downloads/sub/report.html"
+    );
+    assert.equal(resolveLocalFileAbsolutePath("docs/note.md", null, "C:/Users/demo/Downloads"), null);
+  });
 });
 
 describe("usageStats", () => {
@@ -4845,6 +4875,26 @@ describe("userMessageLayout", () => {
     assert.equal(isSafeUserLinkUrl("https://example.com"), true);
     assert.deepEqual(parseUserTextSegments("window.location.href 与 [bad](javascript:alert(1))"), [
       { type: "text", text: "window.location.href 与 [bad](javascript:alert(1))" },
+    ]);
+  });
+
+  it("parses quoted @file references and keeps emails and plain mentions as text", () => {
+    const text = '请阅读 @"docs/开发需求.md" 和 @"src/lib/format.ts"，再看 https://example.com/docs?q=1';
+    assert.deepEqual(parseUserTextSegments(text), [
+      { type: "text", text: "请阅读 " },
+      { type: "file", path: "docs/开发需求.md", label: "开发需求.md" },
+      { type: "text", text: " 和 " },
+      { type: "file", path: "src/lib/format.ts", label: "format.ts" },
+      { type: "text", text: "，再看 " },
+      { type: "link", label: "https://example.com/docs?q=1", href: "https://example.com/docs?q=1" },
+    ]);
+    assert.equal(stripUserFileReferences('@"docs/开发需求.md" 请阅读'), "开发需求.md 请阅读");
+    assert.equal(stripUserFileReferences('请阅读 @"C:\\repo\\docs\\开发需求.md"'), "请阅读 开发需求.md");
+    assert.deepEqual(parseUserFileReferenceSegments("联系 a@b.com 或 @someone"), [
+      { type: "text", text: "联系 a@b.com 或 @someone" },
+    ]);
+    assert.deepEqual(parseUserFileReferenceSegments('@"   " 空引用'), [
+      { type: "text", text: '@"   " 空引用' },
     ]);
   });
 

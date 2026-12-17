@@ -5,6 +5,7 @@ import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useI18n } from "@/lib/i18n";
 import { appConfirm } from "@/components/ui/AppDialog";
+import { UserFileReferenceText } from "@/components/ui/UserFileReference";
 
 export const ArchivedSessionsSettings: React.FC = () => {
   const { t } = useI18n();
@@ -90,7 +91,7 @@ export const ArchivedSessionsSettings: React.FC = () => {
             >
               <div className="min-w-0 flex-1">
                 <div className="truncate text-[12px] font-medium text-tx-primary">
-                  {session.name || session.previewText}
+                  <UserFileReferenceText text={session.name || session.previewText} />
                 </div>
                 <div className="mt-0.5 truncate text-[10px] text-tx-muted" title={session.cwd}>
                   {session.cwd}
