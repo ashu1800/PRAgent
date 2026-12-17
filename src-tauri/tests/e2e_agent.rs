@@ -2342,11 +2342,43 @@ async fn e2e_abort_and_overflow_compaction_recovery() {
 
 #[tokio::test]
 async fn e2e_auto_compaction_unifies_split_turn_once_across_rpc_prompts() {
+    check_split_turn_compaction(ApiProtocol::OpenaiCompletions).await;
+}
+
+#[tokio::test]
+async fn e2e_compaction_ignores_stale_responses_cache_across_rpc_prompts() {
+    check_split_turn_compaction(ApiProtocol::OpenaiResponses).await;
+}
+
+async fn check_split_turn_compaction(api: ApiProtocol) {
     const CHAT: &str = "GPT-6.2-Sol";
     const SUMMARY: &str = "DeepSeek-V4.1-Flash";
     let (base, agent_dir, ws) = new_temp_env("single_compaction");
     let paths = PiPaths::resolve_with_dir(Some(&agent_dir));
-    let chat = MockServer::start((0..5).map(|_| openai_chat_text_sse("continued")).collect()).await;
+    // 回放压缩后仍命中旧前缀的 Responses 用量，连续多轮不应再次摘要。
+    let responses = api == ApiProtocol::OpenaiResponses;
+    let chat_reply = |_| {
+        if !responses {
+            return openai_chat_text_sse("continued");
+        }
+        let added =
+            json!({"type":"response.output_item.added","item":{"id":"msg_1","type":"message"}});
+        let text =
+            json!({"type":"response.output_text.delta","item_id":"msg_1","delta":"continued"});
+        let done = json!({"type":"response.completed","response":{"usage":{
+            "input_tokens":273_834, "output_tokens":42,
+            "input_tokens_details":{"cached_tokens":272_952}, "total_tokens":273_876
+        }}});
+        MockHttpReply::Sse {
+            chunks: vec![
+                format!("event: response.output_item.added\ndata: {added}\n\n"),
+                format!("event: response.output_text.delta\ndata: {text}\n\n"),
+                format!("event: response.completed\ndata: {done}\n\n"),
+            ],
+            delay_per_chunk_ms: 0,
+        }
+    };
+    let chat = MockServer::start((0..5).map(chat_reply).collect()).await;
     let checkpoint = "Unified checkpoint with completed steps and pending work, including the latest user request.";
     let delta = json!({"choices":[{"index":0,"delta":{"content":format!("{checkpoint}\nunfinished-line")}}]});
     let end = json!({"choices":[{"index":0,"delta":{},"finish_reason":"length"}]});
@@ -2374,6 +2406,8 @@ async fn e2e_auto_compaction_unifies_split_turn_once_across_rpc_prompts() {
     let provider = models.providers.get_mut("oai").unwrap();
     provider.models[0].max_tokens = Some(128_000);
     let mut dedicated = provider.clone();
+    provider.api = Some(api);
+    provider.models[0].api = Some(api);
     dedicated.base_url = summary.base_url.clone();
     dedicated.models[0].id = SUMMARY.into();
     dedicated.models[0].name = Some(SUMMARY.into());
@@ -2451,6 +2485,8 @@ async fn e2e_auto_compaction_unifies_split_turn_once_across_rpc_prompts() {
     ));
     let mut reader = BufReader::new(client_rx).lines();
     let mut commits = 0;
+    let mut cache_key = String::new();
+    let mut live_updates = 0;
     for i in 0..5 {
         let cmd =
             json!({"type":"prompt","id":format!("turn-{i}"),"message":format!("continue-{i}")});
@@ -2475,6 +2511,21 @@ async fn e2e_auto_compaction_unifies_split_turn_once_across_rpc_prompts() {
                     let after = stats["estimatedTokens"].as_u64().unwrap();
                     assert!(after > 0 && after < before);
                     assert_eq!(stats["uncachedInputTokens"], 0);
+                    cache_key = event["entryId"].as_str().unwrap().to_owned();
+                }
+                if event["type"] == "messageEnd" {
+                    live_updates += 1;
+                    if !responses {
+                        assert!(event.get("contextTokens").is_none());
+                        continue;
+                    }
+                    assert_eq!(event["usage"]["totalTokens"], 273_876);
+                    assert!(
+                        event["contextTokens"]
+                            .as_u64()
+                            .is_some_and(|n| (20_000..100_000).contains(&n)),
+                        "{event}"
+                    );
                 }
                 if event["type"] == "runFinished" {
                     assert_eq!(event["status"], "completed", "{event}");
@@ -2488,6 +2539,7 @@ async fn e2e_auto_compaction_unifies_split_turn_once_across_rpc_prompts() {
     drop(writer);
     rpc.await.unwrap().unwrap();
     assert_eq!(commits, 1);
+    assert_eq!(live_updates, 5);
     let requests = summary.requests.lock().await;
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0]["model"], SUMMARY);
@@ -2499,7 +2551,12 @@ async fn e2e_auto_compaction_unifies_split_turn_once_across_rpc_prompts() {
     assert_eq!(chats.len(), 5);
     for (i, request) in chats.iter().enumerate() {
         assert_eq!(request["model"], CHAT);
-        let messages = request["messages"].to_string();
+        if responses {
+            let key = request["prompt_cache_key"].as_str().unwrap();
+            assert!(key.ends_with(&cache_key));
+            assert_eq!(key, chats[0]["prompt_cache_key"]);
+        }
+        let messages = request[if responses { "input" } else { "messages" }].to_string();
         assert!(messages.contains(checkpoint) && messages.contains("retained-reply"));
         assert!(messages.contains(&format!("continue-{i}")));
         assert!(!messages.contains("old-history-") && !messages.contains("split-turn-prefix"));

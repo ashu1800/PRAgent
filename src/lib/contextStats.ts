@@ -23,9 +23,9 @@ export function withModelContextWindow(stats: ContextStats, contextWindow?: numb
   return { ...stats, contextWindow, usageRatio: stats.estimatedTokens / contextWindow };
 }
 
-export function applyContextUsage(stats: ContextStats, usage?: TokenUsage): ContextStats {
+export function applyContextUsage(stats: ContextStats, usage?: TokenUsage, contextTokens?: number): ContextStats {
   if (!usage) return stats;
-  const estimatedTokens = usage.input + usage.cacheRead + usage.cacheWrite + usage.output;
+  const estimatedTokens = contextTokens ?? (usage.input + usage.cacheRead + usage.cacheWrite + usage.output);
   if (estimatedTokens <= 0) return stats;
   const systemPromptTokens = Math.min(estimatedTokens, stats.systemPromptTokens ?? stats.systemTokens ?? 0);
   const toolsTokens = Math.min(estimatedTokens - systemPromptTokens, stats.toolsTokens ?? 0);

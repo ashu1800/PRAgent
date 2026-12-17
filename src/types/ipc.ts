@@ -1425,7 +1425,7 @@ export type AgentStreamEvent =
         details?: ToolResultDetails;
       };
     }
-  | { type: "messageEnd"; entryId: string; usage?: TokenUsage; stopReason: StopReason; api: ApiProtocol; provider: string; modelId: string }
+  | { type: "messageEnd"; entryId: string; usage?: TokenUsage; contextTokens?: number; stopReason: StopReason; api: ApiProtocol; provider: string; modelId: string }
   | { type: "queueUpdated"; steering: QueuedInput[]; followUp: QueuedInput[]; recovered?: QueuedInput[] }
   | { type: "retrying"; attempt: number; maxAttempts: number; delayMs: number; reason: string }
   | { type: "compactionStart"; reason: "auto" | "manual" }

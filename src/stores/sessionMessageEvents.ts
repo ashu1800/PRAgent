@@ -88,7 +88,7 @@ export function finishAssistantMessage(
       ? {
           ...current,
           linearEntries: [...current.linearEntries, entry],
-          contextStats: applyContextUsage(current.contextStats, usage),
+          contextStats: applyContextUsage(current.contextStats, usage, event.contextTokens),
         }
       : undefined,
     thinkingDurationsByEntryId: nextThinkingDurations,

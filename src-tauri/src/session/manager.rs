@@ -118,6 +118,7 @@ pub struct SessionContextBuild {
     pub timeline_state: TimelineState,
     pub team_state: TeamState,
     pub compaction_count: usize,
+    pub prompt_cache_key: String,
     pub estimated_tokens: u32,
     /// Index in `llm_messages` where messages after the latest compaction boundary start.
     /// Everything before it is compaction summary + kept history, not sent as-is to the LLM.
@@ -126,33 +127,42 @@ pub struct SessionContextBuild {
 
 impl SessionContextBuild {
     pub fn has_post_compaction_usage(&self) -> bool {
-        let start = self.post_compaction_msg_start.min(self.llm_messages.len());
-        self.llm_messages[start..]
-            .iter()
-            .any(|m| context_usage(m).is_some())
+        latest_context_usage(&self.llm_messages, self.post_compaction_msg_start).is_some()
     }
 
-    pub(crate) fn context_tokens_with_prompt(
+    /// 压缩后部分代理仍报告旧前缀的缓存命中。只有缓存本身就超过
+    /// 本次输入估算的四倍（按每个等效字符一个 token）才改用本地估算。
+    /// 服务端原始 usage 继续用于账单和缓存统计。
+    pub(crate) fn stale_cache_estimate(
         &self,
-        system_prompt: &str,
-        tools: &[crate::llm::ToolDefinition],
-    ) -> u32 {
-        if self.has_post_compaction_usage() {
-            return self.estimated_tokens;
+        input_len: usize,
+        overhead: u32,
+        usage: &crate::llm::TokenUsage,
+    ) -> Option<u32> {
+        if self.compaction_count == 0 || usage.cache_read == 0 {
+            return None;
         }
-        let (system, tools) = estimate_prompt_and_tools(system_prompt, tools);
-        self.estimated_tokens
-            .saturating_add(system)
-            .saturating_add(tools)
+        let input =
+            overhead.saturating_add(estimate_content_tokens(&self.llm_messages[..input_len]));
+        if usage.cache_read <= u64::from(input) * 4 {
+            return None;
+        }
+        let tokens = u64::from(input)
+            .max(usage.input.saturating_add(usage.cache_write))
+            .saturating_add(usage.output);
+        Some(tokens.min(u64::from(u32::MAX)) as u32)
     }
 
-    /// 有效的服务端用量已经包含系统提示和工具声明，仅在完全估算时补上。
     pub(crate) fn context_tokens(&self, overhead: u32) -> u32 {
-        if self.has_post_compaction_usage() {
-            self.estimated_tokens
-        } else {
-            self.estimated_tokens.saturating_add(overhead)
+        let messages = &self.llm_messages;
+        let Some((index, usage)) = latest_context_usage(messages, self.post_compaction_msg_start)
+        else {
+            return self.estimated_tokens.saturating_add(overhead);
+        };
+        if let Some(tokens) = self.stale_cache_estimate(index, overhead, usage) {
+            return tokens.saturating_add(estimate_content_tokens(&messages[index + 1..]));
         }
+        self.estimated_tokens
     }
 }
 
@@ -1131,6 +1141,11 @@ impl SessionManager {
             timeline_state,
             team_state,
             compaction_count,
+            // 以活动分支上最近的摘要为界，重开会话后仍可复用同一段前缀。
+            prompt_cache_key: last_compaction_idx.map_or_else(
+                || self.header.id.clone(),
+                |idx| format!("{}-{}", self.header.id, path[idx].id),
+            ),
             estimated_tokens,
             post_compaction_msg_start,
         }
@@ -2099,7 +2114,10 @@ fn compaction_to_user_message(summary: &str, details: Option<&CompactionDetails>
     }
 }
 
-fn estimate_prompt_and_tools(prompt: &str, tools: &[crate::llm::ToolDefinition]) -> (u32, u32) {
+pub(crate) fn estimate_prompt_and_tools(
+    prompt: &str,
+    tools: &[crate::llm::ToolDefinition],
+) -> (u32, u32) {
     let tool_bytes = serde_json::to_string(tools)
         .map(|s| s.len())
         .unwrap_or(2800);
@@ -2109,31 +2127,25 @@ fn estimate_prompt_and_tools(prompt: &str, tools: &[crate::llm::ToolDefinition])
     )
 }
 
-fn context_usage(message: &AgentMessage) -> Option<u32> {
-    let AgentMessage::Assistant {
-        usage: Some(usage),
-        stop_reason,
-        ..
-    } = message
-    else {
-        return None;
-    };
-    if matches!(
-        stop_reason,
-        Some(crate::llm::StopReason::Error | crate::llm::StopReason::Aborted)
-    ) {
-        return None;
-    }
-    let total = if usage.total_tokens > 0 {
-        usage.total_tokens
-    } else {
-        usage
-            .input
-            .saturating_add(usage.cache_read)
-            .saturating_add(usage.cache_write)
-            .saturating_add(usage.output)
-    };
-    (total > 0).then_some(total.min(u64::from(u32::MAX)) as u32)
+fn latest_context_usage(
+    messages: &[AgentMessage],
+    start: usize,
+) -> Option<(usize, &crate::llm::TokenUsage)> {
+    use crate::llm::StopReason;
+    (start..messages.len())
+        .rev()
+        .find_map(|i| match &messages[i] {
+            AgentMessage::Assistant {
+                usage: Some(usage),
+                stop_reason,
+                ..
+            } if !matches!(stop_reason, Some(StopReason::Error | StopReason::Aborted))
+                && usage.effective_total() > 0 =>
+            {
+                Some((i, usage))
+            }
+            _ => None,
+        })
 }
 
 pub fn estimate_messages_tokens(messages: &[AgentMessage]) -> u32 {
@@ -2141,15 +2153,20 @@ pub fn estimate_messages_tokens(messages: &[AgentMessage]) -> u32 {
 }
 
 pub fn estimate_messages_tokens_from(messages: &[AgentMessage], min_usage_idx: usize) -> u32 {
-    let start = min_usage_idx.min(messages.len());
     // 压缩前的 usage 属于旧上下文。保留原文仍参与估算，但不能复用旧用量。
-    let (base, tail) = messages[start..]
-        .iter()
-        .enumerate()
-        .rev()
-        .find_map(|(i, message)| context_usage(message).map(|n| (n, &messages[start + i + 1..])))
+    let (base, tail) = latest_context_usage(messages, min_usage_idx)
+        .map(|(i, usage)| {
+            (
+                usage.effective_total().min(u64::from(u32::MAX)) as u32,
+                &messages[i + 1..],
+            )
+        })
         .unwrap_or((0, messages));
-    tail.iter().fold(base, |tokens, msg| {
+    base.saturating_add(estimate_content_tokens(tail))
+}
+
+fn estimate_content_tokens(messages: &[AgentMessage]) -> u32 {
+    messages.iter().fold(0u32, |tokens, msg| {
         tokens.saturating_add(estimate_msg_chars(msg).div_ceil(4).min(u32::MAX as usize) as u32)
     })
 }
@@ -2718,6 +2735,65 @@ mod tests {
         );
         // Without post-boundary usage, the estimate falls back to chars/4 + system tokens
         assert!(state.context_stats.estimated_tokens > state.context_stats.system_tokens);
+    }
+
+    #[test]
+    fn compacted_context_counts_tool_results_and_accepts_fresh_usage() {
+        let mut mgr = in_memory_mgr();
+        let settings = PiSettings::default();
+        let kept = mgr
+            .append_payload(SessionPayload::Message {
+                message: user("recent"),
+            })
+            .unwrap();
+        let original_key = mgr.build_llm_context(&settings).prompt_cache_key;
+        mgr.append_payload(SessionPayload::Compaction {
+            summary: "summary".into(),
+            first_kept_entry_id: kept.id,
+            tokens_before: 273_592,
+            details: None,
+        })
+        .unwrap();
+        let compacted = mgr.build_llm_context(&settings);
+        assert_ne!(original_key, compacted.prompt_cache_key);
+        let input = compacted.context_tokens(8_200);
+        mgr.append_payload(SessionPayload::Message {
+            message: assistant(
+                vec![tool_call("x")],
+                Some(TokenUsage {
+                    input: 882,
+                    cache_read: 272_952,
+                    output: 42,
+                    total_tokens: 273_876,
+                    ..Default::default()
+                }),
+            ),
+        })
+        .unwrap();
+        mgr.append_payload(SessionPayload::Message {
+            message: tool_result("x"),
+        })
+        .unwrap();
+        let built = mgr.build_llm_context(&settings);
+        assert_eq!(built.prompt_cache_key, compacted.prompt_cache_key);
+        assert_eq!(built.context_tokens(8_200), input + 42 + 1);
+        mgr.append_payload(SessionPayload::Message {
+            message: assistant(
+                vec![],
+                Some(TokenUsage {
+                    input: 500,
+                    cache_read: 8_000,
+                    output: 70,
+                    total_tokens: 8_570,
+                    ..Default::default()
+                }),
+            ),
+        })
+        .unwrap();
+        assert_eq!(
+            mgr.build_llm_context(&settings).context_tokens(8_200),
+            8_570
+        );
     }
 
     #[test]

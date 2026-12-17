@@ -60,7 +60,7 @@ use crate::session::goal::{
     advance_continuation_round, agent_create_goal, agent_update_goal, AgentUpdateGoalArgs,
     GoalPhase, GoalState, DEFAULT_MAX_GOAL_ROUNDS,
 };
-use crate::session::manager::SessionManager;
+use crate::session::manager::{estimate_prompt_and_tools, SessionManager};
 use crate::session::schema::{AuxiliaryUsage, DisplayEntry, MessageSource, SessionPayload};
 use crate::session::team::TeamView;
 use crate::session::timeline::{TimelineView, DEFAULT_MAX_TASKS};
@@ -164,6 +164,12 @@ pub enum AgentStreamEvent {
         #[serde(rename = "entryId")]
         entry_id: String,
         usage: Option<TokenUsage>,
+        #[serde(
+            rename = "contextTokens",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        context_tokens: Option<u32>,
         #[serde(rename = "stopReason")]
         stop_reason: StopReason,
         api: crate::config::models::ApiProtocol,
@@ -1669,6 +1675,7 @@ async fn run_loop(
         let pending_entry_id = crate::session::manager::short_id();
         let mut attempt = 0u32;
         let mut compaction_attempted = false;
+        let mut prompt_overhead;
 
         let (
             assistant_msg,
@@ -1736,7 +1743,9 @@ async fn run_loop(
             }
 
             // 工具结果入库后、准备下一次响应前检查一次。仅统计实际发出的工具。
-            let used = context_build.context_tokens_with_prompt(&system_prompt, &request_tools);
+            let (system, tools) = estimate_prompt_and_tools(&system_prompt, &request_tools);
+            prompt_overhead = system.saturating_add(tools);
+            let used = context_build.context_tokens(prompt_overhead);
             if attempt == 1 && !compaction_attempted && should_auto_compact(&model, &settings, used)
             {
                 match run_runner_compaction(
@@ -1870,7 +1879,7 @@ async fn run_loop(
                 thinking_budgets: settings.thinking_budgets.clone().unwrap_or_default(),
                 max_tokens_override: None,
                 extra_headers: HashMap::new(),
-                session_id: Some(session_id.clone()),
+                session_id: Some(context_build.prompt_cache_key.clone()),
             };
 
             session_arc.lock().await.sync_session_log()?;
@@ -2166,6 +2175,13 @@ async fn run_loop(
         };
         channel.send(AgentStreamEvent::MessageEnd {
             entry_id: saved_assistant.id.clone(),
+            context_tokens: usage_opt.as_ref().and_then(|usage| {
+                context_build.stale_cache_estimate(
+                    context_build.llm_messages.len(),
+                    prompt_overhead,
+                    usage,
+                )
+            }),
             usage: usage_opt,
             stop_reason: stop_reason.clone(),
             api: assistant_api,
@@ -3283,6 +3299,7 @@ async fn persist_failed_assistant_partial(
     channel.send(AgentStreamEvent::MessageEnd {
         entry_id: saved.id.clone(),
         usage,
+        context_tokens: None,
         stop_reason,
         api,
         provider,

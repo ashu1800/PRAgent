@@ -1346,6 +1346,20 @@ describe("session message event transitions", () => {
     assert.equal(finished.runState.waitingForModel, false);
     assert.deepEqual(finished.current?.linearEntries, [finished.entry]);
     assert.equal(finished.current?.contextStats.estimatedTokens, 13);
+
+    const cached = { input: 882, output: 42, cacheRead: 272_952, cacheWrite: 0, totalTokens: 273_876 };
+    const after = finishAssistantMessage(
+      state,
+      { ...current, contextStats: { estimatedTokens: 32_000, contextWindow: 272_000, usageRatio: 32 / 272, compactionCount: 1 } },
+      {},
+      { ...event, usage: cached, contextTokens: 32_042 },
+      200,
+      "timestamp",
+    );
+    assert.equal(after.current?.contextStats.estimatedTokens, 32_042);
+    assert.equal(after.current?.contextStats.usageRatio, 32_042 / 272_000);
+    assert.equal(after.current?.contextStats.cacheReadTokens, 272_952);
+    assert.equal(after.entry?.kind === "message" && after.entry.message.usage?.totalTokens, 273_876);
     assert.deepEqual(finished.thinkingDurationsByEntryId, { "entry-1": { 0: 60 } });
     assert.deepEqual(thinkingDurationsByEntryId, {});
   });
