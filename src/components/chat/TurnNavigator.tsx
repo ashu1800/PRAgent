@@ -107,18 +107,21 @@ export const TurnNavigator: React.FC<TurnNavigatorProps> = memo(
       [onSelectTurn]
     );
 
-    // Keep the active mark inside the rail without moving it while the pointer
-    // is working the rail (matches the transcript-driven activation behaviour).
+    // 初次打开时导航可能因窄窗隐藏；恢复宽度或输入区变高后重新对齐当前轮次。
     useEffect(() => {
       const rail = railRef.current;
       if (!rail || hoveredIdx !== null) return;
       const found = userTurns.findIndex((u) => u.id === activeTurnId);
       const index = found >= 0 ? found : userTurns.length - 1;
       const center = RAIL_PADDING_Y_PX + index * ITEM_PITCH_PX + ITEM_PITCH_PX / 2;
-      const viewTop = rail.scrollTop;
-      const viewHeight = rail.clientHeight;
-      if (center >= viewTop + 16 && center <= viewTop + viewHeight - 16) return;
-      rail.scrollTop = Math.max(0, Math.min(center - viewHeight / 2, rail.scrollHeight - viewHeight));
+      const reveal = () => {
+        const height = rail.clientHeight;
+        if (!height || (center >= rail.scrollTop + 16 && center <= rail.scrollTop + height - 16)) return;
+        rail.scrollTop = center - height / 2;
+      };
+      const observer = new ResizeObserver(reveal);
+      observer.observe(rail);
+      return () => observer.disconnect();
     }, [activeTurnId, userTurns, hoveredIdx]);
 
     // Alt + ArrowUp / ArrowDown turn stepping
@@ -186,12 +189,7 @@ export const TurnNavigator: React.FC<TurnNavigatorProps> = memo(
     };
 
     const isRight = position === "right-center";
-    const wrapperPosClass =
-      position === "left-top"
-        ? "left-3 top-14"
-        : position === "right-center"
-          ? "right-3 top-1/2 -translate-y-1/2"
-          : "left-3 top-1/2 -translate-y-1/2";
+    const wrapperPosClass = position === "left-top" ? "top-[56px] items-start" : "top-[12px] items-center";
 
     const hoveredTurn = hoveredIdx !== null ? userTurns[hoveredIdx] : null;
     // DSH pins the preview inside the rail's frame; the card keeps a fixed
@@ -212,6 +210,7 @@ export const TurnNavigator: React.FC<TurnNavigatorProps> = memo(
     return (
       <div
         ref={wrapperRef}
+        data-turn-nav-left={(!isRight && fitsParent) || undefined}
         data-turn-nav-right={(isRight && fitsParent) || undefined}
         onMouseLeave={scheduleClose}
         onFocus={scheduleOpen}
@@ -220,10 +219,9 @@ export const TurnNavigator: React.FC<TurnNavigatorProps> = memo(
             scheduleClose();
           }
         }}
-        className={`${fitsParent ? "hidden min-[900px]:flex" : "hidden"} absolute z-20 items-start ${wrapperPosClass}`}
+        className={`pointer-events-none absolute bottom-[calc(var(--chat-dock-height,9rem)+12px)] z-20 hidden ${wrapperPosClass}`}
       >
-        <div className="relative flex flex-col items-center">
-          <div className="relative flex items-center">
+        <div className="pointer-events-auto relative flex max-h-[min(100%,56vh,420px)] flex-col">
           {/* Tick marks with vertical fade edge mask. The rail scrolls, but its
               scrollbar is hidden: the thin ticks are the only chrome beside the messages. */}
           <div
@@ -233,7 +231,7 @@ export const TurnNavigator: React.FC<TurnNavigatorProps> = memo(
               setRailScrollTop(railRef.current?.scrollTop ?? 0);
               setRailHeight(railRef.current?.clientHeight ?? 0);
             }}
-            className="flex max-h-[min(56vh,420px)] flex-col overflow-y-auto overscroll-contain py-1.5 px-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [mask-image:linear-gradient(to_bottom,transparent_0,#000_16px,#000_calc(100%-16px),transparent_100%)]"
+            className="flex min-h-0 flex-col overflow-y-auto overscroll-contain py-[6px] px-[4px] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [mask-image:linear-gradient(to_bottom,transparent_0,#000_16px,#000_calc(100%-16px),transparent_100%)]"
           >
             {userTurns.map((turn, i) => {
               const isActive =
@@ -244,6 +242,7 @@ export const TurnNavigator: React.FC<TurnNavigatorProps> = memo(
                   key={turn.id}
                   type="button"
                   data-turn-nav-mark={i}
+                  aria-current={isActive || undefined}
                   onMouseEnter={() => {
                     scheduleOpen();
                     setHoveredIdx(i);
@@ -262,7 +261,6 @@ export const TurnNavigator: React.FC<TurnNavigatorProps> = memo(
                     isRight ? "justify-end" : "justify-start"
                   }`}
                   aria-label={`${t("turn.jumpTo", { index: turn.index })}: ${turn.preview}`}
-                  title={turn.preview}
                 >
                   <span
                     data-active={isActive ? "true" : "false"}
@@ -287,7 +285,7 @@ export const TurnNavigator: React.FC<TurnNavigatorProps> = memo(
               role="tooltip"
               data-turn-nav-preview="true"
               style={{ top: `${cardTop}px` }}
-              className={`pragent-turn-nav-card pragent-animate-popover pointer-events-none absolute z-30 box-border max-h-[100px] w-[300px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border-[0.5px] border-bd-strong bg-elevated/95 px-3 py-2.5 text-tx-primary backdrop-blur-sm dsw-shadow-popover ${
+              className={`pragent-turn-nav-card pragent-animate-popover pointer-events-none absolute z-30 box-border max-h-[100px] w-[300px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-[var(--ui-radius-popover)] border-[0.5px] border-bd-strong bg-elevated/95 px-3 py-2.5 text-tx-primary backdrop-blur-sm dsw-shadow-popover ${
                 isRight ? "right-full mr-2.5" : "left-full ml-2.5"
               }`}
             >
@@ -306,7 +304,6 @@ export const TurnNavigator: React.FC<TurnNavigatorProps> = memo(
               )}
             </div>
           )}
-        </div>
         </div>
       </div>
     );

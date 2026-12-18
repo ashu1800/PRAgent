@@ -1,5 +1,38 @@
 import { expect, test } from "@playwright/test";
 
+test("a collapsed workspace updates its badges without expanding the session list", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  const toggle = page.locator("aside").first().getByRole("button", { name: /another-repo/ }).first();
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  // 只改变后台会话状态，不更新会话列表、未读数或运行 ID，确保折叠时仍在订阅角标。
+  const change = await page.evaluateHandle(async () => {
+    const url = performance.getEntriesByType("resource").find((r) => new URL(r.name).pathname === "/src/stores/useSessionStore.ts")!.name;
+    const { useSessionStore } = await import(url);
+    const id = "mock-other-3";
+    return (status: string) => {
+      const { runStates } = useSessionStore.getState();
+      useSessionStore.setState({
+        runStates: {
+          ...runStates,
+          [id]: {
+            ...runStates[id],
+            pendingToolApproval: status === "approval" ? {} : null,
+            lastRunStatus: status === "error" ? "error" : null,
+          },
+        },
+      });
+    };
+  });
+  await change.evaluate((set) => set("approval"));
+  await expect(toggle.locator('[data-ws-badge="question"]')).toHaveText("1");
+  await change.evaluate((set) => set("error"));
+  await expect(toggle.locator('[data-ws-badge="question"]')).toHaveCount(0);
+  await expect(toggle.locator('[data-ws-badge="error"]')).toBeVisible();
+  await change.evaluate((set) => set("idle"));
+  await expect(toggle.locator("[data-ws-badge]")).toHaveCount(0);
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+});
+
 test("shows sidebar badges and fires system notifications when background sessions ask questions or finish", async ({
   page,
 }) => {
@@ -10,11 +43,22 @@ test("shows sidebar badges and fires system notifications when background sessio
   const composer = page.locator("[data-composer-input]");
   const send = page.getByRole("button", { name: "发送消息", exact: true });
 
-  // 1. Trigger a question while switching to another session before the question lands.
-  await composer.fill("测试问答 延迟");
-  await send.click();
-  await other.click();
-  await expect(other).toHaveAttribute("aria-current", "page");
+  // 不用固定延时猜测侧栏切换速度，确认会话已在后台后才放行模拟回复。
+  const sendInBackground = async (text: string) => {
+    await composer.fill(text);
+    const release = await page.evaluateHandle(() => {
+      const gate = Promise.withResolvers<void>();
+      window.__PRAGENT_MOCK__!.beforeReply = gate.promise;
+      return gate.resolve;
+    });
+    await send.click();
+    await expect.poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.activeRuns)).toBe(1);
+    await other.click();
+    await expect(other).toHaveAttribute("aria-current", "page");
+    await release.evaluate((resolve) => resolve());
+  };
+
+  await sendInBackground("测试问答 延迟");
 
   await expect(source.locator('[data-session-badge="question"]')).toHaveText("待回答");
   await expect(source.getByLabel("等待你的回答")).toBeVisible();
@@ -51,9 +95,7 @@ test("shows sidebar badges and fires system notifications when background sessio
   await expect.poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.activeRuns)).toBe(0);
 
   // 4. Start a slow run, switch away, and verify background completion badge + notification.
-  await composer.fill("请简要总结当前实现");
-  await send.click();
-  await other.click();
+  await sendInBackground("请简要总结当前实现");
   await expect(source.locator('[data-session-badge="completed"]')).toHaveText("已完成");
   await expect
     .poll(async () =>

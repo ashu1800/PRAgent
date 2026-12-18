@@ -5,6 +5,7 @@ import {
   readComposerEditor,
   replaceComposerEditor,
 } from "@/lib/composerEditor";
+import { useSessionStore } from "@/stores/useSessionStore";
 import { useAppStore } from "@/stores/useAppStore";
 import { useSmoothCaret } from "@/lib/useSmoothCaret";
 
@@ -22,7 +23,6 @@ function measureScrollFade(el: HTMLElement): ScrollFadeEdge {
 
 interface ComposerInputProps {
   editorRef: RefObject<HTMLDivElement | null>;
-  value: string;
   disabled: boolean;
   expanded?: boolean;
   placeholder: string;
@@ -36,7 +36,6 @@ interface ComposerInputProps {
 
 export function ComposerInput({
   editorRef,
-  value,
   disabled,
   expanded = false,
   placeholder,
@@ -47,6 +46,7 @@ export function ComposerInput({
   onKeyDown,
   onPaste,
 }: ComposerInputProps) {
+  const value = useSessionStore((s) => s.composerDraft);
   const wrapperRef = useRef<HTMLDivElement>(null);
   const [scrollFade, setScrollFade] = useState<ScrollFadeEdge>("none");
   const smoothCaretEnabled = useAppStore((s) => s.experience.smoothCaretEnabled);
@@ -107,10 +107,7 @@ export function ComposerInput({
         aria-activedescendant={ariaActiveDescendant}
         aria-disabled={disabled || undefined}
         contentEditable={!disabled}
-        onInput={(event) => {
-          onChange(readComposerEditor(event.currentTarget));
-          syncScrollFade();
-        }}
+        onInput={(event) => onChange(readComposerEditor(event.currentTarget))}
         onScroll={syncScrollFade}
         onKeyDown={onKeyDown}
         onPaste={onPaste}
@@ -133,10 +130,12 @@ export function ComposerInput({
           style={{
             height: `${caret.height}px`,
             transform: `translate3d(${caret.x}px, ${caret.y}px, 0)`,
+            // 打字时与字尾同帧落位，方向键和鼠标定位仍使用平滑过渡。
+            transition: caret.typing ? "none" : undefined,
           }}
         >
           <span
-            key={caret.blinkKey}
+            key={caret.typing ? "typing" : caret.blinkKey}
             data-blink-key={caret.blinkKey}
             data-typing={caret.typing ? "true" : "false"}
             className="dsh-smooth-caret-blink"

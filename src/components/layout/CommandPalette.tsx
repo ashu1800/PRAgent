@@ -279,7 +279,7 @@ export const CommandPalette: React.FC = () => {
           } else if (currentSession) {
             await setModel(m.provider, m.id);
           } else {
-            appToast.error(t("composer.placeholderPickWs"));
+            appToast.warning(t("palette.chooseWorkspace"));
             return;
           }
           appToast.success(m.name || m.id);
@@ -414,7 +414,7 @@ export const CommandPalette: React.FC = () => {
           } else if (e.key === "ArrowUp") {
             e.preventDefault();
             if (filtered.length > 0) setSelectedIndex((i) => (i - 1 + filtered.length) % filtered.length);
-          } else if (e.key === "Enter") {
+          } else if (e.key === "Enter" && e.target === inputRef.current) {
             e.preventDefault();
             execute(filtered[selectedIndex]);
           }
@@ -427,8 +427,9 @@ export const CommandPalette: React.FC = () => {
             ref={inputRef}
             type="text"
             role="combobox"
-            aria-expanded={true}
-            aria-controls="command-palette-list"
+            aria-label={t("palette.trigger")}
+            aria-expanded={filtered.length > 0}
+            aria-controls={filtered.length > 0 ? "command-palette-list" : undefined}
             aria-activedescendant={filtered[selectedIndex] ? `palette-item-${filtered[selectedIndex].id}` : undefined}
             value={query}
             onChange={(e) => {
@@ -447,9 +448,9 @@ export const CommandPalette: React.FC = () => {
                 inputRef.current?.focus();
               }}
               aria-label={t("settings.clearSearch")}
-              className="rounded p-0.5 text-tx-muted hover:bg-hover hover:text-tx-primary cursor-pointer"
+              className="pragent-dismiss"
             >
-              <X className="h-3.5 w-3.5" />
+              <X size={15} aria-hidden="true" />
             </button>
           )}
           <Kbd className="hidden sm:inline-flex">Esc</Kbd>
@@ -458,15 +459,17 @@ export const CommandPalette: React.FC = () => {
         <div
           ref={listRef}
           id="command-palette-list"
-          role="listbox"
+          role={filtered.length ? "listbox" : "status"}
+          aria-label={filtered.length ? t("palette.trigger") : undefined}
           onScroll={syncScrollEdges}
           data-scroll-up={scrollEdges.up ? "true" : undefined}
           data-scroll-down={scrollEdges.down ? "true" : undefined}
           className="pragent-scroll-fade-y max-h-[min(60vh,480px)] overflow-y-auto overscroll-contain scroll-py-4 p-2"
         >
           {filtered.length === 0 ? (
-            <div className="px-3 py-8 text-center text-xs text-tx-muted">
-              {t("palette.empty")}
+            <div className="pragent-palette-empty">
+              <span>{t("palette.empty")}</span>
+              <span className="text-[12px] text-tx-secondary">{t("palette.emptyHint")}</span>
             </div>
           ) : (
             filtered.map((item, idx) => {
@@ -517,11 +520,7 @@ export const CommandPalette: React.FC = () => {
                     {item.shortcut ? (
                       <Kbd className="shrink-0">{item.shortcut}</Kbd>
                     ) : item.subtitle ? (
-                      <span
-                        className={`max-w-[35%] shrink-0 truncate font-mono text-[11.5px] ${
-                          selected ? "text-tx-secondary" : "text-tx-muted"
-                        }`}
-                      >
+                      <span className="max-w-[35%] shrink-0 truncate font-mono text-[12px] text-tx-secondary">
                         {item.subtitle}
                       </span>
                     ) : null}

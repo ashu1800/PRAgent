@@ -188,7 +188,8 @@ test("activity rail animates entry, exit, reflow, and honors reduced motion", as
   await waitForRailCentered(page, railGroup);
   await expect.poll(async () => rail.evaluate((el) => el.getAnimations({ subtree: true }).length)).toBe(0);
 
-  await page.evaluate(async () => {
+  // 在触发更新的页面内取同一帧，避免多次跨进程查询跨过短暂的入场和退场。
+  const entry = await page.evaluate(async () => {
     const { useSubagentStore } = await import("/src/stores/useSubagentStore.ts");
     const store = useSubagentStore.getState();
     const tree = Object.values(store.subagentTrees)[0];
@@ -196,12 +197,21 @@ test("activity rail animates entry, exit, reflow, and honors reduced motion", as
     store.updateSubagentTree(tree.rootSessionId, {
       ...tree, running: 4, subagents: [next, ...tree.subagents.slice().reverse()],
     });
+    await new Promise(requestAnimationFrame);
+    const rail = document.querySelector("[data-activity-rail]")!;
+    const added = Array.from(rail.querySelectorAll('[role="group"] button')).at(-1)!;
+    return {
+      label: added.getAttribute("aria-label"),
+      trigger: added.getAnimations().length,
+      badge: added.querySelector(".pragent-activity-badge")!.getAnimations().length,
+      rail: rail.getAnimations().length,
+    };
   });
   await expect(icons).toHaveCount(5);
-  const added = icons.last();
-  expect(await added.evaluate((el) => el.getAnimations().length)).toBeGreaterThan(0);
-  expect(await added.locator(".pragent-activity-badge").evaluate((el) => el.getAnimations().length)).toBeGreaterThan(0);
-  expect(await rail.evaluate((el) => el.getAnimations().length)).toBeGreaterThan(0);
+  expect(entry.label).toContain("worker-4");
+  expect(entry.trigger).toBeGreaterThan(0);
+  expect(entry.badge).toBeGreaterThan(0);
+  expect(entry.rail).toBeGreaterThan(0);
   await waitForRailCentered(page, railGroup);
   await expect.poll(async () => rail.evaluate((el) => el.getAnimations({ subtree: true }).length)).toBe(0);
 
@@ -209,7 +219,7 @@ test("activity rail animates entry, exit, reflow, and honors reduced motion", as
   const targetIndex = labels.findIndex((label, index) => label.startsWith("子智能体:") && index < labels.length - 1);
   const targetLabel = labels[targetIndex];
   const targetName = targetLabel.slice("子智能体: ".length, targetLabel.lastIndexOf(" · "));
-  await page.evaluate(async (name) => {
+  const exit = await page.evaluate(async (name) => {
     const { useSubagentStore } = await import("/src/stores/useSubagentStore.ts");
     const store = useSubagentStore.getState();
     const tree = Object.values(store.subagentTrees)[0];
@@ -218,10 +228,19 @@ test("activity rail animates entry, exit, reflow, and honors reduced motion", as
       running: Math.max(0, (tree.running ?? tree.subagents.length) - 1),
       subagents: tree.subagents.map((sub) => (sub.name === name ? { ...sub, status: "completed" } : sub)),
     });
+    await new Promise(requestAnimationFrame);
+    const rail = document.querySelector("[data-activity-rail]")!;
+    const ghosts = rail.querySelectorAll("[data-activity-exit]");
+    return {
+      count: ghosts.length,
+      animated: ghosts[0]?.getAnimations().length,
+      moving: Array.from(rail.querySelectorAll('[role="group"] button')).some((node) => node.getAnimations().length > 0),
+    };
   }, targetName);
   await expect(icons).toHaveCount(4);
-  await expect(page.locator("[data-activity-exit]")).toHaveCount(1);
-  expect(await icons.evaluateAll((nodes) => nodes.some((node) => node.getAnimations().length > 0))).toBe(true);
+  expect(exit.count).toBe(1);
+  expect(exit.animated).toBeGreaterThan(0);
+  expect(exit.moving).toBe(true);
   await expect(page.locator("[data-activity-exit]")).toHaveCount(0);
   await waitForRailCentered(page, railGroup);
   await expect.poll(async () => rail.evaluate((el) => el.getAnimations({ subtree: true }).length)).toBe(0);

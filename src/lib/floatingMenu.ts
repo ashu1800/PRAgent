@@ -9,7 +9,7 @@ export function openMenuOnArrow(event: KeyboardEvent<HTMLButtonElement>) {
 /** 退出浮层时先回到触发按钮，Tab 再从原位置继续，避免跳到 portal 后方。 */
 export function handleMenuKeyDown(
   event: KeyboardEvent<HTMLElement>,
-  trigger: HTMLButtonElement,
+  trigger: HTMLElement,
   close: () => void
 ) {
   if (event.nativeEvent.isComposing || event.defaultPrevented) return;

@@ -1,6 +1,6 @@
 import { create } from "zustand";
 
-export type ToastTone = "info" | "success" | "error";
+export type ToastTone = "info" | "success" | "warning" | "error";
 
 export interface ToastAction {
   label: string;
@@ -48,34 +48,22 @@ export interface ToastOptions {
   action?: ToastAction;
 }
 
+function notify(tone: ToastTone, title: string, opts?: ToastOptions): number {
+  const needsAttention = tone === "warning" || tone === "error";
+  return useToastStore.getState().enqueue({
+    tone,
+    title,
+    message: opts?.message,
+    durationMs: opts?.durationMs ?? (needsAttention ? 4800 : 3200),
+    action: opts?.action,
+  });
+}
+
 export const appToast = {
-  info(title: string, opts?: ToastOptions): number {
-    return useToastStore.getState().enqueue({
-      tone: "info",
-      title,
-      message: opts?.message,
-      durationMs: opts?.durationMs ?? 3200,
-      action: opts?.action,
-    });
-  },
-  success(title: string, opts?: ToastOptions): number {
-    return useToastStore.getState().enqueue({
-      tone: "success",
-      title,
-      message: opts?.message,
-      durationMs: opts?.durationMs ?? 3200,
-      action: opts?.action,
-    });
-  },
-  error(title: string, opts?: ToastOptions): number {
-    return useToastStore.getState().enqueue({
-      tone: "error",
-      title,
-      message: opts?.message,
-      durationMs: opts?.durationMs ?? 4800,
-      action: opts?.action,
-    });
-  },
+  info: (title: string, opts?: ToastOptions) => notify("info", title, opts),
+  success: (title: string, opts?: ToastOptions) => notify("success", title, opts),
+  warning: (title: string, opts?: ToastOptions) => notify("warning", title, opts),
+  error: (title: string, opts?: ToastOptions) => notify("error", title, opts),
   dismiss(id: number) {
     useToastStore.getState().dismiss(id);
   },

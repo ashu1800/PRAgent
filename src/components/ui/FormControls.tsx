@@ -33,14 +33,14 @@ export const Checkbox: React.FC<BaseControlProps> = ({
     />
     <span
       aria-hidden="true"
-      className={`pragent-checkbox-box flex h-4 w-4 items-center justify-center rounded-[5px] border transition-all duration-150 peer-focus-visible:ring-2 peer-focus-visible:ring-accent/40 peer-focus-visible:ring-offset-1 peer-focus-visible:ring-offset-surface peer-disabled:opacity-50 ${
+      className={`pragent-checkbox-box flex h-4 w-4 items-center justify-center rounded-[5px] border transition-colors peer-disabled:opacity-50 ${
         checked
           ? "border-accent bg-accent text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]"
           : "border-tx-muted/60 bg-canvas/80 text-transparent peer-hover:border-tx-tertiary peer-hover:bg-hover group-hover:border-tx-tertiary"
       }`}
     >
       <Check
-        className={`h-3 w-3 transition-all duration-150 ${
+        className={`h-3 w-3 transition-transform duration-[var(--ui-dur-snap)] ${
           checked ? "scale-100 opacity-100" : "scale-75 opacity-0"
         }`}
         strokeWidth={2.5}
@@ -74,14 +74,14 @@ export const ToggleSwitch: React.FC<BaseControlProps> = ({
     <span
       aria-hidden="true"
       data-checked={checked ? "true" : "false"}
-      className={`pragent-switch-track inline-flex h-5 w-9 items-center rounded-full border transition-colors duration-150 peer-focus-visible:ring-2 peer-focus-visible:ring-accent/40 peer-focus-visible:ring-offset-1 peer-focus-visible:ring-offset-surface peer-disabled:opacity-50 ${
+      className={`pragent-switch-track inline-flex h-5 w-9 items-center rounded-full border transition-colors peer-disabled:opacity-50 ${
         checked
           ? "border-accent bg-accent"
           : "border-bd-strong bg-selector peer-hover:border-tx-tertiary group-hover:border-tx-tertiary"
       }`}
     >
       <span
-        className={`pragent-switch-thumb inline-block h-3.5 w-3.5 rounded-full bg-white shadow-[0_1px_2px_rgba(0,0,0,0.22)] transition-transform duration-150 ${
+        className={`pragent-switch-thumb inline-block h-3.5 w-3.5 rounded-full bg-white shadow-[0_1px_2px_rgba(0,0,0,0.22)] transition-transform duration-[var(--ui-dur-snap)] ${
           checked ? "translate-x-[18px]" : "translate-x-[2px]"
         }`}
       />

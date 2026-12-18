@@ -64,28 +64,14 @@ function measureHandleGeometry(
   const visualLeft = contentRect.left + contentPadLeft - rootRect.left;
   const visualRight = contentRect.right - contentPadRight - rootRect.left;
 
-  // Keep left/right resize strips clear of TurnNavigator when it is visible on either side.
-  let minLeft = 10;
-  let maxRight = Math.round(rootRect.width - 10);
-  const railEl = containerEl.querySelector<HTMLElement>("[data-turn-nav-rail]");
-  if (railEl) {
-    const railRect = railEl.getBoundingClientRect();
-    if (railRect.width > 0) {
-      const railIsLeft = railRect.left - rootRect.left < rootRect.width / 2;
-      if (railIsLeft) {
-        minLeft = Math.max(minLeft, Math.round(railRect.right - rootRect.left + 8));
-      } else {
-        maxRight = Math.min(maxRight, Math.round(railRect.left - rootRect.left - 8));
-      }
-    }
-  }
-
-  const leftX = Math.max(minLeft, Math.round(visualLeft - HANDLE_OUTER_GAP_PX));
-  const rightX = Math.min(maxRight, Math.round(visualRight + HANDLE_OUTER_GAP_PX));
+  // 拖动条以实际正文起点定位，含轮次栏在内的留白由聊天区统一计算。
+  const leftX = Math.round(visualLeft - HANDLE_OUTER_GAP_PX);
+  const rightX = Math.round(visualRight + HANDLE_OUTER_GAP_PX);
   if (rightX - leftX < 320) return null;
 
   const footerHeight = footerEl ? Math.round(footerEl.getBoundingClientRect().height) : 0;
-  const bottomOffset = Math.max(16, Math.min(Math.round(rootRect.height * 0.45), footerHeight + 8));
+  const bottomOffset = footerHeight + 8;
+  if (rootRect.height - bottomOffset < 60) return null;
 
   return {
     leftX,

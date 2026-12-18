@@ -22,6 +22,7 @@ import { ImagePreviewModal } from "@/components/ui/ImagePreviewModal";
 import { toImageDataUrl } from "@/lib/imageData";
 import { copyImageOnContextMenu } from "@/lib/imageClipboard";
 import { Tooltip } from "@/components/ui/Tooltip";
+import { useShallow } from "zustand/react/shallow";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
@@ -95,7 +96,22 @@ export const Composer: React.FC<ComposerProps> = ({
   const { model: activeModelObj, contextStats } = useSessionModelContext();
   const isRunning = useSessionStore((s) => s.isRunning);
   const liveInlineBash = useSessionStore((s) => Boolean(s.liveInlineBash));
-  const text = useSessionStore((s) => s.composerDraft);
+  const composerMarkdownEnabled = useAppStore((s) => s.experience.composerMarkdownEnabled);
+  // 正文由编辑器订阅；普通续写不需要重新渲染工具栏、模型选择器和会话指标。
+  const { empty, hasText, bashMode, longOrMultiline, hasMarkdownSyntax, previewText } = useSessionStore(
+    useShallow(({ composerDraft: text }) => {
+      const trimmed = text.trimStart();
+      const hasMarkdownSyntax = /(^|\n)(```|#{1,6}\s|>\s|[-*+]\s|\d+\.\s)/.test(text) || /\*\*[^*]+\*\*/.test(text);
+      return {
+        empty: !text,
+        hasText: Boolean(trimmed),
+        bashMode: trimmed.startsWith("!!") ? "excluded" : trimmed.startsWith("!") ? "context" : null,
+        longOrMultiline: text.length > 140 || text.includes("\n"),
+        hasMarkdownSyntax,
+        previewText: composerMarkdownEnabled && hasMarkdownSyntax ? text : "",
+      };
+    })
+  );
   const draftAutoSaveFailed = useSessionStore((s) => s.draftAutoSaveFailed);
   const setText = useSessionStore((s) => s.setComposerDraft);
   const abortRun = useSessionStore((s) => s.abortRun);
@@ -131,6 +147,7 @@ export const Composer: React.FC<ComposerProps> = ({
   }, [draftScope, sessionId]);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [editorExpanded, setEditorExpanded] = useState(false);
+  const metricsOpenRef = useRef(false);
   const [hoverDismissTick, setHoverDismissTick] = useState(0);
 
   const editorRef = useRef<HTMLDivElement>(null);
@@ -230,12 +247,13 @@ export const Composer: React.FC<ComposerProps> = ({
     const onGlobalKeyDown = (event: KeyboardEvent) => {
       if (useAppStore.getState().activeMainView !== "chat") return;
       if (event.isComposing || event.keyCode === 229) return;
+      const togglePermission = (event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === "m";
+      if (!togglePermission && !permMenuOpen && !plusMenuOpen) return;
       const targetEl = event.target as HTMLElement | null;
       if (targetEl?.closest(".xterm")) return;
       if (document.querySelector('[aria-modal="true"]')) return;
 
-      const mod = event.ctrlKey || event.metaKey;
-      if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === "m") {
+      if (togglePermission) {
         event.preventDefault();
         setPlusMenuOpen(false);
         setDraftShelfOpen(false);
@@ -243,7 +261,6 @@ export const Composer: React.FC<ComposerProps> = ({
         return;
       }
 
-      if (!permMenuOpen && !plusMenuOpen) return;
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
@@ -280,7 +297,6 @@ export const Composer: React.FC<ComposerProps> = ({
     acItemRefs,
     applyAutocomplete,
   } = useComposerAutocomplete({
-    text,
     setText,
     cwd,
     resources,
@@ -336,7 +352,6 @@ export const Composer: React.FC<ComposerProps> = ({
     handleSubmit,
     handleKeyDown,
   } = useComposerCommands({
-    text,
     setText,
     images,
     permissionLabel,
@@ -390,23 +405,16 @@ export const Composer: React.FC<ComposerProps> = ({
       (!activeModelId?.trim() || !hasSelectedProvider)
   );
 
-  const trimmedLeft = text.trimStart();
   const inlineBashRunning = isRunning && liveInlineBash;
-  const inlineBashMode: "excluded" | "context" | null = !isRunning
-    ? trimmedLeft.startsWith("!!")
-      ? "excluded"
-      : trimmedLeft.startsWith("!")
-        ? "context"
-        : null
-    : null;
+  const inlineBashMode = isRunning ? null : bashMode;
 
   const planMode = currentPlanMode ?? draftPlanMode;
   const isWorkspaceTrigger = !cwd;
-  const hasDraft = Boolean(text.trim()) || images.length > 0;
+  const hasDraft = hasText || images.length > 0;
   const moveDraft = (id?: string) => {
     try {
       const shelf = useDraftShelf.getState();
-      const current = { text, images };
+      const current = { text: useSessionStore.getState().composerDraft, images };
       const restored = id ? shelf.take(draftScope, id, current) : undefined;
       if (id && !restored) return;
       if (!id) shelf.save(draftScope, current);
@@ -444,7 +452,6 @@ export const Composer: React.FC<ComposerProps> = ({
     [thinkingLevels],
   );
 
-  const composerMarkdownEnabled = useAppStore((s) => s.experience.composerMarkdownEnabled);
   const setExperiencePrefs = useAppStore((s) => s.setExperiencePrefs);
   const effectiveVariant = isWorkspaceTrigger ? "card" : variant;
   const isInline = effectiveVariant === "inline";
@@ -455,14 +462,10 @@ export const Composer: React.FC<ComposerProps> = ({
       delete composerShellRef.current?.dataset.glowActive;
     }
   }, [composerGlowEnabled, isRunning]);
-  const hasMarkdownSyntax =
-    Boolean(text.trim()) &&
-    (/(^|\n)(```|#{1,6}\s|>\s|[-*+]\s|\d+\.\s)/.test(text) || /\*\*[^*]+\*\*/.test(text));
-  const showMarkdownPreview = composerMarkdownEnabled && hasMarkdownSyntax;
 
-  const markdownPreviewStrip = showMarkdownPreview && (
+  const markdownPreviewStrip = previewText && (
     <div className="mb-1.5 max-h-36 overflow-y-auto rounded-[12px] border-[0.5px] border-bd-subtle bg-surface/80 px-3 py-2 text-[12.5px]">
-      <MarkdownRenderer content={text} />
+      <MarkdownRenderer content={previewText} />
     </div>
   );
 
@@ -515,6 +518,7 @@ export const Composer: React.FC<ComposerProps> = ({
               disabled={!cwd}
               onClick={() => {
                 setPlusMenuOpen(false);
+                const text = useSessionStore.getState().composerDraft;
                 const next = !text
                   ? "@"
                   : /\s$/.test(text)
@@ -765,8 +769,7 @@ export const Composer: React.FC<ComposerProps> = ({
   const acListId = isInline ? "composer-ac-listbox-inline" : "composer-ac-listbox-card";
   const acOptionId = (id: string) => `${acListId}-${id}`;
   const showEditorTools =
-    !isWorkspaceTrigger &&
-    (editorExpanded || text.length > 140 || text.includes("\n") || hasMarkdownSyntax);
+    !isWorkspaceTrigger && (editorExpanded || longOrMultiline || hasMarkdownSyntax);
   const anyMenuOpen = draftShelfOpen || acOpen || plusMenuOpen || permMenuOpen || modelMenuOpen;
 
   useEffect(() => {
@@ -777,8 +780,8 @@ export const Composer: React.FC<ComposerProps> = ({
   }, [acOpen]);
 
   useEffect(() => {
-    if (!text) setEditorExpanded(false);
-  }, [text]);
+    if (empty) setEditorExpanded(false);
+  }, [empty]);
 
   const composerEditorNode = (
     <ComposerInput
@@ -786,13 +789,12 @@ export const Composer: React.FC<ComposerProps> = ({
       editorRef={editorRef}
       disabled={isWorkspaceTrigger}
       expanded={editorExpanded}
-      value={text}
       ariaExpanded={acOpen || undefined}
       ariaControls={acOpen ? acListId : undefined}
       ariaActiveDescendant={acOpen && acItems[acIndex] ? acOptionId(acItems[acIndex].id) : undefined}
       onChange={(value) => {
         suppressSlashAcRef.current = false;
-        setHoverDismissTick((n) => n + 1);
+        if (metricsOpenRef.current) setHoverDismissTick((n) => n + 1);
         setText(value);
       }}
       onKeyDown={(event) => {
@@ -968,7 +970,7 @@ export const Composer: React.FC<ComposerProps> = ({
                     )}
                   </button>
                 </Tooltip>
-                {text && (
+                {!empty && (
                   <Tooltip content={t("composer.clearDraft")}>
                     <button
                       type="button"
@@ -1127,6 +1129,7 @@ export const Composer: React.FC<ComposerProps> = ({
                 suppressed={anyMenuOpen}
                 dismissSignal={hoverDismissTick}
                 onPopoverOpenChange={(open) => {
+                  metricsOpenRef.current = open;
                   if (open) {
                     setPlusMenuOpen(false);
                     setPermMenuOpen(false);

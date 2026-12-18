@@ -214,8 +214,9 @@ export const ToolApprovalCard: React.FC = () => {
               void handleDecision(false, false);
             }
           }}
+          aria-label={t("approval.feedbackPlaceholder")}
           placeholder={t("approval.feedbackPlaceholder")}
-          className="w-full rounded-xl border-[0.5px] border-bd-strong bg-canvas px-3 py-1.5 text-xs text-tx-primary placeholder:text-tx-muted focus:outline-none focus:border-bd-focus"
+          className="w-full rounded-xl border-[0.5px] border-bd-strong bg-canvas px-3 py-1.5 text-[12px] leading-5 text-tx-primary placeholder:text-tx-secondary focus:outline-none focus:border-bd-focus"
         />
 
         {error && (
@@ -225,21 +226,21 @@ export const ToolApprovalCard: React.FC = () => {
         )}
 
         {isComputer && (
-          <p className="text-[11px] leading-relaxed text-tx-muted">
+          <p className="text-[12px] leading-relaxed text-tx-secondary">
             {t("approval.computer.perAction")}
           </p>
         )}
 
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="hidden sm:inline font-mono text-[10.5px] text-tx-muted">
+          <span className="hidden sm:inline font-mono text-[12px] text-tx-secondary">
             {t("approval.shortcutApprove")}
           </span>
-          <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+          <div className="pragent-approval-actions ml-auto flex flex-wrap items-center justify-end gap-2">
             <button
               type="button"
               disabled={submitting}
               onClick={() => handleDecision(false, false)}
-              className="inline-flex items-center gap-1.5 rounded-xl border-[0.5px] border-bd-strong bg-canvas px-3 py-1.5 text-xs font-medium text-danger hover:bg-danger-bg disabled:opacity-40 transition-colors cursor-pointer"
+              className="border border-bd-strong bg-canvas text-danger hover:bg-danger-bg"
             >
               <X className="w-3.5 h-3.5" />
               <span>{t("approval.denyBtn")}</span>
@@ -248,7 +249,7 @@ export const ToolApprovalCard: React.FC = () => {
               type="button"
               disabled={submitting}
               onClick={() => handleDecision(true, false)}
-              className="inline-flex items-center gap-1.5 rounded-xl border-[0.5px] border-bd-strong bg-canvas px-3 py-1.5 text-xs font-medium text-tx-primary hover:bg-hover disabled:opacity-40 transition-colors cursor-pointer"
+              className="border border-bd-strong bg-canvas text-tx-primary hover:bg-hover"
             >
               <Check className="w-3.5 h-3.5" />
               <span>{t("approval.approveOnceBtn")}</span>
@@ -257,7 +258,7 @@ export const ToolApprovalCard: React.FC = () => {
               type="button"
               disabled={submitting}
               onClick={() => handleDecision(true, true)}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-brand px-3.5 py-1.5 text-xs font-medium text-brand-fg hover:opacity-90 disabled:opacity-40 transition-opacity cursor-pointer"
+              className="pragent-dialog-confirm"
             >
               <CheckCheck className="w-3.5 h-3.5" />
               <span>{t("approval.allowSessionBtn")}</span>

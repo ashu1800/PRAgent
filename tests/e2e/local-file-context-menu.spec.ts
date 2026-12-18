@@ -70,8 +70,24 @@ test("prose local file links expose the custom right-click menu and file actions
     .toEqual({ action: "reveal", path: String.raw`E:\demo\pragent-sample\docs\report.html` });
 
   menu = await openMenu(page, chip);
+  const actions = menu.getByRole("menuitem");
+  await expect(actions.first()).toBeFocused();
+  await page.keyboard.press("End");
+  await expect(actions.last()).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(actions.first()).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(actions.last()).toBeFocused();
+  await page.keyboard.press("Home");
+  await expect(actions.first()).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
+  await expect(chip).toBeFocused();
+
+  menu = await openMenu(page, htmlLink);
+  await page.keyboard.press("Tab");
+  await expect(menu).toHaveCount(0);
+  await expect(htmlLink).not.toBeFocused();
 });
 
 test("source file links skip the context menu and open the Files preview on left click", async ({

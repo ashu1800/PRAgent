@@ -193,6 +193,98 @@ test("keyboard navigation and recent tools stay session-scoped", async ({ page }
   await expect(page.locator("#main-view-files")).toBeVisible();
 });
 
+test("lazy folders share pending reads, retry errors and ignore stale children after refresh", async ({ page }) => {
+  await page.goto("/?scenario=session&lineLinks");
+  await openView(page, "文件");
+  const tree = page.getByTestId("files-tree-pane");
+  const button = (name: string) => tree.getByRole("button", { name, exact: true });
+  const reads = await page.evaluateHandle(() => {
+    const ipc = (window as unknown as {
+      __TAURI_INTERNALS__: { invoke: (cmd: string, args: { relPath?: string }, opts: unknown) => Promise<unknown> };
+    }).__TAURI_INTERNALS__;
+    const invoke = ipc.invoke.bind(ipc);
+    const waiting: ReturnType<typeof Promise.withResolvers<unknown>>[] = [];
+    ipc.invoke = async (cmd, args, opts) => {
+      if (cmd !== "workspace_list_tree") return invoke(cmd, args, opts);
+      if (!args.relPath) return [{ name: "src", relPath: "src", isDir: true, children: [
+        { name: "lib", relPath: "src/lib", isDir: true, children: null },
+        { name: "docs", relPath: "src/docs", isDir: true },
+      ] }];
+      const pending = Promise.withResolvers<unknown>();
+      waiting.push(pending);
+      return pending.promise;
+    };
+    return waiting;
+  });
+  const count = () => reads.evaluate((pending) => pending.length);
+  await button("刷新文件树").click();
+  await button("src").click();
+  const docs = button("docs");
+  await docs.click();
+  await expect(docs).toHaveAttribute("aria-expanded", "true");
+  await docs.click();
+  await docs.click();
+  await expect(docs).toHaveAttribute("aria-busy", "true");
+  expect(await count()).toBe(1);
+  await reads.evaluate(([first]) => first.reject(new Error("暂时无法读取 docs")));
+  await expect(docs).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByRole("alert")).toContainText("暂时无法读取 docs");
+  await docs.click();
+  await expect.poll(count).toBe(2);
+  await button("刷新文件树").click();
+  await expect.poll(count).toBe(3);
+  await reads.evaluate((pending) => pending[2].resolve([{ name: "new.md", relPath: "src/docs/new.md", isDir: false }]));
+  await expect(button("new.md")).toBeVisible();
+  await reads.evaluate(async (pending) => {
+    pending[1].resolve([{ name: "old.md", relPath: "src/docs/old.md", isDir: false }]);
+    await new Promise(requestAnimationFrame);
+  });
+  await expect(button("old.md")).toHaveCount(0);
+  await expect(button("new.md")).toBeVisible();
+  await button("刷新文件树").click();
+  await expect.poll(count).toBe(4);
+  await reads.evaluate((pending) => pending[3].resolve([]));
+  await expect(docs).not.toHaveAttribute("aria-busy", "true");
+  await expect(button("new.md")).toHaveCount(0);
+  await docs.click();
+  await docs.click();
+  await expect(docs).toHaveAttribute("aria-expanded", "true");
+  expect(await count()).toBe(4);
+
+  // 原生端以 null 表示未读子目录。从聊天定位时没有目录点击事件。
+  await openView(page, "对话");
+  await page.keyboard.press("Control+o");
+  await page.getByRole("link", { name: "查看第 2–3 行" }).click();
+  await expect.poll(count).toBe(5);
+  await reads.evaluate((pending) => pending[4].resolve([{ name: "format.ts", relPath: "src/lib/format.ts", isDir: false }]));
+  await expect(button("format.ts")).toHaveAttribute("aria-current", "true");
+  await expect(button("format.ts")).toBeInViewport();
+});
+
+test("clearing a file filter keeps the preview selected and its ancestors open", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  await openView(page, "文件");
+  const tree = page.getByTestId("files-tree-pane");
+  const filter = tree.getByRole("textbox");
+  const folder = (name: string) => tree.getByRole("button", { name, exact: true });
+  await folder("tests").click();
+  await filter.fill("format.ts");
+  const file = folder("format.ts");
+  await file.click();
+  await expect(page.getByTestId("files-preview-pane").getByRole("region", { name: "src/lib/format.ts" })).toBeVisible();
+  await tree.getByRole("button", { name: "清除搜索" }).click();
+  await expect(filter).toBeFocused();
+  await expect(file).toHaveAttribute("aria-current", "true");
+  await expect(file).toBeInViewport({ ratio: 1 });
+  await expect(folder("tests")).toHaveAttribute("aria-expanded", "true");
+  await folder("lib").click();
+  await expect(file).toBeHidden();
+  await filter.fill("format.ts");
+  await file.click();
+  await filter.fill("");
+  await expect(file).toBeInViewport({ ratio: 1 });
+});
+
 test("fallback code preview stacks long files vertically instead of hiding lines off-screen", async ({ page }) => {
   const lines = Array.from({ length: 520 }, (_, i) => `line ${String(i).padStart(3, "0")} ${"x".repeat(190)}`);
   await page.goto("/?scenario=session");
@@ -218,6 +310,61 @@ test("fallback code preview stacks long files vertically instead of hiding lines
   );
   expect(tops[1] - tops[0]).toBeGreaterThanOrEqual(16);
   expect(tops[2] - tops[1]).toBeGreaterThanOrEqual(16);
+  const code = preview.getByRole("region", { name: "src/lib/format.ts" });
+  await code.focus();
+  await code.press("ArrowRight");
+  await expect.poll(() => code.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+  expect(await lineSpans.first().evaluate((el) => getComputedStyle(el, "::before").position)).toBe("sticky");
+  const tree = page.getByTestId("files-tree-pane");
+  const splitter = page.getByTestId("files-split-handle");
+  const initialWidth = (await tree.boundingBox())!.width;
+  expect((await preview.boundingBox())!.width).toBeGreaterThan(initialWidth * 2);
+  const rect = (await splitter.boundingBox())!;
+  await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(rect.x + 120, rect.y + 100);
+  await expect(splitter).toHaveAttribute("data-dragging", "true");
+  await page.mouse.up();
+  await expect(splitter).not.toHaveAttribute("data-dragging");
+  expect((await tree.boundingBox())!.width).toBeGreaterThan(initialWidth + 90);
+  await splitter.dblclick();
+  expect((await tree.boundingBox())!.width).toBeLessThan(initialWidth);
+});
+
+test("compact terminals keep the active tab and actions reachable while switching and searching", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.setViewportSize({ width: 360, height: 580 });
+  await page.goto("/?scenario=session");
+  await openView(page, "终端");
+  const panel = page.locator("#main-view-terminal");
+  const tabs = panel.getByRole("tab");
+  await expect(panel.locator(".xterm")).toContainText("mock");
+  for (let i = 2; i <= 5; i++) {
+    await panel.getByRole("button", { name: "新建终端" }).click();
+    await expect(tabs).toHaveCount(i);
+  }
+  await expect(panel.locator(".xterm:visible")).toContainText("mock");
+  await expect(tabs.last()).toBeInViewport({ ratio: 1 });
+  await expect(panel.getByRole("button", { name: "关闭终端" }).last()).toBeInViewport({ ratio: 1 });
+  await expect(panel.getByRole("button", { name: "增大字号" })).toBeInViewport({ ratio: 1 });
+  await tabs.last().press("ArrowRight");
+  await expect(tabs.first()).toBeFocused();
+  await expect(tabs.first()).toHaveAttribute("aria-selected", "true");
+  await expect(tabs.first()).toBeInViewport({ ratio: 1 });
+  const search = panel.getByRole("button", { name: "查找终端输出..." });
+  await search.click();
+  const input = panel.getByRole("textbox", { name: "查找终端输出..." });
+  await expect(input).toBeFocused();
+  await input.fill("mock");
+  await expect(panel.getByRole("status")).toHaveText("1/1");
+  await expect(panel.getByRole("button", { name: /上一处/ })).toBeEnabled();
+  await expect(panel.getByRole("button", { name: /下一处/ })).toBeEnabled();
+  await input.press("Escape");
+  await expect(search).toBeFocused();
+  await panel.getByRole("button", { name: "关闭终端" }).first().click();
+  await expect(tabs).toHaveCount(4);
+  expect(errors).toEqual([]);
 });
 
 test("files and changes prioritize content at the minimum window size", async ({ page }) => {
@@ -243,10 +390,16 @@ test("files and changes prioritize content at the minimum window size", async ({
   const preview = page.getByTestId("files-preview-pane");
   await expect(tree).toBeHidden();
   await expect(preview).toBeVisible();
-  await preview.getByRole("button", { name: "目录" }).click();
-  await expect(tree).toBeVisible();
-  await preview.getByRole("button", { name: "目录" }).click();
-  await expect(tree).toBeHidden();
+  for (const width of [820, 360]) {
+    await page.setViewportSize({ width, height: 580 });
+    const directory = preview.getByRole("button", { name: "目录" });
+    await directory.click();
+    await expect(tree).toBeVisible();
+    await expect(directory).toHaveAttribute("aria-expanded", "true");
+    await directory.click();
+    await expect(tree).toBeHidden();
+  }
+  await page.setViewportSize({ width: 820, height: 580 });
 
   await openView(page, "变更");
   const changes = page.locator("#main-view-changes");

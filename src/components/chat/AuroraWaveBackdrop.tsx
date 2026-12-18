@@ -1,6 +1,6 @@
 import React, { memo, useEffect, useRef } from "react";
 import { useAppStore } from "@/stores/useAppStore";
-import { isMotionReduced } from "@/lib/motion";
+import { isMotionReduced, watchPixelRatio } from "@/lib/motion";
 import type { PalettePreset } from "@/lib/experiencePrefs";
 
 type Rgb = readonly [number, number, number];
@@ -155,6 +155,11 @@ function hash1(i: number): number {
   return s - Math.floor(s);
 }
 
+// 点阵每帧绘制数千个圆。按明暗分别缓存一周期的颜色，透明度单独绘制。
+const AURORA_COLOR_STEPS = 1024;
+const auroraDarkColors: string[] = [];
+const auroraLightColors: string[] = [];
+
 /** 1. 极光磨砂：流动多色光晕 + 精细透视点阵丝绸波纹。 */
 function drawAuroraWave(
   ctx: CanvasRenderingContext2D,
@@ -170,11 +175,13 @@ function drawAuroraWave(
     { x: 0.84 + Math.sin(t * 0.21 + 1.4) * 0.14, y: 0.76 + Math.cos(t * 0.25 + 0.7) * 0.1, rx: 0.36, p: 0.64 },
   ]);
 
+  const colors = isDark ? auroraDarkColors : auroraLightColors;
   const cols = Math.max(76, Math.min(148, Math.round(w / 9.2)));
   const rows = 24;
   const dotBaseAlpha = isDark ? 0.62 : 0.5;
   const crestSpread = h * 0.22;
 
+  ctx.save();
   for (let r = 0; r < rows; r += 1) {
     const d = r / (rows - 1);
     const depthFade = 0.22 + Math.sin(d * Math.PI * 0.92 + 0.1) * 0.78;
@@ -197,13 +204,17 @@ function drawAuroraWave(
       if (alpha < 0.04) continue;
 
       const radius = (0.68 + d * 0.46) * (0.72 + crest * 0.48);
-      const [cr, cg, cb] = samplePalette(stops, u * 0.95 + d * 0.14 - t * 0.085 + wave * 0.08);
-      ctx.fillStyle = `rgba(${cr}, ${cg}, ${cb}, ${alpha.toFixed(3)})`;
+      const phase = u * 0.95 + d * 0.14 - t * 0.085 + wave * 0.08;
+      const index = Math.round(phase * AURORA_COLOR_STEPS) & (AURORA_COLOR_STEPS - 1);
+      colors[index] ??= `rgb(${samplePalette(stops, index / AURORA_COLOR_STEPS).join(",")})`;
+      ctx.fillStyle = colors[index];
+      ctx.globalAlpha = alpha;
       ctx.beginPath();
       ctx.arc(x, y, radius, 0, Math.PI * 2);
       ctx.fill();
     }
   }
+  ctx.restore();
 }
 
 /** 2. Claude 暖陶：棉纸等高线墨痕波动 + 暖阳陶土光晕 + 悬浮金尘。 */
@@ -662,11 +673,12 @@ function drawThemeBackdrop(
 export const AuroraWaveBackdrop: React.FC = memo(() => {
   const palettePreset = useAppStore((s) => s.experience.palettePreset);
   const resolvedTheme = useAppStore((s) => s.resolvedTheme);
+  const visible = useAppStore((s) => s.activeMainView === "chat");
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!canvas || !visible) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
@@ -679,16 +691,28 @@ export const AuroraWaveBackdrop: React.FC = memo(() => {
     let resizing = false;
     let resizeTimer = 0;
     let lastDrawAt = 0;
-    const originTime = performance.now();
+    let originTime = performance.now();
+    let resumeAt = 0;
     // 从视觉层次丰富的相位起步，首帧即呈现完整的色彩与律动层次。
     const phaseOffset = 1.6;
     // 柔和的氛围光层不需要原生 DPR 与 60fps；降低分辨率与帧率给缩放/输入留出余量。
     const MAX_DPR = 1.5;
     const MIN_FRAME_MS = 1000 / 30;
     const RESIZE_SETTLE_MS = 120;
+    const INPUT_IDLE_MS = 180;
+
+    // 持续输入时保留当前位图。只扣掉新增的暂停时长，停笔后从原相位续播。
+    const seat = canvas.parentElement!;
+    const onInput = (event: Event) => {
+      if (!running || !(event.target instanceof HTMLElement) || !event.target.hasAttribute("data-composer-input")) return;
+      const now = performance.now();
+      const next = now + INPUT_IDLE_MS;
+      originTime += next - Math.max(now, resumeAt);
+      resumeAt = next;
+    };
 
     const drawAt = (timeMs: number) => {
-      const elapsed = (timeMs - originTime) / 1000 + phaseOffset;
+      const elapsed = (Math.max(timeMs, resumeAt) - originTime) / 1000 + phaseOffset;
       drawThemeBackdrop(ctx, width, height, elapsed, palettePreset, isDark);
     };
 
@@ -725,14 +749,29 @@ export const AuroraWaveBackdrop: React.FC = memo(() => {
       rafId = 0;
       if (!running) return;
       rafId = window.requestAnimationFrame(tick);
-      if (resizing || now - lastDrawAt < MIN_FRAME_MS - 1) return;
+      if (resizing || now < resumeAt || now - lastDrawAt < MIN_FRAME_MS - 1) return;
       lastDrawAt = now;
       drawAt(now);
     };
 
-    // 缩放过程中保留旧位图，让 CSS 盒模型先拉伸显示：不产生空白帧，也避免每一帧
-    // 都重设 canvas 尺寸并重绘整张背景。尺寸稳定后再一次性校正分辨率并重绘。
+    const resizeAndDraw = () => {
+      resizeTimer = 0;
+      resizing = false;
+      if (document.hidden) return;
+      const changed = measureAndResize();
+      if (changed) {
+        if (running) drawAt(performance.now());
+        else drawStatic();
+      }
+      if (running && !rafId) {
+        lastDrawAt = 0;
+        rafId = window.requestAnimationFrame(tick);
+      }
+    };
+
+    // 拖动时先拉伸旧画面。跨屏或缩放改变像素密度时立即重绘，不再等待拖动结束。
     const scheduleResize = () => {
+      if (document.hidden) return;
       const rect = canvas.getBoundingClientRect();
       const nextWidth = Math.max(1, Math.round(rect.width));
       const nextHeight = Math.max(1, Math.round(rect.height));
@@ -745,19 +784,8 @@ export const AuroraWaveBackdrop: React.FC = memo(() => {
         rafId = 0;
       }
       if (resizeTimer) window.clearTimeout(resizeTimer);
-      resizeTimer = window.setTimeout(() => {
-        resizeTimer = 0;
-        resizing = false;
-        const changed = measureAndResize();
-        if (changed) {
-          if (running) drawAt(performance.now());
-          else drawStatic();
-        }
-        if (running && !rafId) {
-          lastDrawAt = 0;
-          rafId = window.requestAnimationFrame(tick);
-        }
-      }, RESIZE_SETTLE_MS);
+      if (nextDpr !== dpr) resizeAndDraw();
+      else resizeTimer = window.setTimeout(resizeAndDraw, RESIZE_SETTLE_MS);
     };
 
     const syncPlayback = () => {
@@ -778,20 +806,25 @@ export const AuroraWaveBackdrop: React.FC = memo(() => {
           window.cancelAnimationFrame(rafId);
           rafId = 0;
         }
-        if (!resizing) drawStatic();
+        if (!resizing && !document.hidden) drawStatic();
       }
     };
 
-    measureAndResize();
-    drawStatic();
+    resizeAndDraw();
     syncPlayback();
 
     const ro =
       typeof ResizeObserver === "function" ? new ResizeObserver(scheduleResize) : null;
     ro?.observe(canvas);
+    seat.addEventListener("input", onInput);
     window.addEventListener("resize", scheduleResize);
 
-    document.addEventListener("visibilitychange", syncPlayback);
+    const onVisibilityChange = () => {
+      scheduleResize();
+      syncPlayback();
+    };
+    const stopWatchingRatio = watchPixelRatio(scheduleResize);
+    document.addEventListener("visibilitychange", onVisibilityChange);
     const motionAttrObserver = new MutationObserver(syncPlayback);
     motionAttrObserver.observe(document.documentElement, {
       attributes: true,
@@ -805,12 +838,14 @@ export const AuroraWaveBackdrop: React.FC = memo(() => {
       if (rafId) window.cancelAnimationFrame(rafId);
       if (resizeTimer) window.clearTimeout(resizeTimer);
       ro?.disconnect();
+      seat.removeEventListener("input", onInput);
       window.removeEventListener("resize", scheduleResize);
-      document.removeEventListener("visibilitychange", syncPlayback);
+      stopWatchingRatio();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       motionAttrObserver.disconnect();
       media?.removeEventListener?.("change", syncPlayback);
     };
-  }, [palettePreset, resolvedTheme]);
+  }, [palettePreset, resolvedTheme, visible]);
 
   return (
     <canvas
@@ -818,7 +853,7 @@ export const AuroraWaveBackdrop: React.FC = memo(() => {
       data-aurora-wave="true"
       data-theme-backdrop={palettePreset}
       aria-hidden="true"
-      className="pointer-events-none absolute inset-x-0 bottom-0 -top-[168px] -z-[1] h-[calc(100%+168px)] w-full"
+      className="pointer-events-none absolute inset-0 -z-[1] size-full"
     />
   );
 });

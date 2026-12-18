@@ -39,6 +39,26 @@ async function capturePrompts(page: Page) {
 const capturedPrompts = (page: Page) =>
   page.evaluate(() => (window as unknown as { __capturedPrompts?: string[] }).__capturedPrompts ?? []);
 
+test("keyboard file completion in the middle preserves the suffix and sends the latest edits", async ({ page }) => {
+  await page.goto("/?scenario=long");
+  const input = page.locator("[data-composer-input]");
+  const prefix = "检查 @format";
+  await input.fill(`${prefix} 后面的内容`);
+  await capturePrompts(page);
+  await selectRange(input, prefix.length, prefix.length);
+  const options = page.getByRole("listbox").getByRole("option");
+  await expect(options).toHaveCount(2);
+  await input.press("ArrowDown");
+  await expect(options.nth(1)).toHaveAttribute("aria-selected", "true");
+  await input.press("Tab");
+  await expect(input.locator("[data-composer-file]")).toHaveText("format.test.ts");
+  await expect(options).toHaveCount(0);
+  await page.keyboard.type("and");
+  await expect(input).toHaveText("检查 format.test.ts and 后面的内容");
+  await input.press("Enter");
+  await expect.poll(() => capturedPrompts(page)).toEqual(['检查 @"tests/format.test.ts" and 后面的内容']);
+});
+
 test("pastes copied files and folders at the selection as inline tokens", async ({ page }) => {
   await page.goto("/?scenario=session&clipboardPaths");
   const input = page.locator("[data-composer-input]");

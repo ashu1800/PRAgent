@@ -86,4 +86,10 @@ test("composer seat backdrop never extends above the footer to fade body text", 
   expect(pseudo.top).toBeGreaterThanOrEqual(0);
   expect(pseudo.bottom).toBeLessThanOrEqual(0);
   expect(pseudo.height).toBeLessThanOrEqual(pseudo.seatHeight + 1);
+  const canvas = seat.locator("[data-aurora-wave]");
+  await expect(canvas).toBeVisible();
+  const footer = (await seat.boundingBox())!;
+  const wave = (await canvas.boundingBox())!;
+  expect(wave.y).toBeGreaterThanOrEqual(footer.y);
+  expect(wave.y + wave.height).toBeLessThanOrEqual(footer.y + footer.height + 1);
 });

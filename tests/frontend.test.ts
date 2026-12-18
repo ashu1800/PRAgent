@@ -3421,6 +3421,23 @@ describe("streamSmoothing", () => {
     assert.ok(smallTail.nextLen === 200 || smallTail.nextCarry > 0);
   });
 
+  it("catches up within 200 ms of the last burst without skipping the paced frames", () => {
+    const target = "连续输出😀".repeat(400);
+    for (const dt of [8, 16, 32, 48]) {
+      let len = 0;
+      let carry = 0;
+      for (let elapsed = dt; elapsed < 200 + dt; elapsed += dt) {
+        const step = advanceSmoothCursor(len, target, dt, carry, elapsed);
+        if (elapsed === dt) assert.ok(step.nextLen > 0 && step.nextLen < target.length);
+        assert.ok(step.nextLen >= len && step.nextLen <= target.length);
+        assert.doesNotMatch(target.slice(0, step.nextLen), /[\uD800-\uDBFF]$/);
+        len = step.nextLen;
+        carry = step.nextCarry;
+      }
+      assert.equal(len, target.length);
+    }
+  });
+
   it("never splits UTF-16 surrogate pairs mid-character", () => {
     // 4-byte emoji occupies indices 2 and 3 (high + low surrogate).
     const target = "hi😀there";
@@ -5203,6 +5220,18 @@ describe("UX polish, layout hysteresis, command palette, and toast queue", () =>
 
     appToast.clear();
     assert.equal(useToastStore.getState().items.length, 0);
+  });
+
+  it("distinguishes warnings from errors and keeps explicit toast lifetimes", () => {
+    appToast.clear();
+    appToast.warning("请先选择工作区");
+    appToast.info("已切换模式");
+    appToast.success("已复制");
+    appToast.error("无法打开文件", { durationMs: 0 });
+    assert.deepEqual(useToastStore.getState().items.map((item) => [item.tone, item.durationMs]), [
+      ["warning", 4800], ["info", 3200], ["success", 3200], ["error", 0],
+    ]);
+    appToast.clear();
   });
 
   it("returns null synchronously from peekHighlightedHtml for plain or uncached code", () => {

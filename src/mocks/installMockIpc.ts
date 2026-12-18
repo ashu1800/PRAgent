@@ -54,6 +54,7 @@ interface MockProbe {
   calls: string[];
   copiedImage?: string;
   activeRuns: number;
+  beforeReply?: Promise<void>;
   afterCompaction?: Promise<void>;
   turnRenders?: Record<string, number>;
   notifications?: Array<{ title: string; body?: string; extra?: Record<string, unknown> }>;
@@ -214,6 +215,7 @@ async function streamReply(
     await probe.afterCompaction;
   }
   emit({ type: "messageStart", entryId, role: "assistant" });
+  if (probe.beforeReply) await probe.beforeReply;
   // Raw milliseconds (not `sleep`): the stall models provider latency, not UI pacing.
   if (WAIT_STALL_MS > 0) await new Promise<void>((resolve) => setTimeout(resolve, WAIT_STALL_MS));
   if (text === "测试运行失败") {

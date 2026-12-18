@@ -134,6 +134,26 @@ const CHAT_COLOR_REPLACEMENTS: Record<string, Record<string, string>> = {
   "rose-pine-moon": { "#6e6a86": "#938fa9", "#3e8fb0": "#4d98b6" },
 };
 
+// 文件预览还会在定位行上叠加选区底色，单独保留一档明暗余量。
+const PREVIEW_COLOR_REPLACEMENTS: Record<string, Record<string, string>> = {
+  "github-light-default": { "#8250df": "#6e41c4" },
+  "catppuccin-latte": {
+    "#40a02b": "#286d1e", "#e64553": "#b03140", "#179299": "#106b70", "#209fb5": "#156879",
+    "#ea76cb": "#91447e", "#df8e1d": "#865413", "#04a5e5": "#03638f", "#dd7878": "#924f4f",
+    "#7287fd": "#4957ac", "#6c6f85": "#585b72", "#dc8a78": "#845147", "#fe640b": "#a04107",
+    "#1e66f5": "#154ccc", "#7c7f93": "#5b5e74",
+  },
+  "everforest-light": {
+    "#f85552": "#a63636", "#f57d26": "#944818", "#dfa000": "#785600", "#8da101": "#586503",
+    "#35a77c": "#226b50", "#3a94c5": "#26658a", "#df69ba": "#943d79", "#939f91": "#565e54",
+  },
+  "rose-pine-dawn": {
+    "#9893a5": "#5e5b6a", "#d7827e": "#874e4c", "#56949f": "#36636d", "#907aa9": "#675477",
+    "#b4637a": "#8d3f5a", "#797593": "#5e5a74", "#ea9d34": "#7f5319",
+  },
+  "rose-pine-moon": { "#6e6a86": "#a6a1bb", "#3e8fb0": "#60acca" },
+};
+
 const inFlightThemes = new Map<string, Promise<void>>();
 
 export function resolveShikiThemeName(
@@ -353,9 +373,12 @@ export async function highlightCodeHtml(
       hl.codeToHtml(code, {
         lang: normalized,
         theme: shikiTheme,
-        colorReplacements: surface === "chat"
-          ? { ...SHIKI_COLOR_REPLACEMENTS[shikiTheme], ...CHAT_COLOR_REPLACEMENTS[shikiTheme] }
-          : SHIKI_COLOR_REPLACEMENTS[shikiTheme],
+        // 文件预览由外层滚动区接收焦点，避免 Tab 在同一块源码停两遍。
+        tabindex: surface === "preview" ? false : 0,
+        colorReplacements: {
+          ...SHIKI_COLOR_REPLACEMENTS[shikiTheme],
+          ...(surface === "chat" ? CHAT_COLOR_REPLACEMENTS : PREVIEW_COLOR_REPLACEMENTS)[shikiTheme],
+        },
       })
     );
     const entryBytes = html.length * 2;

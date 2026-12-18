@@ -212,6 +212,7 @@ export function useSmoothCaret(
             Math.abs(prev.x - nextX) > 0.1 ||
             Math.abs(prev.y - nextY) > 0.1 ||
             Math.abs(prev.height - nextHeight) > 0.5;
+          if (!moved && prev.visible && prev.typing === effectiveTyping) return prev;
           return {
             visible: true,
             typing: effectiveTyping,
@@ -228,7 +229,7 @@ export function useSmoothCaret(
           }
           idleTimerRef.current = window.setTimeout(() => {
             typingUntilRef.current = 0;
-            setCaret((prev) => ({ ...prev, typing: false }));
+            setCaret((prev) => prev.typing ? { ...prev, typing: false } : prev);
           }, 480);
         }
       } catch {
@@ -256,8 +257,25 @@ export function useSmoothCaret(
     const editor = editorRef.current;
     if (!editor || !enabled) return;
 
-    const onInput = () => measureCaret(true);
+    // 输入时立即对齐新文字。WebView 随后的 selectionchange 通常只是报告同一个落点。
+    let inputNode: Node | null = null;
+    let inputOffset = 0;
+    const onInput = () => {
+      measureCaret(true);
+      const selection = document.getSelection();
+      inputNode = selection?.isCollapsed ? selection.anchorNode : null;
+      inputOffset = selection?.anchorOffset ?? 0;
+    };
     const onNav = () => measureCaret(false);
+    const onSelectionChange = () => {
+      const selection = document.getSelection();
+      const fromInput = inputNode && selection?.isCollapsed &&
+        selection.anchorNode === inputNode && selection.anchorOffset === inputOffset;
+      inputNode = null;
+      if (fromInput) return;
+      typingUntilRef.current = 0;
+      onNav();
+    };
     const onPointerDown = () => {
       typingUntilRef.current = 0;
       measureCaret(false);
@@ -265,12 +283,11 @@ export function useSmoothCaret(
     const onBlur = () => hideCaret();
 
     editor.addEventListener("input", onInput);
-    editor.addEventListener("keyup", onNav);
     editor.addEventListener("mouseup", onPointerDown);
     editor.addEventListener("focus", onNav);
     editor.addEventListener("scroll", onNav);
     editor.addEventListener("blur", onBlur);
-    document.addEventListener("selectionchange", onNav);
+    document.addEventListener("selectionchange", onSelectionChange);
 
     const remeasure = () => scheduleRemeasure(performance.now() < typingUntilRef.current);
     const onVisibilityChange = () => {
@@ -299,12 +316,11 @@ export function useSmoothCaret(
 
     return () => {
       editor.removeEventListener("input", onInput);
-      editor.removeEventListener("keyup", onNav);
       editor.removeEventListener("mouseup", onPointerDown);
       editor.removeEventListener("focus", onNav);
       editor.removeEventListener("scroll", onNav);
       editor.removeEventListener("blur", onBlur);
-      document.removeEventListener("selectionchange", onNav);
+      document.removeEventListener("selectionchange", onSelectionChange);
       observer?.disconnect();
       motionObserver?.disconnect();
       window.removeEventListener("resize", remeasure);

@@ -30,9 +30,7 @@ export async function openLocalFileHref(href: string) {
   const openDownloadsPreview = async (): Promise<boolean> => {
     const relativePath = resolveDownloadsFolderRelativePath(parsed);
     if (!relativePath) return false;
-    const downloadsDir = await resolveDownloadsDir();
-    if (!downloadsDir) return false;
-    const result = await openFilePreview(relativePath, fileLineRange(href), downloadsDir);
+    const result = await openFilePreview(relativePath, fileLineRange(href), resolveDownloadsDir());
     if (result === null) return false;
     if (result === "file") useAppStore.getState().setActiveMainView("files");
     return true;

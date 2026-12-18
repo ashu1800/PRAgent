@@ -32,6 +32,7 @@ test("stages an untracked file and commits only after explicit confirmation", as
   await stageNotes(page);
   await page.getByRole("button", { name: "提交暂存区", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "提交暂存区" });
+  await expect(dialog.getByRole("button", { name: "提交暂存区", exact: true })).toBeDisabled();
   await dialog.getByRole("button", { name: "取消" }).click();
   await expect(page.getByRole("tab", { name: "已暂存 (1)" })).toBeVisible();
   expect(await page.evaluate(() => window.__PRAGENT_MOCK__?.calls)).not.toContain("workspace_git_commit");
@@ -97,6 +98,42 @@ test("changes and files can locate the same source in both directions", async ({
   await files.getByRole("button", { name: "在变更视图中查看" }).click();
   await expect(changes).toBeVisible();
   await expect(changes.getByText("src/lib/format.ts (M)", { exact: true })).toBeVisible();
+});
+
+test("long Git diffs keep file names and hunk controls in view when scrolling", async ({ page }) => {
+  await openChanges(page, "review");
+  await page.evaluate(() => {
+    const lines = Array.from({ length: 410 }, (_, i) => ({ kind: "add" as const, newLine: i + 1, content: "x".repeat(120) }));
+    const file = {
+      path: "src/components/packages/workbench/preview/helpers/format.ts", status: "M", addedLines: lines.length, removedLines: 0,
+      hunks: [{ oldStart: 0, oldLines: 0, newStart: 1, newLines: lines.length, lines }],
+    };
+    window.__PRAGENT_MOCK__!.externalGitDiff = {
+      isGitRepo: true, branch: "fix/format-duration", files: [file], staged: [], unstaged: [file],
+    };
+  });
+  const changes = page.locator("#main-view-changes");
+  await changes.getByRole("button", { name: "刷新 Git Diff" }).click();
+  const pane = changes.getByTestId("changes-diff-pane");
+  const rows = pane.locator(".pragent-diff-row");
+  await expect(rows).toHaveCount(400);
+  await page.setViewportSize({ width: 360, height: 580 });
+  const name = pane.getByText("format.ts", { exact: true });
+  await expect(name).toBeInViewport({ ratio: 1 });
+  expect(await name.evaluate((el) => el.scrollWidth === el.clientWidth)).toBe(true);
+  const hunk = pane.getByRole("combobox", { name: "差异块" });
+  const before = await hunk.boundingBox();
+  const diff = pane.getByRole("group", { name: "代码差异" });
+  const gutter = rows.first().locator(".pragent-diff-gutter");
+  const left = (await gutter.boundingBox())!.x;
+  await diff.evaluate((el) => { el.scrollLeft = 130; el.scrollTop = el.scrollHeight; });
+  expect(await diff.evaluate((el) => el.scrollLeft > 0 && el.scrollTop > 0)).toBe(true);
+  expect((await gutter.boundingBox())!.x).toBe(left);
+  expect(await hunk.boundingBox()).toEqual(before);
+  const expand = diff.getByRole("button", { name: "展开全部" });
+  await expect(expand).toBeInViewport();
+  await expand.click();
+  await expect(rows).toHaveCount(410);
 });
 
 test("quoting a file returns to chat and keeps the existing draft", async ({ page }) => {

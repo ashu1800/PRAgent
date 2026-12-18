@@ -53,6 +53,19 @@ test("composer unified metrics capsule collapses groups in priority order as wid
   await expect(trigger.locator(".dsw-metric-speed")).toBeVisible();
 });
 
+test("typing dismisses an open metrics popover without moving focus", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  const editor = page.locator("[data-composer-input]");
+  await editor.fill("检查");
+  await page.locator("[data-composer-metrics] button.pragent-metrics-trigger").hover();
+  const popover = page.getByRole("tooltip").filter({ hasText: "上下文窗口" });
+  await expect(popover).toBeVisible();
+  await page.keyboard.type("abc");
+  await expect(popover).toBeHidden();
+  await expect(editor).toBeFocused();
+  await expect(editor).toHaveText("检查abc");
+});
+
 test("metrics capsule aligns its top edge with neighboring composer controls", async ({ page }) => {
   await page.goto("/?scenario=session");
   const trigger = page.locator("[data-composer-metrics] button.pragent-metrics-trigger");

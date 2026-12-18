@@ -11,17 +11,20 @@ export function advanceSmoothCursor(
   displayedLen: number,
   target: string,
   dtMs: number,
-  carry: number
+  carry: number,
+  quietMs = 0
 ): SmoothStepResult {
+  // 连续输出时维持渐进节奏；停更后逐帧缩短追赶时间，不让末尾几个字拖到下一秒。
+  const timeLeft = 200 - quietMs;
   const remaining = target.length - displayedLen;
-  if (remaining <= 0) {
+  if (remaining <= 0 || timeLeft <= 0) {
     return { nextLen: target.length, nextCarry: 0 };
   }
 
   // Clamp frame delta to avoid huge jumps after tab backgrounding.
   const clampedDt = Math.min(48, Math.max(4, dtMs));
   // Drain burst backlogs smoothly over ~110ms (or ~60ms for very large backlogs).
-  const drainHorizonMs = remaining > 600 ? 60 : 110;
+  const drainHorizonMs = Math.min(remaining > 600 ? 60 : 110, timeLeft);
   const minCharsPerSec = remaining > 120 ? 120 : 48;
   const charsPerSec = Math.max(minCharsPerSec, (remaining * 1000) / drainHorizonMs);
 

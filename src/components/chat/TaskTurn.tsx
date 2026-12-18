@@ -33,6 +33,7 @@ interface TaskTurnProps {
   latestAssistantId?: string;
   running: boolean;
   isLatestTurn?: boolean;
+  onExpandProcess?: () => void;
   /** Leading streaming process parts merged directly into the active turn's trailing process row. */
   liveProcessParts?: readonly (StreamProcessPartLike | undefined)[];
   liveHasActiveThinking?: boolean;
@@ -104,6 +105,7 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
   latestAssistantId,
   running,
   isLatestTurn = false,
+  onExpandProcess,
   liveProcessParts,
   liveHasActiveThinking = false,
   liveThinkingStartedAt,
@@ -329,6 +331,7 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
                 type="button"
                 onClick={() => {
                   markUserLayoutIntent();
+                  if (!open) onExpandProcess?.();
                   setOpen((value) => !value);
                 }}
                 aria-expanded={open}
@@ -401,6 +404,7 @@ function areTaskTurnPropsEqual(prev: TaskTurnProps, next: TaskTurnProps): boolea
   if (
     prev.running !== next.running ||
     prev.isLatestTurn !== next.isLatestTurn ||
+    prev.onExpandProcess !== next.onExpandProcess ||
     Boolean(prev.liveHasActiveThinking) !== Boolean(next.liveHasActiveThinking) ||
     prev.liveThinkingStartedAt !== next.liveThinkingStartedAt ||
     (next.isLatestTurn && prev.latestAssistantId !== next.latestAssistantId) ||

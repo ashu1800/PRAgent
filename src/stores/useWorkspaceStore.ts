@@ -12,7 +12,7 @@ interface WorkspaceStoreState {
   expandedDirs: Record<string, boolean>;
   dirChildrenCache: Record<string, FileTreeNode[]>;
   fileFilter: string;
-  treeSplitPct: number;
+  treeSplitPct: number | null;
   selectedChangeFile: string | null;
   selectedFile: FilePreviewPayload | null;
   selectedFileRange?: FileLineRange;
@@ -26,12 +26,12 @@ interface WorkspaceStoreState {
 
   setCwd: (cwd: string, projectCwd?: string) => Promise<void>;
   refreshTree: () => Promise<void>;
-  expandDir: (relPath: string) => Promise<FileTreeNode[]>;
+  expandDir: (relPath: string) => Promise<void>;
   setDirExpanded: (relPath: string, expanded: boolean) => void;
   setFileFilter: (filter: string) => void;
   setTreeSplitPct: (pct: number) => void;
   setSelectedChangeFile: (path: string | null) => void;
-  openFilePreview: (path: string, range?: FileLineRange, rootCwd?: string) => Promise<"file" | "image" | null>;
+  openFilePreview: (path: string, range?: FileLineRange, rootCwd?: string | Promise<string | null>) => Promise<"file" | "image" | "stale" | null>;
   refreshGitDiff: () => Promise<void>;
 }
 
@@ -39,6 +39,7 @@ let cwdSeq = 0;
 let treeSeq = 0;
 let previewSeq = 0;
 let diffSeq = 0;
+const pendingDirs = new Map<string, Promise<void>>();
 
 export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
   cwd: "",
@@ -47,7 +48,8 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
   expandedDirs: {},
   dirChildrenCache: {},
   fileFilter: "",
-  treeSplitPct: 40,
+  // 首次展示按面板宽度自适应，用户调宽后再沿用指定比例。
+  treeSplitPct: null,
   selectedChangeFile: null,
   selectedFile: null,
   loadingTree: false,
@@ -67,6 +69,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
       return;
     }
     ++cwdSeq;
+    pendingDirs.clear();
     const configCwd = cwd || projectCwd || undefined;
     set({
       cwd,
@@ -108,22 +111,30 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
     try {
       const tree = await api.workspaceListTree(cwd, undefined, 2);
       if (seq !== treeSeq || activeCwdSeq !== cwdSeq || get().cwd !== cwd) return;
-      set({ tree, loadingTree: false });
+      // 新树到达后，展开的目录按需重读；旧响应不能写回同名目录。
+      pendingDirs.clear();
+      set({ tree, dirChildrenCache: {}, loadingTree: false });
     } catch {
       if (seq === treeSeq) set({ loadingTree: false });
     }
   },
 
   async expandDir(relPath) {
-    const cwd = get().cwd;
-    const activeCwdSeq = cwdSeq;
-    if (!cwd) return [];
-    const nodes = await api.workspaceListTree(cwd, relPath, 2);
-    if (activeCwdSeq !== cwdSeq || get().cwd !== cwd) return [];
-    set((s) => ({
-      dirChildrenCache: { ...s.dirChildrenCache, [relPath]: nodes },
-    }));
-    return nodes;
+    const { cwd, dirChildrenCache } = get();
+    if (!cwd || dirChildrenCache[relPath]) return;
+    const pending = pendingDirs.get(relPath);
+    if (pending) return pending;
+
+    const request = api.workspaceListTree(cwd, relPath, 2).then((nodes) => {
+      if (pendingDirs.get(relPath) !== request) return;
+      set((s) => ({ dirChildrenCache: { ...s.dirChildrenCache, [relPath]: nodes } }));
+    }, (error) => {
+      if (pendingDirs.get(relPath) === request) throw error;
+    }).finally(() => {
+      if (pendingDirs.get(relPath) === request) pendingDirs.delete(relPath);
+    });
+    pendingDirs.set(relPath, request);
+    return request;
   },
 
   setDirExpanded(relPath, expanded) {
@@ -146,20 +157,20 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
 
   async openFilePreview(path, range, rootCwd) {
     const workspaceCwd = get().cwd;
-    const previewRoot = rootCwd ?? workspaceCwd;
-    if (!previewRoot) return null;
     const seq = ++previewSeq;
     const activeCwdSeq = cwdSeq;
+    const isCurrent = () => seq === previewSeq && activeCwdSeq === cwdSeq;
     set({ loadingPreview: true });
     try {
-      const payload = await api.workspaceReadFilePreview(previewRoot, path);
-      if (
-        seq !== previewSeq ||
-        activeCwdSeq !== cwdSeq ||
-        (!rootCwd && get().cwd !== workspaceCwd)
-      ) {
+      // 下载目录解析也属于本次预览。过期请求不是读取失败，调用方不应弹窗或再尝试其他路径。
+      const previewRoot = rootCwd === undefined ? workspaceCwd : await rootCwd;
+      if (!isCurrent()) return "stale";
+      if (!previewRoot) {
+        set({ loadingPreview: false });
         return null;
       }
+      const payload = await api.workspaceReadFilePreview(previewRoot, path);
+      if (!isCurrent()) return "stale";
       if (payload.kind === "image" && payload.content) {
         useImagePreviewStore.getState().openGallery([
           {
@@ -171,10 +182,18 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
         set({ loadingPreview: false });
         return "image";
       }
-      set({ selectedFile: payload, selectedFileRange: range, loadingPreview: false });
+      // 筛选只临时展开匹配项。预览成功后记住实际路径，清空筛选或从变更跳转时仍能定位。
+      const relPath = payload.relPath.replace(/\\/g, "/");
+      const expandedDirs = { ...get().expandedDirs };
+      if (previewRoot === workspaceCwd) {
+        const parts = relPath.split("/");
+        for (let i = 1; i < parts.length; i++) expandedDirs[parts.slice(0, i).join("/")] = true;
+      }
+      set({ selectedFile: { ...payload, relPath }, selectedFileRange: range, expandedDirs, loadingPreview: false });
       return "file";
     } catch {
-      if (seq === previewSeq) set({ loadingPreview: false });
+      if (!isCurrent()) return "stale";
+      set({ loadingPreview: false });
       return null;
     }
   },

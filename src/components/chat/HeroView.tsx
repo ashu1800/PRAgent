@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { ChevronDown, FolderClosed, FolderOpen, MessageSquare, Sparkles } from "lucide-react";
 import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
-import { isMotionReduced } from "@/lib/motion";
+import { computeAnchoredMenuStyle, handleMenuKeyDown, openMenuOnArrow } from "@/lib/floatingMenu";
+import { isMotionReduced, watchPixelRatio } from "@/lib/motion";
 import { api } from "@/lib/tauri";
 import {
   buildHeatmapGrid,
@@ -46,9 +48,10 @@ const HEATMAP_CELL_COLORS = [
 const HomeRippleCanvas: React.FC<{ enabled: boolean }> = ({ enabled }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const palettePreset = useAppStore((s) => s.experience.palettePreset);
+  const visible = useAppStore((s) => s.activeMainView === "chat");
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || !visible) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
@@ -57,25 +60,15 @@ const HomeRippleCanvas: React.FC<{ enabled: boolean }> = ({ enabled }) => {
     const rippleCfg = PALETTE_RIPPLE_CONFIG[palettePreset] ?? PALETTE_RIPPLE_CONFIG.claude;
     const pointer = { x: -9999, y: -9999, active: false, lastMoveAt: 0 };
     let rafId = 0;
+    let resizeTimer = 0;
     let width = 0;
     let height = 0;
     let dpr = 1;
-
-    const resize = () => {
-      const parent = canvas.parentElement;
-      if (!parent) return;
-      width = parent.clientWidth;
-      height = parent.clientHeight;
-      dpr = Math.min(2, window.devicePixelRatio || 1);
-      canvas.width = Math.max(1, Math.floor(width * dpr));
-      canvas.height = Math.max(1, Math.floor(height * dpr));
-      canvas.style.width = `${width}px`;
-      canvas.style.height = `${height}px`;
-    };
+    const pixelRatio = () => Math.min(2, window.devicePixelRatio || 1);
 
     const draw = (now: number) => {
       rafId = 0;
-      if (!width || !height) return;
+      if (resizeTimer || document.hidden || !width || !height) return;
 
       const styles = getComputedStyle(document.documentElement);
       const accent = styles.getPropertyValue("--ui-accent").trim() || "#d97757";
@@ -207,41 +200,66 @@ const HomeRippleCanvas: React.FC<{ enabled: boolean }> = ({ enabled }) => {
       }
     };
 
+    // 拖动时由 CSS 拉伸原画面，位图尺寸更新和重绘放在同一帧，避免清空后闪一下。
     const resizeAndDraw = () => {
-      resize();
-      if (!rafId) rafId = window.requestAnimationFrame(draw);
+      resizeTimer = 0;
+      if (document.hidden) return;
+      width = canvas.clientWidth;
+      height = canvas.clientHeight;
+      dpr = pixelRatio();
+      canvas.width = Math.max(1, Math.round(width * dpr));
+      canvas.height = Math.max(1, Math.round(height * dpr));
+      if (rafId) window.cancelAnimationFrame(rafId);
+      draw(performance.now());
+    };
+    const scheduleResize = () => {
+      if (document.hidden) return;
+      const densityChanged = dpr !== pixelRatio();
+      if (!densityChanged && width === canvas.clientWidth && height === canvas.clientHeight) return;
+      window.clearTimeout(resizeTimer);
+      if (densityChanged) resizeAndDraw();
+      else resizeTimer = window.setTimeout(resizeAndDraw, 120);
+    };
+    const onVisibilityChange = () => {
+      pointer.active = false;
+      window.clearTimeout(resizeTimer);
+      window.cancelAnimationFrame(rafId);
+      rafId = 0;
+      if (!document.hidden) resizeAndDraw();
     };
     resizeAndDraw();
     parent?.addEventListener("pointermove", onPointerMove, { passive: true });
     parent?.addEventListener("pointerleave", resetRipple, { passive: true });
-    window.addEventListener("resize", resizeAndDraw);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    const stopWatchingRatio = watchPixelRatio(scheduleResize);
+    window.addEventListener("resize", scheduleResize);
     const appearance = new MutationObserver(resetRipple);
     appearance.observe(document.documentElement, {
       attributes: true,
       attributeFilter: ["data-theme", "data-motion"],
     });
-    const ro =
-      parent && typeof ResizeObserver !== "undefined"
-        ? new ResizeObserver(resizeAndDraw)
-        : null;
-    if (parent && ro) ro.observe(parent);
+    const ro = new ResizeObserver(scheduleResize);
+    ro.observe(canvas);
 
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId);
       parent?.removeEventListener("pointermove", onPointerMove);
       parent?.removeEventListener("pointerleave", resetRipple);
-      window.removeEventListener("resize", resizeAndDraw);
+      window.clearTimeout(resizeTimer);
+      stopWatchingRatio();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("resize", scheduleResize);
       appearance.disconnect();
-      ro?.disconnect();
+      ro.disconnect();
     };
-  }, [enabled, palettePreset]);
+  }, [enabled, palettePreset, visible]);
 
   if (!enabled) return null;
   return (
     <canvas
       ref={canvasRef}
       aria-hidden="true"
-      className="pointer-events-none absolute inset-0 z-0"
+      className="pointer-events-none absolute inset-0 z-0 size-full"
     />
   );
 };
@@ -253,9 +271,6 @@ interface HeroViewProps {
   worktreeUnavailable: boolean;
   sessionCwd?: string;
   worktreeNotice: React.ReactNode;
-  wsMenuOpen: boolean;
-  setWsMenuOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  wsMenuRef: React.RefObject<HTMLDivElement | null>;
   handleOpenFolder: (folder?: string) => void;
 }
 
@@ -266,9 +281,6 @@ export const HeroView: React.FC<HeroViewProps> = ({
   worktreeUnavailable,
   sessionCwd,
   worktreeNotice,
-  wsMenuOpen,
-  setWsMenuOpen,
-  wsMenuRef,
   handleOpenFolder,
 }) => {
   const { locale, t } = useI18n();
@@ -332,56 +344,95 @@ export const HeroView: React.FC<HeroViewProps> = ({
     ? projectCwd.split(/[\\/]/).filter(Boolean).pop() || projectCwd
     : undefined;
 
-  const workspaceMenuDropdown = wsMenuOpen && (
-    <div className="pragent-animate-popover absolute left-0 top-full mt-1.5 max-h-60 w-80 overflow-y-auto rounded-2xl bg-elevated dsw-shadow-popover p-1.5 z-40 text-xs">
-      <button
-        type="button"
-        onClick={() => handleOpenFolder()}
-        className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-accent hover:bg-hover font-medium cursor-pointer"
-      >
-        <FolderOpen className="w-3.5 h-3.5" />
+  const wsTriggerRef = useRef<HTMLButtonElement>(null);
+  const wsMenuRef = useRef<HTMLDivElement>(null);
+  const [wsMenuStyle, setWsMenuStyle] = useState<React.CSSProperties | null>(null);
+  const wsMenuOpen = wsMenuStyle !== null;
+  const positionMenu = () => {
+    const width = Math.min(320, window.innerWidth - 16);
+    const pos = computeAnchoredMenuStyle(wsTriggerRef.current!.getBoundingClientRect(), {
+      menuWidth: width, estimatedHeight: 280, align: "left", gap: 6, minHeight: 0,
+      topInset: document.querySelector("[data-titlebar-chrome]")?.getBoundingClientRect().bottom,
+    });
+    setWsMenuStyle({ ...pos, width, maxHeight: Math.min(280, pos.maxHeight) });
+  };
+  useEffect(() => {
+    if (!wsMenuOpen) return;
+    const closeOutside = (event: Event) => {
+      const target = event.target as Node;
+      if (!wsMenuRef.current?.contains(target) && !wsTriggerRef.current?.contains(target)) setWsMenuStyle(null);
+    };
+    window.addEventListener("resize", positionMenu);
+    document.addEventListener("pointerdown", closeOutside);
+    document.addEventListener("focusin", closeOutside);
+    document.addEventListener("scroll", closeOutside, true);
+    return () => {
+      window.removeEventListener("resize", positionMenu);
+      document.removeEventListener("pointerdown", closeOutside);
+      document.removeEventListener("focusin", closeOutside);
+      document.removeEventListener("scroll", closeOutside, true);
+    };
+  }, [wsMenuOpen]);
+
+  const chooseFolder = (folder?: string) => {
+    setWsMenuStyle(null);
+    wsTriggerRef.current?.focus({ preventScroll: true });
+    handleOpenFolder(folder);
+  };
+  const workspaceMenuDropdown = wsMenuStyle && createPortal(
+    <div
+      ref={wsMenuRef}
+      role="menu"
+      aria-label={t("hero.chooseWorkspace")}
+      style={wsMenuStyle}
+      onKeyDown={(e) => handleMenuKeyDown(e, wsTriggerRef.current!, () => setWsMenuStyle(null))}
+      className="pragent-nav-menu pragent-animate-popover fixed z-[70] overflow-y-auto dsw-shadow-popover"
+    >
+      <button type="button" role="menuitem" autoFocus onClick={() => chooseFolder()} className="font-medium text-accent-ink">
+        <FolderOpen aria-hidden="true" />
         <span>{t("hero.browseFolder")}</span>
       </button>
-      {recentCwds.length > 0 && (
-        <>
-          <div className="my-1 border-t-[0.5px] border-bd-subtle" />
-          <div className="px-2.5 py-1 text-[10px] font-medium text-tx-muted">
-            {t("hero.recent")}
-          </div>
-          {recentCwds.map((rc) => (
-            <button
-              key={rc}
-              type="button"
-              onClick={() => handleOpenFolder(rc)}
-              className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-tx-secondary hover:bg-hover hover:text-tx-primary text-left cursor-pointer"
-            >
-              <FolderOpen className="w-3.5 h-3.5 shrink-0 text-tx-muted" />
-              <span className="truncate font-mono text-[11px]">{rc}</span>
-            </button>
-          ))}
-        </>
-      )}
-    </div>
+      <div role="group" aria-label={t("hero.recent")} className="mt-1 border-t border-bd-subtle pt-1">
+        <div aria-hidden="true" className="px-[10px] py-1 text-[12px] font-medium text-tx-secondary">
+          {t("hero.recent")}
+        </div>
+        {recentCwds.map((rc) => (
+          <button key={rc} type="button" role="menuitem" tabIndex={-1} title={rc} onClick={() => chooseFolder(rc)} className="text-tx-secondary">
+            <FolderOpen aria-hidden="true" />
+            <span className="truncate font-mono text-[12px]">{rc}</span>
+          </button>
+        ))}
+      </div>
+    </div>,
+    document.body
   );
 
   const workspaceTriggerButton = (
-    <div className="relative flex min-w-0 items-center" ref={wsMenuRef}>
+    <div className="relative flex min-w-0 items-center">
       <button
+        ref={wsTriggerRef}
         type="button"
-        onClick={() => (recentCwds.length > 0 ? setWsMenuOpen((v) => !v) : handleOpenFolder())}
-        className={`inline-flex min-w-0 items-center gap-2 h-7 px-2 rounded-lg text-[12.5px] font-medium text-tx-primary transition-colors cursor-pointer ${
+        aria-haspopup={recentCwds.length ? "menu" : undefined}
+        aria-expanded={recentCwds.length ? wsMenuOpen : undefined}
+        onKeyDown={recentCwds.length ? openMenuOnArrow : undefined}
+        onClick={() => {
+          if (!recentCwds.length) handleOpenFolder();
+          else if (wsMenuOpen) setWsMenuStyle(null);
+          else positionMenu();
+        }}
+        className={`inline-flex min-w-0 items-center gap-[8px] min-h-[28px] px-2 rounded-[var(--ui-radius-pill)] text-[13px] font-medium text-tx-primary transition-colors cursor-pointer ${
           wsMenuOpen ? "bg-hover" : "hover:bg-hover"
         }`}
       >
         {wsName ? (
-          <FolderOpen className="w-3.5 h-3.5 text-accent shrink-0" />
+          <FolderOpen className="size-[15px] text-accent-ink shrink-0" strokeWidth={1.65} />
         ) : (
-          <FolderClosed className="w-3.5 h-3.5 text-tx-muted shrink-0" />
+          <FolderClosed className="size-[15px] text-tx-secondary shrink-0" strokeWidth={1.65} />
         )}
         <span className={wsName ? "truncate max-w-[320px]" : "text-tx-tertiary"}>
           {wsName ?? t("hero.chooseWorkspace")}
         </span>
-        <ChevronDown className="w-3 h-3 text-tx-muted shrink-0" />
+        {recentCwds.length > 0 && <ChevronDown className="size-[13px] text-tx-secondary shrink-0" />}
       </button>
       {workspaceMenuDropdown}
     </div>
@@ -408,14 +459,10 @@ export const HeroView: React.FC<HeroViewProps> = ({
 
         <div className="relative z-10 flex flex-1 flex-col overflow-y-auto px-6 py-8">
           <div className="my-auto mx-auto flex w-full max-w-[var(--dsh-composer-card-max-width)] flex-col gap-5">
-            {/* Staggered greeting header */}
             <div className="space-y-1.5">
-              <div
-                className="dsh-hero-enter flex items-center gap-2 text-[12.5px] text-tx-tertiary"
-                style={{ animation: "pragent-fade-in 380ms cubic-bezier(0.22,1,0.36,1)" }}
-              >
+              <div className="flex min-w-0 items-center gap-2 text-[13px] text-tx-secondary">
                 <BrandLogo variant="glyph" size={20} className="text-accent" />
-                <span>{workspaceTriggerButton}</span>
+                {workspaceTriggerButton}
                 {worktreeBranch && !worktreeUnavailable && (
                   <span className="font-mono text-[11px] text-tx-muted">
                     · {worktreeBranch}
@@ -423,11 +470,8 @@ export const HeroView: React.FC<HeroViewProps> = ({
                 )}
               </div>
               <h1
-                className="dsh-hero-enter text-[28px] leading-[36px] font-medium tracking-tight text-tx-primary"
-                style={{
-                  fontFamily: "var(--ui-font-prose)",
-                  animation: "pragent-popover-in 440ms cubic-bezier(0.22,1,0.36,1) 60ms both",
-                }}
+                className="text-[28px] leading-[36px] font-medium tracking-tight text-tx-primary"
+                style={{ fontFamily: "var(--ui-font-prose)" }}
               >
                 {greeting}
               </h1>
@@ -437,10 +481,7 @@ export const HeroView: React.FC<HeroViewProps> = ({
             {worktreeNotice}
 
             {/* 2-column Studio overview cards */}
-            <div
-              className="dsh-hero-enter grid grid-cols-[repeat(auto-fit,minmax(min(100%,370px),1fr))] gap-4"
-              style={{ animation: "pragent-popover-in 480ms cubic-bezier(0.22,1,0.36,1) 140ms both" }}
-            >
+            <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,370px),1fr))] gap-4">
               {/* Activity Heatmap Card */}
               <div className="pragent-hero-card flex flex-col justify-between rounded-[var(--ui-radius-card)] border-[0.5px] border-[var(--ui-border-card)] bg-[var(--ui-bg-card)]/90 p-4 backdrop-blur-xs dsw-shadow-card">
                 <div className="flex items-center justify-between text-[12px] mb-3">
@@ -550,11 +591,8 @@ export const HeroView: React.FC<HeroViewProps> = ({
             </div>
 
             {recentSessions.length > 0 && (
-              <div
-                className="dsh-hero-enter space-y-2"
-                style={{ animation: "pragent-popover-in 520ms cubic-bezier(0.22,1,0.36,1) 200ms both" }}
-              >
-                <div className="px-0.5 text-[11px] font-medium text-tx-muted">
+              <div className="space-y-2">
+                <div className="px-0.5 text-[12px] font-medium text-tx-secondary">
                   {t("hero.recentSessions")}
                 </div>
                 <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,180px),1fr))] gap-3">
@@ -631,14 +669,14 @@ export const HeroView: React.FC<HeroViewProps> = ({
 
       <div className="relative z-10 w-full max-w-[var(--dsh-composer-card-max-width)] min-w-0 flex flex-col gap-3">
         {/* Centered Headline + Responsive Logo */}
-        <div className="flex flex-wrap items-center justify-center gap-3 text-center text-[clamp(24px,2.4vw,34px)] leading-tight font-medium text-tx-primary mb-4">
+        <h1 className="flex flex-wrap items-center justify-center gap-3 text-center text-[clamp(24px,2.4vw,34px)] leading-tight font-medium text-tx-primary mb-4">
           <BrandLogo
             variant="glyph"
             size={36}
             className="text-tx-primary transition-transform duration-200 motion-safe:hover:-rotate-6"
           />
           <span style={{ fontFamily: "var(--ui-font-prose)" }}>{t("hero.headline")}</span>
-        </div>
+        </h1>
 
         {worktreeNotice}
         <QueueBanner />

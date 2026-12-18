@@ -151,12 +151,13 @@ export const Select: React.FC<SelectProps> = ({
       estimatedHeight,
       align: "left",
       gap: 4,
-      minHeight: 96,
+      minHeight: 0,
     });
     // Never wider than the room left of the viewport edge, even when the trigger itself overflows.
     const available = Math.max(0, viewportWidth - anchored.left - 8);
     setPosition({
       ...anchored,
+      maxHeight: Math.min(MENU_MAX_HEIGHT, anchored.maxHeight),
       minWidth: Math.min(rect.width, available),
       maxWidth: Math.min(Math.max(rect.width, Math.min(420, available)), available),
     });
@@ -322,15 +323,16 @@ export const Select: React.FC<SelectProps> = ({
         type="button"
         role="option"
         aria-selected={isSelected}
+        disabled={option.disabled}
         aria-disabled={option.disabled || undefined}
         tabIndex={-1}
         data-value={option.value}
         data-text={option.text}
         onClick={() => choose(option)}
-        className={`flex w-full items-center justify-between gap-3 rounded-[var(--ui-radius-pill)] px-2 py-1.5 text-left text-[12px] transition-colors ${
+        className={`flex min-h-[32px] w-full items-center justify-between gap-3 rounded-[var(--ui-radius-pill)] px-2.5 py-1.5 text-left text-[13px] transition-colors ${
           isSelected
             ? "bg-accent-subtle font-medium text-accent-ink"
-            : "text-tx-primary hover:bg-hover focus-visible:bg-hover"
+            : "text-tx-primary enabled:hover:bg-hover focus-visible:bg-hover"
         } ${
           option.disabled ? "cursor-not-allowed opacity-45" : "cursor-pointer"
         } ${optionClassName}`}
@@ -362,7 +364,7 @@ export const Select: React.FC<SelectProps> = ({
             openMenu();
           }
         }}
-        className={`text-left cursor-pointer disabled:cursor-not-allowed ${className}`}
+        className={`pragent-select-trigger text-left cursor-pointer disabled:cursor-not-allowed ${className}`}
       >
         <span className="flex w-full min-w-0 items-center justify-between gap-2">
           <span
@@ -395,14 +397,15 @@ export const Select: React.FC<SelectProps> = ({
               minWidth: position.minWidth,
               maxWidth: position.maxWidth,
             }}
-            className="pragent-animate-popover fixed z-[115] overflow-y-auto overscroll-contain rounded-[var(--ui-radius-popover)] border border-bd-strong bg-elevated p-1 dsw-shadow-popover"
+            data-side={position.bottom !== undefined ? "above" : "below"}
+            className="pragent-select-menu pragent-animate-popover fixed z-[115] overflow-y-auto overscroll-contain rounded-[var(--ui-radius-popover)] border border-bd-strong bg-elevated p-1 dsw-shadow-popover"
           >
             {entries.map((entry, index) =>
               entry.kind === "option" ? (
                 renderOption(entry.option)
               ) : (
                 <div key={`${entry.label}-${index}`} role="group" aria-label={entry.label}>
-                  <div className="px-2 pb-1 pt-1.5 text-[10.5px] font-medium text-tx-tertiary select-none">
+                  <div className="px-2.5 pb-1 pt-1.5 text-[12px] font-medium text-tx-secondary select-none">
                     {entry.label}
                   </div>
                   {entry.options.map(renderOption)}

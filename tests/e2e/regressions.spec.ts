@@ -41,6 +41,31 @@ async function waitForRunsToFinish(page: Page) {
   await expect.poll(async () => (await probe(page)).activeRuns, { timeout: 20_000 }).toBe(0);
 }
 
+test("desktop zoom keeps a pinned chat at the tail but preserves a reader's position", async ({ page }) => {
+  await open(page, "scenario=long&theme=dark");
+  await expect.poll(() => distanceFromBottom(page)).toBeLessThan(4);
+  const scroller = page.locator(".pragent-chat-scroll");
+  // WebView2 缩放时可能在 ResizeObserver 之前发送一次亚像素滚动通知。
+  const shrink = (ctrlWheel: boolean) => scroller.evaluate(async (el, wheel) => {
+    if (wheel) el.dispatchEvent(new WheelEvent("wheel", { bubbles: true, ctrlKey: true, deltaY: -120 }));
+    const before = el.clientHeight;
+    el.style.flex = `0 0 ${before - 120}px`;
+    if (!wheel) el.dispatchEvent(new Event("scroll"));
+    await new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+    return before - el.clientHeight;
+  }, ctrlWheel);
+  for (const ctrlWheel of [false, true]) {
+    expect(await shrink(ctrlWheel)).toBe(120);
+    await expect.poll(() => distanceFromBottom(page)).toBeLessThan(4);
+    await expect(page.getByRole("button", { name: "回到底部" })).toBeHidden();
+  }
+  await scroller.evaluate((el) => { el.scrollTop -= 1300; });
+  await expect(page.getByRole("button", { name: "回到底部" })).toBeVisible();
+  const { scrollTop } = await scrollMetrics(page);
+  expect(await shrink(false)).toBe(120);
+  expect((await scrollMetrics(page)).scrollTop).toBe(scrollTop);
+  expect(await distanceFromBottom(page)).toBeGreaterThan(1300);
+});
 
 test("chat stays pinned to the bottom while a reply streams", async ({ page }) => {
   await open(page, "scenario=long&theme=dark&speed=slow");
@@ -844,6 +869,89 @@ async function holdNextIpcResponse(page: Page, command: string) {
   };
 }
 
+test("a late file link does not interrupt the next workspace", async ({ page }) => {
+  await open(page, "scenario=session&lineLinks");
+  await page.keyboard.press("Control+o");
+  const preview = await holdNextIpcResponse(page, "workspace_read_file_preview");
+  await page.getByRole("link", { name: "查看第 2–3 行" }).click();
+  await preview.waitForCapture();
+  const sidebar = page.locator("aside").first();
+  const workspace = sidebar.getByRole("button", { name: /another-repo/ }).first();
+  if (await workspace.getAttribute("aria-expanded") === "false") await workspace.click();
+  await sidebar.getByRole("button", { name: "排查终端乱码" }).click();
+  await expect(page.getByText("这是「排查终端乱码」的会话内容。")).toBeVisible();
+  await composer(page).fill("继续在这个项目里工作");
+  await preview.release();
+  await expect(page.locator('[aria-modal="true"]')).toHaveCount(0);
+  await expect(page.locator("#main-tab-chat")).toHaveAttribute("aria-selected", "true");
+  await expect(composer(page)).toBeFocused();
+  await expect(composer(page)).toHaveText("继续在这个项目里工作");
+});
+
+test("a late Downloads lookup cannot start a preview in the next workspace", async ({ page }) => {
+  await open(page, "scenario=session&downloadsLink");
+  const lookup = await holdNextIpcResponse(page, "plugin:path|resolve_directory");
+  await page.locator("button.pragent-file-chip-clickable").filter({ hasText: ".txt" }).click();
+  await lookup.waitForCapture();
+  const attempts = await callCount(page, "workspace_read_file_preview");
+  const sidebar = page.locator("aside").first();
+  await sidebar.getByRole("button", { name: /another-repo/ }).first().click();
+  await sidebar.getByRole("button", { name: "排查终端乱码" }).click();
+  await expect(page.getByText("这是「排查终端乱码」的会话内容。")).toBeVisible();
+  await lookup.release();
+  expect(await callCount(page, "workspace_read_file_preview")).toBe(attempts);
+  await expect(page.locator('[aria-modal="true"]')).toHaveCount(0);
+  await expect(page.locator("#main-tab-chat")).toHaveAttribute("aria-selected", "true");
+});
+
+test("a failed file link still reports the error and can be retried", async ({ page }) => {
+  await open(page, "scenario=session&lineLinks");
+  await page.keyboard.press("Control+o");
+  await page.evaluate(() => {
+    const ipc = (window as unknown as {
+      __TAURI_INTERNALS__: { invoke: (cmd: string, ...args: unknown[]) => Promise<unknown> };
+    }).__TAURI_INTERNALS__;
+    const invoke = ipc.invoke;
+    ipc.invoke = async (cmd, ...args) => {
+      if (cmd !== "workspace_read_file_preview") return invoke.call(ipc, cmd, ...args);
+      ipc.invoke = invoke;
+      throw new Error("暂时无法读取");
+    };
+  });
+  const link = page.getByRole("link", { name: "查看第 2–3 行" });
+  await link.click();
+  const dialog = page.getByRole("alertdialog");
+  await expect(dialog).toContainText("无法打开文件：src/lib/format.ts");
+  await dialog.getByRole("button", { name: "确定" }).click();
+  await link.click();
+  await expect(page.locator('#main-view-files mark[data-source-line="2"]')).toBeInViewport();
+});
+
+test("message search keeps its feedback in place from loading to no matches", async ({ page }) => {
+  await open(page, "scenario=session");
+  await composer(page).fill("/resume");
+  await composer(page).press("Control+Enter");
+  const sidebar = page.getByRole("complementary").first();
+  const input = sidebar.getByRole("textbox", { name: "搜索工作区或会话..." });
+  const search = sidebar.getByRole("button", { name: "搜索消息正文" });
+  await input.fill("not-a-present-message");
+  await expect(sidebar.getByText("没有匹配的工作区或会话")).toBeVisible();
+  const request = await holdNextIpcResponse(page, "session_search");
+  await input.press("Enter");
+  await request.waitForCapture();
+  const results = sidebar.getByRole("region", { name: "搜索消息正文" });
+  await expect(search).toBeDisabled();
+  await expect(results.getByRole("status")).toHaveText("正在搜索消息…");
+  await input.press("Enter");
+  expect(await callCount(page, "session_search")).toBe(1);
+  const loadingBox = await results.boundingBox();
+  await request.release();
+  await expect(results.getByRole("status")).toHaveText("未找到匹配的消息");
+  await expect(search).toBeEnabled();
+  expect(await results.boundingBox()).toEqual(loadingBox);
+  await expect(sidebar.getByText("暂无工作区，点击右上角添加")).toHaveCount(0);
+});
+
 async function holdCompletedTurnReload(page: Page, prompt: string) {
   await open(page, "scenario=session");
   const reload = await holdNextIpcResponse(page, "session_load");
@@ -1000,6 +1108,87 @@ test("turn jump from bottom reaches an already-rendered earlier turn and stays t
   await page.waitForTimeout(600);
   await expect(target).toBeInViewport();
   expect(await distanceFromBottom(page)).toBeGreaterThan(200);
+});
+
+test("plain typing in a long chat avoids page scans and keeps the caret at the text edge", async ({ page }) => {
+  await open(page, "scenario=long&theme=dark");
+  await expect.poll(() => distanceFromBottom(page)).toBeLessThan(4);
+  const input = composer(page);
+  await input.fill("继续");
+  const before = (await probe(page)).turnRenders?.lu120 ?? 0;
+  expect(before).toBeGreaterThan(0);
+
+  // 测工作量而非毫秒数，避免机器负载影响断言。只统计编辑器内的选区和弹窗查询。
+  const monitor = await input.evaluateHandle((editor) => {
+    const query = document.querySelector;
+    const clone = Range.prototype.cloneContents;
+    const counts = { modalScans: 0, selectionCopies: 0 };
+    document.querySelector = function (selector: string) {
+      if (selector.includes("aria-modal")) counts.modalScans++;
+      return query.call(document, selector);
+    } as typeof document.querySelector;
+    Range.prototype.cloneContents = function () {
+      if (editor.contains(this.commonAncestorContainer)) counts.selectionCopies++;
+      return clone.call(this);
+    };
+    let firstFrame: Promise<number>;
+    const measure = () => {
+      firstFrame = new Promise<number>((resolve) => requestAnimationFrame(() => {
+        const edge = getSelection()!.getRangeAt(0).getBoundingClientRect().left;
+        const caret = document.querySelector(".dsh-smooth-caret")!.getBoundingClientRect().left;
+        resolve(Math.abs(edge - caret));
+      }));
+    };
+    editor.addEventListener("input", measure);
+    return async () => {
+      editor.removeEventListener("input", measure);
+      document.querySelector = query;
+      Range.prototype.cloneContents = clone;
+      return { counts, delta: await firstFrame };
+    };
+  });
+  await page.keyboard.type("typing");
+  const { counts, delta } = await monitor.evaluate((stop) => stop());
+  expect(counts).toEqual({ modalScans: 0, selectionCopies: 0 });
+  expect(delta).toBeLessThan(1);
+  expect((await probe(page)).turnRenders?.lu120).toBe(before);
+  await expect(input).toHaveText("继续typing");
+  await input.press("ArrowUp");
+  await expect(input).not.toHaveText("继续typing");
+  await input.press("ArrowDown");
+  await expect(input).toHaveText("继续typing");
+});
+
+test("IME composition keeps the unsent draft intact during a long streaming reply", async ({ page }) => {
+  await open(page, "scenario=long&speed=slow");
+  const input = composer(page);
+  await input.fill("请继续");
+  await input.press("Enter");
+  await expect.poll(async () => (await probe(page)).activeRuns).toBe(1);
+  await expect(input).toHaveText("");
+  await page.waitForFunction(
+    () => document.querySelector("[data-stream-answer]")?.textContent?.includes("收到"),
+    undefined,
+    { timeout: 25_000 }
+  );
+  await input.pressSequentially("check:");
+  const cdp = await page.context().newCDPSession(page);
+  for (const text of ["n", "ni", "nihao"]) {
+    await cdp.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
+    await expect(input).toHaveText(`check:${text}`);
+  }
+  await input.dispatchEvent("keydown", { key: "Enter", isComposing: true, bubbles: true, cancelable: true });
+  await cdp.send("Input.insertText", { text: "你好" });
+  await page.keyboard.type("abc");
+  await expect(input).toHaveText("check:你好abc");
+  await expect(input).toBeFocused();
+  expect((await probe(page)).activeRuns).toBe(1);
+  expect(await callCount(page, "agent_prompt")).toBe(1);
+  await expect.poll(() => page.evaluate(() =>
+    localStorage.getItem("pragent-drafts-v1")?.includes("check:你好abc")
+  )).toBe(true);
+  await waitForRunsToFinish(page);
+  await expect(input).toHaveText("check:你好abc");
 });
 
 test("historical turns do not re-render while a reply streams", async ({ page }) => {
@@ -1463,14 +1652,22 @@ test("in-app prompt and confirm dialogs replace native window.prompt/confirm", a
   await promptInput.press("Enter");
 
   await expect(promptDialog).toBeHidden();
-  await expect(page.locator("button", { hasText: "自定义名称会话" }).first()).toBeVisible();
+  const titlebar = page.locator("[data-titlebar-chrome]");
+  const renamed = titlebar.getByRole("tab", { name: "自定义名称会话", exact: true, selected: true });
+  await expect(renamed).toBeVisible();
+  await expect(renamed).toHaveText("自定义名称会话");
 
-  await page.locator("button", { hasText: "自定义名称会话" }).first().click();
-  await page.getByRole("menuitem", { name: /删除会话|Delete/i }).click();
+  const menuButton = titlebar.getByRole("button", { name: "会话菜单", exact: true });
+  await menuButton.click();
+  await titlebar.getByRole("menuitem", { name: /删除会话|Delete/i }).click();
   const confirmDialog = page.getByRole("alertdialog", { name: /删除会话|Delete session/i });
   await expect(confirmDialog).toBeVisible();
+  await expect(confirmDialog.getByRole("button", { name: "取消" })).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(confirmDialog).toBeHidden();
+  await expect(menuButton).toBeFocused();
+  await page.keyboard.press("Control+k");
+  await expect(page.getByRole("dialog", { name: "命令面板" })).toBeVisible();
   expect(nativeDialogFired).toBe(false);
 });
 
@@ -2374,6 +2571,25 @@ test("frameless titlebar drags from empty space while controls and popovers stay
   await expect(titlebar).toHaveCSS("app-region", "drag");
 });
 
+test("titlebar dragging stays disabled until the last nested dialog closes", async ({ page }) => {
+  await open(page, "scenario=session&theme=light");
+  const titlebar = page.locator("[data-titlebar-chrome]");
+  await page.keyboard.press("Control+Comma");
+  const settings = page.getByRole("dialog", { name: "设置", exact: true });
+  await settings.getByRole("button", { name: "模型", exact: true }).click();
+  await settings.getByRole("button", { name: "编辑", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "编辑提供商 Mock", exact: true });
+  await expect(editor).toBeVisible();
+  await expect(titlebar).toHaveCSS("app-region", "no-drag");
+  await editor.getByRole("button", { name: "关闭", exact: true }).click();
+  await expect(editor).toBeHidden();
+  await expect(settings).toBeVisible();
+  await expect(titlebar).toHaveCSS("app-region", "no-drag");
+  await page.keyboard.press("Escape");
+  await expect(settings).toBeHidden();
+  await expect(titlebar).toHaveCSS("app-region", "drag");
+});
+
 test("progress rules opens as a built-in plugin page from its plugin card", async ({ page }) => {
   await open(page, "scenario=session&theme=dark");
   await page.keyboard.press("Control+Comma");
@@ -2465,7 +2681,14 @@ test("a running session stays visible in its workspace after the first prompt", 
   // The running session must still be listed under its own workspace, with a spinner.
   const runningRow = sidebar.getByRole("button", { name: /运行中的新会话必须留在工作区里/ });
   await expect(runningRow).toBeVisible();
-  await expect(runningRow.locator("svg.animate-spin")).toBeVisible();
+  const indicator = runningRow.getByRole("img", { name: "运行中", exact: true });
+  const ring = indicator.locator(".pragent-running-orb-ring");
+  await expect(indicator).toBeVisible();
+  await expect(ring).toBeVisible();
+  await expect(ring).toHaveCSS("animation-name", "pragent-orb-spin");
+  await page.evaluate(() => document.documentElement.setAttribute("data-motion", "reduced"));
+  await expect(ring).toHaveCSS("animation-name", "none");
+  await expect(ring).toBeVisible();
 });
 
 test("streaming thinking block keeps clearance above StickyRunningStatus and composer even after switching from a scrolled-up session", async ({

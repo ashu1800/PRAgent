@@ -1,8 +1,21 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
+
+let modalDepth = 0;
 
 /** Keeps keyboard focus inside a modal while it is open. */
 export function useFocusTrap<T extends HTMLElement>(active: boolean) {
   const ref = useRef<T>(null);
+
+  // 只在首层打开和末层关闭时切换标题栏拖动，避免用 body:has() 追踪整段聊天。
+  useLayoutEffect(() => {
+    if (!active || !ref.current) return;
+    modalDepth += 1;
+    if (modalDepth === 1) document.body.setAttribute("data-modal-open", "");
+    return () => {
+      modalDepth -= 1;
+      if (modalDepth === 0) document.body.removeAttribute("data-modal-open");
+    };
+  }, [active]);
 
   useEffect(() => {
     if (!active) return;

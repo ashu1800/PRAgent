@@ -77,19 +77,8 @@ export const AppShell: React.FC = () => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       const appState = useAppStore.getState();
-      const sessState = useSessionStore.getState();
-      const cfgBundle = useConfigStore.getState().bundle;
-      const cwd = useWorkspaceStore.getState().projectCwd;
       const targetEl = e.target as HTMLElement | null;
       const inTerminal = Boolean(targetEl?.closest(".xterm"));
-      const hasModal = Boolean(
-        appState.settingsOpen ||
-          appState.treeModalOpen ||
-          appState.commandPaletteOpen ||
-          appState.shortcutsOpen ||
-          appState.sessionSettingsOpen ||
-          document.querySelector('[aria-modal="true"]')
-      );
       const inEditable = Boolean(
         targetEl?.closest("input, textarea, select, [contenteditable='true']")
       );
@@ -136,7 +125,17 @@ export const AppShell: React.FC = () => {
         }
       }
 
-      if (inEditable && !targetEl?.closest("[data-composer-input]")) return;
+      if (inEditable && !inComposerInput) return;
+
+      // 先让编辑器处理普通按键，避免每输入一个字都在整页历史中查找弹窗。
+      const hasModal = Boolean(
+        appState.settingsOpen ||
+          appState.treeModalOpen ||
+          appState.commandPaletteOpen ||
+          appState.shortcutsOpen ||
+          appState.sessionSettingsOpen ||
+          document.querySelector('[aria-modal="true"]')
+      );
 
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
         if (hasModal && !appState.commandPaletteOpen) return;
@@ -154,6 +153,9 @@ export const AppShell: React.FC = () => {
 
       if (hasModal) return;
 
+      const sessState = useSessionStore.getState();
+      const cfgBundle = useConfigStore.getState().bundle;
+      const cwd = useWorkspaceStore.getState().projectCwd;
       const cycleModel = async (delta: 1 | -1) => {
         if (!cfgBundle) return;
         const allConfigured = cfgBundle.resolvedProviders.flatMap((p) => p.models);

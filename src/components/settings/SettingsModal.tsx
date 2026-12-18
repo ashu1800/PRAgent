@@ -528,8 +528,8 @@ export const SettingsModal: React.FC = () => {
       >
         {/* Left Navigation Sidebar */}
         <aside className="pragent-settings-side flex min-h-0 shrink-0 select-none flex-col bg-sidebar">
-          <div className="pragent-settings-search flex h-[36px] shrink-0 items-center gap-[8px] rounded-[10px] border border-bd-strong bg-canvas px-[10px] transition-colors focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/15">
-            <Search className="size-[15px] shrink-0 text-tx-secondary" strokeWidth={1.5} />
+          <div className="pragent-settings-search pragent-search-field shrink-0">
+            <Search aria-hidden="true" />
             <input
               ref={searchRef}
               type="text"
@@ -543,7 +543,6 @@ export const SettingsModal: React.FC = () => {
                 }
               }}
               placeholder={t("settings.searchPlaceholder")}
-              className="min-w-0 flex-1 bg-transparent text-[13px] text-tx-primary placeholder:text-tx-secondary focus:outline-none"
             />
             {navSearch && (
               <button
@@ -553,7 +552,7 @@ export const SettingsModal: React.FC = () => {
                   searchRef.current?.focus();
                 }}
                 aria-label={t("settings.clearSearch")}
-                className="-mr-[5px] grid size-[24px] shrink-0 cursor-pointer place-items-center rounded-md text-tx-secondary hover:bg-hover hover:text-tx-primary"
+                className="pragent-dismiss"
               >
                 <X className="size-[14px]" />
               </button>

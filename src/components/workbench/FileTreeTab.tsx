@@ -28,6 +28,7 @@ import { FileTypeIcon } from "@/components/ui/FileTypeIcon";
 import { Tooltip } from "@/components/ui/Tooltip";
 import type { FileTreeNode } from "@/types/ipc";
 import { SourceNavigation } from "./SourceNavigation";
+import { WorkbenchPath } from "./WorkbenchPath";
 
 function filterTreeNodes(
   nodes: FileTreeNode[],
@@ -81,6 +82,7 @@ export const FileTreeTab: React.FC = () => {
   const [navigationKey, setNavigationKey] = useState<string>();
   const [directoryOpen, setDirectoryOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
+  const filterRef = useRef<HTMLInputElement>(null);
   const splitCleanupRef = useRef<(() => void) | null>(null);
   const { t } = useI18n();
 
@@ -91,6 +93,8 @@ export const FileTreeTab: React.FC = () => {
   const canNavigate = selectedFile?.kind === "text" && /\.(rs|go|pyi?)$/.test(selectedFile.relPath) && Boolean(selectedFile.revision);
   const fileKey = JSON.stringify([cwd, selectedFile?.relPath, selectedFile?.revision]);
   const navigationOpen = canNavigate && navigationKey === fileKey;
+  const previewPath = selectedFile?.relPath ?? "";
+  const codePreview = selectedFile?.kind === "text" && !navigationOpen && (!isMarkdown || !renderMarkdown || Boolean(range));
   const highlightKey = `${fileKey}:${resolvedTheme}:${palettePreset}`;
   const highlightHtml = highlightState?.key === highlightKey ? highlightState.html : null;
 
@@ -156,6 +160,8 @@ export const FileTreeTab: React.FC = () => {
     splitCleanupRef.current?.();
     const rect = containerRef.current.getBoundingClientRect();
     if (rect.width <= 0) return;
+    const handle = e.currentTarget;
+    handle.dataset.dragging = "true";
     const prevCursor = document.body.style.cursor;
     const prevSelect = document.body.style.userSelect;
     document.body.style.cursor = "col-resize";
@@ -166,6 +172,8 @@ export const FileTreeTab: React.FC = () => {
       setTreeSplitPct(pct);
     };
     const cleanup = () => {
+      delete handle.dataset.dragging;
+      window.removeEventListener("blur", cleanup);
       document.body.style.cursor = prevCursor;
       document.body.style.userSelect = prevSelect;
       window.removeEventListener("pointermove", onMove);
@@ -174,6 +182,7 @@ export const FileTreeTab: React.FC = () => {
       splitCleanupRef.current = null;
     };
     splitCleanupRef.current = cleanup;
+    window.addEventListener("blur", cleanup);
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", cleanup);
     window.addEventListener("pointercancel", cleanup);
@@ -192,50 +201,51 @@ export const FileTreeTab: React.FC = () => {
       {/* File tree */}
       <div
         data-testid="files-tree-pane"
-        style={selectedFile ? { width: `${treeSplitPct}%` } : undefined}
-        className={`flex h-full min-w-[180px] shrink-0 flex-col border-r-[0.5px] border-bd-divider ${
-          selectedFile ? "" : "w-[264px]"
-        }`}
+        style={treeSplitPct === null ? undefined : { width: `${treeSplitPct}%` }}
+        className="pragent-files-sidebar flex h-full min-w-[180px] shrink-0 flex-col"
       >
-        <div className="flex items-center justify-between gap-1.5 px-3 py-1.5 border-b border-bd-subtle/60 text-[11px] text-tx-muted">
-          <span className="truncate font-mono">{cwd}</span>
+        <div className="pragent-wb-bar">
+          <WorkbenchPath path={cwd} />
           <Tooltip content={t("files.refresh")}>
             <button
               type="button"
               onClick={refreshTree}
-              className="p-1 rounded hover:bg-hover hover:text-tx-primary cursor-pointer"
+              className="pragent-wb-icon"
               aria-label={t("files.refresh")}
             >
-              <RefreshCw className={`w-3 h-3 ${loadingTree ? "animate-spin" : ""}`} />
+              <RefreshCw className={`size-[15px] ${loadingTree ? "animate-spin" : ""}`} />
             </button>
           </Tooltip>
         </div>
-        <div className="px-2 py-1 border-b border-bd-subtle/50">
-          <div className="flex h-6 items-center gap-1.5 rounded-md border border-bd-subtle bg-surface/80 px-2 focus-within:border-bd-focus">
-            <Search className="w-3 h-3 shrink-0 text-tx-muted" />
+        <div className="px-[10px] pt-[10px] pb-[6px]">
+          <div className="pragent-search-field">
+            <Search aria-hidden="true" />
             <input
+              ref={filterRef}
               type="text"
               value={fileFilter}
               onChange={(e) => setFileFilter(e.target.value)}
               placeholder={t("files.filterPlaceholder")}
               aria-label={t("files.filterPlaceholder")}
-              className="w-full min-w-0 bg-transparent text-[11px] text-tx-primary placeholder:text-tx-muted focus:outline-none"
             />
             {fileFilter && (
               <button
                 type="button"
-                onClick={() => setFileFilter("")}
+                onClick={() => {
+                  setFileFilter("");
+                  filterRef.current?.focus();
+                }}
                 aria-label={t("settings.clearSearch")}
-                className="text-tx-muted hover:text-tx-primary cursor-pointer"
+                className="pragent-dismiss"
               >
-                <X className="w-3 h-3" />
+                <X className="size-[14px]" />
               </button>
             )}
           </div>
         </div>
-        <div className="flex-1 overflow-y-auto p-1.5">
+        <div className="min-h-0 flex-1 overflow-y-auto px-[8px] pt-1 pb-3">
           {filteredTree.length === 0 && fileFilter.trim() ? (
-            <div className="px-2 py-4 text-center text-[11px] text-tx-muted">
+            <div className="px-2 py-4 text-center text-[12px] text-tx-secondary">
               {t("files.filterEmpty")}
             </div>
           ) : (
@@ -260,26 +270,25 @@ export const FileTreeTab: React.FC = () => {
           role="separator"
           aria-orientation="vertical"
           title={t("files.resizeSplitTip")}
+          aria-label={t("files.resizeSplitTip")}
           onPointerDown={onSplitPointerDown}
-          onDoubleClick={() => setTreeSplitPct(treeSplitPct < 30 ? 45 : 22)}
-          className="group relative w-1.5 shrink-0 cursor-col-resize border-x-[0.5px] border-bd-divider bg-surface/40 transition-colors hover:bg-accent/15 touch-none"
+          onDoubleClick={() => setTreeSplitPct((treeSplitPct ?? 26) < 30 ? 45 : 22)}
+          className="pragent-file-split relative z-[1] flex shrink-0 cursor-col-resize touch-none items-center justify-center"
         >
-          <div className="my-auto ml-[2px] h-9 w-[1.5px] rounded-full bg-bd-strong/70 group-hover:bg-accent transition-colors" />
+          <div className="h-[40px] w-[3px] rounded-full bg-bd-strong transition-colors" />
         </div>
       )}
 
       {/* File preview / Empty workspace overview */}
       {selectedFile ? (
         <div data-testid="files-preview-pane" className={`pragent-file-preview-pane flex min-h-0 min-w-0 flex-1 flex-col ${isMarkdown && renderMarkdown && !range ? "bg-canvas" : "bg-code"}`}>
-          <div className="flex items-center justify-between gap-2 border-b-[0.5px] border-bd-divider bg-surface/75 px-3 py-1.5 text-[11px]">
-            <span className="font-mono text-tx-primary truncate flex-1">
-              {selectedFile.relPath}
-            </span>
-            <div className="flex items-center gap-1 shrink-0">
-              <button type="button" className="pragent-file-directory-toggle rounded p-1 text-tx-secondary hover:bg-hover" aria-label={t("files.directory")} aria-expanded={directoryOpen} onClick={() => setDirectoryOpen((open) => !open)}>
-                 <FolderTree aria-hidden="true" className="size-3.5" />
-               </button>
-               {gitDiff?.files.some((file) => file.path.replace(/\\/g, "/").toLowerCase() === selectedFile.relPath.replace(/\\/g, "/").toLowerCase()) && (
+          <div className="pragent-wb-bar">
+            <WorkbenchPath path={previewPath} />
+            <div className="flex shrink-0 items-center gap-[2px]">
+              <button type="button" className="pragent-wb-icon pragent-file-directory-toggle" aria-label={t("files.directory")} aria-expanded={directoryOpen} onClick={() => setDirectoryOpen((open) => !open)}>
+                <FolderTree aria-hidden="true" className="size-3.5" />
+              </button>
+              {gitDiff?.files.some((file) => file.path.replace(/\\/g, "/").toLowerCase() === selectedFile.relPath.replace(/\\/g, "/").toLowerCase()) && (
                 <Tooltip content={t("files.openInChanges")}>
                   <button
                     type="button"
@@ -288,7 +297,7 @@ export const FileTreeTab: React.FC = () => {
                       setSelectedChangeFile(selectedFile.relPath);
                       setActiveMainView("changes");
                     }}
-                    className="rounded p-1 text-tx-secondary hover:bg-hover hover:text-accent focus-visible:ring-1 focus-visible:ring-accent cursor-pointer"
+                    className="pragent-wb-icon"
                   >
                     <FileDiff aria-hidden="true" className="size-3.5" />
                   </button>
@@ -298,7 +307,7 @@ export const FileTreeTab: React.FC = () => {
                 <Tooltip content={t("navigation.title")}>
                   <button type="button" aria-label={t("navigation.title")} aria-pressed={navigationOpen}
                     onClick={() => setNavigationKey(navigationOpen ? undefined : fileKey)}
-                    className={`rounded p-1 hover:bg-hover focus-visible:ring-1 focus-visible:ring-accent cursor-pointer ${navigationOpen ? "bg-active text-accent" : "text-tx-secondary"}`}>
+                    className="pragent-wb-icon">
                     <Waypoints aria-hidden="true" className="size-3.5" />
                   </button>
                 </Tooltip>
@@ -308,7 +317,7 @@ export const FileTreeTab: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setRenderMarkdown((v) => !v)}
-                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-tx-secondary hover:text-tx-primary hover:bg-hover cursor-pointer"
+                    className="pragent-wb-icon"
                     aria-label={renderMarkdown ? t("files.viewSource") : t("files.previewMd")}
                   >
                     {renderMarkdown ? (
@@ -323,7 +332,7 @@ export const FileTreeTab: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => quotePathToComposer(selectedFile.relPath, range)}
-                  className="p-1 rounded text-tx-muted hover:text-accent hover:bg-hover cursor-pointer"
+                  className="pragent-wb-icon"
                   aria-label={t("files.quoteToChat")}
                 >
                   <AtSign className="w-3 h-3" />
@@ -335,7 +344,7 @@ export const FileTreeTab: React.FC = () => {
                   onClick={() => {
                     void safeCopyText(selectedFile.relPath);
                   }}
-                  className="p-1 rounded text-tx-muted hover:text-tx-primary hover:bg-hover cursor-pointer"
+                  className="pragent-wb-icon"
                   aria-label={t("files.copyPath")}
                 >
                   <Copy className="w-3 h-3" />
@@ -344,7 +353,12 @@ export const FileTreeTab: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex-1 overflow-auto p-3">
+          <div
+            className={`min-h-0 flex-1 overflow-auto ${codePreview && !loadingPreview ? "pragent-file-code" : "p-4"}`}
+            tabIndex={codePreview ? 0 : undefined}
+            role={codePreview ? "region" : undefined}
+            aria-label={codePreview ? previewPath : undefined}
+          >
             {loadingPreview ? (
               <div className="text-xs text-tx-muted">{t("files.loading")}</div>
             ) : navigationOpen && selectedFile.revision ? (
@@ -366,12 +380,12 @@ export const FileTreeTab: React.FC = () => {
             ) : highlightHtml ? (
               <div
                 data-line-numbers="true"
-                className="pragent-code-lines text-[11px] leading-5 [&_code]:font-mono"
+                className="pragent-code-lines"
                 dangerouslySetInnerHTML={{ __html: highlightHtml }}
               />
             ) : (
-              <div data-line-numbers="true" className="pragent-code-lines text-[11px] leading-5">
-                <pre className="font-mono text-[11px] leading-5 text-tx-primary whitespace-pre">
+              <div data-line-numbers="true" className="pragent-code-lines">
+                <pre className="text-tx-primary">
                   <code>
                     {(selectedFile.content || "").split("\n").map((line, i, arr) => (
                       <React.Fragment key={i}>
@@ -386,23 +400,23 @@ export const FileTreeTab: React.FC = () => {
           </div>
         </div>
       ) : (
-        <div className="pragent-file-overview flex flex-1 min-w-0 items-center justify-center bg-canvas px-8">
-          <div className="w-full max-w-[380px] space-y-5">
-            <div className="space-y-2">
-              <div className="inline-flex h-10 w-10 items-center justify-center rounded-xl border-[0.5px] border-bd-subtle bg-surface text-accent">
-                <FolderTree className="h-4 w-4" strokeWidth={1.65} aria-hidden="true" />
+        <div className="pragent-file-overview flex min-w-0 flex-1 overflow-y-auto bg-canvas px-8 py-5">
+          <div className="m-auto w-full max-w-[404px] space-y-5">
+            <div className="grid min-w-0 grid-cols-[44px_minmax(0,1fr)] items-center gap-x-3 gap-y-1">
+              <div className="row-span-2 inline-flex size-[44px] items-center justify-center rounded-xl border border-bd-subtle bg-surface text-accent-ink">
+                <FolderTree className="size-[22px]" strokeWidth={1.65} aria-hidden="true" />
               </div>
-              <div className="text-[16px] font-semibold tracking-tight text-tx-primary">
+              <div className="truncate text-[18px] font-semibold leading-[22px] text-tx-primary" title={workspaceName}>
                 {workspaceName}
               </div>
-              <div className="truncate font-mono text-[11px] text-tx-muted" title={cwd}>
+              <div className="truncate font-mono text-[12px] text-tx-secondary" title={cwd}>
                 {cwd}
               </div>
-              <p className="text-[12.5px] leading-relaxed text-tx-secondary">
+              <p className="col-span-full mt-3 text-[13px] leading-relaxed text-tx-secondary">
                 {t("files.overview.hint")}
               </p>
             </div>
-            <div className="grid grid-cols-3 divide-x divide-bd-divider rounded-xl border-[0.5px] border-bd-subtle bg-surface/65 py-3">
+            <div className="grid grid-cols-3 divide-x divide-bd-subtle border-y border-bd-subtle py-4">
               <div className="px-3 text-center">
                 <div className="font-mono text-[15px] font-semibold tabular-nums text-tx-primary">
                   {topDirCount}
@@ -416,7 +430,7 @@ export const FileTreeTab: React.FC = () => {
                 <div className="mt-0.5 text-[11px] text-tx-muted">{t("files.overview.files")}</div>
               </div>
               <div className="px-3 text-center">
-                <div className={`font-mono text-[15px] font-semibold tabular-nums ${pendingChangeCount > 0 ? "text-accent" : "text-tx-primary"}`}>
+                <div className={`font-mono text-[15px] font-semibold tabular-nums ${pendingChangeCount > 0 ? "text-accent-ink" : "text-tx-primary"}`}>
                   {pendingChangeCount}
                 </div>
                 <div className="mt-0.5 text-[11px] text-tx-muted">{t("files.overview.changes")}</div>
@@ -426,7 +440,7 @@ export const FileTreeTab: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setActiveMainView("changes")}
-                className="inline-flex items-center gap-1.5 rounded-lg border-[0.5px] border-bd-strong bg-surface px-3 py-1.5 text-[12px] font-medium text-tx-primary transition-colors hover:bg-hover cursor-pointer"
+                className="pragent-wb-action inline-flex items-center gap-1.5"
               >
                 <FileDiff className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
                 <span>{t("files.overview.openChanges")}</span>
@@ -493,15 +507,15 @@ function LocatedTextPreview({
       <div
         ref={containerRef}
         data-line-numbers="true"
-        className="pragent-code-lines min-w-max text-[11px] leading-5 [&_code]:font-mono"
+        className="pragent-code-lines"
         dangerouslySetInnerHTML={{ __html: markedHtml }}
       />
     );
   }
 
   return (
-    <div ref={containerRef} data-line-numbers="true" className="pragent-code-lines min-w-max text-[11px] leading-5">
-      <pre className="font-mono text-[11px] leading-5 text-tx-primary whitespace-pre">
+    <div ref={containerRef} data-line-numbers="true" className="pragent-code-lines">
+      <pre className="text-tx-primary">
         <code>
           {start > lines.length ? (
             lines.map((line, idx) => (
@@ -560,43 +574,34 @@ const TreeNodeRow: React.FC<{
   const isSelected = useWorkspaceStore(
     (s) => !node.isDir && s.selectedFile?.relPath === node.relPath
   );
-  const open = forceExpanded ? true : storedOpen;
-  const children = node.children ?? cachedChildren;
-  const { t } = useI18n();
-  const mountedRef = useRef(true);
-
+  const selectedRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!node.isDir || !open || node.children !== undefined || cachedChildren !== undefined) {
-      return;
+    if (isSelected && !forceExpanded) {
+      selectedRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
     }
-    let cancelled = false;
-    void expandDir(node.relPath).catch(() => {
-      if (!cancelled && mountedRef.current) setDirExpanded(node.relPath, false);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [node.isDir, node.relPath, node.children, cachedChildren, open, expandDir, setDirExpanded]);
+  }, [isSelected, forceExpanded]);
+  const indent = depth * 16 + 6;
+  const children = node.children ?? cachedChildren;
+  // 筛选只展开已知的匹配项，不递归读取所有名称匹配的未加载目录。
+  const open = storedOpen || (forceExpanded && children != null);
+  const loading = node.isDir && open && children == null;
+  const { t } = useI18n();
 
-  const handleClick = async () => {
+  // 刷新后同路径也会换成新节点，不能继续等旧树的请求。
+  useEffect(() => {
+    if (!loading) return;
+    let cancelled = false;
+    void expandDir(node.relPath).catch((err) => {
+      if (cancelled) return;
+      setDirExpanded(node.relPath, false);
+      appToast.error(err instanceof Error ? err.message : String(err));
+    });
+    return () => { cancelled = true; };
+  }, [node, loading, expandDir, setDirExpanded]);
+
+  const handleClick = () => {
     if (node.isDir) {
-      const next = !storedOpen;
-      setDirExpanded(node.relPath, next);
-      if (next && !children) {
-        try {
-          await expandDir(node.relPath);
-        } catch (err) {
-          appToast.error(err instanceof Error ? err.message : String(err));
-          if (mountedRef.current) setDirExpanded(node.relPath, false);
-        }
-      }
+      setDirExpanded(node.relPath, !storedOpen);
     } else {
       onSelectFile(node.relPath);
     }
@@ -606,32 +611,35 @@ const TreeNodeRow: React.FC<{
     <div>
       <div className="group/row relative flex items-center">
         <button
+          ref={isSelected ? selectedRef : undefined}
           type="button"
           onClick={handleClick}
-          style={{ paddingLeft: `${depth * 12 + 6}px` }}
-          className={`relative flex w-full items-center gap-1.5 rounded-md py-1 pr-6 text-left text-xs cursor-pointer transition-colors ${
-            isSelected
-              ? "bg-[color-mix(in_srgb,var(--ui-text-primary)_7.5%,transparent)] text-tx-primary font-medium before:absolute before:left-0 before:top-1 before:bottom-1 before:w-[2px] before:rounded-full before:bg-accent"
-              : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
-          }`}
+          aria-expanded={node.isDir ? open : undefined}
+          aria-busy={loading || undefined}
+          aria-current={isSelected ? "true" : undefined}
+          title={node.relPath}
+          style={{ paddingLeft: `min(${indent}px, 35%)` }}
+          className="pragent-wb-row flex min-w-0 items-center gap-[6px] pr-[30px] text-[13px]"
         >
           {node.isDir ? (
             <>
-              {open ? (
+              {loading ? (
+                <RefreshCw aria-hidden="true" className="size-3 shrink-0 animate-spin text-tx-secondary" />
+              ) : open ? (
                 <ChevronDown className="w-3 h-3 shrink-0 text-tx-muted" />
               ) : (
                 <ChevronRight className="w-3 h-3 shrink-0 text-tx-muted" />
               )}
               {open ? (
-                <FolderOpen className="w-3.5 h-3.5 shrink-0 text-accent" />
+                <FolderOpen className="size-[16px] shrink-0 text-accent-ink" />
               ) : (
-                <Folder className="w-3.5 h-3.5 shrink-0 text-tx-muted" />
+                <Folder className="size-[16px] shrink-0 text-tx-secondary" />
               )}
             </>
           ) : (
             <>
               <span className="w-3 shrink-0" />
-              <FileTypeIcon filename={node.name} size={14} />
+              <FileTypeIcon filename={node.name} size={16} />
             </>
           )}
           <span className="truncate">{node.name}</span>
@@ -645,15 +653,15 @@ const TreeNodeRow: React.FC<{
                 e.stopPropagation();
                 onQuoteFile(node.relPath);
               }}
-              className="absolute right-1 top-1/2 -translate-y-1/2 grid h-5 w-5 place-items-center rounded text-tx-muted opacity-0 transition-opacity group-hover/row:opacity-100 hover:bg-hover-solid hover:text-accent cursor-pointer"
+              className="pragent-wb-icon absolute right-[2px] opacity-0 transition-opacity group-hover/row:opacity-100 group-focus-within/row:opacity-100 pointer-coarse:opacity-100"
             >
-              <AtSign className="w-3 h-3" />
+              <AtSign className="size-[14px]" />
             </button>
           </Tooltip>
         )}
       </div>
       {node.isDir && open && children && (
-        <div>
+        <div className="pragent-file-children" style={{ "--tree-rail": `${indent + 6}px` } as React.CSSProperties}>
           {children.map((child) => (
             <TreeNodeRow
               key={child.relPath}

@@ -144,6 +144,17 @@ ${"very-long-file-name-without-spaces-".repeat(30)}`,
   await expect(last).toBeFocused();
   await expect(last).toBeInViewport({ ratio: 1 });
   await expect(heading).toBeInViewport({ ratio: 1 });
+
+  await page.keyboard.press("Home");
+  const first = panel.getByRole("button", { name: /待处理任务 1\s/ });
+  await expect(first).toBeFocused();
+  await expect(first).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  const third = panel.getByRole("button", { name: /待处理任务 3\s/ });
+  await expect(third).toBeFocused();
+  await expect(third).toBeInViewport({ ratio: 1 });
+  await expect(heading).toBeInViewport({ ratio: 1 });
 });
 
 test("returns the caret to the start after saving input as a draft", async ({ page }) => {

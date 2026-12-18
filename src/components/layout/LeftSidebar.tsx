@@ -1,5 +1,6 @@
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useShallow } from "zustand/react/shallow";
 import { computeAnchoredMenuStyle, handleMenuKeyDown, openMenuOnArrow, type AnchoredMenuStyle } from "@/lib/floatingMenu";
 import {
   Plus,
@@ -106,6 +107,48 @@ function useSidebarSessionBadge(
     }),
     unread,
   };
+}
+
+// 只让折叠组订阅计数，避免每段流式文字都让整个侧栏重新渲染。
+function WorkspaceStatusBadges({ sessions }: { sessions: SessionSummary[] }) {
+  const { t } = useI18n();
+  const wsStatus = useSessionStore(
+    useShallow((s) => summarizeWorkspaceStatus(sessions, s.unreadCounts, s.runStates, s.activeRunSessionIds))
+  );
+  const wsNeedsActionCount = wsStatus.questionCount + wsStatus.attentionCount;
+  return (
+    <>
+      {wsNeedsActionCount > 0 && (
+        <span
+          data-ws-badge="question"
+          title={t("sidebar.workspaceAttentionTitle", { count: wsNeedsActionCount })}
+          className="inline-flex items-center gap-1 rounded-[4px] bg-warning/15 px-1.5 py-[1px] text-[11px] leading-[15px] font-medium text-warning tabular-nums shrink-0"
+        >
+          <span className="h-1.5 w-1.5 rounded-full bg-warning" />
+          {wsNeedsActionCount}
+        </span>
+      )}
+      {wsStatus.completedUnreadCount > 0 && (
+        <span
+          data-ws-badge="completed"
+          title={t("sidebar.workspaceUnreadTitle", { count: wsStatus.completedUnreadCount })}
+          className="inline-flex items-center gap-1 rounded-[4px] bg-success/15 px-1.5 py-[1px] text-[11px] leading-[15px] font-medium text-success tabular-nums shrink-0"
+        >
+          <span className="h-1.5 w-1.5 rounded-full bg-success" />
+          {wsStatus.completedUnreadCount}
+        </span>
+      )}
+      {wsStatus.errorCount > 0 && (
+        <span
+          data-ws-badge="error"
+          className="h-2 w-2 rounded-full bg-danger shrink-0"
+        />
+      )}
+      {wsStatus.runningCount > 0 && (
+        <Loader2 className="w-3 h-3 shrink-0 animate-spin text-accent" />
+      )}
+    </>
+  );
 }
 
 const SidebarSessionStatus: React.FC<{ sessionId: string }> = React.memo(({ sessionId }) => {
@@ -490,7 +533,10 @@ const SessionRow: React.FC<SessionRowProps> = memo(
               <button
                 type="button"
                 role="menuitem"
-                onClick={() => onRename(sessionId, sessionPath, name)}
+                onClick={() => {
+                  menu.trigger.focus({ preventScroll: true });
+                  onRename(sessionId, sessionPath, name);
+                }}
               >
                 <Pencil className="w-3.5 h-3.5" />
                 <span>{t("sidebar.renameSession")}</span>
@@ -621,7 +667,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   );
   const currentProvider = useSessionStore((s) => s.current?.activeProvider);
   const unreadCounts = useSessionStore((s) => s.unreadCounts);
-  const runStates = useSessionStore((s) => s.runStates);
   const activeRunSessionIds = useSessionStore((s) => s.activeRunSessionIds);
   const loadSessionList = useSessionStore((s) => s.loadSessionList);
   const createNewSession = useSessionStore((s) => s.createNewSession);
@@ -1143,6 +1188,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   };
 
   const handleRenameWorkspace = async (group: { wsKey: string; label: string }) => {
+    rowMenu?.trigger.focus({ preventScroll: true });
     setRowMenu(null);
     const next = await appPrompt({
       title: t("sidebar.renameWorkspacePrompt"),
@@ -1163,6 +1209,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   };
 
   const handleRemoveWorkspace = async (group: { wsKey: string; wsPath: string; label: string }) => {
+    rowMenu?.trigger.focus({ preventScroll: true });
     setRowMenu(null);
     const ok = await appConfirm({
       title: t("sidebar.deleteWorkspace"),
@@ -1435,8 +1482,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       {/* 通过 /resume 打开的侧栏搜索 */}
       {searchOpen && (
         <div className="mb-1.5 shrink-0 px-0.5">
-          <div className="flex w-full items-center gap-1.5 rounded-lg border border-bd-subtle bg-canvas px-2 h-8 focus-within:border-bd-focus">
-            <Search className="w-3.5 h-3.5 text-tx-muted shrink-0" strokeWidth={1.5} />
+          <div className="pragent-search-field">
+            <Search aria-hidden="true" />
             <input
               ref={searchInputRef}
               type="text"
@@ -1456,12 +1503,11 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               }}
               aria-label={t("sidebar.searchPlaceholder")}
               placeholder={t("sidebar.searchPlaceholder")}
-              className="w-full bg-transparent text-[13px] text-tx-primary placeholder:text-tx-muted focus:outline-none"
             />
             <button
               type="button"
               onClick={closeSearch}
-              className="text-tx-muted hover:text-tx-primary"
+              className="pragent-dismiss"
               aria-label={t("settings.clearSearch")}
             >
               <X className="w-3.5 h-3.5" strokeWidth={1.5} />
@@ -1541,7 +1587,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                   type="button"
                   disabled={messageSearch === "loading"}
                   onClick={() => void searchMessages()}
-                  className="h-6 rounded-md bg-accent-subtle px-2.5 text-[12px] font-medium text-accent-ink hover:bg-accent/20 focus-visible:ring-1 focus-visible:ring-accent disabled:opacity-60 cursor-pointer transition-colors"
+                  className="pragent-search-submit cursor-pointer rounded-md bg-accent-subtle px-2.5 text-[12px] font-medium transition-colors enabled:hover:bg-accent/20 disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   {t("sidebar.searchMessages")}
                 </button>
@@ -1555,37 +1601,42 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       <div data-testid="sidebar-scroll-area" onScroll={rowMenu ? closeRowMenu : undefined} className="no-scrollbar flex-1 overflow-y-auto pb-2">
         {searchOpen && messageSearch !== null && (
           <section aria-label={t("sidebar.searchMessages")} className="mb-2 border-b border-bd-subtle pb-2">
-            {messageSearch === "loading" || messageSearch === "error" ? (
-              <p role="status" className="px-2 py-1 text-[13px] text-tx-secondary">
-                {t(messageSearch === "loading" ? "sidebar.searchMessagesLoading" : "sidebar.searchMessagesFailed")}
-              </p>
-            ) : (
-              <>
-                <p role="status" className="px-2 py-1 text-[13px] text-tx-secondary">
-                  {messageSearch.hits.length === 0 ? t("sidebar.searchMessagesEmpty") : t("sidebar.searchMessages")}
-                  {messageSearch.limited && <span className="block">{t("sidebar.searchMessagesLimited")}</span>}
-                </p>
-                <p className="px-2 pb-1 text-[12px] text-tx-muted">{t(searchOldBranches ? "sidebar.searchScopeAll" : "sidebar.searchScopeActive")}</p>
-                {messageSearch.hits.map((hit) => (
-                  <button
-                    type="button"
-                    key={`${hit.sessionPath}:${hit.entryId}`}
-                    onClick={() => void openSearchHit(hit)}
-                    className="block w-full min-w-0 rounded-lg px-2 py-1.5 text-left text-tx-primary hover:bg-hover"
-                  >
-                    <span className="block truncate text-[12px] text-tx-secondary">{hit.sessionName || hit.cwd}</span>
-                    {hit.branchLeafId && <span className="text-[12px] text-accent">{t("sidebar.searchOldBranch")}</span>}
-                    <span className="block line-clamp-2 break-all text-[13px]">{hit.snippet}</span>
-                  </button>
-                ))}
-              </>
-            )}
+            <div className="pragent-search-feedback" role="status">
+              {messageSearch === "loading" ? (
+                <><Loader2 aria-hidden="true" size={15} className="animate-spin text-accent-ink" />{t("sidebar.searchMessagesLoading")}</>
+              ) : messageSearch === "error" ? (
+                <><AlertCircle aria-hidden="true" size={15} className="text-danger" />{t("sidebar.searchMessagesFailed")}</>
+              ) : (
+                <>
+                  <Search aria-hidden="true" size={15} />
+                  <span>
+                    {t(messageSearch.hits.length ? "sidebar.searchMessages" : "sidebar.searchMessagesEmpty")}
+                    {messageSearch.limited && <span className="block">{t("sidebar.searchMessagesLimited")}</span>}
+                  </span>
+                </>
+              )}
+            </div>
+            <p className="px-2 pb-1 text-[12px] text-tx-secondary">{t(searchOldBranches ? "sidebar.searchScopeAll" : "sidebar.searchScopeActive")}</p>
+            {typeof messageSearch === "object" && messageSearch.hits.map((hit) => (
+              <button
+                type="button"
+                key={`${hit.sessionPath}:${hit.entryId}`}
+                onClick={() => void openSearchHit(hit)}
+                className="block w-full min-w-0 rounded-lg px-2 py-1.5 text-left text-tx-primary hover:bg-hover"
+              >
+                <span className="block truncate text-[12px] text-tx-secondary">{hit.sessionName || hit.cwd}</span>
+                {hit.branchLeafId && <span className="text-[12px] text-accent">{t("sidebar.searchOldBranch")}</span>}
+                <span className="block line-clamp-2 break-all text-[13px]">{hit.snippet}</span>
+              </button>
+            ))}
           </section>
         )}
         {workspaceGroups.length === 0 ? (
-          <div className="px-3 py-6 text-center text-[13px] text-tx-muted">
-            {t("sidebar.noWorkspaces")}
-          </div>
+          messageSearch === null && (
+            <div role="status" className="px-3 py-6 text-center text-[13px] text-tx-secondary">
+              {t(searchQuery.trim() ? "sidebar.searchNamesEmpty" : "sidebar.noWorkspaces")}
+            </div>
+          )
         ) : (
           workspaceGroups.map((group) => {
             const activeWsRaw = cwd;
@@ -1597,13 +1648,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                 (workspaceGroups.length > 1 && !isActiveWs);
             const isDraggingThis = dragWsKey === group.wsKey;
             const dropEdge = dropTarget?.wsKey === group.wsKey ? dropTarget.edge : null;
-            const wsStatus = summarizeWorkspaceStatus(
-              group.sessions,
-              unreadCounts,
-              runStates,
-              activeRunSessionIds
-            );
-            const wsNeedsActionCount = wsStatus.questionCount + wsStatus.attentionCount;
             // A long workspace only previews its newest few sessions; pinned and currently
             // open ones always stay visible so this fold can never hide what you are using.
             const sessionsExpanded = Boolean(expandedSessionLists[group.wsKey]);
@@ -1689,35 +1733,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                     >
                       {group.label}
                     </span>
-                    {isCollapsed && wsNeedsActionCount > 0 && (
-                      <span
-                        data-ws-badge="question"
-                        title={t("sidebar.workspaceAttentionTitle", { count: wsNeedsActionCount })}
-                        className="inline-flex items-center gap-1 rounded-[4px] bg-warning/15 px-1.5 py-[1px] text-[11px] leading-[15px] font-medium text-warning tabular-nums shrink-0"
-                      >
-                        <span className="h-1.5 w-1.5 rounded-full bg-warning" />
-                        {wsNeedsActionCount}
-                      </span>
-                    )}
-                    {isCollapsed && wsStatus.completedUnreadCount > 0 && (
-                      <span
-                        data-ws-badge="completed"
-                        title={t("sidebar.workspaceUnreadTitle", { count: wsStatus.completedUnreadCount })}
-                        className="inline-flex items-center gap-1 rounded-[4px] bg-success/15 px-1.5 py-[1px] text-[11px] leading-[15px] font-medium text-success tabular-nums shrink-0"
-                      >
-                        <span className="h-1.5 w-1.5 rounded-full bg-success" />
-                        {wsStatus.completedUnreadCount}
-                      </span>
-                    )}
-                    {isCollapsed && wsStatus.errorCount > 0 && (
-                      <span
-                        data-ws-badge="error"
-                        className="h-2 w-2 rounded-full bg-danger shrink-0"
-                      />
-                    )}
-                    {isCollapsed && wsStatus.runningCount > 0 && (
-                      <Loader2 className="w-3 h-3 shrink-0 animate-spin text-accent" />
-                    )}
+                    {isCollapsed && <WorkspaceStatusBadges sessions={group.sessions} />}
                   </button>
 
                   <div className="flex shrink-0 items-center">

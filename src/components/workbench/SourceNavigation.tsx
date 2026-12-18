@@ -4,7 +4,7 @@ import { useI18n } from "@/lib/i18n";
 import { api } from "@/lib/tauri";
 import type { NavigationLocation, NavigationMode, NavigationResult } from "@/types/ipc";
 
-const buttonClass = "inline-flex min-h-8 items-center gap-1 rounded border border-bd-subtle px-2 text-xs text-tx-primary hover:bg-hover focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent disabled:opacity-50";
+const buttonClass = "pragent-wb-action inline-flex items-center gap-1.5";
 const actions = [["definition", Crosshair], ["references", Waypoints], ["text", Search]] as const;
 
 export function SourceNavigation({ cwd, path, revision, content, initialLine, onOpen }: {
@@ -71,11 +71,11 @@ export function SourceNavigation({ cwd, path, revision, content, initialLine, on
   };
 
   return (
-    <section aria-label={t("navigation.title")} className="space-y-2 text-xs">
-      <p className="leading-relaxed text-tx-muted">{t("navigation.scope", { server })}</p>
+    <section aria-label={t("navigation.title")} className="space-y-3 text-[12px] text-tx-secondary">
+      <p className="leading-relaxed">{t("navigation.scope", { server })}</p>
       <textarea ref={source} aria-label={t("navigation.source")} readOnly value={content} rows={8} wrap="off" spellCheck={false}
         onSelect={() => setPosition(readPosition())}
-        className="block min-h-32 w-full resize-y rounded border border-bd-subtle bg-code p-2 font-mono text-[11px] leading-5 text-tx-primary focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent" />
+        className="block min-h-32 w-full resize-y rounded-lg border border-bd-subtle bg-canvas p-3 font-mono text-[13px] leading-[20px] text-tx-primary focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent" />
       <div className="flex flex-wrap items-center gap-1.5">
         {actions.map(([mode, Icon]) => (
           <button type="button" key={mode} className={buttonClass} disabled={Boolean(pending)} onClick={() => void navigate(mode)}>

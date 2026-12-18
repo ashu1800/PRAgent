@@ -206,6 +206,7 @@ export const TitleBar: React.FC = () => {
   const handleDeleteSession = async () => {
     if (!sessionPath) return;
     closeTitleMenu();
+    titleButtonRef.current?.focus({ preventScroll: true });
     const ok = await appConfirm({
       title: t("sidebar.deleteSession"),
       message: t(worktree ? "worktree.deleteSessionConfirm" : "session.menu.deleteConfirm"),

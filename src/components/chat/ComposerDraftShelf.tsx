@@ -195,7 +195,7 @@ function DraftShelfPanel({ id, anchor, composer, drafts, setOpen, restore }: {
           <X className="size-4" strokeWidth={1.6} aria-hidden="true" />
         </button>
       </header>
-      <ul ref={list} role="list" className="pragent-draft-list min-h-0 divide-y divide-bd-divider overflow-y-auto overscroll-contain px-2 py-1">
+      <ul ref={list} role="list" className="pragent-draft-list min-h-0 scroll-py-1 divide-y divide-bd-divider overflow-y-auto overscroll-contain px-2 py-1">
         {drafts.map((draft) => {
           const [image] = draft.images;
           const text = draft.text.trim();

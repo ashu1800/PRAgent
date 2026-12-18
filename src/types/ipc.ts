@@ -1306,7 +1306,7 @@ export interface FileTreeNode {
   relPath: string;
   isDir: boolean;
   size?: number;
-  children?: FileTreeNode[];
+  children?: FileTreeNode[] | null;
 }
 
 export interface FilePreviewPayload {

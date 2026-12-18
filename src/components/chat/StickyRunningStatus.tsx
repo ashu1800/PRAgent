@@ -508,7 +508,7 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = ({ visibl
     <div
       role="status"
       aria-live="polite"
-      className="pointer-events-auto inline-flex max-w-full items-center gap-2.5 rounded-[var(--ui-radius-composer)] border-[0.5px] border-bd-subtle/80 bg-elevated/92 px-3 py-1 text-[11.5px] text-tx-secondary backdrop-blur-sm"
+      className="pointer-events-auto inline-flex max-w-full items-center gap-2.5 rounded-[var(--ui-radius-composer)] border-[0.5px] border-bd-subtle/80 bg-elevated px-3 py-1 text-[11.5px] text-tx-secondary"
     >
       <div className="flex min-w-0 items-center gap-2">
         <PaletteWaitLoader palettePreset={palettePreset} />

@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AlertTriangle, X } from "lucide-react";
 import { create } from "zustand";
 import { useI18n } from "@/lib/i18n";
+import { isMotionReduced } from "@/lib/motion";
 import { useFocusTrap } from "@/lib/useFocusTrap";
 
 type DialogRequest =
@@ -53,35 +54,20 @@ const useAppDialogStore = create<AppDialogState>((set) => ({
 
 let nextDialogId = 1;
 
-const ANCHORED_CONFIRM_WIDTH = 300;
-const ANCHORED_CONFIRM_ESTIMATED_HEIGHT = 148;
-
-/** Places a compact confirm beside its anchor row, falling back below on narrow screens. */
-function anchoredConfirmStyle(rect: DOMRect): React.CSSProperties {
-  const margin = 8;
+// 用布局尺寸定位，避免入场时的缩放影响测量。右侧不足时优先放到触发点下方或上方。
+function positionConfirm(card: HTMLElement, rect: DOMRect) {
   const gap = 8;
-  const vw = typeof window === "undefined" ? 1280 : window.innerWidth;
-  const vh = typeof window === "undefined" ? 800 : window.innerHeight;
-  const width = Math.min(ANCHORED_CONFIRM_WIDTH, vw - margin * 2);
-  const clamp = (value: number, min: number, max: number) =>
-    Math.min(Math.max(value, min), Math.max(min, max));
-
-  if (vw - rect.right - gap - margin >= width) {
-    return {
-      width,
-      left: rect.right + gap,
-      top: clamp(
-        rect.top + rect.height / 2 - ANCHORED_CONFIRM_ESTIMATED_HEIGHT / 2,
-        margin,
-        vh - ANCHORED_CONFIRM_ESTIMATED_HEIGHT - margin
-      ),
-    };
-  }
-  return {
-    width,
-    left: clamp(rect.right - width, margin, vw - width - margin),
-    top: clamp(rect.bottom + gap, margin, vh - ANCHORED_CONFIRM_ESTIMATED_HEIGHT - margin),
-  };
+  const width = card.offsetWidth;
+  const height = card.offsetHeight;
+  const maxLeft = window.innerWidth - width - gap;
+  const maxTop = window.innerHeight - height - gap;
+  const beside = rect.right + gap <= maxLeft;
+  const left = beside ? rect.right + gap : rect.right - width;
+  const top = beside
+    ? rect.top + (rect.height - height) / 2
+    : rect.bottom + gap <= maxTop ? rect.bottom + gap : rect.top - height - gap;
+  card.style.left = `${Math.max(gap, Math.min(left, maxLeft))}px`;
+  card.style.top = `${Math.max(gap, Math.min(top, maxTop))}px`;
 }
 
 export function appConfirm(options: {
@@ -138,99 +124,112 @@ export function appAlert(options: {
 }
 
 export const AppDialogHost: React.FC = () => {
-  const active = useAppDialogStore((s) => s.queue[0] ?? null);
+  const pending = useAppDialogStore((s) => s.queue[0] ?? null);
+  const [leaving, setLeaving] = useState<DialogRequest | null>(null);
+  const active = pending ?? leaving;
   const shift = useAppDialogStore((s) => s.shift);
   const { t } = useI18n();
   const [draft, setDraft] = useState("");
-  const dialogRef = useFocusTrap<HTMLDivElement>(Boolean(active));
+  const dialogRef = useFocusTrap<HTMLDivElement>(Boolean(pending));
+  const messageRef = useRef<HTMLParagraphElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const confirmBtnRef = useRef<HTMLButtonElement>(null);
   const cancelBtnRef = useRef<HTMLButtonElement>(null);
   const settledIdRef = useRef<number | null>(null);
   const overlayPressRef = useRef(false);
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const anchor = active?.kind === "confirm" ? active.anchorRect : undefined;
+  const destructive = active?.kind === "confirm" && active.destructive;
 
-  const dismiss = useCallback(() => {
-    if (!active || settledIdRef.current === active.id) return;
-    settledIdRef.current = active.id;
-    if (active.kind === "confirm") {
-      active.resolve(false);
-    } else if (active.kind === "prompt") {
-      active.resolve(null);
-    } else {
-      active.resolve();
-    }
-    shift();
-  }, [active, shift]);
+  useLayoutEffect(() => {
+    if (!active) return;
+    const card = dialogRef.current!;
+    const message = messageRef.current;
+    const update = () => {
+      if (anchor) positionConfirm(card, anchor);
+      if (message) message.tabIndex = message.scrollHeight > message.clientHeight ? 0 : -1;
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(card);
+    if (message) observer.observe(message);
+    if (anchor) window.addEventListener("resize", update);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", update);
+      card.style.removeProperty("top");
+      card.style.removeProperty("left");
+    };
+  }, [active, anchor, dialogRef]);
 
-  const accept = useCallback(() => {
-    if (!active || settledIdRef.current === active.id) return;
-    if (active.kind === "prompt" && active.required && !draft.trim()) return;
-    settledIdRef.current = active.id;
-    if (active.kind === "confirm") {
-      active.resolve(true);
-    } else if (active.kind === "prompt") {
-      active.resolve(draft);
-    } else {
-      active.resolve();
+  // 只保留不可交互的退场画面。业务、焦点和后续请求都不等待动画。
+  useLayoutEffect(() => {
+    if (!leaving) return;
+    if (pending) {
+      setLeaving(null);
+      return;
     }
+    const fade = overlayRef.current!.animate({ opacity: 0 }, { duration: 120, easing: "ease-in", fill: "forwards" });
+    fade.onfinish = () => setLeaving(null);
+    return () => fade.cancel();
+  }, [leaving, pending]);
+
+  const settle = useCallback((accepted: boolean) => {
+    if (!pending || settledIdRef.current === pending.id) return;
+    if (accepted && pending.kind === "prompt" && pending.required && !draft.trim()) return;
+    settledIdRef.current = pending.id;
+    if (!isMotionReduced() && useAppDialogStore.getState().queue.length === 1) setLeaving(pending);
     shift();
-  }, [active, draft, shift]);
+    if (pending.kind === "confirm") pending.resolve(accepted);
+    else if (pending.kind === "prompt") pending.resolve(accepted ? draft : null);
+    else pending.resolve();
+  }, [pending, draft, shift]);
+  const dismiss = () => settle(false);
+  const accept = () => settle(true);
 
   useEffect(() => {
-    if (!active) return;
+    if (!pending) return;
     settledIdRef.current = null;
-    if (active.kind === "prompt") {
-      setDraft(active.defaultValue ?? "");
+    if (pending.kind === "prompt") {
+      setDraft(pending.defaultValue ?? "");
       inputRef.current?.focus();
-      requestAnimationFrame(() => {
-        inputRef.current?.focus();
-        inputRef.current?.select();
-      });
-    } else {
-      if (active.kind === "confirm" && active.destructive) {
-        cancelBtnRef.current?.focus();
-      } else {
-        confirmBtnRef.current?.focus();
-      }
+      const frame = requestAnimationFrame(() => inputRef.current?.select());
+      return () => cancelAnimationFrame(frame);
     }
-  }, [active]);
+    if (pending.kind === "confirm" && pending.destructive) cancelBtnRef.current?.focus();
+    else confirmBtnRef.current?.focus();
+  }, [pending]);
 
   useEffect(() => {
-    if (!active) return;
+    if (!pending) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopImmediatePropagation();
-        dismiss();
+        settle(false);
       } else if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
         e.preventDefault();
         e.stopImmediatePropagation();
-        accept();
+        settle(true);
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [active, accept, dismiss]);
+  }, [pending, settle]);
 
   if (!active) return null;
 
-  const anchoredStyle =
-    active.kind === "confirm" && active.anchorRect
-      ? anchoredConfirmStyle(active.anchorRect)
-      : null;
-  const compact = Boolean(anchoredStyle);
-  const confirmTone =
-    active.kind === "confirm" && active.destructive
-      ? "bg-danger text-white hover:opacity-90"
-      : "bg-brand text-brand-fg hover:opacity-90";
-
+  const compact = Boolean(anchor);
   return (
     <div
+      ref={overlayRef}
+      inert={!pending}
+      aria-hidden={!pending || undefined}
       className={`fixed inset-0 z-[110] ${
         compact
           ? ""
-          : "pragent-animate-backdrop flex items-center justify-center bg-black/35 p-4 backdrop-blur-[1px]"
+          : "pragent-animate-backdrop flex items-center justify-center bg-black/35 p-4 backdrop-blur-[2px]"
       }`}
       onMouseDown={(e) => {
         overlayPressRef.current = e.target === e.currentTarget;
@@ -246,65 +245,38 @@ export const AppDialogHost: React.FC = () => {
       <div
         ref={dialogRef}
         role={active.kind === "prompt" ? "dialog" : "alertdialog"}
-        aria-modal="true"
+        aria-modal={pending ? true : undefined}
         aria-labelledby="app-dialog-title"
         aria-describedby={active.message ? "app-dialog-message" : undefined}
         onClick={(e) => e.stopPropagation()}
-        style={anchoredStyle ?? undefined}
-        className={
-          compact
-            ? "pragent-dialog-card pragent-animate-popover fixed overflow-hidden rounded-[14px] border-[0.5px] border-bd-strong bg-elevated dsw-shadow-popover"
-            : "pragent-dialog-card pragent-animate-modal w-full max-w-[420px] overflow-hidden rounded-[var(--ui-radius-dialog)] border-[0.5px] border-bd-strong bg-elevated dsw-shadow-popover"
-        }
+        data-compact={compact || undefined}
+        data-destructive={destructive || undefined}
+        className={`pragent-dialog-card dsw-shadow-popover ${compact ? "pragent-animate-popover" : "pragent-animate-modal"}`}
       >
-        <div
-          className={
-            compact
-              ? "flex items-start justify-between gap-2 px-3.5 pt-3"
-              : "flex items-center justify-between border-b-[0.5px] border-bd-subtle px-4 py-3"
-          }
-        >
-          <h2
-            id="app-dialog-title"
-            className={
-              compact
-                ? "flex items-center gap-1.5 text-[12.5px] font-semibold leading-5 text-tx-primary"
-                : "flex items-center gap-2 text-[13px] font-semibold text-tx-primary"
-            }
-          >
-            {active.kind === "confirm" && active.destructive && (
-              <AlertTriangle aria-hidden="true" className={compact ? "h-3.5 w-3.5 shrink-0 text-danger" : "h-4 w-4 shrink-0 text-danger"} />
-            )}
+        <div className="pragent-dialog-header">
+          <h2 id="app-dialog-title" className="flex min-w-0 items-center gap-2 font-semibold text-tx-primary">
+            {destructive && <AlertTriangle aria-hidden="true" className="size-4 shrink-0 text-danger" />}
             <span>{active.title}</span>
           </h2>
           <button
             type="button"
             aria-label={t("chat.dismiss")}
             onClick={dismiss}
-            className={`text-tx-tertiary transition-colors hover:bg-hover hover:text-tx-primary cursor-pointer ${
-              compact ? "rounded-md p-0.5" : "rounded-lg p-1"
-            }`}
+            className="pragent-dismiss"
           >
-            <X className={compact ? "h-3 w-3" : "h-3.5 w-3.5"} />
+            <X aria-hidden="true" size={15} />
           </button>
         </div>
 
-        <div className={compact ? "px-3.5 pb-3 pt-1" : "space-y-3 px-4 py-4"}>
+        <div className="pragent-dialog-body">
           {active.message && (
-            <p
-              id="app-dialog-message"
-              className={
-                compact
-                  ? "max-h-[40vh] overflow-auto whitespace-pre-wrap break-words text-[12px] leading-[1.55] text-tx-secondary"
-                  : "max-h-[45vh] overflow-auto whitespace-pre-wrap break-words text-[13px] leading-relaxed text-tx-secondary"
-              }
-            >
+            <p key={active.id} ref={messageRef} id="app-dialog-message" className="whitespace-pre-wrap text-tx-secondary">
               {active.message}
             </p>
           )}
           {active.kind === "prompt" && (
-            <label className="block space-y-1">
-              {active.inputLabel && <span className="block text-xs font-medium text-tx-secondary">{active.inputLabel}</span>}
+            <label className="block shrink-0 space-y-1.5">
+              {active.inputLabel && <span className="block text-[12px] font-medium text-tx-secondary">{active.inputLabel}</span>}
               <input
                 ref={inputRef}
                 data-dialog-autofocus="true"
@@ -321,30 +293,20 @@ export const AppDialogHost: React.FC = () => {
                     accept();
                   }
                 }}
-                className="w-full rounded-[var(--ui-radius-pill)] border border-bd-strong bg-composer px-3 py-2 text-[13px] text-tx-primary placeholder:text-tx-muted outline-none focus:border-bd-focus"
+                className="pragent-input w-full px-3 py-2 text-[13px] text-tx-primary"
               />
             </label>
           )}
         </div>
 
-        <div
-          className={
-            compact
-              ? "flex justify-end gap-1.5 px-3.5 pb-3"
-              : "flex justify-end gap-2 border-t-[0.5px] border-bd-subtle px-4 py-3"
-          }
-        >
+        <div className="pragent-dialog-actions">
           {active.kind !== "alert" && (
             <button
               ref={cancelBtnRef}
               data-dialog-autofocus={active.kind === "confirm" && active.destructive ? "true" : undefined}
               type="button"
               onClick={dismiss}
-              className={
-                compact
-                  ? "cursor-pointer rounded-lg px-2.5 py-1 text-[11.5px] font-medium text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary"
-                  : "cursor-pointer rounded-[var(--ui-radius-pill)] border border-bd-subtle px-3 py-1.5 text-[12px] font-medium text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary"
-              }
+              className="pragent-dialog-cancel"
             >
               {active.cancelLabel || t("common.cancel")}
             </button>
@@ -354,11 +316,7 @@ export const AppDialogHost: React.FC = () => {
             type="button"
             disabled={active.kind === "prompt" && active.required && !draft.trim()}
             onClick={accept}
-            className={`pragent-dialog-confirm cursor-pointer font-medium transition-colors disabled:opacity-50 ${
-              compact
-                ? "rounded-lg px-3 py-1 text-[11.5px]"
-                : "rounded-[var(--ui-radius-pill)] px-3.5 py-1.5 text-[12px]"
-            } ${confirmTone}`}
+            className="pragent-dialog-confirm"
           >
             {active.confirmLabel || t("common.confirm")}
           </button>

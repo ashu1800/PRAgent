@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Plus,
   X,
@@ -32,9 +32,9 @@ const terminalInstances = new Map<string, { term: Terminal; fit: FitAddon }>();
 const TERM_FONT_KEY = "pragent-terminal-font-size";
 
 function loadTerminalFontSize(): number {
-  if (typeof localStorage === "undefined") return 12;
+  if (typeof localStorage === "undefined") return 13;
   const raw = Number(localStorage.getItem(TERM_FONT_KEY));
-  return Number.isFinite(raw) && raw >= 10 && raw <= 18 ? Math.round(raw) : 12;
+  return Number.isFinite(raw) && raw >= 10 && raw <= 18 ? Math.round(raw) : 13;
 }
 
 interface TerminalTabProps {
@@ -70,6 +70,8 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
   const [searchIndex, setSearchIndex] = useState(0);
   const [matchCount, setMatchCount] = useState(0);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const searchButtonRef = useRef<HTMLButtonElement>(null);
+  const stripRef = useRef<HTMLDivElement>(null);
   const editInputRef = useRef<HTMLInputElement>(null);
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
@@ -150,6 +152,25 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
     const hit = hits[wrapped];
     term.scrollToLine(Math.max(0, hit.row - 3));
     term.select(hit.col, hit.row, query.length);
+  };
+
+  // 标签独立滚动，切换或缩窗时让当前标题和关闭键一起留在视野内。
+  useLayoutEffect(() => {
+    const strip = stripRef.current;
+    if (!visible || !strip) return;
+    const reveal = () => {
+      const current = editInputRef.current?.parentElement ?? strip.querySelector('[aria-selected="true"]');
+      current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    };
+    reveal();
+    const observer = new ResizeObserver(reveal);
+    observer.observe(strip);
+    return () => observer.disconnect();
+  }, [visible, activeTabId, editingTabId, tabs]);
+
+  const dismissSearch = () => {
+    setSearchOpen(false);
+    searchButtonRef.current?.focus();
   };
 
   useEffect(() => {
@@ -256,64 +277,32 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
   }
 
   return (
-    <div className="flex h-full flex-col bg-canvas">
-      {/* Terminal Tab Bar */}
-      <div
-        role="tablist"
-        aria-label={t("wb.tab.terminal")}
-        className="flex h-9 items-center gap-1 border-b-[0.5px] border-bd-divider bg-surface/45 px-2 overflow-x-auto shrink-0"
-      >
-        {tabs.map((tab, tabIdx) => {
-          const active = tab.id === activeTabId;
-          const isEditing = editingTabId === tab.id;
-          return (
-            <div
-              key={tab.id}
-              onDoubleClick={() => {
-                setEditingTabId(tab.id);
-                setEditValue(tab.title);
-              }}
-              className={`group flex h-7 items-center gap-1 rounded-[var(--ui-radius-pill)] px-2 text-[11.5px] shrink-0 transition-colors ${
-                active
-                  ? "bg-elevated text-tx-primary border-[0.5px] border-bd-strong/75 shadow-[0_1px_2px_rgba(0,0,0,0.06)]"
-                  : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
-              }`}
-            >
-              {isEditing ? (
-                <div className="flex items-center gap-1.5 px-0.5 py-0.5">
-                  <TerminalIcon className="w-3 h-3 text-accent shrink-0" />
-                  <input
-                    ref={editInputRef}
-                    type="text"
-                    value={editValue}
-                    aria-label={t("term.rename")}
-                    onClick={(e) => e.stopPropagation()}
-                    onDoubleClick={(e) => e.stopPropagation()}
-                    onChange={(e) => setEditValue(e.target.value)}
-                    onBlur={commitRename}
-                    onKeyDown={(e) => {
-                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                      if (e.key === "Enter") {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        commitRename();
-                      } else if (e.key === "Escape") {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        cancelRename();
-                      }
-                    }}
-                    className="w-24 rounded border border-bd-focus bg-canvas px-1 py-0 text-[11px] text-tx-primary outline-none"
-                  />
-                </div>
-              ) : (
+    <div className="pragent-terminal flex h-full min-w-0 flex-col">
+      <div className="pragent-wb-bar pragent-term-bar">
+        <div
+          ref={stripRef}
+          className="pragent-term-strip no-scrollbar grid min-w-0 grid-flow-col auto-cols-max items-center gap-x-1 overflow-x-auto"
+          onWheel={(e) => { if (!e.deltaX && !e.ctrlKey) e.currentTarget.scrollLeft += e.deltaY; }}
+        >
+          {/* 关闭键和重命名输入框与标签同列，但不属于 tablist。 */}
+          {tabs.some((tab) => tab.id !== editingTabId) && (
+            <div role="tablist" aria-label={t("wb.tab.terminal")} className="contents">
+              {tabs.map((tab, tabIdx) => tab.id === editingTabId ? null : (
                 <button
                   ref={(el) => {
                     tabRefs.current[tabIdx] = el;
                   }}
+                  key={tab.id}
+                  style={{ gridColumn: tabIdx + 1 }}
                   type="button"
                   role="tab"
-                  aria-selected={active}
+                  title={tab.title}
+                  aria-selected={tab.id === activeTabId}
+                  tabIndex={tab.id === activeTabId ? 0 : -1}
+                  onDoubleClick={() => {
+                    setEditingTabId(tab.id);
+                    setEditValue(tab.title);
+                  }}
                   onClick={() => setActiveTab(tab.id)}
                   onKeyDown={(e) => {
                     if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
@@ -327,47 +316,73 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
                       }
                     }
                   }}
-                  className="flex items-center gap-1.5 rounded px-0.5 py-0.5 text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-bd-focus"
+                  className="pragent-term-tab"
                 >
-                  <TerminalIcon className="w-3 h-3 text-accent shrink-0" />
-                  <span className="max-w-[110px] truncate">{tab.title}</span>
-                  {tab.exited && <span className="text-[9px] text-tx-muted">({t("term.exited")})</span>}
+                  <TerminalIcon className="size-[15px] shrink-0" aria-hidden="true" />
+                  <span className="truncate">{tab.title}</span>
+                  {tab.exited && <span className="shrink-0 text-[11px] text-tx-secondary">{t("term.exited")}</span>}
                 </button>
+              ))}
+            </div>
+          )}
+          {tabs.map((tab, tabIdx) => (
+            <React.Fragment key={tab.id}>
+              {editingTabId === tab.id && (
+                <div className="pragent-term-tab" style={{ gridColumn: tabIdx + 1 }}>
+                  <TerminalIcon className="size-[15px] shrink-0 text-accent-ink" aria-hidden="true" />
+                  <input
+                    ref={editInputRef}
+                    type="text"
+                    value={editValue}
+                    aria-label={t("term.rename")}
+                    onChange={(e) => setEditValue(e.target.value)}
+                    onBlur={commitRename}
+                    onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                      if (e.key === "Enter" || e.key === "Escape") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        if (e.key === "Enter") commitRename();
+                        else cancelRename();
+                      }
+                    }}
+                    className="h-[26px] min-w-0 w-[116px] rounded border border-bd-focus bg-canvas px-1 text-tx-primary outline-none"
+                  />
+                </div>
               )}
               <button
                 type="button"
+                style={{ gridColumn: tabIdx + 1 }}
                 aria-label={t("term.close")}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  closeTab(tab.id);
-                }}
-                className="opacity-60 hover:opacity-100 rounded p-0.5 hover:bg-hover cursor-pointer"
+                aria-description={tab.title}
+                onClick={() => closeTab(tab.id)}
+                className="pragent-wb-icon pragent-term-close row-start-1 mr-[3px] justify-self-end"
               >
-                <X className="w-3 h-3" />
+                <X aria-hidden="true" />
               </button>
-            </div>
-          );
-        })}
+            </React.Fragment>
+          ))}
+        </div>
 
         <Tooltip content={t("term.new")}>
           <button
             type="button"
             onClick={handleSpawn}
-            className="p-1 rounded text-tx-secondary hover:bg-hover hover:text-tx-primary shrink-0 cursor-pointer"
+            className="pragent-wb-icon"
             aria-label={t("term.new")}
           >
             <Plus className="w-3.5 h-3.5" />
           </button>
         </Tooltip>
 
-        <div className="ml-auto flex items-center gap-1 shrink-0 pl-1">
+        <div className="pragent-term-actions ml-auto flex shrink-0 items-center gap-[2px]">
           <Tooltip content={t("term.quoteOutput")}>
             <button
               type="button"
               disabled={!activeTabId}
               onClick={handleQuoteOutput}
               aria-label={t("term.quoteOutput")}
-              className="grid h-6 w-6 place-items-center rounded-md text-tx-secondary hover:bg-hover hover:text-accent disabled:opacity-35 cursor-pointer"
+              className="pragent-wb-icon"
             >
               <MessageSquarePlus className="w-3.5 h-3.5" />
             </button>
@@ -375,19 +390,15 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
           <Tooltip content={t("term.searchPlaceholder")}>
             <button
               type="button"
+              ref={searchButtonRef}
               disabled={!activeTabId}
               onClick={() => {
-                setSearchOpen((prev) => {
-                  const next = !prev;
-                  if (next) requestAnimationFrame(() => searchInputRef.current?.focus());
-                  return next;
-                });
+                setSearchOpen(!searchOpen);
+                if (!searchOpen) requestAnimationFrame(() => searchInputRef.current?.focus());
               }}
               aria-label={t("term.searchPlaceholder")}
               aria-pressed={searchOpen}
-              className={`grid h-6 w-6 place-items-center rounded-md transition-colors cursor-pointer disabled:opacity-35 ${
-                searchOpen ? "bg-accent-subtle text-accent" : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
-              }`}
+              className="pragent-wb-icon"
             >
               <Search className="w-3.5 h-3.5" />
             </button>
@@ -398,18 +409,19 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
               disabled={!activeTabId}
               onClick={handleClearActive}
               aria-label={t("term.clear")}
-              className="grid h-6 w-6 place-items-center rounded-md text-tx-secondary hover:bg-hover hover:text-tx-primary disabled:opacity-35 cursor-pointer"
+              className="pragent-wb-icon"
             >
               <Eraser className="w-3.5 h-3.5" />
             </button>
           </Tooltip>
-          <div className="ml-0.5 flex h-6 items-center rounded-md border-[0.5px] border-bd-strong/70 bg-canvas/80 px-0.5 text-[10.5px] font-mono text-tx-secondary">
+          <div className="pragent-term-size ml-2 flex h-[28px] items-center rounded-lg border border-bd-subtle bg-surface font-mono text-[12px] text-tx-primary">
             <Tooltip content={t("term.fontDecrease")}>
               <button
                 type="button"
                 onClick={() => updateFontSize(-1)}
                 aria-label={t("term.fontDecrease")}
-                className="p-0.5 hover:text-tx-primary cursor-pointer"
+                className="pragent-wb-icon"
+                disabled={termFontSize === 10}
               >
                 <Minus className="w-2.5 h-2.5" />
               </button>
@@ -420,7 +432,8 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
                 type="button"
                 onClick={() => updateFontSize(1)}
                 aria-label={t("term.fontIncrease")}
-                className="p-0.5 hover:text-tx-primary cursor-pointer"
+                className="pragent-wb-icon"
+                disabled={termFontSize === 18}
               >
                 <Plus className="w-2.5 h-2.5" />
               </button>
@@ -430,55 +443,59 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
       </div>
 
       {searchOpen && (
-        <div className="flex items-center gap-1.5 border-b border-bd-subtle bg-surface/80 px-2.5 py-1 text-[11px] shrink-0">
-          <Search className="w-3 h-3 text-tx-muted shrink-0" />
-          <input
-            ref={searchInputRef}
-            type="text"
-            value={searchText}
-            onChange={(e) => {
-              const v = e.target.value;
-              setSearchText(v);
-              runSearch(v, 0);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                runSearch(searchText, e.shiftKey ? searchIndex - 1 : searchIndex + 1);
-              } else if (e.key === "Escape") {
-                e.stopPropagation();
-                setSearchOpen(false);
-              }
-            }}
-            placeholder={t("term.searchPlaceholder")}
-            className="min-w-0 flex-1 bg-transparent text-tx-primary placeholder:text-tx-muted focus:outline-none"
-          />
-          {searchText && (
-            <span className="font-mono text-[10px] text-tx-muted tabular-nums shrink-0">
-              {matchCount > 0 ? `${searchIndex + 1}/${matchCount}` : t("term.searchNoMatch")}
-            </span>
-          )}
+        <div className="pragent-term-search flex shrink-0 items-center gap-[2px] border-b border-bd-subtle bg-surface px-[10px] py-[6px] text-[12px]">
+          <div className="pragent-search-field mr-1 flex-1">
+            <Search aria-hidden="true" />
+            <input
+              ref={searchInputRef}
+              type="text"
+              value={searchText}
+              onChange={(e) => {
+                setSearchText(e.target.value);
+                runSearch(e.target.value, 0);
+              }}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  runSearch(searchText, e.shiftKey ? searchIndex - 1 : searchIndex + 1);
+                } else if (e.key === "Escape") {
+                  e.stopPropagation();
+                  dismissSearch();
+                }
+              }}
+              aria-label={t("term.searchPlaceholder")}
+              placeholder={t("term.searchPlaceholder")}
+            />
+            {searchText && (
+              <span role="status" className="shrink-0 font-mono tabular-nums text-tx-secondary">
+                {matchCount > 0 ? `${searchIndex + 1}/${matchCount}` : t("term.searchNoMatch")}
+              </span>
+            )}
+          </div>
           <button
             type="button"
             disabled={matchCount === 0}
+            aria-label={t("chat.findPrev")}
             onClick={() => runSearch(searchText, searchIndex - 1)}
-            className="p-0.5 rounded text-tx-secondary hover:bg-hover disabled:opacity-35 cursor-pointer"
+            className="pragent-wb-icon"
           >
             <ChevronUp className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
             disabled={matchCount === 0}
+            aria-label={t("chat.findNext")}
             onClick={() => runSearch(searchText, searchIndex + 1)}
-            className="p-0.5 rounded text-tx-secondary hover:bg-hover disabled:opacity-35 cursor-pointer"
+            className="pragent-wb-icon"
           >
             <ChevronDown className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
-            onClick={() => setSearchOpen(false)}
+            onClick={dismissSearch}
             aria-label={t("chat.dismiss")}
-            className="p-0.5 rounded text-tx-muted hover:text-tx-primary cursor-pointer"
+            className="pragent-wb-icon"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -520,6 +537,7 @@ const XtermPane: React.FC<{
     const term = new Terminal({
       fontFamily: readXtermFontFamily(),
       fontSize,
+      lineHeight: 1.2,
       cursorBlink: true,
       theme: readXtermTheme(),
     });
@@ -533,16 +551,8 @@ const XtermPane: React.FC<{
         openUrl(uri).catch(() => {});
       })
     );
-    term.open(el);
-    try {
-      fitAddon.fit();
-    } catch {
-      // Container may not be visible yet during initial mount.
-    }
-
     termRef.current = term;
     fitRef.current = fitAddon;
-    terminalInstances.set(terminalId, { term, fit: fitAddon });
 
     const onDataDisp = term.onData((data) => {
       api.terminalWrite(terminalId, data).catch(() => {});
@@ -552,12 +562,18 @@ const XtermPane: React.FC<{
       const ce = e as CustomEvent<string>;
       term.write(ce.detail);
     };
-    window.addEventListener(`pty-data-${terminalId}`, onPtyChunk);
-    mountedTerminalPanes.add(terminalId);
-    const pendingChunks = useTerminalStore.getState().consumePendingChunks(terminalId);
-    for (const chunk of pendingChunks) {
-      term.write(chunk);
-    }
+    // StrictMode 会立即清理首次挂载。仅由保留下来的实例启动渲染、消费启动输出。
+    queueMicrotask(() => {
+      if (termRef.current !== term) return;
+      term.open(el);
+      if (el.clientWidth && el.clientHeight) fitAddon.fit();
+      terminalInstances.set(terminalId, { term, fit: fitAddon });
+      window.addEventListener(`pty-data-${terminalId}`, onPtyChunk);
+      mountedTerminalPanes.add(terminalId);
+      for (const chunk of useTerminalStore.getState().consumePendingChunks(terminalId)) {
+        term.write(chunk);
+      }
+    });
 
     let resizeRaf = 0;
     const ro = new ResizeObserver(() => {
@@ -583,6 +599,8 @@ const XtermPane: React.FC<{
       terminalInstances.delete(terminalId);
       window.removeEventListener(`pty-data-${terminalId}`, onPtyChunk);
       onDataDisp.dispose();
+      termRef.current = null;
+      fitRef.current = null;
       term.dispose();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -600,7 +618,7 @@ const XtermPane: React.FC<{
     if (termRef.current) {
       termRef.current.options.fontFamily = readXtermFontFamily();
       termRef.current.options.fontSize = fontSize;
-      if (el && el.clientWidth > 0 && el.clientHeight > 0) {
+      if (termRef.current.element && el && el.clientWidth > 0 && el.clientHeight > 0) {
         try {
           fitRef.current?.fit();
           api.terminalResize(terminalId, termRef.current.cols, termRef.current.rows).catch(() => {});
@@ -624,8 +642,11 @@ const XtermPane: React.FC<{
         fitRef.current?.fit();
         if (termRef.current) {
           api.terminalResize(terminalId, termRef.current.cols, termRef.current.rows).catch(() => {});
-          // 终端可能在用户打开标签选择列表之后才就绪，不能抢走列表焦点。
-          if (!document.activeElement?.closest('[role="listbox"]')) termRef.current.focus();
+          // 延迟就绪时保留菜单、搜索、重命名及键盘切换标签的焦点。
+          const keepFocus = document.activeElement?.closest(
+            '[role="listbox"], .pragent-term-search, .pragent-term-strip input, .pragent-term-tab:focus-visible'
+          );
+          if (!keepFocus) termRef.current.focus();
         }
       } catch {
         // Ignore fit errors when panel is hidden.
@@ -637,7 +658,7 @@ const XtermPane: React.FC<{
   return (
     <div
       ref={hostRef}
-      className={`absolute inset-0 p-1.5 ${active ? "block" : "hidden"}`}
+      className={`absolute inset-x-[12px] inset-y-[10px] ${active ? "block" : "hidden"}`}
     />
   );
 };
@@ -651,5 +672,7 @@ function readXtermFontFamily() {
 
 // xterm paints to a canvas and needs concrete colours, so read the --ui-term-* tokens directly.
 function readXtermTheme() {
-  return readXtermThemeFromCss();
+  const theme = readXtermThemeFromCss();
+  // 搜索或划选带 ANSI 颜色的输出时，使用本主题正文色搭配选区底色。
+  return { ...theme, selectionForeground: theme.foreground };
 }

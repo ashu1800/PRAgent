@@ -25,7 +25,6 @@ import { invalidatePendingImagePastes } from "@/lib/imageAttachments";
 import type { AutocompleteItem } from "./useComposerAutocomplete";
 
 interface UseComposerCommandsOptions {
-  text: string;
   setText: (value: string) => void;
   images: ImageAttachment[];
   permissionLabel: string;
@@ -47,7 +46,6 @@ interface UseComposerCommandsOptions {
  * Handles Composer submission, slash commands, inline bash, prompt history, and keyboard bindings.
  */
 export function useComposerCommands({
-  text,
   setText,
   images,
   permissionLabel,
@@ -128,6 +126,8 @@ export function useComposerCommands({
       onPickWorkspace?.();
       return;
     }
+    // 在提交时取一次快照，异步命令返回后仍只消费这一份草稿。
+    const text = useSessionStore.getState().composerDraft;
     const raw = text.trim();
     if (!raw && images.length === 0) return;
     if (submittingRef.current) return;
@@ -755,6 +755,7 @@ export function useComposerCommands({
       !e.metaKey &&
       promptHistory.length > 0
     ) {
+      const text = useSessionStore.getState().composerDraft;
       const el = e.currentTarget;
       const range = getComposerRange(el);
       const atTop = !text.includes("\n") ||
@@ -781,6 +782,7 @@ export function useComposerCommands({
       !e.metaKey &&
       historyIdxRef.current >= 0
     ) {
+      const text = useSessionStore.getState().composerDraft;
       const el = e.currentTarget;
       const range = getComposerRange(el);
       const atBottom = !text.includes("\n") ||

@@ -166,6 +166,81 @@ test("toast notification displays on /reload and /compact and dismisses cleanly"
   await expect(toast).toBeHidden();
 });
 
+test("toast countdown pauses for both mouse and keyboard and resumes only the time left", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/?scenario=session");
+  await expect(page.locator("[data-turn-id]").first()).toBeVisible();
+  const toastUrl = await page.evaluate(() => performance.getEntriesByType("resource")
+    .find((r) => new URL(r.name).pathname === "/src/lib/toast.ts")!.name);
+  await page.clock.install();
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 2_000));
+  await page.evaluate(async (url) => {
+    const { appToast } = await import(url);
+    appToast.warning("请先选择工作区", { durationMs: 3200, action: { label: "选择", onClick() {} } });
+  }, toastUrl);
+  const toast = page.locator('[data-toast-tone="warning"]');
+  await expect(toast).toBeVisible();
+  await expect(toast.locator(".pragent-toast-progress")).toBeHidden();
+  await page.clock.runFor(2000);
+  await toast.dispatchEvent("mouseover");
+  await page.clock.runFor(4000);
+  await expect(toast).toBeVisible();
+  await toast.getByRole("button", { name: "选择" }).focus();
+  await toast.dispatchEvent("mouseout");
+  await page.clock.runFor(4000);
+  await expect(toast).toBeVisible();
+  await toast.getByRole("button", { name: "关闭" }).focus();
+  await page.clock.runFor(4000);
+  await expect(toast).toBeVisible();
+  await page.locator("[data-composer-input]").focus();
+  await page.clock.runFor(1100);
+  await expect(toast).toBeVisible();
+  await page.clock.runFor(200);
+  await expect(toast).toHaveCount(0);
+});
+
+test("compact confirmations and queued prompts keep their actions inside a short window", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/?scenario=session");
+  const composer = page.locator("[data-composer-input]");
+  await composer.focus();
+  await page.evaluate(async () => {
+    const url = performance.getEntriesByType("resource")
+      .find((r) => new URL(r.name).pathname === "/src/components/ui/AppDialog.tsx")!.name;
+    const { appConfirm, appPrompt } = await import(url);
+    const message = "src/packages/desktop/workbench/review/WorkspaceNavigation.tsx\n".repeat(10);
+    void appConfirm({ title: "归档会话", message, anchorRect: new DOMRect(242, 231, 24, 24) });
+    void appPrompt({ title: "提交暂存区", message, inputLabel: "提交说明", required: true, confirmLabel: "提交" });
+  });
+  const dialog = page.getByRole("alertdialog", { name: "归档会话" });
+  await expect(dialog).toBeVisible();
+  await page.setViewportSize({ width: 360, height: 288 });
+  await expect(dialog).toBeInViewport({ ratio: 1 });
+  await expect(dialog.getByRole("button", { name: "取消" })).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Shift+Tab");
+  const message = dialog.locator("#app-dialog-message");
+  await expect(message).toBeFocused();
+  await page.keyboard.press("End");
+  await expect.poll(() => message.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  await page.keyboard.press("Escape");
+  const prompt = page.getByRole("dialog", { name: "提交暂存区" });
+  const input = prompt.getByRole("textbox");
+  const submit = prompt.getByRole("button", { name: "提交", exact: true });
+  await expect(input).toBeFocused();
+  await expect(prompt).toBeInViewport({ ratio: 1 });
+  await expect(input).toBeInViewport({ ratio: 1 });
+  await expect(submit).toBeInViewport({ ratio: 1 });
+  await input.fill("   ");
+  await input.press("Control+Enter");
+  await expect(submit).toBeDisabled();
+  await input.fill("修正格式");
+  await expect(submit).toBeEnabled();
+  await input.press("Enter");
+  await expect(prompt).toBeHidden();
+  await expect(composer).toBeFocused();
+});
+
 test("sidebar resize handle double-click resets width", async ({ page }) => {
   await page.goto("/?scenario=empty");
 

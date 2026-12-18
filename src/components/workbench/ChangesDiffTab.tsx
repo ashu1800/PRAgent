@@ -15,6 +15,7 @@ import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
 import { api } from "@/lib/tauri";
 import type { DiffHunk, GitFileDiff } from "@/types/ipc";
 import { PullRequestPanel } from "./PullRequestPanel";
+import { WorkbenchPath } from "./WorkbenchPath";
 
 type DiffGroup = "staged" | "unstaged";
 
@@ -134,6 +135,7 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
         title: t("changes.commit"),
         message: t("changes.commitConfirm", { count: staged.length }),
         defaultValue,
+        required: true,
         placeholder: t("changes.commitMessage"),
         confirmLabel: t("changes.commit"),
       });
@@ -149,13 +151,13 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
 
   return (
     <div className="pragent-changes relative flex h-full flex-col" data-has-selection={activeDiff ? "true" : "false"} data-file-list-open={fileListOpen ? "true" : "false"}>
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b-[0.5px] border-bd-divider px-3 py-1.5 text-[11px] text-tx-muted">
-        <div className="flex min-w-0 items-center gap-3">
-          <span className="shrink-0 font-medium text-tx-secondary">
+      <div className="pragent-wb-bar pragent-changes-bar flex-wrap justify-between">
+        <div className="flex min-w-0 items-center gap-4">
+          <span className="shrink-0 text-[13px] font-semibold tabular-nums">
             {showPullRequest ? t("pr.remoteReview") : t("changes.gitHeader", { count: gitDiff?.files.length ?? 0 })}
           </span>
           {!showPullRequest && (
-            <div role="tablist" className="dsw-settings-segmented">
+            <div role="tablist" aria-label={t("wb.tab.changes")} className="dsw-settings-segmented">
               {(["staged", "unstaged"] as const).map((key, idx) => (
                 <button
                   key={key}
@@ -176,7 +178,7 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
                       document.getElementById(`changes-tab-${nextKey}`)?.focus();
                     }
                   }}
-                  className="dsw-settings-segment !h-[22px] !px-2 !text-[11px] cursor-pointer disabled:opacity-50"
+                  className="dsw-settings-segment flex-1 tabular-nums cursor-pointer disabled:opacity-50"
                 >
                   {t(key === "staged" ? "changes.staged" : "changes.unstaged", { count: (key === "staged" ? staged : unstaged).length })}
                 </button>
@@ -186,19 +188,19 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
         </div>
         <div className="flex items-center gap-1">
           {!showPullRequest && activeDiff && (
-            <button type="button" className="pragent-changes-list-toggle rounded p-1 text-tx-secondary hover:bg-hover" aria-label={t("changes.list")} aria-expanded={fileListOpen} onClick={() => setFileListOpen((open) => !open)}>
+            <button type="button" className="pragent-changes-list-toggle pragent-wb-icon" aria-label={t("changes.list")} aria-expanded={fileListOpen} onClick={() => setFileListOpen((open) => !open)}>
               <FolderTree aria-hidden="true" className="size-3.5" />
             </button>
           )}
           <button type="button" aria-pressed={showPullRequest} onClick={() => setShowPullRequest((previous) => !previous)}
-            className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-[11.5px] focus-visible:ring-1 focus-visible:ring-accent cursor-pointer ${showPullRequest ? "bg-accent-subtle text-accent font-medium" : "text-tx-secondary hover:bg-hover hover:text-tx-primary"}`}>
+            className={`inline-flex h-[28px] items-center gap-[6px] rounded-md px-2 text-[12px] focus-visible:ring-1 focus-visible:ring-accent cursor-pointer ${showPullRequest ? "bg-accent-subtle text-accent-ink font-medium" : "text-tx-secondary hover:bg-hover hover:text-tx-primary"}`}>
             <GitPullRequest aria-hidden="true" className="size-3.5" />{t("pr.title")}
           </button>
           {!showPullRequest && (
             <Tooltip content={t("changes.refresh")}>
               <button type="button" disabled={busy} onClick={refreshGitDiff} aria-label={t("changes.refresh")}
-                className="inline-flex h-7 w-7 items-center justify-center rounded-md hover:bg-hover hover:text-tx-primary disabled:opacity-40 cursor-pointer">
-                <RefreshCw className="size-3.5" />
+                className="pragent-wb-icon">
+                <RefreshCw className={loadingGitDiff ? "animate-spin" : ""} />
               </button>
             </Tooltip>
           )}
@@ -237,41 +239,37 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
         </div>
       ) : (
         <div className="pragent-changes-panes relative flex flex-1 min-h-0 flex-row">
-          <div data-testid="changes-file-list" className="pragent-changes-list h-full min-h-0 w-[34%] min-w-[140px] max-w-[360px] shrink-0 overflow-y-auto border-r-[0.5px] border-bd-divider p-1.5 space-y-0.5">
+          <div data-testid="changes-file-list" className="pragent-changes-list h-full min-h-0 shrink-0 overflow-y-auto p-[8px] space-y-[2px]">
             {files.map((f) => (
               <button
                 key={f.path}
                 type="button"
+                aria-label={`${f.path} +${f.addedLines} -${f.removedLines}`}
+                aria-current={activeDiff?.path === f.path ? "true" : undefined}
                 onClick={() => { setSelectedFile(f.path); setFileListOpen(false); }}
-                className={`relative flex w-full items-center justify-between gap-2 rounded-[var(--ui-radius-pill)] px-2 py-1.5 text-left text-xs transition-colors cursor-pointer ${
-                  activeDiff?.path === f.path
-                    ? "bg-[color-mix(in_srgb,var(--ui-text-primary)_7.5%,transparent)] text-tx-primary font-medium before:absolute before:left-0 before:top-1.5 before:bottom-1.5 before:w-[2px] before:rounded-full before:bg-accent"
-                    : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
-                }`}
+                className="pragent-wb-row flex items-center gap-[8px] px-[10px] py-[7px]"
               >
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <FileTypeIcon filename={f.path} size={14} />
-                  <span className="truncate font-mono">{f.path}</span>
-                </div>
-                <span className="flex items-center gap-1 font-mono text-[10px] shrink-0">
-                  <span className="text-success">+{f.addedLines}</span>
-                  <span className="text-danger">-{f.removedLines}</span>
+                <FileTypeIcon filename={f.path} size={16} />
+                <WorkbenchPath path={f.path} stacked />
+                <span className="pragent-diff-stat">
+                  <span className="text-[var(--diff-add-ink)]">+{f.addedLines}</span>
+                  <span className="text-[var(--diff-del-ink)]">-{f.removedLines}</span>
                 </span>
               </button>
             ))}
           </div>
 
           {activeDiff && (
-            <div data-testid="changes-diff-pane" className="pragent-changes-diff flex-1 min-w-0 min-h-0 overflow-hidden flex flex-col">
-              <div className="flex items-center gap-2 px-3 py-1.5 bg-surface/75 border-b-[0.5px] border-bd-divider font-mono text-[11px] text-tx-primary">
-                <span className="truncate flex-1">{activeDiff.path} ({activeDiff.status})</span>
+            <div data-testid="changes-diff-pane" className="pragent-changes-diff flex-1 min-w-0 min-h-0 overflow-hidden flex flex-col bg-code">
+              <div className="pragent-wb-bar">
+                <WorkbenchPath path={activeDiff.path} status={activeDiff.status} />
                 <Tooltip content={t("changes.openFile")}>
                   <button
                     type="button"
                     disabled={activeDiff.status === "D"}
                     onClick={() => void openActiveFile()}
                     aria-label={t("changes.openFile")}
-                    className="shrink-0 rounded p-1 text-tx-secondary hover:bg-hover hover:text-accent disabled:opacity-40 focus-visible:ring-1 focus-visible:ring-accent cursor-pointer"
+                    className="pragent-wb-icon"
                   >
                     <FolderOpen aria-hidden="true" className="size-3.5" />
                   </button>
@@ -281,7 +279,7 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
                     type="button"
                     disabled={busy}
                     onClick={() => void runAction(() => api.workspaceGitStage(cwd, activeDiff.path))}
-                    className="shrink-0 rounded-[var(--ui-radius-pill)] border-[0.5px] border-bd-strong px-2 py-0.5 font-sans hover:bg-hover disabled:opacity-50 cursor-pointer"
+                    className="pragent-wb-action"
                   >
                     {t("changes.stageFile")}
                   </button>
@@ -289,12 +287,12 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
                 {effectiveGroup === "staged" && activeDiff.status !== "U" && (
                   <button type="button" disabled={busy}
                     onClick={() => void runAction(() => api.workspaceGitUnstage(cwd, activeDiff.path))}
-                    className="shrink-0 rounded-[var(--ui-radius-pill)] border-[0.5px] border-bd-strong px-2 py-0.5 font-sans hover:bg-hover disabled:opacity-50 cursor-pointer">
+                    className="pragent-wb-action">
                     {t("changes.unstageFile")}
                   </button>
                 )}
               </div>
-              <div className="flex-1 overflow-auto">
+              <div className="flex min-h-0 flex-1 flex-col overflow-auto">
                 <GitHunkReview key={JSON.stringify([effectiveGroup, activeDiff.path])} cwd={cwd} group={effectiveGroup} file={activeDiff} />
               </div>
             </div>
@@ -303,13 +301,13 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
       )}
 
       {effectiveGroup === "staged" && staged.length > 0 && (
-        <div className="shrink-0 border-t-[0.5px] border-bd-divider bg-surface/50 p-2">
-          <div className="flex items-center gap-1.5">
+        <div className="shrink-0 border-t border-bd-subtle bg-canvas px-3 py-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
             <button
               type="button"
               disabled={busy || !snapshot}
               onClick={() => commit()}
-              className="flex-1 rounded-[var(--ui-radius-pill)] bg-accent px-3 py-1.5 text-xs font-medium text-white shadow-[0_1px_2px_rgba(0,0,0,0.12)] transition-colors hover:bg-accent-hover disabled:opacity-50 cursor-pointer"
+              className="pragent-wb-action pragent-commit"
             >
               {t("changes.commit")}
             </button>
@@ -319,7 +317,7 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
                 disabled={busy || !snapshot}
                 onClick={() => commit(buildDraftCommitMessage())}
                 aria-label={t("changes.commitDraftFromDiff")}
-                className="inline-flex items-center gap-1 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-elevated px-2.5 py-1.5 text-xs font-medium text-tx-secondary transition-colors hover:border-bd-strong hover:text-tx-primary disabled:opacity-50 cursor-pointer"
+                className="pragent-wb-action inline-flex items-center gap-1.5"
               >
                 <Sparkles className="h-3.5 w-3.5 text-accent" />
                 <span>{t("changes.commitDraftFromDiff")}</span>
@@ -362,23 +360,23 @@ function GitHunkReview({ cwd, group, file }: { cwd: string; group: DiffGroup; fi
 
   return (
     <>
-      <div className="flex flex-wrap items-center gap-2 border-b-[0.5px] border-bd-divider bg-surface/40 px-3 py-1 text-xs">
-        <label className="flex min-w-0 flex-1 items-center gap-2 text-tx-secondary">
-          <span className="shrink-0 text-[11px]">{t("changes.hunk")}</span>
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-[8px] border-b border-bd-subtle bg-surface px-[10px] py-[6px] text-[12px]">
+        <label className="flex min-w-0 max-w-[440px] flex-[1_1_224px] items-center gap-[8px] text-tx-secondary">
+          <span className="shrink-0">{t("changes.hunk")}</span>
           <Select value={String(index)} onChange={(value) => { setSelected(Number(value)); setNotice(""); }}
             ariaLabel={t("changes.hunk")}
             optionClassName="font-mono"
-            className="min-h-7 min-w-0 flex-1 rounded-md border-[0.5px] border-bd-subtle bg-canvas/80 px-1.5 font-mono text-[11px] focus-visible:ring-1 focus-visible:ring-accent">
+            className="min-h-[28px] min-w-0 flex-1 rounded-md border border-bd-subtle bg-canvas px-2 font-mono text-[12px] text-tx-primary hover:border-bd-strong focus-visible:ring-1 focus-visible:ring-accent">
             {file.hunks.map((item, position) => <option key={position} value={position}>{position + 1}/{file.hunks.length} · @@ {hunkRange(item)} @@</option>)}
           </Select>
         </label>
         <button type="button" disabled={!canQuote} onClick={quote}
-          className="min-h-7 rounded-md border-[0.5px] border-bd-subtle px-2 text-[11px] text-tx-secondary hover:bg-hover hover:text-tx-primary focus-visible:ring-1 focus-visible:ring-accent disabled:opacity-50 cursor-pointer">
+          className="pragent-wb-action ml-auto">
           {t("changes.hunkQuote")}
         </button>
         {notice && <p role="status" className="basis-full text-tx-muted">{notice}</p>}
       </div>
-      <DiffView key={index} hunks={hunkList} maxHeightClass="max-h-none" hideSingleHunkHeader />
+      <DiffView key={index} hunks={hunkList} maxHeightClass="min-h-[76px] flex-1" hideSingleHunkHeader />
     </>
   );
 }

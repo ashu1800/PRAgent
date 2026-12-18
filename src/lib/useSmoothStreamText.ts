@@ -28,6 +28,7 @@ export function useSmoothStreamText(target: string, active: boolean): string {
   const carryRef = useRef(0);
   const rafRef = useRef<number | null>(null);
   const lastFrameRef = useRef<number>(0);
+  const lastChunkAtRef = useRef(0);
 
   targetRef.current = target;
   activeRef.current = active;
@@ -73,11 +74,12 @@ export function useSmoothStreamText(target: string, active: boolean): string {
       return;
     }
 
+    lastChunkAtRef.current = performance.now();
     if (rafRef.current !== null) {
       return;
     }
 
-    lastFrameRef.current = typeof performance !== "undefined" ? performance.now() : Date.now();
+    lastFrameRef.current = lastChunkAtRef.current;
 
     const tick = (now: number) => {
       if (!activeRef.current) {
@@ -92,7 +94,8 @@ export function useSmoothStreamText(target: string, active: boolean): string {
         displayedLenRef.current,
         curTarget,
         dtMs,
-        carryRef.current
+        carryRef.current,
+        now - lastChunkAtRef.current
       );
       carryRef.current = nextCarry;
 

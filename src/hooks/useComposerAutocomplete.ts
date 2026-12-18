@@ -7,6 +7,7 @@ import {
   replaceComposerEditor,
 } from "@/lib/composerEditor";
 import type { ResourcesBundle } from "@/types/ipc";
+import { useSessionStore } from "@/stores/useSessionStore";
 import { usePluginStore } from "@/stores/usePluginStore";
 import type { I18nKey } from "@/lib/i18n";
 
@@ -22,7 +23,6 @@ export interface AutocompleteItem {
 }
 
 interface UseComposerAutocompleteOptions {
-  text: string;
   setText: (value: string) => void;
   cwd: string;
   resources: ResourcesBundle;
@@ -34,13 +34,17 @@ interface UseComposerAutocompleteOptions {
  * Manages `/` command/skill/prompt and `@` workspace-file autocomplete for Composer.
  */
 export function useComposerAutocomplete({
-  text,
   setText,
   cwd,
   resources,
   editorRef,
   t,
 }: UseComposerAutocompleteOptions) {
+  // 普通文字和已插入的 @"文件" 都不需要复制 DOM 选区或刷新候选列表。
+  const text = useSessionStore(({ composerDraft }) =>
+    composerDraft.startsWith("/") || /(?:^|\s)@(?!")/.test(composerDraft) ? composerDraft : ""
+  );
+  const hasFileTrigger = text.includes("@");
   const [acItems, setAcItems] = useState<AutocompleteItem[]>([]);
   const [acIndex, setAcIndex] = useState(0);
   const [acTrigger, setAcTrigger] = useState<"slash" | "at" | null>(null);
@@ -56,7 +60,7 @@ export function useComposerAutocomplete({
 
   useEffect(() => {
     const editor = editorRef.current;
-    if (!editor || !text.includes("@")) return;
+    if (!editor || !hasFileTrigger) return;
     const doc = editor.ownerDocument;
     const onSelectionChange = () => {
       if (doc.activeElement === editor) {
@@ -65,11 +69,11 @@ export function useComposerAutocomplete({
     };
     doc.addEventListener("selectionchange", onSelectionChange);
     return () => doc.removeEventListener("selectionchange", onSelectionChange);
-  }, [editorRef, text]);
+  }, [editorRef, hasFileTrigger, cwd]);
 
   useEffect(() => {
     const editor = editorRef.current;
-    const range = editor ? getComposerRange(editor) : null;
+    const range = editor && hasFileTrigger ? getComposerRange(editor) : null;
     const cursorEnd =
       editor && range && range.collapsed
         ? getComposerOffsets(editor, range, text.length).end
@@ -176,8 +180,8 @@ export function useComposerAutocomplete({
     }
 
     setAcTrigger(null);
-    setAcItems([]);
-  }, [text, selectionTick, resources, cwd, editorRef, t, plugins]);
+    setAcItems((items) => items.length === 0 ? items : []);
+  }, [text, hasFileTrigger, selectionTick, resources, cwd, editorRef, t, plugins]);
 
   useEffect(() => {
     if (acTrigger === "at" && acItemRefs.current[acIndex]) {

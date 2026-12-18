@@ -361,7 +361,6 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   const footerRef = useRef<HTMLDivElement>(null);
   const scrollRafRef = useRef<number | null>(null);
   const jumpRafRef = useRef<number | null>(null);
-  const wsMenuRef = useRef<HTMLDivElement>(null);
   const [autoStick, setAutoStick] = useState(true);
   const autoStickRef = useRef(true);
   // The "back to bottom" hint answers "is there conversation below what I can see?", which is a
@@ -396,7 +395,6 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   // The scroll position this code wrote last, so programmatic writes are never
   // mistaken for reader scroll-up gestures.
   const writtenScrollTopRef = useRef<number | null>(null);
-  const [wsMenuOpen, setWsMenuOpen] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
   const dragDepthRef = useRef(0);
   useEffect(() => {
@@ -473,6 +471,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   const [findQuery, setFindQuery] = useState("");
   const [findIdx, setFindIdx] = useState(0);
   const findInputRef = useRef<HTMLInputElement>(null);
+  const findOriginRef = useRef<HTMLElement | null>(null);
   const findPulseTimerRef = useRef<number | null>(null);
   // Set by a deliberate scroll-up; cleared only once the user is back at the bottom.
   const userScrolledUpRef = useRef(false);
@@ -524,7 +523,6 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     setAutoStick(true);
     setHasTailBelow(false);
     setActiveTurnId(null);
-    setWsMenuOpen(false);
     setShowAllEntries(false);
     setFindOpen(false);
     setFindQuery("");
@@ -545,24 +543,6 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     answerHoldRef.current = null;
     anchoredAnswerKeyRef.current = null;
   }, [isRunningInSession, stopSlide]);
-
-  useEffect(() => {
-    if (!wsMenuOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (wsMenuRef.current && !wsMenuRef.current.contains(e.target as Node)) {
-        setWsMenuOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setWsMenuOpen(false);
-    };
-    document.addEventListener("mousedown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [wsMenuOpen]);
 
   const toolResultMap = useMemo(() => {
     const map: Record<string, PairedToolResult> = {};
@@ -724,6 +704,8 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   }, [stopSlide]);
 
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    // Ctrl + 滚轮（含触控板捏合）交给 WebView 缩放，不代表用户向上读历史。
+    if (e.ctrlKey) return;
     const el = e.currentTarget;
     if (el.scrollHeight <= el.clientHeight) return;
     // A wheel tick that a nested scroller can consume (streaming thinking area, code blocks,
@@ -1207,6 +1189,13 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       scrollRafRef.current = null;
       const el = scrollRef.current;
       if (!el) return;
+      // WebView2 缩放时的亚像素取整会先触发 scroll、后通知 ResizeObserver。
+      // 在滚动处理覆盖旧快照前，先按原来的贴底或阅读锚点校正新视口。
+      const snapshot = scrollSnapshotRef.current;
+      if (snapshot && snapshot.clientHeight !== el.clientHeight && Math.abs(snapshot.scrollTop - el.scrollTop) < 1.5) {
+        reconcileScroll();
+        return;
+      }
       const prevTop = lastScrollTopRef.current;
       const prevFloor = lastFloorRef.current;
       const movedUp = el.scrollTop < prevTop - 1;
@@ -1438,7 +1427,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     }, 450);
   };
 
-  const scrollTurnIntoView = (target: HTMLElement, entryId: string, pulse = false) => {
+  const scrollTurnIntoView = useCallback((target: HTMLElement, entryId: string, pulse = false) => {
     if (jumpRafRef.current !== null) {
       cancelAnimationFrame(jumpRafRef.current);
       jumpRafRef.current = null;
@@ -1473,9 +1462,10 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
         fresh.scrollIntoView({ behavior: "auto", block: "start" });
       }
     });
-  };
+  }, [releaseAutoStick]);
 
-  const handleJumpTurn = (entryId: string, pulse = false) => {
+  // 避免流式输出或查找框输入导致导航重建整段历史的刻度。
+  const handleJumpTurn = useCallback((entryId: string, pulse = false) => {
     const target = scrollRef.current?.querySelector<HTMLElement>(
       `[data-turn-id="${CSS.escape(entryId)}"]`
     );
@@ -1488,7 +1478,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       pendingJumpRef.current = entryId;
       setShowAllEntries(true);
     }
-  };
+  }, [scrollTurnIntoView, showAllEntries, releaseAutoStick]);
 
   const findMatches = useMemo(() => {
     const q = findQuery.trim().toLowerCase();
@@ -1511,6 +1501,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
         const activeEl = document.activeElement as HTMLElement | null;
         if (activeEl?.closest(".xterm") || document.querySelector('[aria-modal="true"]')) return;
         e.preventDefault();
+        if (!activeEl?.closest(".pragent-find-bar")) findOriginRef.current = activeEl;
         setFindOpen(true);
         requestAnimationFrame(() => {
           findInputRef.current?.focus();
@@ -1521,6 +1512,11 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     window.addEventListener("keydown", onFindKey);
     return () => window.removeEventListener("keydown", onFindKey);
   }, [isHeroPhase, sessionId]);
+
+  const closeFind = () => {
+    setFindOpen(false);
+    findOriginRef.current?.focus({ preventScroll: true });
+  };
 
   const stepFindMatch = (delta: 1 | -1) => {
     if (findMatches.length === 0) return;
@@ -1541,7 +1537,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     if (target) {
       scrollTurnIntoView(target, entryId, findOpen);
     }
-  }, [visibleTurnGroups]);
+  }, [visibleTurnGroups, scrollTurnIntoView, findOpen]);
 
   useEffect(() => {
     if (!searchTarget) return;
@@ -1556,13 +1552,12 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       if (turn) handleJumpTurn(turn.id);
     });
     return () => cancelAnimationFrame(frame);
-  }, [searchTarget, sessionId, isHeroPhase, allTurnGroups, showAllEntries]);
+  }, [searchTarget, sessionId, isHeroPhase, allTurnGroups, handleJumpTurn]);
 
   const handleOpenFolder = async (folder?: string) => {
     try {
       const target = folder || (await api.workspacePickDirectory());
       if (!target) return;
-      setWsMenuOpen(false);
       await createNewSession(target);
     } catch (err) {
       appToast.error(err instanceof Error ? err.message : String(err));
@@ -1621,9 +1616,6 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
         worktreeUnavailable={worktreeUnavailable}
         sessionCwd={sessionCwd}
         worktreeNotice={worktreeNotice}
-        wsMenuOpen={wsMenuOpen}
-        setWsMenuOpen={setWsMenuOpen}
-        wsMenuRef={wsMenuRef}
         handleOpenFolder={handleOpenFolder}
       />
     );
@@ -1636,11 +1628,18 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
         <div
           role="search"
           aria-label={t("chat.findPlaceholder")}
-          className="pragent-find-bar pragent-animate-popover absolute right-5 top-3 z-40 flex items-center gap-1 rounded-full border border-bd-strong bg-elevated/95 px-2.5 py-1 text-xs dsw-shadow-popover backdrop-blur-md"
+          onKeyDown={(e) => {
+            if (e.key !== "Escape" || e.nativeEvent.isComposing || e.keyCode === 229) return;
+            e.preventDefault();
+            e.stopPropagation();
+            closeFind();
+          }}
+          className="pragent-find-bar pragent-search-field pragent-animate-popover absolute right-[12px] top-[12px] z-40 w-[min(380px,calc(100%-24px))] dsw-shadow-popover"
         >
-          <Search className="h-3.5 w-3.5 shrink-0 text-tx-muted" />
+          <Search aria-hidden="true" />
           <input
             ref={findInputRef}
+            aria-label={t("chat.findPlaceholder")}
             type="text"
             value={findQuery}
             onChange={(e) => {
@@ -1664,21 +1663,15 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
             }}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-              if (e.key === "Escape") {
-                e.preventDefault();
-                e.stopPropagation();
-                setFindOpen(false);
-                scrollRef.current?.focus();
-              } else if (e.key === "Enter") {
+              if (e.key === "Enter") {
                 e.preventDefault();
                 stepFindMatch(e.shiftKey ? -1 : 1);
               }
             }}
             placeholder={t("chat.findPlaceholder")}
-            className="w-40 sm:w-48 bg-transparent text-[12px] text-tx-primary placeholder:text-tx-muted outline-none"
           />
           {findQuery.trim() && (
-            <span className="shrink-0 font-mono text-[10.5px] text-tx-muted tabular-nums px-1">
+            <span role="status" className="shrink-0 font-mono text-[12px] text-tx-secondary tabular-nums">
               {findMatches.length > 0
                 ? `${Math.min(findIdx, findMatches.length - 1) + 1}/${findMatches.length}`
                 : t("chat.findNoMatch")}
@@ -1690,9 +1683,9 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
             onClick={() => stepFindMatch(-1)}
             title={t("chat.findPrev")}
             aria-label={t("chat.findPrev")}
-            className="grid h-5 w-5 place-items-center rounded-full text-tx-secondary hover:bg-hover hover:text-tx-primary disabled:opacity-35 cursor-pointer"
+            className="pragent-dismiss disabled:opacity-40 disabled:cursor-default"
           >
-            <ChevronUp className="h-3.5 w-3.5" />
+            <ChevronUp className="size-[15px]" />
           </button>
           <button
             type="button"
@@ -1700,18 +1693,18 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
             onClick={() => stepFindMatch(1)}
             title={t("chat.findNext")}
             aria-label={t("chat.findNext")}
-            className="grid h-5 w-5 place-items-center rounded-full text-tx-secondary hover:bg-hover hover:text-tx-primary disabled:opacity-35 cursor-pointer"
+            className="pragent-dismiss disabled:opacity-40 disabled:cursor-default"
           >
-            <ChevronDown className="h-3.5 w-3.5" />
+            <ChevronDown className="size-[15px]" />
           </button>
           <button
             type="button"
-            onClick={() => setFindOpen(false)}
+            onClick={closeFind}
             title={t("chat.findClose")}
             aria-label={t("chat.findClose")}
-            className="grid h-5 w-5 place-items-center rounded-full text-tx-muted hover:bg-hover hover:text-tx-primary cursor-pointer"
+            className="pragent-dismiss"
           >
-            <X className="h-3.5 w-3.5" />
+            <X className="size-[14px]" />
           </button>
         </div>
       )}
@@ -1736,7 +1729,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
         onWheel={handleWheel}
         onPointerDown={handlePointerDown}
         onKeyDown={handleKeyDown}
-        className="relative flex flex-1 min-w-0 overflow-y-auto flex-col px-4 xl:pl-3 [overflow-anchor:none]"
+        className="pragent-chat-scroll relative flex flex-1 min-w-0 overflow-y-auto flex-col [overflow-anchor:none]"
       >
 
         {/* Clip vertical compositor slide overflow so `translateY(+N)` never inflates scrollHeight */}
@@ -1751,7 +1744,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
                 reconcileScroll();
               }
             }}
-            className={`mx-auto w-full min-w-0 max-w-[var(--dsh-chat-content-width)] xl:pl-10 pt-4 pb-7 ${
+            className={`mx-auto w-full min-w-0 max-w-[var(--dsh-chat-content-width)] pt-4 pb-7 ${
               isRunningInSession && autoStick && !isMotionReduced() ? "will-change-transform" : ""
             }`}
           >
@@ -1791,6 +1784,8 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
                 latestAssistantId={isLast ? latestAssistantId : undefined}
                 running={isRunningInSession && isLast}
                 isLatestTurn={isLast}
+                // 主动展开末轮时立即固定阅读位置，慢帧下动画可能晚于点击保护期才启动。
+                onExpandProcess={isLast ? releaseAutoStick : undefined}
                 liveProcessParts={isLast && isRunningInSession ? mergedLiveProcessParts : undefined}
                 liveHasActiveThinking={
                   isLast && isRunningInSession ? liveMergedThinkingMeta.active : false
@@ -1826,15 +1821,15 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
         </div>
 
         {/* Sticky Docked Composer */}
-        <div ref={footerRef} className="sticky bottom-0 z-30 mt-auto min-w-0 dsw-composer-seat -mx-4 px-4 xl:-ml-3 xl:pl-3 pt-9 pb-3.5">
+        <div ref={footerRef} className="sticky bottom-0 z-30 mt-auto min-w-0 dsw-composer-seat pt-[44px] pb-3.5">
           <AuroraWaveBackdrop />
           <div className="relative mx-auto w-full min-w-0 max-w-[var(--dsh-composer-card-max-width)]">
-            <ScrollToBottomPill visible={hasTailBelow} isRunning={isRunningInSession} onClick={scrollToBottom} />
-            <div className="pointer-events-none absolute bottom-full left-0 right-0 z-10 mb-1.5 flex justify-center">
-              <StickyRunningStatus visible={isRunningInSession && autoStick} />
-            </div>
-            <div className="absolute bottom-full left-0 z-10 mb-1.5">
-              <ComposerGitBadge />
+            <div className="pragent-dock-strip pointer-events-none absolute bottom-full inset-x-0 z-10 mb-[6px]">
+              <div className="pragent-dock-actions">
+                <ComposerGitBadge />
+                <StickyRunningStatus visible={isRunningInSession && autoStick} />
+                <ScrollToBottomPill visible={hasTailBelow} isRunning={isRunningInSession} onClick={scrollToBottom} />
+              </div>
             </div>
             <div
               data-composer-context-tray="true"
@@ -1992,11 +1987,7 @@ const ScrollToBottomPill: React.FC<{
       : t("chat.scrollToBottom");
 
   return (
-    <div
-      className={`pointer-events-none absolute -top-11 inset-x-0 z-20 flex justify-center transition-all duration-150 ${
-        visible ? "opacity-100 translate-y-0" : "opacity-0 translate-y-1.5 invisible"
-      }`}
-    >
+    <div className={visible ? "pragent-dock-jump flex min-w-0" : "hidden"}>
       <Tooltip content={label}>
         <button
           type="button"
@@ -2004,7 +1995,7 @@ const ScrollToBottomPill: React.FC<{
           tabIndex={visible ? 0 : -1}
           aria-hidden={!visible}
           aria-label={visible ? t("chat.scrollToBottom") : undefined}
-          className={`pragent-scroll-pill flex items-center gap-1.5 rounded-full bg-elevated dsw-shadow-popover transition-colors cursor-pointer ${
+          className={`pragent-scroll-pill flex min-w-[28px] min-h-[28px] items-center gap-1.5 rounded-full bg-elevated dsw-shadow-popover transition-colors cursor-pointer ${
             hasAction
               ? "h-8 border border-warning/40 px-2.5 text-[11px] font-medium text-warning hover:bg-hover-solid"
               : isRunning
@@ -2016,8 +2007,8 @@ const ScrollToBottomPill: React.FC<{
           {!hasAction && isRunning && (
             <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-accent animate-pulse" />
           )}
-          {(hasAction || isRunning) && <span>{label}</span>}
-          <ArrowDown className={`w-3.5 h-3.5 ${hasAction ? "text-warning" : "text-accent"}`} />
+          {(hasAction || isRunning) && <span className="truncate">{label}</span>}
+          <ArrowDown className={`size-[15px] shrink-0 ${hasAction ? "text-warning" : "text-accent-ink"}`} />
         </button>
       </Tooltip>
     </div>
@@ -2040,12 +2031,12 @@ const ComposerGitBadge: React.FC = memo(() => {
     .join(" ");
   const branchAriaLabel = `${t("titlebar.branchTip")}: ${branchName}${diffLabel ? ` ${diffLabel}` : ""}`;
   return (
-    <Tooltip content={t("titlebar.branchTip")}>
+    <Tooltip content={branchAriaLabel}>
       <button
         type="button"
         aria-label={branchAriaLabel}
         onClick={() => useAppStore.getState().setActiveMainView("changes")}
-        className="inline-flex max-w-[260px] items-center gap-1.5 rounded-[var(--ui-radius-composer)] border-[0.5px] border-bd-subtle/80 bg-elevated/95 px-3 py-1 text-[11.5px] text-tx-secondary transition-colors hover:border-bd-strong hover:text-tx-primary cursor-pointer"
+        className="pragent-git-badge pointer-events-auto inline-flex min-w-0 max-w-[min(100%,260px)] items-center gap-[6px] rounded-[var(--ui-radius-composer)] border-[0.5px] border-bd-subtle/80 bg-elevated/95 px-[10px] min-h-[28px] text-[12px] text-tx-secondary transition-colors hover:border-bd-strong hover:text-tx-primary cursor-pointer"
       >
         <GitBranch className="h-3 w-3 shrink-0 text-accent" strokeWidth={1.7} />
         <span className="truncate font-mono">{branchName}</span>

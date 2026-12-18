@@ -25,6 +25,63 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     await expect(page.locator("[data-composer-input]")).toBeVisible();
   });
 
+  test("home workspace menu keeps long lists on screen and returns keyboard focus", async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 550 });
+    await page.goto("/?scenario=empty");
+    const trigger = page.locator(".pragent-workspace-tray button");
+    await expect(trigger).toBeVisible();
+    await page.evaluate(async () => {
+      const { useAppStore } = await import("/src/stores/useAppStore.ts");
+      useAppStore.getState().setFontSize(17);
+      useAppStore.setState({ recentCwds: Array.from({ length: 12 }, (_, i) => `E:/demo/agent-project-${i}`) });
+    });
+    await trigger.press("ArrowDown");
+    const menu = page.getByRole("menu", { name: "选择工作区" });
+    const items = menu.getByRole("menuitem");
+    await expect(items).toHaveCount(13);
+    await expect(items.first()).toBeFocused();
+    await expect(menu).toBeInViewport({ ratio: 1 });
+    await items.first().press("End");
+    await expect(items.last()).toBeFocused();
+    await expect(items.last()).toBeInViewport({ ratio: 1 });
+    await items.last().press("Escape");
+    await expect(menu).toBeHidden();
+    await expect(trigger).toBeFocused();
+  });
+
+  test("compact conversation find keeps matches, branch and jump actions separate", async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 550 });
+    await page.goto("/?scenario=long");
+    const composer = page.locator("[data-composer-input]");
+    await expect(composer).toBeVisible();
+    await page.evaluate(async () => {
+      const { useAppStore } = await import("/src/stores/useAppStore.ts");
+      useAppStore.getState().setFontSize(17);
+    });
+    await composer.press("Control+f");
+    const find = page.getByRole("search", { name: "查找当前对话..." });
+    const input = find.getByRole("textbox");
+    await expect(input).toBeFocused();
+    await input.fill("value80");
+    await expect(find.getByRole("status")).toHaveText("1/1");
+    await expect(find).toBeInViewport({ ratio: 1 });
+    const jump = page.getByRole("button", { name: "回到底部", exact: true });
+    const branch = page.getByRole("button", { name: /查看当前分支改动/ });
+    await expect(jump).toBeInViewport({ ratio: 1 });
+    const badge = (await branch.boundingBox())!;
+    expect(badge.x + badge.width).toBeLessThan((await jump.boundingBox())!.x);
+    await input.fill("not-a-real-match");
+    await expect(find.getByRole("status")).toHaveText("无匹配");
+    await expect(find.getByRole("button", { name: /下一处/ })).toBeDisabled();
+    await find.getByRole("button").last().press("Escape");
+    await expect(find).toBeHidden();
+    await expect(composer).toBeFocused();
+    await jump.click();
+    await expect(jump).toBeHidden();
+    await branch.click();
+    await expect(page.locator("#main-view-changes")).toBeVisible();
+  });
+
   test("composer width grows with the window instead of staying fixed", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/?scenario=session");
@@ -56,10 +113,17 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
 
     const runningStatus = page.locator('[role="status"][aria-live="polite"]');
     await expect(runningStatus).toBeVisible();
-    await page.locator('button[aria-label^="上下文已用"]').hover();
+    // 避免每帧对状态条后方滚动的正文重新模糊，挤占输入框的绘制时间。
+    await expect(runningStatus).toHaveCSS("backdrop-filter", "none");
+    // hover() 会先滚动目标，可能让聊天区脱离贴底，连带隐藏运行状态条。
+    const meter = page.locator('button[aria-label^="上下文已用"]');
+    await expect(meter).toBeInViewport({ ratio: 1 });
+    const box = (await meter.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     const popover = page.getByRole("tooltip").filter({ hasText: "上下文窗口" });
     await expect(popover).toBeVisible();
     await expect(popover).toContainText("缓存与费用");
+    await expect(runningStatus).toBeVisible();
 
     // 在实际重叠处检查最上层的元素，避免浮层可见但部分文字被状态条挡住。
     const onTop = await popover.evaluate((panel) => {
@@ -433,6 +497,52 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     await expect(preview).toBeVisible();
     await expect(preview).toContainText("第 81 轮");
     await expect(preview).toContainText("value80");
+  });
+
+  test("turn rail and reading width handle leave the disclosure clickable at large font sizes", async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 720 });
+    await page.goto("/?scenario=long&jobs=sample");
+    const rail = page.locator("[data-turn-nav-rail]");
+    const toggle = page.locator(".pragent-task-toggle").last();
+    const composer = page.locator(".pragent-composer-shell");
+    await expect(rail).toBeVisible();
+    await expect(page.locator("[data-activity-rail]")).toBeVisible();
+    await page.evaluate(async () => {
+      const { useAppStore } = await import("/src/stores/useAppStore.ts");
+      useAppStore.getState().setFontSize(17);
+    });
+    await expect(toggle).toBeInViewport();
+    const initial = (await composer.boundingBox())!;
+    for (const position of ["left-center", "left-top", "right-center"] as const) {
+      await page.evaluate(async (turnNavPosition) => {
+        const { useAppStore } = await import("/src/stores/useAppStore.ts");
+        useAppStore.getState().setExperiencePrefs({ turnNavPosition });
+      }, position);
+      await expect.poll(async () => {
+        const nav = (await rail.boundingBox())!;
+        const turn = (await page.locator("[data-turn-id]").last().boundingBox())!;
+        const handle = (await page.locator('[data-chat-width-handle="left"]').boundingBox())!;
+        return Math.min(turn.x - handle.x - handle.width, position === "right-center"
+          ? nav.x - turn.x - turn.width : handle.x - nav.x - nav.width);
+      }).toBeGreaterThanOrEqual(0);
+      const nav = (await rail.boundingBox())!;
+      expect(nav.y + nav.height).toBeLessThan((await page.locator(".dsw-composer-seat").boundingBox())!.y);
+      await expect(rail.locator('[aria-current="true"]')).toBeInViewport({ ratio: 1 });
+      const box = (await composer.boundingBox())!;
+      expect(box.x).toBeCloseTo(initial.x, 0);
+      expect(box.width).toBeCloseTo(initial.width, 0);
+      const arrow = (await toggle.boundingBox())!;
+      await page.mouse.click(arrow.x + 7, arrow.y + arrow.height / 2);
+      await expect(toggle).toHaveAttribute("aria-expanded", "true");
+      await toggle.click();
+      await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    }
+    await page.setViewportSize({ width: 820, height: 580 });
+    await expect(rail).toBeHidden();
+    await page.setViewportSize({ width: 1024, height: 475 });
+    await expect(rail.locator('[aria-current="true"]')).toBeInViewport({ ratio: 1 });
+    const resized = (await rail.boundingBox())!;
+    expect(resized.y + resized.height).toBeLessThan((await page.locator(".dsw-composer-seat").boundingBox())!.y);
   });
 
   test("shows a stale session reasoning level instead of falling back to off", async ({ page }) => {
