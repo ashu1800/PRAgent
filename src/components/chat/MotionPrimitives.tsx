@@ -138,12 +138,12 @@ export const FlipDiffDigits: React.FC<{
 }> = ({ added = 0, removed = 0, className = "" }) => {
   if (added <= 0 && removed <= 0) return null;
   return (
-    <span className={`inline-flex items-center gap-1 font-mono text-[11px] tabular-nums shrink-0 ${className}`}>
+    <span className={`pragent-diff-stat ${className}`}>
       {added > 0 && (
-        <FlipNumber prefix="+" value={added} className="text-[var(--ui-diff-add-text)] font-medium" />
+        <FlipNumber prefix="+" value={added} className="text-[var(--diff-add-ink)] font-medium" />
       )}
       {removed > 0 && (
-        <FlipNumber prefix="-" value={removed} className="text-[var(--ui-diff-del-text)] font-medium" />
+        <FlipNumber prefix="-" value={removed} className="text-[var(--diff-del-ink)] font-medium" />
       )}
     </span>
   );

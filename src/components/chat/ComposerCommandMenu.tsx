@@ -6,7 +6,7 @@ import { computeAnchoredMenuStyle, type AnchoredMenuStyle } from "@/lib/floating
 import { useI18n } from "@/lib/i18n";
 
 const WIDTH = 520;
-const HEIGHT = 360;
+const HEIGHT = 376;
 const GROUP_ICONS = {
   goals: Target,
   workflow: Workflow,
@@ -97,20 +97,20 @@ export function ComposerCommandMenu({ anchor, panelRef, listId, items, activeInd
       className="pragent-animate-popover fixed z-40 flex flex-col overflow-hidden rounded-[var(--ui-radius-popover)] border border-bd-strong bg-elevated dsw-shadow-popover"
       style={position}
     >
-      <div className="flex shrink-0 items-center gap-2.5 border-b border-bd-subtle px-3.5 py-2.5">
-        <span className="grid size-7 shrink-0 place-items-center rounded-md bg-accent-subtle text-accent-ink">
+      <div className="flex shrink-0 items-center gap-3 border-b border-bd-subtle px-4 py-3">
+        <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-accent-subtle text-accent-ink">
           <SquareTerminal aria-hidden="true" className="size-4" strokeWidth={1.7} />
         </span>
-        <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-tx-primary">{title}</span>
-        <span className="shrink-0 text-[11px] tabular-nums text-tx-secondary">{t("composer.commandMenu.count", { count: items.length })}</span>
+        <span className="min-w-0 flex-1 truncate text-[14px] font-semibold text-tx-primary">{title}</span>
+        <span className="shrink-0 text-[12px] tabular-nums text-tx-secondary">{t("composer.commandMenu.count", { count: items.length })}</span>
       </div>
-      <div ref={listRef} id={listId} role="listbox" aria-label={title} className="relative min-h-0 overflow-y-auto overscroll-contain px-1.5 pb-1.5">
+      <div ref={listRef} id={listId} role="listbox" aria-label={title} className="relative min-h-0 overflow-y-auto overscroll-contain px-2 pb-2">
         {Array.from(groups, ([key, group]) => {
           const label = t(`composer.commandMenu.${key}`);
           const Icon = GROUP_ICONS[key];
           return (
             <div key={key} role="group" aria-label={label} className="pt-1.5 [&+&]:mt-1.5 [&+&]:border-t [&+&]:border-bd-subtle">
-              <div aria-hidden="true" className="flex items-center gap-1.5 px-2.5 pb-1 pt-0.5 text-[11px] font-medium text-tx-secondary">
+              <div aria-hidden="true" className="flex items-center gap-2 px-3 pb-1.5 pt-1 text-[12px] font-medium text-tx-secondary">
                 <Icon className="size-3.5" strokeWidth={1.65} />
                 {label}
               </div>
@@ -130,14 +130,14 @@ export function ComposerCommandMenu({ anchor, panelRef, listId, items, activeInd
                     tabIndex={-1}
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => onSelect(item)}
-                    className={`flex w-full cursor-pointer items-center gap-2.5 rounded-lg border-l-2 px-2.5 py-1.5 text-left transition-colors ${active ? "border-accent bg-accent-subtle" : "border-transparent hover:bg-hover"}`}
+                    className={`pragent-command-option relative flex w-full cursor-pointer items-center gap-3 rounded-lg px-3 py-2 text-left transition-colors ${active ? "bg-accent-subtle/65" : "hover:bg-hover"}`}
                   >
                     <span className="min-w-0 flex-1">
-                      <span id={`${id}-label`} className={`block wrap-anywhere font-mono text-[12px] font-semibold leading-[17px] ${active ? "text-accent-ink" : "text-tx-primary"}`}>
+                      <span id={`${id}-label`} className={`block wrap-anywhere font-mono text-[13px] font-semibold leading-[18px] ${active ? "text-accent-ink" : "text-tx-primary"}`}>
                         {item.label}
                       </span>
                       {item.description && (
-                        <span id={`${id}-description`} className="block wrap-anywhere text-[12px] leading-[17px] text-tx-secondary">
+                        <span id={`${id}-description`} className="mt-0.5 block wrap-anywhere text-[12px] leading-[18px] text-tx-secondary">
                           {item.description}
                         </span>
                       )}
@@ -157,7 +157,7 @@ export function ComposerCommandMenu({ anchor, panelRef, listId, items, activeInd
           ["Esc", "composer.commandMenu.close"],
         ] as const).map(([keys, label]) => (
           <span key={label} className="inline-flex items-center gap-1.5">
-            <kbd className="rounded border border-bd-subtle bg-elevated px-1.5 font-mono text-[10px] leading-4 text-tx-primary">{keys}</kbd>
+            <kbd className="pragent-kbd inline-flex items-center justify-center rounded-[5px] border border-bd-strong/80 bg-elevated px-1.5 font-mono text-[11px] leading-[18px] text-tx-secondary">{keys}</kbd>
             {t(label)}
           </span>
         ))}

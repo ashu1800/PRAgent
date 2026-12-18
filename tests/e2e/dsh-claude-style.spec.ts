@@ -499,21 +499,22 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     await expect(page.locator("html")).toHaveAttribute("data-chat-width-mode", "custom");
     expect(Math.abs((await measureContentWidth()) - narrowedW)).toBeLessThanOrEqual(2);
 
-    // Drag right edge outward (+50px right) -> widens column symmetrically (~100px).
-    const rightHandle = page.locator('[data-chat-width-handle="right"]');
-    await expect(rightHandle).toBeVisible();
-    const rightBox = (await rightHandle.boundingBox())!;
-    const rStartX = rightBox.x + rightBox.width / 2;
-    const rStartY = rightBox.y + rightBox.height / 2;
-    await page.mouse.move(rStartX, rStartY);
+    // Right edge no longer exposes a resize handle; only the left edge resizes the column.
+    await expect(page.locator('[data-chat-width-handle="right"]')).toHaveCount(0);
+
+    // Drag left edge outward (-50px left) -> widens column symmetrically (~100px).
+    const leftBox2 = (await leftHandle.boundingBox())!;
+    const wStartX = leftBox2.x + leftBox2.width / 2;
+    const wStartY = leftBox2.y + leftBox2.height / 2;
+    await page.mouse.move(wStartX, wStartY);
     await page.mouse.down();
-    await page.mouse.move(rStartX + 50, rStartY, { steps: 6 });
+    await page.mouse.move(wStartX - 50, wStartY, { steps: 6 });
     await page.mouse.up();
 
     const widenedW = await measureContentWidth();
     expect(widenedW).toBeGreaterThan(narrowedW + 60);
 
-    // Double-click either handle -> resets back to responsive auto width.
+    // Double-click the handle -> resets back to responsive auto width.
     await leftHandle.dblclick();
     await expect(page.locator("html")).toHaveAttribute("data-chat-width-mode", "auto");
     await expect.poll(measureContentWidth).toBeGreaterThanOrEqual(initialContentW - 2);

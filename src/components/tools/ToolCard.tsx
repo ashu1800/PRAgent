@@ -1,7 +1,6 @@
 import React, { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronRight,
-  ChevronDown,
   Terminal,
   Check,
   ExternalLink,
@@ -61,6 +60,7 @@ export interface ToolCardProps {
   durationMs?: number;
   liveOutput?: string;
   resultEntryId?: string;
+  missingResult?: boolean;
   resultContent?: ToolResultContentPart[];
   details?: ToolResultDetails;
   awaitingFollowup?: boolean;
@@ -68,6 +68,15 @@ export interface ToolCardProps {
   processColumn?: boolean;
   /** Merged consecutive/same-group file operations on the same normalized file path. */
   mergedFileCalls?: ToolCardProps[];
+}
+
+// 只区分已有的结果提示，不改变执行状态和摘要的错误计数。
+export function toolStopLabel({ status, details, missingResult }: Pick<ToolCardProps, "status" | "details" | "missingResult">) {
+  if (status !== "error") return null;
+  if (missingResult) return "tool.status.missing";
+  return details?.aborted || details?.cancelled || details?.status === "cancelled"
+    ? "tool.status.interrupted"
+    : null;
 }
 
 function formatToolElapsed(ms: number): string {
@@ -98,6 +107,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
   startedAt,
   durationMs,
   liveOutput,
+  missingResult,
   resultContent,
   details,
   awaitingFollowup = false,
@@ -134,6 +144,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
     : durationMs;
   const isRunning = effectiveRunning;
   const isError = effectiveError;
+  const stopLabel = isMergedFile ? null : toolStopLabel({ status, details, missingResult });
 
   const openFilePreview = useWorkspaceStore((s) => s.openFilePreview);
   const setActiveMainView = useAppStore((s) => s.setActiveMainView);
@@ -511,6 +522,11 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
     return previewToolArgsJson(argumentsObj, 200);
   }, [toolName, argumentsObj, details, questionTitle, t]);
 
+  // 长目录优先省略，保留末尾的文件名和行号信息。
+  const pathSplit = pathArg && summaryText.startsWith(pathArg)
+    ? Math.max(pathArg.lastIndexOf("/"), pathArg.lastIndexOf("\\")) + 1
+    : 0;
+
   const MAX_RENDERED_OUTPUT_CHARS = 50_000;
   const rawResultText =
     liveOutput ||
@@ -535,26 +551,24 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
   };
 
   return (
-    <div className="flex min-w-0 flex-col">
-      {/* DSH ToolRow: 24px single-line borderless disclosure row */}
+    <div className="@container/tool flex min-w-0 flex-col">
       <div
-        className={`group/row relative flex items-center select-none transition-colors ${
+        className={`pragent-tool-row group/row relative flex min-w-0 items-center select-none transition-colors hover:bg-hover @max-[288px]/tool:flex-wrap @max-[288px]/tool:py-[5px] ${
           processColumn
-            ? "min-h-[36px] py-1.5 px-0 mx-0 rounded-none"
-            : "min-h-[24px] py-0.5 px-1 -mx-1 rounded-lg hover:bg-hover"
-        } ${
-          expanded ? "text-tx-primary" : "text-tx-tertiary hover:text-tx-secondary"
-        }`}
+            ? "min-h-[36px] -mx-[4px] rounded-md px-[4px]"
+            : "min-h-[28px] -mx-[4px] rounded-lg px-[4px]"
+        } ${expanded ? "text-tx-primary" : "text-tx-secondary hover:text-tx-primary"}`}
       >
         <button
           type="button"
           aria-expanded={expanded}
           aria-label={titleLabel}
+          aria-description={summaryText}
           onClick={() => {
             markUserLayoutIntent();
             setExpanded((v) => !v);
           }}
-          className="absolute inset-0 rounded-lg cursor-pointer"
+          className={`absolute inset-0 rounded-lg cursor-pointer ${pathArg ? "@max-[288px]/tool:bottom-[29px]" : ""}`}
         />
         {/* 16px leading semantic status/tool icon (hidden on settled rows in processColumn mode) */}
         {(!processColumn || isRunning || effectiveAwaitingFollowup || isError) && (
@@ -562,18 +576,20 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
             kind={
               effectiveAwaitingFollowup && !isRunning
                 ? "thinking"
-                : isError
-                  ? "error"
-                  : toolIconKind
+                : stopLabel
+                  ? "interrupt"
+                  : isError
+                    ? "error"
+                    : toolIconKind
             }
             active={isRunning || effectiveAwaitingFollowup}
-            className="pointer-events-none mr-1.5"
+            className="pointer-events-none mr-[6px]"
           />
         )}
 
         {/* Title (13px, SwappingText + TextShimmer on active state) */}
         <span
-          className={`pointer-events-none relative text-[13px] leading-[24px] shrink-0 ${
+          className={`pointer-events-none relative max-w-[45%] truncate text-[13px] leading-[24px] ${
             isRunning ? "text-tx-primary font-medium" : ""
           }`}
         >
@@ -583,31 +599,33 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
         </span>
 
         {isMergedFile && (
-          <span className="ml-1 inline-flex items-center rounded px-1 py-0 text-[10px] leading-4 font-mono text-tx-muted bg-elevated shrink-0">
+          <span className="ml-1 inline-flex shrink-0 items-center rounded bg-elevated px-1 font-mono text-[12px] leading-4 text-tx-secondary">
             ×{mergedFileCalls!.length}
           </span>
         )}
 
         {/* 2x2px DSH dot separator */}
-        <span className="w-[2px] h-[2px] rounded-[1px] bg-tx-muted mx-2 shrink-0" />
+        <span aria-hidden="true" className="mx-2 size-[2px] shrink-0 rounded-full bg-tx-muted @max-[288px]/tool:hidden" />
 
-        {/* Summary / dotted-underline file link */}
-        <div className="flex-1 min-w-0 flex items-center gap-1.5">
+        {/* 窄列将摘要放到第二行，给文件路径和命令留出整行。 */}
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 @max-[288px]/tool:order-last @max-[288px]/tool:flex-[0_0_100%]">
           {pathArg ? (
             <Tooltip content={pathArg}>
               <button
                 type="button"
                 onClick={handleOpenInWorkbench}
-                className="relative z-10 truncate text-left text-[13px] leading-[24px] underline decoration-dotted underline-offset-[3px] decoration-current hover:text-tx-primary cursor-pointer max-w-full"
+                aria-label={summaryText}
+                className="relative z-10 flex min-w-0 text-left font-mono text-[12px] leading-[24px] underline decoration-dotted underline-offset-[3px] decoration-bd-strong hover:text-accent-ink hover:decoration-current cursor-pointer"
               >
-                {summaryText}
+                {pathSplit > 0 && <span className="truncate text-tx-secondary">{summaryText.slice(0, pathSplit)}</span>}
+                <span className="max-w-full shrink-0 truncate">{summaryText.slice(pathSplit)}</span>
               </button>
             </Tooltip>
           ) : (
             <span
               className={`truncate leading-[24px] ${
                 bashTitle ? "text-[13px]" : "font-mono text-[12px]"
-              } ${isError ? "text-danger" : ""}`}
+              }`}
               title={summaryText}
             >
               {summaryText}
@@ -630,18 +648,11 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
         </div>
 
         {/* Exit code capsule, status badge & duration */}
-        <div className="flex items-center gap-1.5 ml-2 shrink-0">
+        <div className="ml-2 flex max-w-full shrink-0 flex-wrap items-center justify-end gap-[6px] text-[12px] tabular-nums text-tx-secondary @max-[288px]/tool:ml-auto">
           {childId && childLiveInfo && (
             <span
-              className={`inline-flex items-center rounded-full px-1.5 py-0 text-[10px] leading-4 font-medium ${
-                childLiveInfo.status === "running"
-                  ? "bg-accent-subtle text-accent"
-                  : childLiveInfo.status === "completed"
-                    ? "bg-success-bg text-success"
-                    : childLiveInfo.status === "error"
-                      ? "bg-danger-bg text-danger"
-                      : "bg-elevated text-tx-muted"
-              }`}
+              className="pragent-tool-status"
+              data-tone={childLiveInfo.status}
             >
               {childLiveInfo.status === "running"
                 ? t("subagent.status.running")
@@ -664,14 +675,14 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
                   childId
                 );
               }}
-              className="relative z-10 inline-flex items-center gap-1 rounded-full border border-bd-subtle bg-surface px-1.5 py-0 text-[10px] leading-4 font-medium text-tx-secondary hover:border-accent/40 hover:text-accent transition-colors cursor-pointer"
+              className="relative z-10 inline-flex min-h-[24px] items-center gap-1 rounded-full border border-bd-subtle bg-surface px-1.5 text-[11px] font-medium text-tx-secondary hover:border-accent/40 hover:text-accent-ink transition-colors cursor-pointer"
             >
               <ExternalLink className="w-2.5 h-2.5" />
               <span>{t("tool.subagent.inspect")}</span>
             </button>
           )}
           {isRunning ? (
-            <span className="inline-flex items-center rounded-full bg-accent-subtle px-1.5 py-0 text-[10px] leading-4 font-medium text-accent tabular-nums">
+            <span className="pragent-tool-status" data-tone="running">
               {status === "streamingArgs"
                 ? t("tool.status.preparing")
                 : t("tool.status.running")}
@@ -679,62 +690,47 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
               <ElapsedText startedAt={startedAt ?? fallbackStartRef.current} />
             </span>
           ) : effectiveAwaitingFollowup ? (
-            <span className="inline-flex items-center rounded-full bg-accent-subtle px-1.5 py-0 text-[10px] leading-4 font-medium text-accent">
+            <span className="pragent-tool-status" data-tone="running">
               {t("session.status.waitingModel")}
             </span>
           ) : null}
 
-          {details?.exitCode !== undefined && details.exitCode !== null ? (
+          {stopLabel && !questionResult ? (
+            <span className="pragent-tool-status" data-tone="aborted">
+              {t(stopLabel)}{details?.exitCode != null && ` · exit ${details.exitCode}`}
+            </span>
+          ) : details?.exitCode !== undefined && details.exitCode !== null ? (
             <span
-              className={`inline-flex items-center gap-0.5 font-mono text-[10.5px] leading-4 ${
-                details.exitCode === 0
-                  ? "text-tx-muted"
-                  : "rounded-full bg-danger-bg px-1.5 py-0 text-[10px] text-danger"
-              }`}
+              className="pragent-tool-status font-mono"
+              data-tone={details.exitCode === 0 ? "completed" : "error"}
             >
-              {details.exitCode === 0 && <Check className="w-2.5 h-2.5 text-success/80" />}
+              {details.exitCode === 0 && <Check className="size-[13px]" />}
               exit {details.exitCode}
             </span>
           ) : questionResult ? (
-            <span className="rounded-full bg-surface px-1.5 text-[10px] leading-4 text-tx-secondary">
+            <span className="pragent-tool-status">
               {t(questionResult.status === "cancelled" ? "question.cancelled" : "question.answered")}
             </span>
           ) : !isRunning && !isError && status === "done" ? (
-            <span className="inline-flex items-center gap-0.5 text-[11px] leading-4 text-tx-muted/85">
-              <Check className="w-3 h-3 text-success/80" />
+            <span className="pragent-tool-status" data-tone="completed">
+              <Check className="size-[13px]" />
               {t("tool.status.done")}
             </span>
           ) : isError ? (
-            <span className="inline-flex items-center rounded-full bg-danger-bg px-1.5 py-0 text-[10px] leading-4 text-danger">
+            <span className="pragent-tool-status" data-tone="error">
               {t("tool.status.error")}
             </span>
           ) : null}
 
-          {effectiveDurationMs !== undefined && (
-            <span className="text-[11px] text-tx-muted tabular-nums">
-              {formatToolDuration(effectiveDurationMs)}
-            </span>
-          )}
-
-          <span className="text-tx-muted opacity-50 group-hover/row:opacity-100 transition-opacity">
-            {processColumn ? (
-              <ChevronRight
-                className={`w-3.5 h-3.5 transition-transform duration-150 ${
-                  expanded ? "rotate-90" : ""
-                }`}
-              />
-            ) : expanded ? (
-              <ChevronDown className="w-3.5 h-3.5" />
-            ) : (
-              <ChevronRight className="w-3.5 h-3.5" />
-            )}
-          </span>
+          {effectiveDurationMs !== undefined && <span>{formatToolDuration(effectiveDurationMs)}</span>}
+          <ChevronRight aria-hidden="true" className="pragent-process-chevron" />
         </div>
       </div>
 
-      {/* DSH Expanded Card (16px radius, 0.5px border, --dsw-bg-code) */}
       {expanded && (
-        <div className="my-1 ml-1 overflow-hidden rounded-2xl border-[0.5px] border-bd-strong bg-code">
+        <div className={`mb-2 min-w-0 overflow-hidden rounded-[var(--ui-radius-card)] border border-bd-subtle bg-code ${
+          processColumn ? "mt-0" : "mt-1 ml-[22px]"
+        }`}>
           {questionResult ? (
             <div className="space-y-2 px-4 py-3 text-sm text-tx-primary">
               <p className="whitespace-pre-wrap break-words font-medium">{questionTitle}</p>
@@ -824,7 +820,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
                     .join("\n");
                 return (
                   <div key={fc.toolCallId} className="text-[12px]">
-                    <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-surface/60 text-[11px] text-tx-secondary font-mono">
+                    <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-surface text-[12px] text-tx-secondary font-mono">
                       <span>
                         #{idx + 1} · {fc.toolName}
                         {fc.details?.shownLines ? ` (${fc.details.shownLines})` : ""}
@@ -835,7 +831,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
                           removed={fc.details?.removedLines}
                         />
                         {fc.durationMs !== undefined && (
-                          <span className="text-tx-muted">{formatToolDuration(fc.durationMs)}</span>
+                          <span className="tabular-nums">{formatToolDuration(fc.durationMs)}</span>
                         )}
                       </div>
                     </div>
@@ -844,7 +840,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
                     fc.details.hunks.length > 0 ? (
                       <DiffView hunks={fc.details.hunks} />
                     ) : fcOutput ? (
-                      <pre className="px-4 py-2.5 max-h-[180px] overflow-y-auto font-mono text-[11.5px] text-tx-secondary whitespace-pre-wrap break-words">
+                      <pre tabIndex={0} className="pragent-tool-io px-4 py-2.5 max-h-[180px] overflow-y-auto font-mono leading-relaxed text-tx-secondary whitespace-pre-wrap [overflow-wrap:anywhere]">
                         {fcOutput.length > MAX_RENDERED_OUTPUT_CHARS
                           ? `${fcOutput.slice(0, MAX_RENDERED_OUTPUT_CHARS)}\n…`
                           : fcOutput}
@@ -859,23 +855,21 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
           details.hunks.length > 0 ? (
             <DiffView hunks={details.hunks} />
           ) : (
-            <div className="divide-y-[0.5px] divide-bd-subtle/80 text-[12px] font-mono">
+            <div className="pragent-tool-io divide-y divide-bd-subtle font-mono text-tx-primary">
               {(cmdArg || bashJobArg) && (
-                <div className="group/in relative grid grid-cols-[max-content_1fr_auto] items-start gap-x-3 px-4 py-2.5 max-h-[120px] overflow-y-auto">
-                  <span className="mt-0.5 rounded-[5px] bg-elevated px-1.5 py-0 font-mono text-[10px] leading-4 font-semibold tracking-wide text-tx-tertiary border-[0.5px] border-bd-subtle select-none">
-                    IN
-                  </span>
-                  <span className="text-tx-primary whitespace-pre-wrap break-all">
+                <div className="pragent-tool-band pragent-tool-command">
+                  <span className="pragent-tool-io-label">IN</span>
+                  <span tabIndex={0} className="pragent-tool-stream whitespace-pre-wrap font-medium">
                     {cmdArg ?? `job:${bashJobArg}`}
                   </span>
                   {cmdArg && (
-                    <div className="flex items-center gap-1 opacity-70 group-hover/in:opacity-100 transition-opacity shrink-0">
+                    <div className="pragent-tool-actions">
                       <Tooltip content={t("tool.copyCommand")}>
                         <button
                           type="button"
                           onClick={() => handleCopyField("cmd", cmdArg)}
                           aria-label={t("tool.copyCommand")}
-                          className="grid h-5 w-5 place-items-center rounded text-tx-muted hover:bg-hover hover:text-tx-primary cursor-pointer"
+                          className="hover:bg-hover hover:text-tx-primary"
                         >
                           {copiedField === "cmd" ? (
                             <Check className="h-3 w-3 text-success" />
@@ -889,7 +883,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
                           type="button"
                           onClick={() => handleSendToTerminal(cmdArg)}
                           aria-label={t("tool.runInTerminal")}
-                          className="grid h-5 w-5 place-items-center rounded text-tx-muted hover:bg-hover hover:text-accent cursor-pointer"
+                          className="hover:bg-hover hover:text-accent-ink"
                         >
                           <Terminal className="h-3 w-3" />
                         </button>
@@ -899,72 +893,62 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
                 </div>
               )}
               {toolName === "exit_plan_mode" && typeof argumentsObj?.plan === "string" && (
-                <div className="grid grid-cols-[max-content_1fr] gap-x-3 px-4 py-2.5 max-h-[260px] overflow-y-auto">
-                  <span className="mt-0.5 self-start rounded-[5px] bg-warning-bg px-1.5 py-0 font-mono text-[10px] leading-4 font-semibold tracking-wide text-warning border-[0.5px] border-warning/25 select-none">
-                    PLAN
-                  </span>
-                  <pre className="text-tx-primary whitespace-pre-wrap break-words leading-relaxed">
+                <div className="pragent-tool-band">
+                  <span className="pragent-tool-io-label" data-tone="plan">PLAN</span>
+                  <pre tabIndex={0} className="pragent-tool-stream whitespace-pre-wrap">
                     {argumentsObj.plan}
                   </pre>
                 </div>
               )}
-              <div className="group/out relative grid grid-cols-[max-content_1fr] gap-x-3 px-4 py-2.5 max-h-[220px] overflow-y-auto">
-                <span
-                  className={`mt-0.5 self-start rounded-[5px] px-1.5 py-0 font-mono text-[10px] leading-4 font-semibold tracking-wide border-[0.5px] select-none ${
-                    isError
-                      ? "bg-danger-bg text-danger border-danger/25"
-                      : "bg-elevated text-tx-tertiary border-bd-subtle"
-                  }`}
-                >
-                  OUT
-                </span>
-                <div className="min-w-0">
-                  {resultText && (
-                    <div className="float-right ml-2 mb-1 opacity-70 group-hover/out:opacity-100 transition-opacity">
-                      <Tooltip content={t("tool.quoteOutput")}>
-                        <button
-                          type="button"
-                          onClick={() => handleQuoteOutput(resultText)}
-                          aria-label={t("tool.quoteOutput")}
-                          className="grid h-5 w-5 place-items-center rounded bg-elevated/80 text-tx-muted hover:bg-hover hover:text-accent cursor-pointer"
-                        >
-                          <MessageSquarePlus className="h-3 w-3" />
-                        </button>
-                      </Tooltip>
-                      <Tooltip content={t("tool.copyOutput")}>
-                        <button
-                          type="button"
-                          onClick={() => handleCopyField("out", resultText)}
-                          aria-label={t("tool.copyOutput")}
-                          className="grid h-5 w-5 place-items-center rounded bg-elevated/80 text-tx-muted hover:bg-hover hover:text-tx-primary cursor-pointer"
-                        >
-                          {copiedField === "out" ? (
-                            <Check className="h-3 w-3 text-success" />
-                          ) : (
-                            <Copy className="h-3 w-3" />
-                          )}
-                        </button>
-                      </Tooltip>
-                    </div>
-                  )}
-                  <pre className="text-tx-primary whitespace-pre-wrap break-words leading-relaxed">
+              <div className="pragent-tool-band">
+                <span className="pragent-tool-io-label" data-tone={isError && !stopLabel ? "error" : undefined}>OUT</span>
+                {resultText && (
+                  <div className="pragent-tool-actions">
+                    <Tooltip content={t("tool.quoteOutput")}>
+                      <button
+                        type="button"
+                        onClick={() => handleQuoteOutput(resultText)}
+                        aria-label={t("tool.quoteOutput")}
+                        className="hover:bg-hover hover:text-accent-ink"
+                      >
+                        <MessageSquarePlus className="h-3 w-3" />
+                      </button>
+                    </Tooltip>
+                    <Tooltip content={t("tool.copyOutput")}>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyField("out", resultText)}
+                        aria-label={t("tool.copyOutput")}
+                        className="hover:bg-hover hover:text-tx-primary"
+                      >
+                        {copiedField === "out" ? (
+                          <Check className="h-3 w-3 text-success" />
+                        ) : (
+                          <Copy className="h-3 w-3" />
+                        )}
+                      </button>
+                    </Tooltip>
+                  </div>
+                )}
+                <div tabIndex={0} className="pragent-tool-stream">
+                  <pre className="whitespace-pre-wrap">
                     {resultText || (isRunning ? t("tool.running") : t("tool.noOutput"))}
                   </pre>
                   {outputTruncated && (
-                    <div className="mt-2 pt-1.5 border-t-[0.5px] border-bd-subtle text-[11px] text-tx-muted">
-                      {t("tool.outputTruncated")}
+                    <div className="mt-2 pt-1.5 border-t border-bd-subtle text-[12px] leading-[18px] text-tx-secondary">
+                      {t("tool.outputTruncated", { limit: MAX_RENDERED_OUTPUT_CHARS.toLocaleString() })}
                     </div>
                   )}
                   {details?.fullOutputPath && (
-                    <div className="mt-2 pt-1.5 border-t-[0.5px] border-bd-subtle text-[11px] text-tx-muted">
+                    <div className="mt-2 pt-1.5 border-t border-bd-subtle text-[12px] leading-[18px] text-tx-secondary">
                       <button
                         type="button"
                         onClick={() => handleOpenFullLog(details.fullOutputPath!)}
-                        className="inline-flex items-center gap-1 text-accent hover:underline cursor-pointer"
+                        className="flex max-w-full items-start gap-1 text-left text-accent-ink hover:underline cursor-pointer"
                         title={details.fullOutputPath}
                       >
-                        <ExternalLink className="h-3 w-3 shrink-0" />
-                        <span>{t("tool.openFullLog")}: {details.fullOutputPath}</span>
+                        <ExternalLink className="mt-[3px] size-[12px] shrink-0" />
+                        <span className="min-w-0">{t("tool.openFullLog")}: {details.fullOutputPath}</span>
                       </button>
                     </div>
                   )}

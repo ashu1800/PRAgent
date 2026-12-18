@@ -48,7 +48,7 @@ const HomeRippleCanvas: React.FC<{ enabled: boolean }> = ({ enabled }) => {
   const palettePreset = useAppStore((s) => s.experience.palettePreset);
 
   useEffect(() => {
-    if (!enabled || isMotionReduced()) return;
+    if (!enabled) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
@@ -84,9 +84,33 @@ const HomeRippleCanvas: React.FC<{ enabled: boolean }> = ({ enabled }) => {
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, width, height);
+      if (isMotionReduced()) return;
       ctx.font = `11px ${monoFont}`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
+
+      // 让极光首页的点阵延续会话底部的波形，静止时沿用画布现有的按需绘制。
+      if (palettePreset === "aurora") {
+        ctx.save();
+        ctx.strokeStyle = accent;
+        ctx.lineCap = "round";
+        ctx.setLineDash([0.1, 9]);
+        const depth = Math.min(height * 0.32, 300);
+        for (let i = 0; i < 22; i++) {
+          const t = i / 21;
+          ctx.globalAlpha = 0.22 * Math.sin(t * Math.PI);
+          ctx.lineWidth = 1 + t;
+          ctx.beginPath();
+          ctx.moveTo(0, height - depth * (1 - t * 0.85));
+          ctx.bezierCurveTo(
+            width * 0.36, height - depth * (0.15 + t * 0.65),
+            width * 0.62, height - depth * (1.3 - t * 1.6),
+            width, height - depth * (0.6 + t * 0.25),
+          );
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
 
       const gap = rippleCfg.gap;
       const elapsed = now - pointer.lastMoveAt;
@@ -108,7 +132,7 @@ const HomeRippleCanvas: React.FC<{ enabled: boolean }> = ({ enabled }) => {
                 (0.55 + 0.45 * Math.sin(dist * rippleCfg.freq - now * rippleCfg.speed)) *
                 idleFade
               : 0;
-          const alpha = 0.055 + wave * 0.36;
+          const alpha = (palettePreset === "aurora" ? 0.03 : 0.055) + wave * 0.36;
           ctx.globalAlpha = alpha;
           ctx.fillStyle = wave > 0.18 ? accent : muted;
           const glyph = rippleCfg.glyphs[(r * 7 + c * 3) % rippleCfg.glyphs.length];
@@ -166,6 +190,7 @@ const HomeRippleCanvas: React.FC<{ enabled: boolean }> = ({ enabled }) => {
 
     const parent = canvas.parentElement;
     const onPointerMove = (e: PointerEvent) => {
+      if (isMotionReduced()) return;
       const rect = canvas.getBoundingClientRect();
       pointer.x = e.clientX - rect.left;
       pointer.y = e.clientY - rect.top;
@@ -175,32 +200,38 @@ const HomeRippleCanvas: React.FC<{ enabled: boolean }> = ({ enabled }) => {
         rafId = window.requestAnimationFrame(draw);
       }
     };
-    const onPointerLeave = () => {
+    const resetRipple = () => {
       pointer.active = false;
       if (!rafId) {
         rafId = window.requestAnimationFrame(draw);
       }
     };
 
-    resize();
-    rafId = window.requestAnimationFrame(draw);
+    const resizeAndDraw = () => {
+      resize();
+      if (!rafId) rafId = window.requestAnimationFrame(draw);
+    };
+    resizeAndDraw();
     parent?.addEventListener("pointermove", onPointerMove, { passive: true });
-    parent?.addEventListener("pointerleave", onPointerLeave, { passive: true });
-    window.addEventListener("resize", resize);
+    parent?.addEventListener("pointerleave", resetRipple, { passive: true });
+    window.addEventListener("resize", resizeAndDraw);
+    const appearance = new MutationObserver(resetRipple);
+    appearance.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme", "data-motion"],
+    });
     const ro =
       parent && typeof ResizeObserver !== "undefined"
-        ? new ResizeObserver(() => {
-            resize();
-            if (!rafId) rafId = window.requestAnimationFrame(draw);
-          })
+        ? new ResizeObserver(resizeAndDraw)
         : null;
     if (parent && ro) ro.observe(parent);
 
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId);
       parent?.removeEventListener("pointermove", onPointerMove);
-      parent?.removeEventListener("pointerleave", onPointerLeave);
-      window.removeEventListener("resize", resize);
+      parent?.removeEventListener("pointerleave", resetRipple);
+      window.removeEventListener("resize", resizeAndDraw);
+      appearance.disconnect();
       ro?.disconnect();
     };
   }, [enabled, palettePreset]);
@@ -334,11 +365,11 @@ export const HeroView: React.FC<HeroViewProps> = ({
   );
 
   const workspaceTriggerButton = (
-    <div className="relative flex items-center" ref={wsMenuRef}>
+    <div className="relative flex min-w-0 items-center" ref={wsMenuRef}>
       <button
         type="button"
         onClick={() => (recentCwds.length > 0 ? setWsMenuOpen((v) => !v) : handleOpenFolder())}
-        className={`inline-flex items-center gap-1.5 h-7 px-2 rounded-lg text-[12.5px] font-medium text-tx-primary transition-colors cursor-pointer ${
+        className={`inline-flex min-w-0 items-center gap-2 h-7 px-2 rounded-lg text-[12.5px] font-medium text-tx-primary transition-colors cursor-pointer ${
           wsMenuOpen ? "bg-hover" : "hover:bg-hover"
         }`}
       >
@@ -407,7 +438,7 @@ export const HeroView: React.FC<HeroViewProps> = ({
 
             {/* 2-column Studio overview cards */}
             <div
-              className="dsh-hero-enter grid grid-cols-1 gap-3.5 md:grid-cols-2"
+              className="dsh-hero-enter grid grid-cols-[repeat(auto-fit,minmax(min(100%,370px),1fr))] gap-4"
               style={{ animation: "pragent-popover-in 480ms cubic-bezier(0.22,1,0.36,1) 140ms both" }}
             >
               {/* Activity Heatmap Card */}
@@ -526,7 +557,7 @@ export const HeroView: React.FC<HeroViewProps> = ({
                 <div className="px-0.5 text-[11px] font-medium text-tx-muted">
                   {t("hero.recentSessions")}
                 </div>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,180px),1fr))] gap-3">
                   {recentSessions.map((sess) => {
                     const base = (sess.projectCwd ?? sess.cwd).split(/[\\/]/).filter(Boolean).pop() || sess.cwd;
                     return (
@@ -536,7 +567,7 @@ export const HeroView: React.FC<HeroViewProps> = ({
                         onClick={() => void openSession(sess.sessionPath)}
                         className="flex min-w-0 flex-col gap-0.5 rounded-xl border-[0.5px] border-bd-subtle bg-surface/60 px-3 py-2.5 text-left transition-colors hover:border-bd-strong hover:bg-hover cursor-pointer"
                       >
-                        <div className="flex items-center gap-1.5 min-w-0">
+                        <div className="flex w-full items-center gap-1.5 min-w-0">
                           <MessageSquare className="h-3 w-3 shrink-0 text-tx-muted" aria-hidden="true" />
                           <span className="truncate text-[12px] font-medium text-tx-primary">
                             <UserFileReferenceText
@@ -545,7 +576,7 @@ export const HeroView: React.FC<HeroViewProps> = ({
                             />
                           </span>
                         </div>
-                        <span className="truncate font-mono text-[10.5px] text-tx-muted pl-[18px]">
+                        <span className="w-full truncate font-mono text-[11px] text-tx-secondary pl-[18px]">
                           {base}
                         </span>
                       </button>
@@ -579,7 +610,7 @@ export const HeroView: React.FC<HeroViewProps> = ({
 
   // Classic Centered Hero Layout (DSH default)
   const classicWorkspaceTray = (
-    <div className="flex items-center justify-between gap-2 rounded-b-[var(--ui-radius-hero-composer)] border border-t-0 border-bd-strong/80 bg-surface/80 px-3.5 py-2 text-[12px] backdrop-blur-xs">
+    <div className="pragent-workspace-tray flex items-center justify-between gap-2 rounded-b-[var(--ui-radius-hero-composer)] px-2 py-2 text-[12px]">
       {workspaceTriggerButton}
       {worktreeBranch && !worktreeUnavailable && (
         <span title={sessionCwd} className="truncate font-mono text-[11px] text-tx-secondary">
@@ -590,9 +621,9 @@ export const HeroView: React.FC<HeroViewProps> = ({
   );
 
   return (
-      <div
+    <div
       {...dropZoneHandlers}
-      className="ui-hero-grid relative flex flex-1 min-h-0 min-w-0 flex-col items-center justify-center px-6 pb-10"
+      className="ui-hero-grid relative flex flex-1 min-h-0 min-w-0 flex-col items-center justify-center px-4 sm:px-6 pb-10"
     >
       <div aria-hidden="true" className="ui-hero-aura pointer-events-none absolute inset-0" />
       <HomeRippleCanvas enabled={homeRipple} />
@@ -600,11 +631,11 @@ export const HeroView: React.FC<HeroViewProps> = ({
 
       <div className="relative z-10 w-full max-w-[var(--dsh-composer-card-max-width)] min-w-0 flex flex-col gap-3">
         {/* Centered Headline + Responsive Logo */}
-        <div className="flex flex-wrap items-center justify-center gap-x-3.5 gap-y-3 text-[28px] leading-[36px] font-medium tracking-tight text-tx-primary mb-2">
+        <div className="flex flex-wrap items-center justify-center gap-3 text-center text-[clamp(24px,2.4vw,34px)] leading-tight font-medium text-tx-primary mb-4">
           <BrandLogo
             variant="glyph"
-            size={30}
-            className="text-tx-primary transition-transform duration-300 hover:-rotate-6 hover:scale-105"
+            size={36}
+            className="text-tx-primary transition-transform duration-200 motion-safe:hover:-rotate-6"
           />
           <span style={{ fontFamily: "var(--ui-font-prose)" }}>{t("hero.headline")}</span>
         </div>

@@ -237,6 +237,9 @@ export const AppShell: React.FC = () => {
         !appState.treeModalOpen &&
         matchesHotkey(e, resolved.togglePlanMode)
       ) {
+        // 回看消息、切换导航焦点时，Shift+Tab 应退回上一个控件。
+        if (e.key === "Tab" && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey &&
+            targetEl?.closest("[data-turn-id], [data-titlebar-chrome], aside, [data-sidebar-menu]")) return;
         e.preventDefault();
         sessState.togglePlanMode();
       } else if (!inEditable && matchesHotkey(e, resolved.toggleSidebar)) {

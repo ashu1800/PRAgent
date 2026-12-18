@@ -62,6 +62,7 @@ export const PluginUiPanel: React.FC<PluginUiPanelProps> = ({
   const effectiveSessionId = sessionId ?? "";
   const fill = panel.placement === "tool-tab";
   const toolTabId = pluginToolTabIdForPanel(plugin, panel);
+  const resolvedTheme = useAppStore((state) => state.resolvedTheme);
 
   const src = useMemo(() => pluginUiUrl(plugin.id, panel.id), [plugin.id, panel.id]);
 
@@ -107,6 +108,11 @@ export const PluginUiPanel: React.FC<PluginUiPanelProps> = ({
     stateRef.current = null;
     setFrameError(null);
   }, [src]);
+
+  // Keep mounted plugin frames in sync when the host theme changes.
+  useEffect(() => {
+    if (readyRef.current) sendInit();
+  }, [resolvedTheme, sendInit]);
 
   // Initial/session-scoped state fetch + state push subscription.
   useEffect(() => {

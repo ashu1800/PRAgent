@@ -1,5 +1,5 @@
 import React, { memo, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { markUserLayoutIntent } from "@/lib/layoutIntent";
 import {
@@ -246,15 +246,16 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
   );
   const effectiveLatestAssistantId = liveEntry ? LIVE_PROCESS_ENTRY_ID : latestAssistantId;
 
-  // Merge thinking/tool calls between two texts across the entries actually shown.
+  // 回复和工具在同一条消息时，开头的调用仍可并入前一行。
+  // 即使过程已折叠也要保留这份映射，否则调用会在末尾正文前再次出现。
+  const mixedAnswer = finalEntry && hasToolCall(finalEntry) && hasText(finalEntry);
   const processPlan = useMemo(() => {
-    if (!groupToolCalls || (completed && !open && !processMounted)) return EMPTY_PROCESS_PLAN;
-    const finalId = completed ? pickFinalAnswer(entries)?.id : undefined;
+    if (!groupToolCalls || (completed && !open && !processMounted && !mixedAnswer)) return EMPTY_PROCESS_PLAN;
     const shown = effectiveEntries.filter(
-      (e) => !completed || (!isUserEntry(e) && e.id !== finalId)
+      (e) => !completed || (!isUserEntry(e) && (mixedAnswer || e.id !== finalEntry?.id))
     );
     return planProcessSegments(shown, !hideThinking);
-  }, [entries, effectiveEntries, completed, open, processMounted, groupToolCalls, hideThinking]);
+  }, [effectiveEntries, completed, open, processMounted, groupToolCalls, hideThinking, mixedAnswer, finalEntry]);
   const processEntries = completed
     ? entries.filter(
         (entry) =>
@@ -283,7 +284,7 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
         isLatestAssistant={entry.id === effectiveLatestAssistantId}
         compactProcess={isFinalFooter && !hasToolCall(entry)}
         showRetry={showRetry && isUserEntry(entry)}
-        processPlan={isFinalFooter ? undefined : processPlan.byEntry.get(entry.id)}
+        processPlan={processPlan.byEntry.get(entry.id)}
         trailingProcessSegmentKey={isFinalFooter ? null : processPlan.trailingSegmentKey}
         liveThinkingActive={!isFinalFooter && !completed && liveHasActiveThinking}
         liveThinkingStartedAt={!isFinalFooter && !completed ? liveThinkingStartedAt : undefined}
@@ -331,8 +332,9 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
                   setOpen((value) => !value);
                 }}
                 aria-expanded={open}
-                className="pragent-task-toggle group/task flex max-w-full items-center gap-1.5 self-start rounded-lg px-1 py-1 -mx-1 text-[13px] leading-5 text-tx-tertiary transition-colors hover:bg-hover hover:text-tx-secondary"
+                className="pragent-task-toggle flex min-h-[28px] max-w-full items-center gap-[8px] self-start rounded-lg px-[4px] -mx-[4px] text-[13px] leading-5 tabular-nums text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary aria-expanded:font-medium aria-expanded:text-tx-primary cursor-pointer"
               >
+                <ChevronRight aria-hidden="true" className="pragent-process-chevron" />
                 <span className="truncate">
                   {isAbortedTurn
                     ? duration
@@ -342,18 +344,12 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
                       ? t("chat.taskCompletedWithDuration", { duration })
                       : t("chat.taskCompleted")}
                 </span>
-                <span className="text-tx-muted opacity-60 transition-opacity group-hover/task:opacity-100">
-                  {open ? (
-                    <ChevronDown className="h-3.5 w-3.5" />
-                  ) : (
-                    <ChevronRight className="h-3.5 w-3.5" />
-                  )}
-                </span>
               </button>
             </Tooltip>
           )}
 
           <Collapse
+            className="pragent-turn-process"
             open={open}
             durationMs={isLatestTurn ? 160 : 0}
             onExited={() => setProcessMounted(false)}

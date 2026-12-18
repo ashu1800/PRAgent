@@ -111,7 +111,27 @@ const THEME_LOADERS: Record<string, () => Promise<{ default: unknown }>> = {
 
 const SHIKI_COLOR_REPLACEMENTS: Record<string, Record<string, string>> = {
   "github-light-default": { "#6e7781": "#57606a" },
+  "tokyo-night": { "#51597d": "#8b95b7" },
+  "catppuccin-latte": { "#7c7f93": "#656779", "#fe640b": "#b44b0b", "#1e66f5": "#1858d7" },
   vesper: { "#8b8b8b94": "#9a9a9a" },
+};
+
+// 聊天使用应用的代码底色而非 Shiki 原生背景。只校正这块底色上的低对比语法色。
+const CHAT_COLOR_REPLACEMENTS: Record<string, Record<string, string>> = {
+  "catppuccin-latte": {
+    "#40a02b": "#307820", "#e64553": "#bd3944", "#179299": "#12757a", "#209fb5": "#177484",
+    "#ea76cb": "#9a4e86", "#df8e1d": "#935e13", "#04a5e5": "#03709c", "#dd7878": "#9d5555",
+    "#7287fd": "#5363b9", "#6c6f85": "#66687d", "#dc8a78": "#915b4f",
+  },
+  "everforest-light": {
+    "#f85552": "#ba403e", "#f57d26": "#a45419", "#dfa000": "#8a6300", "#8da101": "#637101",
+    "#35a77c": "#267758", "#3a94c5": "#2c7096", "#df69ba": "#a14c86", "#939f91": "#646c63",
+  },
+  "rose-pine-dawn": {
+    "#9893a5": "#6a6774", "#d7827e": "#945a57", "#56949f": "#417079", "#907aa9": "#736287",
+    "#b4637a": "#995468", "#797593": "#6a6781", "#ea9d34": "#8f6020",
+  },
+  "rose-pine-moon": { "#6e6a86": "#938fa9", "#3e8fb0": "#4d98b6" },
 };
 
 const inFlightThemes = new Map<string, Promise<void>>();
@@ -277,14 +297,15 @@ export function peekHighlightedHtml(
   code: string,
   lang: string,
   themeMode: "light" | "dark",
-  palettePreset: PalettePreset = "aurora"
+  palettePreset: PalettePreset = "aurora",
+  surface: "preview" | "chat" = "preview"
 ): string | null {
   const normalized = lang.toLowerCase();
   if (!normalized || normalized === "text" || normalized === "plain") {
     return null;
   }
   const shikiTheme = resolveShikiThemeName(themeMode, palettePreset);
-  const cacheKey = `${shikiTheme}:${normalized}:${hashCodeKey(code)}`;
+  const cacheKey = `${surface}:${shikiTheme}:${normalized}:${hashCodeKey(code)}`;
   const cached = highlightCache.get(cacheKey);
   if (cached !== undefined) {
     highlightCache.delete(cacheKey);
@@ -298,14 +319,15 @@ export async function highlightCodeHtml(
   code: string,
   lang: string,
   themeMode: "light" | "dark",
-  palettePreset: PalettePreset = "aurora"
+  palettePreset: PalettePreset = "aurora",
+  surface: "preview" | "chat" = "preview"
 ): Promise<string | null> {
   const normalized = lang.toLowerCase();
   if (!normalized || normalized === "text" || normalized === "plain") {
     return null;
   }
   const shikiTheme = resolveShikiThemeName(themeMode, palettePreset);
-  const cacheKey = `${shikiTheme}:${normalized}:${hashCodeKey(code)}`;
+  const cacheKey = `${surface}:${shikiTheme}:${normalized}:${hashCodeKey(code)}`;
   const cached = highlightCache.get(cacheKey);
   if (cached !== undefined) {
     // Refresh LRU order without reallocating the HTML payload.
@@ -331,7 +353,9 @@ export async function highlightCodeHtml(
       hl.codeToHtml(code, {
         lang: normalized,
         theme: shikiTheme,
-        colorReplacements: SHIKI_COLOR_REPLACEMENTS[shikiTheme],
+        colorReplacements: surface === "chat"
+          ? { ...SHIKI_COLOR_REPLACEMENTS[shikiTheme], ...CHAT_COLOR_REPLACEMENTS[shikiTheme] }
+          : SHIKI_COLOR_REPLACEMENTS[shikiTheme],
       })
     );
     const entryBytes = html.length * 2;

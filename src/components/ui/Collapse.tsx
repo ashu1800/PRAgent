@@ -38,11 +38,8 @@ export const Collapse: React.FC<CollapseProps> = ({
   const effectiveDuration = isMotionReduced() ? 0 : Math.max(0, durationMs);
   const [mounted, setMounted] = useState(open);
   const [renderedOpen, setRenderedOpen] = useState(open);
-  const mountedRef = useRef(mounted);
-  const openRef = useRef(open);
+  const containerRef = useRef<HTMLDivElement>(null);
   const onExitedRef = useRef(onExited);
-  const exitTimerRef = useRef<number | null>(null);
-  openRef.current = open;
   onExitedRef.current = onExited;
 
   // Mount synchronously during render when opening so `data-open="false"` is
@@ -53,9 +50,9 @@ export const Collapse: React.FC<CollapseProps> = ({
       setRenderedOpen(true);
     }
   }
-  mountedRef.current = mounted;
 
   useEffect(() => {
+    if (!mounted) return;
     if (open) {
       if (effectiveDuration <= 0) {
         setRenderedOpen(true);
@@ -69,59 +66,47 @@ export const Collapse: React.FC<CollapseProps> = ({
       return () => cancelAnimationFrame(raf);
     }
 
-    if (!mountedRef.current) {
-      setRenderedOpen(false);
-      return;
-    }
-
+    const finishExit = () => {
+      setMounted(false);
+      onExitedRef.current?.();
+    };
     if (effectiveDuration <= 0) {
       setRenderedOpen(false);
-      setMounted(false);
-      onExitedRef.current?.();
+      finishExit();
+      return;
+    }
+    if (renderedOpen) {
+      setRenderedOpen(false);
       return;
     }
 
+    // data-open 已提交后才读取本层的高度过渡。慢帧下，按请求时间倒计时会提前卸载。
+    const transition = containerRef.current!.getAnimations().find(
+      (animation) => animation instanceof CSSTransition && animation.transitionProperty === "grid-template-rows"
+    );
+    if (!transition) {
+      finishExit();
+      return;
+    }
     markCollapseBusy(effectiveDuration + 48);
-    setRenderedOpen(false);
-    // Wait for the CSS transition to paint its final `0px` frame before unmounting
-    // (backstop timer covers cases where `transitionend` is skipped).
-    if (exitTimerRef.current !== null) {
-      window.clearTimeout(exitTimerRef.current);
-    }
-    const timer = window.setTimeout(() => {
-      exitTimerRef.current = null;
-      if (!openRef.current && mountedRef.current) {
-        setMounted(false);
-        onExitedRef.current?.();
-      }
-    }, effectiveDuration + 80);
-    exitTimerRef.current = timer;
-    return () => {
-      if (exitTimerRef.current === timer) {
-        exitTimerRef.current = null;
-      }
-      window.clearTimeout(timer);
+    let frame = 0;
+    const afterTransition = () => {
+      frame = requestAnimationFrame(finishExit);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, effectiveDuration]);
-
-  const handleTransitionEnd = (e: React.TransitionEvent<HTMLDivElement>) => {
-    if (e.target !== e.currentTarget || e.propertyName !== "grid-template-rows") return;
-    if (exitTimerRef.current !== null) {
-      window.clearTimeout(exitTimerRef.current);
-      exitTimerRef.current = null;
-    }
-    if (!openRef.current && mountedRef.current) {
-      setMounted(false);
-      onExitedRef.current?.();
-    }
-  };
+    transition.onfinish = afterTransition;
+    transition.oncancel = afterTransition;
+    return () => {
+      transition.onfinish = null;
+      transition.oncancel = null;
+      cancelAnimationFrame(frame);
+    };
+  }, [open, mounted, renderedOpen, effectiveDuration]);
 
   if (!mounted) return null;
 
   return (
     <div
-      onTransitionEnd={handleTransitionEnd}
+      ref={containerRef}
       className={`dsh-collapse${className ? ` ${className}` : ""}`}
       data-open={renderedOpen ? "true" : "false"}
       style={{ "--dsh-collapse-ms": `${effectiveDuration}ms` } as React.CSSProperties}

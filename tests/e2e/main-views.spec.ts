@@ -51,6 +51,55 @@ test("the pinned session and six unique tool tabs preserve the chat draft", asyn
   await expect(page.locator(".pragent-wb-tab, [id^='wb-panel-']")).toHaveCount(0);
 });
 
+test("compact titlebar keeps the active tab, window controls and add menu reachable", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  const bar = page.locator("[data-titlebar-chrome]");
+  const add = bar.getByRole("button", { name: "添加标签" });
+  for (const name of ["文件", "变更", "计划", "插件"]) await openView(page, name);
+  for (const width of [820, 600, 480, 360]) {
+    await page.setViewportSize({ width, height: 300 });
+    const selected = bar.locator(".pragent-tool-tabs [data-active]");
+    await expect(selected).toBeInViewport({ ratio: 1 });
+    await expect(bar.locator("#main-tab-chat")).toBeInViewport({ ratio: 1 });
+    await expect(bar.getByRole("button", { name: "关闭", exact: true })).toBeInViewport({ ratio: 1 });
+    const chat = (await bar.locator("#main-tab-chat").boundingBox())!;
+    const tool = (await selected.boundingBox())!;
+    expect(chat.x + chat.width).toBeLessThanOrEqual(tool.x);
+    expect(tool.x + tool.width).toBeLessThanOrEqual((await add.boundingBox())!.x);
+    await add.click();
+    const options = bar.getByRole("listbox");
+    await options.press("End");
+    await expect(options.getByRole("option", { selected: true })).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press("Escape");
+    await expect(add).toBeFocused();
+  }
+});
+
+test("title and recent session menus return keyboard focus one level at a time", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 290 });
+  await page.goto("/?scenario=session");
+  const bar = page.locator("[data-titlebar-chrome]");
+  const title = bar.getByRole("button", { name: "会话菜单" });
+  await title.press("ArrowDown");
+  const items = bar.getByRole("menuitem");
+  await expect(items.first()).toBeFocused();
+  await page.keyboard.press("ArrowRight");
+  await expect(items.nth(1)).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(items.first()).toBeFocused();
+  await page.keyboard.press("End");
+  await expect(items.last()).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(title).toBeFocused();
+  const recent = bar.getByRole("button", { name: "最近会话" });
+  await recent.press("Enter");
+  await expect(bar.getByRole("menu")).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press("ArrowUp");
+  await expect(items.last()).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(recent).toBeFocused();
+});
+
 test("closing a tool selects its right then left neighbor without closing the session", async ({ page }) => {
   await page.goto("/?scenario=session");
   const tabs = page.locator("[data-titlebar-chrome]");

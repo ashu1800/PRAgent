@@ -1,3 +1,39 @@
+import type { KeyboardEvent } from "react";
+
+export function openMenuOnArrow(event: KeyboardEvent<HTMLButtonElement>) {
+  if (event.key !== "ArrowDown" || event.nativeEvent.isComposing) return;
+  event.preventDefault();
+  event.currentTarget.click();
+}
+
+/** 退出浮层时先回到触发按钮，Tab 再从原位置继续，避免跳到 portal 后方。 */
+export function handleMenuKeyDown(
+  event: KeyboardEvent<HTMLElement>,
+  trigger: HTMLButtonElement,
+  close: () => void
+) {
+  if (event.nativeEvent.isComposing || event.defaultPrevented) return;
+  const { key } = event;
+  if (key === "Escape" || key === "Tab") {
+    if (key === "Escape") event.preventDefault();
+    event.stopPropagation();
+    close();
+    trigger.focus({ preventScroll: true });
+    return;
+  }
+  if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(key)) return;
+  const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:enabled')];
+  if (!items.length) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const current = items.findIndex((item) => item === document.activeElement);
+  const last = items.length - 1;
+  if (key === "Home") items[0].focus();
+  if (key === "End") items[last].focus();
+  if (key === "ArrowDown") items[(current + 1) % items.length].focus();
+  if (key === "ArrowUp") items[current <= 0 ? last : current - 1].focus();
+}
+
 export interface AnchoredMenuStyle {
   top?: number;
   bottom?: number;

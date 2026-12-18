@@ -215,8 +215,11 @@ test("titled bash tool shows title while collapsed and reveals actual command wh
 
   // Expanding tool details reveals the raw command and its output.
   await page.getByRole("button", { name: "已运行命令", exact: true }).first().click();
-  await expect(page.getByText("rg -n proxy src/")).toBeVisible();
-  await expect(page.getByText("src/proxy.ts:1:proxyPool")).toBeVisible();
+  const command = page.getByText("rg -n proxy src/");
+  const output = page.getByText("src/proxy.ts:1:proxyPool");
+  await expect(command).toBeVisible();
+  await expect(output).toBeVisible();
+  expect((await command.boundingBox())!.x).toBeCloseTo((await output.boundingBox())!.x, 0);
 });
 
 test("thinking preview collapse leaves bottom spacer to keep existing prose steady and resets on next prompt", async ({
@@ -523,10 +526,15 @@ test("multi-step MCP tool calls merge live streaming step into one single row an
   const activeSummary = page.getByRole("button", {
     name: /正在执行 ssh · execute_command · ps -eo pid,etime,cmd \| grep docker/,
   });
-  await expect(activeSummary).toBeVisible();
-  await expect(
-    activeSummary.locator('[data-process-icon="bash"][data-process-icon-active="true"]')
-  ).toBeVisible();
+  // 第四步仅执行 650ms。长会话中两次独立的角色查询可能跨过结束帧，
+  // 在同一次 DOM 读取中核对唯一的可见标题和它唯一的活动图标。
+  await expect.poll(() => activeSummary.evaluateAll((buttons) => {
+    const visible = (el: Element) => el.checkVisibility() && el.clientWidth > 0 && el.clientHeight > 0;
+    return buttons.map((button) => ({
+      title: visible(button),
+      icons: Array.from(button.querySelectorAll('[data-process-icon="bash"][data-process-icon-active="true"]'), visible),
+    }));
+  }), { intervals: [100] }).toEqual([{ title: true, icons: [true] }]);
   await expect(page.getByText("已执行 mcp__ssh__execute_command")).toHaveCount(0);
   await expect(page.getByRole("button", { name: /已执行 ssh · execute_command/ })).toHaveCount(0);
 
@@ -544,4 +552,13 @@ test("multi-step MCP tool calls merge live streaming step into one single row an
   const completedSummary = page.getByRole("button", { name: /已执行 ssh · execute_command 等 3 项/ });
   await expect(completedSummary).toBeVisible();
   await expect(completedSummary.locator('[data-process-icon="bash"]')).toBeVisible();
+  // 最后一次调用和回答共用一条消息：只在过程组中展示调用，正文始终可见。
+  const turn = page.locator("[data-turn-id]").last();
+  await expect(turn.locator(".pragent-tool-row")).toHaveCount(0);
+  await completedSummary.click();
+  const calls = turn.locator(".pragent-turn-process .pragent-tool-row");
+  await expect(calls).toHaveCount(4);
+  await calls.last().getByRole("button", { name: "已执行 ssh · execute_command", exact: true }).click();
+  await expect(turn.getByText("101 02:10 dockerd", { exact: true })).toBeVisible();
+  await expect(turn.getByText("服务进程正常运行中。", { exact: true })).toHaveCount(1);
 });

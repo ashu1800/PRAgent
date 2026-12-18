@@ -5240,6 +5240,18 @@ describe("UX polish, layout hysteresis, command palette, and toast queue", () =>
     assert.equal(await highlightCodeHtml("unknown", "no-such-lang", "dark"), null);
   });
 
+  it("keeps chat contrast corrections out of cached file previews", async () => {
+    const args = ["const seconds = 60; // 一分钟", "typescript", "light", "forest"] as const;
+    const preview = await highlightCodeHtml(...args);
+    assert.ok(preview?.includes("<pre"));
+    assert.equal(peekHighlightedHtml(...args, "chat"), null);
+    const chat = await highlightCodeHtml(...args, "chat");
+    assert.ok(chat?.includes("<pre"));
+    assert.notEqual(chat, preview);
+    assert.equal(peekHighlightedHtml(...args, "chat"), chat);
+    assert.equal(peekHighlightedHtml(...args), preview);
+  });
+
   it("extracts normalized bashCommandTitle from description/title and streaming args", () => {
     assert.equal(
       bashCommandTitle({ description: "  查找代理工具/池\n测试  ", command: "rg -n proxy src/" }),

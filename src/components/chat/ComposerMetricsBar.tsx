@@ -146,6 +146,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
     const hasMetrics = metrics.turns > 0 || metrics.steps > 0 || metrics.assistantCalls > 0;
     const hasAnyContent = hasMetrics || Boolean(contextStats);
 
+    const metricsId = React.useId();
     const availableRef = useRef<HTMLDivElement>(null);
     const fullMeasureRef = useRef<HTMLDivElement>(null);
     const compactMeasureRef = useRef<HTMLDivElement>(null);
@@ -281,8 +282,8 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
         </span>
       ) : null;
 
-    const renderCapsuleBody = (mode: MetricsLayout) => (
-      <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+    const renderCapsuleBody = (mode: MetricsLayout, id?: string) => (
+      <span id={id} className="inline-flex items-center gap-1.5 whitespace-nowrap">
         {hasMetrics && (mode === "full" || mode === "compact") && (
           <span className="dsw-metric-tokens inline-flex items-center gap-1 font-mono tabular-nums text-tx-primary">
             <span className="font-semibold">{totalTokensLabel}</span>
@@ -290,7 +291,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
         )}
         {hasMetrics && mode === "full" && (
           <>
-            <span className="text-tx-muted/60" aria-hidden="true">·</span>
+            <span className="size-[2px] rounded-full bg-tx-muted/60" aria-hidden="true" />
             <span className="dsw-metric-speed inline-flex items-center gap-0.5 tabular-nums">
               <span className="font-mono font-semibold text-tx-primary">{speedParts.value}</span>
               {speedParts.unit && <span className="text-tx-muted">{speedParts.unit}</span>}
@@ -299,7 +300,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
         )}
         {hasMetrics && (mode === "full" || mode === "compact") && (
           <>
-            <span className="text-tx-muted/60" aria-hidden="true">·</span>
+            <span className="size-[2px] rounded-full bg-tx-muted/60" aria-hidden="true" />
             <span className="dsw-metric-cache inline-flex items-center gap-1 tabular-nums text-tx-secondary">
               <span>{t("composer.cachePrefix").trim()}</span>
               <span className="font-mono font-semibold text-tx-primary">{cacheTurnStr}%</span>
@@ -307,7 +308,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
           </>
         )}
         {hasMetrics && (mode === "full" || mode === "compact") && contextStats && (
-          <span className="text-tx-muted/60" aria-hidden="true">·</span>
+          <span className="size-[2px] rounded-full bg-tx-muted/60" aria-hidden="true" />
         )}
         {renderRingChip()}
         {!contextStats && mode === "ctx" && (
@@ -347,6 +348,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
         ]
       : [];
 
+    const showMetrics = hasMetrics && (layout !== "ctx" || !contextStats);
     const triggerLabel = contextStats
       ? `${t("stats.ctxUsedTitle")} ${pct}%`
       : t("stats.composer.cacheAndCost");
@@ -379,6 +381,8 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
             <button
               type="button"
               aria-label={triggerLabel}
+              aria-labelledby={showMetrics ? metricsId : undefined}
+              aria-description={showMetrics ? triggerLabel : undefined}
               aria-expanded={isOpen}
               onFocus={() => {
                 if (!suppressed) popover.show();
@@ -390,7 +394,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
               }}
               className="pragent-metrics-trigger dsw-metrics-cluster h-7 cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
             >
-              {renderCapsuleBody(layout)}
+              {renderCapsuleBody(layout, metricsId)}
             </button>
           </div>
         </div>
@@ -401,7 +405,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
             onMouseEnter={popover.show}
             onMouseLeave={popover.scheduleHide}
             onClick={(e) => e.stopPropagation()}
-            className="pragent-animate-popover absolute bottom-full left-1/2 z-40 mb-2.5 flex w-[472px] -translate-x-1/2 max-w-[calc(100vw-2rem)] overflow-hidden rounded-[var(--ui-radius-composer)] border-[0.5px] border-bd-strong bg-elevated text-[11.5px] leading-5 dsw-shadow-popover"
+            className="pragent-animate-popover absolute bottom-full left-1/2 z-40 mb-2.5 flex w-[520px] -translate-x-1/2 max-w-[100cqw] max-h-[calc(100dvh-148px)] overflow-y-auto overscroll-contain rounded-[var(--ui-radius-popover)] border border-bd-strong bg-elevated text-[12px] leading-5 dsw-shadow-popover"
           >
             {/* Left test-tube gauge column */}
             {contextStats && (
@@ -414,19 +418,19 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
             )}
 
             {/* Right metrics & cache/cost column */}
-            <div className="min-w-0 flex-1 p-3.5">
+            <div className="min-w-0 flex-1 p-4 @max-[460px]:p-3">
               {/* Clean header — no settings gear or solid-tube toggle button */}
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[12.5px] font-semibold text-tx-primary">
+                <span className="text-[14px] font-semibold text-tx-primary">
                   {t("stats.ctxWindowTitle")}
                 </span>
               </div>
 
               {/* Hero percentage & context token window */}
               {contextStats && (
-                <div className="mt-1.5 flex items-baseline justify-between gap-2">
+                <div className="mt-2 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
                   <div className="flex items-baseline gap-1.5">
-                    <span className="font-mono text-[23px] font-semibold leading-none tracking-tight tabular-nums text-tx-primary">
+                    <span className="font-mono text-[26px] font-semibold leading-none tabular-nums text-tx-primary">
                       {pct}%
                     </span>
                     <span className="text-[11.5px] text-tx-secondary tabular-nums">
@@ -477,7 +481,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
                       style={{ left: "80%" }}
                     />
                   </div>
-                  <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10.5px] text-tx-secondary">
+                  <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-tx-secondary">
                     {legendSegments.map((seg) => (
                       <span
                         key={seg.key}
@@ -499,40 +503,40 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
               )}
 
               {/* 3-column KPI strip matching reference screenshot */}
-              <div className="mt-3 grid grid-cols-[1fr_0.82fr_1.38fr] divide-x divide-bd-divider overflow-hidden rounded-[10px] border-[0.5px] border-bd-subtle bg-surface/60">
+              <div className="mt-4 grid grid-cols-[1fr_0.85fr_1.4fr] divide-x divide-bd-divider rounded-[10px] border border-bd-subtle bg-surface/60 @max-[460px]:grid-cols-1 @max-[460px]:divide-x-0 @max-[460px]:divide-y">
                 <div className="px-2.5 py-2">
-                  <div className="text-[10.5px] text-tx-muted">{t("stats.composer.speedShort")}</div>
-                  <div className="mt-0.5 flex items-baseline gap-0.5 whitespace-nowrap">
-                    <span className="font-mono text-[13.5px] font-semibold tabular-nums text-tx-primary">
+                  <div className="text-[11.5px] text-tx-secondary">{t("stats.composer.speedShort")}</div>
+                  <div className="mt-1 flex flex-wrap items-baseline gap-x-1">
+                    <span className="font-mono text-[14px] font-semibold tabular-nums text-tx-primary">
                       {speedParts.value}
                     </span>
                     {speedParts.unit && (
-                      <span className="text-[10px] text-tx-muted">{speedParts.unit}</span>
+                      <span className="text-[11px] text-tx-secondary">{speedParts.unit}</span>
                     )}
                   </div>
                 </div>
 
                 <div className="px-2.5 py-2">
-                  <div className="text-[10.5px] text-tx-muted">{t("stats.composer.ttftShort")}</div>
-                  <div className="mt-0.5 flex items-baseline gap-0.5 whitespace-nowrap">
-                    <span className="font-mono text-[13.5px] font-semibold tabular-nums text-tx-primary">
+                  <div className="text-[11.5px] text-tx-secondary">{t("stats.composer.ttftShort")}</div>
+                  <div className="mt-1 flex flex-wrap items-baseline gap-x-1">
+                    <span className="font-mono text-[14px] font-semibold tabular-nums text-tx-primary">
                       {ttftParts.value}
                     </span>
                     {ttftParts.unit && (
-                      <span className="text-[10px] text-tx-muted">{ttftParts.unit}</span>
+                      <span className="text-[11px] text-tx-secondary">{ttftParts.unit}</span>
                     )}
                   </div>
                 </div>
 
                 <div className="px-2.5 py-2">
-                  <div className="truncate text-[10.5px] text-tx-muted">
+                  <div className="truncate text-[11.5px] text-tx-secondary">
                     {t("stats.composer.cacheTurn")}
                   </div>
-                  <div className="mt-0.5 flex items-baseline gap-1 whitespace-nowrap">
-                    <span className="font-mono text-[13.5px] font-semibold tabular-nums text-tx-primary">
+                  <div className="mt-1 flex flex-wrap items-baseline gap-x-1.5">
+                    <span className="font-mono text-[14px] font-semibold tabular-nums text-tx-primary">
                       {cacheTurnStr}%
                     </span>
-                    <span className="text-[10px] tabular-nums text-tx-muted">
+                    <span className="text-[11px] tabular-nums text-tx-secondary">
                       {t("stats.composer.avgShort", { pct: avgCacheRounded })}
                     </span>
                   </div>
@@ -540,14 +544,14 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
               </div>
 
               {/* Replaced 5h/weekly quota area with "缓存与费用" session usage & spend */}
-              <div className="mt-3 border-t-[0.5px] border-bd-divider pt-2.5">
-                <div className="flex items-center justify-between gap-2">
+              <div className="mt-4 border-t border-bd-divider pt-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-baseline gap-1.5 min-w-0">
-                    <span className="text-[11.5px] font-semibold text-tx-primary">
+                    <span className="text-[13px] font-semibold text-tx-primary">
                       {t("stats.composer.cacheAndCost")}
                     </span>
                     {hasMetrics && (
-                      <span className="truncate font-mono text-[10px] text-tx-muted tabular-nums">
+                      <span className="truncate font-mono text-[11px] text-tx-secondary tabular-nums">
                         {t("stats.turnsStepsCompact", {
                           turns: metrics.turns,
                           steps: metrics.steps,
@@ -562,7 +566,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
                   </span>
                 </div>
 
-                <div className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1 text-[11px] text-tx-secondary">
+                <div className="mt-2 grid grid-cols-2 gap-x-5 gap-y-1.5 text-[12px] text-tx-secondary @max-[460px]:grid-cols-1">
                   <div className="flex items-center justify-between gap-2">
                     <span className="truncate">{t("chat.usage.uncached")}</span>
                     <span className="font-mono tabular-nums text-tx-primary">
@@ -597,7 +601,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
                   </div>
                 </div>
 
-                <div className="mt-2 flex items-center justify-between gap-3 border-t-[0.5px] border-bd-divider pt-2 text-[11px]">
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-bd-divider pt-2 text-[12px]">
                   <div className="flex items-baseline gap-1.5 text-tx-secondary">
                     <span>{t("stats.composer.turnSpent")}</span>
                     <span className="font-mono tabular-nums text-tx-primary/85">
@@ -629,7 +633,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
                         appToast.error(err instanceof Error ? err.message : String(err))
                       );
                   }}
-                  className="mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-[var(--ui-radius-pill)] border-[0.5px] border-bd-subtle bg-surface/70 px-2.5 py-1.5 text-[11px] font-medium text-tx-secondary transition-colors hover:border-bd-strong hover:bg-hover hover:text-tx-primary disabled:opacity-40 cursor-pointer"
+                  className="mt-3 flex min-h-9 w-full items-center justify-center gap-2 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-surface/70 px-3 py-1.5 text-[12px] font-medium text-tx-secondary transition-colors hover:border-bd-strong hover:bg-hover hover:text-tx-primary disabled:opacity-40 cursor-pointer"
                 >
                   <Scissors className="h-3 w-3 text-accent" />
                   <span>{t(isCompacting ? "ctx.compacting" : "ctx.compactNow")}</span>

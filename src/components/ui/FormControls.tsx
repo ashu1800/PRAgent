@@ -60,7 +60,7 @@ export const ToggleSwitch: React.FC<BaseControlProps> = ({
   className = "",
 }) => (
   <span
-    className={`relative inline-flex h-5 w-9 shrink-0 items-center ${className}`}
+    className={`pragent-switch relative inline-flex h-5 w-9 shrink-0 items-center ${className}`}
   >
     <input
       type="checkbox"

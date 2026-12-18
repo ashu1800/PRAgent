@@ -1,5 +1,5 @@
 import React, { memo, useMemo, useState } from "react";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { formatToolDuration } from "@/lib/agentHelpers";
 import { describeRunningCall, summarizeCompletedCalls } from "@/lib/toolSummary";
@@ -9,7 +9,7 @@ import { mergeFileToolCalls } from "@/lib/fileRowMerge";
 import { isToolSummaryError } from "@/lib/processSegments";
 import { useAppStore } from "@/stores/useAppStore";
 import { ProcessActionIcon } from "./ProcessActionIcon";
-import { ToolCard, type ToolCardProps } from "./ToolCard";
+import { ToolCard, toolStopLabel, type ToolCardProps } from "./ToolCard";
 import { ToolResultImages } from "./ToolResultImages";
 import { LiveFileProgress } from "./LiveFileProgress";
 import { Collapse } from "@/components/ui/Collapse";
@@ -130,16 +130,10 @@ const GroupedCallsInner: React.FC<{
           markUserLayoutIntent();
           setOpen((v) => !v);
         }}
-        className="group flex items-center gap-1.5 py-0.5 px-1 -mx-1 rounded-lg text-[13px] leading-[24px] text-tx-tertiary hover:bg-hover hover:text-tx-secondary transition-colors self-start max-w-full cursor-pointer"
+        className="pragent-process-toggle group flex min-h-[28px]"
       >
         <ProcessActionIcon kind={summaryIconKind} active={isRunning} />
-        <span
-          className={`truncate ${
-            isRunning
-              ? "text-tx-primary"
-              : "text-tx-tertiary group-hover:text-tx-secondary"
-          }`}
-        >
+        <span className={`truncate ${isRunning ? "text-tx-primary" : ""}`}>
           <TextShimmer active={isRunning} shimmerText={summary}>
             <RollingSummaryText text={summary} />
           </TextShimmer>
@@ -151,33 +145,23 @@ const GroupedCallsInner: React.FC<{
             className="ml-1"
           />
         )}
-        {runningCall && runningCall.status === "streamingArgs" ? (
-          <span className="inline-flex items-center rounded-full bg-accent-subtle px-1.5 py-0 text-[10px] leading-4 font-medium text-accent shrink-0">
-            {t("tool.status.preparing")}
-          </span>
-        ) : !runningCall && !awaitingFollowup ? (
-          errorCount > 0 ? (
-            <span className="text-[11px] text-danger shrink-0">
-              {t("tool.failedCount", { count: errorCount })}
-            </span>
-          ) : totalDurationMs > 0 ? (
-            <span className="text-[11px] text-tx-muted shrink-0 tabular-nums">
-              {formatToolDuration(totalDurationMs)}
-            </span>
-          ) : null
-        ) : null}
-        <span className="text-tx-muted opacity-50 group-hover:opacity-100 transition-opacity shrink-0">
-          {open ? (
-            <ChevronDown className="w-3.5 h-3.5" />
-          ) : (
-            <ChevronRight className="w-3.5 h-3.5" />
-          )}
-        </span>
         {diffStat ? (
-          <FlipDiffDigits added={diffStat.addedLines} removed={diffStat.removedLines} className="ml-0.5" />
+          <FlipDiffDigits added={diffStat.addedLines} removed={diffStat.removedLines} />
         ) : (
           <CallsDiffStat diff={diffStat} />
         )}
+        <span className="ml-auto shrink-0 text-[12px] tabular-nums text-tx-secondary">
+          {runningCall?.status === "streamingArgs" ? (
+            <span className="pragent-tool-status" data-tone="running">{t("tool.status.preparing")}</span>
+          ) : !isRunning && (
+            errorCount > 0 ? (
+              <span className="pragent-tool-status" data-tone="error">
+                {t(calls.some(toolStopLabel) ? "tool.incompleteCount" : "tool.failedCount", { count: errorCount })}
+              </span>
+            ) : totalDurationMs > 0 ? formatToolDuration(totalDurationMs) : null
+          )}
+        </span>
+        <ChevronRight aria-hidden="true" className="pragent-process-chevron" />
       </button>
       <ToolResultImages calls={calls} />
 

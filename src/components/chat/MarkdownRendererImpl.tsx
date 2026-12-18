@@ -597,7 +597,7 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => 
     html: string;
   } | null>(() => {
     if (streaming || code.length > 40_000) return null;
-    const html = peekHighlightedHtml(code, lang, resolvedTheme, palettePreset);
+    const html = peekHighlightedHtml(code, lang, resolvedTheme, palettePreset, "chat");
     return html ? { code, lang, theme: resolvedTheme, palette: palettePreset, html } : null;
   });
   const copyTimerRef = useRef<number | null>(null);
@@ -613,7 +613,7 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => 
       return;
     }
 
-    const syncHtml = peekHighlightedHtml(code, lang, resolvedTheme, palettePreset);
+    const syncHtml = peekHighlightedHtml(code, lang, resolvedTheme, palettePreset, "chat");
     if (syncHtml) {
       setHighlighted((prev) =>
         prev?.code === code &&
@@ -629,7 +629,7 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => 
     }
 
     const runHighlight = () => {
-      highlightCodeHtml(code, lang, resolvedTheme, palettePreset)
+      highlightCodeHtml(code, lang, resolvedTheme, palettePreset, "chat")
         .then((out) => {
           if (!cancelled) {
             setHighlighted(
@@ -698,31 +698,27 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => 
       : null;
 
   return (
-    <div className="group/code md-code-block my-3 overflow-hidden rounded-[var(--ui-radius-card)] border-[0.5px] border-bd-subtle bg-code">
-      <div className="pragent-code-header flex items-center justify-between gap-2 border-b-[0.5px] border-bd-subtle/80 bg-elevated/75 px-3 py-1.5 text-[11px] text-tx-muted">
-        <div className="flex items-center gap-2 min-w-0">
+    <div className="md-code-block @container/code my-4 min-w-0 overflow-hidden rounded-[var(--ui-radius-card)] border-[0.5px] border-bd-subtle bg-code">
+      <div className="pragent-code-header flex items-center justify-between gap-2 border-b border-bd-subtle/80 bg-elevated/75 text-[12px] text-tx-secondary">
+        <div className="flex min-w-0 items-center gap-[7px]">
           <span aria-hidden="true" className="pragent-code-dot h-1.5 w-1.5 rounded-full bg-accent/70 shrink-0" />
-          <span className="pragent-code-lang font-mono font-medium text-tx-secondary truncate">{lang}</span>
+          <span title={lang} className="pragent-code-lang truncate font-mono font-semibold text-tx-primary">{lang}</span>
           {lineCount > 1 && (
-            <span className="font-mono text-[10px] text-tx-muted/80 tabular-nums shrink-0">
+            <span className="font-mono text-[11px] text-tx-secondary tabular-nums shrink-0">
               {t("code.linesCount", { count: lineCount })}
             </span>
           )}
         </div>
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="pragent-code-actions flex shrink-0 items-center">
           <button
             type="button"
             onClick={() => setLineNumbers((v) => !v)}
             title={t("code.lineNumbers")}
             aria-label={t("code.lineNumbers")}
             aria-pressed={lineNumbers}
-            className={`inline-flex h-[24px] w-[24px] items-center justify-center rounded-md transition-all cursor-pointer ${
-              lineNumbers
-                ? "bg-active text-tx-primary opacity-100"
-                : "opacity-35 group-hover/code:opacity-100 focus-visible:opacity-100 hover:bg-hover hover:text-tx-primary"
-            }`}
+            className="transition-colors"
           >
-            <Hash className="w-3 h-3" />
+            <Hash className="size-3.5" />
           </button>
           <button
             type="button"
@@ -730,13 +726,9 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => 
             title={t(wrapLines ? "code.unwrap" : "code.wrap")}
             aria-label={t(wrapLines ? "code.unwrap" : "code.wrap")}
             aria-pressed={wrapLines}
-            className={`inline-flex h-[24px] w-[24px] items-center justify-center rounded-md transition-all cursor-pointer ${
-              wrapLines
-                ? "bg-active text-tx-primary opacity-100"
-                : "opacity-35 group-hover/code:opacity-100 focus-visible:opacity-100 hover:bg-hover hover:text-tx-primary"
-            }`}
+            className="transition-colors"
           >
-            <WrapText className="w-3 h-3" />
+            <WrapText className="size-3.5" />
           </button>
           {isLongBlock && (
             <button
@@ -745,7 +737,7 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => 
               title={collapsed ? t("code.expand", { count: lineCount }) : t("code.collapse")}
               aria-label={collapsed ? t("code.expand", { count: lineCount }) : t("code.collapse")}
               aria-expanded={!collapsed}
-              className="inline-flex h-[24px] items-center gap-0.5 rounded-md px-1 opacity-45 group-hover/code:opacity-100 focus-visible:opacity-100 hover:bg-hover hover:text-tx-primary transition-all cursor-pointer"
+              className="transition-colors"
             >
               {collapsed ? <ChevronDown className="w-3 h-3" /> : <ChevronUp className="w-3 h-3" />}
             </button>
@@ -753,7 +745,7 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => 
           <button
             type="button"
             onClick={handleCopy}
-            className="inline-flex h-[24px] items-center gap-1 rounded-md px-1.5 text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
+            className="pragent-code-copy transition-colors"
           >
             {copied ? <Check className="w-3 h-3 text-success" /> : <Copy className="w-3 h-3" />}
             <span>{copied ? t("code.copied") : t("code.copy")}</span>
@@ -764,9 +756,8 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => 
         <div
           data-line-numbers={lineNumbers ? "true" : undefined}
           data-wrap={wrapLines ? "true" : undefined}
-          className={`pragent-code-lines overflow-x-auto p-3 text-xs leading-relaxed ${
-            collapsed ? "max-h-[260px] overflow-y-hidden" : ""
-          }`}
+          style={{ "--code-digits": `${Math.max(2, String(lineCount).length)}ch` } as React.CSSProperties}
+          className={`pragent-code-lines overflow-x-auto overscroll-x-contain ${collapsed ? "max-h-[11lh] overflow-y-hidden" : ""}`}
         >
           {html ? (
             <div
@@ -774,7 +765,7 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => 
               dangerouslySetInnerHTML={{ __html: html }}
             />
           ) : (
-            <pre className="font-mono text-xs leading-relaxed text-tx-primary">
+            <pre tabIndex={0} className="font-mono text-tx-primary">
               <code>
                 {lineNumbers
                   ? lines.map((line, i) => (
@@ -789,11 +780,11 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => 
           )}
         </div>
         {collapsed && (
-          <div className="flex items-center justify-center border-t border-bd-subtle/70 bg-gradient-to-t from-elevated via-elevated/95 to-transparent py-1.5">
+          <div className="flex items-center justify-center border-t border-bd-subtle bg-elevated/70 py-1.5">
             <button
               type="button"
               onClick={() => setCollapsed(false)}
-              className="inline-flex items-center gap-1 rounded-full border border-bd-subtle bg-surface px-3 py-0.5 text-[11px] font-medium text-tx-secondary hover:border-bd-strong hover:text-tx-primary transition-colors cursor-pointer"
+              className="inline-flex min-h-[26px] items-center gap-1 rounded-md px-3 text-[12px] font-medium text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
             >
               <ChevronDown className="w-3 h-3" />
               <span>{t("code.expand", { count: lineCount })}</span>

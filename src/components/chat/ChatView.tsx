@@ -196,7 +196,7 @@ const StreamingTurnSection: React.FC<{
       if (idx < skipPartsCount || !part) return;
       if (part.type === "thinking") {
         const isLive = idx === activeThinkingIdx;
-        if (hideThinking || (!part.thinking?.trim() && !isLive)) {
+        if (hideThinking || !part.thinking?.trim()) {
           return;
         }
         flushTools(false);
@@ -791,12 +791,12 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
    * composer. Excludes bottom spacer air and the compositor glide transform so neither blank
    * space nor the streaming animation can make the "back to bottom" hint appear.
    */
-  const hiddenBelowComposer = useCallback((el: HTMLDivElement): boolean => {
+  const hiddenBelowComposer = useCallback((el: HTMLDivElement, slack = BOTTOM_SLACK_PX): boolean => {
     const content = contentRef.current;
     const footer = footerRef.current;
-    if (!content || !footer) return hasHiddenTail(el);
+    if (!content || !footer) return hasHiddenTail(el, slack);
     const contentBottom = content.getBoundingClientRect().bottom - currentSlideOffset();
-    return hasHiddenConversationTail(contentBottom, footer.getBoundingClientRect().top);
+    return hasHiddenConversationTail(contentBottom, footer.getBoundingClientRect().top, slack);
   }, [currentSlideOffset]);
 
   /**
@@ -964,7 +964,9 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       // opens underneath it. Only automatic collapses are compensated.
       if (mode === "auto" && isUserLayoutIntent()) {
         const floor = Math.max(0, next.scrollHeight - next.clientHeight);
-        if (autoStickRef.current && hiddenBelowComposer(el)) {
+        // 手动展开短记录也要停止自动贴底，否则末帧会把整行拉走。
+        // 流式跟随和“回到底部”提示仍使用原有容差。
+        if (autoStickRef.current && hiddenBelowComposer(el, isRunningInSession ? BOTTOM_SLACK_PX : 1)) {
           releaseAutoStick();
         }
         scrollSnapshotRef.current = next;
@@ -1029,11 +1031,10 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       let clampedRestoreTarget: number | null = null;
       if (mode === "auto" && prev && lastContentHeightRef.current !== null && contentRef.current) {
         const prevSpacer = bottomSpacerPxRef.current;
-        // Only collapses while the run is still streaming get absorbed into the
-        // bottom spacer. Folding the completed turn's process block must keep
-        // the final answer pinned at the bottom instead of lifting it and
-        // bouncing back when the spacer is reclaimed.
-        const absorbCollapse = isRunningInSession;
+        // 已有占位会在最终回复写入时被消耗，紧接着的过程折叠仍需补回这部分高度。
+        // 没有占位时保持最终回复贴底，避免收尾时创建新留白。
+        const absorbCollapse = isRunningInSession ||
+          (prevSpacer > 0 && performance.now() < recentAutoRunUntilRef.current);
         const spacerAdj = adjustBottomSpacerForAutoCollapse({
           currentSpacerPx: prevSpacer,
           prevContentHeight: lastContentHeightRef.current,
@@ -1743,6 +1744,13 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
           <div
             ref={contentRef}
             data-chat-content="true"
+            onTransitionEnd={(event) => {
+              // 收起末帧先补齐占位，避免下一帧读取到浏览器临时夹紧的滚动位置。
+              if (isRunningInSession && event.propertyName === "grid-template-rows" &&
+                  event.target instanceof HTMLElement && event.target.matches('.dsh-collapse[data-open="false"]')) {
+                reconcileScroll();
+              }
+            }}
             className={`mx-auto w-full min-w-0 max-w-[var(--dsh-chat-content-width)] xl:pl-10 pt-4 pb-7 ${
               isRunningInSession && autoStick && !isMotionReduced() ? "will-change-transform" : ""
             }`}

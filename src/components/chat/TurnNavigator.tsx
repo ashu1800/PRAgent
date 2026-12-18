@@ -18,7 +18,7 @@ interface TurnNavItem {
   reply: string;
 }
 
-const ITEM_PITCH_PX = 10;
+const ITEM_PITCH_PX = 24;
 const RAIL_PADDING_Y_PX = 6;
 const REPLY_PREVIEW_MAX_CHARS = 140;
 const PREVIEW_HEIGHT_PX = 100;
@@ -224,7 +224,7 @@ export const TurnNavigator: React.FC<TurnNavigatorProps> = memo(
       >
         <div className="relative flex flex-col items-center">
           <div className="relative flex items-center">
-          {/* 10px-pitch tick marks with vertical fade edge mask. The rail scrolls, but its
+          {/* Tick marks with vertical fade edge mask. The rail scrolls, but its
               scrollbar is hidden: the thin ticks are the only chrome beside the messages. */}
           <div
             ref={railRef}

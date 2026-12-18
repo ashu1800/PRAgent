@@ -182,7 +182,8 @@ test("wheeling inside the streaming thinking block keeps auto-stick until its sc
 });
 
 test("streaming thinking block shows one header when expanded and collapsed", async ({ page }) => {
-  await open(page, "scenario=session&theme=light");
+  // 两次手动切换都要发生在流式思考期间，避免将自然结束后的标题当作漏渲染。
+  await open(page, "scenario=session&theme=light&speed=slow");
   await composer(page).fill("长思考：确认思考块标题只显示一次");
   await composer(page).press("Enter");
   await expect(page.locator(".dsh-thinking-scroll")).toBeVisible();
@@ -190,11 +191,11 @@ test("streaming thinking block shows one header when expanded and collapsed", as
   const headers = page.locator("button").filter({ hasText: "正在分析请求" });
   await expect(headers).toHaveCount(1);
 
-  // Collapsing must swap the single expanded header for the summary header,
-  // not add a second one above the closing content.
+  // Only the body collapses; the same single header shows the preview.
   await headers.first().click();
   await page.waitForTimeout(400);
   await expect(headers).toHaveCount(1);
+  await expect(headers).toHaveAttribute("aria-expanded", "false");
   await expect(page.locator(".dsh-thinking-scroll")).toHaveCount(0);
   await expect(headers.first()).toContainText("推理");
 
@@ -202,7 +203,191 @@ test("streaming thinking block shows one header when expanded and collapsed", as
   await headers.first().click();
   await page.waitForTimeout(300);
   await expect(headers).toHaveCount(1);
-  await expect(page.locator(".dsh-thinking-scroll")).toBeVisible();
+  await expect(headers).toHaveAttribute("aria-expanded", "true");
+  await expect(page.locator('.dsh-thinking-scroll[data-thinking-streaming="true"]')).toBeVisible();
+});
+
+test("completed thinking keeps its heading in place and focused across keyboard toggles", async ({ page }) => {
+  await open(page, "scenario=session&theme=light");
+  const turn = page.locator("[data-turn-id]").last();
+  await turn.locator(".pragent-task-toggle").click();
+  const heading = turn.getByRole("button", { name: /思考过程/ });
+  await heading.hover();
+  await heading.focus();
+  const initial = await heading.boundingBox();
+  const body = turn.locator(".dsh-thinking-scroll");
+  await page.keyboard.press("Enter");
+  await expect(body).toBeVisible();
+  await expect(heading).toHaveAttribute("aria-expanded", "true");
+  await expect(heading).toBeFocused();
+  expect(await heading.boundingBox()).toEqual(initial);
+  await page.keyboard.press("Tab");
+  await expect(turn.getByRole("button", { name: "复制思考" })).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(heading).toBeFocused();
+  await expect(composer(page)).toHaveAttribute("data-placeholder", /输入内容|Type a message/i);
+  await page.keyboard.press("Space");
+  await expect(body).toHaveCount(0);
+  await expect(heading).toHaveAttribute("aria-expanded", "false");
+  await expect(heading).toBeFocused();
+  expect(await heading.boundingBox()).toEqual(initial);
+});
+
+test("a narrow turn receipt scrolls the code but keeps both line numbers and the sign in place", async ({ page }) => {
+  await page.setViewportSize({ width: 480, height: 850 });
+  await open(page, "scenario=session&theme=dark");
+  const receipt = page.getByRole("region", { name: "本轮变更与命令" });
+  await receipt.getByRole("button", { name: /本轮变更与命令/ }).click();
+  await receipt.getByRole("button", { name: /^src\/lib\/format.ts/ }).click();
+  const diff = receipt.locator(".pragent-diff-shell");
+  await expect(diff).toBeVisible();
+  await diff.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(() => diff.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+  const positions = await diff.evaluate((el) => {
+    el.scrollLeft = 0;
+    const gutter = el.querySelector('.pragent-diff-row[data-kind="add"] .pragent-diff-gutter')!;
+    const columns = () => [...gutter.children, gutter.nextElementSibling!].map((node) => node.getBoundingClientRect().left);
+    const before = columns();
+    el.scrollLeft = 80;
+    return { before, after: columns(), scroll: el.scrollLeft };
+  });
+  expect(positions.scroll).toBeGreaterThan(0);
+  expect(positions.after.slice(0, 3)).toEqual(positions.before.slice(0, 3));
+  expect(positions.before[3] - positions.after[3]).toBeCloseTo(positions.scroll, 0);
+  expect(await receipt.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+});
+
+test.describe("tool and code reading", () => {
+  const command = "pnpm exec vitest run tests/format-duration.spec.ts --reporter=verbose";
+  const output = ["FAIL  tests/format-duration.spec.ts", "", ...Array.from({ length: 22 }, (_, i) => `  at formatDuration (src/lib/format.ts:${i + 1}:11)`)].join("\n");
+  const lines = [
+    'const message = "' + "duration".repeat(12) + '";', "", "  // 分钟与秒",
+    ...Array.from({ length: 41 }, (_, i) => `formatDuration(${i * 1000});`),
+  ];
+  const file = "src/" + "features/".repeat(8) + "format.ts";
+  // Chromium 的系统剪贴板在 Windows 使用 CRLF；逐字核对所有行，包括空行与缩进。
+  const clipboardEol = process.platform === "win32" ? "\r\n" : "\n";
+
+  test.beforeEach(async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 920 });
+    await open(page, "scenario=session&theme=light");
+    await expect(page.locator(".md-code-block")).toBeVisible();
+    await page.evaluate(async ({ lines, command, output, file }) => {
+      // 热更新后直接 import 无版本参数的路径会读到另一份空 store。
+      const url = performance.getEntriesByType("resource").find((r) => new URL(r.name).pathname === "/src/stores/useSessionStore.ts")!.name;
+      const { useSessionStore } = await import(url);
+      const { current } = useSessionStore.getState();
+      const entries = structuredClone(current.linearEntries);
+      const message = (id: string) => entries.find((e: { id: string }) => e.id === id).message;
+      message("a4").content[0].text = "```typescript\n" + lines.join("\n") + "\n```";
+      message("a3").content[0].arguments.command = command;
+      const result = message("r3");
+      result.isError = true;
+      result.details.exitCode = 1;
+      result.details.fullOutputPath = "logs/" + "format-tests-".repeat(8) + "output.log";
+      result.content[0].text = output;
+      message("a2").content[1].arguments.path = file;
+      const edit = message("r2").details;
+      edit.path = file;
+      edit.hunks = [{ oldStart: 9999, oldLines: 805, newStart: 9999, newLines: 805,
+        lines: Array.from({ length: 805 }, (_, i) => ({ kind: "context", oldLine: 9999 + i, newLine: 9999 + i, content: `// ${i} ${"x".repeat(90)}` })),
+      }];
+      useSessionStore.setState({ current: { ...current, linearEntries: entries } });
+    }, { lines, command, output, file });
+  });
+
+  test("numbered wraps stay out of the gutter and folded code copies without moving controls", async ({ page, context }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    const block = page.locator(".md-code-block");
+    const scroll = block.locator(".pragent-code-lines");
+    const rows = scroll.locator(".shiki .line");
+    await expect(rows).toHaveCount(lines.length);
+    const numbers = block.getByRole("button", { name: "行号" });
+    if ((await numbers.getAttribute("aria-pressed")) !== "true") await numbers.click();
+    expect(await scroll.evaluate((el) => { el.scrollLeft = 120; return el.scrollLeft; })).toBeGreaterThan(0);
+    expect(await rows.first().evaluate((row) => getComputedStyle(row, "::before").position)).toBe("sticky");
+    await block.getByRole("button", { name: "自动换行" }).click();
+    expect(await scroll.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+    const offsets = await rows.first().evaluate((row) => {
+      const range = document.createRange();
+      range.selectNodeContents(row);
+      const rects = [...range.getClientRects()].filter((r) => r.width > 0);
+      return { first: rects[0].left, min: Math.min(...rects.map((r) => r.left)), wrapped: rects.at(-1)!.top > rects[0].top };
+    });
+    expect(offsets.wrapped).toBe(true);
+    expect(offsets.min).toBeCloseTo(offsets.first, 0);
+    expect((await rows.nth(1).boundingBox())!.height).toBe((await rows.nth(2).boundingBox())!.height);
+    await block.getByRole("button", { name: "取消换行" }).click();
+    await block.getByRole("button", { name: "收起代码" }).click();
+    expect(await scroll.evaluate((el) => el.clientHeight < el.scrollHeight)).toBe(true);
+    const controls = () => block.locator(".pragent-code-header button").evaluateAll((buttons) => buttons.map((b) => [b.getBoundingClientRect().x, b.clientWidth]));
+    const before = await controls();
+    await block.getByRole("button", { name: "复制", exact: true }).click();
+    await expect(block.getByRole("button", { name: "已复制", exact: true })).toBeVisible();
+    expect(await controls()).toEqual(before);
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(lines.join(clipboardEol));
+    await block.getByRole("button", { name: "展开全部 44 行" }).last().click();
+    expect(await scroll.evaluate((el) => el.clientHeight)).toBe(await scroll.evaluate((el) => el.scrollHeight));
+  });
+
+  test("long output keeps its actions visible without taking space from the first line", async ({ page, context }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    const turn = page.locator("[data-turn-id]").last();
+    await turn.locator(".pragent-task-toggle").click();
+    await turn.getByRole("button", { name: /已编辑，/ }).click();
+    await turn.getByRole("button", { name: "命令", exact: true }).click();
+    const io = turn.locator(".pragent-tool-io").filter({ hasText: "FAIL" });
+    const copy = io.getByRole("button", { name: "复制输出" });
+    const body = io.locator(".pragent-tool-stream").last();
+    await expect(copy).toBeVisible();
+    for (const width of [360, 1240]) {
+      await page.setViewportSize({ width, height: 920 });
+      const metrics = await io.evaluate((el) => {
+        const [input, result] = el.querySelectorAll<HTMLElement>(".pragent-tool-stream");
+        const bar = el.querySelectorAll(".pragent-tool-actions")[1];
+        const rect = (n: Element) => n.getBoundingClientRect();
+        result.scrollTop = 0;
+        const y = rect(bar).top;
+        result.scrollTop = result.scrollHeight;
+        return { x: rect(input).left - rect(result).left, above: rect(bar).bottom <= rect(result).top,
+          beside: rect(bar).left >= rect(result).right, shift: rect(bar).top - y, scroll: result.scrollTop,
+          overflow: [el, input, result].map((n) => n.scrollWidth - n.clientWidth) };
+      });
+      expect(metrics.x).toBe(0);
+      expect(width === 360 ? metrics.above : metrics.beside).toBe(true);
+      expect(metrics.scroll).toBeGreaterThan(0);
+      expect(metrics.shift).toBe(0);
+      expect(metrics.overflow).toEqual([0, 0, 0]);
+    }
+    await expect(body.getByRole("button", { name: /打开完整日志/ })).toBeVisible();
+    await copy.click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(output.replaceAll("\n", clipboardEol));
+    await io.getByRole("button", { name: "复制命令" }).click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(command);
+    await io.getByRole("button", { name: "引用输出到对话" }).click();
+    await expect(composer(page)).toContainText("format.ts:22:11");
+  });
+
+  test("long paths retain the filename and five-digit diff lines paginate without clipping", async ({ page }) => {
+    const turn = page.locator("[data-turn-id]").last();
+    await turn.locator(".pragent-task-toggle").click();
+    await turn.getByRole("button", { name: /已编辑，/ }).click();
+    const path = turn.getByRole("button", { name: file, exact: true });
+    await expect(path).toBeVisible();
+    const name = path.getByText("format.ts", { exact: true });
+    expect(await name.evaluate((el) => el.scrollWidth === el.clientWidth && el.clientWidth > 0)).toBe(true);
+    await turn.getByRole("button", { name: "已编辑", exact: true }).click();
+    const diff = turn.getByRole("group", { name: "代码差异" });
+    const rows = diff.locator(".pragent-diff-row");
+    await expect(rows).toHaveCount(400);
+    expect(await rows.nth(1).locator(".pragent-diff-gutter span").evaluateAll((cols) => cols.every((c) => c.scrollWidth <= c.clientWidth))).toBe(true);
+    await diff.getByRole("button", { name: /再显示 400 行/ }).click();
+    await expect(rows).toHaveCount(800);
+    await diff.getByRole("button", { name: "展开全部" }).click();
+    await expect(rows).toHaveCount(805);
+    await expect(rows.last()).toContainText("// 804");
+  });
 });
 
 test("long sessions render a window, not every entry", async ({ page }) => {
@@ -432,6 +617,100 @@ test("sidebar session list hides its scrollbar while staying scrollable", async 
   const list = page.locator("aside").first().getByTestId("sidebar-scroll-area");
   await expect(list).toHaveCSS("scrollbar-width", "none");
   await expect(list).toHaveCSS("overflow-y", "auto");
+});
+
+test("sidebar rows reserve a stable action column at a small font size", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("pragent-font-size", "12");
+    localStorage.setItem("pragent-sidebar-width", "216");
+  });
+  await open(page, "scenario=session");
+  const row = page.locator("aside [data-session-row][data-active]:visible");
+  const label = row.locator("button .truncate").first();
+  await expect(label).toBeVisible();
+  const before = (await label.boundingBox())!;
+  await row.hover();
+  const archive = row.getByRole("button", { name: "归档会话" });
+  const more = row.getByRole("button", { name: "更多会话操作" });
+  await expect(archive).toHaveCSS("opacity", "1");
+  for (const button of [archive, more]) {
+    const box = (await button.boundingBox())!;
+    expect(box.width).toBeGreaterThanOrEqual(24);
+    expect(box.height).toBeGreaterThanOrEqual(24);
+    expect(box.x).toBeGreaterThanOrEqual(before.x + before.width);
+  }
+  expect(await label.boundingBox()).toEqual(before);
+  await page.mouse.move(700, 400);
+  await more.focus();
+  await page.keyboard.press("Shift+Tab");
+  await expect(archive).toBeFocused();
+  expect(await label.boundingBox()).toEqual(before);
+});
+
+test("sidebar row menus are exclusive and restore keyboard focus through the IDE submenu", async ({ page }) => {
+  await open(page, "scenario=session");
+  const row = page.locator("aside [data-session-row][data-active]:visible");
+  const more = row.getByRole("button", { name: "更多会话操作" });
+  const workspace = page.locator("[data-workspace-group]").filter({ has: page.locator("[data-session-row][data-active]") });
+  const actions = workspace.getByRole("button", { name: "更多工作区操作" });
+  await more.press("ArrowDown");
+  const menu = page.getByRole("menu", { name: "更多会话操作" });
+  await expect(menu.getByRole("menuitem").first()).toBeFocused();
+  await page.keyboard.press("End");
+  const openIn = menu.getByRole("menuitem", { name: "在应用中打开" });
+  await expect(openIn).toBeFocused();
+  await page.keyboard.press("ArrowRight");
+  const submenu = page.getByRole("menu", { name: "在应用中打开" });
+  await expect(submenu.getByRole("menuitem").first()).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(submenu.getByRole("menuitem").last()).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(submenu).toBeHidden();
+  await expect(openIn).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(more).toBeFocused();
+  await more.press("Enter");
+  await openIn.hover();
+  await expect(submenu).toBeVisible();
+  await actions.click();
+  await expect(page.getByRole("menu")).toHaveCount(1);
+  await expect(page.getByRole("menu", { name: "更多工作区操作" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(actions).toBeFocused();
+});
+
+test("sidebar drawer keeps the IDE submenu separate and inside the viewport", async ({ page }) => {
+  const height = 568;
+  for (const width of [360, 480]) {
+    await page.setViewportSize({ width, height });
+    await open(page, "scenario=session");
+    await page.getByRole("button", { name: "展开侧边栏" }).click();
+    const row = page.locator("aside:visible [data-session-row][data-active]");
+    await row.hover();
+    const more = row.getByRole("button", { name: "更多会话操作" });
+    await more.press("ArrowDown");
+    const menu = page.getByRole("menu", { name: "更多会话操作" });
+    await menu.getByRole("menuitem").first().press("End");
+    const openIn = menu.getByRole("menuitem", { name: "在应用中打开" });
+    await openIn.press("ArrowRight");
+    const submenu = page.getByRole("menu", { name: "在应用中打开" });
+    await expect(submenu.getByRole("menuitem").first()).toBeFocused();
+    await submenu.evaluate(async (el) => {
+      await Promise.all(el.getAnimations().map((animation) => animation.finished));
+    });
+    const parent = (await menu.boundingBox())!;
+    const child = (await submenu.boundingBox())!;
+    const gap = width === 360 ? child.y - (parent.y + parent.height) : child.x - (parent.x + parent.width);
+    expect(gap, `${width}px 抽屉的子菜单与主菜单应留有间距`).toBeGreaterThan(0);
+    expect(child.x).toBeGreaterThanOrEqual(8);
+    expect(child.y).toBeGreaterThanOrEqual(8);
+    expect(child.x + child.width).toBeLessThanOrEqual(width - 8);
+    expect(child.y + child.height).toBeLessThanOrEqual(height - 8);
+    await page.keyboard.press("Escape");
+    await expect(openIn).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(more).toBeFocused();
+  }
 });
 
 test("session archive action sits left of the menu and confirms before archiving", async ({ page }) => {
@@ -687,13 +966,13 @@ test("Ctrl+Shift+M/I/E open menus and number keys select options", async ({ page
     .toEqual({ permissionMode: "readOnly" });
 
   await page.keyboard.press("Control+Shift+I");
-  const modelMenu = page.getByRole("menu").last();
+  const modelMenu = page.getByRole("menu", { name: "模型", exact: true });
   await expect(modelMenu).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(modelMenu).toBeHidden();
 
   await page.keyboard.press("Control+Shift+E");
-  const effortMenu = page.getByRole("menu").last();
+  const effortMenu = page.getByRole("menu", { name: "推理等级", exact: true });
   await expect(effortMenu).toBeVisible();
   await page.keyboard.press("4");
   await expect(effortMenu).toBeHidden();
@@ -826,6 +1105,18 @@ test("Ctrl+/ opens shortcut cheatsheet and links to hotkey settings", async ({ p
 
 test("font preferences toggle local Anthropic stack and custom fonts live", async ({ page }) => {
   await open(page, "scenario=session&theme=dark");
+  const root = page.locator("html");
+  const prose = page.locator(".prose-dsh").first();
+  await expect(root).toHaveAttribute("data-palette", "aurora");
+  await expect(root).toHaveAttribute("data-prose-font", "auto");
+  await expect(prose).toHaveCSS("font-family", /Anthropic Sans Web Text/);
+
+  // 极光默认使用无衬线；切换到暖陶后，再验证衬线字体随本机字体偏好实时变化。
+  await page.keyboard.press("Control+Comma");
+  const settings = page.getByRole("dialog", { name: /设置|Settings/i });
+  await expect(settings).toBeVisible();
+  await settings.getByRole("button", { name: /Claude 暖陶|Claude Editorial/ }).click();
+  await expect(root).toHaveAttribute("data-palette", "claude");
   const initialFonts = await page.evaluate(() => {
     const rootStyle = getComputedStyle(document.documentElement);
     const proseEl = document.querySelector(".prose-dsh");
@@ -839,12 +1130,10 @@ test("font preferences toggle local Anthropic stack and custom fonts live", asyn
   expect(initialFonts.serif).toContain("Anthropic Serif Web Text");
   expect(initialFonts.proseFamily).toContain("Anthropic Serif Web Text");
 
-  await page.keyboard.press("Control+Comma");
-  const settings = page.getByRole("dialog", { name: /设置|Settings/i });
-  await expect(settings).toBeVisible();
-
   await settings.getByRole("button", { name: /外观预设与交互|Presets & Interaction/i }).click();
+  await expect(settings.locator(".prose-dsh")).toHaveCSS("font-family", /Anthropic Serif Web Text/);
   await settings.getByText(/优先使用本机已安装的 Anthropic 字体|Prefer locally installed Anthropic fonts/i).click();
+  await expect(settings.locator(".prose-dsh")).toHaveCSS("font-family", /Noto Serif SC/);
   const toggledFonts = await page.evaluate(() => {
     const rootStyle = getComputedStyle(document.documentElement);
     const proseEl = document.querySelector(".prose-dsh");
@@ -900,6 +1189,77 @@ test("settings modal supports nav search filtering, theme buttons, and reduced m
   ).toBeVisible();
 });
 
+test("narrow settings keep navigation, presets and switches usable across font sizes", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 610 });
+  await open(page, "scenario=session&theme=light");
+  await page.keyboard.press("Control+Comma");
+  const settings = page.getByRole("dialog", { name: "设置", exact: true });
+  const nav = settings.getByRole("navigation");
+  const body = settings.locator(".pragent-settings-scroll");
+  await expect(nav.getByRole("button", { name: "通用" })).toBeInViewport();
+  await expect(settings.locator(".pragent-settings-preset")).toHaveCount(6);
+  const size = settings.getByRole("slider", { name: "基础字号" });
+  for (const [key, value] of [["Home", "12"], ["End", "17"]] as const) {
+    await size.press(key);
+    await expect(size).toHaveValue(value);
+    const bounds = await body.evaluate((el) => ({
+      overflow: el.scrollWidth - el.clientWidth,
+      scroll: el.scrollHeight - el.clientHeight,
+      bottom: el.getBoundingClientRect().bottom,
+      dialogBottom: el.closest('[role="dialog"]')!.getBoundingClientRect().bottom,
+    }));
+    expect(bounds.overflow).toBe(0);
+    expect(bounds.scroll).toBeGreaterThan(0);
+    expect(bounds.bottom).toBeLessThanOrEqual(bounds.dialogBottom);
+    for (const checked of [false, true]) {
+      const track = settings.locator(`.pragent-switch-track[data-checked="${checked}"]`).first();
+      const gap = await track.evaluate((el, on) => {
+        const rail = el.getBoundingClientRect();
+        const thumb = el.querySelector(".pragent-switch-thumb")!.getBoundingClientRect();
+        return on ? rail.right - thumb.right : thumb.left - rail.left;
+      }, checked);
+      expect(gap).toBeCloseTo(3, 0);
+    }
+  }
+  await body.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  await expect(settings.getByText("启动时自动检查并下载更新")).toBeInViewport();
+  await nav.getByRole("button", { name: "快捷键" }).click();
+  await expect(settings.getByRole("heading", { level: 1, name: "快捷键" })).toBeInViewport();
+  await expect(body).toHaveJSProperty("scrollTop", 0);
+
+  const search = settings.getByPlaceholder(/搜索设置/);
+  await search.fill("hotkeys");
+  await settings.getByRole("button", { name: "清除搜索" }).click();
+  await expect(search).toBeFocused();
+  await expect(nav.getByRole("button", { name: "快捷键" })).toBeInViewport({ ratio: 1 });
+});
+
+test("settings release shortcut recording on blur and restore search focus after clearing", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+  await page.keyboard.press("Control+Comma");
+  const settings = page.getByRole("dialog", { name: "设置", exact: true });
+  const nav = settings.getByRole("navigation");
+  const keys = nav.getByRole("button", { name: "快捷键" });
+  await keys.click();
+  const record = settings.getByRole("button", { name: /^新建会话:/ });
+  const original = await record.innerText();
+  await record.click();
+  await expect(record).toHaveAttribute("aria-pressed", "true");
+  await nav.getByRole("button", { name: "通用" }).click();
+  const search = settings.getByPlaceholder(/搜索设置/);
+  await search.pressSequentially("mcp");
+  await expect(search).toHaveValue("mcp");
+  await settings.getByRole("button", { name: "清除搜索" }).click();
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue("");
+  await keys.click();
+  await expect(record).toHaveText(original);
+  await record.click();
+  await page.keyboard.press("Escape");
+  await expect(record).toHaveAttribute("aria-pressed", "false");
+  await expect(record).toHaveText(original);
+});
+
 test("settings pages render a single page-level heading", async ({ page }) => {
   await open(page, "scenario=session&theme=light");
   await page.keyboard.press("Control+Comma");
@@ -908,11 +1268,13 @@ test("settings pages render a single page-level heading", async ({ page }) => {
 
   for (const [nav, title] of [
     ["通用", "通用"],
+    ["Agent", "Agent"],
     ["模型", "模型"],
     ["用量", "用量统计"],
-    ["指令", "自定义指令 (AGENTS.md)"],
+    ["指令", "自定义指令"],
     ["Skills", "Skills 管理"],
     ["MCP", "MCP 服务器"],
+    ["插件", "插件"],
     ["快捷键", "快捷键"],
     ["归档会话", "归档会话"],
   ] as const) {
@@ -920,6 +1282,11 @@ test("settings pages render a single page-level heading", async ({ page }) => {
     const heading = settings.getByRole("heading", { level: 1 });
     await expect(heading).toHaveCount(1);
     await expect(heading).toHaveText(title);
+    if (nav === "指令") {
+      // 文件名属于编辑区的选择按钮，不是页标题的一部分。
+      await expect(settings.getByRole("button", { name: /^AGENTS\.md\b/ })).toHaveAttribute("aria-pressed", "true");
+      await expect(settings.getByRole("button", { name: /^AGENTS\.override\.md\b/ })).toHaveAttribute("aria-pressed", "false");
+    }
   }
 });
 
@@ -1537,10 +1904,12 @@ test("reasoning slider keeps xhigh and max as distinct selectable stops when bot
   const trigger = page.getByRole("button", { name: /Mock Sonnet/ });
   await trigger.click();
 
-  const slider = page.getByRole("slider", { name: "推理等级" });
+  const effort = page.getByRole("group", { name: "推理等级", exact: true });
+  const slider = effort.getByRole("slider", { name: "推理等级" });
   await expect(slider).toHaveAttribute("aria-valuemax", "4");
-  const xhighStop = slider.getByRole("menuitemradio", { name: "XHigh", exact: true });
-  const maxStop = slider.getByRole("menuitemradio", { name: "Max", exact: true });
+  await expect(slider.getByRole("menuitemradio")).toHaveCount(0);
+  const xhighStop = effort.getByRole("menuitemradio", { name: "XHigh", exact: true });
+  const maxStop = effort.getByRole("menuitemradio", { name: "Max", exact: true });
   await expect(xhighStop).toBeVisible();
   await expect(maxStop).toBeVisible();
 
@@ -1555,6 +1924,26 @@ test("reasoning slider keeps xhigh and max as distinct selectable stops when bot
   await expect(xhighStop).toHaveAttribute("aria-checked", "true");
   await expect(maxStop).toHaveAttribute("aria-checked", "false");
   await expect(trigger).toContainText("XHigh");
+});
+
+test("reasoning clicks and drags select the same stop just beyond the first midpoint", async ({ page }) => {
+  await open(page, "scenario=session&theme=light");
+  await page.getByRole("button", { name: /Mock Sonnet/ }).click();
+  const slider = page.getByRole("slider", { name: "推理等级" });
+  const stops = slider.locator(".pragent-effort-stop");
+  const first = (await stops.nth(0).boundingBox())!;
+  const second = (await stops.nth(1).boundingBox())!;
+  const x = (first.x + second.x + first.width) / 2 + 3;
+  const y = first.y + first.height / 2;
+  await page.mouse.click(x, y);
+  await expect(slider).toHaveAttribute("aria-valuetext", "Min");
+  await page.mouse.click(first.x + first.width / 2, y);
+  await expect(slider).toHaveAttribute("aria-valuetext", "Off");
+  await page.mouse.down();
+  await page.mouse.move(x, y, { steps: 6 });
+  await expect(slider).toHaveAttribute("aria-valuetext", "Min");
+  await page.mouse.up();
+  await expect(slider).toHaveAttribute("aria-valuetext", "Min");
 });
 
 test("the streaming thinking preview collapses smoothly instead of snapping", async ({ page }) => {
@@ -1580,6 +1969,11 @@ test("the streaming thinking preview collapses smoothly instead of snapping", as
       const inner = document.querySelector(".dsh-thinking-scroll");
       return (inner?.closest(".dsh-collapse") as HTMLElement | null) ?? null;
     };
+    const preview = findBlock()!;
+    let finished = false;
+    preview.addEventListener("transitionend", (event) => {
+      if (event.target === preview && event.propertyName === "grid-template-rows") finished = true;
+    });
     const closed: number[] = [];
     let expanded: number | null = null;
     const deadline = performance.now() + 60_000;
@@ -1597,7 +1991,7 @@ test("the streaming thinking preview collapses smoothly instead of snapping", as
       }
       await new Promise((r) => requestAnimationFrame(r));
     }
-    return { expanded, closed };
+    return { expanded, closed, finished };
   });
 
   expect(heights.closed.length).toBeGreaterThan(2);
@@ -1605,6 +1999,8 @@ test("the streaming thinking preview collapses smoothly instead of snapping", as
   const intermediate = heights.closed.filter((h) => h > 2 && h < start - 4);
   expect(intermediate.length).toBeGreaterThan(1);
   expect(heights.closed[heights.closed.length - 1]).toBeLessThan(4);
+  expect(heights.finished, JSON.stringify(heights)).toBe(true);
+  await expect(page.locator(".dsh-thinking-scroll")).toHaveCount(0);
 });
 
 test("an automatic collapse above the reading position does not move the text", async ({ page }) => {
@@ -2011,8 +2407,12 @@ test("switching across workspaces shows the target conversation, never the previ
   await open(page, "scenario=session&theme=dark");
   const sidebar = page.locator("aside").first();
 
-  // Start in the primary workspace and confirm its conversation is on screen.
-  await expect(page.getByText("`formatDuration` 处理负数和超过一分钟的时长都不对")).toBeVisible();
+  // 校验行内代码和渲染后的整条消息，反引号只存在于 Markdown 源文中。
+  const original = page.locator('[data-turn-id="u1"] [data-user-bubble]');
+  const prompt = "formatDuration 处理负数和超过一分钟的时长都不对，帮我修一下并补测试。";
+  await expect(original.locator("code")).toHaveText("formatDuration");
+  await expect(original).toBeVisible();
+  await expect(original).toContainText(prompt);
 
   // Expand another workspace and open one of its sessions.
   const otherWsBtn = sidebar.getByRole("button", { name: /another-repo/ }).first();
@@ -2022,7 +2422,7 @@ test("switching across workspaces shows the target conversation, never the previ
   await sidebar.getByRole("button", { name: "排查终端乱码" }).click();
 
   // The previous conversation's transcript must be gone; the target's own content remains.
-  await expect(page.getByText("`formatDuration` 处理负数和超过一分钟的时长都不对")).toHaveCount(0);
+  await expect(page.locator("[data-user-bubble]").filter({ hasText: "处理负数和超过一分钟的时长都不对" })).toHaveCount(0);
   await expect(page.getByText("这是「排查终端乱码」的会话内容。")).toBeVisible();
   await expect(sidebar.getByRole("button", { name: "排查终端乱码" })).toHaveAttribute(
     "aria-current",
@@ -2037,7 +2437,9 @@ test("switching across workspaces shows the target conversation, never the previ
   }
   await sidebar.getByRole("button", { name: /修复 formatDuration/ }).click();
   await expect(page.getByText("这是「排查终端乱码」的会话内容。")).toHaveCount(0);
-  await expect(page.getByText("`formatDuration` 处理负数和超过一分钟的时长都不对")).toBeVisible();
+  await expect(original).toBeVisible();
+  await expect(original).toContainText(prompt);
+  await expect(original.locator("code")).toHaveText("formatDuration");
 });
 
 test("a running session stays visible in its workspace after the first prompt", async ({

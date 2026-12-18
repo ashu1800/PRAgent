@@ -1,6 +1,6 @@
-import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { computeAnchoredMenuStyle, type AnchoredMenuStyle } from "@/lib/floatingMenu";
+import { computeAnchoredMenuStyle, handleMenuKeyDown, openMenuOnArrow, type AnchoredMenuStyle } from "@/lib/floatingMenu";
 import {
   Plus,
   Folder,
@@ -64,8 +64,15 @@ interface LeftSidebarProps {
   onOpenRemoteWorkspace: (mode: "ssh" | "wsl") => void;
 }
 
-const addWorkspaceItemClass =
-  "flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-tx-secondary hover:bg-hover hover:text-tx-primary focus-visible:bg-hover focus-visible:text-tx-primary focus-visible:outline-none";
+interface RowMenu {
+  kind: "session" | "workspace";
+  key: string;
+  trigger: HTMLButtonElement;
+  style: AnchoredMenuStyle;
+}
+
+const rowMenuWidth = 188;
+const rowMenuClass = "pragent-nav-menu pragent-animate-popover fixed z-50 overflow-y-auto text-tx-secondary dsw-shadow-popover";
 
 function useSidebarSessionBadge(
   sessionId: string,
@@ -143,12 +150,10 @@ const SessionRowRightBadge: React.FC<{
   sessionId: string;
   unread: number;
   relTime: string;
-  isActive: boolean;
   menuOpen: boolean;
-}> = memo(({ sessionId, unread, relTime, isActive, menuOpen }) => {
+}> = memo(({ sessionId, unread, relTime, menuOpen }) => {
   const { badge } = useSidebarSessionBadge(sessionId, unread);
   const { t } = useI18n();
-  const hideClass = menuOpen ? "hidden" : "group-hover:hidden group-has-[:focus-visible]:hidden";
 
   if (badge === "running") {
     const label = t("session.status.running");
@@ -173,7 +178,7 @@ const SessionRowRightBadge: React.FC<{
     return (
       <span
         data-session-badge="question"
-        className={`shrink-0 rounded-[4px] bg-warning/15 px-1.5 py-[1px] text-[11px] leading-[15px] font-medium text-warning ${hideClass}`}
+        className="shrink-0 rounded-[4px] bg-warning/15 px-1.5 py-[1px] text-[11px] leading-[15px] font-medium text-warning"
       >
         {t("sidebar.sessionQuestionHint")}
       </span>
@@ -183,7 +188,7 @@ const SessionRowRightBadge: React.FC<{
     return (
       <span
         data-session-badge="attention"
-        className={`shrink-0 rounded-[4px] bg-warning/15 px-1.5 py-[1px] text-[11px] leading-[15px] font-medium text-warning ${hideClass}`}
+        className="shrink-0 rounded-[4px] bg-warning/15 px-1.5 py-[1px] text-[11px] leading-[15px] font-medium text-warning"
       >
         {t("sidebar.sessionAttentionHint")}
       </span>
@@ -193,7 +198,7 @@ const SessionRowRightBadge: React.FC<{
     return (
       <span
         data-session-badge="error"
-        className={`shrink-0 rounded-[4px] bg-danger-bg px-1.5 py-[1px] text-[11px] leading-[15px] font-medium text-danger ${hideClass}`}
+        className="shrink-0 rounded-[4px] bg-danger-bg px-1.5 py-[1px] text-[11px] leading-[15px] font-medium text-danger"
       >
         {t("sidebar.sessionErrorHint")}
       </span>
@@ -203,7 +208,7 @@ const SessionRowRightBadge: React.FC<{
     return (
       <span
         data-session-badge="completed"
-        className={`shrink-0 rounded-[4px] bg-success/15 px-1.5 py-[1px] text-[11px] leading-[15px] font-medium text-success tabular-nums ${hideClass}`}
+        className="shrink-0 rounded-[4px] bg-success/15 px-1.5 py-[1px] text-[11px] leading-[15px] font-medium text-success tabular-nums"
       >
         {t("sidebar.sessionCompletedHint")}
         {unread > 1 ? ` · ${unread}` : ""}
@@ -212,18 +217,14 @@ const SessionRowRightBadge: React.FC<{
   }
   if (unread > 0) {
     return (
-      <span className={`shrink-0 rounded-[4px] bg-selector px-1.5 py-[1px] text-[11.5px] leading-[15px] font-medium text-tx-secondary tabular-nums ${hideClass}`}>
+      <span className="shrink-0 rounded-[4px] bg-selector px-1.5 py-[1px] text-[11.5px] leading-[15px] font-medium text-tx-secondary tabular-nums">
         {unread}
       </span>
     );
   }
   if (relTime) {
     return (
-      <span
-        className={`shrink-0 text-[12px] tabular-nums ${hideClass} ${
-          isActive ? "text-tx-secondary" : "text-tx-muted"
-        }`}
-      >
+      <span className="pr-1 text-[12px] font-normal text-tx-secondary tabular-nums">
         {relTime}
       </span>
     );
@@ -262,17 +263,17 @@ interface SessionRowProps {
   isPinned: boolean;
   unread: number;
   relTime: string;
-  menuOpen: boolean;
+  menu: RowMenu | null;
   onOpen: (sessionPath: string) => void;
-  onToggleMenu: (sessionPath: string) => void;
+  onToggleMenu: (kind: RowMenu["kind"], key: string, trigger: HTMLButtonElement) => void;
+  onCloseMenu: () => void;
   onTogglePin: (sessionId: string, nextPinned: boolean) => void;
   onRename: (sessionId: string, sessionPath: string, name: string) => void;
   onOpenInIde: (cwd: string, ideId: string) => void;
   onArchive: (sessionId: string, anchorRect: DOMRect) => void;
 }
 
-// Memoised row: primitive props only, so a `current` swap or unrelated store change
-// does not re-render every session in the list.
+// 仅向打开菜单的行传递定位信息，避免其他会话随之重绘。
 const SessionRow: React.FC<SessionRowProps> = memo(
   ({
     sessionId,
@@ -285,22 +286,22 @@ const SessionRow: React.FC<SessionRowProps> = memo(
     isPinned,
     unread,
     relTime,
-    menuOpen,
+    menu,
     onOpen,
     onToggleMenu,
+    onCloseMenu,
     onTogglePin,
     onRename,
     onOpenInIde,
     onArchive,
   }) => {
     const { t } = useI18n();
-    const menuTriggerRef = useRef<HTMLButtonElement>(null);
-    const [menuStyle, setMenuStyle] = useState<AnchoredMenuStyle | null>(null);
+    const menuOpen = Boolean(menu);
     const appMenuButtonRef = useRef<HTMLButtonElement>(null);
     const appSubmenuRef = useRef<HTMLDivElement>(null);
     const submenuCloseTimerRef = useRef<number | null>(null);
     const [appSubmenuOpen, setAppSubmenuOpen] = useState(false);
-    const [appSubmenuStyle, setAppSubmenuStyle] = useState<AnchoredMenuStyle | null>(null);
+    const focusSubmenu = useRef(false);
     const [installedIdes, setInstalledIdes] = useState<InstalledIde[] | null>(null);
     const [idesLoading, setIdesLoading] = useState(false);
     const [idesError, setIdesError] = useState(false);
@@ -308,7 +309,7 @@ const SessionRow: React.FC<SessionRowProps> = memo(
     useEffect(() => {
       if (!menuOpen) {
         setAppSubmenuOpen(false);
-        setAppSubmenuStyle(null);
+        focusSubmenu.current = false;
         return;
       }
       let cancelled = false;
@@ -346,33 +347,51 @@ const SessionRow: React.FC<SessionRowProps> = memo(
       }
     };
 
-    const openAppSubmenu = (anchor: HTMLElement) => {
+    const openAppSubmenu = (keyboard: boolean) => {
       clearSubmenuCloseTimer();
-      const rect = anchor.getBoundingClientRect();
-      const width = 188;
-      const margin = 8;
-      const viewportWidth = window.innerWidth;
-      const viewportHeight = window.innerHeight;
-      const rightLeft = rect.right + 4;
-      const left =
-        rightLeft + width <= viewportWidth - margin
-          ? rightLeft
-          : Math.max(margin, rect.left - width - 4);
-      const estimatedHeight = Math.min(280, 16 + Math.max(1, installedIdes?.length ?? 3) * 30);
-      const maxHeight = Math.max(96, viewportHeight - margin * 2);
-      const height = Math.min(estimatedHeight, maxHeight);
-      const top = Math.min(
-        Math.max(margin, rect.top),
-        Math.max(margin, viewportHeight - margin - height)
-      );
-      setAppSubmenuStyle({ left, top, maxHeight });
+      focusSubmenu.current = keyboard;
       setAppSubmenuOpen(true);
+      if (keyboard) appSubmenuRef.current?.querySelector("button")?.focus();
+    };
+
+    // 按主菜单的布局边界定位，避免快速按键时把入场动画的缩放、位移算进间距。
+    useLayoutEffect(() => {
+      const panel = appSubmenuRef.current;
+      if (!panel) return;
+      const trigger = appMenuButtonRef.current!;
+      const parent = trigger.parentElement!;
+      const anchor = new DOMRect(parent.offsetLeft, parent.offsetTop, parent.offsetWidth, parent.offsetHeight);
+      const width = panel.offsetWidth;
+      const right = anchor.right + 4;
+      const left = anchor.left - width - 4;
+      if (right + width > window.innerWidth - 8 && left < 8) {
+        const pos = computeAnchoredMenuStyle(anchor, {
+          menuWidth: width, estimatedHeight: panel.scrollHeight, minHeight: 0,
+        });
+        panel.style.left = `${pos.left}px`;
+        panel.style.maxHeight = `${pos.maxHeight}px`;
+        panel.style.top = pos.top == null ? "auto" : `${pos.top}px`;
+        panel.style.bottom = pos.bottom == null ? "auto" : `${pos.bottom}px`;
+      } else {
+        panel.style.left = `${right + width <= window.innerWidth - 8 ? right : left}px`;
+        const itemTop = anchor.top + trigger.offsetTop - parent.scrollTop - parseFloat(getComputedStyle(parent).paddingTop);
+        panel.style.top = `${Math.max(8, Math.min(itemTop, window.innerHeight - panel.offsetHeight - 8))}px`;
+      }
+      if (focusSubmenu.current && document.activeElement === trigger) panel.querySelector("button")?.focus();
+    }, [appSubmenuOpen, idesLoading, installedIdes]);
+
+    const closeAppSubmenu = (event: React.KeyboardEvent) => {
+      event.preventDefault();
+      event.stopPropagation();
+      clearSubmenuCloseTimer();
+      setAppSubmenuOpen(false);
+      appMenuButtonRef.current?.focus();
     };
 
     const scheduleCloseAppSubmenu = () => {
       clearSubmenuCloseTimer();
       submenuCloseTimerRef.current = window.setTimeout(() => {
-        setAppSubmenuOpen(false);
+        if (!appSubmenuRef.current?.matches(":focus-within")) setAppSubmenuOpen(false);
         submenuCloseTimerRef.current = null;
       }, 140);
     };
@@ -385,7 +404,7 @@ const SessionRow: React.FC<SessionRowProps> = memo(
         data-session-row={sessionPath}
         data-active={isActive ? "true" : undefined}
         data-running={isRunningBadge ? "true" : undefined}
-        className={`pragent-session-row group relative flex h-[34px] items-center rounded-[10px] pl-3.5 pr-2 text-[13.5px] transition-all ${
+        className={`pragent-session-row group relative flex h-[34px] items-center rounded-[10px] border border-transparent pl-[13px] pr-[4px] text-[13.5px] transition-[background-color,border-color,color,box-shadow] ${
           isActive
             ? "text-tx-primary font-medium"
             : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
@@ -402,9 +421,7 @@ const SessionRow: React.FC<SessionRowProps> = memo(
           type="button"
           aria-current={isActive ? "page" : undefined}
           onClick={() => onOpen(sessionPath)}
-          className={`flex h-full min-w-0 flex-1 items-center gap-1.5 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent ${
-            menuOpen ? "pr-12" : "group-hover:pr-12 group-has-[:focus-visible]:pr-12"
-          }`}
+          className="flex h-full min-w-0 flex-1 items-center gap-[5px] text-left cursor-pointer"
         >
           {isPinned && <Pin className="w-3.5 h-3.5 shrink-0 text-accent" strokeWidth={1.5} />}
           {isolated && <GitBranch className="size-3.5 shrink-0 text-accent" role="img" aria-label={t("worktree.label")}><title>{cwd}</title></GitBranch>}
@@ -412,13 +429,9 @@ const SessionRow: React.FC<SessionRowProps> = memo(
           <span className={`truncate min-w-0 flex-1 ${unread > 0 && !isActive ? "font-medium text-tx-primary" : ""}`}>
             <UserFileReferenceText text={label} onOpenFile={isActive ? undefined : null} />
           </span>
-          <SessionRowRightBadge
-            sessionId={sessionId}
-            unread={unread}
-            relTime={relTime}
-            isActive={isActive}
-            menuOpen={menuOpen}
-          />
+          <span className="pragent-session-meta flex min-w-[48px] shrink-0 justify-end">
+            <SessionRowRightBadge sessionId={sessionId} unread={unread} relTime={relTime} menuOpen={menuOpen} />
+          </span>
         </button>
         <Tooltip content={t("sidebar.archiveSession")}>
           <button
@@ -428,7 +441,7 @@ const SessionRow: React.FC<SessionRowProps> = memo(
               const rowEl = e.currentTarget.closest<HTMLElement>("[data-session-row]");
               onArchive(sessionId, (rowEl ?? e.currentTarget).getBoundingClientRect());
             }}
-            className="absolute right-7 top-1/2 -translate-y-1/2 inline-flex h-5 w-5 items-center justify-center rounded-md opacity-0 pointer-events-none text-tx-tertiary transition-opacity group-hover:opacity-100 group-hover:pointer-events-auto group-has-[:focus-visible]:opacity-100 group-has-[:focus-visible]:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto hover:bg-hover-solid hover:text-tx-primary shrink-0 cursor-pointer"
+            className="pragent-sidebar-action absolute right-[28px]"
             aria-label={t("sidebar.archiveSession")}
           >
             <Archive className="w-3.5 h-3.5" strokeWidth={1.5} />
@@ -436,26 +449,10 @@ const SessionRow: React.FC<SessionRowProps> = memo(
         </Tooltip>
         <Tooltip content={t("sidebar.moreActions")} disabled={menuOpen}>
           <button
-            ref={menuTriggerRef}
             type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              if (!menuOpen && menuTriggerRef.current) {
-                setMenuStyle(
-                  computeAnchoredMenuStyle(menuTriggerRef.current.getBoundingClientRect(), {
-                    menuWidth: 176,
-                    estimatedHeight: 168,
-                    align: "right",
-                  })
-                );
-              }
-              onToggleMenu(sessionPath);
-            }}
-            className={`${
-              menuOpen
-                ? "opacity-100 pointer-events-auto"
-                : "opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-has-[:focus-visible]:opacity-100 group-has-[:focus-visible]:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto"
-            } absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex h-5 w-5 items-center justify-center rounded-md hover:bg-hover-solid text-tx-tertiary hover:text-tx-primary shrink-0 transition-opacity cursor-pointer`}
+            onKeyDown={openMenuOnArrow}
+            onClick={(e) => onToggleMenu("session", sessionPath, e.currentTarget)}
+            className="pragent-sidebar-action absolute right-[4px]"
             aria-label={t("sidebar.moreActions")}
             aria-haspopup="menu"
             aria-expanded={menuOpen}
@@ -464,25 +461,28 @@ const SessionRow: React.FC<SessionRowProps> = memo(
           </button>
         </Tooltip>
 
-        {menuOpen && menuStyle && typeof document !== "undefined" && createPortal(
+        {menu && createPortal(
           <>
             <div
               data-sidebar-menu="true"
               role="menu"
-              style={{
-                top: menuStyle.top,
-                bottom: menuStyle.bottom,
-                left: menuStyle.left,
-                maxHeight: menuStyle.maxHeight,
+              aria-label={t("sidebar.moreActions")}
+              style={{ ...menu.style, width: rowMenuWidth }}
+              className={rowMenuClass}
+              onKeyDown={(e) => {
+                if (appSubmenuOpen && (e.key === "Escape" || e.key === "ArrowLeft")) {
+                  closeAppSubmenu(e);
+                  return;
+                }
+                handleMenuKeyDown(e, menu.trigger, onCloseMenu);
               }}
-              className="pragent-animate-popover fixed z-50 w-44 overflow-y-auto rounded-2xl border-[0.5px] border-bd-strong bg-elevated dsw-shadow-popover p-1.5 text-[13px]"
               onClick={(e) => e.stopPropagation()}
             >
               <button
                 type="button"
                 role="menuitem"
+                autoFocus
                 onClick={() => onTogglePin(sessionId, !isPinned)}
-                className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
               >
                 {isPinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
                 <span>{isPinned ? t("sidebar.unpinSession") : t("sidebar.pinSession")}</span>
@@ -491,7 +491,6 @@ const SessionRow: React.FC<SessionRowProps> = memo(
                 type="button"
                 role="menuitem"
                 onClick={() => onRename(sessionId, sessionPath, name)}
-                className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
               >
                 <Pencil className="w-3.5 h-3.5" />
                 <span>{t("sidebar.renameSession")}</span>
@@ -502,59 +501,35 @@ const SessionRow: React.FC<SessionRowProps> = memo(
                 role="menuitem"
                 aria-haspopup="menu"
                 aria-expanded={appSubmenuOpen}
-                onMouseEnter={(e) => openAppSubmenu(e.currentTarget)}
+                onMouseEnter={() => openAppSubmenu(false)}
                 onMouseLeave={scheduleCloseAppSubmenu}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (appSubmenuOpen) {
-                    setAppSubmenuOpen(false);
-                  } else {
-                    openAppSubmenu(e.currentTarget);
-                  }
-                }}
+                onClick={(e) => openAppSubmenu(e.detail === 0)}
                 onKeyDown={(e) => {
                   if (e.key === "ArrowRight") {
                     e.preventDefault();
-                    openAppSubmenu(e.currentTarget);
-                    window.requestAnimationFrame(() => {
-                      appSubmenuRef.current
-                        ?.querySelector<HTMLButtonElement>('[role="menuitem"]')
-                        ?.focus();
-                    });
+                    openAppSubmenu(true);
                   }
                 }}
-                className={`flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left transition-colors cursor-pointer ${
-                  appSubmenuOpen
-                    ? "bg-hover text-tx-primary"
-                    : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
-                }`}
               >
                 <Code2 className="w-3.5 h-3.5" />
                 <span className="flex-1">{t("sidebar.openInApp")}</span>
                 <ChevronRight className="w-3.5 h-3.5 shrink-0" />
               </button>
             </div>
-            {appSubmenuOpen && appSubmenuStyle && (
+            {appSubmenuOpen && (
               <div
                 ref={appSubmenuRef}
                 data-sidebar-menu="true"
                 role="menu"
                 aria-label={t("sidebar.openInApp")}
-                style={{
-                  top: appSubmenuStyle.top,
-                  left: appSubmenuStyle.left,
-                  maxHeight: appSubmenuStyle.maxHeight,
-                }}
-                className="pragent-animate-popover fixed z-50 w-[188px] overflow-y-auto rounded-2xl border-[0.5px] border-bd-strong bg-elevated dsw-shadow-popover p-1.5 text-[13px]"
+                style={{ width: rowMenuWidth, maxHeight: "calc(100dvh - 16px)" }}
+                className={rowMenuClass}
                 onClick={(e) => e.stopPropagation()}
                 onMouseEnter={clearSubmenuCloseTimer}
                 onMouseLeave={scheduleCloseAppSubmenu}
                 onKeyDown={(e) => {
-                  if (e.key === "ArrowLeft") {
-                    e.preventDefault();
-                    setAppSubmenuOpen(false);
-                    appMenuButtonRef.current?.focus();
-                  }
+                  if (e.key === "ArrowLeft" || e.key === "Escape") closeAppSubmenu(e);
+                  else handleMenuKeyDown(e, menu.trigger, onCloseMenu);
                 }}
               >
                 {idesLoading && (
@@ -580,7 +555,6 @@ const SessionRow: React.FC<SessionRowProps> = memo(
                         setAppSubmenuOpen(false);
                         onOpenInIde(cwd, ide.id);
                       }}
-                      className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
                     >
                       <Code2 className="w-3.5 h-3.5 shrink-0" />
                       <span className="truncate">{ide.name}</span>
@@ -696,9 +670,9 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const [collapsedWorkspaces, setCollapsedWorkspaces] = useState<Record<string, boolean>>({});
   // Per-workspace "show all sessions" override; the preview folds everything past the newest few.
   const [expandedSessionLists, setExpandedSessionLists] = useState<Record<string, boolean>>({});
-  const [menuSessionPath, setMenuSessionPath] = useState<string | null>(null);
-  const [menuWorkspaceKey, setMenuWorkspaceKey] = useState<string | null>(null);
-  const [menuWorkspaceStyle, setMenuWorkspaceStyle] = useState<AnchoredMenuStyle | null>(null);
+  const [rowMenu, setRowMenu] = useState<RowMenu | null>(null);
+  const menuWorkspaceKey = rowMenu?.kind === "workspace" ? rowMenu.key : null;
+  const closeRowMenu = useCallback(() => setRowMenu(null), []);
   const [dragWsKey, setDragWsKey] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<WorkspaceDropTarget | null>(null);
   const [, setRelativeTimeTick] = useState(0);
@@ -743,29 +717,22 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   }, [addWorkspaceMenuOpen]);
 
   useEffect(() => {
-    if (!menuSessionPath && !menuWorkspaceKey) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        setMenuSessionPath(null);
-        setMenuWorkspaceKey(null);
+    if (!rowMenu) return;
+    const onOutside = (event: Event) => {
+      const target = event.target;
+      if (target instanceof Element && !rowMenu.trigger.contains(target) && !target.closest("[data-sidebar-menu]")) {
+        closeRowMenu();
       }
     };
-    const onPointerDown = (e: PointerEvent) => {
-      const target = e.target instanceof Element ? e.target : null;
-      if (target?.closest("[data-sidebar-menu]")) return;
-      if (target?.closest('[aria-haspopup="menu"]')) return;
-      setMenuSessionPath(null);
-      setMenuWorkspaceKey(null);
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("pointerdown", onOutside);
+    document.addEventListener("focusin", onOutside);
+    window.addEventListener("resize", closeRowMenu);
     return () => {
-      window.removeEventListener("keydown", onKeyDown, true);
-      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("pointerdown", onOutside);
+      document.removeEventListener("focusin", onOutside);
+      window.removeEventListener("resize", closeRowMenu);
     };
-  }, [menuSessionPath, menuWorkspaceKey]);
+  }, [rowMenu, closeRowMenu]);
 
   const onResizePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
@@ -992,7 +959,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   ]);
 
   // Seed newly discovered workspaces into persisted `workspaceOrder` so their positions
-  // stay fixed even as new workspaces are opened later.
+  // stay fixed even as new workspaces are opened later; new ones go to the top.
   useEffect(() => {
     if (searchQuery.trim() || workspaceGroups.length === 0) return;
     const normalizedExisting = normalizeWorkspaceOrderList(workspaceOrder);
@@ -1001,7 +968,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       .map((g) => g.wsKey)
       .filter((k) => !existingSet.has(k));
     if (missing.length > 0) {
-      setWorkspaceOrder([...normalizedExisting, ...missing]);
+      setWorkspaceOrder([...missing, ...normalizedExisting]);
     }
   }, [searchQuery, workspaceGroups, workspaceOrder, setWorkspaceOrder]);
 
@@ -1044,7 +1011,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           document.body.style.userSelect = "none";
           document.body.style.cursor = "grabbing";
           window.getSelection()?.removeAllRanges();
-          setMenuWorkspaceKey(null);
+          setRowMenu(null);
           setDragWsKey(sourceWsKey);
         }
         updateTarget(ev.clientY);
@@ -1119,36 +1086,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     addWorkspaceButtonRef.current?.focus();
   };
 
-  const handleAddWorkspaceMenuKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (event.nativeEvent.isComposing) return;
-    const { key } = event;
-    if (!addWorkspaceMenuOpen) {
-      if (key === "ArrowDown" && event.target === addWorkspaceButtonRef.current) {
-        event.preventDefault();
-        setAddWorkspaceMenuOpen(true);
-      }
-      return;
-    }
-    if (key === "Escape" || key === "Tab") {
-      if (key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-      }
-      closeAddWorkspaceMenu();
-      return;
-    }
-    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(key)) return;
-    const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
-    if (!items.length) return;
-    event.preventDefault();
-    const current = items.findIndex((item) => item === document.activeElement);
-    const last = items.length - 1;
-    if (key === "Home") items[0]?.focus();
-    if (key === "End") items[last]?.focus();
-    if (key === "ArrowDown") items[(current + 1) % items.length]?.focus();
-    if (key === "ArrowUp") items[current <= 0 ? last : current - 1]?.focus();
-  };
-
   const handleAddWorkspace = async () => {
     closeAddWorkspaceMenu();
     try {
@@ -1206,7 +1143,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   };
 
   const handleRenameWorkspace = async (group: { wsKey: string; label: string }) => {
-    setMenuWorkspaceKey(null);
+    setRowMenu(null);
     const next = await appPrompt({
       title: t("sidebar.renameWorkspacePrompt"),
       defaultValue: workspaceAliases[group.wsKey] || group.label,
@@ -1216,7 +1153,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   };
 
   const handleRevealWorkspace = async (wsPath: string) => {
-    setMenuWorkspaceKey(null);
+    setRowMenu(null);
     if (!wsPath || wsPath === "__default__") return;
     try {
       await api.workspaceOpenDir(wsPath);
@@ -1226,7 +1163,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   };
 
   const handleRemoveWorkspace = async (group: { wsKey: string; wsPath: string; label: string }) => {
-    setMenuWorkspaceKey(null);
+    setRowMenu(null);
     const ok = await appConfirm({
       title: t("sidebar.deleteWorkspace"),
       message: t("sidebar.deleteWorkspaceConfirm", { name: group.label }),
@@ -1268,7 +1205,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
   const handleRenameFromMenu = useCallback(
     async (sessionId: string, sessionPath: string, name: string) => {
-      setMenuSessionPath(null);
+      setRowMenu(null);
       const next = await appPrompt({
         title: t("header.renamePrompt"),
         defaultValue: name || "",
@@ -1290,7 +1227,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
   const handleArchiveSession = useCallback(
     async (sessionId: string, anchorRect: DOMRect) => {
-      setMenuSessionPath(null);
+      setRowMenu(null);
       if (useSessionStore.getState().runStates[sessionId]?.isRunning) {
         void appAlert({
           title: t("sidebar.archiveSession"),
@@ -1333,7 +1270,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   );
 
   const handleOpenInIde = useCallback(async (dir: string, ideId: string) => {
-    setMenuSessionPath(null);
+    setRowMenu(null);
     if (!dir) return;
     try {
       await api.workspaceOpenInIde(dir, ideId);
@@ -1342,14 +1279,20 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     }
   }, []);
 
-  const handleToggleSessionMenu = useCallback((sessionPath: string) => {
-    setMenuSessionPath((open) => (open === sessionPath ? null : sessionPath));
+  const toggleRowMenu = useCallback((kind: RowMenu["kind"], key: string, trigger: HTMLButtonElement) => {
+    const style = computeAnchoredMenuStyle(trigger.getBoundingClientRect(), {
+      menuWidth: rowMenuWidth,
+      estimatedHeight: 128,
+      minHeight: 0,
+      gap: 6,
+    });
+    setRowMenu((open) => open?.trigger === trigger ? null : { kind, key, trigger, style });
   }, []);
 
   const handleTogglePin = useCallback(
     (sessionId: string, nextPinned: boolean) => {
       pinSession(sessionId, nextPinned);
-      setMenuSessionPath(null);
+      setRowMenu(null);
     },
     [pinSession]
   );
@@ -1394,7 +1337,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       )}
 
       {/* 侧栏主操作：克制的中性描边表面按钮，仅在图标与悬停态体现主题强调色 */}
-      <div data-testid="sidebar-top-actions" className="pb-2 shrink-0">
+      <div data-testid="sidebar-top-actions" className="pb-3 shrink-0">
         <button
           type="button"
           onClick={() => handleNewSession()}
@@ -1406,8 +1349,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       </div>
 
       {/* Workspaces Section Header */}
-      <div className="border-t border-bd-divider pt-2 pb-1 px-2 flex items-center justify-between gap-2 shrink-0">
-        <span className="text-[12.5px] font-medium text-tx-tertiary select-none">
+      <div className="border-t border-bd-divider pt-3 pb-1 px-2 flex items-center justify-between gap-2 shrink-0">
+        <span className="text-[12.5px] font-medium text-tx-secondary select-none">
           {t("sidebar.workspaces")}
         </span>
         <div className="flex items-center gap-0.5">
@@ -1425,7 +1368,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           <div
             ref={addWorkspaceMenuRef}
             className="relative"
-            onKeyDown={handleAddWorkspaceMenuKeyDown}
             onBlur={(event) => {
               if (!event.currentTarget.contains(event.relatedTarget)) setAddWorkspaceMenuOpen(false);
             }}
@@ -1433,10 +1375,10 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
             <Tooltip content={t("sidebar.addWorkspace")} disabled={addWorkspaceMenuOpen}>
               <button
                 ref={addWorkspaceButtonRef}
+                onKeyDown={openMenuOnArrow}
                 type="button"
                 onClick={() => {
-                  setMenuSessionPath(null);
-                  setMenuWorkspaceKey(null);
+                  closeRowMenu();
                   setAddWorkspaceMenuOpen((open) => !open);
                 }}
                 aria-label={t("sidebar.addWorkspace")}
@@ -1452,14 +1394,14 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                 data-sidebar-menu="true"
                 role="menu"
                 aria-label={t("sidebar.addWorkspace")}
-                className="pragent-animate-popover absolute right-0 top-full z-50 mt-1.5 w-44 rounded-xl border-[0.5px] border-bd-strong bg-elevated p-1.5 text-[13px] dsw-shadow-popover"
+                onKeyDown={(e) => handleMenuKeyDown(e, addWorkspaceButtonRef.current!, () => setAddWorkspaceMenuOpen(false))}
+                className="pragent-nav-menu pragent-animate-popover absolute right-0 top-full z-50 mt-[6px] w-[180px] text-tx-secondary dsw-shadow-popover"
               >
                 <button
                   type="button"
                   role="menuitem"
                   tabIndex={-1}
                   onClick={() => void handleAddWorkspace()}
-                  className={addWorkspaceItemClass}
                 >
                   <FolderOpen aria-hidden="true" className="h-3.5 w-3.5 text-tx-tertiary" />
                   <span>{t("sidebar.addWorkspaceLocal")}</span>
@@ -1469,7 +1411,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                   role="menuitem"
                   tabIndex={-1}
                   onClick={() => handleOpenRemoteWorkspace("ssh")}
-                  className={addWorkspaceItemClass}
                 >
                   <Terminal aria-hidden="true" className="h-3.5 w-3.5 text-tx-tertiary" />
                   <span>{t("remote.ssh.title")}</span>
@@ -1480,7 +1421,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                     role="menuitem"
                     tabIndex={-1}
                     onClick={() => handleOpenRemoteWorkspace("wsl")}
-                    className={addWorkspaceItemClass}
                   >
                     <Terminal aria-hidden="true" className="h-3.5 w-3.5 text-tx-tertiary" />
                     <span>{t("sidebar.addWorkspaceWsl")}</span>
@@ -1612,7 +1552,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       )}
 
       {/* Project Groups + Session Rows */}
-      <div data-testid="sidebar-scroll-area" className="no-scrollbar flex-1 overflow-y-auto pb-2">
+      <div data-testid="sidebar-scroll-area" onScroll={rowMenu ? closeRowMenu : undefined} className="no-scrollbar flex-1 overflow-y-auto pb-2">
         {searchOpen && messageSearch !== null && (
           <section aria-label={t("sidebar.searchMessages")} className="mb-2 border-b border-bd-subtle pb-2">
             {messageSearch === "loading" || messageSearch === "error" ? (
@@ -1697,7 +1637,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                 {/* Project Group Row */}
                 <div
                   onPointerDown={(e) => startWorkspaceDrag(e, group.wsKey)}
-                  className={`group relative flex h-8 items-center justify-between rounded-[var(--ui-radius-pill)] px-1.5 text-[14px] transition-colors ${
+                  className={`pragent-workspace-row group relative flex h-[34px] items-center justify-between rounded-[9px] pl-[6px] pr-[5px] text-[14px] transition-colors ${
                     hasSearch ? "cursor-pointer" : "cursor-grab active:cursor-grabbing"
                   } ${dropEdge ? "bg-hover" : "hover:bg-hover"}`}
                   title={
@@ -1718,26 +1658,26 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                       }
                       toggleWorkspace(group.wsKey, isCollapsed);
                     }}
-                    className="flex h-full flex-1 items-center gap-1.5 min-w-0 text-left rounded-md focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent"
+                    className="flex h-full flex-1 items-center gap-[5px] min-w-0 text-left"
                   >
                     <ChevronRight
-                      className={`w-4 h-4 shrink-0 transition-transform duration-150 ${
+                      className={`size-[16px] shrink-0 transition-transform duration-150 ${
                         isActiveWs ? "text-tx-secondary" : "text-tx-muted group-hover:text-tx-secondary"
                       } ${isCollapsed ? "" : "rotate-90"}`}
                       strokeWidth={1.6}
                     />
                     <span
                       aria-hidden="true"
-                      className={`flex h-4 w-4 shrink-0 items-center justify-center transition-colors ${
+                      className={`flex size-[16px] shrink-0 items-center justify-center transition-colors ${
                         isActiveWs
                           ? "text-accent"
                           : "text-tx-tertiary group-hover:text-tx-secondary"
                       }`}
                     >
                       {isActiveWs ? (
-                        <FolderOpen className="w-4 h-4" strokeWidth={1.6} />
+                        <FolderOpen className="size-[16px]" strokeWidth={1.6} />
                       ) : (
-                        <Folder className="w-4 h-4" strokeWidth={1.6} />
+                        <Folder className="size-[16px]" strokeWidth={1.6} />
                       )}
                     </span>
                     <span
@@ -1780,31 +1720,14 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                     )}
                   </button>
 
-                  <div className="flex items-center gap-0.5">
+                  <div className="flex shrink-0 items-center">
                     <Tooltip content={t("sidebar.workspaceMore")} disabled={menuWorkspaceKey === group.wsKey}>
                       <button
                         type="button"
                         data-ws-action="true"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (menuWorkspaceKey !== group.wsKey) {
-                            setMenuWorkspaceStyle(
-                              computeAnchoredMenuStyle(e.currentTarget.getBoundingClientRect(), {
-                                menuWidth: 176,
-                                estimatedHeight: 168,
-                                align: "right",
-                              })
-                            );
-                          }
-                          setMenuWorkspaceKey((open) =>
-                            open === group.wsKey ? null : group.wsKey
-                          );
-                        }}
-                        className={`${
-                          menuWorkspaceKey === group.wsKey
-                            ? "opacity-100"
-                            : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100"
-                        } flex h-5 w-5 items-center justify-center rounded-md hover:bg-hover-solid text-tx-tertiary hover:text-tx-primary transition-opacity cursor-pointer`}
+                        onKeyDown={openMenuOnArrow}
+                        onClick={(e) => toggleRowMenu("workspace", group.wsKey, e.currentTarget)}
+                        className="pragent-sidebar-action"
                         aria-label={t("sidebar.workspaceMore")}
                         aria-haspopup="menu"
                         aria-expanded={menuWorkspaceKey === group.wsKey}
@@ -1821,7 +1744,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                             e.stopPropagation();
                             handleNewSession(group.wsPath);
                           }}
-                          className="flex h-5 w-5 items-center justify-center rounded-md opacity-0 text-tx-tertiary transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 hover:bg-hover-solid hover:text-tx-primary cursor-pointer"
+                          className="pragent-sidebar-action"
                           aria-label={t("sidebar.newInWorkspace")}
                         >
                           <Plus className="w-3.5 h-3.5" strokeWidth={1.5} />
@@ -1830,24 +1753,22 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                     )}
                   </div>
 
-                  {menuWorkspaceKey === group.wsKey && menuWorkspaceStyle && typeof document !== "undefined" && createPortal(
+                  {rowMenu && menuWorkspaceKey === group.wsKey && createPortal(
                       <div
                         data-sidebar-menu="true"
                         role="menu"
-                        style={{
-                          top: menuWorkspaceStyle.top,
-                          bottom: menuWorkspaceStyle.bottom,
-                          left: menuWorkspaceStyle.left,
-                          maxHeight: menuWorkspaceStyle.maxHeight,
-                        }}
-                        className="pragent-animate-popover fixed z-50 w-44 overflow-y-auto rounded-2xl border-[0.5px] border-bd-strong bg-elevated dsw-shadow-popover p-1.5 text-[13px]"
+                        aria-label={t("sidebar.workspaceMore")}
+                        style={{ ...rowMenu.style, width: rowMenuWidth }}
+                        className={rowMenuClass}
+                        onKeyDown={(e) => handleMenuKeyDown(e, rowMenu.trigger, closeRowMenu)}
+                        onPointerDown={(e) => e.stopPropagation()}
                         onClick={(e) => e.stopPropagation()}
                       >
                         <button
                           type="button"
                           role="menuitem"
+                          autoFocus
                           onClick={() => handleRenameWorkspace(group)}
-                          className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary cursor-pointer"
                         >
                           <Pencil className="w-3.5 h-3.5" />
                           <span>{t("sidebar.renameWorkspace")}</span>
@@ -1857,7 +1778,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                             type="button"
                             role="menuitem"
                             onClick={() => handleRevealWorkspace(group.wsPath)}
-                            className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary cursor-pointer"
                           >
                             <FolderOpen className="w-3.5 h-3.5" />
                             <span>{t(fileManagerLabelKey())}</span>
@@ -1868,7 +1788,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                           type="button"
                           role="menuitem"
                           onClick={() => handleRemoveWorkspace(group)}
-                          className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-danger transition-colors hover:bg-danger-bg cursor-pointer"
+                          className="text-danger hover:bg-danger-bg focus-visible:bg-danger-bg"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                           <span>{t("sidebar.deleteWorkspace")}</span>
@@ -1884,9 +1804,10 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                     className="pragent-sidebar-collapse"
                     data-open={!isCollapsed ? "true" : "false"}
                     aria-hidden={isCollapsed}
+                    inert={isCollapsed}
                   >
                     <div className="pragent-sidebar-collapse-inner">
-                      <div className="pragent-sidebar-branch ml-[14px] border-l border-bd-divider pl-1.5 mt-0.5 mb-1.5 space-y-[2px]">
+                      <div className="pragent-sidebar-branch ml-[14px] border-l border-bd-divider pl-[6px] mt-[2px] mb-[6px] space-y-[2px]">
                         {sessionSlice.visible.map((s) => {
                           const isActiveSess = Boolean(
                             currentSessionId &&
@@ -1910,9 +1831,10 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                               isPinned={pinnedSet.has(s.sessionId)}
                               unread={unread}
                               relTime={formatRelativeTime(s.updatedAt, t)}
-                              menuOpen={menuSessionPath === s.sessionPath}
+                              menu={rowMenu?.kind === "session" && rowMenu.key === s.sessionPath ? rowMenu : null}
                               onOpen={handleOpenSession}
-                              onToggleMenu={handleToggleSessionMenu}
+                              onToggleMenu={toggleRowMenu}
+                              onCloseMenu={closeRowMenu}
                               onTogglePin={handleTogglePin}
                               onRename={handleRenameFromMenu}
                               onOpenInIde={handleOpenInIde}

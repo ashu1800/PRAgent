@@ -26,6 +26,7 @@ import { useSessionStore } from "@/stores/useSessionStore";
 import { useUpdateStore } from "@/stores/useUpdateStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { api } from "@/lib/tauri";
+import { handleMenuKeyDown, openMenuOnArrow } from "@/lib/floatingMenu";
 import { deriveFallbackSessionTitle } from "@/lib/agentHelpers";
 import { appConfirm } from "@/components/ui/AppDialog";
 import { Tooltip } from "@/components/ui/Tooltip";
@@ -73,6 +74,9 @@ export const TitleBar: React.FC = () => {
   const [renameValue, setRenameValue] = useState("");
   const renameInputRef = useRef<HTMLInputElement>(null);
   const recentMenuRef = useRef<HTMLDivElement>(null);
+  const recentButtonRef = useRef<HTMLButtonElement>(null);
+  const titleButtonRef = useRef<HTMLButtonElement>(null);
+  const openInRef = useRef<HTMLButtonElement>(null);
   const titleMenuRef = useRef<HTMLDivElement>(null);
 
   const sessions = useSessionStore((s) => s.sessions);
@@ -87,7 +91,7 @@ export const TitleBar: React.FC = () => {
 
   useEffect(() => {
     if (!titleMenuOpen && !recentMenuOpen) return;
-    const onPointerDown = (e: PointerEvent) => {
+    const onPointerDown = (e: Event) => {
       const target = e.target as Node | null;
       if (recentMenuOpen && recentMenuRef.current && !recentMenuRef.current.contains(target)) {
         setRecentMenuOpen(false);
@@ -98,7 +102,11 @@ export const TitleBar: React.FC = () => {
       }
     };
     document.addEventListener("pointerdown", onPointerDown);
-    return () => document.removeEventListener("pointerdown", onPointerDown);
+    document.addEventListener("focusin", onPointerDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("focusin", onPointerDown);
+    };
   }, [titleMenuOpen, recentMenuOpen]);
 
   useEffect(() => {
@@ -239,28 +247,17 @@ export const TitleBar: React.FC = () => {
     }
   };
 
-  useEffect(() => {
-    if (!titleMenuOpen && !recentMenuOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing || e.keyCode === 229) return;
-      if (e.key === "Escape") {
-        // Yield Esc to any open modal dialog (e.g. CommandPalette) layered above menus.
-        if (
-          useAppStore.getState().commandPaletteOpen ||
-          document.querySelector('[aria-modal="true"]')
-        ) {
-          return;
-        }
-        e.preventDefault();
-        e.stopPropagation();
-        setRecentMenuOpen(false);
-        setTitleMenuOpen(false);
-        setOpenInOpen(false);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [titleMenuOpen, recentMenuOpen]);
+  const onTitleMenuKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.nativeEvent.isComposing || commandPaletteOpen || document.querySelector('[aria-modal="true"]')) return;
+    if (openInOpen && (event.key === "Escape" || event.key === "ArrowLeft")) {
+      event.preventDefault();
+      event.stopPropagation();
+      setOpenInOpen(false);
+      openInRef.current?.focus();
+      return;
+    }
+    handleMenuKeyDown(event, titleButtonRef.current!, closeTitleMenu);
+  };
 
   const iconButton =
     "flex h-7 w-7 items-center justify-center rounded-[var(--ui-radius-pill)] text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary disabled:opacity-35 disabled:pointer-events-none";
@@ -273,7 +270,7 @@ export const TitleBar: React.FC = () => {
     >
       {/* 侧栏拉宽时也要给会话标题、拖动区和窗口按钮留出空间。 */}
       <div
-        className={`flex h-full shrink-0 items-center gap-0.5 bg-sidebar pl-3 pr-2 ${
+        className={`pragent-title-controls flex h-full shrink-0 items-center gap-0.5 bg-sidebar pl-3 pr-2 ${
           sidebarCollapsed ? "" : "md:w-[var(--ui-sidebar-w)] md:max-w-[calc(100%_-_528px)]"
         }`}
       >
@@ -360,8 +357,13 @@ export const TitleBar: React.FC = () => {
             <Tooltip content={t("titlebar.recentSessions")} side="bottom" disabled={recentMenuOpen}>
               <button
                 type="button"
+                ref={recentButtonRef}
+                onKeyDown={(e) => {
+                  if (recentMenuOpen) handleMenuKeyDown(e, e.currentTarget, () => setRecentMenuOpen(false));
+                  else openMenuOnArrow(e);
+                }}
                 onClick={() => {
-                  setTitleMenuOpen(false);
+                  closeTitleMenu();
                   setRecentMenuOpen((open) => !open);
                 }}
                 className={`${iconButton} ${recentMenuOpen ? "bg-hover text-tx-primary" : ""}`}
@@ -376,9 +378,11 @@ export const TitleBar: React.FC = () => {
               <div
                 data-tauri-drag-region="false"
                 role="menu"
-                className="pragent-animate-popover absolute left-0 top-full z-50 mt-1 w-64 rounded-xl border-[0.5px] border-bd-strong bg-elevated p-1.5 text-xs text-tx-primary dsw-shadow-popover"
+                aria-label={t("titlebar.recentSessions")}
+                onKeyDown={(e) => handleMenuKeyDown(e, recentButtonRef.current!, () => setRecentMenuOpen(false))}
+                className="pragent-nav-menu pragent-animate-popover absolute left-0 top-full z-50 mt-[6px] w-[300px] max-w-[calc(100vw-16px)] text-tx-primary dsw-shadow-popover max-[560px]:fixed max-[560px]:left-[8px] max-[560px]:top-[32px]"
               >
-                <div className="px-2.5 py-1 text-[10.5px] font-medium text-tx-muted">
+                <div className="px-[10px] py-1 text-[12px] font-medium text-tx-secondary">
                   {t("titlebar.recentSessions")}
                 </div>
                 {(() => {
@@ -388,17 +392,19 @@ export const TitleBar: React.FC = () => {
                     .slice(0, 8);
                   if (recentList.length === 0) {
                     return (
-                      <div className="px-2.5 py-2 text-[11px] text-tx-muted">
+                      <div className="px-[10px] py-2 text-[12px] text-tx-secondary">
                         {t("titlebar.noRecentSessions")}
                       </div>
                     );
                   }
-                  return recentList.map((s) => {
+                  return recentList.map((s, index) => {
                     const isCurrent = s.sessionId === sessionId;
                     const wsLabel = (s.projectCwd ?? s.cwd).split(/[\\/]/).filter(Boolean).pop() || s.cwd;
                     return (
                       <button
                         key={s.sessionPath}
+                        autoFocus={index === 0}
+                        aria-current={isCurrent ? "page" : undefined}
                         type="button"
                         role="menuitem"
                         onClick={() => {
@@ -407,7 +413,7 @@ export const TitleBar: React.FC = () => {
                             appToast.error(err instanceof Error ? err.message : String(err));
                           });
                         }}
-                        className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-hover ${
+                        className={`justify-between ${
                           isCurrent ? "bg-active/60 font-medium text-tx-primary" : "text-tx-secondary"
                         }`}
                       >
@@ -424,7 +430,7 @@ export const TitleBar: React.FC = () => {
                             }
                           />
                         </span>
-                        <span className="shrink-0 font-mono text-[10px] text-tx-muted">{wsLabel}</span>
+                        <span className="max-w-[38%] shrink-0 truncate text-[11.5px] text-tx-secondary" title={wsLabel}>{wsLabel}</span>
                       </button>
                     );
                   });
@@ -436,10 +442,10 @@ export const TitleBar: React.FC = () => {
       </div>
 
       {/* Right segment sits on the app backdrop, outside the content card */}
-      <div className="@container flex h-full min-w-0 flex-1 items-center bg-sidebar pl-2">
+      <div className="pragent-title-main flex h-full min-w-0 flex-1 items-center bg-sidebar pl-2">
       <MainViewTabs key={sessionId} title={displayedTitle} renaming={renaming}>
         {hasSession && (
-          <div ref={titleMenuRef} className={renaming ? "relative w-[240px] min-w-0 shrink-0" : "relative mr-1 flex shrink-0"}>
+          <div ref={titleMenuRef} className={renaming ? "relative w-[240px] min-w-0" : "relative mr-1 flex shrink-0"}>
           {renaming ? (
             <input
               ref={renameInputRef}
@@ -466,6 +472,8 @@ export const TitleBar: React.FC = () => {
             <Tooltip content={t("mainView.sessionMenu")} side="bottom" disabled={titleMenuOpen}>
               <button
                 type="button"
+                ref={titleButtonRef}
+                onKeyDown={openMenuOnArrow}
                 onClick={() => {
                   setTitleMenuOpen((open) => !open);
                   setOpenInOpen(false);
@@ -484,13 +492,15 @@ export const TitleBar: React.FC = () => {
               <div
                 data-tauri-drag-region="false"
                 role="menu"
-                className="pragent-animate-popover absolute left-0 top-full z-50 mt-1 w-[220px] rounded-xl border-[0.5px] border-bd-strong bg-elevated p-1.5 text-xs text-tx-primary dsw-shadow-popover"
+                aria-label={t("mainView.sessionMenu")}
+                onKeyDown={onTitleMenuKeyDown}
+                className="pragent-nav-menu pragent-animate-popover absolute left-0 top-full z-50 mt-[6px] w-[228px] text-tx-primary dsw-shadow-popover"
               >
-                <div className="flex items-center justify-between gap-2 px-2.5 py-1 text-[11px] text-tx-muted">
+                <div className="flex items-center justify-between gap-2 px-[10px] py-1 text-[12px] font-medium text-tx-secondary">
                   <span className="truncate">
                     {(sessionCwd || cwd).split(/[\\/]/).filter(Boolean).pop() || (sessionCwd || cwd)}
                   </span>
-                  <span className="shrink-0 font-mono text-[10px]">
+                  <span className="shrink-0 font-mono text-[11px] font-normal">
                     {sessionId?.slice(0, 8)}
                   </span>
                 </div>
@@ -499,10 +509,18 @@ export const TitleBar: React.FC = () => {
                 <button
                   type="button"
                   role="menuitem"
+                  ref={openInRef}
+                  autoFocus
                   aria-haspopup="menu"
                   aria-expanded={openInOpen}
+                  onKeyDown={(e) => {
+                    if (e.key !== "ArrowRight") return;
+                    e.preventDefault();
+                    if (openInOpen) e.currentTarget.nextElementSibling?.querySelector("button")?.focus();
+                    else setOpenInOpen(true);
+                  }}
                   onClick={() => setOpenInOpen((open) => !open)}
-                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
+                  className="justify-between"
                 >
                   <span className="flex items-center gap-2">
                     <FolderOpen className="h-3.5 w-3.5 text-tx-tertiary" />
@@ -515,8 +533,8 @@ export const TitleBar: React.FC = () => {
                     <button
                       type="button"
                       role="menuitem"
+                      autoFocus
                       onClick={() => handleOpenSessionPath("explorer")}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
                     >
                       <FolderOpen className="h-3.5 w-3.5 text-tx-tertiary" />
                       <span>{t(fileManagerLabelKey())}</span>
@@ -525,7 +543,6 @@ export const TitleBar: React.FC = () => {
                       type="button"
                       role="menuitem"
                       onClick={() => handleOpenSessionPath("vscode")}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
                     >
                       <ExternalLink className="h-3.5 w-3.5 text-tx-tertiary" />
                       <span>{t("session.menu.vsCode")}</span>
@@ -537,7 +554,6 @@ export const TitleBar: React.FC = () => {
                   type="button"
                   role="menuitem"
                   onClick={handleRenameSession}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
                 >
                   <Pencil className="h-3.5 w-3.5 text-tx-tertiary" />
                   <span>{t("sidebar.renameSession")}</span>
@@ -546,7 +562,7 @@ export const TitleBar: React.FC = () => {
                   type="button"
                   role="menuitem"
                   onClick={handleDeleteSession}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-danger hover:bg-danger-bg"
+                  className="text-danger hover:bg-danger-bg focus-visible:bg-danger-bg"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                   <span>{t("sidebar.deleteSession")}</span>
@@ -585,7 +601,7 @@ export const TitleBar: React.FC = () => {
           <button
             type="button"
             onClick={openUpdateModal}
-            className={`mr-1.5 inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer max-[1120px]:[&>span]:sr-only ${
+            className={`pragent-title-update mr-1.5 inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer max-[1120px]:[&>span]:sr-only ${
               updateStatus === "ready" || updateStatus === "installing"
                 ? "bg-success-bg text-success hover:opacity-90"
                 : updateStatus === "error"
@@ -632,7 +648,7 @@ export const TitleBar: React.FC = () => {
 
       <div className="mx-1 h-4 w-[0.5px] bg-bd-subtle" />
 
-      <div className="flex h-full shrink-0 items-center">
+      <div className="pragent-window-controls flex h-full shrink-0 items-center">
         <Tooltip content={t("win.minimize")} side="bottom">
           <button
             type="button"

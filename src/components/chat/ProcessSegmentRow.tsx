@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from "react";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { formatToolDuration } from "@/lib/agentHelpers";
 import { markUserLayoutIntent } from "@/lib/layoutIntent";
@@ -13,7 +13,7 @@ import {
   type ProcessSegment,
 } from "@/lib/processSegments";
 import { ProcessActionIcon } from "@/components/tools/ProcessActionIcon";
-import { ToolCard, type ToolCardProps } from "@/components/tools/ToolCard";
+import { ToolCard, toolStopLabel, type ToolCardProps } from "@/components/tools/ToolCard";
 import { ToolResultImages } from "@/components/tools/ToolResultImages";
 import { Collapse } from "@/components/ui/Collapse";
 import { LiveFileProgress } from "@/components/tools/LiveFileProgress";
@@ -69,6 +69,7 @@ export function toolCardPropsFor(
     durationMs: paired?.details?.durationMs ?? live?.durationMs,
     liveOutput: !paired && status !== "done" && status !== "error" ? live?.output : undefined,
     resultEntryId: paired?.entryId,
+    missingResult: !paired && !live && status === "error",
     resultContent: paired?.content ?? live?.resultContent ?? fallbackResult,
     details: paired?.details ?? live?.details,
   };
@@ -303,7 +304,7 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = React.memo(({
         : t("thinking.done", { count: thinkingChars });
 
   return (
-    <div className="my-0.5 flex flex-col">
+    <div className="my-0.5 flex min-w-0 flex-col">
       <button
         type="button"
         onClick={() => {
@@ -311,16 +312,10 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = React.memo(({
           setOpen((v) => !v);
         }}
         aria-expanded={open}
-        className="group flex items-center gap-1.5 py-0.5 px-1 -mx-1 rounded-lg text-[13px] leading-[24px] text-tx-tertiary hover:bg-hover hover:text-tx-secondary transition-colors self-start max-w-full cursor-pointer"
+        className="pragent-process-toggle group flex min-h-[28px]"
       >
         <ProcessActionIcon kind={summaryIconKind} active={isActive} />
-        <span
-          className={`truncate ${
-            isActive
-              ? "text-tx-primary"
-              : "text-tx-tertiary group-hover:text-tx-secondary"
-          }`}
-        >
+        <span className={`truncate ${isActive ? "text-tx-primary" : ""}`}>
           <TextShimmer active={isActive} shimmerText={summary}>
             <RollingSummaryText text={summary} />
           </TextShimmer>
@@ -332,34 +327,24 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = React.memo(({
             className="ml-1"
           />
         )}
-        {runningCall && runningCall.status === "streamingArgs" ? (
-          <span className="inline-flex items-center rounded-full bg-accent-subtle px-1.5 py-0 text-[10px] leading-4 font-medium text-accent shrink-0">
-            {t("tool.status.preparing")}
-          </span>
-        ) : !runningCall && !awaitingFollowup && !liveThinkingActive && calls.length > 0 ? (
-          errorCount > 0 ? (
-            <span className="text-[11px] text-danger shrink-0">
-              {t("tool.failedCount", { count: errorCount })}
-            </span>
-          ) : totalDurationMs > 0 ? (
-            <span className="text-[11px] text-tx-muted shrink-0 tabular-nums">
-              {formatToolDuration(totalDurationMs)}
-            </span>
-          ) : null
-        ) : null}
-        <span className="text-tx-muted opacity-50 group-hover:opacity-100 transition-opacity shrink-0">
-          {open ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-        </span>
         {calls.length > 0 &&
           (diffStat ? (
-            <FlipDiffDigits
-              added={diffStat.addedLines}
-              removed={diffStat.removedLines}
-              className="ml-0.5"
-            />
+            <FlipDiffDigits added={diffStat.addedLines} removed={diffStat.removedLines} />
           ) : (
             <CallsDiffStat diff={diffStat} />
           ))}
+        <span className="ml-auto shrink-0 text-[12px] tabular-nums text-tx-secondary">
+          {runningCall?.status === "streamingArgs" ? (
+            <span className="pragent-tool-status" data-tone="running">{t("tool.status.preparing")}</span>
+          ) : !isActive && calls.length > 0 && (
+            errorCount > 0 ? (
+              <span className="pragent-tool-status" data-tone="error">
+                {t(calls.some(toolStopLabel) ? "tool.incompleteCount" : "tool.failedCount", { count: errorCount })}
+              </span>
+            ) : totalDurationMs > 0 ? formatToolDuration(totalDurationMs) : null
+          )}
+        </span>
+        <ChevronRight aria-hidden="true" className="pragent-process-chevron" />
       </button>
       <ToolResultImages calls={calls} />
 

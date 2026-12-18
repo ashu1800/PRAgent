@@ -17,7 +17,7 @@
   --ui-control-h-xs: 24px;
   --ui-radius: 10px;
   --ui-radius-composer: 10px;
-  --ui-radius-hero-composer: 12px;
+  --ui-radius-hero-composer: 16px;
   --ui-radius-user-bubble: 22px;
   --ui-radius-card: 10px;
   --ui-radius-dialog: 16px;
@@ -535,8 +535,8 @@
   --ui-table-head: #f4f6fb;
   --ui-text-primary: #171a21;
   --ui-text-secondary: #535b6b;
-  --ui-text-tertiary: #6d7688;
-  --ui-text-muted: #8690a3;
+  --ui-text-tertiary: #60697b;
+  --ui-text-muted: #646e80;
   --ui-border-subtle: rgba(23, 26, 33, 0.08);
   --ui-border-strong: rgba(23, 26, 33, 0.14);
   --ui-border-divider: rgba(23, 26, 33, 0.055);
@@ -610,8 +610,8 @@
   --ui-table-head: #191c23;
   --ui-text-primary: #eceef4;
   --ui-text-secondary: #a1a7b8;
-  --ui-text-tertiary: #7e8598;
-  --ui-text-muted: #5e6576;
+  --ui-text-tertiary: #969eb0;
+  --ui-text-muted: #8c95a8;
   --ui-border-subtle: rgba(255, 255, 255, 0.08);
   --ui-border-strong: rgba(255, 255, 255, 0.14);
   --ui-border-divider: rgba(255, 255, 255, 0.055);
@@ -1148,7 +1148,8 @@
 [data-palette="aurora"] {
   --ui-font-prose: var(--ui-font-sans);
   --ui-radius: 10px;
-  --ui-radius-user-bubble: 20px;
+  --ui-radius-composer: 14px;
+  --ui-radius-user-bubble: 18px;
   --ui-radius-card: 12px;
   --ui-radius-dialog: 16px;
   --ui-radius-popover: 14px;

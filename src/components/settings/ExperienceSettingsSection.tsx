@@ -211,7 +211,7 @@ export const PalettePresetGrid: React.FC = () => {
   const setExperiencePrefs = useAppStore((s) => s.setExperiencePrefs);
 
   return (
-    <div className="grid grid-cols-2 gap-2.5 py-1 sm:grid-cols-3">
+    <div className="pragent-settings-presets grid grid-cols-3 gap-[12px]">
       {PALETTE_PRESETS.map((p) => {
         const active = palettePreset === p.id;
         const accent = isDark && p.accentDark ? p.accentDark : p.accent;
@@ -225,14 +225,15 @@ export const PalettePresetGrid: React.FC = () => {
             type="button"
             aria-pressed={active}
             onClick={() => setExperiencePrefs({ palettePreset: p.id })}
-            className={`group flex flex-col overflow-hidden rounded-xl border text-left transition-[border-color,background-color,box-shadow] cursor-pointer ${
+            className={`pragent-settings-preset flex min-w-0 cursor-pointer flex-col overflow-hidden rounded-[12px] border text-left transition-[border-color,background-color,box-shadow] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-ink ${
               active
-                ? "border-accent bg-accent-subtle/35 ring-1 ring-accent/35"
-                : "border-bd-subtle bg-surface hover:border-bd-strong hover:bg-hover"
+                ? "border-accent bg-accent-subtle/35 ring-1 ring-accent"
+                : "border-bd-subtle bg-canvas hover:border-accent/65 hover:bg-surface"
             }`}
           >
             <div
-              className="relative flex h-12 w-full items-end justify-between gap-2 border-b px-2.5 py-2"
+              aria-hidden="true"
+              className="flex h-[62px] w-full items-center border-b px-[12px]"
               style={{
                 backgroundColor: canvas,
                 borderColor: isDark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.06)",
@@ -240,7 +241,7 @@ export const PalettePresetGrid: React.FC = () => {
               }}
             >
               <div
-                className="flex h-6 flex-1 items-center justify-between gap-1.5 border px-2"
+                className="flex h-[38px] min-w-0 flex-1 items-center gap-[9px] border px-[10px]"
                 style={{
                   backgroundColor:
                     p.id === "aurora"
@@ -271,12 +272,12 @@ export const PalettePresetGrid: React.FC = () => {
                 {p.id === "aurora" && (
                   <span
                     aria-hidden="true"
-                    className="h-3 w-[2.5px] shrink-0 rounded-full"
+                    className="h-[20px] w-[3px] shrink-0 rounded-full"
                     style={{ background: `linear-gradient(180deg, #60a5fa, ${accent}, #e89bb8)` }}
                   />
                 )}
                 <span
-                  className="text-[11px] font-semibold leading-none"
+                  className="text-[22px] font-medium leading-none tracking-[-0.03em]"
                   style={{
                     color: ink,
                     fontFamily:
@@ -288,8 +289,9 @@ export const PalettePresetGrid: React.FC = () => {
                   Aa
                 </span>
                 <span
-                  className="h-2.5 flex-1 rounded-[3px] border"
+                  className="pragent-preset-sample h-[22px] min-w-0 flex-1 rounded-[4px] border"
                   style={{
+                    color: accent,
                     backgroundColor: code,
                     borderColor:
                       p.id === "deepseek"
@@ -300,7 +302,7 @@ export const PalettePresetGrid: React.FC = () => {
                   }}
                 />
                 <span
-                  className="h-2.5 w-2.5 shrink-0"
+                  className="size-[12px] shrink-0"
                   style={{
                     backgroundColor: accent,
                     borderRadius:
@@ -314,11 +316,11 @@ export const PalettePresetGrid: React.FC = () => {
                 />
               </div>
             </div>
-            <div className="min-w-0 px-2.5 py-2">
-              <div className="truncate text-[12px] font-medium text-tx-primary">
+            <div className="w-full min-w-0 px-[12px] py-[9px]">
+              <div className="pragent-preset-name flex items-center justify-between gap-[4px] text-[13.5px] font-medium leading-[20px] text-tx-primary">
                 {isZh ? p.nameZh : p.nameEn}
               </div>
-              <div className="truncate text-[10.5px] text-tx-muted">
+              <div className="mt-[2px] text-[12px] leading-[17px] text-tx-secondary">
                 {isZh ? p.tagZh : p.tagEn}
               </div>
             </div>
@@ -340,16 +342,16 @@ export const ExperienceSettingsSection: React.FC = () => {
 
   return (
     <div>
-      {/* Live Typography & Palette Specimen Card */}
-      <div className="mb-3 rounded-xl border border-bd-subtle bg-surface/85 p-3">
-        <div className="mb-2 flex items-center justify-between gap-2 text-[10.5px] font-medium text-tx-muted">
+      {/* 实时预览沿用当前主题、正文与代码字体。 */}
+      <div className="border-b border-bd-divider py-[14px]">
+        <div className="mb-[8px] flex flex-wrap items-center justify-between gap-[6px] text-[12px] font-medium leading-[18px] text-tx-secondary">
           <span>{t("exp.previewLabel")}</span>
           <span className="font-mono tabular-nums">
             {fontSize}px · {exp.proseFont} · {exp.codeLigatures ? "liga" : "noliga"}
           </span>
         </div>
         <div
-          className="prose-dsh space-y-1.5 rounded-lg border border-bd-subtle bg-canvas px-3 py-2.5 text-tx-primary"
+          className="prose-dsh space-y-[8px] rounded-[8px] border border-bd-subtle bg-canvas px-[12px] py-[10px] text-tx-primary"
           style={{ fontSize: `${fontSize}px`, lineHeight: `${fontSize + 9}px` }}
         >
           <p className="m-0">
@@ -359,19 +361,15 @@ export const ExperienceSettingsSection: React.FC = () => {
               <span className="text-success">+12</span> <span className="text-danger">−4</span>
             </span>
           </p>
-          <div className="flex items-center gap-2 rounded-md border border-bd-subtle bg-code px-2 py-1 font-mono text-[12px] text-tx-secondary">
-            <span>const check = (a, b) =&gt; a !== b &amp;&amp; a === c;</span>
+          <div className="rounded-md bg-code px-[8px] py-[6px] font-mono text-[12px] leading-[20px] text-tx-secondary">
+            <span>const check = (a, b, c) =&gt; a !== b &amp;&amp; a === c;</span>
           </div>
         </div>
       </div>
 
       {/* Home Layout */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-bd-subtle py-3.5">
-        <div className="min-w-0 flex-1 pr-4">
-          <div className="text-[13px] font-medium text-tx-primary">
-            {t("settings.experience.homeLayout")}
-          </div>
-        </div>
+      <div className="pragent-setting-row">
+        <div className="text-[13.5px] font-medium text-tx-primary">{t("settings.experience.homeLayout")}</div>
         <div className={segmentedWrap} role="group" aria-label={t("settings.experience.homeLayout")}>
           {(
             [
@@ -394,12 +392,8 @@ export const ExperienceSettingsSection: React.FC = () => {
       </div>
 
       {/* Process Column Layout */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-bd-subtle py-3.5">
-        <div className="min-w-0 flex-1 pr-4">
-          <div className="text-[13px] font-medium text-tx-primary">
-            {t("settings.experience.processLayout")}
-          </div>
-        </div>
+      <div className="pragent-setting-row">
+        <div className="text-[13.5px] font-medium text-tx-primary">{t("settings.experience.processLayout")}</div>
         <div className={segmentedWrap} role="group" aria-label={t("settings.experience.processLayout")}>
           {(
             [
@@ -422,12 +416,8 @@ export const ExperienceSettingsSection: React.FC = () => {
       </div>
 
       {/* Collapse Timing */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-bd-subtle py-3.5">
-        <div className="min-w-0 flex-1 pr-4">
-          <div className="text-[13px] font-medium text-tx-primary">
-            {t("settings.experience.collapseTiming")}
-          </div>
-        </div>
+      <div className="pragent-setting-row">
+        <div className="text-[13.5px] font-medium text-tx-primary">{t("settings.experience.collapseTiming")}</div>
         <div className={segmentedWrap} role="group" aria-label={t("settings.experience.collapseTiming")}>
           {(
             [
@@ -450,12 +440,8 @@ export const ExperienceSettingsSection: React.FC = () => {
       </div>
 
       {/* Prose Font Style */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-bd-subtle py-3.5">
-        <div className="min-w-0 flex-1 pr-4">
-          <div className="text-[13px] font-medium text-tx-primary">
-            {t("settings.experience.proseFont")}
-          </div>
-        </div>
+      <div className="pragent-setting-row">
+        <div className="text-[13.5px] font-medium text-tx-primary">{t("settings.experience.proseFont")}</div>
         <div className={segmentedWrap} role="group" aria-label={t("settings.experience.proseFont")}>
           {(
             [
@@ -479,12 +465,8 @@ export const ExperienceSettingsSection: React.FC = () => {
       </div>
 
       {/* TurnNav Position */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-bd-subtle py-3.5">
-        <div className="min-w-0 flex-1 pr-4">
-          <div className="text-[13px] font-medium text-tx-primary">
-            {t("settings.experience.turnNavPosition")}
-          </div>
-        </div>
+      <div className="pragent-setting-row">
+        <div className="text-[13.5px] font-medium text-tx-primary">{t("settings.experience.turnNavPosition")}</div>
         <div className={segmentedWrap} role="group" aria-label={t("settings.experience.turnNavPosition")}>
           {(
             [
@@ -508,16 +490,16 @@ export const ExperienceSettingsSection: React.FC = () => {
       </div>
 
       {/* Chat Reading Column Width */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-bd-subtle py-3.5">
-        <div className="min-w-0 flex-1 pr-4">
-          <div className="text-[13px] font-medium text-tx-primary">
+      <div className="pragent-setting-row">
+        <div className="min-w-0">
+          <div className="text-[13.5px] font-medium text-tx-primary">
             {t("settings.experience.chatWidth")}
           </div>
-          <div className="text-[11.5px] text-tx-muted">
+          <div className="mt-[3px] text-[12px] leading-[18px] text-tx-secondary">
             {t("settings.experience.chatWidthDesc")}
           </div>
         </div>
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="pragent-setting-field w-[246px] gap-[8px]">
           <input
             type="range"
             min={MIN_CHAT_CONTENT_WIDTH}
@@ -526,7 +508,7 @@ export const ExperienceSettingsSection: React.FC = () => {
             value={exp.chatContentWidth ?? 880}
             aria-label={t("settings.experience.chatWidth")}
             onChange={(e) => setExperiencePrefs({ chatContentWidth: Number(e.target.value) })}
-            className="w-32 accent-[var(--ui-accent)] cursor-pointer"
+            className="min-w-0 flex-1 cursor-pointer accent-[var(--ui-accent)]"
           />
           <span className="min-w-[54px] text-right font-mono text-[11.5px] text-tx-secondary tabular-nums">
             {exp.chatContentWidth != null ? `${exp.chatContentWidth}px` : t("chat.widthAuto")}
@@ -543,11 +525,11 @@ export const ExperienceSettingsSection: React.FC = () => {
       </div>
 
       {/* Granular Interactive Feature Toggles */}
-      <div className="py-3.5 space-y-3">
-        <div className="text-[13px] font-medium text-tx-primary">
+      <div className="space-y-[10px] border-b border-bd-divider py-[14px]">
+        <div className="text-[13.5px] font-medium text-tx-primary">
           {t("settings.experience.toggles")}
         </div>
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,240px),1fr))] gap-x-[20px] gap-y-[2px]">
           {(
             [
               { key: "homeRipple", label: t("exp.toggle.homeRipple") },
@@ -562,7 +544,7 @@ export const ExperienceSettingsSection: React.FC = () => {
           ).map((item) => (
             <label
               key={item.key}
-              className="flex items-center justify-between gap-3 rounded-xl border border-bd-subtle bg-surface px-3 py-2 cursor-pointer"
+              className="flex min-h-[38px] cursor-pointer items-center justify-between gap-[10px] rounded-[8px] px-[6px] py-[6px] transition-colors hover:bg-hover focus-within:bg-hover"
             >
               <span className="text-[12.5px] text-tx-primary">{item.label}</span>
               <ToggleSwitch

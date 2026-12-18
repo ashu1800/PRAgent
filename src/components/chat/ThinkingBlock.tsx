@@ -1,5 +1,5 @@
 import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronUp, Copy } from "lucide-react";
+import { Check, ChevronRight, Copy } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import type { PalettePreset } from "@/lib/experiencePrefs";
 import { safeCopyText } from "@/lib/clipboard";
@@ -124,9 +124,6 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
   }) => {
     // Default expanded while streaming; automatically collapsed once completed.
     const [expanded, setExpanded] = useState(isStreaming);
-    // Keep the collapsed summary hidden until the close animation finishes so the
-    // expanded and collapsed headers never render at the same time.
-    const [contentSettled, setContentSettled] = useState(!isStreaming);
     const [manualScrollMode, setManualScrollMode] = useState(false);
     const [scrolledFromTop, setScrolledFromTop] = useState(false);
     const [copiedThinking, setCopiedThinking] = useState(false);
@@ -134,10 +131,6 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
 
     const palettePreset = useAppStore((s) => s.experience.palettePreset);
     const reasoningStepped = useAppStore((s) => s.experience.reasoningStepped);
-    useEffect(() => {
-      // Covers both user opens and the automatic expand when streaming starts.
-      if (expanded) setContentSettled(false);
-    }, [expanded]);
 
     const wasStreaming = useRef(isStreaming);
     const scrollRef = useRef<HTMLDivElement>(null);
@@ -343,7 +336,6 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
     const toggleExpanded = () => {
       markUserLayoutIntent();
       const next = !expanded;
-      if (next) setContentSettled(false);
       if (next) {
         lastScrollTopRef.current = 0;
         programmaticScrollTopRef.current = null;
@@ -354,138 +346,92 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
       setExpanded(next);
     };
 
-    // Expanded flat rows show a single header above the content; the collapsed row
-    // keeps the summary + preview. Process-column rows keep the outer header unless suppressed.
-    const showSummaryHeader = !suppressHeader && (inProcessColumn || (!expanded && contentSettled));
+    const copyThinking = () => {
+      void safeCopyText(thinking).then((ok) => {
+        if (!ok) return;
+        setCopiedThinking(true);
+        window.setTimeout(() => setCopiedThinking(false), 1500);
+      });
+    };
 
     return (
-      <div className={inProcessColumn ? "flex flex-col" : "my-0.5 flex flex-col"}>
-        {showSummaryHeader && (
-          <button
-            type="button"
-            onClick={toggleExpanded}
-            aria-expanded={expanded}
-            className={`group flex items-center gap-1.5 w-full text-[13px] text-left transition-colors self-start cursor-pointer ${
-              inProcessColumn
-                ? "min-h-[36px] py-1.5 px-0 mx-0 rounded-none"
-                : "py-0.5 px-1 -mx-1 rounded-lg leading-[22px] hover:bg-hover"
-            } ${
-              isStreaming && expanded ? "text-tx-primary" : "text-tx-tertiary hover:text-tx-secondary"
-            }`}
-          >
-            {(!inProcessColumn || isStreaming || expanded) && (
-              expanded ? (
-                <ChevronUp className="w-3.5 h-3.5 shrink-0 text-tx-muted" />
-              ) : (
-                <PaletteThinkingGlyph palettePreset={palettePreset} className="w-3.5 h-3.5 shrink-0 text-tx-muted" />
-              )
+      <div className={`flex min-w-0 flex-col ${inProcessColumn ? "" : "my-0.5"}`}>
+        {/* 标题不随正文卸载，键盘连续展开、收起时保留焦点。 */}
+        {!suppressHeader && (
+          <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto_24px] items-center">
+            <button
+              type="button"
+              onClick={toggleExpanded}
+              aria-expanded={expanded}
+              className={`pragent-process-toggle grid col-span-full row-start-1 grid-cols-subgrid min-w-0 ${inProcessColumn ? "min-h-[36px]" : "min-h-[28px]"}`}
+            >
+              <span className="flex min-w-0 items-center gap-[6px]">
+                {!inProcessColumn && (
+                  <PaletteThinkingGlyph palettePreset={palettePreset} className="size-[16px] shrink-0" />
+                )}
+                <span className={`truncate ${isStreaming ? "text-tx-primary" : ""}`}>
+                  <TextShimmer active={isStreaming} shimmerText={headerTitle}>
+                    {headerTitle}
+                  </TextShimmer>
+                </span>
+                {!expanded && previewText && (
+                  <>
+                    <span aria-hidden="true" className="size-[2px] shrink-0 rounded-full bg-tx-muted" />
+                    <span className="min-w-0 flex-1 truncate text-tx-secondary">{previewText}</span>
+                  </>
+                )}
+              </span>
+              <ChevronRight aria-hidden="true" className="pragent-process-chevron col-start-3 justify-self-end" />
+            </button>
+            {expanded && !inProcessColumn && thinking.trim() && (
+              <button
+                type="button"
+                onClick={copyThinking}
+                className="relative col-start-2 row-start-1 inline-flex min-h-[24px] items-center gap-1 rounded-md px-2 text-[12px] text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
+              >
+                {copiedThinking ? <Check className="size-[13px] text-success" /> : <Copy className="size-[13px]" />}
+                <span>{t(copiedThinking ? "code.copied" : "thinking.copy")}</span>
+              </button>
             )}
-            <span className="shrink-0">
-              <TextShimmer active={isStreaming} shimmerText={headerTitle}>
-                {headerTitle}
-              </TextShimmer>
-            </span>
-            {!expanded && previewText && (
-              <>
-                <span className="text-tx-muted shrink-0">·</span>
-                <span className="truncate text-tx-tertiary">{previewText}</span>
-              </>
-            )}
-          </button>
+          </div>
         )}
 
-        <Collapse open={effectiveExpanded} onExited={() => setContentSettled(true)}>
-          <div className={suppressHeader ? "flex flex-col" : "mt-0.5 flex flex-col"}>
-            {!inProcessColumn && !suppressHeader && (
-              <div className="flex items-center justify-between gap-2 pr-2">
-                <button
-                  type="button"
-                  onClick={toggleExpanded}
-                  aria-expanded={expanded}
-                  className={`flex items-center gap-1.5 py-0.5 px-1 -mx-1 rounded-lg text-[13px] leading-[22px] hover:bg-hover transition-colors cursor-pointer ${
-                    isStreaming
-                      ? "text-tx-primary"
-                      : "text-tx-tertiary hover:text-tx-secondary"
-                  }`}
-                >
-                  <ChevronUp className="w-3.5 h-3.5 shrink-0 text-tx-muted" />
-                  <span className="shrink-0">
-                    <TextShimmer active={isStreaming} shimmerText={headerTitle}>
-                      {headerTitle}
-                    </TextShimmer>
-                  </span>
-                </button>
-                {thinking.trim() && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void safeCopyText(thinking).then((ok) => {
-                        if (!ok) return;
-                        setCopiedThinking(true);
-                        window.setTimeout(() => setCopiedThinking(false), 1500);
-                      });
-                    }}
-                    aria-label={t("thinking.copy")}
-                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-tx-muted hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
-                  >
-                    {copiedThinking ? (
-                      <Check className="h-3 w-3 text-success" />
-                    ) : (
-                      <Copy className="h-3 w-3" />
-                    )}
-                    <span>{t(copiedThinking ? "code.copied" : "thinking.copy")}</span>
-                  </button>
-                )}
-              </div>
-            )}
-
-            <div className={suppressHeader ? "relative group/thinking-body" : undefined}>
-              {suppressHeader && thinking.trim() && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    void safeCopyText(thinking).then((ok) => {
-                      if (!ok) return;
-                      setCopiedThinking(true);
-                      window.setTimeout(() => setCopiedThinking(false), 1500);
-                    });
-                  }}
-                  aria-label={t("thinking.copy")}
-                  className="absolute right-2 top-1.5 z-10 inline-flex items-center gap-1 rounded-md border border-bd-subtle/80 bg-elevated/90 px-1.5 py-0.5 text-[11px] text-tx-muted opacity-0 transition-opacity group-hover/thinking-body:opacity-100 focus:opacity-100 hover:text-tx-primary cursor-pointer backdrop-blur-xs"
-                >
-                  {copiedThinking ? (
-                    <Check className="h-3 w-3 text-success" />
-                  ) : (
-                    <Copy className="h-3 w-3" />
-                  )}
-                  <span>{t(copiedThinking ? "code.copied" : "thinking.copy")}</span>
-                </button>
-              )}
-              <div
-                ref={scrollRef}
-                onWheel={handleWheel}
-                onScroll={handleScroll}
-                data-scrolled-top={scrolledFromTop ? "true" : "false"}
-                data-capped={inProcessColumn ? "true" : undefined}
-                data-thinking-streaming={isStreaming ? "true" : undefined}
-                className={`dsh-thinking-scroll max-h-[260px] overflow-y-auto border-l-2 border-accent/25 rounded-r-xl bg-surface/35 py-1.5 ${
-                  inProcessColumn || suppressHeader ? "ml-1 pl-2.5 pr-2" : "ml-5 pl-3 pr-2"
-                } ${suppressHeader ? "mt-0" : "mt-0.5"} text-[13px] leading-[1.65] text-tx-secondary whitespace-pre-wrap break-words [overflow-anchor:none]`}
+        <Collapse open={effectiveExpanded}>
+          <div className={suppressHeader ? "relative group/thinking-body" : "pb-1"}>
+            {suppressHeader && thinking.trim() && (
+              <button
+                type="button"
+                onClick={copyThinking}
+                className="absolute right-2 top-1.5 z-10 inline-flex min-h-[24px] items-center gap-1 rounded-md border border-bd-subtle bg-elevated px-1.5 text-[12px] text-tx-secondary opacity-0 transition-opacity group-hover/thinking-body:opacity-100 focus:opacity-100 hover:text-tx-primary cursor-pointer"
               >
-                {visibleText || "..."}
-                {isStreaming && visibleText.length > 0 && (
-                  <span
-                    aria-hidden="true"
-                    className="inline-block w-1.5 h-3.5 ml-0.5 -mb-0.5 rounded-[1px] bg-accent/65 animate-pulse"
-                  />
-                )}
-              </div>
+                {copiedThinking ? <Check className="size-[13px] text-success" /> : <Copy className="size-[13px]" />}
+                <span>{t(copiedThinking ? "code.copied" : "thinking.copy")}</span>
+              </button>
+            )}
+            <div
+              ref={scrollRef}
+              onWheel={handleWheel}
+              onScroll={handleScroll}
+              data-scrolled-top={scrolledFromTop ? "true" : "false"}
+              data-capped={inProcessColumn ? "true" : undefined}
+              data-thinking-streaming={isStreaming ? "true" : undefined}
+              className={`dsh-thinking-scroll max-h-[260px] overflow-y-auto border-l-2 border-accent/30 rounded-r-lg bg-surface/55 px-3 py-2 ${
+                inProcessColumn || suppressHeader ? "ml-1" : "ml-[22px]"
+              } ${suppressHeader ? "" : "mt-1"} leading-[1.65] text-tx-secondary whitespace-pre-wrap [overflow-wrap:anywhere] [overflow-anchor:none]`}
+            >
+              {visibleText || "..."}
+              {isStreaming && visibleText.length > 0 && (
+                <span
+                  aria-hidden="true"
+                  className="inline-block w-1.5 h-3.5 ml-0.5 -mb-0.5 rounded-[1px] bg-accent/65 animate-pulse"
+                />
+              )}
             </div>
           </div>
         </Collapse>
 
         <Collapse open={isStreaming}>
-          <div className="mt-1.5 border-t-[0.5px] border-bd-subtle pt-1.5 flex items-center gap-1.5 text-[13px] leading-[22px] text-accent tabular-nums">
+          <div className="mt-1.5 border-t-[0.5px] border-bd-subtle pt-1.5 flex items-center gap-1.5 text-[13px] leading-[22px] text-accent-ink tabular-nums">
             <PaletteThinkingGlyph palettePreset={palettePreset} className="w-3.5 h-3.5 shrink-0" />
             <span>
               {t("thinking.deepExploring", {

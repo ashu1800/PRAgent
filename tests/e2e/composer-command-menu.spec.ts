@@ -23,6 +23,7 @@ for (const theme of ["light", "dark"]) {
 
     const first = commands.getByRole("option", { name: "/goal", exact: true });
     await expect(first).toHaveAttribute("aria-selected", "true");
+    await expect(commands.getByRole("option", { name: /^\/goal / })).toHaveCount(0);
     await editor.press("ArrowUp");
     const last = commands.getByRole("option").last();
     await expect(last).toHaveAttribute("aria-selected", "true");
@@ -35,11 +36,14 @@ for (const theme of ["light", "dark"]) {
     await expect(panel).toBeHidden();
     await expect(editor).toHaveText("/");
 
-    await editor.fill("/plan");
-    await expect(commands.getByRole("option")).toHaveCount(2);
-    await editor.press("ArrowDown");
-    await editor.press("Enter");
-    await expect(editor).toHaveText("/plan off");
+    await editor.fill("/goal");
+    await expect(commands.getByRole("option")).toHaveCount(1);
+    await expect(commands.getByRole("option", { name: "/goal", exact: true })).toBeVisible();
+
+    await editor.fill("/pla");
+    await expect(commands.getByRole("option")).toHaveCount(1);
+    await commands.getByRole("option", { name: "/plan", exact: true }).click();
+    await expect(editor).toHaveText("/plan");
     await expect(panel).toBeHidden();
     await expect(editor).toBeFocused();
     expect(await page.evaluate(() => window.__PRAGENT_MOCK__?.calls)).not.toContain("agent_prompt");

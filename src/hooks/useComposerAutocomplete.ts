@@ -113,12 +113,7 @@ export function useComposerAutocomplete({
       const q = text.slice(1).toLowerCase();
       const builtins: AutocompleteItem[] = [
         { id: "cmd-goal", label: "/goal", description: t("cmd.goalDesc"), insertText: "/goal ", kind: "command", group: "goals" },
-        { id: "cmd-goal-pause", label: "/goal pause", description: t("cmd.goalPauseDesc"), insertText: "/goal pause", kind: "command", group: "goals" },
-        { id: "cmd-goal-resume", label: "/goal resume", description: t("cmd.goalResumeDesc"), insertText: "/goal resume", kind: "command", group: "goals" },
-        { id: "cmd-goal-complete", label: "/goal complete", description: t("cmd.goalCompleteDesc"), insertText: "/goal complete", kind: "command", group: "goals" },
-        { id: "cmd-goal-clear", label: "/goal clear", description: t("cmd.goalClearDesc"), insertText: "/goal clear", kind: "command", group: "goals" },
         { id: "cmd-plan", label: "/plan", description: t("cmd.planDesc"), insertText: "/plan", kind: "command", group: "workflow" },
-        { id: "cmd-plan-off", label: "/plan off", description: t("cmd.planOffDesc"), insertText: "/plan off", kind: "command", group: "workflow" },
         { id: "cmd-timeline", label: "/timeline", description: t("cmd.timelineDesc"), insertText: "/timeline ", kind: "command", group: "workflow" },
         { id: "cmd-compact", label: "/compact", description: t("cmd.compactDesc"), insertText: "/compact ", kind: "command", group: "sessions" },
         { id: "cmd-tree", label: "/tree", description: t("cmd.treeDesc"), insertText: "/tree", kind: "command", group: "sessions" },
@@ -133,10 +128,6 @@ export function useComposerAutocomplete({
         { id: "cmd-models", label: "/models", description: t("cmd.modelsDesc"), insertText: "/models", kind: "command", group: "tools" },
         { id: "cmd-instructions", label: "/instructions", description: t("cmd.instructionsDesc"), insertText: "/instructions", kind: "command", group: "tools" },
         { id: "cmd-purge", label: "/purge", description: t("cmd.purgeDesc"), insertText: "/purge", kind: "command", group: "tools" },
-        { id: "cmd-purge-on", label: "/purge on", description: t("cmd.purgeOnDesc"), insertText: "/purge on", kind: "command", group: "tools" },
-        { id: "cmd-purge-off", label: "/purge off", description: t("cmd.purgeOffDesc"), insertText: "/purge off", kind: "command", group: "tools" },
-        { id: "cmd-purge-mode", label: "/purge mode", description: t("cmd.purgeModeDesc"), insertText: "/purge mode ", kind: "command", group: "tools" },
-        { id: "cmd-purge-status", label: "/purge status", description: t("cmd.purgeStatusDesc"), insertText: "/purge status", kind: "command", group: "tools" },
         { id: "cmd-settings", label: "/settings", description: t("cmd.settingsDesc"), insertText: "/settings", kind: "command", group: "tools" },
         { id: "cmd-login", label: "/login", description: t("cmd.loginDesc"), insertText: "/login", kind: "command", group: "tools" },
         { id: "cmd-logout", label: "/logout", description: t("cmd.logoutDesc"), insertText: "/logout ", kind: "command", group: "tools" },

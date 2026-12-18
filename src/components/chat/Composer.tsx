@@ -143,6 +143,8 @@ export const Composer: React.FC<ComposerProps> = ({
   const leftControlsRef = useRef<HTMLDivElement>(null);
   const rightControlsRef = useRef<HTMLDivElement>(null);
   const [metricsAvailableWidth, setMetricsAvailableWidth] = useState<number | null>(null);
+  // 居中空间放不下最短的上下文读数时，改用底栏正常排版，避免覆盖模型按钮。
+  const centerMetrics = metricsAvailableWidth !== null && metricsAvailableWidth >= 64;
   const noticeTimerRef = useRef<number | null>(null);
 
   useLayoutEffect(() => {
@@ -859,9 +861,9 @@ export const Composer: React.FC<ComposerProps> = ({
 
       {hiddenFileInput}
 
-      <div className="flex flex-col">
-        {isInline && markdownPreviewStrip}
-        {statusFeedback}
+      {isInline && markdownPreviewStrip}
+      {statusFeedback}
+      <div className={`flex flex-col ${!isInline && bottomTray ? "pragent-hero-composer" : ""}`}>
         <div
           ref={composerShellRef}
           role={isWorkspaceTrigger ? "button" : undefined}
@@ -917,7 +919,7 @@ export const Composer: React.FC<ComposerProps> = ({
           <div
             data-composer-box="true"
             className={`relative ${
-              isInline ? "px-3.5 pt-3 pb-2" : "px-4 pt-3.5 pb-2.5"
+              isInline ? "px-4 pt-3 pb-2" : "px-4 pt-4 pb-3"
             } ${showEditorTools ? "pr-14" : ""}`}
           >
             {composerEditorNode}
@@ -990,11 +992,11 @@ export const Composer: React.FC<ComposerProps> = ({
           {/* Integrated Bottom Controls Bar */}
           <div
             ref={bottomBarRef}
-            className={`relative flex items-center justify-between gap-2 text-[12px] ${
-              isInline ? "px-2.5 pb-2 pt-0.5" : "px-3 pb-2.5 pt-1"
+            className={`@container relative flex flex-wrap items-center justify-between gap-2 text-[12px] ${
+              isInline ? "px-3 pb-2.5 pt-0.5" : "px-3 pb-3 pt-1"
             }`}
           >
-            <div ref={leftControlsRef} className="relative flex items-center gap-1.5 shrink-0 min-w-0">
+            <div ref={leftControlsRef} className="relative flex max-w-full flex-wrap items-center gap-1.5 shrink-0 min-w-0">
               {attachTriggerBtn}
               <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-bd-divider shrink-0" />
               <div ref={permMenuRef} className="relative inline-flex shrink-0">
@@ -1115,8 +1117,8 @@ export const Composer: React.FC<ComposerProps> = ({
 
             {hasSession && (
               <ComposerMetricsBar
-                className="absolute left-1/2 top-[calc(50%-0.1875rem)] z-10 -translate-x-1/2 -translate-y-1/2"
-                style={metricsAvailableWidth === null ? undefined : { width: metricsAvailableWidth }}
+                className={centerMetrics ? "absolute left-1/2 z-10 -translate-x-1/2" : "ml-auto shrink-0"}
+                style={{ width: centerMetrics ? metricsAvailableWidth : 64 }}
                 contextStats={contextStats}
                 model={displayModelObj}
                 unlistedModelId={hasSelectedProvider ? activeModelId?.trim() || undefined : undefined}
@@ -1133,7 +1135,7 @@ export const Composer: React.FC<ComposerProps> = ({
               />
             )}
 
-            <div ref={rightControlsRef} className="flex items-center gap-1.5 shrink-0">
+            <div ref={rightControlsRef} className="relative ml-auto flex max-w-full items-center gap-1.5 shrink-0">
               {(hasSession || cwd) && (
                 <ModelEffortSelector
                   key={projectCwd || "__none__"}

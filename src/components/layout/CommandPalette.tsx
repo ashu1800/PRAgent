@@ -419,10 +419,10 @@ export const CommandPalette: React.FC = () => {
             execute(filtered[selectedIndex]);
           }
         }}
-        className="pragent-palette-dialog pragent-animate-modal w-full max-w-[560px] overflow-hidden rounded-[var(--ui-radius-dialog)] border border-bd-strong bg-elevated dsw-shadow-popover"
+        className="pragent-palette-dialog pragent-animate-modal w-full max-w-[592px] overflow-hidden rounded-[var(--ui-radius-dialog)] border border-bd-strong bg-elevated dsw-shadow-popover"
       >
-        <div className="pragent-palette-header flex items-center gap-2.5 border-b-[0.5px] border-bd-subtle px-3.5 py-2.5">
-          <Search className="h-4 w-4 shrink-0 text-tx-muted" />
+        <div className="pragent-palette-header flex items-center gap-3 border-b border-bd-subtle px-5 py-4">
+          <Search className="size-[18px] shrink-0 text-tx-secondary" />
           <input
             ref={inputRef}
             type="text"
@@ -436,7 +436,7 @@ export const CommandPalette: React.FC = () => {
               setSelectedIndex(0);
             }}
             placeholder={t("palette.placeholder")}
-            className="w-full bg-transparent text-[13.5px] text-tx-primary placeholder:text-tx-muted focus:outline-none"
+            className="min-w-0 flex-1 bg-transparent text-[15px] leading-6 text-tx-primary placeholder:text-tx-secondary focus:outline-none"
           />
           {query && (
             <button
@@ -462,7 +462,7 @@ export const CommandPalette: React.FC = () => {
           onScroll={syncScrollEdges}
           data-scroll-up={scrollEdges.up ? "true" : undefined}
           data-scroll-down={scrollEdges.down ? "true" : undefined}
-          className="pragent-scroll-fade-y max-h-[min(56vh,420px)] overflow-y-auto p-1.5"
+          className="pragent-scroll-fade-y max-h-[min(60vh,480px)] overflow-y-auto overscroll-contain scroll-py-4 p-2"
         >
           {filtered.length === 0 ? (
             <div className="px-3 py-8 text-center text-xs text-tx-muted">
@@ -476,7 +476,7 @@ export const CommandPalette: React.FC = () => {
               return (
                 <React.Fragment key={item.id}>
                   {showGroupHeader && (
-                    <div className="px-2.5 pt-2 pb-1 text-[10.5px] font-medium text-tx-muted">
+                    <div className="px-3 pt-4 pb-1.5 first:pt-2 text-[12px] font-medium text-tx-secondary">
                       {categoryLabel(item.category)}
                     </div>
                   )}
@@ -491,9 +491,9 @@ export const CommandPalette: React.FC = () => {
                     data-selected={selected ? "true" : undefined}
                     onMouseEnter={() => setSelectedIndex(idx)}
                     onClick={() => execute(item)}
-                    className={`pragent-palette-option relative flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] transition-colors cursor-pointer ${
+                    className={`pragent-palette-option relative flex min-h-9 w-full items-center gap-3 rounded-lg px-3 py-1.5 text-left text-[13.5px] transition-colors cursor-pointer [&>svg]:size-4 ${
                       selected
-                        ? "bg-[color-mix(in_srgb,var(--ui-text-primary)_7.5%,transparent)] text-tx-primary before:absolute before:left-0 before:top-1.5 before:bottom-1.5 before:w-[2px] before:rounded-full before:bg-accent"
+                        ? "bg-accent-subtle/65 text-tx-primary [&>svg]:text-accent-ink"
                         : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
                     }`}
                   >
@@ -518,7 +518,7 @@ export const CommandPalette: React.FC = () => {
                       <Kbd className="shrink-0">{item.shortcut}</Kbd>
                     ) : item.subtitle ? (
                       <span
-                        className={`max-w-[160px] shrink-0 truncate font-mono text-[11px] ${
+                        className={`max-w-[35%] shrink-0 truncate font-mono text-[11.5px] ${
                           selected ? "text-tx-secondary" : "text-tx-muted"
                         }`}
                       >

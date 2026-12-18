@@ -27,9 +27,10 @@ interface ModelEffortSelectorProps {
   onError: (message: string) => void;
 }
 
+const THUMB_RADIUS = 7;
+
 function effortToneClass(level: ThinkingLevel): string {
-  if (level === "off") return "text-tx-muted";
-  return "text-accent";
+  return level === "off" ? "text-tx-tertiary" : "text-accent-ink";
 }
 
 export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
@@ -78,6 +79,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
   const close = useCallback(() => {
     clearCloseTimer();
     openedByHoverRef.current = false;
+    dragStateRef.current = null;
     setOpen(false);
     setEffortMode(false);
     setDragIdx(null);
@@ -253,19 +255,20 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
     const el = trackRef.current;
     if (!el || thinkingOptions.length <= 1) return 0;
     const rect = el.getBoundingClientRect();
-    const usable = Math.max(1, rect.width - 28);
-    const ratio = Math.min(1, Math.max(0, (clientX - rect.left - 14) / usable));
+    const usable = Math.max(1, rect.width - 2 * THUMB_RADIUS);
+    const ratio = Math.min(1, Math.max(0, (clientX - rect.left - THUMB_RADIUS) / usable));
     return Math.round(ratio * (thinkingOptions.length - 1));
   };
 
   const progress =
     thinkingOptions.length > 1 ? displayIdx / (thinkingOptions.length - 1) : 1;
+  const thumbCenter = `calc(${progress * 100}% + ${(1 - 2 * progress) * THUMB_RADIUS}px)`;
   const isOff = activeThinking?.value === "off";
 
   return (
     <div
       ref={rootRef}
-      className="relative"
+      className="relative min-w-0 max-w-[clamp(168px,43cqw,280px)] @max-[540px]:static"
       onMouseEnter={() => {
         if (suppressed) return;
         clearCloseTimer();
@@ -297,13 +300,13 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
             setEffortMode(false);
             setOpen(true);
           }}
-          className="pragent-composer-pill inline-flex h-7 items-center gap-1.5 pl-2 pr-2.5 text-[12px] leading-4 cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+          className="pragent-composer-pill inline-flex h-7 max-w-full items-center gap-1.5 pl-2 pr-2.5 text-[12px] leading-4 cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
           aria-haspopup="menu"
           aria-expanded={open}
         >
           {selected && <ProviderIcon model={selected} size={14} />}
           <span
-            className={`max-w-[128px] sm:max-w-[172px] truncate font-medium ${
+            className={`min-w-0 max-w-[172px] truncate font-medium ${
               selected || unlistedModelId ? "text-tx-primary" : "text-tx-tertiary"
             }`}
           >
@@ -326,27 +329,34 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
 
       {open && (
         <div
-          role="menu"
           onClick={(e) => e.stopPropagation()}
-          className="pragent-model-popover absolute bottom-full right-0 z-40 mb-2 max-h-[min(60vh,460px)] w-[336px] max-w-[calc(100vw-2rem)] overflow-y-auto rounded-2xl border-[0.5px] border-bd-strong bg-elevated p-2 text-xs dsw-shadow-popover"
+          className={`pragent-model-popover absolute bottom-full right-0 z-40 mb-2 flex max-h-[min(68dvh,460px)] max-w-[100cqw] flex-col overflow-hidden rounded-2xl border border-bd-strong bg-elevated p-2 text-xs dsw-shadow-popover ${
+            hasMultipleProviders ? "w-[384px]" : "w-[352px]"
+          }`}
         >
-          <div className="flex items-center justify-between px-2 pt-0.5 pb-1">
-            <span className="pragent-model-heading text-[12px] font-medium text-tx-secondary">
+          <div className="flex shrink-0 items-center justify-between px-2.5 pt-1 pb-2">
+            <span className="pragent-model-heading text-[12px] font-semibold text-tx-secondary">
               {t("composer.modelHeading")}
             </span>
             {isScoped && (
-              <span className="pragent-card-badge rounded-md bg-accent-subtle px-1.5 py-0.5 text-[10px] font-medium text-accent">
+              <span className="pragent-card-badge rounded-md bg-accent-subtle px-1.5 py-0.5 text-[11px] font-medium text-accent-ink">
                 {t("composer.scopedBadge")}
               </span>
             )}
           </div>
 
           {models.length === 0 ? (
-            <div className="px-2.5 py-8 text-center text-[11px] text-tx-muted">
+            <div className="px-2.5 py-8 text-center text-[12px] text-tx-tertiary">
               {t("composer.noModelsHint")}
             </div>
           ) : (
-            <div className="max-h-[272px] space-y-0 overflow-y-auto pr-0.5">
+            <div
+              role="menu"
+              aria-label={t("composer.modelHeading")}
+              className={`pragent-model-list min-h-0 overflow-y-auto overscroll-contain ${
+                hasMultipleProviders ? "[--model-row-height:50px]" : "[--model-row-height:36px]"
+              }`}
+            >
               {models.map((model) => {
                 const isSelectedModel =
                   selected?.provider === model.provider && selected.id === model.id;
@@ -367,22 +377,16 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                         ? `${providerName} / ${model.id} · ${contextLabel}`
                         : `${model.id} · ${contextLabel}`
                     }
-                    className={`pragent-model-row relative group/row flex w-full items-center gap-2 rounded-[10px] px-2 py-1.5 text-left transition-colors cursor-pointer ${
-                      isSelectedModel
-                        ? "bg-[color-mix(in_srgb,var(--ui-text-primary)_7.5%,transparent)]"
-                        : "hover:bg-hover"
-                    }`}
+                    className="pragent-model-row grid min-h-[var(--model-row-height)] w-full grid-cols-[16px_minmax(0,1fr)_16px] items-center gap-2.5 rounded-[10px] px-2.5 py-[7px] text-left cursor-pointer"
                   >
                     <ProviderIcon model={model} size={16} />
 
-                    <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                      <span
-                        className={`truncate text-[13px] ${
-                          isSelectedModel
-                            ? "font-semibold text-tx-primary"
-                            : "font-medium text-tx-primary"
-                        }`}
-                      >
+                    <div className={`min-w-0 items-center gap-x-2 ${
+                      hasMultipleProviders ? "grid grid-cols-[minmax(0,1fr)_auto] gap-y-[2px]" : "flex"
+                    }`}>
+                      <span className={`truncate text-[13px] leading-[18px] text-tx-primary ${
+                        isSelectedModel ? "font-semibold" : "font-medium"
+                      }`}>
                         {model.name}
                       </span>
 
@@ -396,16 +400,21 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                         </span>
                       )}
 
-                      <span className="pragent-model-cap min-w-0 max-w-[50%] shrink-0 truncate rounded-[5px] border border-bd-subtle bg-surface/75 px-1.5 py-[1px] text-[10.5px] leading-4 text-tx-tertiary tabular-nums">
-                        {hasMultipleProviders
-                          ? `${providerName} · ${contextLabel}`
-                          : contextLabel}
-                      </span>
+                      {hasMultipleProviders ? (
+                        <span className="col-span-2 flex min-w-0 items-baseline gap-1 text-[11.5px] leading-[16px] text-tx-tertiary tabular-nums">
+                          <span className="truncate">{providerName}</span>
+                          <span className="shrink-0">· {contextLabel}</span>
+                        </span>
+                      ) : (
+                        <span className="pragent-model-cap ml-auto shrink-0 rounded-[5px] border px-1.5 py-px text-[11px] leading-4 tabular-nums">
+                          {contextLabel}
+                        </span>
+                      )}
                     </div>
 
                     {isSelectedModel && (
                       <Check
-                        className="pragent-model-check ml-1 h-4 w-4 shrink-0 text-accent"
+                        className="pragent-model-check h-4 w-4 text-accent"
                         strokeWidth={2}
                       />
                     )}
@@ -417,14 +426,17 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
 
           {hasEffortSlider && activeThinking && (
             <div
+              role="group"
+              aria-label={t("composer.reasoningLevel")}
               data-effort-mode={effortMode ? "true" : undefined}
-              className={`pragent-effort-box mt-1.5 rounded-xl border-[0.5px] px-3 py-2.5 transition-colors ${
+              data-dragging={dragIdx !== null || undefined}
+              className={`pragent-effort-box mt-2 shrink-0 rounded-xl border px-3 py-2.5 transition-colors ${
                 effortMode
                   ? "border-accent/60 bg-surface/90 ring-1 ring-accent/20"
                   : "border-bd-subtle bg-surface/55"
               }`}
             >
-              <div className="mb-2 flex items-center justify-between gap-2">
+              <div className="mb-1 flex items-center justify-between gap-2">
                 <span className="pragent-effort-heading text-[12px] font-medium text-tx-secondary">
                   {t("composer.reasoningLevel")}
                 </span>
@@ -439,13 +451,6 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
 
               <div
                 ref={trackRef}
-                role="slider"
-                aria-label={t("composer.reasoningLevel")}
-                aria-valuemin={0}
-                aria-valuemax={thinkingOptions.length - 1}
-                aria-valuenow={displayIdx}
-                aria-valuetext={activeThinking.label}
-                tabIndex={-1}
                 onPointerDown={(e) => {
                   if (busy || e.button !== 0) return;
                   dragStateRef.current = {
@@ -490,7 +495,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                   dragStateRef.current = null;
                   setDragIdx(null);
                 }}
-                className="relative flex h-5 w-full items-center select-none cursor-pointer"
+                className="relative flex h-[28px] w-full touch-pan-y items-center select-none cursor-pointer"
               >
                 {/* Minimal precision rail */}
                 <div className="pragent-effort-rail pointer-events-none absolute inset-x-0 top-1/2 h-[4px] -translate-y-1/2 rounded-full bg-[color-mix(in_srgb,var(--ui-text-primary)_12%,transparent)]">
@@ -499,24 +504,26 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                     className={`pragent-effort-rail-fill h-full rounded-full transition-[width] duration-150 ${
                       isOff ? "bg-tx-muted/50" : "bg-accent"
                     }`}
-                    style={{
-                      width:
-                        progress === 0
-                          ? "0%"
-                          : progress === 1
-                            ? "100%"
-                            : `calc(${progress * 100}% - ${progress * 14}px + 7px)`,
-                    }}
+                    style={{ width: isOff ? 0 : progress === 1 ? "100%" : thumbCenter }}
                   />
                 </div>
 
-                {/* Subtle stop ticks centered exactly on thumb stops */}
-                <div className="pointer-events-none absolute inset-x-[4px] top-1/2 flex -translate-y-1/2 items-center justify-between">
+                {/* 轨道与逐档按钮是同组控件，不能把可聚焦按钮嵌在 slider 内。 */}
+                <div
+                  role="slider"
+                  aria-label={t("composer.reasoningLevel")}
+                  aria-valuemin={0}
+                  aria-valuemax={thinkingOptions.length - 1}
+                  aria-valuenow={displayIdx}
+                  aria-valuetext={activeThinking.label}
+                  tabIndex={0}
+                  className="pointer-events-none absolute inset-0 flex items-center justify-between rounded-md px-[4px] focus-visible:outline-2 focus-visible:outline-accent"
+                >
                   {thinkingOptions.map((opt, idx) => (
                     <span
                       key={opt.value}
                       data-active={idx <= displayIdx ? (isOff ? "off" : "true") : undefined}
-                      className={`pragent-effort-stop h-1.5 w-1.5 rounded-full transition-colors ${
+                      className={`pragent-effort-stop size-[6px] rounded-full transition-colors ${
                         idx <= displayIdx
                           ? isOff
                             ? "bg-tx-muted"
@@ -530,18 +537,26 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                 {/* Clean elevated thumb */}
                 <div
                   data-off={isOff ? "true" : undefined}
-                  className="pragent-effort-thumb pointer-events-none absolute top-1/2 z-[2] h-[14px] w-[14px] -translate-y-1/2 rounded-full border border-bd-strong/70 bg-elevated shadow-[0_1px_3px_rgba(0,0,0,0.28)] transition-[left] duration-150 dark:bg-tx-primary"
-                  style={{
-                    left: `calc(${progress * 100}% - ${progress * 14}px)`,
-                  }}
+                  className="pragent-effort-thumb pointer-events-none absolute top-1/2 z-[2] size-[14px] -translate-1/2 rounded-full border border-bd-strong/70 bg-elevated shadow-[0_1px_3px_rgba(0,0,0,0.28)] transition-[left] duration-150 dark:bg-tx-primary"
+                  style={{ left: thumbCenter }}
                 />
 
-                {/* Accessible segmented stop triggers (also supports direct radio selection in tests) */}
-                <div className="relative z-10 flex h-full w-full">
+                {/* 首尾各占半个刻度间距和半个滑块，点击与拖动都按刻度中点换档。 */}
+                <div
+                  role="menu"
+                  aria-label={t("composer.reasoningLevel")}
+                  aria-orientation="horizontal"
+                  className="relative z-10 flex h-full w-full"
+                >
                   {thinkingOptions.map((option, idx) => {
                     const isChecked = idx === currentThinkingIdx;
                     return (
-                      <Tooltip key={option.value} content={option.label} wrapperClassName="flex h-full flex-1">
+                      <Tooltip
+                        key={option.value}
+                        content={option.label}
+                        disabled={dragIdx !== null}
+                        wrapperClassName="flex h-full flex-1 first:flex-[0.5_0_7px] last:flex-[0.5_0_7px]"
+                      >
                         <button
                           type="button"
                           role="menuitemradio"

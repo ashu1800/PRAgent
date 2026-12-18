@@ -764,7 +764,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       const normalizedOrder = normalizeWorkspaceOrderList(s.workspaceOrder);
       const nextOrder =
         key && !normalizedOrder.includes(key)
-          ? [...normalizedOrder, key]
+          ? [key, ...normalizedOrder]
           : normalizedOrder;
       return {
         lastCwd: cwd,

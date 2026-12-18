@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   Github,
@@ -180,28 +180,15 @@ const SettingRow: React.FC<{
   children: React.ReactNode;
   asLabel?: boolean;
 }> = ({ title, status, children, asLabel = false }) => {
-  const inner = (
-    <>
-      <div className="min-w-0 flex-1 pr-4">
-        <div className="text-[13.5px] font-medium text-tx-primary">{title}</div>
-        {status && (
-          <div className="mt-0.5 text-[12px] leading-snug text-tx-muted">{status}</div>
-        )}
-      </div>
-      <div className="shrink-0">{children}</div>
-    </>
-  );
-  if (asLabel) {
-    return (
-      <label className="flex items-center justify-between gap-4 border-b-[0.5px] border-bd-divider py-3.5 last:border-b-0 cursor-pointer">
-        {inner}
-      </label>
-    );
-  }
+  const Row = asLabel ? "label" : "div";
   return (
-    <div className="flex items-center justify-between gap-4 border-b-[0.5px] border-bd-divider py-3.5 last:border-b-0">
-      {inner}
-    </div>
+    <Row className="pragent-setting-row">
+      <div className="min-w-0">
+        <div className="text-[13.5px] font-medium leading-[20px] text-tx-primary">{title}</div>
+        {status && <div className="mt-[3px] text-[12px] leading-[18px] text-tx-secondary">{status}</div>}
+      </div>
+      <div className="pragent-setting-field">{children}</div>
+    </Row>
   );
 };
 
@@ -278,6 +265,8 @@ export const SettingsModal: React.FC = () => {
           : "text-tx-muted";
 
   const [navSearch, setNavSearch] = useState("");
+  const searchRef = useRef<HTMLInputElement>(null);
+  const activeNavRef = useRef<HTMLButtonElement>(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [capturingAction, setCapturingAction] = useState<HotkeyAction | null>(null);
@@ -480,6 +469,15 @@ export const SettingsModal: React.FC = () => {
     })).filter((group) => group.items.length > 0);
   }, [navSearch, t]);
 
+  // 清除筛选、切页或横竖布局切换时，只露出当前分类，不转移搜索焦点。
+  useLayoutEffect(() => {
+    if (!open) return;
+    const reveal = () => activeNavRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    reveal();
+    window.addEventListener("resize", reveal);
+    return () => window.removeEventListener("resize", reveal);
+  }, [open, section, navSearch, locale]);
+
   const activeNavItem = useMemo(
     () => SETTINGS_NAV_GROUPS.flatMap((group) => group.items).find((item) => item.id === section),
     [section]
@@ -508,7 +506,7 @@ export const SettingsModal: React.FC = () => {
 
   return (
     <div
-      className="pragent-animate-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-[2px] p-4"
+      className="pragent-animate-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-[3px] p-[8px] min-[720px]:p-[16px]"
       onMouseDown={(e) => {
         overlayPressRef.current = e.target === e.currentTarget;
       }}
@@ -526,13 +524,14 @@ export const SettingsModal: React.FC = () => {
         aria-modal="true"
         aria-label={t("settings.title")}
         onClick={(e) => e.stopPropagation()}
-        className="pragent-settings-dialog pragent-animate-modal flex h-[88vh] max-h-[920px] w-full max-w-[1080px] flex-col overflow-hidden rounded-[var(--ui-radius-dialog)] border border-bd-subtle bg-canvas dsw-shadow-popover sm:flex-row"
+        className="pragent-settings-dialog pragent-animate-modal relative flex h-full max-h-[920px] w-full max-w-[1080px] flex-col overflow-hidden rounded-[var(--ui-radius-dialog)] border border-bd-strong bg-canvas dsw-shadow-popover min-[720px]:flex-row"
       >
         {/* Left Navigation Sidebar */}
-        <aside className="flex max-h-48 w-full shrink-0 select-none flex-col border-b border-bd-subtle bg-sidebar px-4 py-4 sm:max-h-none sm:w-[232px] sm:border-b-0 sm:border-r">
-          <div className="mb-5 flex h-9 items-center gap-2 rounded-[10px] bg-hover px-3">
-            <Search className="h-3.5 w-3.5 shrink-0 text-tx-muted" strokeWidth={1.5} />
+        <aside className="pragent-settings-side flex min-h-0 shrink-0 select-none flex-col bg-sidebar">
+          <div className="pragent-settings-search flex h-[36px] shrink-0 items-center gap-[8px] rounded-[10px] border border-bd-strong bg-canvas px-[10px] transition-colors focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/15">
+            <Search className="size-[15px] shrink-0 text-tx-secondary" strokeWidth={1.5} />
             <input
+              ref={searchRef}
               type="text"
               aria-label={t("settings.searchPlaceholder")}
               value={navSearch}
@@ -544,27 +543,30 @@ export const SettingsModal: React.FC = () => {
                 }
               }}
               placeholder={t("settings.searchPlaceholder")}
-              className="w-full bg-transparent text-[12.5px] text-tx-primary placeholder:text-tx-muted focus:outline-none"
+              className="min-w-0 flex-1 bg-transparent text-[13px] text-tx-primary placeholder:text-tx-secondary focus:outline-none"
             />
             {navSearch && (
               <button
                 type="button"
-                onClick={() => setNavSearch("")}
+                onClick={() => {
+                  setNavSearch("");
+                  searchRef.current?.focus();
+                }}
                 aria-label={t("settings.clearSearch")}
-                className="text-tx-muted hover:text-tx-primary"
+                className="-mr-[5px] grid size-[24px] shrink-0 cursor-pointer place-items-center rounded-md text-tx-secondary hover:bg-hover hover:text-tx-primary"
               >
-                <X className="h-3 w-3" />
+                <X className="size-[14px]" />
               </button>
             )}
           </div>
 
-          <nav className="flex-1 space-y-6 overflow-y-auto">
+          <nav className="pragent-settings-index flex min-h-0 flex-1 flex-col gap-[20px] overflow-y-auto overscroll-contain">
             {filteredNavGroups.map((group) => (
-              <div key={group.groupKey}>
-                <div className="mb-1.5 px-2.5 text-[11px] font-medium text-tx-muted">
+              <div className="shrink-0" key={group.groupKey}>
+                <div className="mb-[4px] px-[10px] text-[12px] font-medium leading-[18px] text-tx-secondary">
                   {t(group.groupKey)}
                 </div>
-                <div className="space-y-0.5">
+                <div className="flex flex-col gap-[2px]">
                   {group.items.map(({ id, labelKey }) => {
                     const active = section === id;
                     const NavIcon = SETTINGS_NAV_ICONS[id];
@@ -572,14 +574,15 @@ export const SettingsModal: React.FC = () => {
                       <button
                         key={id}
                         type="button"
+                        ref={active ? activeNavRef : undefined}
                         onClick={() => openSettings(id)}
                         aria-current={active ? "page" : undefined}
                         data-active={active || undefined}
-                        className="dsw-settings-nav-item gap-2.5 cursor-pointer"
+                        className="dsw-settings-nav-item gap-[10px] cursor-pointer"
                       >
                         <NavIcon
                           aria-hidden="true"
-                          className={`h-3.5 w-3.5 shrink-0 ${active ? "text-accent" : "text-tx-tertiary"}`}
+                          className={`size-[16px] shrink-0 ${active ? "text-accent-ink" : "text-tx-secondary"}`}
                           strokeWidth={1.65}
                         />
                         <span className="truncate">{t(labelKey)}</span>
@@ -591,27 +594,27 @@ export const SettingsModal: React.FC = () => {
             ))}
           </nav>
 
-          <div className="mt-3 rounded-xl border border-bd-subtle bg-surface/70 p-2">
+          <div className="pragent-settings-version shrink-0 rounded-[12px] border border-bd-subtle bg-canvas/65 p-[6px]">
             <button
               type="button"
               data-testid="settings-about-update-card"
               onClick={openUpdateModal}
-              className="flex w-full min-w-0 items-center gap-2.5 rounded-lg px-1.5 py-1.5 text-left transition-colors hover:bg-hover/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+              className="flex w-full min-w-0 items-center cursor-pointer gap-[9px] rounded-lg p-[6px] text-left transition-colors hover:bg-hover/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
             >
               <BrandLogo variant="badge" size={28} className="rounded-[7px]" />
               <span className="min-w-0 flex-1">
                 <span className="flex min-w-0 items-center gap-1.5">
                   <span className="truncate text-[12.5px] font-medium leading-4 text-tx-primary">PRAgent</span>
-                  <span className="shrink-0 font-mono text-[10.5px] leading-4 text-tx-muted">v{currentVersion}</span>
+                  <span className="shrink-0 font-mono text-[11px] leading-4 text-tx-secondary">v{currentVersion}</span>
                 </span>
-                <span className={`mt-0.5 block truncate text-[10.5px] leading-4 ${updateStatusClass}`}>
+                <span className={`mt-[2px] block truncate text-[11.5px] leading-[16px] ${updateStatusClass}`}>
                   {updateStatusLabel}
                   {updateStatus === "downloading" ? ` · ${downloadingVersion ? `v${downloadingVersion} · ` : ""}${updateProgressPct}%` : ""}
                   {updateStatus === "ready" && downloadedVersion ? ` · v${downloadedVersion}` : ""}
                 </span>
               </span>
             </button>
-            <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-bd-subtle/70 px-1 pt-1.5">
+            <div className="flex shrink-0 items-center justify-between gap-[6px] border-t border-bd-subtle px-[2px] pt-[4px]">
               <button
                 type="button"
                 aria-label="GitHub"
@@ -652,17 +655,17 @@ export const SettingsModal: React.FC = () => {
         </aside>
 
         {/* Right Content Area */}
-        <div className="relative flex flex-1 min-w-0 flex-col bg-canvas">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-canvas">
           <button
             type="button"
             aria-label={t("chat.dismiss")}
             onClick={closeSettings}
-            className="absolute right-5 top-5 z-10 flex h-8 w-8 items-center justify-center rounded-lg text-tx-muted transition-colors hover:bg-hover hover:text-tx-primary cursor-pointer"
+            className="absolute right-[12px] top-[12px] z-10 grid size-[32px] cursor-pointer place-items-center rounded-[9px] text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary"
           >
-            <X className="h-4 w-4" strokeWidth={1.5} />
+            <X className="size-[17px]" strokeWidth={1.5} />
           </button>
 
-          <div className="flex-1 min-h-0 overflow-y-auto px-6 py-8 text-[13px] sm:px-12 sm:py-10 lg:px-14">
+          <div key={section} className="pragent-settings-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain text-[13px]">
             {saveError && (
               <div className="mb-5 flex items-center justify-between gap-2 rounded-[var(--ui-radius-card)] bg-danger-bg px-3 py-2 text-xs text-danger">
                 <span className="break-words">{saveError}</span>
@@ -677,7 +680,7 @@ export const SettingsModal: React.FC = () => {
             )}
 
             {shellPageHeader && activeNavItem && (
-              <div className="mb-7 max-w-[720px]">
+              <div className="mb-[22px] max-w-[720px]">
                 <SettingsPageHeader
                   title={t(activeNavItem.labelKey)}
                 />
@@ -685,7 +688,7 @@ export const SettingsModal: React.FC = () => {
             )}
 
             {section === "general" && (
-              <div className="max-w-[720px] space-y-6">
+              <div className="pragent-settings-stack max-w-[720px] space-y-[22px]">
                 <SettingsGroup
                   title={t("settings.group.basics")}
                   forceOpen={Boolean(navSearch.trim())}
@@ -730,7 +733,7 @@ export const SettingsModal: React.FC = () => {
                           data-active={theme === id || undefined}
                           className="dsw-settings-segment dsw-settings-segment-icon cursor-pointer"
                         >
-                          <Icon className="h-3.5 w-3.5" strokeWidth={1.5} />
+                          <Icon className="size-[15px]" strokeWidth={1.5} />
                         </button>
                       ))}
                     </div>
@@ -740,22 +743,22 @@ export const SettingsModal: React.FC = () => {
                     title={
                       <span className="inline-flex items-center gap-2">
                         <span>{t("settings.fontSize")}</span>
-                        <span className="font-mono text-[11px] font-normal text-tx-muted tabular-nums">
+                        <span className="font-mono text-[12px] font-normal text-tx-secondary tabular-nums">
                           {fontSize}px
                         </span>
                       </span>
                     }
                   >
-                    <div className="inline-flex items-center gap-2">
+                    <div className="pragent-stepper inline-flex items-center gap-[8px]">
                       <button
                         type="button"
                         onClick={() => setFontSize(fontSize - 1)}
                         disabled={fontSize <= 12}
                         title={t("settings.fontSizeDecrease")}
                         aria-label={t("settings.fontSizeDecrease")}
-                        className="flex h-7 w-7 items-center justify-center rounded-lg bg-hover text-tx-secondary transition-colors cursor-pointer hover:bg-hover-solid hover:text-tx-primary disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-hover disabled:hover:text-tx-secondary"
+                        className="grid size-[28px] shrink-0 cursor-pointer place-items-center rounded-[8px] border border-bd-subtle bg-elevated text-tx-secondary transition-colors enabled:hover:border-bd-strong enabled:hover:text-tx-primary disabled:cursor-not-allowed disabled:opacity-45"
                       >
-                        <Minus className="h-3.5 w-3.5" strokeWidth={1.75} />
+                        <Minus className="size-[15px]" strokeWidth={1.75} />
                       </button>
                       <input
                         type="range"
@@ -765,7 +768,7 @@ export const SettingsModal: React.FC = () => {
                         value={fontSize}
                         aria-label={t("settings.fontSize")}
                         onChange={(e) => setFontSize(Number(e.target.value))}
-                        className="w-36 accent-[var(--ui-accent)] cursor-pointer"
+                        className="min-w-0 flex-1 cursor-pointer accent-[var(--ui-accent)]"
                       />
                       <button
                         type="button"
@@ -773,9 +776,9 @@ export const SettingsModal: React.FC = () => {
                         disabled={fontSize >= 17}
                         title={t("settings.fontSizeIncrease")}
                         aria-label={t("settings.fontSizeIncrease")}
-                        className="flex h-7 w-7 items-center justify-center rounded-lg bg-hover text-tx-secondary transition-colors cursor-pointer hover:bg-hover-solid hover:text-tx-primary disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-hover disabled:hover:text-tx-secondary"
+                        className="grid size-[28px] shrink-0 cursor-pointer place-items-center rounded-[8px] border border-bd-subtle bg-elevated text-tx-secondary transition-colors enabled:hover:border-bd-strong enabled:hover:text-tx-primary disabled:cursor-not-allowed disabled:opacity-45"
                       >
-                        <Plus className="h-3.5 w-3.5" strokeWidth={1.75} />
+                        <Plus className="size-[15px]" strokeWidth={1.75} />
                       </button>
                     </div>
                   </SettingRow>
@@ -836,7 +839,7 @@ export const SettingsModal: React.FC = () => {
                       value={fontFamilySans}
                       onChange={(e) => setFontFamilySans(e.target.value)}
                       placeholder={t("settings.customSansFontPlaceholder")}
-                      className="w-56 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-[12px] text-tx-primary placeholder:text-tx-muted outline-none focus:border-accent"
+                      className="pragent-input w-[232px] px-2.5 text-[13px] text-tx-primary placeholder:text-tx-secondary"
                     />
                   </SettingRow>
 
@@ -849,7 +852,7 @@ export const SettingsModal: React.FC = () => {
                       value={fontFamilyMono}
                       onChange={(e) => setFontFamilyMono(e.target.value)}
                       placeholder={t("settings.customMonoFontPlaceholder")}
-                      className="w-56 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 font-mono text-[12px] text-tx-primary placeholder:text-tx-muted outline-none focus:border-accent"
+                      className="pragent-input w-[232px] px-2.5 font-mono text-[13px] text-tx-primary placeholder:text-tx-secondary"
                     />
                   </SettingRow>
                 </SettingsGroup>
@@ -919,7 +922,7 @@ export const SettingsModal: React.FC = () => {
             )}
 
             {section === "agent" && (
-              <div className="max-w-[720px] space-y-7">
+              <div className="pragent-settings-stack max-w-[720px] space-y-[22px]">
                 <SettingsGroup
                   title={t("settings.group.agentRuntime")}
                   forceOpen={Boolean(navSearch.trim())}
@@ -973,7 +976,8 @@ export const SettingsModal: React.FC = () => {
                             },
                           });
                         }}
-                        className="pragent-input max-w-[320px] px-3 py-1.5 text-[12px] text-tx-primary"
+                        optionClassName="pragent-settings-option"
+                        className="pragent-input w-[256px] px-3 text-[13px] text-tx-primary disabled:opacity-60"
                       >
                         <option value="">{t("settings.compactionModelInherit")}</option>
                         {hasConfiguredCompactionModel && !compactionModelIsAvailable && (
@@ -1041,9 +1045,9 @@ export const SettingsModal: React.FC = () => {
                       />
                     </SettingRow>
 
-                    <div className="space-y-2 py-2.5">
-                      <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div className="text-[13px] font-medium text-tx-primary">
+                    <div className="space-y-2">
+                      <div className="pragent-setting-row">
+                        <div className="text-[13.5px] font-medium text-tx-primary">
                           {t("settings.shellPath")}
                         </div>
                         <Select
@@ -1074,7 +1078,8 @@ export const SettingsModal: React.FC = () => {
                             setShellPathDraft(next ?? "");
                             void updateGlobal({ shellPath: next });
                           }}
-                          className="pragent-input w-64 px-2.5 py-1.5 text-[12px] text-tx-primary"
+                          optionClassName="pragent-settings-option"
+                          className="pragent-input pragent-setting-field w-[256px] px-3 text-[13px] text-tx-primary disabled:opacity-60"
                         >
                           {(() => {
                             const autoShell = availableShells.find((s) => s.isDefault);
@@ -1098,7 +1103,7 @@ export const SettingsModal: React.FC = () => {
                       </div>
 
                       {customShellMode && (
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 pb-[10px]">
                           <input
                             type="text"
                             aria-label={t("settings.shellCustomOption")}
@@ -1144,7 +1149,7 @@ export const SettingsModal: React.FC = () => {
 
                 <WebSearchSettings saving={saving} updateGlobal={updateGlobal} onDirtyChange={setWebSearchDirty} />
                 {/* Execution Permission Policy */}
-                <section className="overflow-hidden rounded-[12px] border-[0.5px] border-bd-subtle bg-surface px-4 dsw-shadow-card">
+                <section className="pragent-settings-panel">
                   <SettingRow title={t("settings.permissionPolicy")}>
                     <div className="dsw-settings-segmented" role="group" aria-label={t("settings.permissionPolicy")}>
                       {(["full", "confirm", "readOnly"] as const).map((policy) => {
@@ -1180,7 +1185,8 @@ export const SettingsModal: React.FC = () => {
                         const next = Number(value);
                         if (Number.isFinite(next)) void updateGlobal({ bashAutoBackgroundSecs: next });
                       }}
-                      className="pragent-input min-w-0 max-w-full px-2.5 py-1.5 text-xs text-tx-primary disabled:opacity-60"
+                      optionClassName="pragent-settings-option"
+                      className="pragent-input w-[256px] px-3 text-[13px] text-tx-primary disabled:opacity-60"
                     >
                       <option value="5">{t("settings.bashAutoBackground5")}</option>
                       <option value="10">{t("settings.bashAutoBackground10")}</option>
@@ -1271,7 +1277,8 @@ export const SettingsModal: React.FC = () => {
                               },
                             });
                           }}
-                          className="w-60 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-[12px] text-tx-primary outline-none focus:border-accent disabled:opacity-60"
+                          optionClassName="pragent-settings-option"
+                          className="pragent-input w-[256px] px-3 text-[13px] text-tx-primary disabled:opacity-60"
                         >
                           <option value="">{t("settings.subagentInheritModel")}</option>
                           {!hasMatch && curVal && (
@@ -1310,7 +1317,8 @@ export const SettingsModal: React.FC = () => {
                           },
                         });
                       }}
-                      className="w-60 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-[12px] text-tx-primary outline-none focus:border-accent disabled:opacity-60"
+                      optionClassName="pragent-settings-option"
+                      className="pragent-input w-[256px] px-3 text-[13px] text-tx-primary disabled:opacity-60"
                     >
                       <option value="">{t("settings.subagentInheritThinking")}</option>
                       <option value="off">{t("settings.thinkingLevel.off")}</option>
@@ -1410,7 +1418,7 @@ export const SettingsModal: React.FC = () => {
                   }
                 />
 
-                <div className="divide-y divide-bd-subtle overflow-hidden rounded-[12px] border border-bd-subtle bg-surface px-4">
+                <div className="pragent-settings-panel pragent-settings-keys divide-y divide-bd-divider">
                   {(Object.keys(DEFAULT_HOTKEYS) as HotkeyAction[]).map((action) => {
                     const currentCombo = hotkeys[action] || DEFAULT_HOTKEYS[action];
                     const isMac =
@@ -1422,7 +1430,7 @@ export const SettingsModal: React.FC = () => {
                     return (
                       <div
                         key={action}
-                        className="flex items-center justify-between gap-3 py-3"
+                        className="flex min-h-[46px] flex-wrap items-center justify-between gap-x-[12px] gap-y-[4px] py-[7px]"
                       >
                         <span className="text-[13px] font-medium text-tx-primary">
                           {t(`hotkeys.action.${action}` as const)}
@@ -1432,10 +1440,11 @@ export const SettingsModal: React.FC = () => {
                           aria-pressed={listening}
                           aria-label={`${t(`hotkeys.action.${action}` as const)}: ${listening ? t("hotkeys.pressKeys") : displayCombo}`}
                           onClick={() => setCapturingAction(listening ? null : action)}
-                          className="cursor-pointer rounded-md focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+                          onBlur={() => setCapturingAction(null)}
+                          className="ml-auto inline-flex min-h-[30px] cursor-pointer items-center rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                         >
                           {listening ? (
-                            <span className="inline-flex items-center rounded-[5px] bg-accent-subtle px-2 py-[2px] text-[11px] font-medium text-accent ring-1 ring-accent/50">
+                            <span className="inline-flex min-h-[24px] items-center rounded-md bg-accent-subtle px-2 text-[12px] font-medium text-accent-ink ring-1 ring-accent/50">
                               {t("hotkeys.pressKeys")}
                             </span>
                           ) : (

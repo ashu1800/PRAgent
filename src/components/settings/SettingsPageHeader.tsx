@@ -10,17 +10,17 @@ export const SettingsPageHeader: React.FC<{
   badge?: React.ReactNode;
   actions?: React.ReactNode;
 }> = ({ title, badge, actions }) => (
-  <header className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3 pr-10 sm:pr-0">
+  <header className="flex flex-wrap items-center justify-between gap-x-[16px] gap-y-[10px]">
     <div className="min-w-0 max-w-[620px]">
       <div className="flex min-w-0 flex-wrap items-center gap-2.5">
-        <h1 className="text-[24px] font-semibold leading-[1.25] tracking-[-0.02em] text-tx-primary">
+        <h1 className="text-[22px] font-semibold leading-[30px] tracking-[-0.02em] text-tx-primary min-[900px]:text-[24px]">
           {title}
         </h1>
         {badge}
       </div>
     </div>
     {actions && (
-      <div className="ml-auto flex shrink-0 flex-wrap items-center gap-2 pt-0.5">{actions}</div>
+      <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center gap-2">{actions}</div>
     )}
   </header>
 );

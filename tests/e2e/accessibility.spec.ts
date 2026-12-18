@@ -22,12 +22,50 @@ for (const theme of THEMES) {
     await expectNoAxeViolations(page, `chat-${theme}`);
   });
 
+  test(`expanded turn tools and receipt pass WCAG A/AA axe checks (${theme})`, async ({ page }) => {
+    await page.setViewportSize({ width: 1240, height: 1800 });
+    await page.goto(`/?scenario=session&theme=${theme}`);
+    const turn = page.locator("[data-turn-id]").last();
+    await turn.locator(".pragent-task-toggle").click();
+    await turn.getByRole("button", { name: /思考过程/ }).click();
+    await turn.getByRole("button", { name: /已编辑，已运行/ }).click();
+    for (const name of ["已读取", "已编辑", "已运行命令"]) {
+      await turn.getByRole("button", { name, exact: true }).click();
+    }
+    const receipt = turn.getByRole("region", { name: "本轮变更与命令" });
+    await receipt.getByRole("button", { name: /本轮变更与命令/ }).click();
+    await receipt.getByRole("button", { name: /^src\/lib\/format.ts/ }).click();
+    await expect(turn.locator(".pragent-diff-shell")).toHaveCount(2);
+    await expect(receipt.getByText("退出码 0")).toBeVisible();
+    await page.mouse.move(0, 0);
+    await expectNoAxeViolations(page, `expanded-turn-${theme}`);
+  });
+
+  test(`open model and reasoning picker passes WCAG A/AA axe checks (${theme})`, async ({ page }) => {
+    await page.goto(`/?scenario=session&theme=${theme}`);
+    await page.getByRole("button", { name: /Mock Sonnet/ }).click();
+    await expect(page.getByRole("slider", { name: "推理等级" })).toBeVisible();
+    await expectNoAxeViolations(page, `model-picker-${theme}`);
+  });
+
   test(`settings dialog passes WCAG A/AA axe checks (${theme})`, async ({ page }) => {
     await page.goto(`/?scenario=session&theme=${theme}`);
     await expect(page.locator("[data-turn-id]").first()).toBeVisible();
     await page.keyboard.press("Control+Comma");
     await expect(page.getByRole("dialog", { name: "设置", exact: true })).toBeVisible();
     await expectNoAxeViolations(page, `settings-${theme}`);
+
+    // 森野的选中项在两种亮度下都出现过文字对比度不足，弹层挂载在对话框外。
+    const settings = page.getByRole("dialog", { name: "设置", exact: true });
+    await settings.getByRole("button", { name: /森野苔绿/ }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-palette", "forest");
+    await settings.getByRole("button", { name: "Agent", exact: true }).click();
+    const select = settings.getByRole("combobox", { name: "压缩模型" });
+    await select.press("ArrowDown");
+    await expect(page.getByRole("option", { selected: true })).toBeFocused();
+    await expectNoAxeViolations(page, `settings-options-${theme}`);
+    await page.keyboard.press("Escape");
+    await expect(select).toBeFocused();
   });
 
   test(`command palette passes WCAG A/AA axe checks (${theme})`, async ({ page }) => {

@@ -196,11 +196,11 @@ export function MainViewTabs({ title, renaming, children }: MainViewTabsProps) {
   };
 
   return (
-    <>
-      <div data-tauri-drag-region="false" className="flex h-full min-w-0 items-center gap-0.5">
+    <div className="pragent-title-tabs flex h-full min-w-0 items-center" data-tauri-drag-region="false">
+      <div className="flex h-full min-w-0 items-center gap-0.5">
         {children}
         <div
-          className={renaming ? "hidden" : "pragent-main-tab w-[224px] min-w-[128px]"}
+          className={renaming ? "hidden" : "pragent-main-tab pragent-chat-tab"}
           data-active={active === "chat" || undefined}
         >
           {/* 工具区独立滚动；只把标签归入 tablist。 */}
@@ -227,7 +227,7 @@ export function MainViewTabs({ title, renaming, children }: MainViewTabsProps) {
         {tabs.length > 0 && (
           <div
             ref={toolsRef}
-            className="pragent-tool-tabs no-scrollbar flex h-full min-w-0 items-center overflow-x-auto"
+            className="pragent-tool-tabs no-scrollbar flex h-full items-center overflow-x-auto"
             onWheel={(event) => {
               if (!event.deltaX && !event.ctrlKey) event.currentTarget.scrollLeft += event.deltaY;
             }}
@@ -239,7 +239,7 @@ export function MainViewTabs({ title, renaming, children }: MainViewTabsProps) {
               return (
                 <div
                   key={view}
-                  className="pragent-main-tab @container/tab w-[136px] min-w-[100px]"
+                  className="pragent-main-tab @container/tab w-[136px] min-w-[96px]"
                   data-active={active === view || undefined}
                   data-dragging={drag?.from === index || undefined}
                   style={{ transform: shift(index) }}
@@ -281,7 +281,7 @@ export function MainViewTabs({ title, renaming, children }: MainViewTabsProps) {
         )}
       </div>
       <AddTabButton key={active} options={availableOptions} />
-    </>
+    </div>
   );
 }
 
@@ -299,6 +299,10 @@ function AddTabButton({ options }: { options: ToolTabOption[] }) {
   useLayoutEffect(() => {
     if (open) listRef.current?.focus({ preventScroll: true });
   }, [open]);
+
+  useLayoutEffect(() => {
+    listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+  }, [highlighted]);
 
   const choose = (view: ToolMainView) => {
     setHighlighted(null);
@@ -345,13 +349,13 @@ function AddTabButton({ options }: { options: ToolTabOption[] }) {
           aria-controls={open ? "main-view-options" : undefined}
           disabled={!options.length}
           onClick={() => setHighlighted(open ? null : options[0]?.id ?? null)}
-          className="grid size-7 cursor-pointer place-items-center rounded-full text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary aria-expanded:bg-hover disabled:cursor-default disabled:opacity-40"
+          className="grid size-[28px] cursor-pointer place-items-center rounded-full text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary aria-expanded:bg-hover disabled:cursor-default disabled:opacity-40"
         >
           <Plus className="size-[17px]" strokeWidth={1.75} aria-hidden="true" />
         </button>
       </Tooltip>
       {open && (
-        <div className="pragent-animate-popover absolute right-0 top-full z-50 mt-1.5 w-[228px] rounded-xl border border-bd-strong bg-elevated p-1.5 text-[13px] text-tx-primary dsw-shadow-popover">
+        <div className="pragent-nav-menu pragent-animate-popover absolute right-0 top-full z-50 mt-[6px] flex w-[228px] flex-col text-tx-primary dsw-shadow-popover">
           <div
             ref={listRef}
             id="main-view-options"
@@ -360,7 +364,7 @@ function AddTabButton({ options }: { options: ToolTabOption[] }) {
             tabIndex={-1}
             aria-label={t("mainView.addTab")}
             aria-activedescendant={`main-option-${highlighted}`}
-            className="outline-none"
+            className="min-h-0 overflow-y-auto overscroll-contain outline-none"
           >
             {options.map(({ id, label, Icon, badge }) => (
               <div
@@ -372,16 +376,16 @@ function AddTabButton({ options }: { options: ToolTabOption[] }) {
                 onMouseDown={(event) => event.preventDefault()}
                 onMouseMove={() => setHighlighted(id)}
                 onClick={() => choose(id)}
-                className="flex h-9 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 text-tx-secondary aria-selected:bg-hover aria-selected:text-tx-primary"
+                className="flex h-[34px] cursor-pointer items-center gap-[9px] rounded-[8px] px-[10px] text-tx-secondary aria-selected:bg-hover aria-selected:text-tx-primary"
               >
                 <Icon className="size-4 shrink-0 text-tx-tertiary" strokeWidth={1.65} aria-hidden="true" />
-                <span className="flex-1">{label}</span>
+                <span className="flex-1 truncate">{label}</span>
                 {badge}
               </div>
             ))}
           </div>
           {combo && (
-            <div className="mt-1 flex items-center gap-1.5 border-t border-bd-subtle px-2.5 pb-0.5 pt-1.5 text-[11px] text-tx-muted">
+            <div className="mt-1 flex shrink-0 items-center gap-1.5 border-t border-bd-subtle px-2.5 pb-0.5 pt-1.5 text-[11.5px] text-tx-secondary">
               {returnHintParts[0]?.trim() && <span>{returnHintParts[0].trim()}</span>}
               <Kbd className="shrink-0">{combo}</Kbd>
               {returnHintParts[1]?.trim() && <span className="truncate">{returnHintParts[1].trim()}</span>}

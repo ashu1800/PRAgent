@@ -395,12 +395,7 @@ export const ChatWidthResizeHandles: React.FC<ChatWidthResizeHandlesProps> = mem
       );
     };
 
-    return (
-      <>
-        {renderHandle("left", geometry.leftX)}
-        {renderHandle("right", geometry.rightX)}
-      </>
-    );
+    return renderHandle("left", geometry.leftX);
   }
 );
 

@@ -38,7 +38,7 @@ export const DiffView: React.FC<DiffViewProps> = ({
 
   if (!hunks || hunks.length === 0) {
     return (
-      <div className="px-3 py-2 text-xs text-tx-muted font-mono">{t("diff.empty")}</div>
+      <div className="px-3 py-2 text-[12px] text-tx-secondary font-mono">{t("diff.empty")}</div>
     );
   }
 
@@ -57,52 +57,51 @@ export const DiffView: React.FC<DiffViewProps> = ({
   const hiddenLines = Math.max(0, totalLines - visibleLimit);
 
   return (
-    <div className={`pragent-diff-shell overflow-auto font-mono text-[11px] leading-5 bg-code ${maxHeightClass}`}>
-      <div className="min-w-max">
+    <div
+      role="group"
+      aria-label={t("diff.label")}
+      tabIndex={0}
+      className={`pragent-diff-shell @container/diff min-w-0 overflow-auto overscroll-x-contain font-mono bg-code text-tx-primary ${maxHeightClass}`}
+    >
+      {/* 各段共享行号列，宽度随最长行号变化，横向滚动不丢失增删标记。 */}
+      <div className="grid min-w-max grid-cols-[max-content_max-content_22px_1fr] @max-[480px]/diff:grid-cols-[max-content_max-content_17px_1fr]">
         {shownHunks.map(({ hunk, lines }, hIdx) => (
-          <div key={hIdx} className="border-b border-bd-subtle/60 last:border-b-0">
+          <div key={hIdx} className="col-span-full grid grid-cols-subgrid border-b border-bd-subtle last:border-b-0">
             {!(hideSingleHunkHeader && shownHunks.length === 1) && (
-              <div className="pragent-diff-hunk sticky top-0 z-[1] bg-surface/95 backdrop-blur-xs px-3 py-1 text-[10.5px] text-tx-tertiary border-y border-bd-subtle/50 first:border-t-0">
-                @@ -{hunk.oldStart},{hunk.oldLines} +{hunk.newStart},{hunk.newLines} @@
+              <div className="pragent-diff-hunk sticky top-0 z-10 col-span-full bg-surface py-[4px] text-[12px] leading-[18px] text-tx-secondary border-b border-bd-subtle">
+                <span className="sticky left-0 inline-block px-3">
+                  @@ -{hunk.oldStart},{hunk.oldLines} +{hunk.newStart},{hunk.newLines} @@
+                </span>
               </div>
             )}
-            {lines.map((line, lIdx) => {
-              const bgClass =
-                line.kind === "add"
-                  ? "border-l-2 border-l-diff-add-text/80 bg-diff-add-bg text-diff-add-text hover:bg-[color-mix(in_srgb,var(--ui-diff-add-text)_16%,transparent)]"
-                  : line.kind === "del"
-                    ? "border-l-2 border-l-diff-del-text/80 bg-diff-del-bg text-diff-del-text hover:bg-[color-mix(in_srgb,var(--ui-diff-del-text)_16%,transparent)]"
-                    : "border-l-2 border-l-transparent text-tx-primary hover:bg-hover/40";
-              const prefix = line.kind === "add" ? "+" : line.kind === "del" ? "-" : " ";
-              return (
-                <div key={lIdx} className={`flex whitespace-pre transition-colors ${bgClass}`}>
-                  <span className="w-9 shrink-0 select-none text-right pr-1.5 tabular-nums text-tx-muted/60 border-r border-bd-divider/70">
-                    {line.oldLine ?? ""}
+            {lines.map((line, lIdx) => (
+              <div key={lIdx} data-kind={line.kind} className="pragent-diff-row col-span-full grid grid-cols-subgrid whitespace-pre">
+                <span className="pragent-diff-gutter sticky left-0 col-span-3 grid grid-cols-subgrid select-none text-right tabular-nums">
+                  <span>{line.oldLine ?? ""}</span>
+                  <span>{line.newLine ?? ""}</span>
+                  <span className="text-center font-semibold">
+                    {line.kind === "add" ? "+" : line.kind === "del" ? "-" : " "}
                   </span>
-                  <span className="w-9 shrink-0 select-none text-right pr-1.5 tabular-nums text-tx-muted/60 border-r border-bd-divider/70">
-                    {line.newLine ?? ""}
-                  </span>
-                  <span className="w-4 shrink-0 select-none text-center opacity-80">{prefix}</span>
-                  <span className="pr-3">{line.content}</span>
-                </div>
-              );
-            })}
+                </span>
+                <span className="pr-3">{line.content}</span>
+              </div>
+            ))}
           </div>
         ))}
       </div>
       {hiddenLines > 0 && (
-        <div className="flex items-center justify-center gap-3 border-t border-bd-subtle bg-surface px-3 py-1.5 text-[11px]">
+        <div className="sticky left-0 flex flex-wrap items-center justify-center gap-x-3 border-t border-bd-subtle bg-surface px-3 py-1.5 text-[12px]">
           <button
             type="button"
             onClick={() => setVisibleLimit((v) => v + PAGE_LINES)}
-            className="text-accent hover:underline cursor-pointer"
+            className="min-h-[24px] text-accent-ink hover:underline cursor-pointer"
           >
             {t("diff.showMore", { count: Math.min(PAGE_LINES, hiddenLines), remaining: hiddenLines })}
           </button>
           <button
             type="button"
             onClick={() => setVisibleLimit(totalLines)}
-            className="text-tx-secondary hover:text-tx-primary hover:underline cursor-pointer"
+            className="min-h-[24px] text-tx-secondary hover:text-tx-primary hover:underline cursor-pointer"
           >
             {t("diff.showAll")}
           </button>
