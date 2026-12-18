@@ -29,6 +29,10 @@ interface ModelEffortSelectorProps {
 
 const THUMB_RADIUS = 7;
 
+function effortCenter(progress: number): string {
+  return `calc(${progress * 100}% + ${(1 - 2 * progress) * THUMB_RADIUS}px)`;
+}
+
 function effortToneClass(level: ThinkingLevel): string {
   return level === "off" ? "text-tx-tertiary" : "text-accent-ink";
 }
@@ -50,14 +54,11 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
 }) => {
   const { t } = useI18n();
   const rootRef = useRef<HTMLDivElement>(null);
-  const trackRef = useRef<HTMLDivElement>(null);
   const dragStateRef = useRef<{
     pointerId: number;
-    startX: number;
-    dragging: boolean;
-    lastIdx: number;
+    track: HTMLDivElement;
+    progressAt: (clientX: number) => number;
   } | null>(null);
-  const suppressClickRef = useRef(false);
   const closeTimerRef = useRef<number | null>(null);
   const openedByHoverRef = useRef(false);
 
@@ -65,7 +66,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
   const [effortMode, setEffortMode] = useState(false);
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const selectionPending = useRef(false);
-  const [selectionBusy, setSelectionBusy] = useState(false);
+  const [pendingSelection, setPendingSelection] = useState<ThinkingLevel | "model" | null>(null);
   const onOpenChangeRef = useRef(onOpenChange);
   onOpenChangeRef.current = onOpenChange;
 
@@ -76,14 +77,21 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
     }
   }, []);
 
+  const clearDrag = useCallback(() => {
+    const drag = dragStateRef.current;
+    if (!drag) return;
+    dragStateRef.current = null;
+    drag.track.style.removeProperty("--effort-drag-center");
+    setDragIdx(null);
+  }, []);
+
   const close = useCallback(() => {
     clearCloseTimer();
+    clearDrag();
     openedByHoverRef.current = false;
-    dragStateRef.current = null;
     setOpen(false);
     setEffortMode(false);
-    setDragIdx(null);
-  }, [clearCloseTimer]);
+  }, [clearCloseTimer, clearDrag]);
 
   const scheduleClose = useCallback(() => {
     clearCloseTimer();
@@ -106,7 +114,8 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
 
   // Fall back to the nearest supported tier, never to option 0 ("off"): an unsupported
   // level (stale session after a catalog change) must not read as reasoning disabled.
-  const exactThinkingIdx = thinkingOptions.findIndex(({ value }) => value === thinkingLevel);
+  const displayedLevel = pendingSelection === "model" ? thinkingLevel : pendingSelection ?? thinkingLevel;
+  const exactThinkingIdx = thinkingOptions.findIndex(({ value }) => value === displayedLevel);
   const currentThinkingIdx =
     exactThinkingIdx >= 0
       ? exactThinkingIdx
@@ -116,12 +125,16 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
   const displayIdx = dragIdx ?? currentThinkingIdx;
   const activeThinking = thinkingOptions[displayIdx] ?? thinkingOptions[0];
   const hasEffortSlider = Boolean(selected?.reasoning && thinkingOptions.length > 1);
-  const busy = selectionBusy;
+  const busy = pendingSelection !== null;
 
-  const select = useCallback(async (action: () => Promise<void>, shouldClose: boolean) => {
-    if (selectionPending.current) return;
+  const select = useCallback(async (
+    action: () => Promise<void>,
+    shouldClose: boolean,
+    selection: ThinkingLevel | "model" = "model",
+  ) => {
+    if (selectionPending.current || dragStateRef.current) return;
     selectionPending.current = true;
-    setSelectionBusy(true);
+    setPendingSelection(selection);
     try {
       await action();
       if (shouldClose) close();
@@ -129,7 +142,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
       onError(String(err));
     } finally {
       selectionPending.current = false;
-      setSelectionBusy(false);
+      setPendingSelection(null);
     }
   }, [close, onError]);
 
@@ -137,7 +150,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
     (idx: number, shouldClose = false) => {
       const opt = thinkingOptions[idx];
       if (!opt) return;
-      void select(() => onSelectThinking(opt.value), shouldClose);
+      void select(() => onSelectThinking(opt.value), shouldClose, opt.value);
     },
     [thinkingOptions, onSelectThinking, select]
   );
@@ -181,20 +194,26 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
 
       if (mod && event.shiftKey && !event.altKey && keyLower === "i") {
         event.preventDefault();
-        const nextOpen = !openRef.current;
-        openedByHoverRef.current = false;
-        setEffortMode(false);
-        setOpen(nextOpen);
+        if (openRef.current) {
+          close();
+        } else {
+          openedByHoverRef.current = false;
+          setEffortMode(false);
+          setOpen(true);
+        }
         return;
       }
 
       if (mod && event.shiftKey && !event.altKey && keyLower === "e") {
         if (!selected?.reasoning || thinkingOptions.length <= 1) return;
         event.preventDefault();
-        const nextEffort = !(openRef.current && effortModeRef.current);
-        openedByHoverRef.current = false;
-        setEffortMode(nextEffort);
-        setOpen(nextEffort);
+        if (openRef.current && effortModeRef.current) {
+          close();
+        } else {
+          openedByHoverRef.current = false;
+          setEffortMode(true);
+          setOpen(true);
+        }
         return;
       }
 
@@ -249,21 +268,37 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
     onSelectModel,
     commitThinkingIndex,
     select,
+    close,
   ]);
 
-  const idxFromClientX = (clientX: number): number => {
-    const el = trackRef.current;
-    if (!el || thinkingOptions.length <= 1) return 0;
-    const rect = el.getBoundingClientRect();
-    const usable = Math.max(1, rect.width - 2 * THUMB_RADIUS);
-    const ratio = Math.min(1, Math.max(0, (clientX - rect.left - THUMB_RADIUS) / usable));
-    return Math.round(ratio * (thinkingOptions.length - 1));
+  const lastThinkingIdx = thinkingOptions.length - 1;
+  const progress = lastThinkingIdx > 0 ? currentThinkingIdx / lastThinkingIdx : 1;
+  const thumbCenter = effortCenter(progress);
+  const isOff = activeThinking?.value === "off";
+
+  const previewProgress = (track: HTMLDivElement, position: number) => {
+    // 连续位置交给轨道样式，只有跨档时才更新 React 里的档位预览。
+    track.style.setProperty("--effort-drag-center", effortCenter(position));
+    setDragIdx(Math.round(position * lastThinkingIdx));
   };
 
-  const progress =
-    thinkingOptions.length > 1 ? displayIdx / (thinkingOptions.length - 1) : 1;
-  const thumbCenter = `calc(${progress * 100}% + ${(1 - 2 * progress) * THUMB_RADIUS}px)`;
-  const isOff = activeThinking?.value === "off";
+  const startDrag = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (selectionPending.current || !event.isPrimary || event.button !== 0) return;
+    const track = event.currentTarget;
+    const rect = track.getBoundingClientRect();
+    const left = rect.left + THUMB_RADIUS;
+    const width = Math.max(1, rect.width - 2 * THUMB_RADIUS);
+    const offset = event.clientX - (left + progress * width);
+    const grabOffset = Math.abs(offset) <= THUMB_RADIUS ? offset : 0;
+    const progressAt = (clientX: number) => Math.min(1, Math.max(0, (clientX - left - grabOffset) / width));
+    dragStateRef.current = { pointerId: event.pointerId, track, progressAt };
+    track.setPointerCapture(event.pointerId);
+    previewProgress(track, progressAt(event.clientX));
+  };
+
+  const cancelPointerDrag = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.target === event.currentTarget && dragStateRef.current?.pointerId === event.pointerId) clearDrag();
+  };
 
   return (
     <div
@@ -450,61 +485,30 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
               </div>
 
               <div
-                ref={trackRef}
-                onPointerDown={(e) => {
-                  if (busy || e.button !== 0) return;
-                  dragStateRef.current = {
-                    pointerId: e.pointerId,
-                    startX: e.clientX,
-                    dragging: false,
-                    lastIdx: idxFromClientX(e.clientX),
-                  };
-                }}
-                onPointerMove={(e) => {
-                  const st = dragStateRef.current;
-                  if (!st || st.pointerId !== e.pointerId) return;
-                  if (!st.dragging && Math.abs(e.clientX - st.startX) > 4) {
-                    st.dragging = true;
-                    try {
-                      trackRef.current?.setPointerCapture(e.pointerId);
-                    } catch {
-                      // Ignore capture failures on synthetic events
-                    }
-                  }
-                  if (st.dragging) {
-                    const nextIdx = idxFromClientX(e.clientX);
-                    st.lastIdx = nextIdx;
-                    setDragIdx(nextIdx);
+                onPointerDown={startDrag}
+                onPointerMove={(event) => {
+                  const drag = dragStateRef.current;
+                  if (drag?.pointerId === event.pointerId) {
+                    previewProgress(event.currentTarget, drag.progressAt(event.clientX));
                   }
                 }}
-                onPointerUp={(e) => {
-                  const st = dragStateRef.current;
-                  if (!st || st.pointerId !== e.pointerId) return;
-                  dragStateRef.current = null;
-                  if (st.dragging) {
-                    suppressClickRef.current = true;
-                    window.setTimeout(() => {
-                      suppressClickRef.current = false;
-                    }, 0);
-                    const finalIdx = idxFromClientX(e.clientX);
-                    setDragIdx(null);
-                    commitThinkingIndex(finalIdx, false);
-                  }
+                onPointerUp={(event) => {
+                  const drag = dragStateRef.current;
+                  if (drag?.pointerId !== event.pointerId) return;
+                  const idx = Math.round(drag.progressAt(event.clientX) * lastThinkingIdx);
+                  clearDrag();
+                  commitThinkingIndex(idx);
                 }}
-                onPointerCancel={() => {
-                  dragStateRef.current = null;
-                  setDragIdx(null);
-                }}
+                onPointerCancel={cancelPointerDrag}
+                onLostPointerCapture={cancelPointerDrag}
                 className="relative flex h-[28px] w-full touch-pan-y items-center select-none cursor-pointer"
               >
                 {/* Minimal precision rail */}
                 <div className="pragent-effort-rail pointer-events-none absolute inset-x-0 top-1/2 h-[4px] -translate-y-1/2 rounded-full bg-[color-mix(in_srgb,var(--ui-text-primary)_12%,transparent)]">
                   <div
                     data-off={isOff ? "true" : undefined}
-                    className={`pragent-effort-rail-fill h-full rounded-full transition-[width] duration-150 ${
-                      isOff ? "bg-tx-muted/50" : "bg-accent"
-                    }`}
-                    style={{ width: isOff ? 0 : progress === 1 ? "100%" : thumbCenter }}
+                    className={`pragent-effort-rail-fill h-full rounded-full ${isOff ? "bg-tx-muted/50" : "bg-accent"}`}
+                    style={{ width: isOff ? "0px" : `var(--effort-drag-center, ${progress === 1 ? "100%" : thumbCenter})` }}
                   />
                 </div>
 
@@ -537,8 +541,8 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                 {/* Clean elevated thumb */}
                 <div
                   data-off={isOff ? "true" : undefined}
-                  className="pragent-effort-thumb pointer-events-none absolute top-1/2 z-[2] size-[14px] -translate-1/2 rounded-full border border-bd-strong/70 bg-elevated shadow-[0_1px_3px_rgba(0,0,0,0.28)] transition-[left] duration-150 dark:bg-tx-primary"
-                  style={{ left: thumbCenter }}
+                  className="pragent-effort-thumb pointer-events-none absolute top-1/2 z-[2] size-[14px] -translate-1/2 rounded-full border border-bd-strong/70 bg-elevated shadow-[0_1px_3px_rgba(0,0,0,0.28)] dark:bg-tx-primary"
+                  style={{ left: `var(--effort-drag-center, ${thumbCenter})` }}
                 />
 
                 {/* 首尾各占半个刻度间距和半个滑块，点击与拖动都按刻度中点换档。 */}
@@ -563,9 +567,9 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                           disabled={busy}
                           aria-checked={isChecked}
                           aria-label={option.label}
-                          onClick={() => {
-                            if (suppressClickRef.current) return;
-                            commitThinkingIndex(idx, false);
+                          onClick={(event) => {
+                            // 鼠标和触摸统一由轨道的 pointerup 提交，按钮只处理键盘激活。
+                            if (event.detail === 0) commitThinkingIndex(idx);
                           }}
                           className="h-full w-full bg-transparent cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent rounded-full"
                         />

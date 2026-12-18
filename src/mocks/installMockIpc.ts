@@ -202,6 +202,7 @@ async function streamReply(
   const entryId = `live-${runSeq}`;
   const toolCallId = `live-call-${runSeq}`;
   const wantsApproval = /审批|approve|bash/i.test(text);
+  const holdAfterSteer = text === "测试插队保持过程展开";
   const probe = window.__PRAGENT_MOCK__!;
   probe.activeRuns++;
 
@@ -292,7 +293,7 @@ async function streamReply(
     return;
   }
   if (text === "测试文件右键菜单") {
-    const reply = "打开 [HTML 报告](docs/report.html) 或 [样式表](docs/theme.css)，行内文件 `docs/note.md` 也可用，源码 [Composer.tsx](src/components/chat/Composer.tsx) 仅在文件页预览。";
+    const reply = "打开 [HTML 报告](docs/report.html) 或 [样式表](docs/theme.css)，行内文件 `docs/note.md` 和 `docs/轻量报告.HTM` 也可用，源码 [Composer.tsx](src/components/chat/Composer.tsx) 仅在文件页预览。";
     const timestamp = Date.now();
     const isoTime = new Date(timestamp).toISOString();
     emit({ type: "messageStart", entryId, role: "assistant" });
@@ -361,13 +362,14 @@ async function streamReply(
     probe.activeRuns--;
     return;
   }
-  if (text === "测试待办清单" || text === "清空待办清单") {
+  if (text === "测试待办清单" || text === "清空待办清单" || text === "完成待办清单") {
     const timestamp = Date.now();
     const isoTime = new Date(timestamp).toISOString();
+    const allDone = text === "完成待办清单";
     const todos: TodoItem[] = text === "清空待办清单" ? [] : [
       { id: "inspect", content: "梳理现有对话与停靠条布局", status: "completed" },
-      { id: "edit", content: "实现内置 todoList 停靠条与工具卡片", status: "in_progress" },
-      { id: "verify", content: "补充测试并运行验证", status: "pending" },
+      { id: "edit", content: "实现内置 todoList 停靠条与工具卡片", status: allDone ? "completed" : "in_progress" },
+      { id: "verify", content: "补充测试并运行验证", status: allDone ? "completed" : "pending" },
     ];
     const args = { todos };
     const details = { todoList: { todos } };
@@ -527,8 +529,62 @@ async function streamReply(
   if (showImage) await sleep(2500);
   const consumed = run.items.splice(0).map(queuedEntry);
   for (const entry of consumed) emit({ type: "userMessageAppended", entry });
-  persist(consumed);
   emitMockQueue(sessionId, run);
+  if (holdAfterSteer && consumed.some((entry) => entry.kind === "message" && entry.message.role === "user")) {
+    await sleep(1_000);
+    const timestamp = Date.now();
+    const isoTime = new Date(timestamp).toISOString();
+    save([
+      ...(initial ? [initial] : []),
+      {
+        kind: "message",
+        id: entryId,
+        timestamp: isoTime,
+        message: {
+          role: "assistant",
+          content: [
+            { type: "thinking", thinking: "先检查插队期间的过程，再等本轮自然结束。" },
+            { type: "toolCall", id: toolCallId, name: "read", arguments: { path: "src/lib/format.ts" } },
+          ],
+          timestamp,
+          stopReason: "toolUse",
+          api: "anthropic-messages",
+          provider: MOCK_PROVIDER,
+          model: MOCK_MODEL,
+        },
+      },
+      {
+        kind: "message",
+        id: `${entryId}-result`,
+        timestamp: isoTime,
+        message: {
+          role: "toolResult",
+          toolCallId,
+          toolName: "read",
+          content: [{ type: "text", text: "读取完成" }],
+          isError: false,
+          timestamp,
+        },
+      },
+      {
+        kind: "message",
+        id: `${entryId}-final`,
+        timestamp: isoTime,
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "本轮自然结束。" }],
+          timestamp,
+          stopReason: "stop",
+          api: "anthropic-messages",
+          provider: MOCK_PROVIDER,
+          model: MOCK_MODEL,
+        },
+      },
+      ...consumed,
+    ]);
+  } else {
+    persist(consumed);
+  }
   mockRuns.delete(sessionId);
   emit({ type: "runFinished", sessionId, runId, status: "completed" });
   out.end();

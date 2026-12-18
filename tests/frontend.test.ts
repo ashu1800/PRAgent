@@ -55,7 +55,7 @@ import {
   diffLineCounts,
   getLiveFileStats,
 } from "../src/lib/liveFileStats.ts";
-import { applyContextUsage, describeRingArc, getContextBreakdown, withModelContextWindow } from "../src/lib/contextStats.ts";
+import { applyContextUsage, describeRingArc, formatContextTokens, getContextBreakdown, withModelContextWindow } from "../src/lib/contextStats.ts";
 import {
   defaultReasoningLevelsForModel,
   inferModelReasoningProfile,
@@ -2990,6 +2990,13 @@ describe("chatTurns", () => {
 });
 
 describe("contextStats", () => {
+  it("formats token counts in K, M, and B", () => {
+    assert.equal(formatContextTokens(128), "128");
+    assert.equal(formatContextTokens(42_080), "42.1K");
+    assert.equal(formatContextTokens(1_500_000), "1.5M");
+    assert.equal(formatContextTokens(1_200_000_000), "1.2B");
+  });
+
   it("uses the selected model window without changing session usage", () => {
     const snapshot = { estimatedTokens: 5_700, contextWindow: 500_000, usageRatio: 0.0114,
       compactionCount: 1, systemPromptTokens: 2_600, toolsTokens: 3_100, messagesTokens: 0 };
@@ -4223,11 +4230,12 @@ describe("modelPricing", () => {
       assistant("a2", { input: 200, output: 30, cacheRead: 1100, cacheWrite: 0 }),
     ];
     const m = summarizeComposerMetrics(entries as any, undefined);
-    assert.equal(m.totalInput, 300);
+    assert.equal(m.totalInput, 2350);
     assert.equal(m.totalOutput, 50);
     assert.equal(m.totalCacheRead, 2000);
     assert.equal(m.totalCacheWrite, 50);
     assert.equal(m.totalTokens, 2400);
+    assert.equal(m.avgCachePct, 86.96);
     assert.equal(m.latestInput, 200);
     assert.equal(m.latestOutput, 30);
     assert.equal(m.latestCacheRead, 1100);

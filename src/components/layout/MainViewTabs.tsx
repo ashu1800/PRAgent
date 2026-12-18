@@ -13,6 +13,7 @@ import {
   listPluginToolTabs,
   pluginToolTabLabel,
 } from "@/lib/plugins";
+import { stripUserFileReferences } from "@/lib/userMessageLayout";
 import { usePluginStore } from "@/stores/usePluginStore";
 import { DEFAULT_HOTKEYS, MAIN_VIEWS, useAppStore, type MainView, type ToolMainView } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
@@ -210,7 +211,7 @@ export function MainViewTabs({ title, renaming, children }: MainViewTabsProps) {
             aria-owns={tabs.length ? tabs.map((view) => `main-tab-${view}`).join(" ") : undefined}
             className="flex h-full min-w-0 flex-1 rounded-[inherit]"
           >
-            <Tooltip content={<UserFileReferenceText text={title} onOpenFile={null} />} side="bottom" disabled={renaming}>
+            <Tooltip content={stripUserFileReferences(title, "path")} side="bottom" disabled={renaming}>
               <button
                 type="button"
                 {...tabProps("chat")}
@@ -218,7 +219,7 @@ export function MainViewTabs({ title, renaming, children }: MainViewTabsProps) {
               >
                 <MessageSquareText aria-hidden="true" className="size-4 shrink-0" strokeWidth={1.65} />
                 <span className="truncate">
-                  <UserFileReferenceText text={title} onOpenFile={active === "chat" ? undefined : null} />
+                  <UserFileReferenceText text={title} onOpenFile={active === "chat" ? undefined : null} showPathTooltip={false} />
                 </span>
               </button>
             </Tooltip>

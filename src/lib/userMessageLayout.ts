@@ -165,11 +165,11 @@ export function parseUserFileReferenceSegments(input: string): UserFileReference
   return segments;
 }
 
-/** Replaces `@"path"` references with their displayed filename (for plain-text attributes/inputs). */
-export function stripUserFileReferences(input: string): string {
+/** 将 `@"path"` 引用展开为文件名或路径，去掉引用标记。 */
+export function stripUserFileReferences(input: string, fileText: "label" | "path" = "label"): string {
   if (!input || !input.includes('@"')) return input;
   return parseUserFileReferenceSegments(input)
-    .map((segment) => (segment.type === "file" ? segment.label : segment.text))
+    .map((segment) => (segment.type === "file" ? segment[fileText] : segment.text))
     .join("");
 }
 

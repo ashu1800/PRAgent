@@ -267,7 +267,7 @@ export const TitleBar: React.FC = () => {
     <div
       data-tauri-drag-region="deep"
       data-titlebar-chrome="true"
-      className="relative flex h-[var(--ui-titlebar-h)] shrink-0 items-center bg-sidebar select-none z-[45]"
+      className="relative flex h-[var(--ui-titlebar-h)] shrink-0 items-center select-none z-[45]"
     >
       {/* 侧栏拉宽时也要给会话标题、拖动区和窗口按钮留出空间。 */}
       <div
@@ -443,7 +443,7 @@ export const TitleBar: React.FC = () => {
       </div>
 
       {/* Right segment sits on the app backdrop, outside the content card */}
-      <div className="pragent-title-main flex h-full min-w-0 flex-1 items-center bg-sidebar pl-2">
+      <div className="pragent-title-main flex h-full min-w-0 flex-1 items-center pl-2">
       <MainViewTabs key={sessionId} title={displayedTitle} renaming={renaming}>
         {hasSession && (
           <div ref={titleMenuRef} className={renaming ? "relative w-[240px] min-w-0" : "relative mr-1 flex shrink-0"}>

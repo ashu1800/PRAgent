@@ -37,6 +37,24 @@ for (const theme of ["light", "dark"]) {
     await expect(editor).toHaveText("/");
 
     await editor.fill("/goal");
+    const argumentPreview = page.getByTestId("command-argument-preview");
+    await expect(argumentPreview).toContainText("[pause|resume|complete|clear|edit] | <目标描述>");
+    await expect(editor).toHaveText("/goal");
+    await expect(panel).toBeVisible();
+    await expect(commands.getByRole("option", { name: "/goal", exact: true })).toBeVisible();
+    await editor.type(" resume");
+    await expect(argumentPreview).toHaveCount(0);
+    await expect(editor).toHaveText("/goal resume");
+
+    await editor.fill("/code-review");
+    await expect(argumentPreview).toContainText("[low|medium|high|xhigh|max]");
+    await expect(argumentPreview).toContainText("[<pr#>|<branch>|<path>]");
+    await expect(editor).toHaveText("/code-review");
+    await editor.type(" --fix");
+    await expect(argumentPreview).toHaveCount(0);
+    await expect(editor).toHaveText("/code-review --fix");
+
+    await editor.fill("/goal");
     await expect(commands.getByRole("option")).toHaveCount(1);
     await expect(commands.getByRole("option", { name: "/goal", exact: true })).toBeVisible();
 
@@ -67,3 +85,20 @@ for (const theme of ["light", "dark"]) {
     await expect(editor.locator('[data-composer-file="package.json"]')).toHaveText("package.json");
   });
 }
+
+test("localizes slash command argument previews in English", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("pragent-mock-ui-prefs", JSON.stringify({ locale: "en" })));
+  await page.goto("/?scenario=session");
+  const editor = page.locator("[data-composer-input]");
+  const preview = page.getByTestId("command-argument-preview");
+
+  for (const [command, syntax] of [
+    ["/goal", "[pause|resume|complete|clear|edit] | <objective>"],
+    ["/plan", "<task>|off"],
+    ["/name", "<title>"],
+  ]) {
+    await editor.fill(command);
+    await expect(preview).toHaveText(`${command} ${syntax}`);
+    await expect(editor).toHaveText(command);
+  }
+});

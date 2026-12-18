@@ -714,7 +714,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     if (wheelTargetsNestedScroller(e.target, el, e.deltaY)) return;
     if (e.deltaY > 0) {
       reclaimIdleBottomSpacer(el, true);
-      syncTailBelow(el);
+      syncScrollIndicators(el);
       return;
     }
     // Only a real scroll-up counts; on short (non-scrollable) chats a wheel
@@ -781,15 +781,9 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     return hasHiddenConversationTail(contentBottom, footer.getBoundingClientRect().top, slack);
   }, [currentSlideOffset]);
 
-  /**
-   * Re-derives the "back to bottom" hint from where the reader actually is.
-   *
-   * Skipped while the smooth animation owns the position: for its duration the reader is still
-   * outside the slack, and reporting that would make the button they just pressed reappear
-   * mid-flight. An interrupted animation clears the flag first, so a reader who scrolls back up
-   * gets the hint again.
-   */
-  const syncTailBelow = useCallback((el: HTMLDivElement) => {
+  /** 刷新上缘渐隐和回到底部提示。平滑滚动时只更新渐隐，避免提示重新闪现。 */
+  const syncScrollIndicators = useCallback((el: HTMLDivElement) => {
+    chatRootRef.current?.toggleAttribute("data-chat-scrolled", el.scrollTop > 1);
     if (smoothToBottomRef.current) return;
     const hidden = hiddenBelowComposer(el);
     setHasTailBelow((prev) => (prev === hidden ? prev : hidden));
@@ -1147,9 +1141,9 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       const el = scrollRef.current;
       if (!el) return;
       applyScrollReconciliation(mode);
-      syncTailBelow(el);
+      syncScrollIndicators(el);
     },
-    [applyScrollReconciliation, syncTailBelow]
+    [applyScrollReconciliation, syncScrollIndicators]
   );
 
   // The spacer exists to keep prose steady while thinking blocks collapse mid-run.
@@ -1218,7 +1212,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       const distance = floor - el.scrollTop;
       lastScrollTopRef.current = el.scrollTop;
       lastFloorRef.current = floor;
-      syncTailBelow(el);
+      syncScrollIndicators(el);
 
       // Shrink-clamping by the browser when content collapses near the bottom is not
       // a user scroll-up; any other upward scroll (wheel, scrollbar drag, touch, key) is.
@@ -1236,7 +1230,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
           smoothToBottomTimerRef.current = null;
         }
         // Landed early: the position now decides whether the hint belongs on screen.
-        syncTailBelow(el);
+        syncScrollIndicators(el);
       }
       // After a deliberate scroll-up, re-stick only when the reader genuinely
       // scrolled back to the bottom (not when a collapse brought the floor up to them).
@@ -1423,7 +1417,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       smoothToBottomRef.current = false;
       if (autoStickRef.current) reconcileScroll("bottom");
       // The animation is over: from here the hint follows the position again.
-      syncTailBelow(el);
+      syncScrollIndicators(el);
     }, 450);
   };
 
@@ -1622,7 +1616,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   }
 
   return (
-    <div ref={chatRootRef} {...dropZoneHandlers} className="relative flex-1 min-h-0 min-w-0 flex flex-col">
+    <div ref={chatRootRef} {...dropZoneHandlers} className="pragent-chat-body relative flex-1 min-h-0 min-w-0 flex flex-col">
       {dragOverlay}
       {findOpen && (
         <div

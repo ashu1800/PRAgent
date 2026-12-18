@@ -15,10 +15,6 @@ import {
 
 const PALETTE_PRESETS: ReadonlyArray<{
   id: PalettePreset;
-  nameZh: string;
-  nameEn: string;
-  tagZh: string;
-  tagEn: string;
   accent: string;
   accentDark?: string;
   canvasLight: string;
@@ -35,10 +31,6 @@ const PALETTE_PRESETS: ReadonlyArray<{
 }> = [
   {
     id: "aurora",
-    nameZh: "极光磨砂",
-    nameEn: "Aurora Glass",
-    tagZh: "冷白极简 · 弥散光晕",
-    tagEn: "Minimal Aurora Glass",
     accent: "#3f63e0",
     accentDark: "#7da2ff",
     canvasLight: "#ffffff",
@@ -55,10 +47,6 @@ const PALETTE_PRESETS: ReadonlyArray<{
   },
   {
     id: "claude",
-    nameZh: "Claude 暖陶",
-    nameEn: "Claude Editorial",
-    tagZh: "人文社论 · 暖陶衬线",
-    tagEn: "Editorial Serif",
     accent: "#d97757",
     canvasLight: "#ffffff",
     canvasDark: "#191919",
@@ -74,10 +62,6 @@ const PALETTE_PRESETS: ReadonlyArray<{
   },
   {
     id: "deepseek",
-    nameZh: "DeepSeek 澄蓝",
-    nameEn: "DeepSeek Blue",
-    tagZh: "精密工程 · 锐角无衬线",
-    tagEn: "Sharp Sans",
     accent: "#4d6bfe",
     canvasLight: "#fbfcff",
     canvasDark: "#13161d",
@@ -93,10 +77,6 @@ const PALETTE_PRESETS: ReadonlyArray<{
   },
   {
     id: "forest",
-    nameZh: "森野苔绿",
-    nameEn: "Forest Sage",
-    tagZh: "自然生态 · 柔和圆角",
-    tagEn: "Botanical Calm",
     accent: "#3f8f6f",
     canvasLight: "#f7fbf7",
     canvasDark: "#161c18",
@@ -112,10 +92,6 @@ const PALETTE_PRESETS: ReadonlyArray<{
   },
   {
     id: "dusk",
-    nameZh: "暮紫微光",
-    nameEn: "Dusk Violet",
-    tagZh: "暗房暮光 · 克制微光",
-    tagEn: "Studio Nocturne",
     accent: "#8a6ae6",
     canvasLight: "#faf8ff",
     canvasDark: "#1a1821",
@@ -131,10 +107,6 @@ const PALETTE_PRESETS: ReadonlyArray<{
   },
   {
     id: "rose",
-    nameZh: "蔷薇绯红",
-    nameEn: "Rose Ink",
-    tagZh: "烟粉精装 · 温润弧度",
-    tagEn: "Dusty Rose Editorial",
     accent: "#b85c75",
     accentDark: "#c96f88",
     canvasLight: "#fcfafa",
@@ -204,8 +176,7 @@ function previewBackdropStyle(
 }
 
 export const PalettePresetGrid: React.FC = () => {
-  const { locale } = useI18n();
-  const isZh = locale === "zh-CN";
+  const { t } = useI18n();
   const palettePreset = useAppStore((s) => s.experience.palettePreset);
   const isDark = useAppStore((s) => s.resolvedTheme === "dark");
   const setExperiencePrefs = useAppStore((s) => s.setExperiencePrefs);
@@ -318,10 +289,10 @@ export const PalettePresetGrid: React.FC = () => {
             </div>
             <div className="w-full min-w-0 px-[12px] py-[9px]">
               <div className="pragent-preset-name flex items-center justify-between gap-[4px] text-[13.5px] font-medium leading-[20px] text-tx-primary">
-                {isZh ? p.nameZh : p.nameEn}
+                {t(`settings.experience.preset.${p.id}`)}
               </div>
               <div className="mt-[2px] text-[12px] leading-[17px] text-tx-secondary">
-                {isZh ? p.tagZh : p.tagEn}
+                {t(`settings.experience.preset.${p.id}.detail`)}
               </div>
             </div>
           </button>

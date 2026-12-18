@@ -143,3 +143,31 @@ test("updates the todo dock live from tool events and hides it after an empty up
   await expect(dock).toHaveCount(0);
   await waitForRunToFinish(page);
 });
+
+test("hides the todo dock after all items complete and restores it for new work", async ({
+  page,
+}) => {
+  await disableTimelinePlugin(page);
+  await page.goto("/?scenario=session");
+
+  const dock = page.locator('[data-todo-dock="true"]');
+  await expect(dock).toHaveCount(0);
+
+  await composer(page).fill("测试待办清单");
+  await composer(page).press("Enter");
+  await expect(dock).toHaveAttribute("data-todo-progress", "1/3");
+  await waitForRunToFinish(page);
+
+  await composer(page).fill("完成待办清单");
+  await composer(page).press("Enter");
+  await expect(dock).toHaveAttribute("data-todo-progress", "3/3");
+  await expect(dock).toContainText("全部完成");
+  await expect(dock).toHaveCount(0, { timeout: 3_000 });
+  await waitForRunToFinish(page);
+
+  await composer(page).fill("测试待办清单");
+  await composer(page).press("Enter");
+  await expect(dock).toBeVisible();
+  await expect(dock).toHaveAttribute("data-todo-progress", "1/3");
+  await waitForRunToFinish(page);
+});

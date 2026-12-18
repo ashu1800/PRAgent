@@ -83,7 +83,7 @@ test("manual provider setup supports model catalog import and creation", async (
   await page.keyboard.press("ControlOrMeta+k");
   const palette = page.getByRole("dialog", { name: "命令面板" });
   await expect(palette).toBeVisible();
-  await palette.getByRole("combobox", { name: "搜索会话、工作区、模型或常用操作…" }).fill("Ollama mock-sonnet");
+  await palette.getByRole("combobox", { name: "命令面板", exact: true }).fill("Ollama mock-sonnet");
   const option = palette.getByRole("option", { name: /Mock Sonnet/ });
   await expect(option).toContainText("Ollama/mock-sonnet");
   await expect(option).not.toContainText(/custom-\d+/);

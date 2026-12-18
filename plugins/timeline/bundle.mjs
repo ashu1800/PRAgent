@@ -2056,6 +2056,70 @@ var TIMELINE_EVENT_TYPES = /* @__PURE__ */ new Set([
 var KEY_SNAPSHOT = "snapshot";
 var KEY_MIGRATION_MARKER = "legacy_migration";
 var MAX_PLUGIN_DATA_BYTES = 1024 * 1024;
+var DEFAULT_HOST_CALL_TIMEOUT_MS = 5e3;
+var REPORT_HOST_CALL_TIMEOUT_MS = 3e4;
+function callWithTimeout(run, method, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn(value);
+    };
+    const timer = setTimeout(() => {
+      finish(reject, new Error(`host request \`${method}\` timed out`));
+    }, timeoutMs);
+    let pending;
+    try {
+      pending = Promise.resolve(run());
+    } catch (error) {
+      finish(reject, error);
+      return;
+    }
+    pending.then(
+      (value) => finish(resolve, value),
+      (error) => finish(reject, error)
+    );
+  });
+}
+function wrapHostWithTimeouts(host, timeoutMs) {
+  const wrap = (group, method) => (...args) => callWithTimeout(
+    () => host[group][method](...args),
+    `${group}/${method}`,
+    timeoutMs
+  );
+  return {
+    ...host,
+    session: {
+      ...host.session,
+      info: wrap("session", "info"),
+      messages: wrap("session", "messages"),
+      entries: wrap("session", "entries"),
+      pluginLog: wrap("session", "pluginLog"),
+      pluginAppend: wrap("session", "pluginAppend"),
+      enqueue: wrap("session", "enqueue")
+    },
+    sessions: {
+      ...host.sessions,
+      loaded: wrap("sessions", "loaded")
+    },
+    llm: host.llm,
+    ui: {
+      ...host.ui,
+      publish: wrap("ui", "publish")
+    },
+    settings: {
+      ...host.settings,
+      get: wrap("settings", "get"),
+      set: wrap("settings", "set")
+    },
+    workspace: {
+      ...host.workspace,
+      readText: wrap("workspace", "readText")
+    }
+  };
+}
 function isPlainObject4(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -2170,7 +2234,18 @@ function replayEvents(sessionId, createdAtMs, events) {
   }
   return { state, hasLegacy, hasMarker, hasPluginTimeline };
 }
-function createRuntime(host, loggers = {}) {
+function replayPluginEntries(sessionId, pluginEntries, createdAtMs) {
+  return replayEvents(
+    sessionId,
+    createdAtMs,
+    buildSessionEvents([], pluginEntries, createdAtMs)
+  );
+}
+function createRuntime(rawHost, loggers = {}, options = {}) {
+  const timeoutMs = typeof options.hostCallTimeoutMs === "number" && options.hostCallTimeoutMs > 0 ? options.hostCallTimeoutMs : DEFAULT_HOST_CALL_TIMEOUT_MS;
+  const reportTimeoutMs = typeof options.reportHostCallTimeoutMs === "number" && options.reportHostCallTimeoutMs > 0 ? options.reportHostCallTimeoutMs : REPORT_HOST_CALL_TIMEOUT_MS;
+  const host = wrapHostWithTimeouts(rawHost, timeoutMs);
+  const reportHost = reportTimeoutMs === timeoutMs ? host : wrapHostWithTimeouts(rawHost, reportTimeoutMs);
   const log = loggers.log ?? (() => {
   });
   const warn = loggers.warn ?? (() => {
@@ -2204,27 +2279,33 @@ function createRuntime(host, loggers = {}) {
   function withSessionLock(sessionId, fn) {
     return withLock(`session:${sessionId}`, fn);
   }
-  async function loadStateFromHost(sessionId) {
-    const info = await host.session.info(sessionId);
+  async function loadStateFromHost(sessionId, options2 = {}) {
+    const readHost = options2.includeSession === true ? reportHost : host;
+    const info = await readHost.session.info(sessionId);
     const createdAtMs = typeof info?.createdAtMs === "number" && Number.isFinite(info.createdAtMs) ? info.createdAtMs : (() => {
       const parsed = typeof info?.createdAt === "string" ? Date.parse(info.createdAt) : NaN;
       return Number.isFinite(parsed) ? parsed : 0;
     })();
-    let entries = [];
-    try {
-      const res = await host.session.entries(sessionId);
-      if (Array.isArray(res?.entries)) entries = res.entries;
-    } catch (error) {
-      warn("failed to read session entries:", error instanceof Error ? error.message : error);
-    }
     let pluginEntries = [];
     try {
-      const res = await host.session.pluginLog(sessionId);
+      const res = await readHost.session.pluginLog(sessionId);
       if (Array.isArray(res?.entries)) pluginEntries = res.entries;
     } catch (error) {
       warn("failed to read plugin log:", error instanceof Error ? error.message : error);
     }
-    const events = buildSessionEvents(entries, pluginEntries, createdAtMs);
+    const pluginReplayed = replayPluginEntries(sessionId, pluginEntries, createdAtMs);
+    if (!options2.includeSession && pluginReplayed.hasPluginTimeline && pluginReplayed.hasMarker) {
+      return pluginReplayed.state;
+    }
+    let entries;
+    try {
+      const res = await readHost.session.entries(sessionId);
+      if (Array.isArray(res?.entries)) entries = res.entries;
+    } catch (error) {
+      warn("failed to read session entries:", error instanceof Error ? error.message : error);
+      if (options2.includeSession) throw error;
+    }
+    const events = buildSessionEvents(entries ?? [], pluginEntries, createdAtMs);
     const replayed = replayEvents(sessionId, createdAtMs, events);
     const state = replayed.state;
     if (replayed.hasLegacy && !replayed.hasMarker && !replayed.hasPluginTimeline) {
@@ -2243,7 +2324,7 @@ function createRuntime(host, loggers = {}) {
       try {
         const bytes = Buffer.byteLength(JSON.stringify(snapshot), "utf8");
         if (bytes <= MAX_PLUGIN_DATA_BYTES) {
-          await host.session.pluginAppend(sessionId, [
+          await readHost.session.pluginAppend(sessionId, [
             { key: KEY_SNAPSHOT, data: snapshot },
             { key: KEY_MIGRATION_MARKER, data: { version: 1 } }
           ]);
@@ -2254,16 +2335,27 @@ function createRuntime(host, loggers = {}) {
           error instanceof Error ? error.message : error
         );
       }
+    } else if (entries !== void 0 && !replayed.hasLegacy && !replayed.hasMarker && replayed.hasPluginTimeline) {
+      try {
+        await readHost.session.pluginAppend(sessionId, [
+          { key: KEY_MIGRATION_MARKER, data: { version: 1 } }
+        ]);
+      } catch (error) {
+        warn(
+          "failed to record Timeline state marker:",
+          error instanceof Error ? error.message : error
+        );
+      }
     }
     return state;
   }
-  async function ensureState(sessionId, options = {}) {
-    const force = options.force === true;
+  async function ensureState(sessionId, options2 = {}) {
+    const force = options2.force === true;
     if (!force) {
       const cached = states.get(sessionId);
       if (cached) return cached;
     }
-    const state = await loadStateFromHost(sessionId);
+    const state = await loadStateFromHost(sessionId, options2);
     states.set(sessionId, state);
     return state;
   }
@@ -2304,15 +2396,9 @@ function createRuntime(host, loggers = {}) {
       return settingsCache;
     });
   }
-  async function publishState(sessionId, extra = {}) {
-    const state = states.get(sessionId);
-    if (!state) return;
+  async function publishView(sessionId, view, extra = {}) {
     const settings = await getSettings2();
-    const payload = {
-      sessionId,
-      view: state.view,
-      settings
-    };
+    const payload = { sessionId, view, settings };
     if (extra.focus != null) payload.focus = extra.focus;
     for (const panelId of ["timeline", "dock"]) {
       try {
@@ -2324,6 +2410,31 @@ function createRuntime(host, loggers = {}) {
         );
       }
     }
+  }
+  async function publishState(sessionId, extra = {}) {
+    const state = states.get(sessionId);
+    if (!state) return;
+    await publishView(sessionId, state.view, extra);
+  }
+  async function getUiView(sessionId) {
+    const info = await host.session.info(sessionId);
+    const createdAtMs = typeof info?.createdAtMs === "number" && Number.isFinite(info.createdAtMs) ? info.createdAtMs : (() => {
+      const parsed = typeof info?.createdAt === "string" ? Date.parse(info.createdAt) : NaN;
+      return Number.isFinite(parsed) ? parsed : 0;
+    })();
+    let res;
+    try {
+      res = await host.session.pluginLog(sessionId);
+    } catch (error) {
+      warn("failed to read plugin log:", error instanceof Error ? error.message : error);
+      return null;
+    }
+    const pluginEntries = Array.isArray(res?.entries) ? res.entries : [];
+    const replayed = replayPluginEntries(sessionId, pluginEntries, createdAtMs);
+    return replayed.hasPluginTimeline && replayed.hasMarker ? replayed.state.view : null;
+  }
+  async function getSessionMessages(sessionId) {
+    return reportHost.session.messages(sessionId);
   }
   async function publishSettings(settings) {
     try {
@@ -2372,6 +2483,9 @@ function createRuntime(host, loggers = {}) {
     getSettings: getSettings2,
     saveSettings: saveSettings2,
     publishState,
+    publishView,
+    getUiView,
+    getSessionMessages,
     publishSettings,
     getStaleSteps,
     incrementStaleSteps,
@@ -2969,6 +3083,18 @@ function controlText(action) {
 }
 async function getState(runtime2, ctx, params) {
   const sessionId = resolveSessionId(ctx, params);
+  const cached = runtime2.snapshotState(sessionId);
+  if (cached) {
+    const settings = await runtime2.getSettings();
+    await runtime2.publishState(sessionId);
+    return { sessionId, view: cached.view, settings };
+  }
+  const uiView = await runtime2.getUiView(sessionId);
+  if (uiView) {
+    const settings = await runtime2.getSettings();
+    await runtime2.publishView(sessionId, uiView);
+    return { sessionId, view: uiView, settings };
+  }
   return runtime2.withSessionLock(sessionId, async () => {
     const state = await runtime2.ensureState(sessionId);
     const settings = await runtime2.getSettings();
@@ -3682,7 +3808,7 @@ async function checkSessionReports(runtime2, sessionId) {
     if (snapshotLoaded) return cachedSnapshot;
     snapshotLoaded = true;
     try {
-      const res = await runtime2.host.session.messages(sessionId);
+      const res = await runtime2.getSessionMessages(sessionId);
       const messages = Array.isArray(res?.messages) ? res.messages : [];
       let count = 0;
       for (const message of messages) {
@@ -3709,7 +3835,10 @@ async function checkSessionReports(runtime2, sessionId) {
   }
   let plan0 = null;
   await runtime2.withSessionLock(sessionId, async () => {
-    const state = await runtime2.ensureState(sessionId, { force: true });
+    const state = await runtime2.ensureState(sessionId, {
+      force: true,
+      includeSession: true
+    });
     const now = Date.now();
     const createdAtMs = state.createdAtMs;
     const retry = retryMap.get(0);

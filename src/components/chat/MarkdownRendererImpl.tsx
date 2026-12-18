@@ -25,7 +25,7 @@ import { ChatImage } from "./ChatImage";
 import { splitStreamingMarkdownBlocks } from "@/lib/markdownBlocks";
 import { remarkGithubAlerts, type GithubAlertKind } from "@/lib/markdownAlerts";
 import { remarkMarkdownFileLinks } from "@/lib/markdownFileLinks";
-import { openLocalFileHref } from "@/lib/openLocalFileLink";
+import { openLocalFileHref, openLocalFileInBrowserHref } from "@/lib/openLocalFileLink";
 import { api } from "@/lib/tauri";
 import {
   getFileTypeTone,
@@ -228,6 +228,15 @@ function MarkdownImage({ src = "", alt = "", title }: React.ComponentProps<"img"
   return <ChatImage key={`${cwd}:${src}`} source={source} alt={alt} title={title} />;
 }
 
+function handleLocalFileClick(event: React.MouseEvent, href: string) {
+  event.preventDefault();
+  if (event.ctrlKey && /\.html?$/i.test(parseFileHrefPath(href))) {
+    void openLocalFileInBrowserHref(href);
+  } else {
+    void openLocalFileHref(href);
+  }
+}
+
 const MARKDOWN_COMPONENTS: Components = {
           h1: ({ children }) => (
             <h1 className="text-[length:calc(var(--dsw-font-size-base)+7px)] leading-[calc(var(--dsw-font-size-base)+16px)] font-bold text-tx-primary mt-3.5 mb-1.5">
@@ -281,10 +290,7 @@ const MARKDOWN_COMPONENTS: Components = {
                   data-local-file-link={localFileMenu ? href : undefined}
                   data-md-file={isMd ? "true" : undefined}
                   data-in-parens={inParens ? "true" : undefined}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    void openLocalFileHref(href);
-                  }}
+                  onClick={(e) => handleLocalFileClick(e, href)}
                   className={`pragent-file-chip pragent-file-tone-${tone}`}
                 >
                   <FileTypeIcon filename={targetPath} size={13} />
@@ -473,10 +479,7 @@ const InlineCodeChip: React.FC<{
           data-local-file-link={localFileMenu ? plain : undefined}
           data-md-file={isMd ? "true" : undefined}
           data-in-parens={inParens ? "true" : undefined}
-          onClick={(e) => {
-            e.preventDefault();
-            void openLocalFileHref(plain);
-          }}
+          onClick={(e) => handleLocalFileClick(e, plain)}
           className={`pragent-file-chip pragent-file-chip-clickable pragent-file-tone-${tone}${className ? ` ${className}` : ""}`}
         >
           <FileTypeIcon filename={plain} size={13} />

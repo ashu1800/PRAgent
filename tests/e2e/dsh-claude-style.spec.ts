@@ -172,7 +172,7 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     await expect(page.getByRole("tab", { name: "统计" })).toHaveCount(0);
 
     // TurnUsageBadge pill opens anchored popover on click
-    const usageBtn = page.getByRole("button", { name: /42\.1k/ }).first();
+    const usageBtn = page.locator("button.pragent-usage-badge").filter({ hasText: "42.1K" });
     await expect(usageBtn).toBeVisible();
     await usageBtn.click();
     await expect(page.getByRole("dialog", { name: "本轮用量" })).toBeVisible();

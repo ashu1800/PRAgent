@@ -22,7 +22,7 @@ export function handleMenuKeyDown(
     return;
   }
   if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(key)) return;
-  const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:enabled')];
+  const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>(':is([role="menuitem"], [role="menuitemradio"]):enabled')];
   if (!items.length) return;
   event.preventDefault();
   event.stopPropagation();

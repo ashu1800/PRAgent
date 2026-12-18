@@ -10,6 +10,7 @@ import {
 } from "@/lib/processSegments";
 import { useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
+import { useSessionStore } from "@/stores/useSessionStore";
 import { isBackgroundJobNoticeEntry } from "@/lib/agentHelpers";
 import { isUserTurnBoundary, summarizeTurnDiff } from "@/lib/chatTurns";
 import { MessageBubble, type PairedToolResult } from "./MessageBubble";
@@ -125,20 +126,40 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
 
   const collapseTiming = useAppStore((s) => s.experience.collapseTiming);
   const wasLatestTurn = useRef(isLatestTurn);
+  // 只有插队拆出的旧轮需要监听原运行结束，其他历史轮不随运行状态重渲染。
+  const [collapseAfterRun, setCollapseAfterRun] = useState<string | null>(null);
 
   useEffect(() => {
     const justCompleted = completed && !wasCompleted.current;
     const lostLatest = completed && wasLatestTurn.current && !isLatestTurn;
-    if (justCompleted && (collapseTiming === "immediate" || !isLatestTurn)) {
-      setOpen(false);
-    } else if (lostLatest && collapseTiming === "next-input") {
-      setOpen(false);
-    } else if (!completed && wasCompleted.current) {
+    const runningSessionId = useSessionStore.getState().runningSessionId;
+
+    if (!completed && wasCompleted.current) {
+      setCollapseAfterRun(null);
       setOpen(true);
+    } else if (justCompleted && !isLatestTurn && runningSessionId) {
+      setCollapseAfterRun(runningSessionId);
+    } else if (justCompleted && (collapseTiming === "immediate" || !isLatestTurn)) {
+      setOpen(false);
+    } else if (lostLatest && !justCompleted && collapseTiming === "next-input") {
+      setOpen(false);
     }
+
     wasCompleted.current = completed;
     wasLatestTurn.current = isLatestTurn;
   }, [completed, isLatestTurn, collapseTiming]);
+
+  useEffect(() => {
+    if (!collapseAfterRun) return;
+    const check = (state: ReturnType<typeof useSessionStore.getState>) => {
+      if (state.activeRunSessionIds[collapseAfterRun]) return;
+      setCollapseAfterRun(null);
+      if (completed && !isLatestTurn) setOpen(false);
+    };
+    const unsubscribe = useSessionStore.subscribe(check);
+    check(useSessionStore.getState());
+    return unsubscribe;
+  }, [collapseAfterRun, completed, isLatestTurn]);
 
   const groupToolCalls = useAppStore((s) => s.groupToolCalls);
   const transcriptExpanded = useAppStore((s) => s.transcriptExpanded);
@@ -147,6 +168,7 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
     if (prevTranscriptExpanded.current !== transcriptExpanded) {
       prevTranscriptExpanded.current = transcriptExpanded;
       if (completed) {
+        setCollapseAfterRun(null);
         setOpen(transcriptExpanded);
       }
     }
@@ -332,6 +354,7 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
                 onClick={() => {
                   markUserLayoutIntent();
                   if (!open) onExpandProcess?.();
+                  setCollapseAfterRun(null);
                   setOpen((value) => !value);
                 }}
                 aria-expanded={open}

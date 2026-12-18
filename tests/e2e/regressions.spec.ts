@@ -738,7 +738,7 @@ test("sidebar drawer keeps the IDE submenu separate and inside the viewport", as
   }
 });
 
-test("session archive action sits left of the menu and confirms before archiving", async ({ page }) => {
+test("session archive confirmation keeps its primary action near the trigger", async ({ page }) => {
   await open(page, "scenario=session&theme=dark");
   const sidebar = page.locator("aside").first();
   const row = sidebar
@@ -758,26 +758,26 @@ test("session archive action sits left of the menu and confirms before archiving
   expect(archiveBox!.x + archiveBox!.width).toBeLessThanOrEqual(moreBox!.x);
 
   await archive.click();
-  const dialog = page.getByRole("alertdialog");
-  await expect(dialog).toBeVisible();
-  const rowBox = await row.boundingBox();
-  const dialogBox = await dialog.boundingBox();
-  expect(rowBox).not.toBeNull();
-  expect(dialogBox).not.toBeNull();
-  expect(dialogBox!.width).toBeLessThanOrEqual(300);
-  expect(dialogBox!.x).toBeGreaterThanOrEqual(rowBox!.x + rowBox!.width);
-  expect(
-    Math.abs(dialogBox!.y + dialogBox!.height / 2 - (rowBox!.y + rowBox!.height / 2))
-  ).toBeLessThan(40);
-  await expect(
-    dialog.getByText("归档后可在「归档会话」中找回，确定要归档吗？")
-  ).toBeVisible();
-  await dialog.getByRole("button", { name: /^取消$/ }).click();
+  const dialog = page.getByRole("alertdialog", { name: "归档会话" });
+  const confirm = dialog.getByRole("button", { name: "归档", exact: true });
+  await expect(confirm).toBeVisible();
+  const confirmBox = (await confirm.boundingBox())!;
+  expect(Math.hypot(
+    confirmBox.x + confirmBox.width / 2 - (archiveBox!.x + archiveBox!.width / 2),
+    confirmBox.y + confirmBox.height / 2 - (archiveBox!.y + archiveBox!.height / 2),
+  )).toBeLessThan(72);
+  const dialogBox = (await dialog.boundingBox())!;
+  expect(dialogBox.x).toBeGreaterThanOrEqual(archiveBox!.x + archiveBox!.width);
+  expect(dialogBox.width).toBeLessThanOrEqual(240);
+  expect(dialogBox.height).toBeLessThanOrEqual(112);
+  await expect(dialog.getByText("可在「归档会话」中恢复。")).toBeVisible();
+  await dialog.getByRole("button", { name: "取消", exact: true }).click();
   await expect(row).toBeVisible();
+  await expect(archive).toBeFocused();
 
   await row.getByRole("button").first().hover();
-  await row.getByRole("button", { name: "归档会话", exact: true }).click();
-  await page.getByRole("alertdialog").getByRole("button", { name: /^归档$/ }).click();
+  await archive.click();
+  await confirm.click();
   await expect(row).toHaveCount(0);
 });
 
@@ -2136,11 +2136,74 @@ test("reasoning clicks and drags select the same stop just beyond the first midp
   await expect(slider).toHaveAttribute("aria-valuetext", "Min");
   await page.mouse.click(first.x + first.width / 2, y);
   await expect(slider).toHaveAttribute("aria-valuetext", "Off");
+  const fill = page.getByRole("group", { name: "推理等级" }).locator(".pragent-effort-rail-fill");
   await page.mouse.down();
+  await expect(fill).toHaveCSS("width", "0px");
   await page.mouse.move(x, y, { steps: 6 });
   await expect(slider).toHaveAttribute("aria-valuetext", "Min");
+  await page.mouse.move(first.x + first.width / 2, y);
+  await expect(slider).toHaveAttribute("aria-valuetext", "Off");
+  await expect(fill).toHaveCSS("width", "0px");
+  await page.mouse.move(x, y);
   await page.mouse.up();
   await expect(slider).toHaveAttribute("aria-valuetext", "Min");
+});
+
+test("reasoning thumb follows small moves even when the pointer leaves the track", async ({ page }) => {
+  await open(page, "scenario=session&theme=light");
+  await page.getByRole("button", { name: /Mock Sonnet/ }).click();
+  const effort = page.getByRole("group", { name: "推理等级" });
+  const slider = effort.getByRole("slider");
+  const thumb = effort.locator(".pragent-effort-thumb");
+  await expect(slider).toHaveAttribute("aria-valuetext", "Medium");
+  const before = await callCount(page, "agent_set_thinking");
+  const start = (await thumb.boundingBox())!;
+  const x = start.x + start.width / 2;
+  const y = start.y + start.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+
+  for (const [dx, dy] of [[12, -32], [20, 0]]) {
+    await page.mouse.move(x + dx, y + dy);
+    const box = (await thumb.boundingBox())!;
+    expect(Math.abs(box.x + box.width / 2 - (x + dx))).toBeLessThanOrEqual(1);
+    await expect(slider).toHaveAttribute("aria-valuetext", "Medium");
+  }
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await expect(effort).toBeHidden();
+  expect(await callCount(page, "agent_set_thinking")).toBe(before);
+});
+
+test("reasoning slider keeps the snapped tier while a single save is pending", async ({ page }) => {
+  await open(page, "scenario=session&theme=light");
+  const trigger = page.getByRole("button", { name: /Mock Sonnet/ });
+  await trigger.click();
+  const effort = page.getByRole("group", { name: "推理等级" });
+  const slider = effort.getByRole("slider");
+  const thumb = effort.locator(".pragent-effort-thumb");
+  const start = (await thumb.boundingBox())!;
+  const high = (await effort.getByRole("menuitemradio", { name: "High", exact: true }).boundingBox())!;
+  const stopX = high.x + high.width / 2;
+  const y = start.y + start.height / 2;
+  const before = await callCount(page, "agent_set_thinking");
+  const save = await holdNextIpcResponse(page, "agent_set_thinking");
+
+  await page.mouse.move(start.x + start.width / 2, y);
+  await page.mouse.down();
+  await page.mouse.move(stopX - 10, y, { steps: 4 });
+  await expect(slider).toHaveAttribute("aria-valuetext", "High");
+  expect(await callCount(page, "agent_set_thinking")).toBe(before);
+  await page.mouse.up();
+
+  await save.waitForCapture();
+  await expect(slider).toHaveAttribute("aria-valuetext", "High");
+  const snapped = (await thumb.boundingBox())!;
+  expect(Math.abs(snapped.x + snapped.width / 2 - stopX)).toBeLessThanOrEqual(1);
+  await expect(trigger).toContainText("High");
+  await save.release();
+  await expect(slider).toHaveAttribute("aria-valuetext", "High");
+  expect(await callCount(page, "agent_set_thinking")).toBe(before + 1);
 });
 
 test("the streaming thinking preview collapses smoothly instead of snapping", async ({ page }) => {
@@ -2421,31 +2484,45 @@ test("long workspace folds sessions past the newest five until the user expands 
 test("send flight lifts an undistorted copy and always hands off to the real bubble", async ({ page }) => {
   await open(page, "scenario=session&theme=dark");
   await composer(page).fill("把这条消息平滑地飞进对话里");
-  await composer(page).press("Enter");
 
-  // The flying card is the bubble's exact size (no non-uniform scale, so text never distorts).
-  const ghost = page.locator("[data-send-flight-ghost]");
-  await expect(ghost).toHaveCount(1, { timeout: 3_000 });
-  const ribbon = page.locator('[data-send-flight-ribbon="true"]');
-  await expect(ribbon).toHaveCount(1);
-  await expect(ribbon.locator("path").nth(1)).toHaveAttribute("d", / Q /);
-  expect(await page.locator("[data-send-flight-sheen]").count()).toBeGreaterThan(0);
-  // The optimistic turn is the one the card flies into; a persisted copy (if any) is separate.
-  const bubble = page.locator('[data-turn-id^="pending-"] [data-user-bubble]').last();
-  const ghostBox = await ghost.boundingBox();
-  const bubbleBox = await bubble.boundingBox();
-  expect(ghostBox).not.toBeNull();
-  expect(bubbleBox).not.toBeNull();
-  expect(Math.abs(ghostBox!.width - bubbleBox!.width)).toBeLessThanOrEqual(1);
-  expect(Math.abs(ghostBox!.height - bubbleBox!.height)).toBeLessThanOrEqual(1);
+  // Observe both phases before sending. Read the boxes in the same frame so the
+  // bubble's landing scale cannot affect the in-flight size comparison.
+  const bubbleSelector = '[data-turn-id^="pending-"] [data-user-bubble]';
+  const ringSelector = '[data-send-flight-ring="true"]';
+  const [flight, landing] = await Promise.all([
+    page.waitForFunction((selector) => {
+      const target = Array.from(document.querySelectorAll(selector)).at(-1);
+      const ghosts = document.querySelectorAll("[data-send-flight-ghost]");
+      const ribbons = document.querySelectorAll('[data-send-flight-ribbon="true"]');
+      const path = ribbons[0]?.querySelectorAll("path")[1]?.getAttribute("d");
+      if (!target || !ghosts[0] || !path) return null;
+      const ghostBox = ghosts[0].getBoundingClientRect();
+      const bubbleBox = target.getBoundingClientRect();
+      return {
+        ghosts: ghosts.length,
+        ribbons: ribbons.length,
+        sheen: ghosts[0].querySelectorAll("[data-send-flight-sheen]").length,
+        path,
+        widthDelta: Math.abs(ghostBox.width - bubbleBox.width),
+        heightDelta: Math.abs(ghostBox.height - bubbleBox.height),
+      };
+    }, bubbleSelector, { timeout: 3_000 }),
+    page.waitForFunction((selector) => document.querySelectorAll(selector).length, ringSelector, { timeout: 3_000 }),
+    composer(page).press("Enter"),
+  ]);
+  const sample = await flight.jsonValue();
+  expect(sample).toMatchObject({ ghosts: 1, ribbons: 1, path: expect.stringMatching(/ Q /) });
+  expect(sample!.sheen).toBeGreaterThan(0);
+  expect(sample!.widthDelta).toBeLessThanOrEqual(1);
+  expect(sample!.heightDelta).toBeLessThanOrEqual(1);
+  expect(await landing.jsonValue()).toBe(1);
 
-  // The landing ring blooms once and the guide, sheen and moving copy clean themselves up.
-  const ring = page.locator('[data-send-flight-ring="true"]');
-  await expect(ring).toHaveCount(1, { timeout: 3_000 });
-  await expect(ring).toHaveCount(0, { timeout: 3_000 });
-  await expect(ghost).toHaveCount(0, { timeout: 3_000 });
-  await expect(ribbon).toHaveCount(0);
+  // The guide, sheen, and moving copy clean themselves up and leave the actual message visible.
+  await expect(page.locator(ringSelector)).toHaveCount(0, { timeout: 3_000 });
+  await expect(page.locator("[data-send-flight-ghost]")).toHaveCount(0);
+  await expect(page.locator('[data-send-flight-ribbon="true"]')).toHaveCount(0);
   await expect(page.locator("[data-send-flight-sheen]")).toHaveCount(0);
+  const bubble = page.locator(bubbleSelector).last();
   await expect(bubble).toBeVisible();
   await expect(bubble).toHaveCSS("opacity", "1");
 });

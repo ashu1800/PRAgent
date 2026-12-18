@@ -685,29 +685,18 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
   background: var(--ui-bg-hover);
   color: var(--ui-text-primary);
 }
+.pragent-canvas-outline {
+  fill: var(--ui-bg-canvas);
+}
 .pragent-main-tab[data-active] {
   z-index: 1;
-  border-radius: var(--tab-curve) var(--tab-curve) 0 0;
   background: var(--ui-bg-canvas);
   color: var(--ui-text-primary);
   transition: none;
 }
-.pragent-main-tab[data-active]::before,
-.pragent-main-tab[data-active]::after {
-  content: "";
-  position: absolute;
-  bottom: 0;
-  width: var(--tab-curve);
-  height: var(--tab-curve);
-  background: radial-gradient(circle var(--tab-curve) at top left, transparent 94%, var(--ui-bg-canvas) 100%);
-  pointer-events: none;
-}
-.pragent-main-tab[data-active]::before {
-  right: 100%;
-}
-.pragent-main-tab[data-active]::after {
-  left: 100%;
-  transform: scaleX(-1);
+[data-canvas-tab-joined] .pragent-main-tab[data-active]:not([data-dragging]) {
+  border-radius: var(--tab-curve) var(--tab-curve) 0 0;
+  background: transparent;
 }
 .pragent-main-tab[data-dragging] {
   z-index: 2;
@@ -4286,6 +4275,88 @@ a.pragent-file-chip code.pragent-file-chip > svg {
 }
 .pragent-stepper { width: 200px; }
 .pragent-settings-stack { container: settings / inline-size; }
+
+/* 预览仅在缩略图内应用各套配色，界面本身仍使用当前主题。 */
+.pragent-theme-picker[data-side="above"] { --enter-y: 3px; }
+.pragent-theme-picker [role="menuitemradio"]:focus-visible {
+  outline: 2px solid var(--ui-accent-ink);
+  outline-offset: -2px;
+}
+.pragent-theme-preview {
+  position: relative;
+  display: block;
+  flex: none;
+  width: min(38%, 112px);
+  height: 48px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--ui-accent) 22%, var(--ui-border-strong));
+  border-radius: var(--ui-radius-pill);
+  background-color: var(--ui-bg-canvas);
+  background-image: radial-gradient(ellipse at 88% 90%, color-mix(in srgb, var(--pragent-prism-2) 23%, transparent), transparent 75%);
+  color: var(--ui-text-primary);
+}
+.pragent-theme-preview[data-palette="aurora"] {
+  background-image:
+    radial-gradient(ellipse at 66% 98%, color-mix(in srgb, var(--pragent-prism-3) 31%, transparent), transparent 66%),
+    radial-gradient(ellipse at 96% 64%, color-mix(in srgb, var(--pragent-prism-2) 25%, transparent), transparent 70%),
+    radial-gradient(ellipse at 92% 0%, color-mix(in srgb, var(--pragent-prism-1) 22%, transparent), transparent 66%);
+}
+.pragent-theme-preview[data-palette="claude"] {
+  --ui-font-prose: var(--ui-font-serif);
+  --ui-radius-pill: 8px;
+}
+.pragent-theme-preview-rail {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 16px;
+  border-right: 1px solid var(--ui-border-subtle);
+  background: var(--ui-bg-sidebar);
+}
+.pragent-theme-preview-rail::before,
+.pragent-theme-preview-rail::after {
+  position: absolute;
+  left: 4px;
+  content: "";
+}
+.pragent-theme-preview-rail::before {
+  top: 7px;
+  width: 6px;
+  height: 6px;
+  border-radius: 2px;
+  background: var(--ui-accent);
+}
+.pragent-theme-preview-rail::after {
+  top: 19px;
+  width: 7px;
+  height: 1px;
+  background: var(--ui-border-strong);
+  box-shadow: 0 4px var(--ui-border-strong), 0 8px var(--ui-border-strong);
+}
+.pragent-theme-preview-type {
+  position: absolute;
+  top: 6px;
+  left: 23px;
+  font: 500 18px/1 var(--ui-font-prose);
+}
+.pragent-theme-preview-code {
+  position: absolute;
+  bottom: 6px;
+  left: 22px;
+  width: 29px;
+  height: 10px;
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: 3px;
+  background: var(--ui-bg-code);
+}
+.pragent-theme-preview-code::after {
+  position: absolute;
+  inset: 3px 11px auto 3px;
+  height: 2px;
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--ui-accent) 60%, transparent);
+  content: "";
+}
+
 /* 保留每套预设的纸色、字形和代码底色，选中时同时给出形状提示。 */
 .pragent-preset-sample {
   display: grid;
@@ -6421,9 +6492,9 @@ html:not([data-palette]) .pragent-turn-nav-index,
   overflow-wrap: anywhere;
 }
 .pragent-dialog-card[data-compact] {
-  --dialog-inset: 14px;
+  --dialog-inset: 12px;
   position: fixed;
-  width: min(300px, 100vw - 16px);
+  width: min(232px, 100vw - 16px);
   max-height: calc(100dvh - 16px);
   border-radius: var(--ui-radius-popover);
 }
@@ -6494,8 +6565,9 @@ html:not([data-palette]) .pragent-turn-nav-index,
 }
 .pragent-dialog-card[data-destructive] .pragent-dialog-confirm { --confirm-tone: var(--ui-danger); }
 .pragent-dialog-confirm:enabled:hover { background: color-mix(in srgb, var(--confirm-tone) 76%, var(--ui-text-primary)); }
-.pragent-dialog-card[data-compact] .pragent-dialog-header { font-size: 14px; }
+.pragent-dialog-card[data-compact] .pragent-dialog-header { padding-top: 10px; font-size: 14px; line-height: 20px; }
 .pragent-dialog-card[data-compact] .pragent-dialog-body { margin-top: 4px; line-height: 20px; }
+.pragent-dialog-card[data-compact] .pragent-dialog-actions { justify-content: flex-start; padding-block: 10px; }
 .pragent-dialog-card[data-compact] .pragent-dialog-actions button { min-height: 30px; min-width: 58px; padding: 4px 12px; }
 
 /* AppDialog & Tooltip chrome per palette */
@@ -6620,7 +6692,7 @@ html:not([data-palette]) .pragent-turn-nav-index,
   border-color: color-mix(in srgb, var(--ui-accent) 55%, transparent);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--ui-accent) 18%, transparent);
 }
-[data-palette] .pragent-effort-box[data-dragging] :is(.pragent-effort-thumb, .pragent-effort-rail-fill, .pragent-effort-stop) {
+.pragent-effort-box[data-dragging] .pragent-effort-stop {
   transition: none;
 }
 [data-palette] .pragent-effort-rail {
@@ -6744,8 +6816,7 @@ html:not([data-palette]) .pragent-turn-nav-index,
   align-items: center;
   padding-left: 3px;
   border: 1px solid color-mix(in srgb, var(--ui-border-strong) 82%, transparent);
-  border-right: 0;
-  border-radius: 9999px 0 0 9999px;
+  border-radius: 17px var(--ui-radius) var(--ui-radius) 17px;
   background: var(--activity-tab-bg);
   color: var(--ui-text-secondary);
   box-shadow:
@@ -6934,6 +7005,17 @@ html:not([data-palette]) .pragent-turn-nav-index,
   border-color: color-mix(in srgb, var(--ui-accent) 36%, transparent);
   background: color-mix(in srgb, var(--ui-accent-subtle) 82%, var(--ui-bg-composer));
   color: var(--ui-accent-ink);
+}
+
+/* 渐隐留在正文内侧，不覆盖圆角，也不拦截滚动或点击。 */
+.pragent-chat-body[data-chat-scrolled]::after {
+  content: "";
+  position: absolute;
+  inset: 0 var(--ui-radius-canvas) auto;
+  z-index: 15;
+  height: 36px;
+  background: linear-gradient(to bottom, var(--ui-bg-canvas), transparent);
+  pointer-events: none;
 }
 
 /* 输入区和正文共用中线。先用限宽居中产生的余量，余量不足时只在有挂件的一侧补内距。 */

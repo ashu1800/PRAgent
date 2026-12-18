@@ -2,10 +2,27 @@ import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
 import { api } from "@/lib/tauri";
 import { translate } from "@/lib/i18n";
 import { appAlert } from "@/components/ui/AppDialog";
+import { resolveLocalFileAbsolutePath, resolveDownloadsDir, resolveDownloadsFolderRelativePath } from "@/lib/localFileLinks";
 import { useAppStore } from "@/stores/useAppStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { fileLineRange, parseFileHrefPath } from "@/lib/filePresentation";
-import { resolveDownloadsDir, resolveDownloadsFolderRelativePath } from "@/lib/localFileLinks";
+
+export async function openLocalFileInBrowserHref(href: string) {
+  const parsed = parseFileHrefPath(href);
+  const cwd = useWorkspaceStore.getState().cwd;
+  const downloadsDir = resolveDownloadsFolderRelativePath(href) ? await resolveDownloadsDir() : null;
+  const absolute = resolveLocalFileAbsolutePath(href, cwd, downloadsDir);
+  const locale = useAppStore.getState().locale;
+  if (!absolute) {
+    void appAlert({
+      title: translate(locale, "chat.fileLinkNoWorkspace", { path: parsed || href }),
+    });
+    return;
+  }
+  api.workspaceOpenFileInBrowser(absolute).catch(() => {
+    void appAlert({ title: translate(locale, "chat.fileOpenFailed", { path: parsed || href }) });
+  });
+}
 
 /** Opens a local file link in the Files preview, falling back to the Downloads alias or its folder. */
 export async function openLocalFileHref(href: string) {

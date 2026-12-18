@@ -736,11 +736,13 @@ describe("manifest provenance", () => {
 });
 
 describe("CI workflow guardrails", () => {
-  const ci = fs.readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
+  const ci = fs.readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8").replaceAll("\r\n", "\n");
 
-  it("no longer skips release commits based on the commit title", () => {
-    assert.doesNotMatch(ci, /head_commit\.message/);
-    assert.doesNotMatch(ci, /startsWith\(github\.event\.head_commit\.message, 'Release v'\)/);
+  it("skips both browser jobs on release pushes without disabling them on other events", () => {
+    for (const job of ["e2e", "windows-e2e-smoke"]) {
+      const section = ci.split(`\n  ${job}:\n`)[1]?.split(/\n  \S/, 1)[0] ?? "";
+      assert.match(section, /^    if: github\.event_name != 'push' \|\| !startsWith\(github\.event\.head_commit\.message, 'Release v'\)$/m);
+    }
   });
 
   it("is reusable and checks out the requested release ref", () => {

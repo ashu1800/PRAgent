@@ -36,7 +36,9 @@ function createFakeHost(options = {}) {
       timestampMs: entry.timestampMs,
       payload: entry.payload
     })),
-    pluginEntries: [],
+    pluginEntries: structuredClone(options.pluginEntries ?? []),
+    sessionEntriesCalls: 0,
+    rejectSessionEntries: options.rejectSessionEntries ?? false,
     settings: options.settings ? structuredClone(options.settings) : {},
     messages: options.messages ?? [],
     llmCalls: [],
@@ -80,6 +82,8 @@ function createFakeHost(options = {}) {
         if (sessionId !== state.sessionId) {
           throw new Error(`Session not loaded: ${sessionId}`);
         }
+        state.sessionEntriesCalls += 1;
+        if (state.rejectSessionEntries) throw new Error("session entries unavailable");
         return { entries: structuredClone(state.entries) };
       },
       pluginLog: async (sessionId) => {
@@ -202,11 +206,17 @@ function createFakeHost(options = {}) {
 
 function createTestRuntime(options = {}) {
   const { host, state } = createFakeHost(options);
-  const runtime = createRuntime(host, {
-    log: () => {},
-    warn: () => {},
-    error: () => {}
-  });
+  const runtime = createRuntime(
+    host,
+    {
+      log: () => {},
+      warn: () => {},
+      error: () => {}
+    },
+    options.hostCallTimeoutMs
+      ? { hostCallTimeoutMs: options.hostCallTimeoutMs }
+      : undefined
+  );
   return { runtime, host, state, ctx: { sessionId: state.sessionId } };
 }
 
@@ -462,6 +472,293 @@ test("reminder includes plan snapshot, open annotations and checkpoint hint", ()
   assert.ok(withNote.includes("<timeline_state>"));
   assert.ok(withNote.includes("openAnnotations"));
   assert.ok(withNote.includes("Address open discussions"));
+});
+
+test("UI getState uses the cached view without waiting for a session lock", async () => {
+  const { runtime } = createTestRuntime();
+  await callUi(runtime, "getState", { sessionId: "s1" });
+
+  let releaseLock;
+  let started;
+  const lockStarted = new Promise((resolve) => {
+    started = resolve;
+  });
+  const blockedCall = runtime.withSessionLock("s1", async () => {
+    started();
+    await new Promise((resolve) => {
+      releaseLock = resolve;
+    });
+  });
+  await lockStarted;
+
+  const response = await Promise.race([
+    callUi(runtime, "getState", { sessionId: "s1" }),
+    new Promise((resolve) => setTimeout(() => resolve("timed out"), 100))
+  ]);
+  releaseLock();
+  await blockedCall;
+  assert.notEqual(response, "timed out");
+  assert.equal(response.sessionId, "s1");
+});
+
+test("UI and tools read modern Timeline state without full session entries", async () => {
+  const createdAtMs = Date.now();
+  const tree = {
+    id: "tree-log",
+    title: "Stored Timeline",
+    description: "",
+    tasks: [
+      {
+        id: "leaf",
+        parent: null,
+        title: "Existing task",
+        status: "pending",
+        createdAt: createdAtMs,
+        updatedAt: createdAtMs
+      }
+    ],
+    createdAt: createdAtMs,
+    lastTaskUpdate: createdAtMs
+  };
+  const pluginEntries = [
+    {
+      entryId: "p0",
+      timestampMs: createdAtMs,
+      key: "legacy_migration",
+      data: { version: 1 }
+    },
+    {
+      entryId: "p1",
+      timestampMs: createdAtMs,
+      key: "timeline_tree_update",
+      data: { callId: "c1", tree }
+    }
+  ];
+
+  const { runtime, state } = createTestRuntime({ createdAtMs, pluginEntries });
+  const initial = await callUi(runtime, "getState", { sessionId: "s1" });
+  assert.equal(initial.view.trees[0].title, "Stored Timeline");
+  assert.equal(state.sessionEntriesCalls, 0);
+
+  const toolRuntime = createTestRuntime({ createdAtMs, pluginEntries });
+  const created = parsePayload(
+    await callTool(
+      toolRuntime.runtime,
+      "timeline_task_create",
+      { tasks: [{ id: "next", title: "Next task" }] },
+      { toolCallId: "c2" }
+    )
+  );
+  assert.equal(created.tree, "tree-log");
+  assert.equal(toolRuntime.state.sessionEntriesCalls, 0);
+});
+
+test("unmarked modern Timeline state records a safety marker before skipping session entries", async () => {
+  const createdAtMs = Date.now();
+  const tree = {
+    id: "tree-log",
+    title: "Stored Timeline",
+    description: "",
+    tasks: [],
+    createdAt: createdAtMs,
+    lastTaskUpdate: createdAtMs
+  };
+  const pluginEntries = [
+    {
+      entryId: "p1",
+      timestampMs: createdAtMs,
+      key: "timeline_tree_update",
+      data: { callId: "c1", tree }
+    }
+  ];
+
+  const first = createTestRuntime({ createdAtMs, pluginEntries });
+  const initial = await callUi(first.runtime, "getState", { sessionId: "s1" });
+  assert.equal(initial.view.trees[0].title, "Stored Timeline");
+  assert.equal(first.state.sessionEntriesCalls, 1);
+  assert.ok(
+    first.state.pluginEntries.some((entry) => entry.key === "legacy_migration")
+  );
+
+  const second = createTestRuntime({
+    createdAtMs,
+    pluginEntries: first.state.pluginEntries
+  });
+  const fresh = await callUi(second.runtime, "getState", { sessionId: "s1" });
+  assert.equal(fresh.view.trees[0].title, "Stored Timeline");
+  assert.equal(second.state.sessionEntriesCalls, 0);
+});
+
+test("plugin timeline events do not hide legacy entries without a migration marker", async () => {
+  const createdAtMs = Date.now();
+  const legacyTree = {
+    id: "tree-legacy",
+    title: "Legacy Plan",
+    description: "",
+    tasks: [],
+    createdAt: createdAtMs,
+    lastTaskUpdate: createdAtMs
+  };
+  const newTree = {
+    id: "tree-new",
+    title: "New Plan",
+    description: "",
+    tasks: [],
+    createdAt: createdAtMs,
+    lastTaskUpdate: createdAtMs
+  };
+  const entries = [
+    {
+      entryId: "l1",
+      timestampMs: createdAtMs,
+      payload: { type: "timeline_tree_update", callId: "old", tree: legacyTree }
+    }
+  ];
+  const pluginEntries = [
+    {
+      entryId: "p1",
+      timestampMs: createdAtMs + 1000,
+      key: "timeline_tree_update",
+      data: { callId: "new", tree: newTree }
+    }
+  ];
+
+  const first = createTestRuntime({ createdAtMs, entries, pluginEntries });
+  first.state.rejectSessionEntries = true;
+  const partial = await callUi(first.runtime, "getState", { sessionId: "s1" });
+  assert.equal(partial.view.trees[0].id, "tree-new");
+  assert.ok(!first.state.pluginEntries.some((entry) => entry.key === "legacy_migration"));
+
+  const second = createTestRuntime({ createdAtMs, entries, pluginEntries: first.state.pluginEntries });
+  const again = await callUi(second.runtime, "getState", { sessionId: "s1" });
+  assert.deepEqual(
+    again.view.trees.map((tree) => tree.id).sort(),
+    ["tree-legacy", "tree-new"]
+  );
+  assert.ok(second.state.sessionEntriesCalls > 0);
+  assert.ok(!second.state.pluginEntries.some((entry) => entry.key === "legacy_migration"));
+});
+
+test("UI getState falls back to session entries when the plugin log fails", async () => {
+  const createdAtMs = Date.now();
+  const tree = {
+    id: "tree-legacy",
+    title: "Legacy Plan",
+    description: "",
+    tasks: [],
+    createdAt: createdAtMs,
+    lastTaskUpdate: createdAtMs
+  };
+  const entries = [
+    {
+      entryId: "l1",
+      timestampMs: createdAtMs,
+      payload: { type: "timeline_tree_update", callId: "c1", tree }
+    }
+  ];
+  const { runtime, host } = createTestRuntime({ createdAtMs, entries });
+  host.session.pluginLog = async () => {
+    throw new Error("plugin log unavailable");
+  };
+
+  const res = await callUi(runtime, "getState", { sessionId: "s1" });
+  assert.equal(res.view.trees[0].id, "tree-legacy");
+});
+
+test("report checks are not cut off by the foreground host timeout", async () => {
+  const createdAtMs = Date.now() - 25 * 60_000;
+  const userAt = createdAtMs + 1000;
+  const assistantAt = createdAtMs + 2000;
+  const entries = [
+    {
+      entryId: "m1",
+      timestampMs: userAt,
+      payload: {
+        type: "message",
+        message: {
+          role: "user",
+          content: [{ type: "text", text: "Do the work" }],
+          timestamp: userAt
+        }
+      }
+    },
+    {
+      entryId: "m2",
+      timestampMs: assistantAt,
+      payload: {
+        type: "message",
+        message: {
+          role: "assistant",
+          content: [{ type: "toolCall", id: "call_1", name: "read", arguments: {} }],
+          timestamp: assistantAt
+        }
+      }
+    }
+  ];
+  const messages = entries.map((entry) => entry.payload.message);
+  const { runtime, host, state } = createTestRuntime({
+    createdAtMs,
+    entries,
+    messages,
+    hostCallTimeoutMs: 20
+  });
+  const readEntries = host.session.entries;
+  host.session.entries = async (sessionId) => {
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    return readEntries(sessionId);
+  };
+  const readMessages = host.session.messages;
+  host.session.messages = async (sessionId) => {
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    return readMessages(sessionId);
+  };
+
+  await runReportCycle(runtime);
+  assert.ok(state.sessionEntriesCalls > 0);
+  assert.equal(state.llmCalls.length, 1);
+  assert.ok(state.pluginEntries.some((entry) => entry.key === "timeline_report"));
+});
+
+test("report checks do not cache partial state when full session entries fail", async () => {
+  const createdAtMs = Date.now() - 25 * 60_000;
+  const { runtime, state } = createTestRuntime({
+    createdAtMs,
+    entries: [],
+    messages: [],
+    rejectSessionEntries: true
+  });
+
+  await runReportCycle(runtime);
+  assert.ok(state.sessionEntriesCalls > 0);
+  assert.equal(runtime.getCachedState("s1"), undefined);
+  assert.equal(state.pluginEntries.length, 0);
+});
+
+test("host callback timeouts release the session lock", async () => {
+  const { runtime, host } = createTestRuntime({ hostCallTimeoutMs: 20 });
+  let entriesCalls = 0;
+  host.session.entries = () => {
+    entriesCalls += 1;
+    return new Promise(() => {});
+  };
+
+  const timed = (promise) =>
+    Promise.race([
+      promise,
+      new Promise((resolve) => setTimeout(() => resolve("timed out"), 500))
+    ]);
+
+  const state = await timed(callUi(runtime, "getState", { sessionId: "s1" }));
+  assert.notEqual(state, "timed out");
+  assert.equal(state.view.trees.length, 0);
+  assert.equal(entriesCalls, 1);
+
+  const started = await timed(
+    callTool(runtime, "timeline_tree", { action: "start", title: "Recovered" }, { toolCallId: "c1" })
+  );
+  assert.notEqual(started, "timed out");
+  const payload = parsePayload(started);
+  assert.ok(payload.activeTree.startsWith("tree-"));
 });
 
 test("UI getState, annotate, controlTask, reply, priority, import, remove and focus", async () => {
@@ -913,6 +1210,7 @@ test("background report cycle produces model/no-activity reports, rollups and fa
       '```json\n{"progress":["Implemented the fix","Tests pass"],"uncertainties":["Needs review"],"userActions":[]}\n```'
   });
   await runReportCycle(runtime);
+  assert.ok(state.sessionEntriesCalls > 0);
   assert.equal(state.llmCalls.length, 1);
   assert.equal(state.llmCalls[0].params.purpose, "report");
   assert.equal(state.llmCalls[0].params.maxTokens, 4096);

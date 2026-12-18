@@ -58,6 +58,7 @@ import { Select } from "@/components/ui/Select";
 import { UserFileReferenceText } from "@/components/ui/UserFileReference";
 import { stripUserFileReferences } from "@/lib/userMessageLayout";
 import type { InstalledIde, SessionSearchFilters, SessionSearchHit, SessionSearchResult, SessionSummary } from "@/types/ipc";
+import { ThemePicker } from "./ThemePicker";
 
 interface LeftSidebarProps {
   forceExpanded?: boolean;
@@ -440,7 +441,7 @@ const SessionRow: React.FC<SessionRowProps> = memo(
     };
 
     const isRunningBadge = useSessionStore((s) => Boolean(s.activeRunSessionIds[sessionId]));
-    const plainLabel = stripUserFileReferences(label);
+    const tooltipLabel = stripUserFileReferences(label, "path");
 
     return (
       <div
@@ -452,7 +453,6 @@ const SessionRow: React.FC<SessionRowProps> = memo(
             ? "text-tx-primary font-medium"
             : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
         }`}
-        title={relTime ? `${plainLabel} · ${relTime}` : plainLabel}
       >
         {isActive && (
           <span
@@ -460,29 +460,30 @@ const SessionRow: React.FC<SessionRowProps> = memo(
             className="pragent-sidebar-indicator pointer-events-none absolute left-[4px] top-1/2 -translate-y-1/2"
           />
         )}
-        <button
-          type="button"
-          aria-current={isActive ? "page" : undefined}
-          onClick={() => onOpen(sessionPath)}
-          className="flex h-full min-w-0 flex-1 items-center gap-[5px] text-left cursor-pointer"
-        >
-          {isPinned && <Pin className="w-3.5 h-3.5 shrink-0 text-accent" strokeWidth={1.5} />}
-          {isolated && <GitBranch className="size-3.5 shrink-0 text-accent" role="img" aria-label={t("worktree.label")}><title>{cwd}</title></GitBranch>}
-          <SidebarSessionStatus sessionId={sessionId} />
-          <span className={`truncate min-w-0 flex-1 ${unread > 0 && !isActive ? "font-medium text-tx-primary" : ""}`}>
-            <UserFileReferenceText text={label} onOpenFile={isActive ? undefined : null} />
-          </span>
-          <span className="pragent-session-meta flex min-w-[48px] shrink-0 justify-end">
-            <SessionRowRightBadge sessionId={sessionId} unread={unread} relTime={relTime} menuOpen={menuOpen} />
-          </span>
-        </button>
+        <Tooltip content={relTime ? `${tooltipLabel} · ${relTime}` : tooltipLabel} disabled={menuOpen}>
+          <button
+            type="button"
+            aria-current={isActive ? "page" : undefined}
+            onClick={() => onOpen(sessionPath)}
+            className="flex h-full min-w-0 flex-1 items-center gap-[5px] text-left cursor-pointer"
+          >
+            {isPinned && <Pin className="w-3.5 h-3.5 shrink-0 text-accent" strokeWidth={1.5} />}
+            {isolated && <GitBranch className="size-3.5 shrink-0 text-accent" role="img" aria-label={t("worktree.label")}><title>{cwd}</title></GitBranch>}
+            <SidebarSessionStatus sessionId={sessionId} />
+            <span className={`truncate min-w-0 flex-1 ${unread > 0 && !isActive ? "font-medium text-tx-primary" : ""}`}>
+              <UserFileReferenceText text={label} onOpenFile={isActive ? undefined : null} showPathTooltip={false} />
+            </span>
+            <span className="pragent-session-meta flex min-w-[48px] shrink-0 justify-end">
+              <SessionRowRightBadge sessionId={sessionId} unread={unread} relTime={relTime} menuOpen={menuOpen} />
+            </span>
+          </button>
+        </Tooltip>
         <Tooltip content={t("sidebar.archiveSession")}>
           <button
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              const rowEl = e.currentTarget.closest<HTMLElement>("[data-session-row]");
-              onArchive(sessionId, (rowEl ?? e.currentTarget).getBoundingClientRect());
+              onArchive(sessionId, e.currentTarget.getBoundingClientRect());
             }}
             className="pragent-sidebar-action absolute right-[28px]"
             aria-label={t("sidebar.archiveSession")}
@@ -1975,6 +1976,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         )}
 
         <div className="flex items-center gap-0.5 shrink-0">
+          {!collapsed && <ThemePicker />}
           <Tooltip content={`${t("settings.theme")}: ${themeLabel}`}>
             <button
               type="button"

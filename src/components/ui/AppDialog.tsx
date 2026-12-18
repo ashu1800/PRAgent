@@ -54,20 +54,22 @@ const useAppDialogStore = create<AppDialogState>((set) => ({
 
 let nextDialogId = 1;
 
-// 用布局尺寸定位，避免入场时的缩放影响测量。右侧不足时优先放到触发点下方或上方。
-function positionConfirm(card: HTMLElement, rect: DOMRect) {
-  const gap = 8;
-  const width = card.offsetWidth;
+// 让确认按钮而非卡片中心对齐触发点，用布局尺寸避开入场动画的影响。
+function positionConfirm(card: HTMLElement, confirm: HTMLButtonElement, anchor: DOMRect) {
+  const gap = 6;
+  const margin = 8;
+  const maxLeft = window.innerWidth - card.offsetWidth - margin;
   const height = card.offsetHeight;
-  const maxLeft = window.innerWidth - width - gap;
-  const maxTop = window.innerHeight - height - gap;
-  const beside = rect.right + gap <= maxLeft;
-  const left = beside ? rect.right + gap : rect.right - width;
-  const top = beside
-    ? rect.top + (rect.height - height) / 2
-    : rect.bottom + gap <= maxTop ? rect.bottom + gap : rect.top - height - gap;
-  card.style.left = `${Math.max(gap, Math.min(left, maxLeft))}px`;
-  card.style.top = `${Math.max(gap, Math.min(top, maxTop))}px`;
+  const maxTop = window.innerHeight - height - margin;
+  let left = anchor.right + gap;
+  let top = anchor.top + anchor.height / 2 - (confirm.offsetTop + confirm.offsetHeight / 2);
+  if (left > maxLeft) {
+    left = anchor.left + anchor.width / 2 - (confirm.offsetLeft + confirm.offsetWidth / 2);
+    const above = anchor.top - height - gap;
+    top = above >= margin ? above : anchor.bottom + gap;
+  }
+  card.style.left = `${Math.max(margin, Math.min(left, maxLeft))}px`;
+  card.style.top = `${Math.max(margin, Math.min(top, maxTop))}px`;
 }
 
 export function appConfirm(options: {
@@ -146,7 +148,7 @@ export const AppDialogHost: React.FC = () => {
     const card = dialogRef.current!;
     const message = messageRef.current;
     const update = () => {
-      if (anchor) positionConfirm(card, anchor);
+      if (anchor) positionConfirm(card, confirmBtnRef.current!, anchor);
       if (message) message.tabIndex = message.scrollHeight > message.clientHeight ? 0 : -1;
     };
     update();
@@ -221,6 +223,17 @@ export const AppDialogHost: React.FC = () => {
   if (!active) return null;
 
   const compact = Boolean(anchor);
+  const cancelButton = active.kind !== "alert" && (
+    <button
+      ref={cancelBtnRef}
+      data-dialog-autofocus={destructive ? "true" : undefined}
+      type="button"
+      onClick={dismiss}
+      className="pragent-dialog-cancel"
+    >
+      {active.cancelLabel || t("common.cancel")}
+    </button>
+  );
   return (
     <div
       ref={overlayRef}
@@ -258,14 +271,16 @@ export const AppDialogHost: React.FC = () => {
             {destructive && <AlertTriangle aria-hidden="true" className="size-4 shrink-0 text-danger" />}
             <span>{active.title}</span>
           </h2>
-          <button
-            type="button"
-            aria-label={t("chat.dismiss")}
-            onClick={dismiss}
-            className="pragent-dismiss"
-          >
-            <X aria-hidden="true" size={15} />
-          </button>
+          {!compact && (
+            <button
+              type="button"
+              aria-label={t("chat.dismiss")}
+              onClick={dismiss}
+              className="pragent-dismiss"
+            >
+              <X aria-hidden="true" size={15} />
+            </button>
+          )}
         </div>
 
         <div className="pragent-dialog-body">
@@ -300,17 +315,7 @@ export const AppDialogHost: React.FC = () => {
         </div>
 
         <div className="pragent-dialog-actions">
-          {active.kind !== "alert" && (
-            <button
-              ref={cancelBtnRef}
-              data-dialog-autofocus={active.kind === "confirm" && active.destructive ? "true" : undefined}
-              type="button"
-              onClick={dismiss}
-              className="pragent-dialog-cancel"
-            >
-              {active.cancelLabel || t("common.cancel")}
-            </button>
-          )}
+          {!compact && cancelButton}
           <button
             ref={confirmBtnRef}
             type="button"
@@ -320,6 +325,7 @@ export const AppDialogHost: React.FC = () => {
           >
             {active.confirmLabel || t("common.confirm")}
           </button>
+          {compact && cancelButton}
         </div>
       </div>
     </div>

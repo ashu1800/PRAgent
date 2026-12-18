@@ -22,6 +22,14 @@ export interface AutocompleteItem {
   kind: "command" | "skill" | "prompt" | "file";
 }
 
+const COMMAND_PREVIEWS: Record<string, string> = {
+  "/timeline": "@plan.timeline.json [--continue] [--copy]",
+  "/logout": "[provider]",
+  "/purge": "[on|off|mode|status]",
+  "/code-review": "[low|medium|high|xhigh|max] [--fix] [--comment] [<pr#>|<branch>|<path>] [--max-findings <n>|all]",
+  "/skill:code-review": "[low|medium|high|xhigh|max] [--fix] [--comment] [<pr#>|<branch>|<path>] [--max-findings <n>|all]",
+};
+
 interface UseComposerAutocompleteOptions {
   setText: (value: string) => void;
   cwd: string;
@@ -44,11 +52,13 @@ export function useComposerAutocomplete({
   const text = useSessionStore(({ composerDraft }) =>
     composerDraft.startsWith("/") || /(?:^|\s)@(?!")/.test(composerDraft) ? composerDraft : ""
   );
+  const hasSlashTrigger = text.startsWith("/");
   const hasFileTrigger = text.includes("@");
   const [acItems, setAcItems] = useState<AutocompleteItem[]>([]);
   const [acIndex, setAcIndex] = useState(0);
   const [acTrigger, setAcTrigger] = useState<"slash" | "at" | null>(null);
   const [selectionTick, setSelectionTick] = useState(0);
+  const [editorFocused, setEditorFocused] = useState(false);
   const suppressSlashAcRef = useRef(false);
   const acItemRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const plugins = usePluginStore((s) => s.plugins);
@@ -60,20 +70,46 @@ export function useComposerAutocomplete({
 
   useEffect(() => {
     const editor = editorRef.current;
-    if (!editor || !hasFileTrigger) return;
+    if (!editor || (!hasFileTrigger && !hasSlashTrigger)) return;
     const doc = editor.ownerDocument;
+    setEditorFocused(doc.activeElement === editor);
     const onSelectionChange = () => {
       if (doc.activeElement === editor) {
         setSelectionTick((tick) => tick + 1);
       }
     };
+    const onFocus = () => setEditorFocused(true);
+    const onBlur = () => setEditorFocused(false);
     doc.addEventListener("selectionchange", onSelectionChange);
-    return () => doc.removeEventListener("selectionchange", onSelectionChange);
-  }, [editorRef, hasFileTrigger, cwd]);
+    editor.addEventListener("focus", onFocus);
+    editor.addEventListener("blur", onBlur);
+    return () => {
+      doc.removeEventListener("selectionchange", onSelectionChange);
+      editor.removeEventListener("focus", onFocus);
+      editor.removeEventListener("blur", onBlur);
+    };
+  }, [editorRef, hasFileTrigger, hasSlashTrigger, cwd]);
+
+  const editor = editorRef.current;
+  const range = editor && hasSlashTrigger ? getComposerRange(editor) : null;
+  const cursorEnd = editor && range && range.collapsed
+    ? getComposerOffsets(editor, range, text.length).end
+    : text.length;
+  const commandMatch = cursorEnd === text.length && !text.includes("\n")
+    ? /^(\/[^\s]+)( ?)$/.exec(text)
+    : null;
+  const command = commandMatch?.[1];
+  const preview = command === "/goal" ? `[pause|resume|complete|clear|edit] | <${t("cmd.goalArgument")}>`
+    : command === "/plan" ? `<${t("cmd.planArgument")}>|off`
+    : command === "/name" ? `<${t("cmd.nameArgument")}>`
+    : command ? COMMAND_PREVIEWS[command] : undefined;
+  const commandPreview = editorFocused && range?.collapsed && preview
+    ? `${commandMatch?.[2] ? "" : " "}${preview}`
+    : "";
 
   useEffect(() => {
     const editor = editorRef.current;
-    const range = editor && hasFileTrigger ? getComposerRange(editor) : null;
+    const range = editor && (hasFileTrigger || hasSlashTrigger) ? getComposerRange(editor) : null;
     const cursorEnd =
       editor && range && range.collapsed
         ? getComposerOffsets(editor, range, text.length).end
@@ -181,7 +217,7 @@ export function useComposerAutocomplete({
 
     setAcTrigger(null);
     setAcItems((items) => items.length === 0 ? items : []);
-  }, [text, hasFileTrigger, selectionTick, resources, cwd, editorRef, t, plugins]);
+  }, [text, hasFileTrigger, hasSlashTrigger, selectionTick, resources, cwd, editorRef, t, plugins]);
 
   useEffect(() => {
     if (acTrigger === "at" && acItemRefs.current[acIndex]) {
@@ -218,6 +254,7 @@ export function useComposerAutocomplete({
 
   return {
     acItems,
+    commandPreview,
     acIndex,
     setAcIndex,
     acTrigger,

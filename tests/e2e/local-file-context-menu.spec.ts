@@ -90,6 +90,50 @@ test("prose local file links expose the custom right-click menu and file actions
   await expect(htmlLink).not.toBeFocused();
 });
 
+test("Ctrl+click opens local HTML in the default browser and leaves other file links unchanged", async ({
+  page,
+}) => {
+  await page.goto("/?scenario=session&theme=light");
+  await sendPrompt(page);
+
+  const htmlLink = page.locator('a[data-local-file-link="docs/report.html"]');
+  const bareLink = page.locator('a[data-local-file-link="docs/theme.css"]');
+
+  await htmlLink.click({ modifiers: ["Control"] });
+  await expect
+    .poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.openedFile))
+    .toEqual({ action: "browser", path: String.raw`E:\demo\pragent-sample\docs\report.html` });
+  await expect(page.locator("#main-view-chat")).toBeVisible();
+
+  await htmlLink.click();
+  await expect(page.locator("#main-view-files")).toBeVisible();
+  await expect(page.getByTestId("files-preview-pane").locator(".pragent-wb-path")).toHaveAttribute(
+    "title",
+    "docs/report.html"
+  );
+
+  await page.keyboard.press("Control+Backslash");
+  await expect(page.locator("#main-view-chat")).toBeVisible();
+  await bareLink.click({ modifiers: ["Control"] });
+  await expect(page.locator("#main-view-files")).toBeVisible();
+  await expect(page.getByTestId("files-preview-pane").locator(".pragent-wb-path")).toHaveAttribute(
+    "title",
+    "docs/theme.css"
+  );
+  await expect
+    .poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.openedFile))
+    .toEqual({ action: "browser", path: String.raw`E:\demo\pragent-sample\docs\report.html` });
+
+  await page.keyboard.press("Control+Backslash");
+  await expect(page.locator("#main-view-chat")).toBeVisible();
+  const htmlChip = page.locator('button[data-local-file-link="docs/轻量报告.HTM"]');
+  await htmlChip.click({ modifiers: ["Control"] });
+  await expect
+    .poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.openedFile))
+    .toEqual({ action: "browser", path: String.raw`E:\demo\pragent-sample\docs\轻量报告.HTM` });
+  await expect(page.locator("#main-view-chat")).toBeVisible();
+});
+
 test("source file links skip the context menu and open the Files preview on left click", async ({
   page,
 }) => {

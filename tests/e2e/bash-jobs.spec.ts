@@ -43,6 +43,21 @@ test("chat pins one icon per live activity and opens only the selected details t
   await waitForRailCentered(page, rail);
   const iconBox = (await process.boundingBox())!;
   expect(iconBox.x + iconBox.width).toBeCloseTo(chatBox.x + chatBox.width, 0);
+  const tabStyle = await process.locator(".pragent-activity-tab").evaluate((el) => {
+    const style = getComputedStyle(el);
+    return {
+      topLeft: style.borderTopLeftRadius,
+      topRight: style.borderTopRightRadius,
+      bottomRight: style.borderBottomRightRadius,
+      bottomLeft: style.borderBottomLeftRadius,
+      borderRightWidth: style.borderRightWidth,
+    };
+  });
+  expect(parseFloat(tabStyle.topLeft)).toBe(17);
+  expect(parseFloat(tabStyle.bottomLeft)).toBe(17);
+  expect(parseFloat(tabStyle.topRight)).toBeGreaterThan(0);
+  expect(parseFloat(tabStyle.bottomRight)).toBeGreaterThan(0);
+  expect(tabStyle.borderRightWidth).toBe("1px");
   const railBox = (await rail.boundingBox())!;
   expect(railBox.y + railBox.height / 2).toBeCloseTo(chatBox.y + chatBox.height / 2, 0);
   await process.hover();

@@ -12,14 +12,9 @@ import { ContextTestTube } from "./ContextTestTube";
 import type { ThinkingOption } from "./ModelEffortSelector";
 import type { ContextStats, ResolvedModel, ThinkingLevel } from "@/types/ipc";
 
-function splitSpeedParts(tokPerSec: number): { value: string; unit: string } {
+function splitSpeedParts(tokPerSec: number, unit: string): { value: string; unit: string } {
   if (!Number.isFinite(tokPerSec) || tokPerSec <= 0) return { value: "—", unit: "" };
-  return { value: tokPerSec.toFixed(1), unit: "tok/s" };
-}
-
-function formatDetailedSpeed(tokPerSec: number): string {
-  if (!Number.isFinite(tokPerSec) || tokPerSec <= 0) return "—";
-  return `${tokPerSec.toFixed(1)} tok/s`;
+  return { value: tokPerSec.toFixed(1), unit };
 }
 
 function formatCacheCompact(pct: number): string {
@@ -214,8 +209,8 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
           : "var(--dsh-claude-context-ring-ok, var(--pragent-tube-liquid-bottom))";
 
     const breakdown = contextStats ? getContextBreakdown(contextStats) : null;
-    const speedParts = splitSpeedParts(metrics.recent20StreamTokPerSec);
-    const speedLabel = formatDetailedSpeed(metrics.recent20StreamTokPerSec);
+    const speedParts = splitSpeedParts(metrics.recent20StreamTokPerSec, t("stats.composer.speedUnit"));
+    const speedLabel = speedParts.unit ? `${speedParts.value} ${speedParts.unit}` : speedParts.value;
     const ttftParts = splitTtftParts(metrics.latestTtftMs, locale);
     const cacheTurnStr = formatCacheCompact(metrics.cachePct);
     const avgCacheRounded = Math.round(metrics.avgCachePct);
@@ -294,7 +289,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
             <span className="size-[2px] rounded-full bg-tx-muted/60" aria-hidden="true" />
             <span className="dsw-metric-speed inline-flex items-center gap-0.5 tabular-nums">
               <span className="font-mono font-semibold text-tx-primary">{speedParts.value}</span>
-              {speedParts.unit && <span className="text-tx-muted">{speedParts.unit}</span>}
+              {speedParts.unit && <span className="text-tx-muted">{" "}{speedParts.unit}</span>}
             </span>
           </>
         )}
@@ -511,7 +506,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
                       {speedParts.value}
                     </span>
                     {speedParts.unit && (
-                      <span className="text-[11px] text-tx-secondary">{speedParts.unit}</span>
+                      <span className="text-[11px] text-tx-secondary">{" "}{speedParts.unit}</span>
                     )}
                   </div>
                 </div>
@@ -545,38 +540,31 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
 
               {/* Replaced 5h/weekly quota area with "缓存与费用" session usage & spend */}
               <div className="mt-4 border-t border-bd-divider pt-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-baseline gap-1.5 min-w-0">
-                    <span className="text-[13px] font-semibold text-tx-primary">
-                      {t("stats.composer.cacheAndCost")}
-                    </span>
-                    {hasMetrics && (
-                      <span className="truncate font-mono text-[11px] text-tx-secondary tabular-nums">
-                        {t("stats.turnsStepsCompact", {
-                          turns: metrics.turns,
-                          steps: metrics.steps,
-                        })}
-                      </span>
-                    )}
-                  </div>
-                  <span className="shrink-0 rounded-full border-[0.5px] border-accent-border bg-accent-subtle px-2 py-[1px] font-mono text-[10px] font-medium text-accent-ink tabular-nums">
-                    {t("stats.composer.avgCache", {
-                      pct: formatCacheHitRate(metrics.avgCachePct),
-                    })}
+                <div className="flex min-w-0 items-baseline gap-1.5">
+                  <span className="shrink-0 text-[13px] font-semibold text-tx-primary">
+                    {t("stats.composer.cacheAndCost")}
                   </span>
+                  {hasMetrics && (
+                    <span className="truncate font-mono text-[11px] text-tx-secondary tabular-nums">
+                      {t("stats.turnsStepsCompact", {
+                        turns: metrics.turns,
+                        steps: metrics.steps,
+                      })}
+                    </span>
+                  )}
                 </div>
 
                 <div className="mt-2 grid grid-cols-2 gap-x-5 gap-y-1.5 text-[12px] text-tx-secondary @max-[460px]:grid-cols-1">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="truncate">{t("chat.usage.uncached")}</span>
+                    <span className="truncate">{t("stats.composer.inputTokens")}</span>
                     <span className="font-mono tabular-nums text-tx-primary">
                       {formatContextTokens(metrics.totalInput)}
                     </span>
                   </div>
                   <div className="flex items-center justify-between gap-2">
-                    <span className="truncate">{t("chat.usage.cacheRead")}</span>
-                    <span className="font-mono tabular-nums text-accent-ink">
-                      {formatContextTokens(metrics.totalCacheRead)}
+                    <span className="truncate">{t("stats.composer.avgCache")}</span>
+                    <span className="font-mono tabular-nums text-tx-primary">
+                      {formatCacheHitRate(metrics.avgCachePct)}%
                     </span>
                   </div>
                   {metrics.totalCacheWrite > 0 && (

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, ListTodo } from "lucide-react";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { usePluginStore } from "@/stores/usePluginStore";
@@ -6,6 +6,9 @@ import { BUILTIN_TIMELINE_PLUGIN_ID } from "@/lib/plugins";
 import { useI18n } from "@/lib/i18n";
 import { normalizeTodoText, summarizeTodoList, todoStatusI18nKey } from "@/lib/todoList";
 import { TodoChecklist } from "./TodoChecklist";
+
+const ALL_DONE_FADE_MS = 900;
+const ALL_DONE_HIDE_MS = 1250;
 
 /** Built-in read-only todoList bar shown above the composer while Timeline is disabled. */
 export const TodoDock: React.FC = () => {
@@ -21,9 +24,15 @@ export const TodoDock: React.FC = () => {
   );
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
+  const [fadingOut, setFadingOut] = useState(false);
+  const [hiddenSessionId, setHiddenSessionId] = useState<string | null>(null);
+  const sawIncompleteSessionRef = useRef<string | null>(null);
 
   useEffect(() => {
     setExpanded(false);
+    sawIncompleteSessionRef.current = null;
+    setFadingOut(false);
+    setHiddenSessionId(null);
   }, [sessionId]);
 
   const items = todos ?? [];
@@ -33,7 +42,40 @@ export const TodoDock: React.FC = () => {
 
   const summary = useMemo(() => summarizeTodoList(items), [items]);
 
-  if (timelinePluginEnabled || items.length === 0) return null;
+  useEffect(() => {
+    if (!sessionId) {
+      setFadingOut(false);
+      return;
+    }
+    if (!summary.allCompleted) {
+      sawIncompleteSessionRef.current = sessionId;
+      setFadingOut(false);
+      setHiddenSessionId((prev) => (prev === sessionId ? null : prev));
+      return;
+    }
+    // 打开已完成会话时不闪现完成态。
+    if (sawIncompleteSessionRef.current !== sessionId) {
+      setFadingOut(false);
+      setHiddenSessionId(sessionId);
+      return;
+    }
+    const fadeTimer = window.setTimeout(() => setFadingOut(true), ALL_DONE_FADE_MS);
+    const hideTimer = window.setTimeout(() => {
+      setFadingOut(false);
+      setExpanded(false);
+      setHiddenSessionId(sessionId);
+    }, ALL_DONE_HIDE_MS);
+    return () => {
+      window.clearTimeout(fadeTimer);
+      window.clearTimeout(hideTimer);
+    };
+  }, [sessionId, summary.allCompleted]);
+
+  const hiddenByCompletion =
+    summary.allCompleted &&
+    (hiddenSessionId === sessionId || sawIncompleteSessionRef.current !== sessionId);
+
+  if (timelinePluginEnabled || items.length === 0 || hiddenByCompletion) return null;
 
   const current = summary.current;
   const toggleLabel = t(expanded ? "todo.collapse" : "todo.expand");
@@ -43,8 +85,9 @@ export const TodoDock: React.FC = () => {
       data-todo-dock="true"
       data-todo-expanded={expanded ? "true" : "false"}
       data-todo-progress={`${summary.completed}/${summary.total}`}
+      data-fading={fadingOut ? "true" : undefined}
       aria-label={t("todo.title")}
-      className="min-w-0"
+      className={`min-w-0 transition-opacity duration-300 ${fadingOut ? "opacity-0 pointer-events-none" : "opacity-100"}`}
     >
       <div className="flex min-w-0 items-center gap-2 px-3 py-1.5 text-xs">
         <ListTodo

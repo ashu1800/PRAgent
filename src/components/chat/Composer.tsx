@@ -289,6 +289,7 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const {
     acItems,
+    commandPreview,
     acIndex,
     setAcIndex,
     acTrigger,
@@ -789,6 +790,7 @@ export const Composer: React.FC<ComposerProps> = ({
       editorRef={editorRef}
       disabled={isWorkspaceTrigger}
       expanded={editorExpanded}
+      commandPreview={commandPreview}
       ariaExpanded={acOpen || undefined}
       ariaControls={acOpen ? acListId : undefined}
       ariaActiveDescendant={acOpen && acItems[acIndex] ? acOptionId(acItems[acIndex].id) : undefined}
@@ -1141,7 +1143,7 @@ export const Composer: React.FC<ComposerProps> = ({
             <div ref={rightControlsRef} className="relative ml-auto flex max-w-full items-center gap-1.5 shrink-0">
               {(hasSession || cwd) && (
                 <ModelEffortSelector
-                  key={projectCwd || "__none__"}
+                  key={`${projectCwd ?? ""}:${sessionId ?? ""}`}
                   models={allModels}
                   selected={displayModelObj}
                   unlistedModelId={hasSelectedProvider ? activeModelId?.trim() || undefined : undefined}

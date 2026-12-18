@@ -216,7 +216,13 @@ test("compact confirmations and queued prompts keep their actions inside a short
   await expect(dialog).toBeVisible();
   await page.setViewportSize({ width: 360, height: 288 });
   await expect(dialog).toBeInViewport({ ratio: 1 });
-  await expect(dialog.getByRole("button", { name: "取消" })).toBeInViewport({ ratio: 1 });
+  const confirm = dialog.getByRole("button", { name: "确定", exact: true });
+  const cancel = dialog.getByRole("button", { name: "取消", exact: true });
+  await expect(confirm).toBeInViewport({ ratio: 1 });
+  await expect(cancel).toBeInViewport({ ratio: 1 });
+  await expect(confirm).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(cancel).toBeFocused();
   await page.keyboard.press("Shift+Tab");
   await page.keyboard.press("Shift+Tab");
   const message = dialog.locator("#app-dialog-message");

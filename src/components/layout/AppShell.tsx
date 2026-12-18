@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useEffect, useLayoutEffect, useState } from "react";
+import React, { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { DEFAULT_HOTKEYS, type HotkeyAction, useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useSessionStore } from "@/stores/useSessionStore";
@@ -9,6 +9,7 @@ import { filterScopedModels } from "@/lib/agentHelpers";
 import { TitleBar } from "./TitleBar";
 import { LeftSidebar } from "./LeftSidebar";
 import { MainViewHost } from "./MainViewHost";
+import { useCanvasOutline } from "./useCanvasOutline";
 import { SessionSettingsDialog } from "@/components/settings/SessionSettingsDialog";
 import { ChatView } from "@/components/chat/ChatView";
 import { useBackgroundJobCallbacks } from "@/hooks/useBackgroundJobCallbacks";
@@ -40,6 +41,9 @@ function matchesHotkey(e: KeyboardEvent, combo: string): boolean {
 
 export const AppShell: React.FC = () => {
   const [remoteWorkspace, setRemoteWorkspace] = useState<"ssh" | "wsl">();
+  const canvasRef = useRef<HTMLDivElement>(null);
+  const outlineRef = useRef<SVGPathElement>(null);
+  useCanvasOutline(canvasRef, outlineRef);
   // Detached background jobs call the model back from here, regardless of which
   // conversation is on screen (the run updates its own session and unread badge).
   useBackgroundJobCallbacks();
@@ -292,7 +296,10 @@ export const AppShell: React.FC = () => {
   const isHeroPhase = isEmptySession;
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-sidebar text-tx-primary">
+    <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-sidebar text-tx-primary">
+      <svg aria-hidden="true" className="pragent-canvas-outline pointer-events-none absolute inset-0 h-full w-full">
+        <path ref={outlineRef} strokeWidth={1} />
+      </svg>
       {/* Frameless Custom Titlebar (40px) */}
       <TitleBar />
       <SessionSettingsDialog />
@@ -332,7 +339,7 @@ export const AppShell: React.FC = () => {
 
         {/* Center Canvas: inset card floating on the app backdrop (gutter + rounded corners + hairline border) */}
         <div className="relative flex flex-1 min-w-0 flex-col p-2 pt-0">
-          <div className="relative flex flex-1 min-h-0 min-w-0 flex-col overflow-hidden rounded-tl-[var(--ui-radius-canvas)] rounded-b-[var(--ui-radius-canvas)] border border-t-0 border-bd-strong bg-canvas">
+          <div ref={canvasRef} className="pragent-main-canvas relative flex flex-1 min-h-0 min-w-0 flex-col overflow-hidden rounded-[var(--ui-radius-canvas)] border border-transparent">
             {/* 保留实际尺寸，避免隐藏时滚动锚点和输入框被重新测量为零。 */}
             <div
               id="main-view-chat"

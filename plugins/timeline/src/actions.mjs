@@ -122,6 +122,18 @@ function controlText(action) {
 
 async function getState(runtime, ctx, params) {
   const sessionId = resolveSessionId(ctx, params);
+  const cached = runtime.snapshotState(sessionId);
+  if (cached) {
+    const settings = await runtime.getSettings();
+    await runtime.publishState(sessionId);
+    return { sessionId, view: cached.view, settings };
+  }
+  const uiView = await runtime.getUiView(sessionId);
+  if (uiView) {
+    const settings = await runtime.getSettings();
+    await runtime.publishView(sessionId, uiView);
+    return { sessionId, view: uiView, settings };
+  }
   return runtime.withSessionLock(sessionId, async () => {
     const state = await runtime.ensureState(sessionId);
     const settings = await runtime.getSettings();

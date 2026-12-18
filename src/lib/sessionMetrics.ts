@@ -19,6 +19,7 @@ export interface SessionPanelMetrics {
 export interface ComposerSessionMetrics extends SessionPanelMetrics {
   assistantCalls: number;
   avgCachePct: number;
+  /** 会话累计输入，包含未缓存输入、缓存读取和缓存写入。 */
   totalInput: number;
   totalOutput: number;
   totalCacheRead: number;
@@ -111,11 +112,10 @@ export function summarizeComposerMetrics(
   let turns = 0;
   let steps = 0;
   let assistantCalls = 0;
-  let totalInput = 0;
+  let totalUncachedInput = 0;
   let totalOutput = 0;
   let totalCacheRead = 0;
   let totalCacheWrite = 0;
-  let totalTokens = 0;
   let totalCostUsd = 0;
   let latestCachePct = 0;
 
@@ -167,11 +167,10 @@ export function summarizeComposerMetrics(
     const usage = entry.message.usage;
     if (!usage) continue;
 
-    totalInput += usage.input;
+    totalUncachedInput += usage.input;
     totalOutput += usage.output;
     totalCacheRead += usage.cacheRead;
     totalCacheWrite += usage.cacheWrite;
-    totalTokens += usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
 
     latestInput = usage.input;
     latestOutput = usage.output;
@@ -221,7 +220,8 @@ export function summarizeComposerMetrics(
     }
   }
 
-  const avgCachePct = computeCacheHitRatePct(totalCacheRead, totalInput + totalCacheRead);
+  const totalInput = totalUncachedInput + totalCacheRead + totalCacheWrite;
+  const avgCachePct = computeCacheHitRatePct(totalCacheRead, totalUncachedInput + totalCacheRead);
   const totalChars = latestThinkingChars + latestBodyChars;
   const latestThinkingPct =
     totalChars > 0 ? Math.round((latestThinkingChars / totalChars) * 100) : 0;
@@ -230,7 +230,7 @@ export function summarizeComposerMetrics(
   return {
     turns,
     steps,
-    totalTokens,
+    totalTokens: totalInput + totalOutput,
     cachePct: latestCachePct,
     totalCostUsd,
     assistantCalls,

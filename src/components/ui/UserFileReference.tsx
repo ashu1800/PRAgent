@@ -1,5 +1,6 @@
 import React, { useMemo } from "react";
 import { FileTypeIcon } from "@/components/ui/FileTypeIcon";
+import { Tooltip } from "@/components/ui/Tooltip";
 import { getFileTypeTone } from "@/lib/filePresentation";
 import { openLocalFileHref } from "@/lib/openLocalFileLink";
 import { parseUserFileReferenceSegments, referencedFileName } from "@/lib/userMessageLayout";
@@ -34,17 +35,18 @@ export const UserFileReferenceText: React.FC<{
   text: string;
   /** `null` keeps the blue reference styling but lets clicks fall through to a surrounding row/tab. */
   onOpenFile?: ((path: string) => void) | null;
-}> = ({ text, onOpenFile }) => {
+  /** 外层标题提示已包含路径时，不再单独显示文件提示。 */
+  showPathTooltip?: boolean;
+}> = ({ text, onOpenFile, showPathTooltip = true }) => {
   const segments = useMemo(() => parseUserFileReferenceSegments(text), [text]);
   if (!segments.some((segment) => segment.type === "file")) return <>{text}</>;
   return (
     <>
-      {segments.map((segment, index) =>
-        segment.type === "file" ? (
+      {segments.map((segment, index) => {
+        if (segment.type === "text") return <React.Fragment key={index}>{segment.text}</React.Fragment>;
+        const chip = (
           <span
-            key={index}
             data-user-file-ref={segment.path}
-            title={segment.path}
             onClick={
               onOpenFile === null
                 ? undefined
@@ -60,10 +62,13 @@ export const UserFileReferenceText: React.FC<{
             <FileTypeIcon filename={segment.path} size={13} />
             <span>{segment.label}</span>
           </span>
+        );
+        return showPathTooltip ? (
+          <Tooltip key={index} content={segment.path}>{chip}</Tooltip>
         ) : (
-          <React.Fragment key={index}>{segment.text}</React.Fragment>
-        )
-      )}
+          <React.Fragment key={index}>{chip}</React.Fragment>
+        );
+      })}
     </>
   );
 };

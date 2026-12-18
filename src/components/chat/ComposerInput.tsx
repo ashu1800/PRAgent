@@ -26,6 +26,7 @@ interface ComposerInputProps {
   disabled: boolean;
   expanded?: boolean;
   placeholder: string;
+  commandPreview?: string;
   ariaExpanded?: boolean;
   ariaControls?: string;
   ariaActiveDescendant?: string;
@@ -39,6 +40,7 @@ export function ComposerInput({
   disabled,
   expanded = false,
   placeholder,
+  commandPreview = "",
   ariaExpanded,
   ariaControls,
   ariaActiveDescendant,
@@ -49,6 +51,7 @@ export function ComposerInput({
   const value = useSessionStore((s) => s.composerDraft);
   const wrapperRef = useRef<HTMLDivElement>(null);
   const [scrollFade, setScrollFade] = useState<ScrollFadeEdge>("none");
+  const [scrollOffset, setScrollOffset] = useState({ left: 0, top: 0 });
   const smoothCaretEnabled = useAppStore((s) => s.experience.smoothCaretEnabled);
   const { caret, measureCaret } = useSmoothCaret(editorRef, wrapperRef, smoothCaretEnabled && !disabled);
 
@@ -91,6 +94,18 @@ export function ComposerInput({
 
   return (
     <div ref={wrapperRef} className="relative w-full min-w-0 overflow-hidden">
+      {commandPreview && (
+        <div
+          data-testid="command-argument-preview"
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-0 z-10 min-h-[44px] overflow-hidden whitespace-pre-wrap wrap-anywhere py-px text-[14px] leading-[24px] ${expanded ? "max-h-[460px]" : "max-h-[280px]"}`}
+        >
+          <div style={{ transform: `translate(${-scrollOffset.left}px, ${-scrollOffset.top}px)` }}>
+            <span className="select-none text-transparent">{value}</span>
+            <span className="select-none text-tx-muted">{commandPreview}</span>
+          </div>
+        </div>
+      )}
       <div
         ref={editorRef}
         data-composer-input
@@ -108,7 +123,11 @@ export function ComposerInput({
         aria-disabled={disabled || undefined}
         contentEditable={!disabled}
         onInput={(event) => onChange(readComposerEditor(event.currentTarget))}
-        onScroll={syncScrollFade}
+        onScroll={(event) => {
+          syncScrollFade();
+          const { scrollLeft, scrollTop } = event.currentTarget;
+          setScrollOffset({ left: scrollLeft, top: scrollTop });
+        }}
         onKeyDown={onKeyDown}
         onPaste={onPaste}
         onCopy={copy}

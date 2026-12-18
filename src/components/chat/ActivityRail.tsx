@@ -198,7 +198,8 @@ export const ActivityRail = memo(function ActivityRail({ sessionId, running }: {
         items,
         tops: {},
         indices: {},
-        railTop: railEl.offsetTop,
+        // CSS 居中可以落在半像素，退场时不能沿用 offsetTop 的整数值。
+        railTop: parseFloat(getComputedStyle(railEl).top),
         scrollTop: groupEl.scrollTop,
       };
       items.forEach((item, itemIndex) => {
@@ -257,7 +258,7 @@ export const ActivityRail = memo(function ActivityRail({ sessionId, running }: {
       items,
       tops: {},
       indices: {},
-      railTop: railEl.offsetTop,
+      railTop: parseFloat(getComputedStyle(railEl).top),
       scrollTop: groupEl.scrollTop,
     };
     items.forEach((item, itemIndex) => {

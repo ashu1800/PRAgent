@@ -5,7 +5,8 @@
  * existing Tauri UiPreferences serialization.
  */
 
-export type PalettePreset = "aurora" | "claude" | "deepseek" | "forest" | "dusk" | "rose";
+export const PALETTE_PRESETS = ["aurora", "claude", "deepseek", "forest", "dusk", "rose"] as const;
+export type PalettePreset = typeof PALETTE_PRESETS[number];
 export type HomeLayoutMode = "classic" | "studio";
 export type ProcessLayoutMode = "column" | "flat";
 export type CollapseTimingMode = "immediate" | "next-input";
@@ -67,7 +68,7 @@ export const DEFAULT_EXPERIENCE_PREFS: ExperiencePrefs = {
 
 const STORAGE_KEY = "pragent-experience-prefs-v1";
 
-const VALID_PALETTES = new Set<PalettePreset>(["aurora", "claude", "deepseek", "forest", "dusk", "rose"]);
+const VALID_PALETTES = new Set<PalettePreset>(PALETTE_PRESETS);
 const VALID_HOME_LAYOUTS = new Set<HomeLayoutMode>(["classic", "studio"]);
 const VALID_PROCESS_LAYOUTS = new Set<ProcessLayoutMode>(["column", "flat"]);
 const VALID_COLLAPSE_TIMINGS = new Set<CollapseTimingMode>(["immediate", "next-input"]);

@@ -75,6 +75,27 @@ test("compact titlebar keeps the active tab, window controls and add menu reacha
   }
 });
 
+test("session titles show in-app tooltips on hover and keyboard focus", async ({ page }) => {
+  await page.clock.setFixedTime(new Date("2026-11-27T02:00:30Z"));
+  await page.goto("/?scenario=session&theme=light");
+  const row = page.locator("[data-session-row][data-active]");
+  const session = row.locator("button").first();
+  const tooltip = page.getByRole("tooltip");
+
+  await session.getByText("修复 formatDuration", { exact: true }).hover();
+  await expect(tooltip).toHaveText("修复 formatDuration · 刚刚");
+  await expect(session).toHaveAccessibleDescription("修复 formatDuration · 刚刚");
+  await expect(row).not.toHaveAttribute("title");
+  await page.mouse.move(0, 0);
+  await expect(tooltip).toHaveCount(0);
+
+  await page.getByRole("button", { name: "会话菜单", exact: true }).press("Tab");
+  await expect(page.getByRole("tab", { name: "修复 formatDuration", exact: true })).toBeFocused();
+  await expect(tooltip).toHaveText("修复 formatDuration");
+  await page.keyboard.press("Escape");
+  await expect(tooltip).toHaveCount(0);
+});
+
 test("title and recent session menus return keyboard focus one level at a time", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 290 });
   await page.goto("/?scenario=session");

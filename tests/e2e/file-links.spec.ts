@@ -46,10 +46,19 @@ test("quoted @file references render as blue clickable chips in message body and
   });
   expect(titleColor.actual).toBe(titleColor.expected);
 
+  const tooltip = page.getByRole("tooltip");
+  await titleChip.hover();
+  await expect(tooltip).toHaveText("请阅读 docs/开发需求.md 并制定开发方案。");
+  await expect(titleChip).not.toHaveAttribute("title");
+
   const sidebarRow = page.locator("[data-session-row]").filter({ hasText: "开发需求.md" }).first();
-  await expect(sidebarRow.locator('[data-user-file-ref="docs/开发需求.md"]')).toBeVisible();
+  const sidebarChip = sidebarRow.locator('[data-user-file-ref="docs/开发需求.md"]');
+  await expect(sidebarChip).toBeVisible();
   await expect(sidebarRow).not.toContainText("@");
-  expect(await sidebarRow.getAttribute("title")).not.toContain("@");
+  await sidebarChip.hover();
+  await expect(tooltip).toHaveText(/^请阅读 docs\/开发需求\.md 并制定开发方案。 · .+$/);
+  await expect(sidebarRow).not.toHaveAttribute("title");
+  await expect(sidebarChip).not.toHaveAttribute("title");
 
   await bodyChip.click();
   const files = page.locator("#main-view-files");
@@ -58,7 +67,7 @@ test("quoted @file references render as blue clickable chips in message body and
 
   await page.locator("#main-tab-chat").click();
   await expect(page.locator("#main-view-chat")).toBeVisible();
-  await sidebarRow.locator('[data-user-file-ref="docs/开发需求.md"]').click();
+  await sidebarChip.click();
   await expect(files).toBeVisible();
   await expect(page.getByTestId("files-preview-pane")).toContainText("docs/开发需求.md");
 

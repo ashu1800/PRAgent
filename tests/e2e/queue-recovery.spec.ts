@@ -103,6 +103,72 @@ test("interrupts the current run and immediately sends only the selected queued 
   ))).toEqual(["agent_abort", "agent_send_recovered"]);
 });
 
+test("steering input does not finish or collapse the current process until the run naturally ends", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  const composer = page.locator("[data-composer-input]");
+  await composer.fill("测试插队保持过程展开");
+  await composer.press("Enter");
+  await expect.poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.activeRuns)).toBe(1);
+  await expect(page.locator(".dsh-thinking-scroll")).toBeVisible();
+
+  await composer.fill("插队消息内容");
+  await composer.press("Enter");
+  const insertedMessage = page.locator("[data-user-bubble]").filter({ hasText: "插队消息内容" });
+  await expect(insertedMessage).toBeVisible();
+
+  const originalTurn = page.locator("[data-turn-id]").filter({ hasText: "测试插队保持过程展开" });
+  const process = originalTurn.locator(".pragent-task-toggle");
+  await expect(process).toHaveAttribute("aria-expanded", "true");
+  await expect.poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.activeRuns)).toBe(1);
+
+  await expect.poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.activeRuns)).toBe(0);
+  await expect(process).toHaveAttribute("aria-expanded", "false");
+});
+
+test("next-input collapses an expanded finished process when the next turn is sent", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      "pragent-experience-prefs-v1",
+      JSON.stringify({ collapseTiming: "next-input" })
+    );
+  });
+  await page.goto("/?scenario=session");
+  const composer = page.locator("[data-composer-input]");
+  await composer.fill("测试命令标题");
+  await composer.press("Enter");
+  await expect.poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.activeRuns)).toBe(1);
+  await expect.poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.activeRuns)).toBe(0);
+
+  const firstTurn = page.locator("[data-turn-id]").filter({ hasText: "测试命令标题" });
+  const process = firstTurn.locator(".pragent-task-toggle");
+  await expect(process).toBeVisible();
+  if ((await process.getAttribute("aria-expanded")) !== "true") await process.click();
+  await expect(process).toHaveAttribute("aria-expanded", "true");
+
+  await composer.fill("长思考第二轮验证");
+  await composer.press("Enter");
+  await expect.poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.activeRuns)).toBe(1);
+  await expect(process).toHaveAttribute("aria-expanded", "false", { timeout: 1_000 });
+  await expect.poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.activeRuns)).toBe(0);
+});
+
+test("finishing a run keeps a manually expanded older turn open", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  const olderTurn = page.locator('[data-turn-id="u1"]');
+  const process = olderTurn.locator(".pragent-task-toggle");
+  await expect(process).toHaveAttribute("aria-expanded", "false");
+
+  const composer = page.locator("[data-composer-input]");
+  await composer.fill("长思考验证手动展开");
+  await composer.press("Enter");
+  await expect.poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.activeRuns)).toBe(1);
+  await process.click();
+  await expect(process).toHaveAttribute("aria-expanded", "true");
+
+  await expect.poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.activeRuns)).toBe(0);
+  await expect(process).toHaveAttribute("aria-expanded", "true");
+});
+
 test("stopping an active run keeps both queue modes without adding conversation messages", async ({ page }) => {
   await page.goto("/?scenario=session");
   const composer = page.locator("[data-composer-input]");

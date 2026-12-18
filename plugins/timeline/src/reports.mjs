@@ -250,7 +250,7 @@ async function checkSessionReports(runtime, sessionId) {
     if (snapshotLoaded) return cachedSnapshot;
     snapshotLoaded = true;
     try {
-      const res = await runtime.host.session.messages(sessionId);
+      const res = await runtime.getSessionMessages(sessionId);
       const messages = Array.isArray(res?.messages) ? res.messages : [];
       let count = 0;
       for (const message of messages) {
@@ -279,7 +279,10 @@ async function checkSessionReports(runtime, sessionId) {
   // Level 0 report.
   let plan0 = null;
   await runtime.withSessionLock(sessionId, async () => {
-    const state = await runtime.ensureState(sessionId, { force: true });
+    const state = await runtime.ensureState(sessionId, {
+      force: true,
+      includeSession: true
+    });
     const now = Date.now();
     const createdAtMs = state.createdAtMs;
     const retry = retryMap.get(0);
