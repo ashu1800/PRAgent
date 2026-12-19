@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useAppStore } from "@/stores/useAppStore";
-import { useSessionStore } from "@/stores/useSessionStore";
+import { useSessionLive, useSessionStore } from "@/stores/useSessionStore";
 import { useSubagentStore } from "@/stores/useSubagentStore";
 import { useI18n } from "@/lib/i18n";
 import { useBashJobs } from "@/hooks/useBashJobs";
@@ -273,17 +273,22 @@ interface StickyRunningStatusProps {
   visible: boolean;
 }
 
-export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = ({ visible }) => {
+export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = React.memo(({ visible }) => {
   const { t } = useI18n();
   const palettePreset = useAppStore((s) => s.experience.palettePreset);
-  const parts = useSessionStore((s) => s.streaming?.parts);
-  const liveTools = useSessionStore((s) => s.liveTools);
-  const startedAt = useSessionStore((s) => s.streaming?.startedAt);
+  const activity = useSessionLive((s) => {
+    const parts = s.streaming?.parts;
+    const last = parts?.[parts.length - 1];
+    if (last?.type === "text" && last.text.trim()) return "generating";
+    return last?.type === "thinking" ? "thinking" : null;
+  }, visible);
+  const liveTools = useSessionLive((s) => s.liveTools, visible);
+  const startedAt = useSessionLive((s) => s.streaming?.startedAt, visible);
   const sessionId = useSessionStore((s) => s.current?.sessionId);
-  const waitingForModel = useSessionStore((s) => s.waitingForModel);
+  const waitingForModel = useSessionLive((s) => s.waitingForModel, visible);
   const isCompacting = useSessionStore((s) => s.isCompacting);
   const retryInfo = useSessionStore((s) => s.retryInfo);
-  const liveInlineBash = useSessionStore((s) => s.liveInlineBash);
+  const inlineBash = useSessionLive((s) => Boolean(s.liveInlineBash), visible);
   const pendingToolApproval = useSessionStore((s) => s.pendingToolApproval);
   const pendingPlanReview = useSessionStore((s) => s.pendingPlanReview);
   const pendingUserQuestion = useSessionStore((s) => s.pendingUserQuestion);
@@ -382,13 +387,8 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = ({ visibl
       return t("chat.status.runningTool", { target: runningTool.toolName });
     }
 
-    const lastPart = parts?.[parts.length - 1];
-    if (lastPart?.type === "text" && lastPart.text?.trim()) {
-      return t("chat.wait.generating");
-    }
-    if (lastPart?.type === "thinking") {
-      return t("chat.wait.thinking");
-    }
+    if (activity === "generating") return t("chat.wait.generating");
+    if (activity === "thinking") return t("chat.wait.thinking");
     // The turn is over but the run is intentionally parked until an async job (or a
     // subagent) reports back; say what we are waiting for instead of "working".
     if (runningJobCount > 0) {
@@ -398,7 +398,7 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = ({ visibl
       return t("chat.wait.subagents", { count: runningSubagents });
     }
     return t("chat.wait.running");
-  }, [activeLiveTool, parts, t, runningJobCount, runningSubagents]);
+  }, [activeLiveTool, activity, t, runningJobCount, runningSubagents]);
 
   /** The active write/edit call, used to surface live line counts next to its status phrase. */
   const liveFileTool = useMemo(
@@ -411,24 +411,16 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = ({ visibl
   );
 
   // Measure first token latency when response text appears.
-  const hasVisibleOutput = Boolean(
-    parts?.some(
-      (p) =>
-        (p.type === "text" && Boolean(p.text?.trim())) ||
-        (p.type === "thinking" && Boolean(p.thinking?.trim())) ||
-        p.type === "toolCall"
+  const hasVisibleOutput = useSessionLive((s) => Boolean(
+    s.streaming?.parts.some(
+      (p) => p?.type === "toolCall" || (p?.type === "text" && p.text.trim()) ||
+        (p?.type === "thinking" && p.thinking.trim())
     )
-  );
+  ), visible && waitingForModel);
 
   // A running tool is a sign of life too: while a tool executes, `streaming` is null, so
   // output-only detection would wrongly call a busy run "unresponsive".
-  const hasRunningTool = useMemo(
-    () =>
-      Object.values(liveTools).some(
-        (tool) => tool.status === "running" || tool.status === "streamingArgs"
-      ),
-    [liveTools]
-  );
+  const hasRunningTool = Boolean(activeLiveTool);
   const silentWait = isSilentModelWait({
     visible,
     waitingForModel,
@@ -437,7 +429,7 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = ({ visibl
     compacting: isCompacting,
     waitingOnBackgroundWork: runningJobCount > 0 || runningSubagents > 0,
     retrying: Boolean(retryInfo),
-    inlineBash: Boolean(liveInlineBash),
+    inlineBash,
     pendingApproval: Boolean(pendingToolApproval),
     pendingPlanReview: Boolean(pendingPlanReview),
     pendingQuestion: Boolean(pendingUserQuestion),
@@ -538,4 +530,4 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = ({ visibl
       </span>
     </div>
   );
-};
+});

@@ -6,7 +6,7 @@ import { useBashJobs } from "@/hooks/useBashJobs";
 import { bashCommandTitle } from "@/lib/agentHelpers";
 import { useI18n } from "@/lib/i18n";
 import { useAppStore } from "@/stores/useAppStore";
-import { useSessionStore } from "@/stores/useSessionStore";
+import { useSessionLive } from "@/stores/useSessionStore";
 import { useSubagentStore } from "@/stores/useSubagentStore";
 import type { SubagentInfo } from "@/types/ipc";
 
@@ -89,8 +89,9 @@ export const ActivityRail = memo(function ActivityRail({ sessionId, running }: {
   const visible = useAppStore((s) => s.activeMainView === "chat");
   const subagents = useSubagentStore((s) => s.subagentTrees[sessionId]?.subagents);
   const openInspector = useSubagentStore((s) => s.openSubagentInspector);
-  const liveTools = useSessionStore((s) => s.liveTools);
-  const inline = useSessionStore((s) => s.liveInlineBash);
+  const liveTools = useSessionLive((s) => s.liveTools);
+  const inlineCommand = useSessionLive((s) => s.liveInlineBash?.command);
+  const inlineStartedAt = useSessionLive((s) => s.liveInlineBash?.startedAt);
   const jobs = useBashJobs(sessionId, running);
   const [order, setOrder] = useState(() => new Map<string, number>());
   const [openId, setOpenId] = useState<string | null>(null);
@@ -134,8 +135,8 @@ export const ActivityRail = memo(function ActivityRail({ sessionId, running }: {
       status: "running",
     });
   }
-  if (inline) {
-    items.push({ id: "inline", name: inline.command, startedAt: inline.startedAt, status: "running" });
+  if (inlineCommand) {
+    items.push({ id: "inline", name: inlineCommand, startedAt: inlineStartedAt, status: "running" });
   }
   if (jobs) {
     for (const job of jobs.jobs) {

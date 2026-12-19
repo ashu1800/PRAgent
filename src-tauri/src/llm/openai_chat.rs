@@ -9,9 +9,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::error::{AppError, AppResult};
 use crate::llm::{
-    apply_inclusive_prompt_usage, fail_unless_stream, AgentMessage, AssistantContentPart,
-    LlmProvider, LlmRequest, LlmStreamEvent, StopReason, TokenUsage, ToolResultContentPart,
-    UserContentPart,
+    apply_inclusive_prompt_usage_partial, fail_unless_stream, is_retryable_stream_error,
+    sanitize_error_body, AgentMessage, AssistantContentPart, LlmProvider, LlmRequest,
+    LlmStreamEvent, StopReason, TokenUsage, ToolResultContentPart, UserContentPart,
 };
 
 pub struct OpenAiChatProvider {
@@ -73,7 +73,7 @@ impl LlmProvider for OpenAiChatProvider {
         };
         let _ = tx.send(LlmStreamEvent::Start);
 
-        let mut stream = response.bytes_stream().eventsource();
+        let mut stream = super::strip_leading_utf8_bom(response.bytes_stream()).eventsource();
         let mut usage = TokenUsage::default();
         let mut stop_reason = StopReason::Stop;
 
@@ -128,25 +128,16 @@ impl LlmProvider for OpenAiChatProvider {
             };
 
             if let Some(err_val) = val.get("error").filter(|v| !v.is_null()) {
-                let msg = err_val
-                    .get("message")
-                    .and_then(|v| v.as_str())
-                    .or_else(|| err_val.as_str())
-                    .unwrap_or("OpenAI-Compat stream error")
-                    .to_string();
-                let code = err_val.get("code").and_then(|v| v.as_str()).unwrap_or("");
-                let err_type = err_val.get("type").and_then(|v| v.as_str()).unwrap_or("");
-                let retryable = matches!(
-                    code,
-                    "rate_limit_exceeded" | "server_error" | "overloaded" | "timeout"
-                ) || matches!(
-                    err_type,
-                    "rate_limit_error"
-                        | "server_error"
-                        | "overloaded_error"
-                        | "timeout_error"
-                        | "api_error"
+                let msg = sanitize_error_body(
+                    err_val
+                        .get("message")
+                        .and_then(|v| v.as_str())
+                        .or_else(|| err_val.as_str())
+                        .unwrap_or("OpenAI-Compat stream error"),
                 );
+                let code = err_val.get("code");
+                let err_type = err_val.get("type").and_then(|v| v.as_str());
+                let retryable = is_retryable_stream_error(code, err_type);
                 let _ = tx.send(LlmStreamEvent::Error {
                     message: msg,
                     retryable,
@@ -156,18 +147,14 @@ impl LlmProvider for OpenAiChatProvider {
             }
 
             if let Some(u) = val.get("usage").filter(|u| !u.is_null()) {
-                let raw_prompt = u.get("prompt_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
-                let output = u
-                    .get("completion_tokens")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0);
+                let raw_prompt = u.get("prompt_tokens").and_then(|v| v.as_u64());
+                let output = u.get("completion_tokens").and_then(|v| v.as_u64());
                 let cached = u
                     .pointer("/prompt_tokens_details/cached_tokens")
                     .or_else(|| u.get("prompt_cache_hit_tokens"))
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0);
+                    .and_then(|v| v.as_u64());
                 let total = u.get("total_tokens").and_then(|v| v.as_u64());
-                apply_inclusive_prompt_usage(&mut usage, raw_prompt, output, cached, total);
+                apply_inclusive_prompt_usage_partial(&mut usage, raw_prompt, output, cached, total);
             }
 
             let Some(choice) = val.pointer("/choices/0") else {

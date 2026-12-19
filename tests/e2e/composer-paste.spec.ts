@@ -39,6 +39,21 @@ async function capturePrompts(page: Page) {
 const capturedPrompts = (page: Page) =>
   page.evaluate(() => (window as unknown as { __capturedPrompts?: string[] }).__capturedPrompts ?? []);
 
+test("a selection update after dismissing file completion does not reopen the same query", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  const editor = page.locator("[data-composer-input]");
+  const options = page.getByRole("listbox").getByRole("option");
+  await editor.fill("@format");
+  await expect(options).toHaveCount(2);
+  await page.locator("[data-chat-content]").dispatchEvent("pointerdown");
+  await expect(options).toHaveCount(0);
+  await page.evaluate(() => document.dispatchEvent(new Event("selectionchange")));
+  await page.waitForTimeout(250); // Wait past the file-search debounce, with the caret still in the editor.
+  await expect(options).toHaveCount(0);
+  await editor.fill("@src");
+  await expect(options).toHaveText("@src/lib/format.ts");
+});
+
 test("keyboard file completion in the middle preserves the suffix and sends the latest edits", async ({ page }) => {
   await page.goto("/?scenario=long");
   const input = page.locator("[data-composer-input]");

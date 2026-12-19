@@ -125,6 +125,7 @@ export function ComposerInput({
         onInput={(event) => onChange(readComposerEditor(event.currentTarget))}
         onScroll={(event) => {
           syncScrollFade();
+          if (!commandPreview) return;
           const { scrollLeft, scrollTop } = event.currentTarget;
           setScrollOffset({ left: scrollLeft, top: scrollTop });
         }}

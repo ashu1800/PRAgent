@@ -1126,26 +1126,27 @@ impl SessionManager {
                 for entry in path.iter().skip(c_idx + 1) {
                     push_entry_to_llm(&mut post, entry);
                 }
-                // Repair both halves with one shared call-id set so a kept ToolCall can
-                // still pair with its ToolResult after the boundary; the boundary index
-                // then stays exact even when orphan results are dropped.
-                llm_messages.extend(repair_unpaired_tool_calls(kept, &mut HashSet::new()));
-                post_compaction_msg_start = llm_messages.len();
+                // 合并修复 kept 与 post，避免 ToolCall 在 kept、真实 ToolResult 在 post 时
+                // 被误拆成“伪错误结果 + 重复真实结果”（严格提供商会返回 HTTP 400）。
+                let (repaired, repaired_post_start) = repair_unpaired_tool_calls_split(kept, post);
+                llm_messages.extend(repaired);
+                post_compaction_msg_start = 1 + repaired_post_start;
                 // 只看压缩当时的状态和修复配对后保留的结果，后续更新不得改写摘要前缀。
                 if let Some((idx, todos)) = todo_at_compaction {
-                    if !todo_result_visible(&path[idx + 1..c_idx], &llm_messages) {
+                    if !todo_result_visible(
+                        &path[idx + 1..c_idx],
+                        &llm_messages[..post_compaction_msg_start],
+                    ) {
                         compacted_todo_reminder = todo::format_current_todo_reminder(todos);
                     }
                 }
-                let mut seen = collect_tool_call_ids(&llm_messages);
-                llm_messages.extend(repair_unpaired_tool_calls(post, &mut seen));
             }
         } else {
             let mut all = Vec::new();
             for entry in &path {
                 push_entry_to_llm(&mut all, entry);
             }
-            llm_messages = repair_unpaired_tool_calls(all, &mut HashSet::new());
+            llm_messages = repair_unpaired_tool_calls(all);
         }
 
         // 清单更新先于工具结果落盘；两者之间中断或分支时，模型仍需要看到已保存的状态。
@@ -2016,7 +2017,7 @@ fn assistant_has_tool_call(payload: &SessionPayload, tool_call_id: &str) -> bool
 /// Returns the adjusted kept-start index for a compaction boundary that lands on a
 /// ToolResult. The matching ToolCall must be after the previous compaction boundary so
 /// summarized history is not pulled back into the live context.
-fn rewind_boundary_for_tool_pair(
+pub(super) fn rewind_boundary_for_tool_pair(
     path: &[&SessionLine],
     boundary_idx: usize,
     kept_start: usize,
@@ -2038,19 +2039,31 @@ fn rewind_boundary_for_tool_pair(
         .map_or(kept_start, |offset| segment_start + offset)
 }
 
-fn repair_unpaired_tool_calls(
-    messages: Vec<AgentMessage>,
-    seen_calls: &mut HashSet<String>,
-) -> Vec<AgentMessage> {
-    let mut out = Vec::with_capacity(messages.len());
-    let mut iter = messages.into_iter().peekable();
-    while let Some(msg) = iter.next() {
-        // Anthropic rejects a tool_result whose tool_use is missing (400). A ToolResult
-        // whose call id was never issued by an earlier ToolCall can never pair: drop it.
-        if let AgentMessage::ToolResult { tool_call_id, .. } = &msg {
-            if !seen_calls.contains(tool_call_id) {
-                continue;
-            }
+fn repair_unpaired_tool_calls(messages: Vec<AgentMessage>) -> Vec<AgentMessage> {
+    repair_unpaired_tool_calls_split(messages, Vec::new()).0
+}
+
+fn repair_unpaired_tool_calls_split(
+    kept: Vec<AgentMessage>,
+    post: Vec<AgentMessage>,
+) -> (Vec<AgentMessage>, usize) {
+    let total = kept.len() + post.len();
+    let mut out = Vec::with_capacity(total);
+    let mut post_start: Option<usize> = None;
+    let mut iter = kept
+        .into_iter()
+        .map(|m| (false, m))
+        .chain(post.into_iter().map(|m| (true, m)))
+        .peekable();
+
+    while let Some((is_post, msg)) = iter.next() {
+        // 协议要求 ToolResult 必须紧跟对应的 Assistant ToolCall；
+        // 任何孤立、错位或重复的 ToolResult 都会触发严格提供商 HTTP 400，直接丢弃。
+        if matches!(msg, AgentMessage::ToolResult { .. }) {
+            continue;
+        }
+        if is_post && post_start.is_none() {
+            post_start = Some(out.len());
         }
         let expected_calls: Vec<(String, String, i64)> = match &msg {
             AgentMessage::Assistant {
@@ -2059,7 +2072,6 @@ fn repair_unpaired_tool_calls(
                 .iter()
                 .filter_map(|p| match p {
                     crate::llm::AssistantContentPart::ToolCall { id, name, .. } => {
-                        seen_calls.insert(id.clone());
                         Some((id.clone(), name.clone(), *timestamp))
                     }
                     _ => None,
@@ -2071,12 +2083,23 @@ fn repair_unpaired_tool_calls(
         if expected_calls.is_empty() {
             continue;
         }
+        let expected_ids: HashSet<&str> = expected_calls
+            .iter()
+            .map(|(id, _, _)| id.as_str())
+            .collect();
         let mut seen_ids: HashSet<String> = HashSet::new();
-        while matches!(iter.peek(), Some(AgentMessage::ToolResult { .. })) {
-            let next_msg = iter.next().expect("peeked");
-            if let AgentMessage::ToolResult { tool_call_id, .. } = &next_msg {
-                seen_ids.insert(tool_call_id.clone());
-                seen_calls.insert(tool_call_id.clone());
+        while matches!(iter.peek(), Some((_, AgentMessage::ToolResult { .. }))) {
+            let (res_is_post, next_msg) = iter.next().expect("peeked");
+            let AgentMessage::ToolResult { tool_call_id, .. } = &next_msg else {
+                unreachable!()
+            };
+            if !expected_ids.contains(tool_call_id.as_str())
+                || !seen_ids.insert(tool_call_id.clone())
+            {
+                continue;
+            }
+            if res_is_post && post_start.is_none() {
+                post_start = Some(out.len());
             }
             out.push(next_msg);
         }
@@ -2095,24 +2118,8 @@ fn repair_unpaired_tool_calls(
             }
         }
     }
-    out
-}
-
-/// Tool-call ids issued anywhere in `messages`; used to pair kept ToolCalls with
-/// ToolResults that arrive after a compaction boundary.
-fn collect_tool_call_ids(messages: &[AgentMessage]) -> HashSet<String> {
-    messages
-        .iter()
-        .filter_map(|m| match m {
-            AgentMessage::Assistant { content, .. } => Some(content),
-            _ => None,
-        })
-        .flatten()
-        .filter_map(|p| match p {
-            crate::llm::AssistantContentPart::ToolCall { id, .. } => Some(id.clone()),
-            _ => None,
-        })
-        .collect()
+    let final_post_start = post_start.unwrap_or(out.len());
+    (out, final_post_start)
 }
 
 fn push_entry_to_llm(out: &mut Vec<AgentMessage>, entry: &SessionLine) {
@@ -2436,7 +2443,7 @@ mod tests {
             assistant(vec![tool_call("x")], None),
             tool_result("x"),
         ];
-        let out = repair_unpaired_tool_calls(msgs, &mut HashSet::new());
+        let out = repair_unpaired_tool_calls(msgs);
         let ids: Vec<&str> = out
             .iter()
             .filter_map(|m| match m {
@@ -2449,9 +2456,47 @@ mod tests {
     }
 
     #[test]
+    fn repair_split_pairs_cross_boundary_and_drops_duplicates_and_strays() {
+        // 跨压缩边界：ToolCall 在 kept，真实 ToolResult 在 post，必须配对且不生成伪错误。
+        let (repaired, post_start) = repair_unpaired_tool_calls_split(
+            vec![assistant(vec![tool_call("c1")], None)],
+            vec![
+                tool_result("c1"),
+                tool_result("c1"),
+                tool_result("foreign"),
+                user("after"),
+            ],
+        );
+        assert_eq!(repaired.len(), 3);
+        assert_eq!(post_start, 1);
+        assert!(matches!(
+            &repaired[1],
+            AgentMessage::ToolResult {
+                tool_call_id,
+                is_error: false,
+                ..
+            } if tool_call_id == "c1"
+        ));
+        assert!(matches!(&repaired[2], AgentMessage::User { .. }));
+
+        // 历史中后续错位出现的同 ID ToolResult 也必须丢弃。
+        let out = repair_unpaired_tool_calls(vec![
+            assistant(vec![tool_call("c2")], None),
+            tool_result("c2"),
+            user("mid"),
+            tool_result("c2"),
+        ]);
+        let res_count = out
+            .iter()
+            .filter(|m| matches!(m, AgentMessage::ToolResult { .. }))
+            .count();
+        assert_eq!(res_count, 1);
+    }
+
+    #[test]
     fn repair_synthesizes_missing_tool_result() {
         let msgs = vec![assistant(vec![tool_call("y")], None), user("next")];
-        let out = repair_unpaired_tool_calls(msgs, &mut HashSet::new());
+        let out = repair_unpaired_tool_calls(msgs);
         assert_eq!(out.len(), 3);
         assert!(matches!(
             &out[1],

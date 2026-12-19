@@ -360,8 +360,13 @@ impl McpServerConnection {
                     has_app_resource: app_resource_uri.is_some(),
                     app_resource_uri: if project { None } else { app_resource_uri },
                 });
-                if project && all.len() > 128 {
-                    return Err("Project MCP tool inventory exceeds the limit.".into());
+                let max_tools = if project { 128 } else { 2048 };
+                if all.len() > max_tools {
+                    return Err(if project {
+                        "Project MCP tool inventory exceeds the limit.".into()
+                    } else {
+                        "MCP tool inventory exceeds the safety limit.".into()
+                    });
                 }
             }
             cursor = result
@@ -371,8 +376,13 @@ impl McpServerConnection {
             if cursor.is_none() || !seen_cursors.insert(cursor.clone().unwrap_or_default()) {
                 break;
             }
-            if project && seen_cursors.len() >= 8 {
-                return Err("Project MCP tool inventory exceeds the pagination limit.".into());
+            let max_pages = if project { 8 } else { 64 };
+            if seen_cursors.len() >= max_pages {
+                return Err(if project {
+                    "Project MCP tool inventory exceeds the pagination limit.".into()
+                } else {
+                    "MCP tool inventory exceeds the pagination safety limit.".into()
+                });
             }
         }
         all.sort_by(|a, b| a.name.cmp(&b.name));
@@ -568,6 +578,22 @@ impl Drop for StdioClient {
     }
 }
 
+#[cfg(unix)]
+impl Drop for StdioClient {
+    fn drop(&mut self) {
+        // 清理整个进程组，防止 npx/sh/node 启动的孙进程成为永久孤儿。
+        if let Some(pid) = self._child.get_mut().id() {
+            if let Ok(pgid) = i32::try_from(pid) {
+                if pgid > 0 {
+                    unsafe {
+                        libc::kill(-pgid, libc::SIGKILL);
+                    }
+                }
+            }
+        }
+    }
+}
+
 impl StdioClient {
     fn spawn(config: &McpServerConfig, dirty: Arc<AtomicBool>) -> Result<Self, String> {
         let command = config
@@ -592,6 +618,10 @@ impl StdioClient {
         {
             const CREATE_NO_WINDOW: u32 = 0x08000000;
             cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        #[cfg(unix)]
+        {
+            cmd.process_group(0);
         }
         if let Some(cwd) = config
             .cwd
@@ -659,13 +689,19 @@ impl StdioClient {
             "params": params,
         });
         let line = format!("{payload}\n");
+        const STDIN_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
         {
             let mut stdin = self.stdin.lock().await;
-            if let Err(error) = stdin.write_all(line.as_bytes()).await {
-                return Err(format!("Failed to write to MCP server: {error}"));
+            match tokio::time::timeout(STDIN_WRITE_TIMEOUT, stdin.write_all(line.as_bytes())).await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => return Err(format!("Failed to write to MCP server: {error}")),
+                Err(_) => return Err("Timed out writing to MCP server stdin".to_string()),
             }
-            if let Err(error) = stdin.flush().await {
-                return Err(format!("Failed to flush MCP server stdin: {error}"));
+            match tokio::time::timeout(STDIN_WRITE_TIMEOUT, stdin.flush()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => return Err(format!("Failed to flush MCP server stdin: {error}")),
+                Err(_) => return Err("Timed out flushing MCP server stdin".to_string()),
             }
         }
         match tokio::time::timeout(REQUEST_TIMEOUT, rx).await {
@@ -676,6 +712,7 @@ impl StdioClient {
     }
 
     async fn notify(&self, method: &str, params: Value) -> Result<(), String> {
+        const STDIN_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
         let payload = json!({
             "jsonrpc": "2.0",
             "method": method,
@@ -683,14 +720,16 @@ impl StdioClient {
         });
         let line = format!("{payload}\n");
         let mut stdin = self.stdin.lock().await;
-        stdin
-            .write_all(line.as_bytes())
-            .await
-            .map_err(|error| format!("Failed to write to MCP server: {error}"))?;
-        stdin
-            .flush()
-            .await
-            .map_err(|error| format!("Failed to flush MCP server stdin: {error}"))
+        match tokio::time::timeout(STDIN_WRITE_TIMEOUT, stdin.write_all(line.as_bytes())).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => return Err(format!("Failed to write to MCP server: {error}")),
+            Err(_) => return Err("Timed out writing to MCP server stdin".to_string()),
+        }
+        match tokio::time::timeout(STDIN_WRITE_TIMEOUT, stdin.flush()).await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(error)) => Err(format!("Failed to flush MCP server stdin: {error}")),
+            Err(_) => Err("Timed out flushing MCP server stdin".to_string()),
+        }
     }
 }
 
@@ -875,18 +914,23 @@ impl HttpClient {
         {
             *self.session_id.write().await = Some(session_id.to_string());
         }
-        if bounded {
-            let mut body = Vec::new();
-            while let Some(chunk) = response
-                .chunk()
-                .await
-                .map_err(|_| "Could not read the MCP response.")?
-            {
-                if chunk.len() > resources::MAX_RESPONSE_BYTES.saturating_sub(body.len()) {
-                    return Err("MCP response exceeds the size limit.".into());
-                }
-                body.extend_from_slice(&chunk);
+        let max_bytes = if bounded {
+            resources::MAX_RESPONSE_BYTES
+        } else {
+            MAX_STDIO_FRAME_BYTES
+        };
+        let mut body = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| "Could not read the MCP response.")?
+        {
+            if chunk.len() > max_bytes.saturating_sub(body.len()) {
+                return Err("MCP response exceeds the size limit.".into());
             }
+            body.extend_from_slice(&chunk);
+        }
+        if bounded {
             if let Some(project) = &self.project {
                 project.check()?;
             }
@@ -894,8 +938,8 @@ impl HttpClient {
                 std::str::from_utf8(&body).map_err(|_| "Invalid text encoding in MCP response.")?;
             parse_http_response(body, id).map_err(|_| "Invalid or rejected MCP response.".into())
         } else {
-            let body = response.text().await.map_err(|error| error.to_string())?;
-            parse_http_response(&body, id)
+            let body = std::str::from_utf8(&body).map_err(|error| error.to_string())?;
+            parse_http_response(body, id)
         }
     }
 

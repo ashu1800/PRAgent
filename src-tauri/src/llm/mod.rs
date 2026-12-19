@@ -73,7 +73,142 @@ pub fn apply_inclusive_prompt_usage(
     usage.cache_read = cache_read;
     usage.input = total_prompt.saturating_sub(cache_read);
     usage.output = output;
-    usage.total_tokens = total_tokens.unwrap_or(total_prompt + output);
+    usage.total_tokens = total_tokens.unwrap_or(total_prompt.saturating_add(output));
+}
+
+/// 合并分片到达的用量帧：后到的缺失或 0 值字段不会覆盖此前已记录的非零计数。
+pub fn apply_inclusive_prompt_usage_partial(
+    usage: &mut TokenUsage,
+    total_prompt: Option<u64>,
+    output: Option<u64>,
+    cache_read: Option<u64>,
+    total_tokens: Option<u64>,
+) {
+    let prev_prompt = usage.input.saturating_add(usage.cache_read);
+    let next_cache = match cache_read {
+        Some(c) if c > 0 => c,
+        _ => usage.cache_read,
+    };
+    let next_prompt = match total_prompt {
+        Some(p) if p > 0 => p,
+        _ => prev_prompt,
+    };
+    usage.cache_read = next_cache;
+    usage.input = next_prompt.saturating_sub(next_cache);
+    if let Some(o) = output.filter(|&v| v > 0) {
+        usage.output = o;
+    }
+    if let Some(t) = total_tokens.filter(|&v| v > 0) {
+        usage.total_tokens = t;
+    } else if next_prompt > 0 || usage.output > 0 {
+        usage.total_tokens = next_prompt.saturating_add(usage.output);
+    }
+}
+
+/// 统一判定流内 SSE 错误是否可重试（兼容数字 HTTP code、字符串数字 code 以及 error.type）。
+pub fn is_retryable_stream_error(code: Option<&serde_json::Value>, err_type: Option<&str>) -> bool {
+    if let Some(c) = code {
+        if let Some(status) = c
+            .as_u64()
+            .or_else(|| c.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+        {
+            if let Ok(status_u16) = u16::try_from(status) {
+                if is_retryable_status(status_u16) {
+                    return true;
+                }
+            }
+        }
+        if matches!(
+            c.as_str().map(str::trim),
+            Some("rate_limit_exceeded" | "server_error" | "overloaded" | "timeout" | "api_error")
+        ) {
+            return true;
+        }
+    }
+    matches!(
+        err_type.map(str::trim),
+        Some(
+            "rate_limit_error"
+                | "server_error"
+                | "overloaded_error"
+                | "timeout_error"
+                | "api_error"
+        )
+    )
+}
+
+/// 剥离字节流最开头的 UTF-8 BOM（`0xEF 0xBB 0xBF`），避免 `eventsource-stream` 0.2.3
+/// 执行 `&string[1..]` 时触发 char-boundary panic。
+pub fn strip_leading_utf8_bom<S, B, E>(
+    stream: S,
+) -> impl futures::Stream<Item = Result<Vec<u8>, E>> + Send
+where
+    S: futures::Stream<Item = Result<B, E>> + Send + Unpin,
+    B: AsRef<[u8]> + Send,
+{
+    const BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
+    struct StripBom<S> {
+        inner: S,
+        prefix: Vec<u8>,
+        done: bool,
+    }
+    impl<S, B, E> futures::Stream for StripBom<S>
+    where
+        S: futures::Stream<Item = Result<B, E>> + Unpin,
+        B: AsRef<[u8]>,
+    {
+        type Item = Result<Vec<u8>, E>;
+        fn poll_next(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Self::Item>> {
+            use std::task::Poll;
+            loop {
+                match std::pin::Pin::new(&mut self.inner).poll_next(cx) {
+                    Poll::Pending => return Poll::Pending,
+                    Poll::Ready(None) => {
+                        if !self.done && !self.prefix.is_empty() {
+                            self.done = true;
+                            let bytes = std::mem::take(&mut self.prefix);
+                            return Poll::Ready(Some(Ok(bytes)));
+                        }
+                        self.done = true;
+                        return Poll::Ready(None);
+                    }
+                    Poll::Ready(Some(Err(e))) => return Poll::Ready(Some(Err(e))),
+                    Poll::Ready(Some(Ok(chunk))) => {
+                        let data = chunk.as_ref();
+                        if self.done {
+                            return Poll::Ready(Some(Ok(data.to_vec())));
+                        }
+                        if data.is_empty() {
+                            continue;
+                        }
+                        self.prefix.extend_from_slice(data);
+                        if self.prefix.len() < BOM.len() && BOM.starts_with(&self.prefix) {
+                            continue;
+                        }
+                        self.done = true;
+                        let out = if self.prefix.starts_with(&BOM) {
+                            self.prefix[BOM.len()..].to_vec()
+                        } else {
+                            std::mem::take(&mut self.prefix)
+                        };
+                        self.prefix.clear();
+                        if out.is_empty() {
+                            continue;
+                        }
+                        return Poll::Ready(Some(Ok(out)));
+                    }
+                }
+            }
+        }
+    }
+    StripBom {
+        inner: stream,
+        prefix: Vec::with_capacity(3),
+        done: false,
+    }
 }
 
 /// Detects provider errors caused by exceeding the model's context window so the runner
@@ -366,8 +501,14 @@ pub async fn fail_unless_stream(
         return None;
     }
     if let Err(content_type) = ensure_sse_content_type(&response) {
+        let body = sanitize_error_body(&response.text().await.unwrap_or_default());
+        let message = if body.trim().is_empty() {
+            format!("{label} returned non-SSE response (HTTP {status}, {content_type})")
+        } else {
+            format!("{label} returned non-SSE response (HTTP {status}, {content_type}): {body}")
+        };
         let _ = tx.send(LlmStreamEvent::Error {
-            message: format!("{label} returned non-SSE response (HTTP {status}, {content_type})"),
+            message,
             retryable: false,
             retry_after_ms: None,
         });
@@ -434,11 +575,35 @@ pub fn is_retryable_status(status: u16) -> bool {
 }
 
 pub fn parse_retry_after_ms(headers: &reqwest::header::HeaderMap) -> Option<u64> {
-    headers
-        .get(reqwest::header::RETRY_AFTER)
+    if let Some(ms) = headers
+        .get("retry-after-ms")
         .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .map(|secs| secs.saturating_mul(1000))
+        .and_then(|s| s.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite() && *v >= 0.0)
+    {
+        return Some(ms.ceil() as u64);
+    }
+    let raw = headers
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())?
+        .trim();
+    if let Ok(secs) = raw.parse::<u64>() {
+        return Some(secs.saturating_mul(1000));
+    }
+    if let Ok(secs) = raw.parse::<f64>() {
+        if secs.is_finite() && secs >= 0.0 {
+            let ms = secs * 1000.0;
+            return Some(if ms >= u64::MAX as f64 {
+                u64::MAX
+            } else {
+                ms.ceil() as u64
+            });
+        }
+    }
+    chrono::DateTime::parse_from_rfc2822(raw).ok().map(|dt| {
+        let diff_ms = dt.timestamp_millis() - chrono::Utc::now().timestamp_millis();
+        diff_ms.max(0) as u64
+    })
 }
 
 #[cfg(test)]
@@ -461,6 +626,95 @@ mod retry_after_tests {
         let mut headers = HeaderMap::new();
         headers.insert(RETRY_AFTER, HeaderValue::from_static("5"));
         assert_eq!(parse_retry_after_ms(&headers), Some(5000));
+    }
+
+    #[test]
+    fn supports_retry_after_ms_fractional_and_http_date() {
+        let mut headers = HeaderMap::new();
+        headers.insert("retry-after-ms", HeaderValue::from_static("250.2"));
+        assert_eq!(parse_retry_after_ms(&headers), Some(251));
+
+        let mut frac = HeaderMap::new();
+        frac.insert(RETRY_AFTER, HeaderValue::from_static("0.5"));
+        assert_eq!(parse_retry_after_ms(&frac), Some(500));
+
+        let mut date = HeaderMap::new();
+        let future = chrono::Utc::now() + chrono::Duration::seconds(5);
+        date.insert(
+            RETRY_AFTER,
+            HeaderValue::from_str(&future.to_rfc2822()).unwrap(),
+        );
+        let ms = parse_retry_after_ms(&date).expect("date retry-after");
+        assert!(ms > 0 && ms <= 6000);
+    }
+
+    #[test]
+    fn partial_usage_does_not_clobber_recorded_counts() {
+        let mut usage = super::TokenUsage::default();
+        super::apply_inclusive_prompt_usage_partial(
+            &mut usage,
+            Some(1000),
+            Some(50),
+            Some(400),
+            None,
+        );
+        assert_eq!(usage.input, 600);
+        assert_eq!(usage.cache_read, 400);
+        assert_eq!(usage.output, 50);
+        assert_eq!(usage.total_tokens, 1050);
+
+        super::apply_inclusive_prompt_usage_partial(&mut usage, None, Some(120), Some(0), None);
+        assert_eq!(usage.input, 600);
+        assert_eq!(usage.cache_read, 400);
+        assert_eq!(usage.output, 120);
+        assert_eq!(usage.total_tokens, 1120);
+    }
+
+    #[test]
+    fn stream_error_retryable_accepts_numeric_and_string_codes() {
+        assert!(super::is_retryable_stream_error(
+            Some(&serde_json::json!(429)),
+            None
+        ));
+        assert!(super::is_retryable_stream_error(
+            Some(&serde_json::json!("503")),
+            None
+        ));
+        assert!(super::is_retryable_stream_error(
+            None,
+            Some("rate_limit_error")
+        ));
+        assert!(!super::is_retryable_stream_error(
+            Some(&serde_json::json!(400)),
+            Some("invalid_request_error")
+        ));
+    }
+
+    #[tokio::test]
+    async fn strip_leading_utf8_bom_handles_single_and_split_chunks() {
+        use futures::StreamExt;
+        let single = futures::stream::iter(vec![Ok::<_, ()>(vec![
+            0xEF, 0xBB, 0xBF, b'd', b'a', b't', b'a',
+        ])]);
+        let collected: Vec<u8> = super::strip_leading_utf8_bom(single)
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .flat_map(|r| r.unwrap())
+            .collect();
+        assert_eq!(collected, b"data");
+
+        let split = futures::stream::iter(vec![
+            Ok::<_, ()>(vec![0xEF, 0xBB]),
+            Ok::<_, ()>(vec![0xBF, b'o', b'k']),
+        ]);
+        let collected: Vec<u8> = super::strip_leading_utf8_bom(split)
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .flat_map(|r| r.unwrap())
+            .collect();
+        assert_eq!(collected, b"ok");
     }
 }
 

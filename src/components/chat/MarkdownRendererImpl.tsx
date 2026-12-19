@@ -75,14 +75,14 @@ function useThrottledText(value: string, delayMs: number): string {
   const [text, setText] = useState(value);
   const lastUpdatedRef = useRef<number>(0);
   const latestValueRef = useRef(value);
-  const rafRef = useRef<number | null>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   latestValueRef.current = value;
 
   useEffect(() => {
     if (delayMs <= 0) {
-      if (rafRef.current !== null) {
-        cancelAnimationFrame(rafRef.current);
-        rafRef.current = null;
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
       }
       lastUpdatedRef.current = 0;
       setText(value);
@@ -91,34 +91,29 @@ function useThrottledText(value: string, delayMs: number): string {
     const now = typeof performance !== "undefined" ? performance.now() : Date.now();
     const elapsed = now - lastUpdatedRef.current;
     if (elapsed >= delayMs) {
-      if (rafRef.current !== null) {
-        cancelAnimationFrame(rafRef.current);
-        rafRef.current = null;
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
       }
       lastUpdatedRef.current = now;
       setText(value);
       return;
     }
-    if (rafRef.current === null && typeof requestAnimationFrame === "function") {
-      const wait = () => {
-        const ts = typeof performance !== "undefined" ? performance.now() : Date.now();
-        if (ts - lastUpdatedRef.current >= delayMs) {
-          rafRef.current = null;
-          lastUpdatedRef.current = ts;
-          setText(latestValueRef.current);
-          return;
-        }
-        rafRef.current = requestAnimationFrame(wait);
-      };
-      rafRef.current = requestAnimationFrame(wait);
+    if (timerRef.current === null) {
+      // 单次定时器替代空转 RAF 轮询，消除流式期间每秒 60 次无意义回调。
+      timerRef.current = setTimeout(() => {
+        timerRef.current = null;
+        lastUpdatedRef.current = typeof performance !== "undefined" ? performance.now() : Date.now();
+        setText(latestValueRef.current);
+      }, Math.max(0, Math.ceil(delayMs - elapsed)));
     }
   }, [value, delayMs]);
 
   useEffect(() => {
     return () => {
-      if (rafRef.current !== null) {
-        cancelAnimationFrame(rafRef.current);
-        rafRef.current = null;
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
       }
     };
   }, []);
@@ -401,7 +396,7 @@ SettledMarkdownChunk.displayName = "SettledMarkdownChunk";
 
 export const MarkdownRenderer: React.FC<MarkdownRendererProps> = memo(({ content, streaming = false, enableLocalFileMenu = false }) => {
   const pacedContent = useSmoothStreamText(content, streaming);
-  useEffect(() => ensureKatexCss(pacedContent), [pacedContent]);
+  const mathCheckedLenRef = useRef(0);
   // Tail-adaptive throttle: a long unsplit tail (ordered list, single paragraph, ref-links doc)
   // costs ~3ms per 1k chars to re-parse, so trade refresh rate for headroom instead of
   // dropping frames. 45ms unchanged up to 4k chars, then ramps to 120ms by ~20k.
@@ -409,6 +404,16 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = memo(({ content
     ? Math.min(120, Math.round((45 + Math.max(0, pacedContent.length - 4000) / 230) / 15) * 15)
     : 0;
   const renderedContent = useThrottledText(pacedContent, throttleMs);
+  useEffect(() => {
+    if (katexCssPromise) return;
+    // 仅扫描新增尾部切片（保留 16 字符重叠），避免流式无公式回复每帧从头全量跑正则。
+    const start =
+      renderedContent.length >= mathCheckedLenRef.current
+        ? Math.max(0, mathCheckedLenRef.current - 16)
+        : 0;
+    ensureKatexCss(renderedContent.slice(start));
+    mathCheckedLenRef.current = renderedContent.length;
+  }, [renderedContent]);
   const { settled, tail } = useMemo(
     () =>
       streaming
@@ -506,7 +511,7 @@ const InlineCodeChip: React.FC<{
   );
 };
 
-const TableScrollFrame: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+const TableScrollFrame: React.FC<{ children: React.ReactNode }> = memo(({ children }) => {
   const { t } = useI18n();
   const scrollerRef = useRef<HTMLDivElement>(null);
   const tableRef = useRef<HTMLTableElement>(null);
@@ -578,11 +583,11 @@ const TableScrollFrame: React.FC<{ children: React.ReactNode }> = ({ children })
       </div>
     </div>
   );
-};
+});
 
 const CODE_COLLAPSE_THRESHOLD = 36;
 
-const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => {
+const CodeBlock: React.FC<{ lang: string; code: string }> = memo(({ lang, code }) => {
   const resolvedTheme = useAppStore((s) => s.resolvedTheme);
   const palettePreset = useAppStore((s) => s.experience.palettePreset);
   const streaming = React.useContext(StreamingContext);
@@ -798,4 +803,4 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => 
       </div>
     </div>
   );
-};
+});

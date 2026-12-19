@@ -43,7 +43,8 @@ impl ProjectTrust {
         let root = workspace_root(cwd)?;
         let identity = directory_identity(&root)?;
         let revision = trust_revision(&root, &identity)?;
-        let denied = deny_path(paths, &root).exists();
+        // I/O 错误时 fail closed（视为已拒绝），避免权限故障等异常静默放行信任。
+        let denied = !matches!(deny_path(paths, &root).try_exists(), Ok(false));
         let grant = read_grant(paths, &root)
             .filter(|grant| grant.version == 1 && grant.root == root && identity == grant.identity);
         Ok(Self {

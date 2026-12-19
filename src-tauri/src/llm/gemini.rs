@@ -10,9 +10,9 @@ use tokio_util::sync::CancellationToken;
 use crate::config::settings::ThinkingLevel;
 use crate::error::{AppError, AppResult};
 use crate::llm::{
-    apply_inclusive_prompt_usage, fail_unless_stream, AgentMessage, AssistantContentPart,
-    LlmProvider, LlmRequest, LlmStreamEvent, StopReason, TokenUsage, ToolResultContentPart,
-    UserContentPart,
+    apply_inclusive_prompt_usage_partial, fail_unless_stream, is_retryable_status,
+    sanitize_error_body, AgentMessage, AssistantContentPart, LlmProvider, LlmRequest,
+    LlmStreamEvent, StopReason, TokenUsage, ToolResultContentPart, UserContentPart,
 };
 
 pub struct GeminiProvider {
@@ -91,7 +91,7 @@ impl LlmProvider for GeminiProvider {
         };
         let _ = tx.send(LlmStreamEvent::Start);
 
-        let mut stream = response.bytes_stream().eventsource();
+        let mut stream = super::strip_leading_utf8_bom(response.bytes_stream()).eventsource();
         let mut usage = TokenUsage::default();
         let mut stop_reason = StopReason::Stop;
         let mut next_idx: usize = 0;
@@ -133,11 +133,12 @@ impl LlmProvider for GeminiProvider {
             };
 
             if let Some(err_val) = val.get("error").filter(|v| !v.is_null()) {
-                let msg = err_val
-                    .get("message")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("Gemini stream error")
-                    .to_string();
+                let msg = sanitize_error_body(
+                    err_val
+                        .get("message")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Gemini stream error"),
+                );
                 // Some proxies send `code` as a numeric string (e.g. "429").
                 let code = err_val
                     .get("code")
@@ -148,31 +149,30 @@ impl LlmProvider for GeminiProvider {
                     .unwrap_or(0);
                 let status_retryable = matches!(
                     err_val.get("status").and_then(|v| v.as_str()),
-                    Some("RESOURCE_EXHAUSTED" | "UNAVAILABLE" | "INTERNAL")
+                    Some("RESOURCE_EXHAUSTED" | "UNAVAILABLE" | "INTERNAL" | "DEADLINE_EXCEEDED")
                 );
                 let _ = tx.send(LlmStreamEvent::Error {
                     message: msg,
-                    retryable: status_retryable || code == 429 || (500..=599).contains(&code),
+                    retryable: status_retryable
+                        || u16::try_from(code).is_ok_and(is_retryable_status),
                     retry_after_ms: None,
                 });
                 return Ok(());
             }
 
             if let Some(u) = val.get("usageMetadata") {
-                let raw_prompt = u
-                    .get("promptTokenCount")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0);
-                let output = u
-                    .get("candidatesTokenCount")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0);
-                let cached = u
-                    .get("cachedContentTokenCount")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0);
+                let raw_prompt = u.get("promptTokenCount").and_then(|v| v.as_u64());
+                let candidates = u.get("candidatesTokenCount").and_then(|v| v.as_u64());
+                let thoughts = u.get("thoughtsTokenCount").and_then(|v| v.as_u64());
+                let output = match (candidates, thoughts) {
+                    (Some(c), Some(t)) => Some(c.saturating_add(t)),
+                    (Some(c), None) => Some(c),
+                    (None, Some(t)) => Some(t),
+                    (None, None) => None,
+                };
+                let cached = u.get("cachedContentTokenCount").and_then(|v| v.as_u64());
                 let total = u.get("totalTokenCount").and_then(|v| v.as_u64());
-                apply_inclusive_prompt_usage(&mut usage, raw_prompt, output, cached, total);
+                apply_inclusive_prompt_usage_partial(&mut usage, raw_prompt, output, cached, total);
             }
 
             if let Some(parts) = val
@@ -184,22 +184,18 @@ impl LlmProvider for GeminiProvider {
                         .get("thought")
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false);
-                    if let Some(sig) = part.get("thoughtSignature").and_then(|v| v.as_str()) {
-                        // Record thoughtSignature without concatenating duplicate opaque signatures
-                        if (last_thought_sig.is_none() || is_thought)
-                            && last_thought_sig.as_deref() != Some(sig)
+                    if let Some(sig) = part
+                        .get("thoughtSignature")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                    {
+                        // 仅暂存最新的非空签名，避免 runner 将多段不透明签名拼接成非法 token；
+                        // 同时兼容 functionCall part 携带的新 thoughtSignature。
+                        if is_thought
+                            || part.get("functionCall").is_some()
+                            || last_thought_sig.is_none()
                         {
                             last_thought_sig = Some(sig.to_string());
-                            let idx = *thinking_idx.get_or_insert_with(|| {
-                                let i = next_idx;
-                                next_idx += 1;
-                                let _ = tx.send(LlmStreamEvent::ThinkingStart { content_index: i });
-                                i
-                            });
-                            let _ = tx.send(LlmStreamEvent::ThinkingSignature {
-                                content_index: idx,
-                                signature: sig.to_string(),
-                            });
                         }
                     }
                     if let Some(text) = part.get("text").and_then(|v| v.as_str()) {
@@ -279,29 +275,51 @@ impl LlmProvider for GeminiProvider {
                             }
                         });
 
-                        if let Some(args) = fc.get("args") {
-                            pending.args_json =
+                        let replaced_by_args = if let Some(args) = fc.get("args") {
+                            let serialized =
                                 serde_json::to_string(args).unwrap_or_else(|_| "{}".to_string());
-                        }
-                        if let Some(partials) = fc.get("partialArgs").and_then(|v| v.as_array()) {
-                            for partial in partials {
-                                if let Some(s) = partial.as_str() {
-                                    pending.args_json.push_str(s);
-                                } else {
-                                    pending.args_json.push_str(
-                                        &serde_json::to_string(partial).unwrap_or_default(),
-                                    );
+                            if pending.sent_len > 0 {
+                                // args 覆盖 partialArgs 时不能用旧 sent_len 做字节切片，防止 UTF-8 panic 或 JSON 损坏。
+                                let emitted_prefix = &pending.args_json[..pending.sent_len];
+                                if let Some(tail) = serialized.strip_prefix(emitted_prefix) {
+                                    if !tail.is_empty() {
+                                        let _ = tx.send(LlmStreamEvent::ToolCallArgsDelta {
+                                            content_index: pending.content_index,
+                                            partial_json: tail.to_string(),
+                                        });
+                                    }
+                                    pending.args_json = serialized;
+                                    pending.sent_len = pending.args_json.len();
+                                }
+                                true
+                            } else {
+                                pending.args_json = serialized;
+                                false
+                            }
+                        } else {
+                            false
+                        };
+                        if !replaced_by_args {
+                            if let Some(partials) = fc.get("partialArgs").and_then(|v| v.as_array())
+                            {
+                                for partial in partials {
+                                    if let Some(s) = partial.as_str() {
+                                        pending.args_json.push_str(s);
+                                    } else {
+                                        pending.args_json.push_str(
+                                            &serde_json::to_string(partial).unwrap_or_default(),
+                                        );
+                                    }
                                 }
                             }
-                        }
-
-                        if pending.sent_len < pending.args_json.len() {
-                            let delta = pending.args_json[pending.sent_len..].to_string();
-                            pending.sent_len = pending.args_json.len();
-                            let _ = tx.send(LlmStreamEvent::ToolCallArgsDelta {
-                                content_index: pending.content_index,
-                                partial_json: delta,
-                            });
+                            if pending.sent_len < pending.args_json.len() {
+                                let delta = pending.args_json[pending.sent_len..].to_string();
+                                pending.sent_len = pending.args_json.len();
+                                let _ = tx.send(LlmStreamEvent::ToolCallArgsDelta {
+                                    content_index: pending.content_index,
+                                    partial_json: delta,
+                                });
+                            }
                         }
 
                         if will_continue {
@@ -348,6 +366,18 @@ impl LlmProvider for GeminiProvider {
             return Ok(());
         }
 
+        if let Some(sig) = last_thought_sig {
+            let idx = *thinking_idx.get_or_insert_with(|| {
+                let i = next_idx;
+                next_idx += 1;
+                let _ = tx.send(LlmStreamEvent::ThinkingStart { content_index: i });
+                i
+            });
+            let _ = tx.send(LlmStreamEvent::ThinkingSignature {
+                content_index: idx,
+                signature: sig,
+            });
+        }
         if usage.total_tokens > 0 || usage.input > 0 || usage.output > 0 || usage.cache_read > 0 {
             let _ = tx.send(LlmStreamEvent::Usage(usage));
         }
@@ -411,11 +441,16 @@ fn build_gemini_body(req: &LlmRequest) -> Value {
                             arguments,
                         } => {
                             call_id_to_name.insert(id.clone(), name.clone());
+                            let safe_args = if arguments.is_object() {
+                                arguments.clone()
+                            } else {
+                                json!({})
+                            };
                             let mut obj = json!({
                                 "functionCall": {
                                     "id": id,
                                     "name": name,
-                                    "args": arguments
+                                    "args": safe_args
                                 }
                             });
                             if let Some(sig) = pending_sig.take() {

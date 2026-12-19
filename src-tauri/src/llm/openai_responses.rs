@@ -10,9 +10,9 @@ use tokio_util::sync::CancellationToken;
 use crate::config::models::ApiProtocol;
 use crate::error::{AppError, AppResult};
 use crate::llm::{
-    apply_inclusive_prompt_usage, fail_unless_stream, AgentMessage, AssistantContentPart,
-    LlmProvider, LlmRequest, LlmStreamEvent, StopReason, TokenUsage, ToolResultContentPart,
-    UserContentPart,
+    apply_inclusive_prompt_usage, fail_unless_stream, is_retryable_stream_error,
+    sanitize_error_body, AgentMessage, AssistantContentPart, LlmProvider, LlmRequest,
+    LlmStreamEvent, StopReason, TokenUsage, ToolResultContentPart, UserContentPart,
 };
 
 pub struct OpenAiResponsesProvider {
@@ -69,12 +69,13 @@ impl LlmProvider for OpenAiResponsesProvider {
         };
         let _ = tx.send(LlmStreamEvent::Start);
 
-        let mut stream = response.bytes_stream().eventsource();
+        let mut stream = super::strip_leading_utf8_bom(response.bytes_stream()).eventsource();
         let mut usage = TokenUsage::default();
         let mut item_to_idx: HashMap<String, usize> = HashMap::new();
         // Arguments for `function_call_arguments.delta` whose item was never announced by
         // `output_item.added`; flushed when `output_item.done` supplies the name.
         let mut unnamed_call_args: HashMap<String, String> = HashMap::new();
+        let mut emitted_call_args: HashSet<usize> = HashSet::new();
         let mut unnamed_text_idx: Option<usize> = None;
         let mut unnamed_thinking_idx: Option<usize> = None;
         let mut thinking_stream_kind: HashMap<usize, &'static str> = HashMap::new();
@@ -242,6 +243,9 @@ impl LlmProvider for OpenAiResponsesProvider {
                     if !item_id.is_empty() {
                         if let Some(&idx) = item_to_idx.get(item_id) {
                             if let Some(delta) = val.get("delta").and_then(|v| v.as_str()) {
+                                if !delta.is_empty() {
+                                    emitted_call_args.insert(idx);
+                                }
                                 let _ = tx.send(LlmStreamEvent::ToolCallArgsDelta {
                                     content_index: idx,
                                     partial_json: delta.to_string(),
@@ -258,12 +262,50 @@ impl LlmProvider for OpenAiResponsesProvider {
                         }
                     }
                 }
+                "response.function_call_arguments.done" => {
+                    let item_id = val.get("item_id").and_then(|v| v.as_str()).unwrap_or("");
+                    let args_str = val.get("arguments").and_then(|v| v.as_str()).unwrap_or("");
+                    if !item_id.is_empty() && !args_str.is_empty() {
+                        if let Some(&idx) = item_to_idx.get(item_id) {
+                            if emitted_call_args.insert(idx) {
+                                let _ = tx.send(LlmStreamEvent::ToolCallArgsDelta {
+                                    content_index: idx,
+                                    partial_json: args_str.to_string(),
+                                });
+                            }
+                        } else {
+                            let buf = unnamed_call_args.entry(item_id.to_string()).or_default();
+                            if buf.is_empty() {
+                                buf.push_str(args_str);
+                            }
+                        }
+                    }
+                }
                 "response.output_item.done" => {
                     if let Some(item_obj) = val.get("item") {
                         let item_type = item_obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
-                        let item_id = item_obj.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                        let raw_item_id = item_obj.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                        let call_id = item_obj
+                            .get("call_id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        let item_id = if !raw_item_id.is_empty() {
+                            raw_item_id
+                        } else {
+                            call_id
+                        };
+                        let item_args = item_obj
+                            .get("arguments")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
                         if item_type == "function_call" {
                             if let Some(idx) = item_to_idx.get(item_id).copied() {
+                                if !item_args.is_empty() && emitted_call_args.insert(idx) {
+                                    let _ = tx.send(LlmStreamEvent::ToolCallArgsDelta {
+                                        content_index: idx,
+                                        partial_json: item_args.to_string(),
+                                    });
+                                }
                                 let _ = tx.send(LlmStreamEvent::ToolCallEnd { content_index: idx });
                             } else if !item_id.is_empty() {
                                 saw_tool_call = true;
@@ -272,11 +314,12 @@ impl LlmProvider for OpenAiResponsesProvider {
                                 item_to_idx.insert(item_id.to_string(), idx);
                                 let _ = tx.send(LlmStreamEvent::ToolCallStart {
                                     content_index: idx,
-                                    id: item_obj
-                                        .get("call_id")
-                                        .and_then(|v| v.as_str())
-                                        .unwrap_or(item_id)
-                                        .to_string(),
+                                    id: if !call_id.is_empty() {
+                                        call_id
+                                    } else {
+                                        item_id
+                                    }
+                                    .to_string(),
                                     name: item_obj
                                         .get("name")
                                         .and_then(|v| v.as_str())
@@ -285,19 +328,26 @@ impl LlmProvider for OpenAiResponsesProvider {
                                 });
                                 if let Some(buf) = unnamed_call_args.remove(item_id) {
                                     if !buf.is_empty() {
+                                        emitted_call_args.insert(idx);
                                         let _ = tx.send(LlmStreamEvent::ToolCallArgsDelta {
                                             content_index: idx,
                                             partial_json: buf,
                                         });
                                     }
+                                } else if !item_args.is_empty() {
+                                    emitted_call_args.insert(idx);
+                                    let _ = tx.send(LlmStreamEvent::ToolCallArgsDelta {
+                                        content_index: idx,
+                                        partial_json: item_args.to_string(),
+                                    });
                                 }
                                 let _ = tx.send(LlmStreamEvent::ToolCallEnd { content_index: idx });
                             }
                         } else if item_type == "reasoning" {
-                            let idx = if !item_id.is_empty() {
-                                item_to_idx.get(item_id).copied()
+                            let idx = if !raw_item_id.is_empty() {
+                                item_to_idx.get(raw_item_id).copied()
                             } else {
-                                unnamed_thinking_idx
+                                unnamed_thinking_idx.take()
                             };
                             if let Some(idx) = idx {
                                 if !emitted_thinking_delta.contains(&idx) {
@@ -349,26 +399,21 @@ impl LlmProvider for OpenAiResponsesProvider {
                     return Ok(());
                 }
                 "response.failed" | "error" => {
-                    let msg = val
-                        .pointer("/response/error/message")
-                        .or_else(|| val.pointer("/error/message"))
-                        .or_else(|| val.get("message"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("OpenAI Responses error")
-                        .to_string();
+                    let msg = sanitize_error_body(
+                        val.pointer("/response/error/message")
+                            .or_else(|| val.pointer("/error/message"))
+                            .or_else(|| val.get("message"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("OpenAI Responses error"),
+                    );
                     let code = val
                         .pointer("/response/error/code")
-                        .or_else(|| val.pointer("/error/code"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    let retryable = matches!(
-                        code,
-                        "server_error"
-                            | "rate_limit_exceeded"
-                            | "overloaded"
-                            | "timeout"
-                            | "api_error"
-                    );
+                        .or_else(|| val.pointer("/error/code"));
+                    let err_type = val
+                        .pointer("/response/error/type")
+                        .or_else(|| val.pointer("/error/type"))
+                        .and_then(|v| v.as_str());
+                    let retryable = is_retryable_stream_error(code, err_type);
                     let _ = tx.send(LlmStreamEvent::Error {
                         message: msg,
                         retryable,

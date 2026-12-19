@@ -969,7 +969,7 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
   .dsh-sweep-band, .dsh-sweep-glyphs, .dsh-smooth-caret-blink,
   .dsh-thinking-scroll, .animate-spin, .animate-pulse, .animate-ping
 ),
-[data-window-blur="true"] :is(.pragent-composer-shell, .queue-dock-pulse)::after,
+[data-window-blur="true"] :is(.pragent-composer-beam, .queue-dock-pulse)::after,
 [data-window-blur="true"] :is(.pragent-running-orb, .pragent-stop-btn, .pragent-stop-ring)::before {
   animation-play-state: paused !important;
 }
@@ -998,19 +998,9 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
   box-shadow: var(--dsw-shadow-composer-focus);
 }
 
-@property --composer-beam-angle {
-  syntax: "<angle>";
-  initial-value: 325deg;
-  inherits: false;
-}
-
 @keyframes pragent-composer-beam-orbit {
-  from {
-    --composer-beam-angle: 0deg;
-  }
-  to {
-    --composer-beam-angle: 360deg;
-  }
+  from { transform: translate(-50%, -50%) rotate(0turn); }
+  to { transform: translate(-50%, -50%) rotate(1turn); }
 }
 
 /* 方案 A · 极光刃缘 (Specular Edge Blade)：高光严格锁在 1.5px 边框环与顶缘倒角，零外溢雾光。 */
@@ -1043,12 +1033,21 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
     var(--dsw-shadow-composer-focus);
 }
 
-.pragent-composer-shell[data-composer-glow="true"]::after {
+.pragent-composer-shell[data-composer-glow="true"]::after,
+.pragent-composer-beam {
   position: absolute;
   z-index: 2;
   inset: -1px;
   padding: 1.5px;
   border-radius: inherit;
+  pointer-events: none;
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+}
+
+.pragent-composer-shell[data-composer-glow="true"]::after {
   background: radial-gradient(
     190px circle at var(--composer-glow-x) var(--composer-glow-y),
     var(--composer-blade-core) 0%,
@@ -1057,15 +1056,11 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
   );
   content: "";
   opacity: 0;
-  pointer-events: none;
   transition: opacity var(--ui-dur-base) var(--ui-ease-out);
-  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-  -webkit-mask-composite: xor;
-  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-  mask-composite: exclude;
 }
 
-.pragent-composer-shell[data-composer-glow="true"][data-has-tray="true"]::after {
+.pragent-composer-shell[data-composer-glow="true"][data-has-tray="true"]::after,
+.pragent-composer-shell[data-has-tray="true"] > .pragent-composer-beam {
   padding-bottom: 0;
 }
 
@@ -1083,10 +1078,24 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
   );
 }
 
-.pragent-composer-shell[data-composer-glow="true"][data-running="true"]:not([data-glow-active="true"])::after {
-  opacity: 1;
+/* 圆角遮罩保持静止，只旋转覆盖对角线的渐变，不逐帧重绘渐变色标。 */
+.pragent-composer-beam {
+  overflow: hidden;
+  container-type: size;
+}
+
+.pragent-composer-shell[data-glow-active="true"] > .pragent-composer-beam {
+  display: none;
+}
+
+.pragent-composer-beam::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: calc(hypot(100cqw, 100cqh) + 6px);
+  aspect-ratio: 1;
   background: conic-gradient(
-    from var(--composer-beam-angle),
     transparent 0deg,
     transparent 275deg,
     color-mix(in srgb, var(--composer-glow-secondary) 48%, transparent) 324deg,
@@ -1432,12 +1441,14 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
   box-shadow: inset 0 1px 0 rgba(252, 218, 228, 0.10), 0 14px 38px rgba(0, 0, 0, 0.56);
 }
 
+[data-motion="reduced"] .pragent-composer-beam,
 [data-motion="reduced"] .pragent-composer-shell[data-composer-glow="true"]::after {
   display: none !important;
   animation: none !important;
 }
 
 @media (forced-colors: active) {
+  .pragent-composer-beam,
   .pragent-composer-shell[data-composer-glow="true"]::after,
   .pragent-composer-shell::before,
   [data-aurora-wave] {
@@ -2705,12 +2716,12 @@ pre.pragent-tool-stream { max-height: 12lh; }
 
 /* Text states swap (transitions.dev MIT, shared/motion.css) */
 @keyframes dsh-claude-swap-out {
-  from { opacity: 1; filter: blur(0); transform: translateY(0); }
-  to { opacity: 0; filter: blur(var(--dsh-claude-blur-soft)); transform: translateY(calc(-1 * var(--dsh-claude-distance-nudge))); }
+  from { opacity: 1; transform: translateY(0); }
+  to { opacity: 0; transform: translateY(calc(-1 * var(--dsh-claude-distance-nudge))); }
 }
 @keyframes dsh-claude-swap-in {
-  from { opacity: 0; filter: blur(var(--dsh-claude-blur-soft)); transform: translateY(var(--dsh-claude-distance-nudge)); }
-  to { opacity: 1; filter: blur(0); transform: translateY(0); }
+  from { opacity: 0; transform: translateY(var(--dsh-claude-distance-nudge)); }
+  to { opacity: 1; transform: translateY(0); }
 }
 
 .dsh-swap-out {
@@ -3789,6 +3800,8 @@ a.pragent-file-chip code.pragent-file-chip > svg {
 /* Rendering fluidity: isolate historical collapsed turns from active streaming layout/style */
 .pragent-turn-card {
   contain: layout style;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 72px;
 }
 
 .pragent-live-phrase { max-width: 100%; }
@@ -7774,6 +7787,10 @@ button.pragent-hero-card:active {
 .pragent-chat-scroll {
   /* 高度只供同级的轮次栏和活动栏定位。输入框换行时不向历史消息传播。 */
   --chat-dock-height: initial;
+  /* 滚动内容和停靠区保留各主题的渐变，不再对每一层背后的内容采样。 */
+  --tbl-blur: none;
+  --tbl-copy-blur: none;
+  --card-blur: none;
   --chat-inset: min(20px, 4vw);
   padding-inline: var(--chat-inset);
 }
@@ -7781,6 +7798,14 @@ button.pragent-hero-card:active {
   margin-inline: calc(-1 * var(--chat-inset));
   padding-inline: var(--chat-inset);
   background: linear-gradient(transparent, var(--ui-bg-canvas) 12px);
+}
+[data-palette] .pragent-chat-scroll .dsw-composer-seat .pragent-composer-shell {
+  background-color: var(--ui-bg-composer);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.pragent-chat-scroll .pragent-draft-shelf {
+  background-color: var(--ui-bg-popover);
 }
 [data-chat-content] {
   --chat-edge: calc(var(--chat-inset) + max(0px, (100% - var(--dsh-chat-content-width)) / 2));
@@ -7910,12 +7935,10 @@ html[data-composer-resizing="true"] *::after {
 @keyframes dsh-process-icon-out {
   from {
     opacity: 1;
-    filter: blur(0);
     transform: translateY(0) scale(1);
   }
   to {
     opacity: 0;
-    filter: blur(1.5px);
     transform: translateY(-3px) scale(0.76);
   }
 }
@@ -7923,17 +7946,14 @@ html[data-composer-resizing="true"] *::after {
 @keyframes dsh-process-icon-in {
   0% {
     opacity: 0;
-    filter: blur(1.5px);
     transform: translateY(3px) scale(0.76);
   }
   68% {
     opacity: 1;
-    filter: blur(0);
     transform: translateY(-0.5px) scale(1.04);
   }
   100% {
     opacity: 1;
-    filter: blur(0);
     transform: translateY(0) scale(1);
   }
 }

@@ -639,10 +639,11 @@ fn valid_password_prompt(prompt: &[u8], user: &str) -> bool {
     let Ok(prompt) = std::str::from_utf8(prompt) else {
         return false;
     };
+    // OpenSSH 按 `%.30s` 截断密码提示中的用户名，精确相等同时兼容长用户名并防中间注入。
+    let shown = &user[..user.len().min(30)];
     prompt.len() <= 1024
         && !prompt.chars().any(char::is_control)
-        && prompt.starts_with(&format!("{user}@"))
-        && prompt.ends_with("@pragent-pinned's password: ")
+        && prompt == format!("{shown}@pragent-pinned's password: ")
 }
 
 fn zeroize(value: &mut [u8]) {
@@ -1651,5 +1652,26 @@ for line in sys.stdin:
         }
         assert!(valid_linux_absolute("/", true));
         assert!(!valid_linux_absolute("/", false));
+    }
+
+    #[test]
+    fn password_prompt_matches_openssh_30_byte_truncation_and_blocks_middle_injection() {
+        let long_user = "abcdefghijklmnopqrstuvwxyz1234567890";
+        assert!(valid_password_prompt(
+            b"abcdefghijklmnopqrstuvwxyz1234@pragent-pinned's password: ",
+            long_user
+        ));
+        assert!(!valid_password_prompt(
+            format!("{long_user}@pragent-pinned's password: ").as_bytes(),
+            long_user
+        ));
+        assert!(valid_password_prompt(
+            b"dev@pragent-pinned's password: ",
+            "dev"
+        ));
+        assert!(!valid_password_prompt(
+            b"dev@evil.example@pragent-pinned's password: ",
+            "dev"
+        ));
     }
 }

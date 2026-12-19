@@ -71,6 +71,11 @@ export function createSessionDeltaBuffer<RunState extends DeltaRunState>(
   ) => void,
 ) {
   const pending = new Map<string, PendingDeltaBucket>();
+  // 将原始工具参数缓冲留在 store 外，避免未变化（被节流）帧构造新 streaming 对象击穿早退保护。
+  const rawToolArgsBySession = new Map<
+    string,
+    { entryId: string; buffers: Map<number, string> }
+  >();
   let pendingFrame: number | null = null;
 
   function flush(sessionId?: string): void {
@@ -95,16 +100,23 @@ export function createSessionDeltaBuffer<RunState extends DeltaRunState>(
 
         if (hasStreamDeltas && state.streaming) {
           const now = Date.now();
-          const parts = [...state.streaming.parts];
+          let parts: AssistantContentPart[] | null = null;
+          const ensureParts = () => {
+            if (parts === null) parts = [...state.streaming!.parts];
+            return parts;
+          };
           let nextThinkingStartedAt = state.streaming.thinkingStartedAt;
           let hasNonEmptyTextDelta = false;
+          let streamingChanged = false;
 
           for (const [index, delta] of bucket.text) {
             if (delta.length > 0) hasNonEmptyTextDelta = true;
-            const existing = parts[index];
-            parts[index] = existing?.type === "text"
+            const targetParts = ensureParts();
+            const existing = targetParts[index];
+            targetParts[index] = existing?.type === "text"
               ? { type: "text", text: existing.text + delta }
               : { type: "text", text: delta };
+            streamingChanged = true;
           }
 
           for (const [index, delta] of bucket.thinking) {
@@ -114,19 +126,27 @@ export function createSessionDeltaBuffer<RunState extends DeltaRunState>(
               }
               nextThinkingStartedAt[index] = bucket.firstTokenAt || now;
             }
-            const existing = parts[index];
-            parts[index] = existing?.type === "thinking"
+            const targetParts = ensureParts();
+            const existing = targetParts[index];
+            targetParts[index] = existing?.type === "thinking"
               ? { ...existing, thinking: existing.thinking + delta }
               : { type: "thinking", thinking: delta };
+            streamingChanged = true;
           }
 
-          let toolArgsBuffers = state.streaming.toolArgsBuffers;
           if (bucket.toolArgs.size > 0) {
-            toolArgsBuffers = { ...toolArgsBuffers };
+            let entryBuffers = rawToolArgsBySession.get(currentSessionId);
+            if (!entryBuffers || entryBuffers.entryId !== state.streaming.entryId) {
+              entryBuffers = {
+                entryId: state.streaming.entryId,
+                buffers: new Map(),
+              };
+              rawToolArgsBySession.set(currentSessionId, entryBuffers);
+            }
             for (const [index, chunk] of bucket.toolArgs) {
-              const nextBuffer = (toolArgsBuffers[index] || "") + chunk;
-              toolArgsBuffers[index] = nextBuffer;
-              const part = parts[index];
+              const nextBuffer = (entryBuffers.buffers.get(index) || "") + chunk;
+              entryBuffers.buffers.set(index, nextBuffer);
+              const part = (parts ?? state.streaming.parts)[index];
               if (!isToolCallPart(part)) continue;
 
               const partialArguments = extractPartialToolArgs(nextBuffer);
@@ -135,7 +155,8 @@ export function createSessionDeltaBuffer<RunState extends DeltaRunState>(
               if (!changed) continue;
 
               const argumentsValue = { ...part.arguments, ...partialArguments };
-              parts[index] = { ...part, arguments: argumentsValue };
+              ensureParts()[index] = { ...part, arguments: argumentsValue };
+              streamingChanged = true;
               const existingTool = nextLiveTools[part.id];
               if (existingTool) {
                 if (nextLiveTools === state.liveTools) nextLiveTools = { ...state.liveTools };
@@ -144,19 +165,20 @@ export function createSessionDeltaBuffer<RunState extends DeltaRunState>(
             }
           }
 
-          const baseStreaming: StreamingAssistantState = {
-            ...state.streaming,
-            parts,
-            thinkingStartedAt: nextThinkingStartedAt,
-            firstTokenAt: state.streaming.firstTokenAt ?? bucket.firstTokenAt,
-            toolArgsBuffers,
-          };
-          nextStreaming = {
-            ...baseStreaming,
-            thinkingDurationMs: hasNonEmptyTextDelta
-              ? finalizeOpenThinking(baseStreaming, now)
-              : baseStreaming.thinkingDurationMs,
-          };
+          if (streamingChanged || state.streaming.firstTokenAt == null) {
+            const baseStreaming: StreamingAssistantState = {
+              ...state.streaming,
+              parts: parts ?? state.streaming.parts,
+              thinkingStartedAt: nextThinkingStartedAt,
+              firstTokenAt: state.streaming.firstTokenAt ?? bucket.firstTokenAt,
+            };
+            nextStreaming = {
+              ...baseStreaming,
+              thinkingDurationMs: hasNonEmptyTextDelta
+                ? finalizeOpenThinking(baseStreaming, now)
+                : baseStreaming.thinkingDurationMs,
+            };
+          }
         }
 
         if (bucket.toolOutput.size > 0) {
@@ -229,6 +251,7 @@ export function createSessionDeltaBuffer<RunState extends DeltaRunState>(
     flush,
     discard(sessionId: string): void {
       pending.delete(sessionId);
+      rawToolArgsBySession.delete(sessionId);
     },
     enqueueStreamDelta(
       sessionId: string,
@@ -243,12 +266,15 @@ export function createSessionDeltaBuffer<RunState extends DeltaRunState>(
     },
     enqueueToolOutputDelta(sessionId: string, toolCallId: string, chunk: string): void {
       const bucket = getOrCreateBucket(sessionId);
-      bucket.toolOutput.set(toolCallId, (bucket.toolOutput.get(toolCallId) || "") + chunk);
+      bucket.toolOutput.set(
+        toolCallId,
+        appendCapped(bucket.toolOutput.get(toolCallId) || "", chunk),
+      );
       scheduleFlush(sessionId);
     },
     enqueueInlineBashDelta(sessionId: string, chunk: string): void {
       const bucket = getOrCreateBucket(sessionId);
-      bucket.inlineBashOutput += chunk;
+      bucket.inlineBashOutput = appendCapped(bucket.inlineBashOutput, chunk);
       scheduleFlush(sessionId);
     },
   };

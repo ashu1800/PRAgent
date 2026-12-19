@@ -26,6 +26,7 @@ pub(crate) const SERVICE_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const STDERR_KEEP_BYTES: usize = 4 * 1024;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const KILL_WAIT: Duration = Duration::from_secs(3);
+const MAX_CONCURRENT_HOST_CALLS: usize = 8;
 
 pub(crate) struct ServiceWorker {
     plugin_id: String,
@@ -37,6 +38,8 @@ pub(crate) struct ServiceWorker {
     pending: Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>,
     next_id: AtomicU64,
     closed: AtomicBool,
+    cancel: CancellationToken,
+    host_call_permits: Arc<tokio::sync::Semaphore>,
 }
 
 impl ServiceWorker {
@@ -95,6 +98,8 @@ impl ServiceWorker {
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             closed: AtomicBool::new(false),
+            cancel: CancellationToken::new(),
+            host_call_permits: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_HOST_CALLS)),
         });
 
         let stderr_worker = Arc::downgrade(&worker);
@@ -131,16 +136,28 @@ impl ServiceWorker {
             let mut buffer: Vec<u8> = Vec::with_capacity(8 * 1024);
             loop {
                 buffer.clear();
-                // 逐行读取但保留超出普通行长度仍可处理；超过上限则终止协议。
+                // 有界读取，避免无换行输出引发 OOM；读错误时立即 fail_closed 唤醒所有等待方。
                 let mut oversized = false;
-                match reader.read_until(b'\n', &mut buffer).await {
+                match (&mut reader)
+                    .take((SERVICE_LINE_MAX_BYTES + 1) as u64)
+                    .read_until(b'\n', &mut buffer)
+                    .await
+                {
                     Ok(0) => break,
-                    Ok(_) => {
-                        if buffer.len() > SERVICE_LINE_MAX_BYTES {
+                    Ok(read) => {
+                        if read > SERVICE_LINE_MAX_BYTES || buffer.len() > SERVICE_LINE_MAX_BYTES {
                             oversized = true;
                         }
                     }
-                    Err(_) => return,
+                    Err(error) => {
+                        if let Some(worker) = read_worker.upgrade() {
+                            worker.fail_closed(&format!(
+                                "plugin service stdout read failed: {error}"
+                            ));
+                            let _ = worker.terminate().await;
+                        }
+                        return;
+                    }
                 }
                 if buffer.is_empty() {
                     break;
@@ -192,16 +209,36 @@ impl ServiceWorker {
             if !(id.is_u64() || id.is_i64() || id.is_string()) {
                 return;
             }
+            if self.is_closed() || self.cancel.is_cancelled() {
+                return;
+            }
             let worker = Arc::clone(self);
             let shared = Arc::clone(shared);
             let plugin_id = self.plugin_id.clone();
             let method = method.to_string();
+            let cancel = self.cancel.clone();
+            let permits = Arc::clone(&self.host_call_permits);
             tokio::spawn(async move {
-                let response = match super::host::handle_host_call(
-                    &shared, &plugin_id, &method, params,
-                )
-                .await
-                {
+                let _permit = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return,
+                    permit = permits.acquire_owned() => match permit {
+                        Ok(permit) => permit,
+                        Err(_) => return,
+                    },
+                };
+                if worker.is_closed() || cancel.is_cancelled() {
+                    return;
+                }
+                let result = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return,
+                    res = super::host::handle_host_call(&shared, &plugin_id, &method, params) => res,
+                };
+                if worker.is_closed() || cancel.is_cancelled() {
+                    return;
+                }
+                let response = match result {
                     Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
                     Err(error) => {
                         let message: String = error.chars().take(4096).collect();
@@ -345,6 +382,7 @@ impl ServiceWorker {
         if self.closed.swap(true, Ordering::SeqCst) {
             return;
         }
+        self.cancel.cancel();
         let mut pending = self
             .pending
             .lock()
@@ -387,7 +425,10 @@ impl ServiceWorker {
 
     pub(crate) async fn terminate(&self) {
         self.fail_closed("plugin service stopped");
-        self.stdin.lock().await.take();
+        // 先尝试非阻塞释放 stdin，避免被挂起的 send_value 阻塞 5-10s 才杀死卡死子进程。
+        if let Ok(mut stdin) = self.stdin.try_lock() {
+            stdin.take();
+        }
         let mut child = self.child.lock().await;
         #[cfg(windows)]
         {

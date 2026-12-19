@@ -611,13 +611,45 @@ async fn workspace_read_text(shared: &PluginHostShared, params: &Value) -> Resul
         path,
     )
     .map_err(|error| error.to_string())?;
-    let metadata = std::fs::metadata(&resolved)
-        .map_err(|error| format!("failed to inspect `{}`: {error}", resolved.display()))?;
-    if metadata.len() as usize > max_bytes {
-        return Err(format!("file exceeds {max_bytes} bytes"));
-    }
-    let text = std::fs::read_to_string(&resolved)
-        .map_err(|error| format!("failed to read `{}`: {error}", resolved.display()))?;
+    let resolved_for_read = resolved.clone();
+    let text = tokio::task::spawn_blocking(move || -> Result<String, String> {
+        use std::io::Read;
+        let file = std::fs::File::open(&resolved_for_read).map_err(|error| {
+            format!("failed to open `{}`: {error}", resolved_for_read.display())
+        })?;
+        let metadata = file.metadata().map_err(|error| {
+            format!(
+                "failed to inspect `{}`: {error}",
+                resolved_for_read.display()
+            )
+        })?;
+        if !metadata.is_file() {
+            return Err(format!(
+                "path is not a regular file: `{}`",
+                resolved_for_read.display()
+            ));
+        }
+        if metadata.len() > max_bytes as u64 {
+            return Err(format!("file exceeds {max_bytes} bytes"));
+        }
+        let mut buf = Vec::new();
+        file.take((max_bytes as u64).saturating_add(1))
+            .read_to_end(&mut buf)
+            .map_err(|error| {
+                format!("failed to read `{}`: {error}", resolved_for_read.display())
+            })?;
+        if buf.len() > max_bytes {
+            return Err(format!("file exceeds {max_bytes} bytes"));
+        }
+        String::from_utf8(buf).map_err(|error| {
+            format!(
+                "file `{}` is not valid UTF-8: {error}",
+                resolved_for_read.display()
+            )
+        })
+    })
+    .await
+    .map_err(|error| format!("workspace read worker failed: {error}"))??;
     Ok(json!({
         "path": resolved.to_string_lossy(),
         "text": text,

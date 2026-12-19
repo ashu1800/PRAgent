@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useSessionStore } from "@/stores/useSessionStore";
@@ -61,34 +61,8 @@ export function useComposerCommands({
   applyAutocomplete,
   t,
 }: UseComposerCommandsOptions) {
-  const current = useSessionStore((s) => s.current);
-  const locale = useAppStore((s) => s.locale);
-  const sessions = useSessionStore((s) => s.sessions);
-  const isRunning = useSessionStore((s) => s.isRunning);
-  const liveInlineBash = useSessionStore((s) => Boolean(s.liveInlineBash));
-  const sendPrompt = useSessionStore((s) => s.sendPrompt);
-  const runInlineBash = useSessionStore((s) => s.runInlineBash);
-  const setPlanMode = useSessionStore((s) => s.setPlanMode);
-  const togglePlanMode = useSessionStore((s) => s.togglePlanMode);
-  const runGoalAction = useSessionStore((s) => s.runGoalAction);
-  const compactNow = useSessionStore((s) => s.compactNow);
-  const createNewSession = useSessionStore((s) => s.createNewSession);
-  const openSession = useSessionStore((s) => s.openSession);
-  const loadSessionList = useSessionStore((s) => s.loadSessionList);
-  const renameSession = useSessionStore((s) => s.renameSession);
-  const forkFrom = useSessionStore((s) => s.forkFrom);
-
-  const refreshConfig = useConfigStore((s) => s.refreshConfig);
-  const refreshResources = useConfigStore((s) => s.refreshResources);
-  const openSettings = useAppStore((s) => s.openSettings);
-  const setTreeModalOpen = useAppStore((s) => s.setTreeModalOpen);
-  const setSessionSettingsOpen = useAppStore((s) => s.setSessionSettingsOpen);
-  const setActiveMainView = useAppStore((s) => s.setActiveMainView);
-  const triggerSessionSearch = useAppStore((s) => s.triggerSessionSearch);
-
-  const cwd = useWorkspaceStore((s) => s.cwd);
-  const refreshTree = useWorkspaceStore((s) => s.refreshTree);
-  const refreshGitDiff = useWorkspaceStore((s) => s.refreshGitDiff);
+  const sessionId = useSessionStore((s) => s.current?.sessionId);
+  const promptHistoryRef = useRef<string[]>([]);
 
   const [queueMode, setQueueMode] = useState<"steer" | "followUp">("steer");
   const sentHistoryRef = useRef<string[]>([]);
@@ -101,40 +75,45 @@ export function useComposerCommands({
     sentHistoryRef.current = [];
     historyIdxRef.current = -1;
     draftBeforeHistoryRef.current = "";
-  }, [current?.sessionId]);
+    promptHistoryRef.current = [];
+  }, [sessionId]);
 
-  const promptHistory = useMemo(() => {
-    const hist: string[] = [];
-    for (const entry of current?.linearEntries || []) {
-      if (entry.kind === "message" && entry.message.role === "user") {
-        const msgText = extractUserPromptText(entry.message.content);
-        if (msgText && hist[hist.length - 1] !== msgText) {
-          hist.push(msgText);
-        }
-      }
+  // 只在开始翻历史时取最近 100 条；翻阅期间新进的消息不改变当前下标。
+  const readPromptHistory = () => {
+    const entries = useSessionStore.getState().current?.linearEntries ?? [];
+    const history = [...sentHistoryRef.current].reverse();
+    for (let i = entries.length - 1; i >= 0 && history.length < 100; i -= 1) {
+      const entry = entries[i];
+      if (entry.kind !== "message" || entry.message.role !== "user") continue;
+      const text = extractUserPromptText(entry.message.content);
+      if (text && history[history.length - 1] !== text) history.push(text);
     }
-    for (const h of sentHistoryRef.current) {
-      if (h && hist[hist.length - 1] !== h) {
-        hist.push(h);
-      }
-    }
-    return hist.slice(-100);
-  }, [current?.sessionId, current?.linearEntries?.length]);
+    return history.reverse();
+  };
 
   const handleSubmit = async (modeOverride?: "steer" | "followUp") => {
+    const { cwd, refreshTree, refreshGitDiff } = useWorkspaceStore.getState();
     if (!cwd) {
       onPickWorkspace?.();
       return;
     }
     // 在提交时取一次快照，异步命令返回后仍只消费这一份草稿。
-    const text = useSessionStore.getState().composerDraft;
+    const {
+      current, sessions, composerDraft: text, isRunning, runStates,
+      sendPrompt, runInlineBash, setPlanMode, togglePlanMode, runGoalAction, compactNow,
+      createNewSession, openSession, loadSessionList, renameSession, forkFrom,
+    } = useSessionStore.getState();
+    const { refreshConfig, refreshResources } = useConfigStore.getState();
+    const {
+      locale, openSettings, setTreeModalOpen, setSessionSettingsOpen, setActiveMainView, triggerSessionSearch,
+    } = useAppStore.getState();
     const raw = text.trim();
     if (!raw && images.length === 0) return;
     if (submittingRef.current) return;
     // Inline shell runs own the session slot with `accepts_queued_inputs = false`; offering
     // steer/follow-up here would clear the draft and then fail on the backend. Keep the
     // stop control as the only action until the command finishes.
-    if (liveInlineBash) {
+    if (current && runStates[current.sessionId]?.live.getState().liveInlineBash) {
       flashNotice(t("bash.running"), true);
       return;
     }
@@ -720,6 +699,12 @@ export function useComposerCommands({
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (acVisible && acTrigger && e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      setAcTrigger(null);
+      return;
+    }
     if (acVisible && acTrigger && acItems.length > 0) {
       if (e.key === "ArrowDown") {
         e.preventDefault();
@@ -739,12 +724,6 @@ export function useComposerCommands({
         applyAutocomplete(acItems[acIndex]);
         return;
       }
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        setAcTrigger(null);
-        return;
-      }
     }
 
     if (
@@ -752,8 +731,7 @@ export function useComposerCommands({
       !e.shiftKey &&
       !e.altKey &&
       !e.ctrlKey &&
-      !e.metaKey &&
-      promptHistory.length > 0
+      !e.metaKey
     ) {
       const text = useSessionStore.getState().composerDraft;
       const el = e.currentTarget;
@@ -761,6 +739,9 @@ export function useComposerCommands({
       const atTop = !text.includes("\n") ||
         (range?.collapsed && getComposerOffsets(el, range, text.length).start === 0);
       if (atTop) {
+        if (historyIdxRef.current === -1) promptHistoryRef.current = readPromptHistory();
+        const promptHistory = promptHistoryRef.current;
+        if (!promptHistory.length) return;
         e.preventDefault();
         if (historyIdxRef.current === -1) {
           draftBeforeHistoryRef.current = text;
@@ -788,6 +769,7 @@ export function useComposerCommands({
       const atBottom = !text.includes("\n") ||
         (range?.collapsed && getComposerOffsets(el, range, text.length).end === text.length);
       if (atBottom) {
+        const promptHistory = promptHistoryRef.current;
         e.preventDefault();
         if (historyIdxRef.current < promptHistory.length - 1) {
           historyIdxRef.current += 1;
@@ -804,11 +786,7 @@ export function useComposerCommands({
 
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      if (isRunning && e.altKey) {
-        void handleSubmit("followUp");
-      } else {
-        void handleSubmit();
-      }
+      void handleSubmit(e.altKey ? "followUp" : undefined);
     }
   };
 

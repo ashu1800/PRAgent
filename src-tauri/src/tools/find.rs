@@ -82,11 +82,14 @@ impl AgentTool for FindTool {
 
         let cwd = ctx.cwd.clone();
         let cancel_clone = cancel.clone();
-        let outcome = tokio::task::spawn_blocking(move || {
+        let find_task = tokio::task::spawn_blocking(move || {
             run_find_blocking(&cwd, &target, &globset, limit, &cancel_clone)
-        })
-        .await
-        .map_err(|e| crate::error::AppError::Tool(format!("find worker failed: {e}")))?;
+        });
+        let outcome = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(crate::error::AppError::Aborted),
+            res = find_task => res.map_err(|e| crate::error::AppError::Tool(format!("find worker failed: {e}")))?,
+        };
 
         let (matches, total_matched, limit_reached) = match outcome {
             Ok(v) => v,

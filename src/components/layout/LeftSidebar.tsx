@@ -1,6 +1,6 @@
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useShallow } from "zustand/react/shallow";
+import { projectRunState } from "@/stores/sessionRunState";
 import { computeAnchoredMenuStyle, handleMenuKeyDown, openMenuOnArrow, type AnchoredMenuStyle } from "@/lib/floatingMenu";
 import {
   Plus,
@@ -76,45 +76,14 @@ interface RowMenu {
 const rowMenuWidth = 188;
 const rowMenuClass = "pragent-nav-menu pragent-animate-popover fixed z-50 overflow-y-auto text-tx-secondary dsw-shadow-popover";
 
-function useSidebarSessionBadge(
-  sessionId: string,
-  unreadOverride?: number
-): { badge: SidebarSessionBadgeKind | null; unread: number } {
-  const isRunning = useSessionStore((s) => Boolean(s.activeRunSessionIds[sessionId]));
-  const storeUnread = useSessionStore((s) => s.unreadCounts[sessionId] ?? 0);
-  const unread = unreadOverride ?? storeUnread;
-  const awaitingAnswer = useSessionStore((s) => Boolean(s.runStates[sessionId]?.pendingUserQuestion));
-  const needsAttention = useSessionStore((s) =>
-    Boolean(
-      s.runStates[sessionId]?.pendingToolApproval ||
-        s.runStates[sessionId]?.pendingPlanReview
-    )
-  );
-  const hasError = useSessionStore((s) =>
-    Boolean(
-      s.runStates[sessionId]?.lastError ||
-        s.runStates[sessionId]?.lastRunStatus === "error"
-    )
-  );
-  const lastRunStatus = useSessionStore((s) => s.runStates[sessionId]?.lastRunStatus ?? null);
-  return {
-    badge: resolveSidebarSessionBadge({
-      awaitingAnswer,
-      needsAttention,
-      isRunning,
-      hasError,
-      unreadCount: unread,
-      lastRunStatus,
-    }),
-    unread,
-  };
-}
-
-// 只让折叠组订阅计数，避免每段流式文字都让整个侧栏重新渲染。
 function WorkspaceStatusBadges({ sessions }: { sessions: SessionSummary[] }) {
   const { t } = useI18n();
-  const wsStatus = useSessionStore(
-    useShallow((s) => summarizeWorkspaceStatus(sessions, s.unreadCounts, s.runStates, s.activeRunSessionIds))
+  const unreadCounts = useSessionStore((s) => s.unreadCounts);
+  const runStates = useSessionStore((s) => s.runStates);
+  const activeRuns = useSessionStore((s) => s.activeRunSessionIds);
+  const wsStatus = useMemo(
+    () => summarizeWorkspaceStatus(sessions, unreadCounts, runStates, activeRuns),
+    [sessions, unreadCounts, runStates, activeRuns]
   );
   const wsNeedsActionCount = wsStatus.questionCount + wsStatus.attentionCount;
   return (
@@ -152,8 +121,7 @@ function WorkspaceStatusBadges({ sessions }: { sessions: SessionSummary[] }) {
   );
 }
 
-const SidebarSessionStatus: React.FC<{ sessionId: string }> = React.memo(({ sessionId }) => {
-  const { badge } = useSidebarSessionBadge(sessionId);
+const SidebarSessionStatus: React.FC<{ badge: SidebarSessionBadgeKind | null }> = React.memo(({ badge }) => {
   const { t } = useI18n();
   if (badge === "question") {
     const label = t("session.status.awaitingAnswer");
@@ -191,12 +159,11 @@ const SidebarSessionStatus: React.FC<{ sessionId: string }> = React.memo(({ sess
 SidebarSessionStatus.displayName = "SidebarSessionStatus";
 
 const SessionRowRightBadge: React.FC<{
-  sessionId: string;
+  badge: SidebarSessionBadgeKind | null;
   unread: number;
   relTime: string;
   menuOpen: boolean;
-}> = memo(({ sessionId, unread, relTime, menuOpen }) => {
-  const { badge } = useSidebarSessionBadge(sessionId, unread);
+}> = memo(({ badge, unread, relTime, menuOpen }) => {
   const { t } = useI18n();
 
   if (badge === "running") {
@@ -441,6 +408,15 @@ const SessionRow: React.FC<SessionRowProps> = memo(
     };
 
     const isRunningBadge = useSessionStore((s) => Boolean(s.activeRunSessionIds[sessionId]));
+    const run = useSessionStore((s) => s.runStates[sessionId]);
+    const badge = resolveSidebarSessionBadge({
+      awaitingAnswer: Boolean(run?.pendingUserQuestion),
+      needsAttention: Boolean(run?.pendingToolApproval || run?.pendingPlanReview),
+      isRunning: isRunningBadge,
+      hasError: Boolean(run?.lastError || run?.lastRunStatus === "error"),
+      unreadCount: unread,
+      lastRunStatus: run?.lastRunStatus ?? null,
+    });
     const tooltipLabel = stripUserFileReferences(label, "path");
 
     return (
@@ -469,12 +445,12 @@ const SessionRow: React.FC<SessionRowProps> = memo(
           >
             {isPinned && <Pin className="w-3.5 h-3.5 shrink-0 text-accent" strokeWidth={1.5} />}
             {isolated && <GitBranch className="size-3.5 shrink-0 text-accent" role="img" aria-label={t("worktree.label")}><title>{cwd}</title></GitBranch>}
-            <SidebarSessionStatus sessionId={sessionId} />
+            <SidebarSessionStatus badge={badge} />
             <span className={`truncate min-w-0 flex-1 ${unread > 0 && !isActive ? "font-medium text-tx-primary" : ""}`}>
               <UserFileReferenceText text={label} onOpenFile={isActive ? undefined : null} showPathTooltip={false} />
             </span>
             <span className="pragent-session-meta flex min-w-[48px] shrink-0 justify-end">
-              <SessionRowRightBadge sessionId={sessionId} unread={unread} relTime={relTime} menuOpen={menuOpen} />
+              <SessionRowRightBadge badge={badge} unread={unread} relTime={relTime} menuOpen={menuOpen} />
             </span>
           </button>
         </Tooltip>
@@ -1225,20 +1201,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         composerDraft: "",
         composerImages: [],
         sessionModifiedFiles: [],
-        isRunning: false,
-        runningSessionId: null,
-        waitingForModel: false,
-        streaming: null,
-        liveTools: {},
-        liveInlineBash: null,
-        lastError: null,
-        lastRunStatus: null,
-        retryInfo: null,
-        pendingPlanReview: null,
-        pendingToolApproval: null,
-        pendingUserQuestion: null,
-        steeringQueue: [],
-        followUpQueue: [],
+        ...projectRunState(null),
       });
       await setCwd("");
     }
@@ -1297,20 +1260,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           composerDraft: "",
           composerImages: [],
           sessionModifiedFiles: [],
-          isRunning: false,
-          runningSessionId: null,
-          waitingForModel: false,
-          streaming: null,
-          liveTools: {},
-          liveInlineBash: null,
-          lastError: null,
-          lastRunStatus: null,
-          retryInfo: null,
-          pendingPlanReview: null,
-          pendingToolApproval: null,
-          pendingUserQuestion: null,
-          steeringQueue: [],
-          followUpQueue: [],
+          ...projectRunState(null),
         });
       }
     },

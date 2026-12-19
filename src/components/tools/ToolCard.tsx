@@ -149,8 +149,9 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
   const openFilePreview = useWorkspaceStore((s) => s.openFilePreview);
   const setActiveMainView = useAppStore((s) => s.setActiveMainView);
   const currentSessionId = useSessionStore((s) => s.current?.sessionId);
+  const childId = typeof details?.childId === "string" ? details.childId : undefined;
   const subagentTree = useSubagentStore((s) =>
-    currentSessionId ? s.subagentTrees[currentSessionId] : undefined
+    childId && currentSessionId ? s.subagentTrees[currentSessionId] : undefined
   );
   const openSubagentInspector = useSubagentStore((s) => s.openSubagentInspector);
   const openTimelineTask = (treeId: string) => {
@@ -220,7 +221,6 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
     ? argumentsObj.question
     : undefined;
   const questionResult = toolName === "ask_user" ? details?.userQuestion : undefined;
-  const childId = typeof details?.childId === "string" ? details.childId : undefined;
   const childLiveInfo = childId
     ? subagentTree?.subagents.find((s) => s.childId === childId)
     : undefined;
@@ -528,12 +528,17 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
     : 0;
 
   const MAX_RENDERED_OUTPUT_CHARS = 50_000;
-  const rawResultText =
-    liveOutput ||
-    (resultContent || [])
-      .filter((p): p is { type: "text"; text: string } => p.type === "text")
-      .map((p) => p.text)
-      .join("\n");
+  // 折叠状态下跳过 potentially 数 MB 的文本过滤与拼接。
+  const rawResultText = useMemo(() => {
+    if (!expanded) return "";
+    return (
+      liveOutput ||
+      (resultContent || [])
+        .filter((p): p is { type: "text"; text: string } => p.type === "text")
+        .map((p) => p.text)
+        .join("\n")
+    );
+  }, [expanded, liveOutput, resultContent]);
   // Keep the DOM node bounded; the store already caps live output at 2 MB and the full log is
   // reachable via details.fullOutputPath. Re-rendering multi-MB text every 250 ms is the issue.
   const outputTruncated = rawResultText.length > MAX_RENDERED_OUTPUT_CHARS;

@@ -87,7 +87,7 @@ impl LlmProvider for AnthropicProvider {
         };
         let _ = tx.send(LlmStreamEvent::Start);
 
-        let mut stream = response.bytes_stream().eventsource();
+        let mut stream = super::strip_leading_utf8_bom(response.bytes_stream()).eventsource();
         let mut usage = TokenUsage::default();
         let mut stop_reason = StopReason::Stop;
         let mut active_block_types: std::collections::HashMap<usize, String> =
@@ -458,11 +458,16 @@ fn convert_messages_to_anthropic(messages: &[AgentMessage]) -> Vec<Value> {
                             name,
                             arguments,
                         } => {
+                            let safe_input = if arguments.is_object() {
+                                arguments.clone()
+                            } else {
+                                json!({})
+                            };
                             parts.push(json!({
                                 "type": "tool_use",
                                 "id": id,
                                 "name": name,
-                                "input": arguments
+                                "input": safe_input
                             }));
                         }
                         _ => {}

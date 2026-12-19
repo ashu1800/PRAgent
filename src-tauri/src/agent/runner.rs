@@ -570,18 +570,19 @@ pub async fn start_agent_run_with_sink(
             while reap_state.subagents.has_active_children(&reap_session) {
                 tokio::time::sleep(std::time::Duration::from_millis(200)).await;
             }
-            persist_subagent_inbox_items(&reap_arc, reap_handle.drain_subagent_inbox()).await;
-            // 新运行已接管该会话时不能回收它的根条目和子代理。使用按 run_id 的条件
-            // 删除，避免“先检查、后删除”之间新运行注册又被旧 reaper 摘掉。
+            // 新运行已接管该会话时不能回收它的根条目和子代理，也不能把旧收件箱插进新运行
+            // 的 tool_call/tool_result 序列中间。
             let child_ids = reap_state
                 .subagents
                 .unregister_root_if(&reap_session, &reap_run_id)
-                .or_else(|| Some(reap_state.subagents.release_root_if_absent(&reap_session)))
-                .unwrap_or_default();
-            for child_id in child_ids {
-                reap_state.sessions.remove_if(&child_id, |_, arc| {
-                    arc.try_lock().map(|mgr| mgr.persist).unwrap_or(false)
-                });
+                .or_else(|| Some(reap_state.subagents.release_root_if_absent(&reap_session)));
+            if let Some(child_ids) = child_ids {
+                persist_subagent_inbox_items(&reap_arc, reap_handle.drain_subagent_inbox()).await;
+                for child_id in child_ids {
+                    reap_state.sessions.remove_if(&child_id, |_, arc| {
+                        arc.try_lock().map(|mgr| mgr.persist).unwrap_or(false)
+                    });
+                }
             }
         });
     } else if is_root {
@@ -1928,18 +1929,27 @@ async fn run_loop(
                         }
                     }
                     Err(other) => {
-                        // Mirror the Aborted branch: persist what the UI already rendered
-                        // before surfacing the provider failure, minus unexecutable tool calls.
-                        if !handle.cancel.is_cancelled() {
+                        if handle.cancel.is_cancelled() {
                             persist_failed_assistant_partial(
                                 session_arc,
                                 channel,
                                 msg,
-                                StopReason::Error,
-                                Some(other.to_string()),
+                                StopReason::Aborted,
+                                None,
                             )
                             .await?;
+                            return Ok(true);
                         }
+                        // Mirror the Aborted branch: persist what the UI already rendered
+                        // before surfacing the provider failure, minus unexecutable tool calls.
+                        persist_failed_assistant_partial(
+                            session_arc,
+                            channel,
+                            msg,
+                            StopReason::Error,
+                            Some(other.to_string()),
+                        )
+                        .await?;
                         return Err(other);
                     }
                 },
@@ -1953,6 +1963,16 @@ async fn run_loop(
                     partial,
                 } => {
                     if handle.cancel.is_cancelled() {
+                        if let Some(partial_msg) = partial {
+                            persist_failed_assistant_partial(
+                                session_arc,
+                                channel,
+                                partial_msg,
+                                StopReason::Aborted,
+                                None,
+                            )
+                            .await?;
+                        }
                         return Ok(true);
                     }
                     StreamCollectOutcome::Error {
@@ -2182,6 +2202,18 @@ async fn run_loop(
             .await?;
             return Err(AppError::Llm("Model ended the turn with an error".into()));
         }
+        if stop_reason == StopReason::Aborted {
+            // 供应商返回 Aborted 时绝不能保留并执行其中的 tool_calls。
+            persist_failed_assistant_partial(
+                session_arc,
+                channel,
+                assistant_msg,
+                StopReason::Aborted,
+                None,
+            )
+            .await?;
+            return Ok(true);
+        }
         let saved_assistant = {
             let mut mgr = session_arc.lock().await;
             let saved = mgr.append_payload(SessionPayload::Message {
@@ -2374,8 +2406,12 @@ async fn run_loop(
             if options.include_goal_tools
                 && stop_reason != StopReason::Aborted
                 && !context_build.plan_mode
+                && !handle.cancel.is_cancelled()
             {
                 let mut mgr = session_arc.lock().await;
+                if handle.cancel.is_cancelled() {
+                    return Ok(true);
+                }
                 let fresh_goal = mgr.active_goal_state();
                 if let Some(goal) = fresh_goal.filter(|g| g.phase == GoalPhase::Active) {
                     let (next_goal, can_continue) = advance_continuation_round(&goal);
@@ -2541,7 +2577,7 @@ async fn run_loop(
 
                 let results = futures::future::join_all(tasks).await;
                 let mut completed_batch = Vec::with_capacity(batch_len);
-                let mut abort_offset = None;
+                let mut aborted_calls: Vec<(String, String, serde_json::Value)> = Vec::new();
                 for (offset, join_res) in results.into_iter().enumerate() {
                     let (tc_id, tc_name, duration_ms, exec_res) = match join_res {
                         Ok(tuple) => tuple,
@@ -2556,8 +2592,8 @@ async fn run_loop(
                         }
                     };
                     if let Err(AppError::Aborted) = &exec_res {
-                        abort_offset = Some(offset);
-                        break;
+                        aborted_calls.push(tool_calls[tc_idx + offset].clone());
+                        continue;
                     }
                     let tool_out = match exec_res {
                         Ok(o) => o,
@@ -2581,11 +2617,12 @@ async fn run_loop(
                 )
                 .await?;
 
-                if let Some(offset) = abort_offset {
+                if !aborted_calls.is_empty() {
+                    persist_aborted_tool_results(session_arc, channel, &aborted_calls).await;
                     persist_aborted_tool_results(
                         session_arc,
                         channel,
-                        &tool_calls[tc_idx + offset..],
+                        &tool_calls[tc_idx + batch_len..],
                     )
                     .await;
                     return Ok(true);
@@ -3172,6 +3209,17 @@ async fn check_tool_approval(
         }));
     }
 
+    struct ClearPendingApproval<'a>(&'a ActiveRunHandle);
+    impl Drop for ClearPendingApproval<'_> {
+        fn drop(&mut self) {
+            self.0
+                .pending_tool_approval
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+        }
+    }
+
     let approval_id = uuid::Uuid::new_v4().to_string()[..8].to_string();
     let (tx, rx) = tokio::sync::oneshot::channel::<ToolApprovalDecision>();
     {
@@ -3184,23 +3232,33 @@ async fn check_tool_approval(
             responder: tx,
         });
     }
+    let _clear_pending = ClearPendingApproval(handle);
 
-    channel.send(AgentStreamEvent::ToolApprovalRequested {
+    if !channel.try_send(AgentStreamEvent::ToolApprovalRequested {
         approval_id: approval_id.clone(),
         tool_call_id: tool_call_id.to_string(),
         tool_name: tool_name.to_string(),
         arguments: arguments.clone(),
         project_mcp_url: project_mcp_url.map(str::to_owned),
         window_label: computer_approval_window_label(tool_name, arguments),
-    });
+    }) {
+        return Err(AppError::Tool(
+            "No approval channel is available.".to_string(),
+        ));
+    }
 
     let decision = tokio::select! {
+        biased;
         _ = handle.cancel.cancelled() => {
-            *handle.pending_tool_approval.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            drop(_clear_pending);
+            channel.send(AgentStreamEvent::ToolApprovalResolved {
+                approval_id,
+                approved: false,
+            });
             return Err(AppError::Aborted);
         }
         res = rx => {
-            *handle.pending_tool_approval.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            drop(_clear_pending);
             res.unwrap_or(ToolApprovalDecision {
                 approved: false,
                 allow_for_session: false,
@@ -3541,20 +3599,9 @@ async fn check_and_apply_steering(
     if handle.cancel.is_cancelled() || !mgr.has_live_input(&handle.run_id, "steer") {
         return Ok(false);
     }
+    let skipped_text = "Skipped due to queued user message.";
+    // 先落盘再发事件，避免追加失败时界面误显示已跳过。
     for (rem_id, rem_name, _) in remaining_calls {
-        let skipped_text = "Skipped due to queued user message.";
-        channel.send(AgentStreamEvent::ToolExecEnd {
-            tool_call_id: rem_id.clone(),
-            tool_name: rem_name.clone(),
-            is_error: true,
-            duration_ms: 0,
-            result: ToolExecResultPayload {
-                content: vec![ToolResultContentPart::Text {
-                    text: skipped_text.to_string(),
-                }],
-                details: None,
-            },
-        });
         mgr.append_payload(SessionPayload::Message {
             message: AgentMessage::ToolResult {
                 tool_call_id: rem_id.clone(),
@@ -3567,9 +3614,20 @@ async fn check_and_apply_steering(
                 timestamp: chrono::Utc::now().timestamp_millis(),
             },
         })?;
+        channel.send(AgentStreamEvent::ToolExecEnd {
+            tool_call_id: rem_id.clone(),
+            tool_name: rem_name.clone(),
+            is_error: true,
+            duration_ms: 0,
+            result: ToolExecResultPayload {
+                content: vec![ToolResultContentPart::Text {
+                    text: skipped_text.to_string(),
+                }],
+                details: None,
+            },
+        });
     }
-    consume_queued_input(&mut mgr, handle, channel, "steer")?;
-    Ok(true)
+    consume_queued_input(&mut mgr, handle, channel, "steer")
 }
 
 /// Pauses tool execution for user approval when the agent calls `exit_plan_mode`.
@@ -3624,6 +3682,17 @@ async fn handle_exit_plan_mode_tool(
         });
     }
 
+    struct ClearPendingPlanReview<'a>(&'a ActiveRunHandle);
+    impl Drop for ClearPendingPlanReview<'_> {
+        fn drop(&mut self) {
+            self.0
+                .pending_plan_review
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+        }
+    }
+
     let (tx, rx) = tokio::sync::oneshot::channel::<PlanReviewDecision>();
     {
         let mut guard = handle
@@ -3635,20 +3704,30 @@ async fn handle_exit_plan_mode_tool(
             responder: tx,
         });
     }
+    let _clear_pending = ClearPendingPlanReview(handle);
 
-    channel.send(AgentStreamEvent::PlanReviewRequested {
+    if !channel.try_send(AgentStreamEvent::PlanReviewRequested {
         review_id: review_id.clone(),
         title: title.clone(),
         plan: plan.clone(),
-    });
+    }) {
+        return Err(AppError::Tool(
+            "No plan review channel is available.".to_string(),
+        ));
+    }
 
     let decision = tokio::select! {
+        biased;
         _ = handle.cancel.cancelled() => {
-            *handle.pending_plan_review.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            drop(_clear_pending);
+            channel.send(AgentStreamEvent::PlanReviewResolved {
+                review_id,
+                approved: false,
+            });
             return Err(AppError::Aborted);
         }
         res = rx => {
-            *handle.pending_plan_review.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            drop(_clear_pending);
             res.unwrap_or(PlanReviewDecision {
                 approved: false,
                 feedback: Some("Plan review was closed without approval.".to_string()),

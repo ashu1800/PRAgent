@@ -11,7 +11,7 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { useSessionStore } from "@/stores/useSessionStore";
+import { useSessionLive, useSessionStore } from "@/stores/useSessionStore";
 import { useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
@@ -46,7 +46,8 @@ import { isCollapseBusy, isUserLayoutIntent } from "@/lib/layoutIntent";
 import { isMotionReduced } from "@/lib/motion";
 import { isSendFlightLocked } from "@/lib/sendFlight";
 import { useChatReveal } from "@/lib/useChatReveal";
-import { useShallow } from "zustand/react/shallow";
+import type { AssistantContentPart, DisplayEntry } from "@/types/ipc";
+import type { SessionLiveState } from "@/stores/sessionRunState";
 import { taskReminderKey } from "@/lib/taskReminders";
 import {
   countMergedStreamProcessPrefix,
@@ -148,7 +149,32 @@ interface ChatViewProps {
   isHeroPhase: boolean;
 }
 
-const EMPTY_STREAM_PARTS: readonly ({ type: string; thinking?: string; text?: string; id?: string; name?: string; arguments?: Record<string, unknown> } | undefined)[] = [];
+const EMPTY_STREAM_PARTS: readonly AssistantContentPart[] = [];
+
+// 只把过程结构传给 TaskTurn。正在增长的思考文本和工具参数由过程行直接订阅。
+function mergedProcessSelector(entries: DisplayEntry[], includeThinking: boolean) {
+  let previous: { parts: readonly AssistantContentPart[]; activeIndex: number; startedAt?: number } = {
+    parts: EMPTY_STREAM_PARTS, activeIndex: -1,
+  };
+  let lastStream: SessionLiveState["streaming"] | undefined;
+  return ({ streaming }: SessionLiveState) => {
+    if (streaming === lastStream) return previous;
+    lastStream = streaming;
+    const parts = streaming?.parts ?? EMPTY_STREAM_PARTS;
+    const active = includeThinking ? findActiveThinkingIndex(parts) : -1;
+    const count = countMergedStreamProcessPrefix(entries, parts, includeThinking, active);
+    const activeIndex = active < count ? active : -1;
+    const startedAt = activeIndex >= 0 ? streaming?.thinkingStartedAt[activeIndex] : undefined;
+    if (count === previous.parts.length && activeIndex === previous.activeIndex &&
+        startedAt === previous.startedAt && previous.parts.every((part, i) => {
+          const next = parts[i];
+          return part === next || i === activeIndex ||
+            (part?.type === "toolCall" && next?.type === "toolCall" && part.id === next.id && part.name === next.name);
+        })) return previous;
+    previous = { parts: count ? parts.slice(0, count) : EMPTY_STREAM_PARTS, activeIndex, startedAt };
+    return previous;
+  };
+}
 
 // Isolated so a per-frame smoothed-text update re-renders only this leaf, not StreamingTurnSection.
 const StreamText = memo<{ text: string; idx: number }>(({ text, idx }) => (
@@ -181,11 +207,15 @@ const StreamingTurnSection: React.FC<{
 }> = memo(
   ({ hideThinking, skipPartsCount = 0, suppressTrailingWait = false }) => {
     const { t } = useI18n();
-    const parts = useSessionStore(useShallow((s) => s.streaming?.parts ?? EMPTY_STREAM_PARTS));
-    const thinkingStartedAt = useSessionStore((s) => s.streaming?.thinkingStartedAt);
-    const thinkingDurationMs = useSessionStore((s) => s.streaming?.thinkingDurationMs);
-    const liveTools = useSessionStore((s) => s.liveTools);
-    const waitingForModel = useSessionStore((s) => s.waitingForModel);
+    const stream = useSessionLive((s) =>
+      s.streaming && s.streaming.parts.length > skipPartsCount ? s.streaming : null
+    );
+    const parts = stream?.parts ?? EMPTY_STREAM_PARTS;
+    const thinkingStartedAt = stream?.thinkingStartedAt;
+    const thinkingDurationMs = stream?.thinkingDurationMs;
+    const liveTools = useSessionLive((s) => s.liveTools, parts.some((p, i) => i >= skipPartsCount && p?.type === "toolCall"));
+    const waitingForModel = useSessionLive((s) => s.waitingForModel);
+    const inlineBash = useSessionLive((s) => Boolean(s.liveInlineBash));
     const runStartedAt = useSessionStore((s) => s.runStartedAt);
     const showInitialWaitRow = useSessionStore((s) => {
       if (suppressTrailingWait) return false;
@@ -193,7 +223,7 @@ const StreamingTurnSection: React.FC<{
       if (
         s.isCompacting ||
         Boolean(s.retryInfo) ||
-        Boolean(s.liveInlineBash) ||
+        inlineBash ||
         Boolean(s.pendingToolApproval) ||
         Boolean(s.pendingPlanReview) ||
         Boolean(s.pendingUserQuestion)
@@ -305,6 +335,39 @@ const StreamingTurnSection: React.FC<{
 
 StreamingTurnSection.displayName = "StreamingTurnSection";
 
+// 最新轮变成历史轮时保持组件和 key 不变，保留展开状态及收起动画。
+const ChatTurn = memo(function ChatTurn({
+  onMergeChange, hideThinking, ...turn
+}: React.ComponentProps<typeof TaskTurn> & { onMergeChange?: () => void; hideThinking: boolean }) {
+  const mergeProcess = Boolean(onMergeChange);
+  const selectProcess = useMemo(
+    () => mergedProcessSelector(turn.entries, !hideThinking),
+    [turn.entries, hideThinking]
+  );
+  const merged = useSessionLive(selectProcess, mergeProcess);
+  // 预览整块挂载或被工具替换时，在浏览器收紧滚动范围的同一帧补偿高度。
+  useLayoutEffect(() => {
+    onMergeChange?.();
+  }, [merged.activeIndex, onMergeChange]);
+  return (
+    <>
+      <TaskTurn
+        {...turn}
+        liveProcessParts={merged.parts}
+        liveHasActiveThinking={merged.activeIndex >= 0}
+        liveThinkingStartedAt={merged.startedAt}
+      />
+      {turn.isLatestTurn && (
+        <StreamingTurnSection
+          hideThinking={hideThinking}
+          skipPartsCount={merged.parts.length}
+          suppressTrailingWait={mergeProcess && (merged.parts.length > 0 || hasTrailingProcessToolCall(turn.entries))}
+        />
+      )}
+    </>
+  );
+});
+
 const ANCHOR_HORIZON_PX = 180;
 
 /**
@@ -377,7 +440,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   // The answer row the reader may be carried to: the newest part is prose and the
   // part before it is not, so this fires once per answer row and goes back to -1
   // as soon as a thinking or tool part starts streaming.
-  const streamAnswerPart = useSessionStore((s) => {
+  const streamAnswerPart = useSessionLive((s) => {
     const parts = s.streaming?.parts;
     if (!parts || parts.length === 0) return -1;
     const last = parts.length - 1;
@@ -386,8 +449,8 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     const before = last > 0 ? parts[last - 1] : undefined;
     if (before && before.type === "text") return -1;
     return last;
-  });
-  const streamingEntryId = useSessionStore((s) => s.streaming?.entryId ?? null);
+  }, answerAnchorEnabled);
+  const streamingEntryId = useSessionLive((s) => s.streaming?.entryId ?? null, answerAnchorEnabled);
   const { t } = useI18n();
 
   const chatRootRef = useRef<HTMLDivElement>(null);
@@ -518,7 +581,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   const findOriginRef = useRef<HTMLElement | null>(null);
   const findComposingRef = useRef(false);
   const appliedFindTermRef = useRef("");
-  const turnLandingRef = useRef<{ target: HTMLElement; timer: number | null } | null>(null);
+  const turnLandingRef = useRef<{ target: HTMLElement; timer: number | null; align: () => void } | null>(null);
   // Set by a deliberate scroll-up; cleared only once the user is back at the bottom.
   const userScrolledUpRef = useRef(false);
   // Turn to scroll to once the "show earlier" expansion has rendered.
@@ -711,46 +774,6 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     [allTurnGroups, showAllEntries]
   );
   const groupToolCalls = useAppStore((s) => s.groupToolCalls);
-  const lastTurnEntries =
-    groupToolCalls && isRunningInSession && visibleTurnGroups.length > 0
-      ? visibleTurnGroups[visibleTurnGroups.length - 1].entries
-      : undefined;
-  const mergedLiveProcessParts = useSessionStore(
-    useShallow((s) => {
-      if (!lastTurnEntries || !s.streaming?.parts?.length) {
-        return EMPTY_STREAM_PARTS;
-      }
-      const streamParts = s.streaming.parts;
-      const activeIdx = findActiveThinkingIndex(streamParts);
-      const count = countMergedStreamProcessPrefix(
-        lastTurnEntries,
-        streamParts,
-        !hideThinking,
-        activeIdx
-      );
-      return count > 0 ? streamParts.slice(0, count) : EMPTY_STREAM_PARTS;
-    })
-  );
-  const liveMergedThinkingMeta = useSessionStore(
-    useShallow((s) => {
-      if (!lastTurnEntries || hideThinking || !s.streaming?.parts?.length) {
-        return { active: false, startedAt: undefined as number | undefined };
-      }
-      const streamParts = s.streaming.parts;
-      const activeIdx = findActiveThinkingIndex(streamParts);
-      const count = countMergedStreamProcessPrefix(
-        lastTurnEntries,
-        streamParts,
-        true,
-        activeIdx
-      );
-      const active = activeIdx >= 0 && activeIdx < count;
-      return {
-        active,
-        startedAt: active ? s.streaming.thinkingStartedAt?.[activeIdx] : undefined,
-      };
-    })
-  );
 
   const releaseAutoStick = useCallback(() => {
     autoStickRef.current = false;
@@ -1085,13 +1108,15 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
             spacerRef.current.style.height = `${spacerAdj.nextSpacerPx}px`;
           }
           next.scrollHeight = spacerAdj.nextEffectiveScrollHeight;
-          // If Chromium clamped `el.scrollTop` downward during commit before `useLayoutEffect`
-          // restored the height via `spacerRef`, restore `prev.scrollTop` before paint.
-          if (spacerAdj.nextSpacerPx > prevSpacer && el.scrollTop < prev.scrollTop - 0.5) {
-            clampedRestoreTarget = Math.min(
-              prev.scrollTop,
-              Math.max(0, next.scrollHeight - next.clientHeight)
-            );
+          if (spacerAdj.nextSpacerPx > prevSpacer) {
+            // 占位抵消了折叠高度，总高度不变时也要停止上一次增长的滑动。
+            stopSlide();
+            if (el.scrollTop < prev.scrollTop - 0.5) {
+              clampedRestoreTarget = Math.min(
+                prev.scrollTop,
+                Math.max(0, next.scrollHeight - next.clientHeight)
+              );
+            }
           }
         }
       }
@@ -1327,6 +1352,8 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
         const rect = node.getBoundingClientRect();
         if (rect.top - containerTop <= 180) {
           bestId = node.dataset.turnId || null;
+        } else {
+          break;
         }
       }
       const anchor = pickReadingAnchor(contentRef.current, containerTop);
@@ -1389,17 +1416,16 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     isHeroPhase,
     sessionId,
     latestUserTurnId,
-    allTurnGroups.length,
+    visibleTurnGroups,
     reconcileScroll,
     resetBottomSpacer,
   ]);
 
-  // Correct after every commit: streaming text, collapsing thinking blocks and
-  // tool groups all change the layout and must not drag the viewport around.
+  // 轮次切换在上方同步校正；子树内容变化只在尺寸真正改变时校正。
+  const reconcileRef = useRef(reconcileScroll);
   useLayoutEffect(() => {
-    if (isHeroPhase) return;
-    reconcileScroll();
-  });
+    reconcileRef.current = reconcileScroll;
+  }, [reconcileScroll]);
 
   // Layout changes that arrive outside a ChatView commit go through the same
   // reconciliation. This is the common case: a thinking block collapsing or a
@@ -1416,35 +1442,31 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       if (dock) {
         chatRootRef.current?.style.setProperty("--chat-dock-height", `${dock.borderBoxSize[0].blockSize}px`);
       }
-      reconcileScroll();
+      // 跳转后视口附近的历史轮会从占位变为实际高度，首帧的 rAF 可能早于这次布局。
+      if (performance.now() < suppressAutoStickUntilRef.current) turnLandingRef.current?.align();
+      reconcileRef.current();
     });
     observer.observe(el);
     if (content) observer.observe(content);
     if (footerRef.current) observer.observe(footerRef.current);
 
-    // `contentRef` is a flex child, so its own box does not grow with its
-    // children; observe the children (turns + live section) instead.
-    const observed = new WeakSet<Element>();
-    const syncObserved = () => {
-      if (!content) return;
-      for (const child of Array.from(content.children)) {
-        if (observed.has(child)) continue;
-        observed.add(child);
-        observer.observe(child);
+    // 只跟踪增删的直接子节点，不在 DOM 写入后的微任务中强制刷新布局。
+    const mutations = new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.removedNodes) if (node instanceof Element) observer.unobserve(node);
+        for (const node of record.addedNodes) if (node instanceof Element) observer.observe(node);
       }
-    };
-    syncObserved();
-    const mutations = new MutationObserver(() => {
-      syncObserved();
-      reconcileScroll();
     });
-    if (content) mutations.observe(content, { childList: true });
+    if (content) {
+      for (const child of content.children) observer.observe(child);
+      mutations.observe(content, { childList: true });
+    }
 
     return () => {
       observer.disconnect();
       mutations.disconnect();
     };
-  }, [isHeroPhase, sessionId, reconcileScroll]);
+  }, [isHeroPhase, sessionId]);
 
   const closeFind = () => {
     clearTurnJump();
@@ -1510,22 +1532,26 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       target.removeAttribute("data-turn-landing");
       turnLandingRef.current = null;
     }, 1250);
-    turnLandingRef.current = { target, timer };
     setActiveTurnId(entryId);
 
     // 只滚动对话区域。命中文字时留一行上下文，否则让该轮提问作为落点。
+    let landedTop = el.scrollTop;
     const align = () => {
+      if (Math.abs(el.scrollTop - landedTop) > 1 || !target.isConnected) return;
       const box = el.getBoundingClientRect();
       const turnTop = target.getBoundingClientRect().top;
       const line = range?.getClientRects()[0];
       const landingTop = line && line.top - turnTop >= FIND_LINE_CONTEXT
         ? line.top - FIND_LINE_CONTEXT : turnTop - TURN_LANDING_INSET;
-      el.scrollTo({ top: el.scrollTop + landingTop - box.top, behavior: "instant" });
-      writtenScrollTopRef.current = el.scrollTop;
+      const offset = landingTop - box.top;
+      if (Math.abs(offset) >= 1) el.scrollTo({ top: el.scrollTop + offset, behavior: "instant" });
+      landedTop = el.scrollTop;
+      writtenScrollTopRef.current = landedTop;
       scrollAnchorRef.current = pickReadingAnchor(contentRef.current, box.top) ?? target;
       scrollSnapshotRef.current = captureScrollSnapshot();
       syncScrollIndicators(el);
     };
+    turnLandingRef.current = { target, timer, align };
     align();
     // 展开早期历史的那一帧可能还在更新布局，重查一次落点。
     jumpRafRef.current = requestAnimationFrame(() => {
@@ -1819,7 +1845,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
                 reconcileScroll();
               }
             }}
-            className={`mx-auto w-full min-w-0 max-w-[var(--dsh-chat-content-width)] pt-4 pb-7 ${
+            className={`mx-auto w-full min-w-0 max-w-[var(--dsh-chat-content-width)] pt-4 pb-6 ${
               isRunningInSession && autoStick && !isMotionReduced() ? "will-change-transform" : ""
             }`}
           >
@@ -1851,7 +1877,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
           {visibleTurnGroups.map((turn, turnIndex) => {
             const isLast = turnIndex === visibleTurnGroups.length - 1;
             return (
-              <TaskTurn
+              <ChatTurn
                 key={turn.id}
                 entries={turn.entries}
                 toolResultMap={toolResultMap}
@@ -1861,28 +1887,13 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
                 isLatestTurn={isLast}
                 // 主动展开末轮时立即固定阅读位置，慢帧下动画可能晚于点击保护期才启动。
                 onExpandProcess={isLast ? releaseAutoStick : undefined}
-                liveProcessParts={isLast && isRunningInSession ? mergedLiveProcessParts : undefined}
-                liveHasActiveThinking={
-                  isLast && isRunningInSession ? liveMergedThinkingMeta.active : false
-                }
-                liveThinkingStartedAt={
-                  isLast && isRunningInSession
-                    ? liveMergedThinkingMeta.startedAt
-                    : undefined
-                }
+                onMergeChange={isLast && isRunningInSession && groupToolCalls ? reconcileScroll : undefined}
+                hideThinking={hideThinking}
               />
             );
           })}
 
-          <StreamingTurnSection
-            key={sessionId ?? "__empty__"}
-            hideThinking={hideThinking}
-            skipPartsCount={mergedLiveProcessParts.length}
-            suppressTrailingWait={Boolean(
-              lastTurnEntries &&
-                (mergedLiveProcessParts.length > 0 || hasTrailingProcessToolCall(lastTurnEntries))
-            )}
-          />
+          {visibleTurnGroups.length === 0 && <StreamingTurnSection hideThinking={hideThinking} />}
 
           <ChatStatusBanners />
           </div>
@@ -1942,7 +1953,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
 
 const ChatStatusBanners: React.FC = memo(() => {
   const { t } = useI18n();
-  const liveInlineBash = useSessionStore((s) => s.liveInlineBash);
+  const liveInlineBash = useSessionLive((s) => s.liveInlineBash);
   const isCompacting = useSessionStore((s) => s.isCompacting);
   const retryInfo = useSessionStore((s) => s.retryInfo);
   const lastRunId = useSessionStore((s) =>

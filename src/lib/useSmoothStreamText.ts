@@ -16,9 +16,9 @@ function snapSurrogateBoundary(str: string, len: number): number {
  * Smoothly paces incoming streaming text at display refresh cadence while `active` is true.
  * Immediately returns the full `target` string once streaming finishes.
  */
-export function useSmoothStreamText(target: string, active: boolean): string {
+export function useSmoothStreamText(target: string, active: boolean, initialChars = 4): string {
   const [displayedLen, setDisplayedLen] = useState<number>(() =>
-    active ? snapSurrogateBoundary(target, 4) : target.length
+    active ? snapSurrogateBoundary(target, initialChars) : target.length
   );
 
   const targetRef = useRef(target);

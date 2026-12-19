@@ -146,9 +146,13 @@ impl SessionManager {
     }
 
     /// Runs a queue read-modify-write while holding the session file lock, reloading the
-    /// queue from disk first. This keeps two writers from losing each other's items.
+    /// transcript and queue from disk first. This keeps two writers from losing items or
+    /// anchoring against a stale branch.
     fn mutate_queue<T>(&mut self, f: impl FnOnce(&mut Self) -> AppResult<T>) -> AppResult<T> {
-        self.with_session_file_lock(|mgr, _locked| {
+        self.with_session_file_lock(|mgr, locked| {
+            if let Some(file) = locked {
+                mgr.reload_transcript_locked(file)?;
+            }
             mgr.reload_input_queue()?;
             f(mgr)
         })
@@ -215,6 +219,7 @@ impl SessionManager {
             .collect()
     }
 
+    #[cfg(test)]
     pub(crate) fn has_pending_inputs(&self) -> bool {
         self.input_queue.unreadable
             || self
@@ -222,6 +227,10 @@ impl SessionManager {
                 .items
                 .iter()
                 .any(|item| !self.index_by_id.contains_key(&item.input.id))
+    }
+
+    pub(crate) fn has_visible_pending_inputs(&self) -> bool {
+        self.input_queue.unreadable || self.visible_inputs().next().is_some()
     }
 
     pub(crate) fn has_live_input(&self, run_id: &str, mode: &str) -> bool {
@@ -291,8 +300,15 @@ impl SessionManager {
             }
             mgr.reload_input_queue()?;
             let Some(index) = mgr.find_input(None, None, Some(item_id)) else {
-                // 只有曾经处于可恢复状态的输入才可能复用已落盘的条目。
-                return Ok(was_pending.then(|| mgr.entry_by_id(item_id)).flatten());
+                // 只有曾经处于可恢复状态且落在当前活跃分支上的输入才可复用已落盘的条目。
+                if !was_pending {
+                    return Ok(None);
+                }
+                let on_active_branch = mgr
+                    .active_path_entries()
+                    .iter()
+                    .any(|entry| entry.id == item_id);
+                return Ok(on_active_branch.then(|| mgr.entry_by_id(item_id)).flatten());
             };
             let input = mgr.input_queue.items[index].input.clone();
             let saved = mgr.append_durable_payload_locked(

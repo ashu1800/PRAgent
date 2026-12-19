@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -252,12 +252,24 @@ pub struct SubagentRuntime {
     live_agents: DashMap<String, Arc<LiveAgentEntry>>,
     root_pools: DashMap<String, Arc<ActivationPool>>,
     closing_roots: DashMap<String, ()>,
+    /// 跟踪正在准入（spawn/fork/冷恢复）的子代理数量，避免关闭根会话时的 TOCTOU 竞态。
+    root_admissions: DashMap<String, Arc<AtomicUsize>>,
     settled_children: DashMap<String, SettledChildMeta>,
     name_reservations: SiblingNameReservations,
     child_locks: DashMap<String, Arc<tokio::sync::Mutex<()>>>,
     /// Children that left `live_agents` but have not yet delivered their settlement
     /// notice. Parents must keep waiting for these, or the final result is lost.
     settling: DashMap<String, Arc<LiveAgentEntry>>,
+}
+
+struct AdmissionGuard {
+    counter: Arc<AtomicUsize>,
+}
+
+impl Drop for AdmissionGuard {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 impl Default for SubagentRuntime {
@@ -272,11 +284,28 @@ impl SubagentRuntime {
             live_agents: DashMap::new(),
             root_pools: DashMap::new(),
             closing_roots: DashMap::new(),
+            root_admissions: DashMap::new(),
             settled_children: DashMap::new(),
             name_reservations: SiblingNameReservations::new(),
             child_locks: DashMap::new(),
             settling: DashMap::new(),
         }
+    }
+
+    fn begin_admission(&self, root_id: &str) -> AdmissionGuard {
+        let counter = self
+            .root_admissions
+            .entry(root_id.to_string())
+            .or_insert_with(|| Arc::new(AtomicUsize::new(0)))
+            .clone();
+        counter.fetch_add(1, Ordering::AcqRel);
+        AdmissionGuard { counter }
+    }
+
+    fn has_in_flight_admissions(&self, root_id: &str) -> bool {
+        self.root_admissions
+            .get(root_id)
+            .is_some_and(|c| c.load(Ordering::Acquire) > 0)
     }
 
     fn root_pool(&self, root_id: &str) -> Arc<ActivationPool> {
@@ -422,7 +451,9 @@ impl SubagentRuntime {
                     still_live = true;
                 }
             }
-            if !still_live || tokio::time::Instant::now() >= deadline {
+            if !still_live && !self.has_in_flight_admissions(root_id)
+                || tokio::time::Instant::now() >= deadline
+            {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -456,6 +487,7 @@ impl SubagentRuntime {
             })?;
         let root_id = parent_entry.root_id.clone();
 
+        let _admission = self.begin_admission(&root_id);
         if self.closing_roots.contains_key(&root_id) {
             return Err(format!(
                 "DRAINING: subagent tree \"{root_id}\" is closing and cannot admit new children"
@@ -685,8 +717,14 @@ impl SubagentRuntime {
             created_at,
             started_at: created_at,
             finished_at: None,
-            session_path: child_path,
+            session_path: child_path.clone(),
         };
+        if self.closing_roots.contains_key(&root_id) || parent_entry.handle.cancel.is_cancelled() {
+            if persist {
+                let _ = std::fs::remove_file(&child_path);
+            }
+            return Err("CANCELLED: parent cancelled during subagent startup".to_string());
+        }
         self.settled_children.insert(
             child_id.clone(),
             SettledChildMeta {
@@ -1021,14 +1059,28 @@ impl SubagentRuntime {
                         if parent_live.handle.run_id != child_entry.parent_run_id
                             || parent_live.handle.closed.load(Ordering::Acquire)
                         {
-                            // The spawning run is gone (or a newer run now owns this
-                            // session): persist the result for history instead of
-                            // injecting it into a different run's context.
-                            crate::agent::runner::persist_subagent_inbox_items(
-                                &parent_live.session_arc,
-                                vec![notice],
-                            )
-                            .await;
+                            // 原发起运行已结束：若同一会话上有新运行正在执行，等新运行结束
+                            // 再落盘，避免把旧子代理通知插进新运行的 tool_call/tool_result 之间。
+                            let target_arc = Arc::clone(&parent_live.session_arc);
+                            let active_handle = parent_live.handle.clone();
+                            if active_handle.closed.load(Ordering::Acquire) {
+                                crate::agent::runner::persist_subagent_inbox_items(
+                                    &target_arc,
+                                    vec![notice],
+                                )
+                                .await;
+                            } else {
+                                tokio::spawn(async move {
+                                    while !active_handle.closed.load(Ordering::Acquire) {
+                                        tokio::time::sleep(Duration::from_millis(200)).await;
+                                    }
+                                    crate::agent::runner::persist_subagent_inbox_items(
+                                        &target_arc,
+                                        vec![notice],
+                                    )
+                                    .await;
+                                });
+                            }
                         } else {
                             parent_live.handle.push_subagent_input(notice);
                         }
@@ -1233,6 +1285,7 @@ impl SubagentRuntime {
             .ok_or_else(|| "UNAUTHORIZED: sender is not an active agent".to_string())?;
 
         let root_id = sender.root_id.clone();
+        let _admission = self.begin_admission(&root_id);
         if self.closing_roots.contains_key(&root_id) {
             return Err(format!("DRAINING: subagent tree \"{root_id}\" is closing"));
         }
@@ -1269,13 +1322,9 @@ impl SubagentRuntime {
             sender_name,
         };
 
-        // Mark omitClosingText when child messages its direct parent. Messaging anyone else
-        // (a sibling or a grandparent) resets it: only the direct parent would see a duplicate.
-        if !sender.is_root && sender.ancestors.last() == Some(&target_id) {
-            sender.omit_closing_text.store(true, Ordering::Release);
-        } else if !sender.is_root {
-            sender.omit_closing_text.store(false, Ordering::Release);
-        }
+        // 仅在消息成功投递或冷恢复启动后才更新 omit_closing_text，避免投递失败时吞掉收尾消息。
+        let next_omit_closing =
+            (!sender.is_root).then(|| sender.ancestors.last() == Some(&target_id));
 
         let msg_id = uuid::Uuid::new_v4().to_string()[..8].to_string();
 
@@ -1297,6 +1346,9 @@ impl SubagentRuntime {
                     message: msg,
                     source,
                 });
+            if let Some(omit) = next_omit_closing {
+                sender.omit_closing_text.store(omit, Ordering::Release);
+            }
             return Ok(msg_id);
         }
 
@@ -1403,6 +1455,9 @@ impl SubagentRuntime {
             scope: resume_scope.clone(),
             parent_run_id,
         });
+        if self.closing_roots.contains_key(&root_id) {
+            return Err(format!("DRAINING: subagent tree \"{root_id}\" is closing"));
+        }
         if let Some(mut meta) = self.settled_children.get_mut(&target_id) {
             meta.info.status = "running".to_string();
             meta.info.stop_reason = None;
@@ -1412,6 +1467,9 @@ impl SubagentRuntime {
         self.live_agents
             .insert(target_id.clone(), Arc::clone(&resumed_entry));
         state.active_runs.insert(target_id.clone(), new_handle);
+        if let Some(omit) = next_omit_closing {
+            sender.omit_closing_text.store(omit, Ordering::Release);
+        }
 
         let parent_id = resumed_entry
             .ancestors
@@ -1722,6 +1780,8 @@ impl SubagentRuntime {
 
         let notified = caller.handle.inbox_notify.notified();
         tokio::pin!(notified);
+        // 必须先向 Notify 注册等待者再二次检查条件，否则 notify_waiters() 可能丢失唤醒。
+        notified.as_mut().enable();
         if caller.handle.has_pending_subagent_or_steer() {
             return Ok(WaitAgentOutcome::InputReady);
         }
@@ -2012,11 +2072,10 @@ fn index_child_session_files(sess_dir: &Path) -> HashMap<String, PathBuf> {
 }
 
 fn extract_epoch_closing_text(mgr: &SessionManager, start_idx: usize) -> Option<String> {
-    let slice = if start_idx < mgr.entries.len() {
-        &mgr.entries[start_idx..]
-    } else {
-        &mgr.entries[..]
-    };
+    if start_idx >= mgr.entries.len() {
+        return None;
+    }
+    let slice = &mgr.entries[start_idx..];
     for line in slice.iter().rev() {
         if let SessionPayload::Message {
             message: AgentMessage::Assistant { content, .. },
@@ -2038,4 +2097,41 @@ fn extract_epoch_closing_text(mgr: &SessionManager, start_idx: usize) -> Option<
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_epoch_closing_text_returns_none_when_no_new_entries() {
+        let mut mgr = SessionManager::create_in_memory(
+            std::path::Path::new("."),
+            "parent",
+            "model",
+            crate::config::settings::ThinkingLevel::Off,
+            None,
+        )
+        .unwrap();
+        mgr.append_payload(SessionPayload::Message {
+            message: AgentMessage::Assistant {
+                content: vec![AssistantContentPart::Text {
+                    text: "parent closing".into(),
+                }],
+                api: crate::config::models::ApiProtocol::OpenaiCompletions,
+                provider: "p".into(),
+                model: "m".into(),
+                usage: None,
+                stop_reason: None,
+                error_message: None,
+                timestamp: 1,
+            },
+        })
+        .unwrap();
+        assert_eq!(extract_epoch_closing_text(&mgr, mgr.entries.len()), None);
+        assert_eq!(
+            extract_epoch_closing_text(&mgr, 0).as_deref(),
+            Some("parent closing")
+        );
+    }
 }

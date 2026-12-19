@@ -1,7 +1,7 @@
 import React, { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { DEFAULT_HOTKEYS, type HotkeyAction, useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
-import { useSessionStore } from "@/stores/useSessionStore";
+import { useSessionLive, useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { focusComposer } from "@/lib/composerDraft";
 import { appToast } from "@/lib/toast";
@@ -57,9 +57,9 @@ export const AppShell: React.FC = () => {
 
   const sessionPath = useSessionStore((s) => s.current?.sessionPath);
   const currentSessionId = useSessionStore((s) => s.current?.sessionId ?? null);
-  const isEmptySession = useSessionStore(
-    (s) => !s.current || (s.current.linearEntries.length === 0 && !s.streaming)
-  );
+  const hasNoEntries = useSessionStore((s) => !s.current?.linearEntries.length);
+  const streaming = useSessionLive((s) => Boolean(s.streaming), hasNoEntries);
+  const isEmptySession = hasNoEntries && !streaming;
   const hotkeys = useAppStore((s) => s.hotkeys);
   const recordSessionVisit = useAppStore((s) => s.recordSessionVisit);
 

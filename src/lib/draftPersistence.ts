@@ -87,6 +87,49 @@ export function parsePersistedDrafts(raw: string | null | undefined): Record<str
   return parsePersistedPayload(raw).drafts;
 }
 
+export function serializeDraftsWithStatus(
+  drafts: Record<string, DraftSnapshot>,
+  updatedAt: Record<string, number>,
+  now: number,
+  limits: {
+    maxDrafts?: number;
+    maxTextChars?: number;
+    maxImageChars?: number;
+  } = {}
+): { serialized: string; complete: boolean } {
+  const maxDrafts = limits.maxDrafts ?? MAX_PERSISTED_DRAFTS;
+  const maxTextChars = limits.maxTextChars ?? MAX_DRAFT_TEXT_CHARS;
+  const maxImageChars = limits.maxImageChars ?? MAX_IMAGE_BASE64_CHARS;
+  let imageBudget = maxImageChars;
+
+  const nonEmpty = Object.entries(drafts)
+    .filter(([, draft]) => draft.text.length > 0 || draft.images.length > 0)
+    .map(([key, draft]) => ({ key, draft, at: updatedAt[key] ?? 0 }))
+    .sort((a, b) => b.at - a.at)
+    .slice(0, maxDrafts);
+
+  let complete = true;
+  const payload: PersistedPayload = { version: VERSION, drafts: {} };
+  for (const { key, draft, at } of nonEmpty) {
+    if (draft.text.length > maxTextChars) {
+      complete = false;
+      continue;
+    }
+    const images: ImageAttachment[] = [];
+    for (const image of draft.images) {
+      if (image.data.length > imageBudget) {
+        complete = false;
+        continue;
+      }
+      imageBudget -= image.data.length;
+      images.push(image);
+    }
+    if (!draft.text && images.length === 0) continue;
+    payload.drafts[key] = { text: draft.text, images, updatedAt: at || now };
+  }
+  return { serialized: JSON.stringify(payload), complete };
+}
+
 /** Serializes newest drafts first, prioritizing text and shedding images when budgets are exceeded. */
 export function serializeDrafts(
   drafts: Record<string, DraftSnapshot>,
@@ -98,29 +141,7 @@ export function serializeDrafts(
     maxImageChars?: number;
   } = {}
 ): string {
-  const maxDrafts = limits.maxDrafts ?? MAX_PERSISTED_DRAFTS;
-  const maxTextChars = limits.maxTextChars ?? MAX_DRAFT_TEXT_CHARS;
-  const maxImageChars = limits.maxImageChars ?? MAX_IMAGE_BASE64_CHARS;
-  let imageBudget = maxImageChars;
-
-  const entries = Object.entries(drafts)
-    .filter(([, draft]) => draft.text.length <= maxTextChars && (draft.text.length > 0 || draft.images.length > 0))
-    .map(([key, draft]) => ({ key, draft, at: updatedAt[key] ?? 0 }))
-    .sort((a, b) => b.at - a.at)
-    .slice(0, maxDrafts);
-
-  const payload: PersistedPayload = { version: VERSION, drafts: {} };
-  for (const { key, draft, at } of entries) {
-    const images: ImageAttachment[] = [];
-    for (const image of draft.images) {
-      if (image.data.length > imageBudget) continue;
-      imageBudget -= image.data.length;
-      images.push(image);
-    }
-    if (!draft.text && images.length === 0) continue;
-    payload.drafts[key] = { text: draft.text, images, updatedAt: at || now };
-  }
-  return JSON.stringify(payload);
+  return serializeDraftsWithStatus(drafts, updatedAt, now, limits).serialized;
 }
 
 export function draftImageChars(draft: DraftSnapshot): number {
@@ -148,38 +169,6 @@ export function loadPersistedDrafts(): PersistedDrafts {
   }
 }
 
-function sameImage(left: ImageAttachment, right: ImageAttachment): boolean {
-  return left.data === right.data
-    && left.mimeType === right.mimeType
-    && left.name === right.name;
-}
-
-/** Verifies every retained non-empty draft was serialized without losing text or images. */
-function snapshotIsComplete(
-  drafts: Record<string, DraftSnapshot>,
-  updatedAt: Record<string, number>,
-  persisted: Record<string, DraftSnapshot>
-): boolean {
-  const expected = Object.entries(drafts)
-    .filter(([, draft]) => draft.text.length > 0 || draft.images.length > 0)
-    .map(([key, draft]) => ({ key, draft, at: updatedAt[key] ?? 0 }))
-    .sort((a, b) => b.at - a.at)
-    .slice(0, MAX_PERSISTED_DRAFTS);
-  for (const { key, draft } of expected) {
-    if (draft.text.length > MAX_DRAFT_TEXT_CHARS) return false;
-    const saved = persisted[key];
-    if (
-      !saved ||
-      saved.text !== draft.text ||
-      saved.images.length !== draft.images.length ||
-      !saved.images.every((image, index) => sameImage(image, draft.images[index]))
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
 /**
  * Writes a draft snapshot only when every retained draft fits intact. Quota or
  * budget failures keep the previous snapshot instead of overwriting it with
@@ -192,9 +181,9 @@ export function writePersistedDrafts(
 ): boolean {
   const store = storage();
   if (!store) return false;
-  const serialized = serializeDrafts(drafts, updatedAt, now);
-  const persisted = parsePersistedPayload(serialized).drafts;
-  if (!snapshotIsComplete(drafts, updatedAt, persisted)) return false;
+  // 在序列化阶段内联跟踪预算是否丢弃文本或图片，省去主线程冗余的 JSON.parse + 全量 base64 对比。
+  const { serialized, complete } = serializeDraftsWithStatus(drafts, updatedAt, now);
+  if (!complete) return false;
   try {
     store.setItem(DRAFTS_STORAGE_KEY, serialized);
     return true;

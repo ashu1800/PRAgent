@@ -45,7 +45,7 @@ import type { EntryProcessPlan } from "@/lib/processSegments";
 import { ProcessSegmentRow, toolCardPropsFor } from "./ProcessSegmentRow";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useAppStore } from "@/stores/useAppStore";
-import { useSessionStore, type LiveToolExec } from "@/stores/useSessionStore";
+import { useSessionLive, useSessionStore } from "@/stores/useSessionStore";
 import { useSubagentStore } from "@/stores/useSubagentStore";
 import { launchSendFlight } from "@/lib/sendFlight";
 import { useI18n } from "@/lib/i18n";
@@ -65,7 +65,6 @@ import {
   type UserImageItem,
 } from "@/lib/userMessageLayout";
 
-const EMPTY_LIVE_TOOLS: Record<string, LiveToolExec> = {};
 
 export interface PairedToolResult {
   entryId: string;
@@ -280,18 +279,16 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
     entry.kind === "message" &&
     entry.message.role === "assistant" &&
     entry.message.content.some((p) => p.type === "toolCall" && !toolResultMap[p.id]);
-  const liveTools = useSessionStore((s) =>
-    runActiveOverride === undefined &&
-    hasUnpairedToolCall &&
-    s.isRunning &&
-    s.runningSessionId === s.current?.sessionId
-      ? s.liveTools
-      : EMPTY_LIVE_TOOLS
-  );
   const activeRunInThisSession =
     runActiveOverride ?? (isRunning && runningSessionId === currentSessionId);
-  const canAwaitFollowupStream = useSessionStore((s) => {
-    if (!activeRunInThisSession || s.isCompacting || !s.waitingForModel) {
+  const liveTools = useSessionLive(
+    (s) => s.liveTools,
+    runActiveOverride === undefined && hasUnpairedToolCall && activeRunInThisSession
+  );
+  const canHostWait = isLatestAssistant || Boolean(latestAssistantId && trailingProcessSegmentKey && processPlan);
+  const compacting = useSessionStore((s) => canHostWait && s.isCompacting);
+  const canAwaitFollowupStream = useSessionLive((s) => {
+    if (!s.waitingForModel) {
       return false;
     }
     const parts = s.streaming?.parts;
@@ -309,7 +306,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
       }
       return false;
     });
-  });
+  }, canHostWait && activeRunInThisSession && !compacting);
   const awaitingFollowup = isLatestAssistant && canAwaitFollowupStream;
   const forkFrom = useSessionStore((s) => s.forkFrom);
   const switchBranch = useSessionStore((s) => s.switchBranch);
@@ -1205,7 +1202,7 @@ function renderUserTextWithInlineCode(text: string, keyPrefix: number): React.Re
 }
 
 const UserRichText: React.FC<{ text: string }> = memo(({ text }) => {
-  const segments = parseUserTextSegments(text);
+  const segments = useMemo(() => parseUserTextSegments(text), [text]);
   return (
     <div className="whitespace-pre-wrap break-words">
       {segments.map((seg, idx) =>

@@ -146,7 +146,11 @@ pub fn ensure_within_workspace(cwd: &Path, target: &Path) -> AppResult<PathBuf> 
 /// Verifies that a target path intended for creation or modification resides strictly inside
 /// canonical `cwd`, even if leaf directories or the file itself do not exist yet.
 pub fn ensure_write_path_within_workspace(cwd: &Path, target: &Path) -> AppResult<PathBuf> {
-    if target.exists() {
+    if let Ok(meta) = std::fs::symlink_metadata(target) {
+        if meta.file_type().is_symlink() {
+            // 悬空 symlink 的 exists() 为 false，必须先用 symlink_metadata 拦截越界链接。
+            return ensure_within_workspace(cwd, target);
+        }
         return ensure_within_workspace(cwd, target);
     }
 
@@ -159,7 +163,7 @@ pub fn ensure_write_path_within_workspace(cwd: &Path, target: &Path) -> AppResul
 
     let mut existing = target.to_path_buf();
     let mut tail_parts: Vec<std::ffi::OsString> = Vec::new();
-    while !existing.exists() {
+    while std::fs::symlink_metadata(&existing).is_err() {
         let Some(name) = existing.file_name() else {
             return Err(AppError::InvalidArg(format!(
                 "Access denied: invalid write path ({})",
@@ -182,6 +186,12 @@ pub fn ensure_write_path_within_workspace(cwd: &Path, target: &Path) -> AppResul
             )));
         };
         existing = parent.to_path_buf();
+    }
+    if std::fs::symlink_metadata(&existing)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return ensure_within_workspace(cwd, &existing);
     }
 
     let canon_ancestor = std::fs::canonicalize(&existing).map_err(|_| {

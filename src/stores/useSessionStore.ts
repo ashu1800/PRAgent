@@ -1,4 +1,4 @@
-import { create } from "zustand";
+import { create, createStore, useStore, type StoreApi } from "zustand";
 import { api } from "@/lib/tauri";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useAppStore } from "@/stores/useAppStore";
@@ -24,13 +24,12 @@ import {
 import {
   createEmptyRunState,
   projectRunState,
-  type LiveInlineBash,
-  type LiveToolExec,
+  type SessionLiveState,
+  type SessionRunStatus,
   type PendingPlanReview,
   type PendingToolApproval,
   type PendingUserQuestion,
   type SessionRunState,
-  type StreamingAssistantState,
 } from "@/stores/sessionRunState";
 export type {
   LiveInlineBash,
@@ -146,10 +145,37 @@ function markSessionStartedInList(
   return { sessions: next };
 }
 
+// 结构事件沿用完整的纯函数快照；帧内的增量只通知该会话的实时订阅者。
+type RunRecord = SessionRunStatus & { live: StoreApi<SessionLiveState> };
+
+function readRun(record?: RunRecord): SessionRunState {
+  if (!record) return createEmptyRunState();
+  const { live, ...status } = record;
+  return { ...status, ...live.getState() };
+}
+
+function storeRun(next: SessionRunState, previous?: RunRecord): RunRecord {
+  const { streaming, liveTools, liveInlineBash, waitingForModel, ...status } = next;
+  const prev = previous?.live.getState();
+  // 只改队列、跟踪记录等状态时复用实时订阅。结构变化时随主状态一起原子切换。
+  const live = previous && prev?.streaming === streaming && prev.liveTools === liveTools &&
+    prev.liveInlineBash === liveInlineBash && prev.waitingForModel === waitingForModel
+    ? previous.live
+    : createStore<SessionLiveState>(() => ({ streaming, liveTools, liveInlineBash, waitingForModel }));
+  return { ...status, live };
+}
+
+const emptyLive = storeRun(createEmptyRunState()).live;
+
+export function useSessionLive<T>(selector: (live: SessionLiveState) => T, enabled = true): T {
+  const live = useSessionStore((s) => enabled && s.current ? s.runStates[s.current.sessionId]?.live : undefined);
+  return useStore(live ?? emptyLive, selector);
+}
+
 interface SessionStoreState {
   sessions: SessionSummary[];
   current: SessionLoadedState | null;
-  runStates: Record<string, SessionRunState>;
+  runStates: Record<string, RunRecord>;
   unreadCounts: Record<string, number>;
   taskAttention: Record<string, TaskAttention>;
   activeRunSessionIds: Record<string, boolean>;
@@ -159,7 +185,6 @@ interface SessionStoreState {
   composerImages: ImageAttachment[];
   isRunning: boolean;
   runStartedAt: number | null;
-  waitingForModel: boolean;
   lastRunStatus: "completed" | "aborted" | "error" | null;
   runningSessionId: string | null;
   isCompacting: boolean;
@@ -167,10 +192,7 @@ interface SessionStoreState {
   lastError: string | null;
   steeringQueue: QueuedInput[];
   followUpQueue: QueuedInput[];
-  streaming: StreamingAssistantState | null;
   thinkingDurationsByEntryId: Record<string, Record<number, number>>;
-  liveTools: Record<string, LiveToolExec>;
-  liveInlineBash: LiveInlineBash | null;
   draftPlanMode: boolean;
   draftGoalObjective: string | null;
   pendingPlanReview: PendingPlanReview | null;
@@ -332,10 +354,11 @@ function updateSessionRun(
   updater: (prev: SessionRunState) => SessionRunState,
   currentUpdater?: (cur: SessionLoadedState) => SessionLoadedState
 ): Partial<SessionStoreState> {
-  const prev = s.runStates[sessionId] ?? createEmptyRunState();
+  const record = s.runStates[sessionId];
+  const prev = readRun(record);
   const nextRs = updater(prev);
   const nextRunStates =
-    nextRs === prev ? s.runStates : { ...s.runStates, [sessionId]: nextRs };
+    nextRs === prev ? s.runStates : { ...s.runStates, [sessionId]: storeRun(nextRs, record) };
 
   const wasActive = Boolean(s.activeRunSessionIds[sessionId]);
   const isActive = Boolean(nextRs.isRunning);
@@ -481,7 +504,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   composerImages: restoredHeroDraft?.images ?? [],
   isRunning: false,
   runStartedAt: null,
-  waitingForModel: false,
   lastRunStatus: null,
   runningSessionId: null,
   isCompacting: false,
@@ -489,10 +511,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   lastError: null,
   steeringQueue: [],
   followUpQueue: [],
-  streaming: null,
   thinkingDurationsByEntryId: {},
-  liveTools: {},
-  liveInlineBash: null,
   draftPlanMode: false,
   draftGoalObjective: null,
   pendingPlanReview: null,
@@ -1391,8 +1410,8 @@ type StoreSetter = (
   partial: Partial<SessionStoreState> | ((s: SessionStoreState) => Partial<SessionStoreState>)
 ) => void;
 
-const sessionDeltaBuffer = createSessionDeltaBuffer<SessionRunState>((sessionId, updater) => {
-  useSessionStore.setState((state) => updateSessionRun(state, sessionId, updater));
+const sessionDeltaBuffer = createSessionDeltaBuffer<SessionLiveState>((sessionId, updater) => {
+  useSessionStore.getState().runStates[sessionId]?.live.setState(updater);
 });
 const { flush: flushSessionDeltas } = sessionDeltaBuffer;
 
@@ -1446,7 +1465,9 @@ function handleStreamEvent(
 
   // Synchronously flush buffered deltas before any structural/boundary event to preserve strict ordering.
   flushSessionDeltas(originSessionId);
-
+  if (ev.type === "messageEnd" || ev.type === "retrying" || ev.type === "runFinished") {
+    sessionDeltaBuffer.discard(originSessionId);
+  }
   const updateAttention = (kinds: TaskReminderTarget["kind"][], items: TaskReminderItem[]) => set((s) => ({
     taskAttention: updateTaskAttention(s.taskAttention, originSessionId, originSessionPath, kinds, items),
   }));
@@ -1535,7 +1556,7 @@ function handleStreamEvent(
     case "messageEnd":
       set((s) => {
         const finished = finishAssistantMessage(
-          s.runStates[originSessionId] ?? createEmptyRunState(),
+          readRun(s.runStates[originSessionId]),
           s.current?.sessionId === originSessionId ? s.current : undefined,
           s.thinkingDurationsByEntryId,
           ev,

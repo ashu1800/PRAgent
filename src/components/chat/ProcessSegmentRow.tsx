@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { ChevronRight } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { formatToolDuration } from "@/lib/agentHelpers";
@@ -6,8 +7,9 @@ import { markUserLayoutIntent } from "@/lib/layoutIntent";
 import { mergeFileToolCalls } from "@/lib/fileRowMerge";
 import { resolveSummaryIconKind } from "@/lib/processIcon";
 import { useAppStore } from "@/stores/useAppStore";
-import { useSessionStore, type LiveToolExec } from "@/stores/useSessionStore";
+import { useSessionLive, useSessionStore, type LiveToolExec } from "@/stores/useSessionStore";
 import {
+  findActiveThinkingIndex,
   isToolSummaryError,
   LIVE_PROCESS_ENTRY_ID,
   type ProcessSegment,
@@ -32,7 +34,7 @@ import {
 import { ThinkingBlock } from "./ThinkingBlock";
 import type { PairedToolResult } from "./MessageBubble";
 
-const EMPTY_LIVE_TOOLS: Record<string, LiveToolExec> = {};
+const EMPTY_THINKING_DURATIONS: Record<string, Record<number, number>> = {};
 
 type ToolCallPart = { id: string; name: string; arguments: Record<string, unknown> };
 
@@ -125,19 +127,37 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = React.memo(({
   const hasUnpaired = segment.refs.some(
     (r) => r.part.type === "toolCall" && !toolResultMap[r.part.id]
   );
-  const liveTools = useSessionStore((s) =>
-    runActiveOverride === undefined &&
-    hasUnpaired &&
-    s.isRunning &&
-    s.runningSessionId === s.current?.sessionId
-      ? s.liveTools
-      : EMPTY_LIVE_TOOLS
-  );
   const mainRunActive = useSessionStore(
     (s) => s.isRunning && s.runningSessionId === s.current?.sessionId
   );
-  const thinkingDurationsByEntryId = useSessionStore((s) => s.thinkingDurationsByEntryId);
+  const liveTools = useSessionLive(
+    (s) => s.liveTools,
+    runActiveOverride === undefined && hasUnpaired && mainRunActive
+  );
+  const thinkingEntryIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const ref of segment.refs) {
+      if (ref.part.type === "thinking") ids.add(ref.entryId);
+    }
+    return Array.from(ids);
+  }, [segment.refs]);
+  const thinkingDurationsByEntryId = useSessionStore(
+    useShallow((s) => {
+      if (thinkingEntryIds.length === 0) return EMPTY_THINKING_DURATIONS;
+      const picked: Record<string, Record<number, number>> = {};
+      for (const id of thinkingEntryIds) {
+        const dur = s.thinkingDurationsByEntryId[id];
+        if (dur !== undefined) picked[id] = dur;
+      }
+      return picked;
+    })
+  );
   const activeRun = runActiveOverride ?? mainRunActive;
+  const liveThinking = useSessionLive((s) => {
+    const parts = s.streaming?.parts;
+    const part = parts?.[findActiveThinkingIndex(parts)];
+    return part?.type === "thinking" ? part.thinking : undefined;
+  }, liveThinkingActive);
 
   const { calls, thinkingChars, items, activeLiveItem } = useMemo(() => {
     let liveThinkingRefKey: string | null = null;
@@ -219,14 +239,19 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = React.memo(({
     t,
   ]);
 
-  if (
-    activeLiveItem &&
-    (closingLiveItem?.key !== activeLiveItem.key ||
-      closingLiveItem?.thinking !== activeLiveItem.thinking ||
-      closingLiveItem?.startedAt !== activeLiveItem.startedAt)
-  ) {
-    setClosingLiveItem(activeLiveItem);
-  }
+  // 用 ref 记录最新实时思考快照，仅在 active -> inactive 退出瞬间冻结状态，
+  // 避免在 render 期间同步 setState 导致每帧思考流双倍重渲染。
+  const latestActiveLiveRef = useRef<typeof activeLiveItem>(null);
+  const wasActiveLiveRef = useRef(false);
+  useEffect(() => {
+    if (activeLiveItem) {
+      latestActiveLiveRef.current = { ...activeLiveItem, thinking: liveThinking ?? activeLiveItem.thinking };
+      wasActiveLiveRef.current = true;
+    } else if (wasActiveLiveRef.current) {
+      wasActiveLiveRef.current = false;
+      setClosingLiveItem(latestActiveLiveRef.current);
+    }
+  }, [activeLiveItem, liveThinking]);
   const soloLiveItem = activeLiveItem ?? closingLiveItem;
 
   const mergedCallEntries = useMemo(() => mergeFileToolCalls(calls), [calls]);
@@ -366,7 +391,7 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = React.memo(({
           >
             <ThinkingBlock
               key={`solo-${soloLiveItem.key}`}
-              thinking={soloLiveItem.thinking}
+              thinking={liveThinking ?? soloLiveItem.thinking}
               isStreaming={liveThinkingActive}
               startedAt={soloLiveItem.startedAt}
               durationMs={soloLiveItem.durationMs}
@@ -396,7 +421,7 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = React.memo(({
             ) : (
               <ThinkingBlock
                 key={item.key}
-                thinking={item.thinking ?? ""}
+                thinking={(item.isStreaming ? liveThinking : undefined) ?? item.thinking ?? ""}
                 isStreaming={Boolean(item.isStreaming)}
                 startedAt={item.startedAt}
                 durationMs={item.durationMs}

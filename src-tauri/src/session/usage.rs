@@ -161,7 +161,7 @@ fn collect_jsonl_files(dir: &Path, out: &mut Vec<PathBuf>) {
 
 // Fork 的 parentSession 是原文件路径；原文件已删除时，同源 fork 仍应归为一组。
 // 只索引首行，不在内存中缓存整个历史，并按祖先优先归属用量。
-fn usage_sessions_in_lineage_order(files: Vec<PathBuf>) -> Vec<(PathBuf, String, String)> {
+fn usage_sessions_in_lineage_order(files: Vec<PathBuf>) -> Vec<(PathBuf, String, String, bool)> {
     let mut headers = HashMap::new();
     for path in files {
         let Ok(file) = std::fs::File::open(&path) else {
@@ -180,7 +180,8 @@ fn usage_sessions_in_lineage_order(files: Vec<PathBuf>) -> Vec<(PathBuf, String,
             continue;
         }
         let key = path.canonicalize().unwrap_or_else(|_| path.clone());
-        let parent = if header.origin.as_deref() == Some("subagent") {
+        let is_subagent = header.origin.as_deref() == Some("subagent");
+        let parent = if is_subagent {
             None
         } else {
             header
@@ -190,15 +191,15 @@ fn usage_sessions_in_lineage_order(files: Vec<PathBuf>) -> Vec<(PathBuf, String,
                 .filter(|p| p.extension().and_then(|ext| ext.to_str()) == Some("jsonl"))
                 .map(|p| p.canonicalize().unwrap_or(p))
         };
-        headers.insert(key, (path, header.id, parent));
+        headers.insert(key, (path, header.id, parent, is_subagent));
     }
     let mut sessions = Vec::with_capacity(headers.len());
-    for (key, (path, id, _)) in &headers {
+    for (key, (path, id, _, is_subagent)) in &headers {
         let mut root = key.clone();
         let mut depth = 0usize;
         let mut visited = HashSet::new();
         while visited.insert(root.clone()) {
-            let Some((_, _, Some(parent))) = headers.get(&root) else {
+            let Some((_, _, Some(parent), _)) = headers.get(&root) else {
                 break;
             };
             root = parent.clone();
@@ -209,12 +210,13 @@ fn usage_sessions_in_lineage_order(files: Vec<PathBuf>) -> Vec<(PathBuf, String,
             path.clone(),
             id.clone(),
             root.to_string_lossy().into_owned(),
+            *is_subagent,
         ));
     }
     sessions.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     sessions
         .into_iter()
-        .map(|(_, path, id, root)| (path, id, root))
+        .map(|(_, path, id, root, is_subagent)| (path, id, root, is_subagent))
         .collect()
 }
 
@@ -371,12 +373,33 @@ pub fn collect_usage_stats_from_dir_with_costs(
     let mut total_turns = 0u32;
 
     let sessions = usage_sessions_in_lineage_order(files);
-    for (path, session_id, lineage) in sessions {
+    for (path, session_id, lineage, is_subagent) in sessions {
         let Ok(content) = std::fs::read_to_string(&path) else {
             continue;
         };
         let mut lines = content.lines();
         lines.next(); // 首行已在索引阶段验证为 session header。
+
+        let parsed_entries: Vec<SessionLine> = lines
+            .filter(|line| !line.trim().is_empty())
+            .filter_map(|line| SessionLine::from_jsonl(line).ok())
+            .collect();
+        // Fork 子代理会复制父会话前 inherited_entry_count 条条目且拥有独立 lineage；
+        // 跳过这段继承前缀，避免将父会话的 token 和花费重复计费。
+        let skip_inherited = if is_subagent {
+            parsed_entries
+                .iter()
+                .find_map(|entry| match entry.payload {
+                    SessionPayload::SubagentDescriptor {
+                        inherited_entry_count,
+                        ..
+                    } => Some(inherited_entry_count),
+                    _ => None,
+                })
+                .unwrap_or(0)
+        } else {
+            0
+        };
 
         // Track cumulative context byte weights within this session
         let mut ctx_user_w = 0u64;
@@ -384,14 +407,7 @@ pub fn collect_usage_stats_from_dir_with_costs(
         let mut ctx_skill_w = 0u64;
         let mut ctx_tool_w = 0u64;
 
-        for line in lines {
-            if line.trim().is_empty() {
-                continue;
-            }
-            let Ok(parsed) = SessionLine::from_jsonl(line) else {
-                continue;
-            };
-
+        for parsed in parsed_entries.into_iter().skip(skip_inherited) {
             match parsed.payload {
                 SessionPayload::Compaction { summary, .. } => {
                     ctx_user_w = 0;
@@ -1092,6 +1108,94 @@ mod tests {
         // relay-a: 2.0 + 0.1 = 2.1; relay-b: 5.0 + 1.0 + 0.2 = 6.2; openai builtin (2.0/10.0): 0.2 + 0.5 = 0.7 -> 9.0
         assert!((report.total_cost_usd - 9.0).abs() < 1e-9);
         assert!((report.models[0].cost_usd - 9.0).abs() < 1e-9);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn forked_subagent_skips_inherited_parent_usage_entries() {
+        use crate::config::models::ApiProtocol;
+        use crate::llm::TokenUsage;
+        let dir = std::env::temp_dir().join(format!("pragent-usage-fork-{}", uuid::Uuid::new_v4()));
+        let cwd = dir.join("ws");
+        std::fs::create_dir_all(&cwd).unwrap();
+
+        let mut parent = crate::session::manager::SessionManager::create_with_options(
+            &cwd,
+            Some(&dir),
+            true,
+            "openai",
+            "gpt-5",
+            crate::config::settings::ThinkingLevel::Off,
+            None,
+        )
+        .unwrap();
+        let inherited = parent
+            .append_payload(SessionPayload::Message {
+                message: AgentMessage::Assistant {
+                    content: vec![AssistantContentPart::Text { text: "p".into() }],
+                    api: ApiProtocol::OpenaiCompletions,
+                    provider: "openai".into(),
+                    model: "gpt-5".into(),
+                    usage: Some(TokenUsage {
+                        input: 1000,
+                        output: 200,
+                        total_tokens: 1200,
+                        ..Default::default()
+                    }),
+                    stop_reason: None,
+                    error_message: None,
+                    timestamp: 1,
+                },
+            })
+            .unwrap();
+
+        let descriptor = SessionPayload::SubagentDescriptor {
+            mode: "fork".into(),
+            label: "helper".into(),
+            agent_provider: "openai".into(),
+            agent_model: "gpt-5".into(),
+            thinking_level: crate::config::settings::ThinkingLevel::Off,
+            inherited_entry_count: 1,
+            permission_mode: None,
+        };
+        let mut child = crate::session::manager::SessionManager::create_subagent_child(
+            &cwd,
+            true,
+            Some(&dir),
+            &parent.header.id,
+            1,
+            "openai",
+            "gpt-5",
+            crate::config::settings::ThinkingLevel::Off,
+            std::slice::from_ref(&inherited),
+            descriptor,
+            None,
+        )
+        .unwrap();
+        child
+            .append_payload(SessionPayload::Message {
+                message: AgentMessage::Assistant {
+                    content: vec![AssistantContentPart::Text { text: "c".into() }],
+                    api: ApiProtocol::OpenaiCompletions,
+                    provider: "openai".into(),
+                    model: "gpt-5".into(),
+                    usage: Some(TokenUsage {
+                        input: 300,
+                        output: 100,
+                        total_tokens: 400,
+                        ..Default::default()
+                    }),
+                    stop_reason: None,
+                    error_message: None,
+                    timestamp: 3,
+                },
+            })
+            .unwrap();
+
+        let report = collect_usage_stats_from_dir(&dir, &HashMap::new()).unwrap();
+        assert_eq!(report.total_tokens, 1600);
+        assert_eq!(report.total_turns, 2);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

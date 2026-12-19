@@ -650,12 +650,8 @@ impl AgentTool for BashTool {
         sanitize_child_env(&mut cmd);
         cmd.kill_on_drop(true)
             .stdin(Stdio::null())
-            .stdout(Stdio::piped());
-        if shell.flavor == ShellFlavor::Cmd {
-            cmd.stderr(Stdio::piped());
-        } else {
-            cmd.stderr(Stdio::null());
-        }
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         cmd.env("PYTHONIOENCODING", "utf-8").env("PYTHONUTF8", "1");
 
         #[cfg(windows)]
@@ -1245,7 +1241,11 @@ async fn handle_job_query(
         }
     }
     let snapshot = job.snapshot();
-    if job.is_finished() {
+    // 依据已捕获的 snapshot 状态抑制唤醒，避免 snapshot 与 finish() 竞态吞掉完成通知。
+    if !matches!(
+        snapshot.summary.status,
+        JobStatus::Running | JobStatus::Stopping
+    ) {
         job.suppress_wake();
     }
     let status = snapshot.summary.status;
@@ -1488,7 +1488,7 @@ async fn cleanup_tree(
         #[cfg(windows)]
         Some(TreeKill::Pid(pid)) if child_may_run => kill_process_tree(Some(*pid), child).await,
         #[cfg(unix)]
-        Some(TreeKill::Pid(pid)) => kill_process_tree(Some(*pid), child).await,
+        Some(TreeKill::Pid(pid)) if child_may_run => kill_process_tree(Some(*pid), child).await,
         _ => {}
     }
     if child_may_run {
@@ -1511,12 +1511,14 @@ async fn kill_process_tree(pid: Option<u32>, child: &mut tokio::process::Child) 
         }
         #[cfg(unix)]
         {
-            let _ = Command::new("kill")
-                .args(["-s", "KILL", "--", &format!("-{p}")])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .await;
+            // 直接调用 libc::kill，避免 fork/exec 外部 kill 命令以及依赖 PATH。
+            if let Ok(pgid) = i32::try_from(p) {
+                if pgid > 0 {
+                    unsafe {
+                        libc::kill(-pgid, libc::SIGKILL);
+                    }
+                }
+            }
         }
     }
     let _ = child.kill().await;

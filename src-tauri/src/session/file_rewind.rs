@@ -32,19 +32,41 @@ pub(crate) struct FileMutationGuard<'a> {
 
 fn normalized_lock_key(path: &Path) -> String {
     let mut prefix = path;
-    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let mut tail: Vec<Component<'_>> = Vec::new();
     while !prefix.exists() {
-        if let Some(name) = prefix.file_name() {
-            tail.push(name.to_os_string());
+        let mut comps = prefix.components();
+        let Some(last) = comps.next_back() else {
+            break;
+        };
+        if !matches!(
+            last,
+            Component::Normal(_) | Component::CurDir | Component::ParentDir
+        ) {
+            break;
         }
+        tail.push(last);
         match prefix.parent() {
             Some(parent) if !parent.as_os_str().is_empty() => prefix = parent,
             _ => break,
         }
     }
     let mut resolved = fs::canonicalize(prefix).unwrap_or_else(|_| prefix.to_path_buf());
+    // 对不存在的后缀部分做 `.` 与 `..` 词法归一化，防止同文件并发写落入不同锁分片。
+    let mut normalized_tail: Vec<std::ffi::OsString> = Vec::new();
     for part in tail.into_iter().rev() {
-        resolved.push(part);
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if normalized_tail.pop().is_none() {
+                    resolved.pop();
+                }
+            }
+            Component::Normal(name) => normalized_tail.push(name.to_os_string()),
+            _ => {}
+        }
+    }
+    for name in normalized_tail {
+        resolved.push(name);
     }
     let text = resolved.to_string_lossy();
     #[cfg(windows)]
@@ -975,5 +997,18 @@ mod tests {
             )
             .await;
         assert!(preview(&fixture.session, &fixture.records, &fixture.turn).is_err());
+    }
+
+    #[test]
+    fn normalized_lock_key_collapses_dot_and_dotdot_in_missing_tail() {
+        let fixture = Fixture::new();
+        let plain = fixture.cwd.join("missing/target.txt");
+        let with_cur = fixture.cwd.join("missing/./target.txt");
+        let with_parent = fixture.cwd.join("missing/sub/../target.txt");
+        assert_eq!(normalized_lock_key(&plain), normalized_lock_key(&with_cur));
+        assert_eq!(
+            normalized_lock_key(&plain),
+            normalized_lock_key(&with_parent)
+        );
     }
 }

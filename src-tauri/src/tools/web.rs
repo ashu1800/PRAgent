@@ -275,7 +275,7 @@ fn is_disallowed_v4(v4: Ipv4Addr) -> bool {
         || v4.is_link_local()
         || v4.is_multicast()
         || v4.is_broadcast()
-        || v4.is_unspecified()
+        || a == 0 // 0.0.0.0/8 "this host on this network"
         || (a == 100 && (64..=127).contains(&b)) // CGNAT 100.64.0.0/10
         || (a == 192 && b == 0 && c == 0) // IETF protocol assignments
         || (a == 192 && b == 0 && c == 2) // TEST-NET-1
@@ -668,17 +668,23 @@ async fn run_single_engine(
 }
 
 async fn read_bounded_text(resp: reqwest::Response) -> Result<(StatusCode, String), String> {
+    use futures::StreamExt;
     let status = resp.status();
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("Failed reading response body: {e}"))?;
-    let slice = if bytes.len() > MAX_FETCH_BYTES {
-        &bytes[..MAX_FETCH_BYTES]
-    } else {
-        &bytes[..]
-    };
-    Ok((status, String::from_utf8_lossy(slice).into_owned()))
+    let mut stream = resp.bytes_stream();
+    let mut bytes: Vec<u8> = Vec::new();
+    while let Some(chunk_res) = stream.next().await {
+        let chunk = chunk_res.map_err(|e| format!("Failed reading response body: {e}"))?;
+        let remaining = MAX_FETCH_BYTES.saturating_sub(bytes.len());
+        if remaining == 0 {
+            break;
+        }
+        if chunk.len() > remaining {
+            bytes.extend_from_slice(&chunk[..remaining]);
+            break;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
 }
 
 // ---------------------------------------------------------------------------
@@ -2472,5 +2478,12 @@ mod tests {
             "axum middleware example",
             &related
         ));
+    }
+
+    #[test]
+    fn disallowed_v4_blocks_entire_zero_slash_8() {
+        assert!(is_disallowed_v4(Ipv4Addr::new(0, 0, 0, 0)));
+        assert!(is_disallowed_v4(Ipv4Addr::new(0, 1, 2, 3)));
+        assert!(!is_disallowed_v4(Ipv4Addr::new(1, 1, 1, 1)));
     }
 }

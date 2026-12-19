@@ -62,7 +62,7 @@ impl AgentTool for LsTool {
 
         // Symlinks are only followed when they stay inside the workspace; outside of it (full
         // access mode, global skills dir) there is no boundary to enforce, so list them as-is.
-        let bound = !ctx.allow_outside_workspace;
+        let bound = ctx.strict_workspace_reads || !ctx.allow_outside_workspace;
         let canon_cwd = std::fs::canonicalize(&ctx.cwd).unwrap_or_else(|_| ctx.cwd.clone());
         let mut entries: Vec<(bool, String)> = Vec::new();
         let mut rd = tokio::fs::read_dir(&target).await?;

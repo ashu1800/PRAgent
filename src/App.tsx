@@ -181,7 +181,7 @@ export const App: React.FC = () => {
       if (document.visibilityState !== "visible") return;
       const workspace = useWorkspaceStore.getState();
       if (!workspace.cwd || workspace.loadingGitDiff) return;
-      void workspace.refreshGitDiff();
+      void workspace.pollGitDiffSilent();
     };
 
     // 外部 Agent 和终端不会触发当前会话的 Git 刷新事件。

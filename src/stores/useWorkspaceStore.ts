@@ -33,6 +33,7 @@ interface WorkspaceStoreState {
   setSelectedChangeFile: (path: string | null) => void;
   openFilePreview: (path: string, range?: FileLineRange, rootCwd?: string | Promise<string | null>) => Promise<"file" | "image" | "stale" | null>;
   refreshGitDiff: () => Promise<void>;
+  pollGitDiffSilent: () => Promise<void>;
 }
 
 let cwdSeq = 0;
@@ -199,25 +200,104 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
   },
 
   async refreshGitDiff() {
-    const cwd = get().cwd;
-    if (!cwd) {
-      set({ loadingGitDiff: false, gitDiffError: null });
-      return;
-    }
-    const seq = ++diffSeq;
-    const activeCwdSeq = cwdSeq;
-    set({ loadingGitDiff: true, gitDiffError: null });
-    try {
-      const gitDiff = await api.workspaceGitStatusAndDiff(cwd);
-      if (seq !== diffSeq || activeCwdSeq !== cwdSeq || get().cwd !== cwd) return;
-      set({ gitDiff, gitDiffCwd: cwd, loadingGitDiff: false, gitDiffError: null });
-    } catch (err) {
-      if (seq === diffSeq && activeCwdSeq === cwdSeq && get().cwd === cwd) {
-        set({
-          loadingGitDiff: false,
-          gitDiffError: err instanceof Error ? err.message : String(err),
-        });
-      }
-    }
+    await runGitDiffRefresh(get, set, false);
+  },
+
+  async pollGitDiffSilent() {
+    await runGitDiffRefresh(get, set, true);
   },
 }));
+
+function sameGitDiffFiles(
+  a: GitWorkspaceDiff["files"],
+  b: GitWorkspaceDiff["files"]
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const left = a[i];
+    const right = b[i];
+    if (
+      left.path !== right.path ||
+      left.status !== right.status ||
+      left.addedLines !== right.addedLines ||
+      left.removedLines !== right.removedLines ||
+      left.hunks.length !== right.hunks.length
+    ) {
+      return false;
+    }
+    for (let h = 0; h < left.hunks.length; h++) {
+      const lh = left.hunks[h];
+      const rh = right.hunks[h];
+      if (
+        lh.oldStart !== rh.oldStart ||
+        lh.newStart !== rh.newStart ||
+        lh.lines.length !== rh.lines.length
+      ) {
+        return false;
+      }
+      for (let l = 0; l < lh.lines.length; l++) {
+        if (
+          lh.lines[l].kind !== rh.lines[l].kind ||
+          lh.lines[l].content !== rh.lines[l].content
+        ) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
+function sameGitWorkspaceDiff(
+  prev: GitWorkspaceDiff | null,
+  next: GitWorkspaceDiff
+): boolean {
+  if (!prev) return false;
+  return (
+    prev.isGitRepo === next.isGitRepo &&
+    prev.branch === next.branch &&
+    prev.headSha === next.headSha &&
+    prev.commitSnapshot === next.commitSnapshot &&
+    prev.commitIssue === next.commitIssue &&
+    sameGitDiffFiles(prev.files, next.files) &&
+    sameGitDiffFiles(prev.staged, next.staged) &&
+    sameGitDiffFiles(prev.unstaged, next.unstaged)
+  );
+}
+
+async function runGitDiffRefresh(
+  get: () => WorkspaceStoreState,
+  set: (partial: Partial<WorkspaceStoreState>) => void,
+  silent: boolean
+): Promise<void> {
+  const cwd = get().cwd;
+  if (!cwd) {
+    set({ loadingGitDiff: false, gitDiffError: null });
+    return;
+  }
+  const seq = ++diffSeq;
+  const activeCwdSeq = cwdSeq;
+  if (!silent) {
+    set({ loadingGitDiff: true, gitDiffError: null });
+  }
+  try {
+    const gitDiff = await api.workspaceGitStatusAndDiff(cwd);
+    if (seq !== diffSeq || activeCwdSeq !== cwdSeq || get().cwd !== cwd) return;
+    if (
+      get().gitDiffCwd === cwd &&
+      get().gitDiffError === null &&
+      sameGitWorkspaceDiff(get().gitDiff, gitDiff)
+    ) {
+      if (get().loadingGitDiff) set({ loadingGitDiff: false });
+      return;
+    }
+    set({ gitDiff, gitDiffCwd: cwd, loadingGitDiff: false, gitDiffError: null });
+  } catch (err) {
+    if (seq === diffSeq && activeCwdSeq === cwdSeq && get().cwd === cwd) {
+      set({
+        loadingGitDiff: false,
+        gitDiffError: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+}

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -1741,12 +1741,47 @@ where
         }
     });
 
-    let mut lines = BufReader::new(reader).lines();
-    let active_bash_cancel: Arc<std::sync::Mutex<Option<CancellationToken>>> =
+    const MAX_RPC_LINE_BYTES: usize = 4 * 1024 * 1024;
+    let mut reader = BufReader::new(reader);
+    let mut line_buf: Vec<u8> = Vec::with_capacity(4096);
+    let active_bash_cancel: Arc<std::sync::Mutex<Option<(u64, CancellationToken)>>> =
         Arc::new(std::sync::Mutex::new(None));
+    let mut next_bash_seq: u64 = 1;
     let mut active_run_handles: Vec<tokio::task::JoinHandle<()>> = Vec::new();
 
-    while let Ok(Some(raw_line)) = lines.next_line().await {
+    loop {
+        line_buf.clear();
+        let read = (&mut reader)
+            .take((MAX_RPC_LINE_BYTES + 1) as u64)
+            .read_until(b'\n', &mut line_buf)
+            .await;
+        match read {
+            Ok(0) => break,
+            Ok(n) if n > MAX_RPC_LINE_BYTES || line_buf.len() > MAX_RPC_LINE_BYTES => {
+                let _ = line_tx.send(rpc_err(
+                    "parse",
+                    None,
+                    format!("RPC command line exceeds {MAX_RPC_LINE_BYTES} bytes"),
+                ));
+                break;
+            }
+            Ok(_) => {}
+            Err(e) => {
+                let _ = line_tx.send(rpc_err("parse", None, format!("RPC input read error: {e}")));
+                break;
+            }
+        }
+        let raw_line = match std::str::from_utf8(&line_buf) {
+            Ok(s) => s,
+            Err(e) => {
+                let _ = line_tx.send(rpc_err(
+                    "parse",
+                    None,
+                    format!("Invalid UTF-8 in RPC command: {e}"),
+                ));
+                continue;
+            }
+        };
         let trimmed = raw_line.trim();
         if trimmed.is_empty() {
             continue;
@@ -2240,8 +2275,10 @@ where
                     return Ok(None);
                 }
                 let cancel = CancellationToken::new();
+                let bash_seq = next_bash_seq;
+                next_bash_seq = next_bash_seq.wrapping_add(1);
                 *active_bash_cancel.lock().unwrap_or_else(|e| e.into_inner()) =
-                    Some(cancel.clone());
+                    Some((bash_seq, cancel.clone()));
                 let line_tx_bash = line_tx.clone();
                 let bash_cancel_slot = Arc::clone(&active_bash_cancel);
 
@@ -2260,7 +2297,12 @@ where
                     let res = BashTool
                         .execute(json!({ "command": command }), &ctx, cancel.clone())
                         .await;
-                    *bash_cancel_slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    {
+                        let mut slot = bash_cancel_slot.lock().unwrap_or_else(|e| e.into_inner());
+                        if slot.as_ref().is_some_and(|(seq, _)| *seq == bash_seq) {
+                            *slot = None;
+                        }
+                    }
 
                     let reply = match res {
                         Ok(out) => {
@@ -2317,7 +2359,7 @@ where
                 Ok(None)
             }
             RpcCommand::AbortBash { .. } => {
-                if let Some(cancel) = active_bash_cancel
+                if let Some((_, cancel)) = active_bash_cancel
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .take()
@@ -2354,10 +2396,16 @@ where
         let _ = line_tx.send(reply_line);
     }
 
-    if run_opts.workspace_read_only {
-        for handle in state.active_runs.iter() {
-            handle.cancel.cancel();
-        }
+    // stdin EOF / 断开时无条件取消所有活跃运行和 Bash 命令，防止卡死在等待审批或子进程上。
+    for handle in state.active_runs.iter() {
+        handle.cancel.cancel();
+    }
+    if let Some((_, cancel)) = active_bash_cancel
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+    {
+        cancel.cancel();
     }
     for h in active_run_handles {
         let _ = h.await;

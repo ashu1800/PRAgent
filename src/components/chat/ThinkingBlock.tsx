@@ -141,7 +141,8 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
     const scrollRafRef = useRef<number | null>(null);
 
     const { t, locale } = useI18n();
-    const renderedThinking = useSmoothStreamText(thinking, isStreaming);
+    // 合并预览按首包实际行数占位，后续增量仍平滑显示。
+    const renderedThinking = useSmoothStreamText(thinking, isStreaming, holdExpanded ? thinking.length : undefined);
     const useSteppedWindow =
       isStreaming && expanded && reasoningStepped && !isMotionReduced() && !manualScrollMode;
 
@@ -186,7 +187,8 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
     useEffect(() => {
       if (!isStreaming) return;
       setNowMs(Date.now());
-      const timer = window.setInterval(() => setNowMs(Date.now()), 250);
+      // formatThinkingDuration 仅显示整秒精度，1000ms 刷新可砍掉 4 倍冗余渲染。
+      const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
       return () => window.clearInterval(timer);
     }, [isStreaming]);
 
@@ -249,7 +251,7 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
       };
 
       scrollRafRef.current = requestAnimationFrame(stepFrame);
-    }, [renderedThinking, thinking, isStreaming, expanded, manualScrollMode, useSteppedWindow]);
+    }, [renderedThinking, isStreaming, expanded, manualScrollMode, useSteppedWindow]);
 
     useEffect(() => {
       return () => {

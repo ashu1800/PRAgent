@@ -60,7 +60,7 @@ export const CommandPalette: React.FC = () => {
   const unreadCounts = useSessionStore((s) => s.unreadCounts);
   const runStates = useSessionStore((s) => s.runStates);
   const activeRunSessionIds = useSessionStore((s) => s.activeRunSessionIds);
-  const currentSession = useSessionStore((s) => s.current);
+  const currentSessionId = useSessionStore((s) => s.current?.sessionId);
   const openSession = useSessionStore((s) => s.openSession);
   const createNewSession = useSessionStore((s) => s.createNewSession);
   const togglePlanMode = useSessionStore((s) => s.togglePlanMode);
@@ -129,7 +129,7 @@ export const CommandPalette: React.FC = () => {
         badge = t("tool.status.running");
         badgeTone = "accent";
         priorityBoost = 250;
-      } else if (currentSession?.sessionId === s.sessionId) {
+      } else if (currentSessionId === s.sessionId) {
         priorityBoost = 100;
       }
 
@@ -169,7 +169,7 @@ export const CommandPalette: React.FC = () => {
       });
     }
 
-    if (currentSession) {
+    if (currentSessionId) {
       entries.push({
         id: "act:plan-mode",
         category: "action",
@@ -274,9 +274,9 @@ export const CommandPalette: React.FC = () => {
         keywords: `${providerName} ${m.provider} ${m.id}`,
         icon: <Cpu className="h-3.5 w-3.5 text-tx-tertiary shrink-0" />,
         run: async () => {
-          if (!currentSession && cwd) {
+          if (!currentSessionId && cwd) {
             await createNewSession(cwd, m.provider, m.id);
-          } else if (currentSession) {
+          } else if (currentSessionId) {
             await setModel(m.provider, m.id);
           } else {
             appToast.warning(t("palette.chooseWorkspace"));
@@ -314,7 +314,7 @@ export const CommandPalette: React.FC = () => {
     runStates,
     unreadCounts,
     activeRunSessionIds,
-    currentSession,
+    currentSessionId,
     cwd,
     bundle?.resolvedProviders,
     bundle?.effectiveSettings.enabledModels,

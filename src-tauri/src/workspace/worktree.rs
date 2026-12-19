@@ -158,13 +158,20 @@ pub(crate) fn create(
             .map_err(|_| AppError::Tool("Git returned a non-UTF-8 filter name".into()))?;
         let mut checkout = local_git(&destination);
         checkout.args(["-c", &hooks_config, "-c", "submodule.recurse=false"]);
+        // 使用 GIT_CONFIG_COUNT/KEY/VALUE 禁用 filter，避免 subsection 名含 `=` 时绕过 `-c`。
+        let mut cfg_idx = 0usize;
         for key in filter_keys.split_terminator('\0') {
             let value = if key.ends_with(".required") {
                 "false"
             } else {
                 ""
             };
-            checkout.args(["-c", &format!("{key}={value}")]);
+            checkout.env(format!("GIT_CONFIG_KEY_{cfg_idx}"), key);
+            checkout.env(format!("GIT_CONFIG_VALUE_{cfg_idx}"), value);
+            cfg_idx += 1;
+        }
+        if cfg_idx > 0 {
+            checkout.env("GIT_CONFIG_COUNT", cfg_idx.to_string());
         }
         run_git(checkout.args([
             "-c",

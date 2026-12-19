@@ -360,12 +360,19 @@ pub async fn handle_team_tool(
             };
 
             let resolved_owner = if action == TeamTaskAction::Reassign {
-                match tc_args
-                    .get("owner")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
+                let target_ref = match tc_args.get("owner") {
+                    None | Some(serde_json::Value::Null) => None,
+                    Some(serde_json::Value::String(s)) => {
+                        let trimmed = s.trim();
+                        (!trimmed.is_empty()).then_some(trimmed)
+                    }
+                    Some(_) => {
+                        return Ok(err_text(
+                            "TEAM_INVALID_ARGUMENT: `owner` must be a string or null",
+                        ));
+                    }
+                };
+                match target_ref {
                     None => None,
                     Some(target_ref) => {
                         match state

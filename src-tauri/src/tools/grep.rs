@@ -146,7 +146,7 @@ impl AgentTool for GrepTool {
 
         let canon_cwd = std::fs::canonicalize(&ctx.cwd).unwrap_or_else(|_| ctx.cwd.clone());
         let cancel_clone = cancel.clone();
-        let search_res = tokio::task::spawn_blocking(move || {
+        let search_task = tokio::task::spawn_blocking(move || {
             run_grep_blocking(
                 &canon_cwd,
                 &target,
@@ -157,9 +157,12 @@ impl AgentTool for GrepTool {
                 match_limit,
                 &cancel_clone,
             )
-        })
-        .await
-        .map_err(|e| crate::error::AppError::Tool(format!("grep worker failed: {e}")))?;
+        });
+        let search_res = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(crate::error::AppError::Aborted),
+            res = search_task => res.map_err(|e| crate::error::AppError::Tool(format!("grep worker failed: {e}")))?,
+        };
 
         let outcome = match search_res {
             Ok(v) => v,
@@ -273,6 +276,7 @@ struct FileSearchHit {
     limit_hit_in_file: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn search_single_file(
     rel: String,
     file_path: &Path,
@@ -281,8 +285,12 @@ fn search_single_file(
     context_lines: usize,
     max_matches_per_file: usize,
     line_buf: &mut Vec<u8>,
+    cancel: &CancellationToken,
 ) -> Option<FileSearchHit> {
     const MAX_GREP_FILE_BYTES: u64 = 10 * 1024 * 1024;
+    if cancel.is_cancelled() {
+        return None;
+    }
     if std::fs::metadata(file_path)
         .map(|m| m.len() > MAX_GREP_FILE_BYTES)
         .unwrap_or(false)
@@ -290,7 +298,7 @@ fn search_single_file(
         return None;
     }
     let file = File::open(file_path).ok()?;
-    let mut reader = BufReader::with_capacity(16 * 1024, file);
+    let mut reader = BufReader::with_capacity(16 * 1024, file.take(MAX_GREP_FILE_BYTES + 1));
 
     // Sniff a buffered head sample first. UTF-16 text (with or without BOM)
     // cannot be split on raw `\n` bytes, so those files are decoded whole —
@@ -328,6 +336,9 @@ fn search_single_file(
         let mut lines_truncated = false;
         let mut limit_hit_in_file = false;
         loop {
+            if cancel.is_cancelled() {
+                return None;
+            }
             line_buf.clear();
             let Ok(n) = reader.read_until(b'\n', line_buf) else {
                 break;
@@ -410,6 +421,9 @@ fn search_single_file(
 
     let mut all_lines = Vec::new();
     for line_res in reader.split(b'\n') {
+        if cancel.is_cancelled() {
+            return None;
+        }
         let Ok(raw_bytes) = line_res else {
             break;
         };
@@ -557,6 +571,7 @@ fn run_grep_blocking(
             context_lines,
             match_limit,
             &mut line_buf,
+            cancel,
         )
         .into_iter()
         .collect()
@@ -644,6 +659,7 @@ fn run_grep_blocking(
                         context_lines,
                         match_limit,
                         &mut local.line_buf,
+                        cancel,
                     ) {
                         let inc = match mode {
                             GrepMode::Content => hit.file_matches,

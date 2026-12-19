@@ -7,7 +7,7 @@ import {
   type TaskReminderItem,
 } from "../lib/taskReminders.ts";
 import type { GoalState, TeamView, TimelineView } from "../types/ipc.ts";
-import type { SessionRunState } from "./sessionRunState.ts";
+import type { SessionRunStatus } from "./sessionRunState.ts";
 
 interface CurrentSessionTaskState {
   sessionId: string;
@@ -49,7 +49,7 @@ function currentTaskAttention(
 }
 
 /** Builds the active run's approval, plan, question, and failure reminder items. */
-export function runTaskAttentionItems(run: SessionRunState): TaskReminderItem[] {
+export function runTaskAttentionItems(run: SessionRunStatus): TaskReminderItem[] {
   const items: TaskReminderItem[] = [];
   if (run.pendingToolApproval) {
     items.push({ target: { kind: "approval", id: run.pendingToolApproval.approvalId } });

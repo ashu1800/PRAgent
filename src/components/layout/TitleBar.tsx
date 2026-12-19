@@ -53,7 +53,9 @@ export const TitleBar: React.FC = () => {
   const worktree = useSessionStore((s) => s.current?.worktree);
   const sessionId = useSessionStore((s) => s.current?.sessionId);
   const sessionPath = useSessionStore((s) => s.current?.sessionPath);
-  const linearEntries = useSessionStore((s) => s.current?.linearEntries);
+  const fallbackTitle = useSessionStore((s) =>
+    !s.current || s.current.name ? "" : deriveFallbackSessionTitle(s.current.linearEntries)
+  );
   const renameSession = useSessionStore((s) => s.renameSession);
   const deleteSession = useSessionStore((s) => s.deleteSession);
   const cwd = useWorkspaceStore((s) => s.projectCwd);
@@ -158,7 +160,7 @@ export const TitleBar: React.FC = () => {
 
   const displayedTitle =
     sessionName ||
-    (hasSession ? deriveFallbackSessionTitle(linearEntries ?? []) : "") ||
+    fallbackTitle ||
     t("header.untitledSession");
 
   const activeSessionRef = useRef(sessionId);
@@ -177,7 +179,10 @@ export const TitleBar: React.FC = () => {
     closeTitleMenu();
     renameOriginSessionRef.current = sessionId;
     setRenameValue(
-      sessionName || deriveFallbackSessionTitle(linearEntries ?? [])
+      sessionName ||
+        (hasSession
+          ? deriveFallbackSessionTitle(useSessionStore.getState().current?.linearEntries ?? [])
+          : "")
     );
     setRenaming(true);
   };

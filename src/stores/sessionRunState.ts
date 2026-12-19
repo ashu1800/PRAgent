@@ -101,12 +101,14 @@ export function createEmptyRunState(): SessionRunState {
   };
 }
 
-export function projectRunState(sessionId: string | null | undefined, state?: SessionRunState) {
+export type SessionLiveState = Pick<SessionRunState, "streaming" | "liveTools" | "liveInlineBash" | "waitingForModel">;
+export type SessionRunStatus = Omit<SessionRunState, keyof SessionLiveState>;
+
+export function projectRunState(sessionId: string | null | undefined, state?: SessionRunStatus) {
   const active = state ?? createEmptyRunState();
   return {
     isRunning: active.isRunning,
     runStartedAt: active.runStartedAt,
-    waitingForModel: active.waitingForModel,
     lastRunStatus: active.lastRunStatus,
     runningSessionId: active.isRunning && sessionId ? sessionId : null,
     isCompacting: active.isCompacting,
@@ -114,9 +116,6 @@ export function projectRunState(sessionId: string | null | undefined, state?: Se
     lastError: active.lastError,
     steeringQueue: active.steeringQueue,
     followUpQueue: active.followUpQueue,
-    streaming: active.streaming,
-    liveTools: active.liveTools,
-    liveInlineBash: active.liveInlineBash,
     pendingPlanReview: active.pendingPlanReview,
     pendingToolApproval: active.pendingToolApproval,
     pendingUserQuestion: active.pendingUserQuestion,

@@ -207,10 +207,13 @@ fn compute_compaction_plan_inner(
             ..
         } = &path[c_idx].payload
         {
-            let kept_start = path
+            let path_refs: Vec<&SessionLine> = path.iter().collect();
+            let raw_kept_start = path
                 .iter()
                 .position(|e| e.id == *first_kept_entry_id)
                 .unwrap_or(c_idx + 1);
+            let kept_start =
+                super::manager::rewind_boundary_for_tool_pair(&path_refs, c_idx, raw_kept_start);
             let mut list = Vec::new();
             if kept_start < c_idx {
                 list.extend(path[kept_start..c_idx].iter().cloned());
@@ -788,19 +791,23 @@ async fn summarize_transcript_with_usage(
         return Ok(None);
     }
     let final_output_limit = summary_output_limit(model);
-    let mut summaries = pre_split_transcript(transcript, transcript_token_budget(model));
+    let input_budget = transcript_token_budget(model);
+    // 中间摘要的输出预算必须严格小于输入预算的一半，避免小窗口模型在 reduce 阶段发散。
+    let intermediate_output_limit = 1536u32.min((input_budget as u32 / 3).max(256));
+    let mut summaries = pre_split_transcript(transcript, input_budget);
     let request_count = AtomicUsize::new(0);
     let mut directive = String::new();
     let mut output_limit = if summaries.len() == 1 {
         final_output_limit
     } else {
-        1536
+        intermediate_output_limit
     };
 
     loop {
         if cancel.is_cancelled() {
             return Err(AppError::Aborted);
         }
+        let prev_len = summaries.len();
         let work = summaries
             .into_iter()
             .map(|(order, text)| SummaryChunk { order, text })
@@ -826,31 +833,44 @@ async fn summarize_transcript_with_usage(
         if summaries.len() == 1 {
             return Ok(summaries.pop().map(|(_, summary)| summary));
         }
+        // 仅在 reduce 合并轮次检查是否收敛；首次 map 轮次正常输出 1:1 分块摘要。
+        if !directive.is_empty()
+            && prev_len > 1
+            && summaries.len() >= prev_len
+            && output_limit == intermediate_output_limit
+        {
+            return Err(AppError::Llm(
+                "Compaction summaries could not be reduced within the model context window".into(),
+            ));
+        }
 
-        // 合并小组，避免每次请求都重复携带不断增长的滚动摘要。
-        summaries = summaries
-            .chunks(4)
-            .enumerate()
-            .map(|(group_idx, group)| {
-                let text = group
-                    .iter()
-                    .enumerate()
-                    .map(|(idx, (_, summary))| {
-                        format!(
-                            "[Chronological checkpoint {}]\n{summary}",
-                            group_idx * 4 + idx + 1
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n\n");
-                (vec![group_idx], text)
-            })
-            .collect();
+        // 按输入 token 预算贪心分组（每组 2..=4 项），避免固定 chunks(4) 在小摘要模型上溢出死循环。
+        let mut grouped: Vec<(Vec<usize>, String)> = Vec::new();
+        let mut idx_in_all = 0usize;
+        let mut cursor = 0usize;
+        while cursor < summaries.len() {
+            let group_idx = grouped.len();
+            let mut group_parts = Vec::new();
+            let mut group_tokens = 0usize;
+            while cursor < summaries.len() && group_parts.len() < 4 {
+                let text = &summaries[cursor].1;
+                let est = estimate_text_equiv_chars(text).div_ceil(4) + 16;
+                if group_parts.len() >= 2 && group_tokens + est > input_budget {
+                    break;
+                }
+                idx_in_all += 1;
+                group_parts.push(format!("[Chronological checkpoint {idx_in_all}]\n{text}"));
+                group_tokens += est;
+                cursor += 1;
+            }
+            grouped.push((vec![group_idx], group_parts.join("\n\n")));
+        }
+        summaries = grouped;
         directive = "Merge these chronological checkpoints into one concise, internally consistent handoff. Newer facts override stale ones; preserve unresolved tasks, exact technical details, and verified versus unverified status.".to_string();
         output_limit = if summaries.len() == 1 {
             final_output_limit
         } else {
-            1536
+            intermediate_output_limit
         };
     }
 }
@@ -1102,6 +1122,7 @@ fn estimate_entry_chars(entry: &SessionLine) -> usize {
     }
 }
 
+#[cfg(test)]
 fn collect_unpaired_leading_tool_call_ids(slice: &[SessionLine]) -> Vec<&str> {
     let mut seen_calls = std::collections::HashSet::new();
     let mut unpaired = Vec::new();
@@ -1134,33 +1155,6 @@ fn has_unpaired_leading_tool_result(slice: &[SessionLine]) -> bool {
     !collect_unpaired_leading_tool_call_ids(slice).is_empty()
 }
 
-fn has_unpaired_tool_result_from_prefix(entries: &[SessionLine], cut_idx: usize) -> bool {
-    let unpaired = collect_unpaired_leading_tool_call_ids(&entries[cut_idx..]);
-    if unpaired.is_empty() {
-        return false;
-    }
-    let missing: std::collections::HashSet<&str> = unpaired.into_iter().collect();
-    for entry in &entries[..cut_idx] {
-        if let SessionPayload::Message {
-            message: AgentMessage::Assistant { content, .. },
-        }
-        | SessionPayload::SubagentMessage {
-            message: AgentMessage::Assistant { content, .. },
-            ..
-        } = &entry.payload
-        {
-            for p in content {
-                if let AssistantContentPart::ToolCall { id, .. } = p {
-                    if missing.contains(id.as_str()) {
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-    false
-}
-
 fn find_compaction_cut_index(entries: &[SessionLine], keep_recent_tokens: u32) -> usize {
     // 当前提示不占历史保留预算，且提示后可能已写入辅助用量等元数据。
     let Some(last) = entries
@@ -1190,10 +1184,44 @@ fn find_compaction_cut_index(entries: &[SessionLine], keep_recent_tokens: u32) -
 }
 
 fn find_cut_index_in_active(entries: &[SessionLine], keep_recent_tokens: u32) -> usize {
+    // 预计算各 ToolCall 首次出现的下标，倒序扫描时以 O(N) 维护尚未配对的 ToolResult。
+    let mut call_index: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for (idx, entry) in entries.iter().enumerate() {
+        if let SessionPayload::Message {
+            message: AgentMessage::Assistant { content, .. },
+        }
+        | SessionPayload::SubagentMessage {
+            message: AgentMessage::Assistant { content, .. },
+            ..
+        } = &entry.payload
+        {
+            for p in content {
+                if let AssistantContentPart::ToolCall { id, .. } = p {
+                    call_index.entry(id.as_str()).or_insert(idx);
+                }
+            }
+        }
+    }
     // 从最近消息往前累计。预算能容纳全部历史时不强制裁掉一半。
     let mut accumulated = 0usize;
-    let mut next_cut = None;
+    let mut earliest_required_call: Option<usize> = None;
+    let mut next_cut: Option<(usize, bool)> = None;
     for (idx, entry) in entries.iter().enumerate().rev() {
+        if let SessionPayload::Message {
+            message: AgentMessage::ToolResult { tool_call_id, .. },
+        }
+        | SessionPayload::SubagentMessage {
+            message: AgentMessage::ToolResult { tool_call_id, .. },
+            ..
+        } = &entry.payload
+        {
+            if let Some(&owner_idx) = call_index.get(tool_call_id.as_str()) {
+                if owner_idx < idx {
+                    earliest_required_call =
+                        Some(earliest_required_call.map_or(owner_idx, |cur| cur.min(owner_idx)));
+                }
+            }
+        }
         let chars = estimate_entry_chars(entry);
         if chars == 0 {
             continue;
@@ -1210,11 +1238,14 @@ fn find_cut_index_in_active(entries: &[SessionLine], keep_recent_tokens: u32) ->
                 ..
             }
         ) {
-            next_cut = Some(idx);
+            // 在记录候选边界的瞬间冻结其右侧是否存在跨边界的 ToolResult，
+            // 防止随后扫到的更左侧 ToolResult 误伤该候选边界。
+            let crosses_pair = earliest_required_call.is_some_and(|owner| owner < idx);
+            next_cut = Some((idx, crosses_pair));
         }
         if accumulated >= keep_recent_tokens as usize {
-            if let Some(cut) = next_cut.take() {
-                if !has_unpaired_tool_result_from_prefix(entries, cut) {
+            if let Some((cut, crosses_pair)) = next_cut.take() {
+                if !crosses_pair {
                     return cut;
                 }
             }

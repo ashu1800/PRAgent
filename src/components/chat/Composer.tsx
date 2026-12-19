@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
   Check,
@@ -23,7 +23,7 @@ import { toImageDataUrl } from "@/lib/imageData";
 import { copyImageOnContextMenu } from "@/lib/imageClipboard";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { useShallow } from "zustand/react/shallow";
-import { useSessionStore } from "@/stores/useSessionStore";
+import { useSessionLive, useSessionStore } from "@/stores/useSessionStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useAppStore } from "@/stores/useAppStore";
@@ -95,10 +95,10 @@ export const Composer: React.FC<ComposerProps> = ({
   const thinkingLevel = useSessionStore((s) => s.current?.thinkingLevel);
   const { model: activeModelObj, contextStats } = useSessionModelContext();
   const isRunning = useSessionStore((s) => s.isRunning);
-  const liveInlineBash = useSessionStore((s) => Boolean(s.liveInlineBash));
+  const liveInlineBash = useSessionLive((s) => Boolean(s.liveInlineBash), isRunning);
   const composerMarkdownEnabled = useAppStore((s) => s.experience.composerMarkdownEnabled);
   // 正文由编辑器订阅；普通续写不需要重新渲染工具栏、模型选择器和会话指标。
-  const { empty, hasText, bashMode, longOrMultiline, hasMarkdownSyntax, previewText } = useSessionStore(
+  const { empty, hasText, bashMode, longOrMultiline, hasMarkdownSyntax, previewText: rawPreviewText } = useSessionStore(
     useShallow(({ composerDraft: text }) => {
       const trimmed = text.trimStart();
       const hasMarkdownSyntax = /(^|\n)(```|#{1,6}\s|>\s|[-*+]\s|\d+\.\s)/.test(text) || /\*\*[^*]+\*\*/.test(text);
@@ -112,6 +112,7 @@ export const Composer: React.FC<ComposerProps> = ({
       };
     })
   );
+  const previewText = useDeferredValue(rawPreviewText);
   const draftAutoSaveFailed = useSessionStore((s) => s.draftAutoSaveFailed);
   const setText = useSessionStore((s) => s.setComposerDraft);
   const abortRun = useSessionStore((s) => s.abortRun);
@@ -901,6 +902,9 @@ export const Composer: React.FC<ComposerProps> = ({
                 : "border border-bd-strong/90 focus-within:border-accent/65"
           }`}
         >
+          {composerGlowEnabled && isRunning && (
+            <span aria-hidden="true" className="pragent-composer-beam" />
+          )}
           {planMode && !isWorkspaceTrigger && (
             <span aria-hidden="true" className="pragent-plan-brackets pointer-events-none" />
           )}

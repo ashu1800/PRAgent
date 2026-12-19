@@ -120,7 +120,7 @@ impl TerminalManager {
         // instead; once it has exited, release the instance (closing master+writer) and emit Exit.
         std::thread::spawn(move || {
             loop {
-                if reader_done_for_waiter.load(std::sync::atomic::Ordering::Relaxed) {
+                if reader_done_for_waiter.load(std::sync::atomic::Ordering::Acquire) {
                     return;
                 }
                 let Some(inst) = waiter_inst.upgrade() else {
@@ -133,7 +133,7 @@ impl TerminalManager {
                     .and_then(|mut c| c.try_wait().ok().flatten());
                 drop(inst);
                 if let Some(status) = status {
-                    exit_sent_for_waiter.store(true, std::sync::atomic::Ordering::Relaxed);
+                    exit_sent_for_waiter.store(true, std::sync::atomic::Ordering::Release);
                     drop(instances_for_waiter.remove(&id_for_waiter));
                     let _ = on_data_waiter.send(TerminalEvent::Exit {
                         exit_code: Some(status.exit_code()),
@@ -152,7 +152,7 @@ impl TerminalManager {
                 match reader.read(&mut buf) {
                     Ok(0) => break,
                     Ok(n) => {
-                        if exit_sent_for_reader.load(std::sync::atomic::Ordering::Relaxed) {
+                        if exit_sent_for_reader.load(std::sync::atomic::Ordering::Acquire) {
                             break; // shell already exited; the poller owns teardown now
                         }
                         utf8_pending.extend_from_slice(&buf[..n]);
@@ -165,8 +165,8 @@ impl TerminalManager {
                     Err(_) => break,
                 }
             }
-            reader_done.store(true, std::sync::atomic::Ordering::Relaxed);
-            if exit_sent.load(std::sync::atomic::Ordering::Relaxed) {
+            reader_done.store(true, std::sync::atomic::Ordering::Release);
+            if exit_sent.load(std::sync::atomic::Ordering::Acquire) {
                 return; // the poller already removed the instance and emitted Exit
             }
             if !utf8_pending.is_empty() {
@@ -187,7 +187,7 @@ impl TerminalManager {
                 });
             // Re-check after the remove: the poller sets the flag *before* it removes the
             // instance, so seeing it true here means it already emitted Exit (no duplicate).
-            if exit_sent.load(std::sync::atomic::Ordering::Relaxed) {
+            if exit_sent.load(std::sync::atomic::Ordering::Acquire) {
                 return;
             }
             let _ = on_data.send(TerminalEvent::Exit { exit_code });

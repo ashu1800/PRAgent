@@ -89,7 +89,7 @@ export const SubagentInspectorModal: React.FC = () => {
 
   const rootSessionId = target?.rootSessionId ?? "";
   const childId = target?.childId ?? "";
-  // Narrow selector: `runStates` is replaced on every streaming flush, this boolean is not.
+  // 仅在启动、结束或交互状态变化时更新；输出增量走独立的实时订阅。
   const isRootRunning = useSessionStore((s) =>
     Boolean(rootSessionId && s.runStates[rootSessionId]?.isRunning)
   );

@@ -557,7 +557,7 @@ fn ensure_branch_inputs_settled(
             "Cannot switch branch while agent is running".into(),
         ));
     }
-    if mgr.has_pending_inputs() {
+    if mgr.has_visible_pending_inputs() {
         return Err(AppError::Session(
             "Resolve unsent inputs before switching branches".into(),
         ));

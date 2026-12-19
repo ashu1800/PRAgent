@@ -12,7 +12,7 @@ export const LiveFileProgress: React.FC<{
   argumentsObj?: Record<string, unknown> | null;
   active?: boolean;
   className?: string;
-}> = ({ toolName, argumentsObj, active = true, className = "" }) => {
+}> = React.memo(({ toolName, argumentsObj, active = true, className = "" }) => {
   const { t } = useI18n();
   const stats = useMemo(
     () => getLiveFileStats(toolName, argumentsObj),
@@ -39,4 +39,4 @@ export const LiveFileProgress: React.FC<{
       className={className}
     />
   );
-};
+});

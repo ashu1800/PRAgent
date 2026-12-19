@@ -8,7 +8,8 @@ test("composer specular edge blade follows the mouse, highlights focus, orbits w
 
   const glowOpacity = () => shell.evaluate((element) => getComputedStyle(element, "::after").opacity);
   const glowFilter = () => shell.evaluate((element) => getComputedStyle(element, "::after").filter);
-  const glowAnim = () => shell.evaluate((element) => getComputedStyle(element, "::after").animationName);
+  const beam = shell.locator(".pragent-composer-beam");
+  const glowAnim = () => beam.evaluate((element) => getComputedStyle(element, "::after").animationName);
 
   // Idle: edge specular blade stays hidden and blur-free.
   await expect.poll(glowOpacity).toBe("0");
@@ -71,8 +72,16 @@ test("composer specular edge blade follows the mouse, highlights focus, orbits w
   await editor.fill("测试极光刃缘运行态流光");
   await page.getByRole("button", { name: "发送消息", exact: true }).click();
   await expect(shell).toHaveAttribute("data-running", "true");
-  await expect.poll(glowOpacity).toBe("1");
+  await expect(beam).toBeVisible();
+  await expect(beam).toHaveCSS("opacity", "1");
   await expect.poll(glowAnim).toBe("pragent-composer-beam-orbit");
+  await moveOverComposer(0.6, 0.4);
+  await expect(beam).toBeHidden();
+  await expect.poll(glowOpacity).toBe("1");
+  await page.mouse.move(0, 0);
+  await expect(beam).toBeVisible();
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(beam).toBeHidden();
 });
 
 test("plan mode badge matches the permission pill radius and has per-palette styles", async ({ page }) => {

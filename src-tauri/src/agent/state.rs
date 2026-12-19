@@ -253,7 +253,7 @@ impl AppRuntimeState {
             .get(session_id)
             .map(|entry| Arc::clone(entry.value()))?;
         let mut mgr = session_arc.lock().await;
-        let next = pause_goal_on_abort(mgr.last_goal_state().as_ref())?;
+        let next = pause_goal_on_abort(mgr.active_goal_state().as_ref())?;
         if let Err(error) = mgr.append_payload(SessionPayload::GoalUpdate {
             goal: Some(next.clone()),
         }) {

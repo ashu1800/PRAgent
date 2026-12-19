@@ -440,13 +440,21 @@ fn worktree_status_with(root: &Path, bounded: Option<&OsStr>) -> Option<Vec<u8>>
         return None;
     }
     let mut cmd = command();
+    // 使用 GIT_CONFIG_COUNT/KEY/VALUE 传递配置覆盖，避免 filter subsection 名包含 `=`
+    // 时 `-c key=value` 被 Git 在首个 `=` 处拆分导致禁用绕过。
+    let mut cfg_idx = 0usize;
     for key in std::str::from_utf8(&keys).ok()?.split_terminator('\0') {
         let value = if key.ends_with(".required") {
             "false"
         } else {
             ""
         };
-        cmd.arg("-c").arg(format!("{key}={value}"));
+        cmd.env(format!("GIT_CONFIG_KEY_{cfg_idx}"), key);
+        cmd.env(format!("GIT_CONFIG_VALUE_{cfg_idx}"), value);
+        cfg_idx += 1;
+    }
+    if cfg_idx > 0 {
+        cmd.env("GIT_CONFIG_COUNT", cfg_idx.to_string());
     }
     cmd.env("GIT_OPTIONAL_LOCKS", "0").args([
         "status",

@@ -22,6 +22,8 @@ export interface AutocompleteItem {
   kind: "command" | "skill" | "prompt" | "file";
 }
 
+const FILE_SEARCH_DELAY_MS = 130;
+
 const COMMAND_PREVIEWS: Record<string, string> = {
   "/timeline": "@plan.timeline.json [--continue] [--copy]",
   "/logout": "[provider]",
@@ -57,6 +59,8 @@ export function useComposerAutocomplete({
   const [acItems, setAcItems] = useState<AutocompleteItem[]>([]);
   const [acIndex, setAcIndex] = useState(0);
   const [acTrigger, setAcTrigger] = useState<"slash" | "at" | null>(null);
+  const [fileQuery, setFileQuery] = useState<string | null>(null);
+  const sessionId = useSessionStore((s) => s.current?.sessionId);
   const [selectionTick, setSelectionTick] = useState(0);
   const [editorFocused, setEditorFocused] = useState(false);
   const suppressSlashAcRef = useRef(false);
@@ -117,32 +121,14 @@ export function useComposerAutocomplete({
     const prefix = text.slice(0, cursorEnd);
     const atMatch = /(?:^|\s)@([^"\s@]*)$/.exec(prefix);
     if (atMatch && cwd) {
-      const query = atMatch[1];
-      let cancelled = false;
-      api
-        .workspaceSearchFiles(cwd, query, 12)
-        .then((files) => {
-          if (cancelled) return;
-          const items: AutocompleteItem[] = files.map((f) => ({
-            id: `file-${f}`,
-            label: `@${f}`,
-            insertText: `${formatComposerFileReference(f)} `,
-            kind: "file",
-          }));
-          setAcItems(items);
-          setAcIndex(0);
-          setAcTrigger(items.length > 0 ? "at" : null);
-        })
-        .catch(() => {
-          if (!cancelled) {
-            setAcItems([]);
-            setAcTrigger(null);
-          }
-        });
-      return () => {
-        cancelled = true;
-      };
+      // 外点关闭后编辑器可能仍有焦点；迟到的 selectionchange 不应重开同一查询。
+      if (fileQuery !== atMatch[1]) {
+        setFileQuery(atMatch[1]);
+        setAcTrigger("at");
+      }
+      return;
     }
+    setFileQuery(null);
 
     if (text.startsWith("/") && !text.includes("\n")) {
       if (suppressSlashAcRef.current) {
@@ -217,7 +203,33 @@ export function useComposerAutocomplete({
 
     setAcTrigger(null);
     setAcItems((items) => items.length === 0 ? items : []);
-  }, [text, hasFileTrigger, hasSlashTrigger, selectionTick, resources, cwd, editorRef, t, plugins]);
+  }, [text, hasFileTrigger, hasSlashTrigger, selectionTick, fileQuery, resources, cwd, editorRef, t, plugins]);
+
+  // 只按实际查询词防抖，避免 input 和 selectionchange 重复发起相同的 IPC。
+  useEffect(() => {
+    if (acTrigger !== "at" || fileQuery === null || !cwd) return;
+    setAcItems((items) => items.length ? [] : items);
+    setAcIndex(0);
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      const files = await api.workspaceSearchFiles(cwd, fileQuery, 12).catch(() => []);
+      if (cancelled) return;
+      if (!files.length) {
+        setAcTrigger(null);
+        return;
+      }
+      setAcItems(files.map((file) => ({
+        id: `file-${file}`,
+        label: `@${file}`,
+        insertText: `${formatComposerFileReference(file)} `,
+        kind: "file",
+      })));
+    }, FILE_SEARCH_DELAY_MS);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [acTrigger, fileQuery, cwd, sessionId]);
 
   useEffect(() => {
     if (acTrigger === "at" && acItemRefs.current[acIndex]) {

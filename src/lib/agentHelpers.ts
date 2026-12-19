@@ -351,7 +351,7 @@ function extractPartialStringFieldThrottled(
     rawJson.length >= cached.length &&
     rawJson.length - cached.length < PARTIAL_DECODE_GROWTH_CHARS &&
     now - cached.at < PARTIAL_DECODE_INTERVAL_MS &&
-    rawJson.startsWith(cached.tail, cached.length - cached.tail.length)
+    rawJson.startsWith(cached.tail, Math.max(0, cached.length - cached.tail.length))
   ) {
     return cached.value;
   }
