@@ -1614,6 +1614,7 @@ async fn run_loop(
             }
         }
         if todo_enabled {
+            context_build.restore_compacted_todos();
             system_prompt.push_str("\n\n");
             system_prompt.push_str(todo::TODO_PLANNING_INSTRUCTIONS);
         }
@@ -1754,6 +1755,7 @@ async fn run_loop(
                     channel,
                     &compaction_setup,
                     CompactionInput {
+                        todo_enabled,
                         keep_recent,
                         tokens_before: used,
                         context_window: model.context_window,
@@ -1814,12 +1816,11 @@ async fn run_loop(
                         parts.push(trimmed.to_string());
                     }
                 }
-                if todo_enabled {
-                    if let Some(reminder) =
-                        todo::format_current_todo_reminder(&context_build.todo_list)
-                    {
-                        parts.push(reminder);
-                    }
+                if todo_enabled && context_build.todo_result_missing {
+                    parts.push(format!(
+                        "Saved todoList (tool result missing): {}",
+                        serde_json::json!({ "todos": &context_build.todo_list })
+                    ));
                 }
                 (!parts.is_empty()).then(|| parts.join("\n\n"))
             };
@@ -2033,6 +2034,7 @@ async fn run_loop(
                             channel,
                             &compaction_setup,
                             CompactionInput {
+                                todo_enabled,
                                 // 实际溢出时，即使常规保留量大于整个历史，也要保留一次安全切分机会。
                                 keep_recent: 0,
                                 tokens_before: used,
@@ -4714,6 +4716,7 @@ enum RunnerCompactionOutcome {
 }
 
 struct CompactionInput {
+    todo_enabled: bool,
     keep_recent: u32,
     tokens_before: u32,
     context_window: u32,
@@ -4769,7 +4772,10 @@ async fn run_runner_compaction(
             let mut mgr = session_arc.lock().await;
             match commit_compaction_summary(&mut mgr, computed) {
                 Ok(out) => {
-                    let context = mgr.build_llm_context(settings);
+                    let mut context = mgr.build_llm_context(settings);
+                    if input.todo_enabled {
+                        context.restore_compacted_todos();
+                    }
                     let context_stats =
                         mgr.context_stats_from_build(settings, input.context_window, &context);
                     outcome = RunnerCompactionOutcome::Compacted(Box::new(context));

@@ -257,8 +257,15 @@ pub(crate) fn fold_long_line(line: &str, max_chars: usize) -> String {
     }
     let keep_head = max_chars / 2;
     let keep_tail = max_chars - keep_head;
-    let head: String = line.chars().take(keep_head).collect();
-    let tail: String = line.chars().skip(count - keep_tail).collect();
+    // 两端分别取字符边界；长行末尾不必从头再遍历一遍。
+    let head_end = line.char_indices().nth(keep_head).unwrap().0;
+    let tail_start = line
+        .char_indices()
+        .rev()
+        .nth(keep_tail)
+        .map_or(0, |(i, ch)| i + ch.len_utf8());
+    let head = &line[..head_end];
+    let tail = &line[tail_start..];
     format!("{head} …[{} chars folded]… {tail}", count - max_chars)
 }
 
@@ -1147,11 +1154,145 @@ pub fn resolve_workspace_write_path(ctx: &ToolContext, raw_path: &str) -> AppRes
     crate::workspace::ensure_write_path_within_workspace(&ctx.cwd, &candidate)
 }
 
+// 只在异步线程上等锁。文件读取、差异计算、原子替换和回滚记录都由同一个工作线程完成。
+async fn run_file_mutation(
+    args: serde_json::Value,
+    ctx: &ToolContext,
+    cancel: CancellationToken,
+    apply: fn(
+        &serde_json::Value,
+        &ToolContext,
+        &str,
+        &Path,
+        &CancellationToken,
+    ) -> AppResult<ToolExecutionOutput>,
+) -> AppResult<ToolExecutionOutput> {
+    let raw_path = args
+        .get("path")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    if raw_path.is_empty() {
+        return Ok(ToolExecutionOutput::error(
+            "Missing required parameter: path",
+        ));
+    }
+    let target = resolve_tool_path(&ctx.cwd, raw_path);
+    let guard = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Err(AppError::Aborted),
+        guard = crate::session::file_rewind::lock_file_mutation(&target) => guard,
+    };
+    let ctx = ctx.clone();
+    let raw_path = raw_path.to_owned();
+    let cancel = cancel.child_token();
+    let _stop_on_drop = cancel.clone().drop_guard();
+    tokio::task::spawn_blocking(move || {
+        let _mutation = guard;
+        if cancel.is_cancelled() {
+            return Err(AppError::Aborted);
+        }
+        let resolved = match resolve_workspace_write_path(&ctx, &raw_path) {
+            Ok(path) => path,
+            Err(e) => return Ok(ToolExecutionOutput::error(e.to_string())),
+        };
+        apply(&args, &ctx, &raw_path, &resolved, &cancel)
+    })
+    .await
+    .map_err(|e| AppError::Tool(format!("File operation failed: {e}")))?
+}
+
+fn commit_file(
+    ctx: &ToolContext,
+    path: &Path,
+    before: Option<&str>,
+    after: &str,
+    cancel: &CancellationToken,
+) -> AppResult<Option<(String, String)>> {
+    if cancel.is_cancelled() {
+        return Err(AppError::Aborted);
+    }
+    let pending = if ctx.file_rewind.is_some() {
+        if before.is_none() {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        crate::session::file_rewind::FileRewindRecorder::capture(&ctx.cwd, path, before, after)
+    } else {
+        None
+    };
+    // 落盘前是最后一个取消点。替换一旦成功，就应返回真实结果并完成回滚记录。
+    if cancel.is_cancelled() {
+        return Err(AppError::Aborted);
+    }
+    crate::config::write_file_atomic(path, after.as_bytes())?;
+    Ok(ctx
+        .file_rewind
+        .as_ref()
+        .zip(pending)
+        .and_then(|(recorder, pending)| recorder.finish(&ctx.cwd, pending, after)))
+}
+
+const MAX_DIFF_BYTES: usize = 2 * 1024 * 1024;
+type StructuredDiff = (String, Vec<DiffHunk>, usize, usize, Option<usize>);
+
+fn non_file_error(path: &Path, meta: &std::fs::Metadata) -> ToolExecutionOutput {
+    let display = format_display_path(path);
+    if meta.is_dir() {
+        ToolExecutionOutput::error(format!(
+            "Path is a directory, not a file: {display} (use `ls` or `find` to inspect directory contents)."
+        ))
+    } else {
+        ToolExecutionOutput::error(format!("Not a regular file: {display}"))
+    }
+}
+
+fn editable_text(bytes: Vec<u8>, path: &Path) -> Result<String, String> {
+    let invalid = |bytes: &[u8]| {
+        let sample = &bytes[..bytes.len().min(8192)];
+        let kind = crate::text_encoding::decode_text(sample)
+            .filter(|d| !d.is_utf8())
+            .map_or_else(
+                || "binary / non-UTF-8".to_string(),
+                |d| d.encoding.to_uppercase(),
+            );
+        format!(
+            "Refusing to modify {kind} file: {}. Convert it to UTF-8 text first.",
+            format_display_path(path)
+        )
+    };
+    if bytes.contains(&0) {
+        return Err(invalid(&bytes));
+    }
+    String::from_utf8(bytes).map_err(|err| invalid(err.as_bytes()))
+}
+
+// 避免把大文件或数十万条短行展开成两份 diff 并写进会话历史。
+fn file_diff(old: &str, new: &str) -> Option<StructuredDiff> {
+    const MAX_DIFF_LINES: usize = 100_000;
+    if [old, new]
+        .iter()
+        .any(|s| s.len() > MAX_DIFF_BYTES || s.match_indices('\n').nth(MAX_DIFF_LINES).is_some())
+    {
+        return None;
+    }
+    let old = edit::normalize_lf(old.strip_prefix('\u{feff}').unwrap_or(old));
+    let new = edit::normalize_lf(new.strip_prefix('\u{feff}').unwrap_or(new));
+    let diff = TextDiff::configure()
+        .timeout(std::time::Duration::from_millis(500))
+        .diff_lines(old.as_ref(), new.as_ref());
+    Some(render_diff(&diff))
+}
+
 pub fn build_structured_diff(
     old_text: &str,
     new_text: &str,
 ) -> (String, Vec<DiffHunk>, usize, usize, Option<usize>) {
-    let diff = TextDiff::from_lines(old_text, new_text);
+    render_diff(&TextDiff::from_lines(old_text, new_text))
+}
+
+fn render_diff<'a>(diff: &'a TextDiff<'a, 'a, 'a, str>) -> StructuredDiff {
     let unified = diff
         .unified_diff()
         .context_radius(3)
@@ -1296,6 +1437,108 @@ mod strict_workspace_read_tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.root);
         }
+    }
+
+    #[tokio::test]
+    async fn cancelled_file_operations_leave_workspace_untouched() {
+        let fixture = Fixture::new();
+        let ctx = ToolContext {
+            cwd: fixture.workspace(),
+            ..Default::default()
+        };
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let write = write::WriteTool
+            .execute(
+                serde_json::json!({"path":"new/file","content":"new"}),
+                &ctx,
+                cancel.clone(),
+            )
+            .await;
+        let edit = edit::EditTool
+            .execute(
+                serde_json::json!({"path":"inside.txt", "edits":[{"oldText":"inside", "newText":"changed"}]}),
+                &ctx, cancel.clone(),
+            ).await;
+        let read = read::ReadTool
+            .execute(serde_json::json!({"path":"inside.txt"}), &ctx, cancel)
+            .await;
+        assert!(!ctx.cwd.join("new").exists());
+        assert_eq!(
+            std::fs::read_to_string(ctx.cwd.join("inside.txt")).unwrap(),
+            "inside"
+        );
+        for result in [read, write, edit] {
+            assert!(matches!(result, Err(AppError::Aborted)));
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelled_write_stops_while_waiting_for_path_lock() {
+        let fixture = Fixture::new();
+        let ctx = ToolContext {
+            cwd: fixture.workspace(),
+            ..Default::default()
+        };
+        let path = ctx.cwd.join("inside.txt");
+        let _lock = crate::session::file_rewind::lock_file_mutation(&path).await;
+        let cancel = CancellationToken::new();
+        let write = write::WriteTool.execute(
+            serde_json::json!({"path":"inside.txt", "content":"changed"}),
+            &ctx,
+            cancel.clone(),
+        );
+        tokio::pin!(write);
+        assert!(futures::poll!(&mut write).is_pending());
+        cancel.cancel();
+        assert!(matches!(
+            futures::poll!(&mut write),
+            std::task::Poll::Ready(Err(AppError::Aborted))
+        ));
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "inside");
+    }
+
+    #[tokio::test]
+    async fn bomless_utf16_can_be_read_but_not_rewritten_as_utf8() {
+        let fixture = Fixture::new();
+        let ctx = ToolContext {
+            cwd: fixture.workspace(),
+            ..Default::default()
+        };
+        let path = ctx.cwd.join("inside.txt");
+        let bytes: Vec<_> = "hello\n"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        std::fs::write(&path, &bytes).unwrap();
+        let cancel = CancellationToken::new();
+        let read = read::ReadTool
+            .execute(
+                serde_json::json!({"path":"inside.txt"}),
+                &ctx,
+                cancel.clone(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(read.details.unwrap()["encoding"], "utf-16le");
+        let edit = edit::EditTool
+            .execute(
+                serde_json::json!({"path":"inside.txt","edits":[{"oldText":"h","newText":"Hi"}]}),
+                &ctx,
+                cancel.clone(),
+            )
+            .await
+            .unwrap();
+        let write = write::WriteTool
+            .execute(
+                serde_json::json!({"path":"inside.txt","content":"hello"}),
+                &ctx,
+                cancel,
+            )
+            .await
+            .unwrap();
+        assert!(edit.is_error && write.is_error);
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
     }
 
     #[test]

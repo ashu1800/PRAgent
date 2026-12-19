@@ -1,13 +1,16 @@
+use std::borrow::Cow;
+use std::io::Read;
+use std::path::Path;
+
 use async_trait::async_trait;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
-use crate::error::AppResult;
-use crate::llm::{ToolDefinition, ToolResultContentPart};
-use crate::session::file_rewind::{lock_file_mutation, FileRewindRecorder};
+use crate::error::{AppError, AppResult};
+use crate::llm::ToolDefinition;
 use crate::tools::{
-    build_structured_diff, format_display_path, resolve_tool_path, resolve_workspace_write_path,
-    AgentTool, ToolContext, ToolExecutionOutput,
+    commit_file, file_diff, run_file_mutation, AgentTool, ToolContext, ToolExecutionOutput,
+    MAX_DIFF_BYTES,
 };
 
 pub struct WriteTool;
@@ -17,7 +20,7 @@ impl AgentTool for WriteTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "write".to_string(),
-            description: "Create a new file or completely overwrite an existing file (creating parent directories automatically). When overwriting an existing text file, preserves its UTF-8 BOM and CRLF/LF line endings. Prefer `edit` when modifying parts of an existing file.".to_string(),
+            description: "Create a new file or completely overwrite an existing file (creating parent directories automatically). Preserves UTF-8 BOM and CRLF/LF line endings; refuses binary or non-UTF-8 files. Prefer `edit` when modifying parts of an existing file.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -33,198 +36,204 @@ impl AgentTool for WriteTool {
         &self,
         args: serde_json::Value,
         ctx: &ToolContext,
-        _cancel: CancellationToken,
+        cancel: CancellationToken,
     ) -> AppResult<ToolExecutionOutput> {
-        let raw_path = args
-            .get("path")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim();
-        let Some(content) = args.get("content").and_then(|v| v.as_str()) else {
-            return Ok(ToolExecutionOutput::error(
-                "Missing required parameter: content",
-            ));
-        };
-        if raw_path.is_empty() {
-            return Ok(ToolExecutionOutput::error(
-                "Missing required parameter: path",
-            ));
-        }
-
-        let lock_target = resolve_tool_path(&ctx.cwd, raw_path);
-        let _mutation = lock_file_mutation(&lock_target).await;
-        let resolved = match resolve_workspace_write_path(ctx, raw_path) {
-            Ok(p) => p,
-            Err(e) => {
-                return Ok(ToolExecutionOutput::error(format!("Access denied: {e}")));
-            }
-        };
-        if resolved.exists() && resolved.is_dir() {
-            return Ok(ToolExecutionOutput::error(format!(
-                "Path is a directory, not a file: {}",
-                format_display_path(&resolved)
-            )));
-        }
-        if let Some(parent) = resolved.parent() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-
-        const MAX_DIFF_PREV_BYTES: u64 = 2 * 1024 * 1024;
-        const ENCODING_SNIFF_BYTES: usize = 64 * 1024;
-        let mut oversized_existing = false;
-        let mut large_file_format = None;
-        let old_snapshot = if resolved.exists() {
-            let meta = tokio::fs::metadata(&resolved).await?;
-            if meta.len() > MAX_DIFF_PREV_BYTES {
-                oversized_existing = true;
-                use tokio::io::AsyncReadExt;
-                let mut f = tokio::fs::File::open(&resolved).await?;
-                let mut sample = vec![0u8; ENCODING_SNIFF_BYTES];
-                let n = f.read(&mut sample).await?;
-                sample.truncate(n);
-                // Keep a UTF-8 sample clean at the end boundary so a partial code point at 64KB
-                // does not look like legacy encoding.
-                while !sample.is_empty()
-                    && std::str::from_utf8(&sample).is_err()
-                    && sample.len() > n.saturating_sub(4)
-                {
-                    if sample
-                        .last()
-                        .is_some_and(|b| (*b & 0xC0) == 0x80 || (*b & 0x80) == 0)
-                    {
-                        sample.pop();
-                    } else {
-                        sample.pop();
-                        break;
-                    }
-                }
-                if let Some(err_hint) = detect_non_utf8_overwrite_hint(&sample, &resolved) {
-                    return Ok(ToolExecutionOutput::error(err_hint));
-                }
-                large_file_format = String::from_utf8(sample).ok();
-                None
-            } else {
-                let raw_bytes = tokio::fs::read(&resolved).await?;
-                if let Some(err_hint) = detect_non_utf8_overwrite_hint(&raw_bytes, &resolved) {
-                    return Ok(ToolExecutionOutput::error(err_hint));
-                }
-                String::from_utf8(raw_bytes).ok()
-            }
-        } else {
-            None
-        };
-
-        let old_content = old_snapshot.as_deref().unwrap_or_default();
-        let format_source = old_snapshot
-            .as_deref()
-            .or(large_file_format.as_deref())
-            .unwrap_or_default();
-        let existed_non_empty = oversized_existing || !old_content.is_empty();
-        let disk_content = preserve_bom_and_eol(format_source, content);
-        let unchanged =
-            !oversized_existing && old_snapshot.as_deref() == Some(disk_content.as_str());
-        let pending = ctx.file_rewind.as_ref().and_then(|_| {
-            FileRewindRecorder::capture(&ctx.cwd, &resolved, old_snapshot.as_deref(), &disk_content)
-        });
-        if !unchanged {
-            crate::config::write_file_atomic(&resolved, disk_content.as_bytes())?;
-        }
-        let checkpoint = ctx
-            .file_rewind
-            .as_ref()
-            .zip(pending)
-            .and_then(|(recorder, pending)| recorder.finish(&ctx.cwd, pending, &disk_content));
-
-        let diff_old = old_content
-            .strip_prefix('\u{FEFF}')
-            .unwrap_or(old_content)
-            .replace("\r\n", "\n");
-        let diff_new = content
-            .strip_prefix('\u{FEFF}')
-            .unwrap_or(content)
-            .replace("\r\n", "\n");
-        let (diff, hunks, added, removed, first_changed) = if oversized_existing {
-            (String::new(), Vec::new(), 0, 0, None)
-        } else {
-            build_structured_diff(&diff_old, &diff_new)
-        };
-
-        let message = if oversized_existing {
-            format!(
-                "Successfully wrote {} bytes to {raw_path} (overwrote >2MB file; diff omitted; prefer `edit` for targeted edits).",
-                disk_content.len()
-            )
-        } else if existed_non_empty {
-            format!(
-                "Successfully wrote {} bytes to {raw_path} (+{added} -{removed}, overwrote existing file; prefer `edit` for targeted edits).",
-                disk_content.len()
-            )
-        } else {
-            format!(
-                "Successfully wrote {} bytes to {raw_path}",
-                disk_content.len()
-            )
-        };
-
-        Ok(ToolExecutionOutput {
-            content: vec![ToolResultContentPart::Text { text: message }],
-            is_error: false,
-            details: Some(json!({
-                "path": raw_path,
-                "diff": diff,
-                "hunks": hunks,
-                "addedLines": added,
-                "removedLines": removed,
-                "firstChangedLine": first_changed,
-                "overwroteExisting": existed_non_empty,
-                "diffOmitted": oversized_existing,
-                "fileUnchanged": unchanged,
-                "fileRewindId": checkpoint.as_ref().map(|(id, _)| id),
-                "recordedPath": checkpoint.as_ref().map(|(_, path)| path),
-            })),
-        })
+        run_file_mutation(args, ctx, cancel, write_file).await
     }
 }
 
-fn detect_non_utf8_overwrite_hint(raw_bytes: &[u8], resolved: &std::path::Path) -> Option<String> {
-    if raw_bytes.is_empty() || std::str::from_utf8(raw_bytes).is_ok() {
-        return None;
-    }
-    let display = format_display_path(resolved);
-    match crate::text_encoding::decode_text(raw_bytes) {
-        Some(decoded) if !decoded.is_utf8() => {
-            let encoding = decoded.encoding.to_uppercase();
-            Some(format!(
-                "Refusing to overwrite non-UTF-8 file (detected {encoding}): {display}. The write tool only writes UTF-8; convert it first, e.g. `iconv -f {encoding} -t UTF-8 \"{display}\" > \"{display}.tmp\" && mv \"{display}.tmp\" \"{display}\"`."
-            ))
-        }
-        None => Some(format!(
-            "Refusing to overwrite binary / non-UTF-8 file: {display}. Use `bash` to inspect or modify raw bytes safely."
-        )),
-        _ => None,
-    }
-}
-
-/// Preserves UTF-8 BOM and CRLF line endings of an existing file when `write`
-/// overwrites it from LF-normalized JSON tool arguments.
-fn preserve_bom_and_eol(old_content: &str, new_content: &str) -> String {
-    if old_content.is_empty() {
-        return new_content.to_string();
-    }
-    let (had_bom, old_body) = match old_content.strip_prefix('\u{FEFF}') {
-        Some(rest) => (true, rest),
-        None => (false, old_content),
+fn write_file(
+    args: &serde_json::Value,
+    ctx: &ToolContext,
+    raw_path: &str,
+    resolved: &Path,
+    cancel: &CancellationToken,
+) -> AppResult<ToolExecutionOutput> {
+    let Some(content) = args.get("content").and_then(|v| v.as_str()) else {
+        return Ok(ToolExecutionOutput::error(
+            "Missing required parameter: content",
+        ));
     };
-    let use_crlf = crate::tools::edit::detect_crlf(old_body);
-    let mut out = String::with_capacity(new_content.len() + 32);
-    if had_bom && !new_content.starts_with('\u{FEFF}') {
-        out.push('\u{FEFF}');
+    if content.contains('\0') {
+        return Ok(ToolExecutionOutput::error(
+            "`content` must be text without NUL bytes.",
+        ));
     }
-    if use_crlf {
-        let normalized = new_content.replace("\r\n", "\n").replace('\n', "\r\n");
-        out.push_str(&normalized);
+    let meta = match std::fs::metadata(resolved) {
+        Ok(meta) if !meta.is_file() => return Ok(super::non_file_error(resolved, &meta)),
+        Ok(meta) => Some(meta),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    let len = meta.as_ref().map_or(0, std::fs::Metadata::len);
+    let oversized_existing = len > MAX_DIFF_BYTES as u64;
+    let mut old_snapshot = None;
+    let (disk_content, unchanged) = if oversized_existing {
+        let mut file = std::fs::File::open(resolved)?;
+        let Some(result) = inspect_large_file(&mut file, len, content, cancel)? else {
+            return Ok(ToolExecutionOutput::error(format!(
+                "Refusing to overwrite binary / non-UTF-8 file: {raw_path}."
+            )));
+        };
+        result
+    } else if meta.is_some() {
+        let mut bytes = Vec::with_capacity(len as usize + 1);
+        std::fs::File::open(resolved)?
+            .take(len + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 != len {
+            return Ok(ToolExecutionOutput::error(
+                "File changed while reading; read it again before retrying.",
+            ));
+        }
+        let old = match super::editable_text(bytes, resolved) {
+            Ok(old) => old,
+            Err(msg) => return Ok(ToolExecutionOutput::error(msg)),
+        };
+        let bom = old.starts_with('\u{feff}');
+        let body = if content.starts_with('\u{feff}') {
+            old.as_str()
+        } else {
+            old.strip_prefix('\u{feff}').unwrap_or(&old)
+        };
+        // 对只差换行格式的重写保留原始字节，包括混合换行的文件。
+        let same = body == content
+            || (body.ends_with('\n') == content.ends_with('\n')
+                && body.lines().eq(content.lines()));
+        let disk = if same {
+            Cow::Borrowed(content)
+        } else {
+            let crlf = old.contains('\n').then(|| super::edit::detect_crlf(&old));
+            preserve_format(content, bom, crlf)
+        };
+        old_snapshot = Some(old);
+        (disk, same)
     } else {
-        out.push_str(new_content);
+        (Cow::Borrowed(content), false)
+    };
+    let diff = if unchanged || oversized_existing {
+        None
+    } else {
+        file_diff(old_snapshot.as_deref().unwrap_or_default(), &disk_content)
+    };
+    let omitted = !unchanged && diff.is_none();
+    let (diff, hunks, added, removed, first_changed) = diff.unwrap_or_default();
+    let checkpoint = if unchanged {
+        None
+    } else {
+        commit_file(
+            ctx,
+            resolved,
+            old_snapshot.as_deref(),
+            &disk_content,
+            cancel,
+        )?
+    };
+    let written = disk_content.len();
+    let message = if unchanged {
+        format!("No changes needed in {raw_path}; content is identical.")
+    } else if omitted {
+        format!("Successfully wrote {written} bytes to {raw_path} (large file; diff omitted).")
+    } else if len > 0 {
+        format!("Successfully wrote {written} bytes to {raw_path} (+{added} -{removed}, overwrote existing file; prefer `edit` for targeted edits).")
+    } else {
+        format!("Successfully wrote {written} bytes to {raw_path}")
+    };
+    Ok(ToolExecutionOutput::text_with_details(
+        message,
+        json!({
+            "path": raw_path,
+            "diff": diff,
+            "hunks": hunks,
+            "addedLines": added,
+            "removedLines": removed,
+            "firstChangedLine": first_changed,
+            "overwroteExisting": len > 0,
+            "diffOmitted": omitted,
+            "fileUnchanged": unchanged,
+            "fileRewindId": checkpoint.as_ref().map(|(id, _)| id),
+            "recordedPath": checkpoint.as_ref().map(|(_, path)| path),
+        }),
+    ))
+}
+
+// 大文件不保留快照。把块末尾不完整的 UTF-8 字符或 CR 留给下一块一起解析。
+fn inspect_large_file<'a>(
+    file: &mut std::fs::File,
+    len: u64,
+    content: &'a str,
+    cancel: &CancellationToken,
+) -> AppResult<Option<(Cow<'a, str>, bool)>> {
+    let mut remaining = len;
+    let mut buf = vec![0; 64 * 1024];
+    let mut carry = 0;
+    let mut bom = false;
+    let (mut crlf, mut lines) = (0usize, 0usize);
+    let mut pending = Some(content.as_bytes());
+    while remaining != 0 {
+        if cancel.is_cancelled() {
+            return Err(AppError::Aborted);
+        }
+        let size = remaining.min((buf.len() - carry) as u64) as usize;
+        let end = carry + size;
+        file.read_exact(&mut buf[carry..end])?;
+        let first = remaining == len;
+        remaining -= size as u64;
+        let valid = match std::str::from_utf8(&buf[..end]) {
+            Ok(_) => end,
+            Err(e) if remaining > 0 && e.error_len().is_none() => e.valid_up_to(),
+            Err(_) => return Ok(None),
+        };
+        let consumed = valid - usize::from(remaining > 0 && buf[..valid].ends_with(b"\r"));
+        let mut bytes = &buf[..consumed];
+        if bytes.contains(&0) {
+            return Ok(None);
+        }
+        if first {
+            if let Some(body) = bytes.strip_prefix(crate::text_encoding::UTF8_BOM_BYTES) {
+                bom = true;
+                if !content.starts_with('\u{feff}') {
+                    bytes = body;
+                }
+            }
+        }
+        // 校验时顺便比较内容，不再为判断是否免写而重读整份文件。
+        for line in bytes.split_inclusive(|&b| b == b'\n') {
+            if let Some(body) = line.strip_suffix(b"\n") {
+                lines += 1;
+                crlf += usize::from(body.ends_with(b"\r"));
+                pending = pending
+                    .and_then(|p| p.strip_prefix(body.strip_suffix(b"\r").unwrap_or(body)))
+                    .and_then(|p| p.strip_prefix(b"\n").or_else(|| p.strip_prefix(b"\r\n")));
+            } else {
+                pending = pending.and_then(|p| p.strip_prefix(line));
+            }
+        }
+        buf.copy_within(consumed..end, 0);
+        carry = end - consumed;
+    }
+    if file.metadata()?.len() != len {
+        return Err(AppError::Tool(
+            "File changed while reading; read it again before retrying.".into(),
+        ));
+    }
+    if pending == Some(&[]) {
+        return Ok(Some((Cow::Borrowed(content), true)));
+    }
+    let style = (lines > 0).then_some(crlf * 2 >= lines);
+    Ok(Some((preserve_format(content, bom, style), false)))
+}
+
+fn preserve_format(content: &str, bom: bool, crlf: Option<bool>) -> Cow<'_, str> {
+    let mut out = match crlf {
+        Some(true) if content.contains('\n') => {
+            Cow::Owned(content.replace("\r\n", "\n").replace('\n', "\r\n"))
+        }
+        Some(false) if content.contains("\r\n") => Cow::Owned(content.replace("\r\n", "\n")),
+        _ => Cow::Borrowed(content),
+    };
+    if bom && !content.starts_with('\u{feff}') {
+        out.to_mut().insert(0, '\u{feff}');
     }
     out
 }
@@ -232,6 +241,122 @@ fn preserve_bom_and_eol(old_content: &str, new_content: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn refuses_invalid_bytes_beyond_first_chunk() {
+        let dir = std::env::temp_dir().join(format!("pragent-late-byte-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("large.txt");
+        let mut original = vec![b'a'; 2 * 1024 * 1024];
+        original.push(0xff);
+        std::fs::write(&file, &original).unwrap();
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+        let out = WriteTool
+            .execute(
+                json!({"path":"large.txt","content":"new"}),
+                &ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(out.is_error, "{:?}", out.content);
+        assert_eq!(std::fs::read(&file).unwrap(), original);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn keeps_lf_and_detects_unchanged_overwrite() {
+        let dir = std::env::temp_dir().join(format!("pragent-lf-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("lf.txt");
+        std::fs::write(&file, "\u{feff}one\ntwo\n").unwrap();
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+        let out = WriteTool
+            .execute(
+                json!({"path":"lf.txt","content":"one\r\ntwo\r\n"}),
+                &ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out.details.unwrap()["fileUnchanged"], true);
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "\u{feff}one\ntwo\n"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn preserves_mixed_endings_when_only_line_style_differs() {
+        let dir = std::env::temp_dir().join(format!("pragent-mixed-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+        let path = dir.join("mixed.txt");
+        for size in [1, MAX_DIFF_BYTES] {
+            let body = format!("one\r\ntwo\n{}", "x".repeat(size));
+            let original = format!("\u{feff}{body}");
+            std::fs::write(&path, &original).unwrap();
+            let out = WriteTool
+                .execute(
+                    json!({"path":"mixed.txt", "content":body.replace("\r\n", "\n")}),
+                    &ctx,
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(out.details.unwrap()["fileUnchanged"], true);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn validates_utf8_and_crlf_across_chunk_boundaries() {
+        let dir = std::env::temp_dir().join(format!("pragent-chunks-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("large.txt");
+        // 第一块以中文首字节结尾，第二块带上该字节后刚好在 CR 后截断。
+        let mut text = "x".repeat(65535);
+        text.push('中');
+        text.push_str(&"x".repeat(65532));
+        text.push_str("\r\n");
+        text.push_str(&"x".repeat(MAX_DIFF_BYTES));
+        std::fs::write(&path, &text).unwrap();
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+        let out = WriteTool
+            .execute(
+                json!({"path":"large.txt", "content":text}),
+                &ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out.details.unwrap()["fileUnchanged"], true);
+        let out = WriteTool
+            .execute(
+                json!({"path":"large.txt", "content":"one\ntwo"}),
+                &ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "one\r\ntwo");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[tokio::test]
     async fn preserves_bom_and_crlf_when_overwriting_a_large_file() {

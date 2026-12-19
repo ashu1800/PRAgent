@@ -449,7 +449,7 @@ fn safe_log_path(raw: &str) -> Option<PathBuf> {
     path.starts_with(root).then_some(path)
 }
 
-fn decode_tail(bytes: &[u8], bom: Option<&[u8]>) -> String {
+fn decode_tail(bytes: &[u8], bom: Option<&[u8]>, truncated: bool) -> String {
     if let Some(bom) = bom {
         let mut with_bom = Vec::with_capacity(bytes.len() + bom.len());
         with_bom.extend_from_slice(bom);
@@ -458,7 +458,7 @@ fn decode_tail(bytes: &[u8], bom: Option<&[u8]>) -> String {
             return decoded.text.replace("\r\n", "\n");
         }
     }
-    super::bash::decode_shell_output(bytes).replace("\r\n", "\n")
+    super::bash::decode_shell_tail(bytes, MAX_RECOVERED_LOG_BYTES, truncated).replace("\r\n", "\n")
 }
 
 fn read_log_tail(raw: &str) -> (String, bool) {
@@ -511,7 +511,7 @@ fn read_log_tail(raw: &str) -> (String, bool) {
         return (String::new(), false);
     }
     let truncated = len > MAX_RECOVERED_LOG_BYTES as u64 || bytes.len() > MAX_RECOVERED_LOG_BYTES;
-    let text = decode_tail(&bytes, bom);
+    let text = decode_tail(&bytes, bom, truncated);
     (
         truncate_utf8_suffix(&text, MAX_RECOVERED_LOG_BYTES).to_string(),
         truncated,
@@ -738,7 +738,8 @@ impl BackgroundJob {
                 output.truncated || start > 0,
             )
         };
-        let mut output = super::bash::decode_shell_output(&bytes).replace("\r\n", "\n");
+        let mut output = super::bash::decode_shell_tail(&bytes, JOB_OUTPUT_BYTES, truncated)
+            .replace("\r\n", "\n");
         if output.len() > JOB_OUTPUT_BYTES {
             output = truncate_utf8_suffix(&output, JOB_OUTPUT_BYTES).to_string();
             truncated = true;
@@ -1338,12 +1339,16 @@ mod tests {
         {
             let mut output = output.lock().unwrap();
             output.push("中文".repeat(JOB_OUTPUT_BYTES).as_bytes());
-            output.push(b"\nlast line\n");
+            output.push(b"\nlast line!\n");
         }
         let snapshot = job.snapshot();
         assert!(snapshot.output_truncated);
         assert!(snapshot.output.len() <= JOB_OUTPUT_BYTES);
-        assert!(snapshot.output.ends_with("\nlast line\n"));
+        let original = format!("{}\nlast line!\n", "中文".repeat(JOB_OUTPUT_BYTES));
+        assert_eq!(
+            snapshot.output,
+            truncate_utf8_suffix(&original, JOB_OUTPUT_BYTES)
+        );
     }
 
     #[tokio::test]

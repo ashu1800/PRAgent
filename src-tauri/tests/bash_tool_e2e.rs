@@ -695,6 +695,37 @@ async fn truncated_output_preserves_head_and_tail() {
 }
 
 #[tokio::test]
+async fn output_over_memory_cap_keeps_head_tail_and_complete_full_log() {
+    let ctx = ctx();
+    let out = BashTool
+        .execute(
+            json!({
+                "command": posix("printf 'START_MARKER\\n'; dd if=/dev/zero bs=1024 count=11264 2>/dev/null | tr '\\000' x; printf '\\nTAIL_ERROR_MARKER\\n'")
+            }),
+            &ctx,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(!out.is_error, "{}", text_of(&out));
+    let text = text_of(&out);
+    assert!(text.starts_with("START_MARKER"), "first line lost");
+    assert!(text.contains("TAIL_ERROR_MARKER"), "tail error lost");
+    let details = out.details.unwrap();
+    let log_path = details["fullOutputPath"]
+        .as_str()
+        .expect("expected fullOutputPath for truncated output");
+    let bytes = std::fs::read(log_path).unwrap();
+    assert_eq!(
+        bytes.len(),
+        b"START_MARKER\n".len() + 11264 * 1024 + b"\nTAIL_ERROR_MARKER\n".len()
+    );
+    assert!(bytes.starts_with(b"START_MARKER\n"));
+    assert!(bytes.ends_with(b"\nTAIL_ERROR_MARKER\n"));
+    let _ = std::fs::remove_file(log_path);
+}
+
+#[tokio::test]
 async fn auto_background_promotes_slow_command_and_wakes_inbox_on_completion() {
     let mut context = ctx();
     let registry = std::sync::Arc::new(pragent_lib::tools::jobs::JobRegistry::default());

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::input_queue::SessionInputQueue;
 use crate::agent::purge::SessionPurgeState;
 use crate::agent::state::QueuedInput;
-use crate::agent::todo::TodoItem;
+use crate::agent::todo::{self, TodoItem};
 use crate::config::models::{resolve_session_model, ResolvedProvider};
 use crate::config::paths::PiPaths;
 use crate::config::settings::{PiSettings, ThinkingLevel};
@@ -115,6 +115,8 @@ pub struct SessionContextBuild {
     pub purge: SessionPurgeState,
     pub goal_state: Option<GoalState>,
     pub todo_list: Vec<TodoItem>,
+    compacted_todo_reminder: Option<String>,
+    pub(crate) todo_result_missing: bool,
     pub timeline_state: TimelineState,
     pub team_state: TeamState,
     pub compaction_count: usize,
@@ -126,6 +128,18 @@ pub struct SessionContextBuild {
 }
 
 impl SessionContextBuild {
+    /// 只改本轮上下文，让估算和发送使用同一份摘要；重试不会再次追加快照。
+    pub(crate) fn restore_compacted_todos(&mut self) {
+        if let (Some(text), Some(AgentMessage::User { content, .. })) = (
+            self.compacted_todo_reminder.take(),
+            self.llm_messages.first_mut(),
+        ) {
+            content.push(UserContentPart::Text { text });
+            self.estimated_tokens =
+                estimate_messages_tokens_from(&self.llm_messages, self.post_compaction_msg_start);
+        }
+    }
+
     pub fn has_post_compaction_usage(&self) -> bool {
         latest_context_usage(&self.llm_messages, self.post_compaction_msg_start).is_some()
     }
@@ -934,7 +948,8 @@ impl SessionManager {
         let mut plan_mode = false;
         let mut purge = SessionPurgeState::default();
         let mut goal_state: Option<GoalState> = None;
-        let mut todo_list: Vec<TodoItem> = Vec::new();
+        let mut latest_todo = None;
+        let mut todo_at_compaction = None;
         let header_created_ms = chrono::DateTime::parse_from_rfc3339(&self.header.timestamp)
             .map(|dt| dt.timestamp_millis())
             .unwrap_or(0);
@@ -981,7 +996,7 @@ impl SessionManager {
                     goal_state = goal.clone();
                 }
                 SessionPayload::TodoListUpdate { todos } => {
-                    todo_list = todos.clone();
+                    latest_todo = Some((idx, todos.as_slice()));
                 }
                 SessionPayload::Message {
                     message:
@@ -999,6 +1014,7 @@ impl SessionManager {
                 }
                 SessionPayload::Compaction { .. } => {
                     last_compaction_idx = Some(idx);
+                    todo_at_compaction = latest_todo;
                     compaction_count += 1;
                 }
                 _ => {}
@@ -1083,6 +1099,7 @@ impl SessionManager {
         // LLM messages: apply compaction boundary if present
         let mut llm_messages = Vec::new();
         let mut post_compaction_msg_start = 0usize;
+        let mut compacted_todo_reminder = None;
         if let Some(c_idx) = last_compaction_idx {
             if let SessionPayload::Compaction {
                 summary,
@@ -1114,6 +1131,12 @@ impl SessionManager {
                 // then stays exact even when orphan results are dropped.
                 llm_messages.extend(repair_unpaired_tool_calls(kept, &mut HashSet::new()));
                 post_compaction_msg_start = llm_messages.len();
+                // 只看压缩当时的状态和修复配对后保留的结果，后续更新不得改写摘要前缀。
+                if let Some((idx, todos)) = todo_at_compaction {
+                    if !todo_result_visible(&path[idx + 1..c_idx], &llm_messages) {
+                        compacted_todo_reminder = todo::format_current_todo_reminder(todos);
+                    }
+                }
                 let mut seen = collect_tool_call_ids(&llm_messages);
                 llm_messages.extend(repair_unpaired_tool_calls(post, &mut seen));
             }
@@ -1125,6 +1148,14 @@ impl SessionManager {
             llm_messages = repair_unpaired_tool_calls(all, &mut HashSet::new());
         }
 
+        // 清单更新先于工具结果落盘；两者之间中断或分支时，模型仍需要看到已保存的状态。
+        let todo_result_missing = latest_todo.is_some_and(|(idx, _)| {
+            last_compaction_idx.is_none_or(|boundary| idx > boundary)
+                && !todo_result_visible(
+                    &path[idx + 1..],
+                    &llm_messages[post_compaction_msg_start..],
+                )
+        });
         let estimated_tokens =
             estimate_messages_tokens_from(&llm_messages, post_compaction_msg_start);
 
@@ -1137,7 +1168,9 @@ impl SessionManager {
             plan_mode,
             purge,
             goal_state,
-            todo_list,
+            todo_list: latest_todo.map_or_else(Vec::new, |(_, todos)| todos.to_vec()),
+            compacted_todo_reminder,
+            todo_result_missing,
             timeline_state,
             team_state,
             compaction_count,
@@ -1933,6 +1966,24 @@ pub fn bash_execution_to_user_message(
     }
 }
 
+/// 只认本次状态更新之后、实际留在模型上下文中的成功结果，不能用旧清单或补齐的失败结果去重。
+fn todo_result_visible(after_update: &[&SessionLine], messages: &[AgentMessage]) -> bool {
+    let Some(id) = messages.iter().rev().find_map(|message| match message {
+        AgentMessage::ToolResult {
+            tool_name,
+            tool_call_id,
+            is_error: false,
+            ..
+        } if tool_name == todo::TODO_WRITE_TOOL_NAME => Some(tool_call_id.as_str()),
+        _ => None,
+    }) else {
+        return false;
+    };
+    after_update
+        .iter()
+        .any(|entry| tool_result_call_id(&entry.payload) == Some(id))
+}
+
 fn tool_result_call_id(payload: &SessionPayload) -> Option<&str> {
     match payload {
         SessionPayload::Message {
@@ -2547,6 +2598,106 @@ mod tests {
             forked.to_loaded_state(&settings, 128_000).todo_list,
             initial
         );
+    }
+
+    #[test]
+    fn compacted_todo_snapshot_stays_in_the_summary_after_updates() {
+        use crate::agent::todo::TodoStatus;
+
+        let mut mgr = in_memory_mgr();
+        let settings = PiSettings::default();
+        let todos = vec![TodoItem {
+            id: "inspect".into(),
+            content: "Inspect sample".into(),
+            status: TodoStatus::InProgress,
+        }];
+        let args = serde_json::json!({ "todos": todos });
+        let call = AssistantContentPart::ToolCall {
+            id: "plan".into(),
+            name: todo::TODO_WRITE_TOOL_NAME.into(),
+            arguments: args.clone(),
+        };
+        mgr.append_payload(SessionPayload::Message {
+            message: assistant(vec![call], None),
+        })
+        .unwrap();
+        mgr.append_payload(SessionPayload::TodoListUpdate { todos })
+            .unwrap();
+        let interrupted = mgr.build_llm_context(&settings);
+        assert!(interrupted.todo_result_missing);
+        assert!(matches!(
+            interrupted.llm_messages.last(),
+            Some(AgentMessage::ToolResult { is_error: true, .. })
+        ));
+
+        let result = mgr
+            .append_payload(SessionPayload::Message {
+                message: AgentMessage::ToolResult {
+                    tool_call_id: "plan".into(),
+                    tool_name: todo::TODO_WRITE_TOOL_NAME.into(),
+                    content: vec![ToolResultContentPart::Text {
+                        text: args.to_string(),
+                    }],
+                    is_error: false,
+                    details: None,
+                    timestamp: 1,
+                },
+            })
+            .unwrap();
+        // 切在结果上会回退到工具调用，完整清单仍可见，无需再补一份。
+        mgr.append_payload(SessionPayload::Compaction {
+            summary: "first".into(),
+            first_kept_entry_id: result.id,
+            tokens_before: 5000,
+            details: None,
+        })
+        .unwrap();
+        let paired = mgr.build_llm_context(&settings);
+        assert!(paired.compacted_todo_reminder.is_none());
+        assert!(!paired.todo_result_missing);
+
+        let kept = mgr
+            .append_payload(SessionPayload::Message {
+                message: user("continue"),
+            })
+            .unwrap();
+        mgr.append_payload(SessionPayload::Compaction {
+            summary: "checkpoint".into(),
+            first_kept_entry_id: kept.id,
+            tokens_before: 5000,
+            details: None,
+        })
+        .unwrap();
+
+        let summary = |built: &SessionContextBuild| {
+            let AgentMessage::User { content, .. } = &built.llm_messages[0] else {
+                panic!()
+            };
+            serde_json::to_string(content).unwrap()
+        };
+        let mut built = mgr.build_llm_context(&settings);
+        assert!(!built.todo_result_missing);
+        assert!(!summary(&built).contains("Inspect sample"));
+        let before = built.estimated_tokens;
+        built.restore_compacted_todos();
+        let original = summary(&built);
+        assert!(original.contains("Inspect sample"));
+        assert!(built.estimated_tokens > before);
+        built.restore_compacted_todos();
+        assert_eq!(summary(&built), original);
+
+        mgr.append_payload(SessionPayload::Message {
+            message: assistant(vec![], usage(500)),
+        })
+        .unwrap();
+        mgr.append_payload(SessionPayload::TodoListUpdate { todos: vec![] })
+            .unwrap();
+        let mut updated = mgr.build_llm_context(&settings);
+        updated.restore_compacted_todos();
+        assert!(updated.todo_list.is_empty());
+        assert!(updated.todo_result_missing);
+        assert_eq!(summary(&updated), original);
+        assert_eq!(updated.estimated_tokens, 500);
     }
 
     #[test]

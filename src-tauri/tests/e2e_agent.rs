@@ -1256,6 +1256,129 @@ async fn e2e_openai_chat_tools_write_edit_grep_find_ls_read_bash() {
 }
 
 #[tokio::test]
+async fn e2e_responses_keeps_input_prefix_across_tools_and_retry() {
+    let (base, agent_dir, ws) = new_temp_env("responses_prefix");
+    std::fs::write(ws.join("sample.txt"), "first\nsecond\n").unwrap();
+    let call = |id: &str, name: &str, args: Value| {
+        let item = json!({"type":"function_call", "id":id, "call_id":id, "name":name});
+        vec![
+            json!({"type":"response.output_item.added", "item":item}),
+            json!({"type":"response.function_call_arguments.delta", "item_id":id, "delta":args.to_string()}),
+            json!({"type":"response.output_item.done", "item":item}),
+        ]
+    };
+    let reply = |mut events: Vec<Value>, input: u64, cached: u64| {
+        events.push(json!({"type":"response.completed", "response":{"usage":{
+            "input_tokens":input, "output_tokens":100, "input_tokens_details":{"cached_tokens":cached}
+        }}}));
+        MockHttpReply::Sse {
+            chunks: events.iter().map(|v| format!("data: {v}\n\n")).collect(),
+            delay_per_chunk_ms: 0,
+        }
+    };
+    let read = |id: &str, offset: u32| {
+        call(
+            id,
+            "read",
+            json!({"path":"sample.txt", "offset":offset, "limit":1}),
+        )
+    };
+    let todos = json!({"todos":[{"id":"a","content":"Inspect sample","status":"in_progress"}]});
+    let server = MockServer::start(vec![
+        reply(read("r1", 1), 84_205, 13_824),
+        reply(call("plan", "todo_write", todos.clone()), 93_307, 13_824),
+        MockHttpReply::Error {
+            status: 502,
+            body: "bad gateway".into(),
+        },
+        reply(read("r2", 2), 93_561, 93_558),
+        reply(
+            vec![json!({"type":"response.output_text.delta", "delta":"done"})],
+            94_944,
+            13_824,
+        ),
+    ])
+    .await;
+    write_mock_provider_config(
+        &agent_dir,
+        "mock",
+        &server.base_url,
+        ApiProtocol::OpenaiResponses,
+        "m",
+        200_000,
+    );
+    let session =
+        SessionManager::create_in_memory(&ws, "mock", "m", ThinkingLevel::Off, None).unwrap();
+    let sid = session.header.id.clone();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    start_agent_run_with_sink(
+        Arc::new(AppRuntimeState::new()),
+        Arc::new(tokio::sync::Mutex::new(session)),
+        sid.clone(),
+        "prefix".into(),
+        AgentMessage::User {
+            content: vec![UserContentPart::Text {
+                text: "Inspect sample".into(),
+            }],
+            timestamp: Utc::now().timestamp_millis(),
+        },
+        ActiveRunHandle::new("prefix".into()),
+        AgentRunOptions {
+            agent_dir_override: Some(agent_dir),
+            non_interactive: true,
+            ..Default::default()
+        },
+        EventSink::Channel(tx),
+    )
+    .await;
+    let mut usage = Vec::new();
+    loop {
+        match recv_ev(&mut rx).await.expect("RunFinished") {
+            AgentStreamEvent::MessageEnd { usage: Some(u), .. } => {
+                usage.push((u.input, u.cache_read))
+            }
+            AgentStreamEvent::ToolExecEnd { is_error, .. } => assert!(!is_error),
+            AgentStreamEvent::RunFinished { status, error, .. } => {
+                assert_eq!(status, "completed", "{error:?}");
+                break;
+            }
+            _ => {}
+        }
+    }
+    std::fs::remove_dir_all(base).unwrap();
+    // 缓存数字是模拟服务逐次返回的，不能累加，也不能用前一次的高命中覆盖本次低命中。
+    assert_eq!(
+        usage,
+        [
+            (70_381, 13_824),
+            (79_483, 13_824),
+            (3, 93_558),
+            (81_120, 13_824)
+        ]
+    );
+    let requests = server.requests.lock().await;
+    assert_eq!(requests.len(), 5);
+    assert_eq!(requests[0]["prompt_cache_key"], sid);
+    let result = requests[2]["input"].as_array().unwrap().last().unwrap();
+    assert_eq!(result["type"], "function_call_output");
+    assert_eq!(result["call_id"], "plan");
+    assert_eq!(
+        serde_json::from_str::<Value>(result["output"].as_str().unwrap()).unwrap(),
+        todos
+    );
+    assert!(requests[2] == requests[3], "502 重试不应改变请求体");
+    for (index, pair) in requests.windows(2).enumerate() {
+        for key in ["prompt_cache_key", "instructions", "tools"] {
+            assert!(pair[0][key] == pair[1][key], "请求 {index} 后 {key} 变化");
+        }
+        let prev = pair[0]["input"].as_array().unwrap();
+        let next = pair[1]["input"].as_array().unwrap();
+        let shared = prev.iter().zip(next).take_while(|(a, b)| a == b).count();
+        assert_eq!(shared, prev.len(), "请求 {index} 后 input 前缀发生变化");
+    }
+}
+
+#[tokio::test]
 async fn e2e_anthropic_responses_gemini_protocols() {
     let (base, agent_dir, ws) = new_temp_env("protocols");
 

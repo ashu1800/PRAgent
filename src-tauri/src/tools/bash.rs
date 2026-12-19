@@ -770,20 +770,22 @@ impl AgentTool for BashTool {
 
         let buffer = Arc::new(Mutex::new(Vec::<u8>::new()));
         let job_output = Arc::new(Mutex::new(JobOutput::default()));
-        let stream_budget = Arc::new(AtomicUsize::new(0));
         let total_output_bytes = Arc::new(AtomicUsize::new(0));
 
         let mut writer = Some(tokio::spawn({
             let buffer = Arc::clone(&buffer);
             let job_output = Arc::clone(&job_output);
             let tx = ctx.output_tx.clone();
-            let budget = stream_budget;
             let total = total_output_bytes.clone();
             let log_dir = log_dir.clone();
             let log_path = full_log_path.clone();
             let mut log_file: Option<std::fs::File> = None;
             async move {
                 use std::io::Write;
+                // 两个管道可能交错到达，不能串用未解完的 UTF-8 字节。预算按实际发送字节共享。
+                let mut stdout = encoding_rs::UTF_8.new_decoder_without_bom_handling();
+                let mut stderr = encoding_rs::UTF_8.new_decoder_without_bom_handling();
+                let mut remaining = MAX_STREAM_BYTES;
                 while let Some((kind, slice)) = chunk_rx.recv().await {
                     let prev_total = total.fetch_add(slice.len(), Ordering::Relaxed);
                     let new_total = prev_total + slice.len();
@@ -803,19 +805,25 @@ impl AgentTool for BashTool {
                         } else if let Some(ref mut f) = log_file {
                             let _ = f.write_all(&slice);
                         }
-                        // Trim only past 2x cap: amortized O(1) per byte instead of a
-                        // 10MB memmove per read.
-                        if guard.len() > 2 * MAX_IN_MEMORY_BYTES {
-                            let excess = guard.len() - MAX_IN_MEMORY_BYTES;
-                            guard.drain(..excess);
+                        // 始终保留开头；到达上限时批量淘汰中间部分，不为每个管道块搬移整份缓冲。
+                        if guard.len() > MAX_IN_MEMORY_BYTES {
+                            let tail = guard.len() - MAX_IN_MEMORY_BYTES / 2;
+                            guard.drain(MAX_TOOL_BYTES..tail);
                         }
                     }
                     {
                         let mut out_guard = job_output.lock().unwrap_or_else(|e| e.into_inner());
                         out_guard.push(&slice);
                     }
-                    emit_stream_chunk(&tx, &budget, kind, &slice);
+                    let decoder = if kind == "stdout" {
+                        &mut stdout
+                    } else {
+                        &mut stderr
+                    };
+                    emit_stream_chunk(&tx, &mut remaining, kind, &slice, decoder);
                 }
+                emit_stream_chunk(&tx, &mut remaining, "stdout", &[], &mut stdout);
+                emit_stream_chunk(&tx, &mut remaining, "stderr", &[], &mut stderr);
             }
         }));
 
@@ -887,8 +895,7 @@ impl AgentTool for BashTool {
                         });
                         let preview_raw = {
                             let guard = buffer.lock().unwrap_or_else(|e| e.into_inner());
-                            let tail = &guard[guard.len().saturating_sub(4096)..];
-                            decode_shell_output(tail).replace("\r\n", "\n")
+                            decode_shell_tail(&guard, 4096, false).replace("\r\n", "\n")
                         };
                         let cwd_display = format_display_path(&cwd);
                         let log_display = format_display_path(&full_log_path);
@@ -940,12 +947,26 @@ impl AgentTool for BashTool {
             .await?
         };
 
-        let raw_bytes = {
-            let guard = buffer.lock().unwrap_or_else(|e| e.into_inner());
-            guard[guard.len().saturating_sub(MAX_IN_MEMORY_BYTES)..].to_vec()
-        };
-        let full_text = decode_shell_output(&raw_bytes).replace("\r\n", "\n");
         let total_bytes = total_output_bytes.load(Ordering::Relaxed);
+        let raw = std::mem::take(&mut *buffer.lock().unwrap_or_else(|e| e.into_inner()));
+        let mut full_text = if total_bytes > raw.len() {
+            // 缓冲区中段已淘汰；分别解码两端，不能拼成看似连续的一行。
+            let (head, tail) = raw.split_at(MAX_TOOL_BYTES);
+            let head = match std::str::from_utf8(head) {
+                Err(e) if e.error_len().is_none() => &head[..e.valid_up_to()],
+                _ => head,
+            };
+            let mut text = decode_shell_output(head);
+            text.push_str("\n... [middle of output omitted] ...\n");
+            text.push_str(&decode_shell_tail(tail, tail.len(), true));
+            text
+        } else {
+            decode_shell_output(&raw)
+        };
+        drop(raw);
+        if full_text.contains("\r\n") {
+            full_text = full_text.replace("\r\n", "\n");
+        }
         let (mut output_text, truncated, full_path) =
             tail_truncate_and_spill(&full_text, total_bytes, &full_log_path, max_line_chars)?;
 
@@ -1319,20 +1340,27 @@ fn cleanup_old_bash_logs() {
 
 fn emit_stream_chunk(
     tx: &Option<mpsc::UnboundedSender<(String, String)>>,
-    budget: &AtomicUsize,
+    remaining: &mut usize,
     stream: &str,
     slice: &[u8],
+    decoder: &mut encoding_rs::Decoder,
 ) {
     let Some(sender) = tx else { return };
-    let prev = budget.fetch_add(slice.len(), Ordering::Relaxed);
-    if prev >= MAX_STREAM_BYTES {
+    if *remaining == 0 {
         return;
     }
-    let allowed = (MAX_STREAM_BYTES - prev).min(slice.len());
-    let raw = String::from_utf8_lossy(&slice[..allowed]);
-    let text = truncate_utf8_prefix(&raw, allowed);
+    // 读取块最多 4096 字节；空块表示管道结束，冲刷残留字节。
+    let mut text = String::with_capacity(decoder.max_utf8_buffer_length(slice.len()).unwrap());
+    let (_, consumed, _) = decoder.decode_to_string(slice, &mut text, slice.is_empty());
+    debug_assert_eq!(consumed, slice.len());
+    if text.len() > *remaining {
+        text.truncate(truncate_utf8_prefix(&text, *remaining).len());
+        *remaining = 0;
+    } else {
+        *remaining -= text.len();
+    }
     if !text.is_empty() {
-        let _ = sender.send((stream.to_string(), text.to_string()));
+        let _ = sender.send((stream.to_string(), text));
     }
 }
 
@@ -1679,54 +1707,103 @@ pub(super) fn decode_shell_output(bytes: &[u8]) -> String {
     out
 }
 
-fn truncate_output_preview(full_text: &str, max_line_chars: usize) -> (String, usize, usize, bool) {
-    let total_lines = full_text.split('\n').count();
-    let has_long_line = full_text
-        .split('\n')
-        .any(|l| l.chars().count() > max_line_chars);
-    if full_text.len() <= MAX_TOOL_BYTES && total_lines <= MAX_TOOL_LINES && !has_long_line {
-        return (full_text.to_string(), total_lines, full_text.len(), false);
-    }
-
-    let lines: Vec<&str> = full_text.split('\n').collect();
-    if total_lines <= MAX_TOOL_LINES {
-        let folded: Vec<String> = lines
+// 仅在确实截过开头且余下字节为 UTF-8 时，跳过起始处不完整的字符。
+pub(super) fn decode_shell_tail(bytes: &[u8], limit: usize, truncated: bool) -> String {
+    let start = bytes.len().saturating_sub(limit);
+    let tail = &bytes[start..];
+    if start > 0 || truncated {
+        let skip = tail
             .iter()
-            .map(|l| crate::tools::fold_long_line(l, max_line_chars))
-            .collect();
-        let joined = folded.join("\n");
-        if joined.len() <= MAX_TOOL_BYTES {
-            return (joined.clone(), folded.len(), joined.len(), true);
+            .take(3)
+            .take_while(|&&b| b & 0xc0 == 0x80)
+            .count();
+        if let Ok(s) = std::str::from_utf8(&tail[skip..]) {
+            return s.to_owned();
+        }
+    }
+    decode_shell_output(tail)
+}
+
+fn truncate_output_preview(full_text: &str, max_line_chars: usize) -> (String, usize, usize, bool) {
+    // 末尾换行不单独占一行，否则截取尾部时可能只保留换行，丢掉真正的末行。
+    let (body, suffix) = full_text
+        .strip_suffix('\n')
+        .map_or((full_text, ""), |s| (s, "\n"));
+    let byte_cap = MAX_TOOL_BYTES - suffix.len();
+    let total_lines = body.matches('\n').count() + 1;
+    if total_lines <= MAX_TOOL_LINES {
+        if full_text.len() <= MAX_TOOL_BYTES
+            && !full_text
+                .split('\n')
+                .any(|line| line.chars().count() > max_line_chars)
+        {
+            return (full_text.to_string(), total_lines, full_text.len(), false);
+        }
+        let mut folded = String::new();
+        for (idx, line) in body.split('\n').enumerate() {
+            if idx > 0 {
+                folded.push('\n');
+            }
+            folded.push_str(&crate::tools::fold_long_line(line, max_line_chars));
+            if folded.len() > byte_cap {
+                break;
+            }
+        }
+        if folded.len() <= byte_cap {
+            folded.push_str(suffix);
+            let len = folded.len();
+            return (folded, total_lines, len, true);
         }
     }
 
-    // Preserve head (~25%) and tail (~70%) so both early errors and final failures remain visible.
-    let head_line_cap = (MAX_TOOL_LINES / 4).max(1);
-    let head_byte_cap = (MAX_TOOL_BYTES / 5).max(1024);
+    // 保留头部（约 20% 字节）与尾部，确保早期报错和最终失败都可见。
+    // 直接迭代源字符串而不为每行建索引：输出可能包含数百万条短行，全部收集进 Vec 纯属额外开销。
+    let head_line_cap = MAX_TOOL_LINES / 4;
+    let head_budget = if total_lines == 1 {
+        byte_cap
+    } else {
+        byte_cap / 5
+    };
     let mut head_lines: Vec<String> = Vec::new();
     let mut head_bytes = 0usize;
-    for raw in lines.iter().take(head_line_cap) {
-        let line = crate::tools::fold_long_line(raw, max_line_chars);
+    for raw in body.split('\n').take(head_line_cap) {
+        let folded = crate::tools::fold_long_line(raw, max_line_chars);
+        let line = if folded.len() > head_budget {
+            // 宽字符按字符数折叠后仍可能超出字节预算，单行命令也要保留末尾报错。
+            let marker = " …[truncated]… ";
+            let half = (head_budget - marker.len()) / 2;
+            format!(
+                "{}{marker}{}",
+                truncate_utf8_prefix(&folded, half),
+                truncate_utf8_suffix(&folded, half)
+            )
+        } else {
+            folded
+        };
         let add = line.len() + usize::from(!head_lines.is_empty());
-        if head_bytes + add > head_byte_cap && !head_lines.is_empty() {
+        if head_bytes + add > head_budget && !head_lines.is_empty() {
             break;
         }
         head_bytes += add;
         head_lines.push(line);
     }
 
-    let tail_line_cap = MAX_TOOL_LINES.saturating_sub(head_lines.len()).max(1);
-    let tail_byte_cap = MAX_TOOL_BYTES.saturating_sub(head_bytes + 256).max(2048);
-    let remaining_after_head = lines.len().saturating_sub(head_lines.len());
+    let tail_line_cap = MAX_TOOL_LINES - head_lines.len();
+    let tail_byte_cap = byte_cap.saturating_sub(head_bytes + 64);
+    let remaining_after_head = total_lines.saturating_sub(head_lines.len());
     let mut tail_rev: Vec<String> = Vec::new();
     let mut tail_bytes = 0usize;
-    for raw in lines
-        .iter()
-        .skip(head_lines.len())
+    for raw in body
+        .split('\n')
         .rev()
         .take(tail_line_cap.min(remaining_after_head))
     {
-        let line = crate::tools::fold_long_line(raw, max_line_chars);
+        let folded = crate::tools::fold_long_line(raw, max_line_chars);
+        let line = if tail_rev.is_empty() && folded.len() > tail_byte_cap {
+            truncate_utf8_suffix(&folded, tail_byte_cap).to_string()
+        } else {
+            folded
+        };
         let add = line.len() + usize::from(!tail_rev.is_empty());
         if tail_bytes + add > tail_byte_cap && !tail_rev.is_empty() {
             break;
@@ -1736,21 +1813,26 @@ fn truncate_output_preview(full_text: &str, max_line_chars: usize) -> (String, u
     }
     tail_rev.reverse();
 
-    let omitted_lines = lines
-        .len()
-        .saturating_sub(head_lines.len() + tail_rev.len());
+    let omitted_lines = total_lines.saturating_sub(head_lines.len() + tail_rev.len());
+    let head_join = head_lines.join("\n");
+    let tail_join = tail_rev.join("\n");
     let mut rendered = String::new();
-    if !head_lines.is_empty() && omitted_lines > 0 && !tail_rev.is_empty() {
-        rendered.push_str(&head_lines.join("\n"));
-        rendered.push_str(&format!(
-            "\n\n... [truncated {omitted_lines} middle lines] ...\n\n"
-        ));
-        rendered.push_str(&tail_rev.join("\n"));
+    if !head_lines.is_empty() && !tail_rev.is_empty() {
+        rendered.push_str(&head_join);
+        if omitted_lines > 0 {
+            rendered.push_str(&format!(
+                "\n\n... [truncated {omitted_lines} middle lines] ...\n\n"
+            ));
+        } else {
+            rendered.push('\n');
+        }
+        rendered.push_str(&tail_join);
     } else if !tail_rev.is_empty() {
-        rendered = truncate_utf8_suffix(&tail_rev.join("\n"), MAX_TOOL_BYTES).to_string();
+        rendered = tail_join;
     } else {
-        rendered = truncate_utf8_prefix(&head_lines.join("\n"), MAX_TOOL_BYTES).to_string();
+        rendered = head_join;
     }
+    rendered.push_str(suffix);
     let kept_lines = head_lines.len() + tail_rev.len();
     let kept_bytes = rendered.len();
     (rendered, kept_lines, kept_bytes, true)
@@ -1896,6 +1978,125 @@ mod tests {
         assert!(out.contains("…[2000 chars folded]…"), "{out}");
         assert!(out.starts_with("start\nxxx"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stream_preserves_utf8_across_pipe_reads() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let tx = Some(tx);
+        let mut remaining = MAX_STREAM_BYTES;
+        let mut decoder = encoding_rs::UTF_8.new_decoder_without_bom_handling();
+        for part in "开始 🌱 完成".as_bytes().chunks(2) {
+            emit_stream_chunk(&tx, &mut remaining, "stdout", part, &mut decoder);
+        }
+        emit_stream_chunk(&tx, &mut remaining, "stdout", &[], &mut decoder);
+        let mut actual = String::new();
+        while let Ok((_, chunk)) = rx.try_recv() {
+            actual.push_str(&chunk);
+        }
+        assert_eq!(actual, "开始 🌱 完成");
+    }
+
+    #[test]
+    fn stream_budget_never_splits_a_character() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let tx = Some(tx);
+        let mut remaining = 5;
+        let mut decoder = encoding_rs::UTF_8.new_decoder_without_bom_handling();
+        emit_stream_chunk(
+            &tx,
+            &mut remaining,
+            "stderr",
+            "中文".as_bytes(),
+            &mut decoder,
+        );
+        emit_stream_chunk(&tx, &mut remaining, "stderr", b"later", &mut decoder);
+        assert_eq!(rx.try_recv().unwrap(), ("stderr".into(), "中".into()));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn single_wide_line_keeps_final_error_with_or_without_newline() {
+        for suffix in ["", "\n"] {
+            let text = format!("HEAD{}FINAL_ERROR{suffix}", "界".repeat(20_001));
+            let (out, _, bytes, truncated) = truncate_output_preview(&text, MAX_LINE_CHARS_LIMIT);
+            assert!(truncated && bytes <= MAX_TOOL_BYTES);
+            assert!(out.starts_with("HEAD") && out.ends_with(&format!("FINAL_ERROR{suffix}")));
+        }
+    }
+
+    #[test]
+    fn truncate_preview_keeps_head_when_head_and_tail_cover_all_lines() {
+        let first = format!("HEAD_START{}", "中".repeat(20_001));
+        let second = format!("{}TAIL_END", "中".repeat(20_001));
+        let text = format!("{first}\n{second}");
+        let (out, kept_lines, kept_bytes, truncated) = truncate_output_preview(&text, 20_000);
+        assert!(truncated);
+        assert_eq!(kept_lines, 2);
+        assert_eq!(kept_bytes, out.len());
+        assert!(
+            out.len() <= MAX_TOOL_BYTES,
+            "preview too large: {}",
+            out.len()
+        );
+        assert!(
+            out.contains("HEAD_START"),
+            "head lost: {}",
+            preview_head(&out)
+        );
+        assert!(out.contains("TAIL_END"), "tail lost");
+    }
+
+    #[test]
+    fn truncate_preview_caps_folded_utf8_lines_within_byte_budget() {
+        let first = format!("FIRST_HEAD{}", "中".repeat(20_001));
+        let middle = "文".repeat(20_001);
+        let last = format!("{}LAST_TAIL", "中".repeat(20_001));
+        let text = format!("{first}\n{middle}\n{last}");
+        let (out, kept_lines, kept_bytes, truncated) = truncate_output_preview(&text, 20_000);
+        assert!(truncated);
+        assert_eq!(kept_lines, 2);
+        assert_eq!(kept_bytes, out.len());
+        assert!(
+            out.len() <= MAX_TOOL_BYTES,
+            "preview too large: {}",
+            out.len()
+        );
+        assert!(
+            out.contains("FIRST_HEAD"),
+            "head lost: {}",
+            preview_head(&out)
+        );
+        assert!(out.contains("LAST_TAIL"), "tail lost");
+        assert!(
+            out.contains("truncated 1 middle lines"),
+            "{}",
+            preview_head(&out)
+        );
+    }
+
+    fn preview_head(s: &str) -> String {
+        s.chars().take(80).collect()
+    }
+
+    #[test]
+    fn truncate_preview_handles_many_short_lines() {
+        let text = (0..100_000)
+            .map(|i| format!("line-{i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let (out, kept_lines, kept_bytes, truncated) = truncate_output_preview(&text, 2000);
+        assert!(truncated);
+        assert_eq!(kept_bytes, out.len());
+        assert!(kept_lines <= MAX_TOOL_LINES);
+        assert!(
+            out.len() <= MAX_TOOL_BYTES,
+            "preview too large: {}",
+            out.len()
+        );
+        assert!(out.contains("line-0\n"), "head lost");
+        assert!(out.contains("\nline-99999"), "tail lost");
+        assert!(out.contains("98000 middle lines"), "{}", preview_head(&out));
     }
 
     #[test]

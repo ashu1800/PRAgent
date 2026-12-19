@@ -7496,15 +7496,29 @@ button.pragent-hero-card:active {
   opacity: 0;
 }
 
+/* 让活动标签越过滚动区和画布的裁剪边缘，盖住贴边处的 1px 描边。 */
+.pragent-main-canvas:has(#main-view-chat:not([inert]) [data-activity-rail]) {
+  overflow: clip;
+  overflow-clip-margin: 1px;
+}
+
+[data-activity-rail] > [role="group"] {
+  margin-right: -1px;
+  padding-right: 1px;
+}
+
 .pragent-activity-tab {
   --activity-tab-bg: color-mix(in srgb, var(--ui-bg-surface) 88%, var(--ui-bg-elevated));
+  position: relative;
   display: flex;
   height: 34px;
-  width: 38px;
+  width: 39px;
+  margin-right: -1px;
   align-items: center;
   padding-left: 3px;
   border: 1px solid color-mix(in srgb, var(--ui-border-strong) 82%, transparent);
-  border-radius: 17px var(--ui-radius) var(--ui-radius) 17px;
+  border-right-width: 0;
+  border-radius: 17px 0 0 17px;
   background: var(--activity-tab-bg);
   color: var(--ui-text-secondary);
   box-shadow:
@@ -7518,16 +7532,35 @@ button.pragent-hero-card:active {
     box-shadow var(--ui-dur-snap) ease;
 }
 
+/* 上下各借用行内 5px 留白，外弧连同 1px 描边与右侧竖边相切。 */
+.pragent-activity-tab::before,
+.pragent-activity-tab::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  width: 6px;
+  height: 6px;
+  border-width: 0 1px 1px 0;
+  border-color: inherit;
+  border-bottom-right-radius: 100%;
+  background: linear-gradient(transparent 5px, var(--activity-tab-bg) 5px) border-box;
+  box-shadow: 3px 3px 0 3px var(--activity-tab-bg);
+  /* 让弧角底色向标签内延伸，盖住弧根下方的 1px 描边和 1px 内高光。 */
+  clip-path: inset(0 0 -2px);
+}
+.pragent-activity-tab::before { bottom: 100%; }
+.pragent-activity-tab::after { top: 100%; transform: scaleY(-1); }
+
 .group:hover .pragent-activity-tab {
   --activity-tab-bg: var(--ui-bg-elevated);
-  width: 42px;
+  width: 43px;
   border-color: color-mix(in srgb, var(--ui-accent) 34%, var(--ui-border-strong));
   color: var(--ui-text-primary);
 }
 
 .group:focus-visible .pragent-activity-tab {
   --activity-tab-bg: var(--ui-bg-elevated);
-  width: 42px;
+  width: 43px;
   border-color: var(--ui-accent);
   color: var(--ui-text-primary);
   box-shadow:
@@ -7538,7 +7571,7 @@ button.pragent-hero-card:active {
 .group[aria-expanded="true"] .pragent-activity-tab,
 .pragent-activity-trigger[data-activity-motion="reorder"] .pragent-activity-tab {
   --activity-tab-bg: var(--ui-bg-elevated);
-  width: 42px;
+  width: 43px;
   border-color: color-mix(in srgb, var(--ui-accent) 44%, var(--ui-border-strong));
   color: var(--ui-text-primary);
   box-shadow:

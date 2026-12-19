@@ -180,17 +180,17 @@ fn status_label(status: TodoStatus) -> &'static str {
     }
 }
 
-/// Compact per-request reminder so the model still sees the authoritative list after compaction.
+/// 只恢复压缩时尚未完成的任务，后续工具结果会按顺序覆盖这份快照。
 pub fn format_current_todo_reminder(todos: &[TodoItem]) -> Option<String> {
-    if todos.is_empty() {
-        return None;
-    }
     let completed = todos
         .iter()
         .filter(|item| item.status == TodoStatus::Completed)
         .count();
+    if completed == todos.len() {
+        return None;
+    }
     let mut lines = vec![format!(
-        "Current todoList (authoritative, {completed}/{} completed):",
+        "todoList at compaction ({completed}/{} completed). Later successful `todo_write` results supersede this snapshot:",
         todos.len()
     )];
     for item in todos {
@@ -329,8 +329,8 @@ mod tests {
     }
 
     #[test]
-    fn formats_current_reminder() {
-        let reminder = format_current_todo_reminder(&[
+    fn restores_missing_active_todos_but_not_finished_lists() {
+        let todos = [
             TodoItem {
                 id: "a".into(),
                 content: "Finished".into(),
@@ -341,8 +341,9 @@ mod tests {
                 content: "Working".into(),
                 status: TodoStatus::InProgress,
             },
-        ])
-        .expect("reminder");
+        ];
+        assert_eq!(format_current_todo_reminder(&todos[..1]), None);
+        let reminder = format_current_todo_reminder(&todos).expect("reminder");
         assert!(reminder.contains("1/2 completed"));
         assert!(reminder.contains("- [completed] `a`: Finished"));
         assert!(reminder.contains("- [in_progress] `b`: Working"));
