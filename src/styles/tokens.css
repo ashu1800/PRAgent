@@ -70,7 +70,6 @@
   --dsh-claude-period-host-sweep: 1500ms;
   --dsh-claude-duration-host-sweep-delay: 300ms;
   --dsh-claude-period-blink: 1000ms;
-  --dsh-claude-period-landed: 1400ms;
   --dsh-claude-period-hold: 840ms;
   --dsh-claude-period-pulse: 1600ms;
 

@@ -126,12 +126,13 @@ function sessionEntries(): DisplayEntry[] {
       ].join("\n\n") }]),
     ];
   }
+  const lineLinks = new URLSearchParams(window.location.search).get("lineLinks");
   return [
     user("u1", 0, "`formatDuration` 处理负数和超过一分钟的时长都不对，帮我修一下并补测试。"),
     assistant("a1", 4, [
       { type: "thinking", thinking: "先读实现，再看现有测试覆盖了哪些分支。" },
-      { type: "text", text: new URLSearchParams(window.location.search).has("lineLinks")
-        ? "[查看第 2–3 行](src/lib/format.ts#L2-L3) · [定位第 2 行](src/lib/format.ts:2)"
+      { type: "text", text: lineLinks === "long" ? "[查看第 120–220 行](src/lib/format.ts#L120-L220)"
+        : lineLinks !== null ? "[查看第 2–3 行](src/lib/format.ts#L2-L3) · [定位第 2 行](src/lib/format.ts:2)"
         : "我先看一下现在的实现。" },
       { type: "toolCall", id: "c1", name: "read", arguments: { path: "src/lib/format.ts" } },
     ]),

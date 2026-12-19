@@ -4,7 +4,7 @@ import { useI18n } from "@/lib/i18n";
 import { Select } from "@/components/ui/Select";
 import type { ApiProtocol, AuthStatusEntry, ProviderConfig } from "@/types/ipc";
 import { ModelCatalogEditor } from "./ModelCatalogEditor";
-import { ProviderAdvancedFields, providerHeadersObject, readProviderAdvancedConfig, validProviderHeaders, type ProviderAdvancedConfig } from "./ProviderAdvancedFields";
+import { ProviderAdvancedFields, parseRetryStatusCodes, providerHeadersObject, readProviderAdvancedConfig, validProviderHeaders, validProviderRetrySettings, type ProviderAdvancedConfig } from "./ProviderAdvancedFields";
 import { ProviderDialog, PROVIDER_DIALOG_PRIMARY, PROVIDER_DIALOG_SECONDARY } from "./ProviderDialog";
 import { DEFAULT_PROVIDER_PROTOCOL, PROTOCOL_OPTIONS, validProviderBaseUrl } from "./providerConfig";
 
@@ -36,6 +36,7 @@ export function EditProviderDialog({ providerId, providerName, config, authStatu
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const invalidHeaders = !validProviderHeaders(advanced.headers);
+  const invalidRetrySettings = !validProviderRetrySettings(advanced);
   const apiKey = keyDraft.trim();
   const hasDraft = dirty || Boolean(apiKey);
 
@@ -77,7 +78,7 @@ export function EditProviderDialog({ providerId, providerName, config, authStatu
   };
 
   const saveChanges = async () => {
-    if (saving || invalidHeaders) return;
+    if (saving || invalidHeaders || invalidRetrySettings) return;
     const savedUrl = baseUrl.trim() || config.baseUrl;
     if (!validProviderBaseUrl(savedUrl)) {
       setError(t("models.invalidBaseUrl"));
@@ -98,6 +99,8 @@ export function EditProviderDialog({ providerId, providerName, config, authStatu
         baseUrl: savedUrl,
         api: protocol,
         retryPolicy,
+        retryStatusCodes: parseRetryStatusCodes(advanced.retryStatusCodes),
+        retryStatusMaxRetries: advanced.retryStatusMaxRetries.trim() ? Number(advanced.retryStatusMaxRetries) : undefined,
         models: savedModels,
         headers: providerHeadersObject(advanced.headers),
         authHeader: advanced.authHeader,
@@ -126,16 +129,16 @@ export function EditProviderDialog({ providerId, providerName, config, authStatu
       onClose={() => void requestClose()}
       footer={(
         <>
-          {error || invalidHeaders ? (
+          {error || invalidHeaders || invalidRetrySettings ? (
             <p role="alert" className="mr-auto basis-full text-[12px] text-danger">
-              {error || t("models.invalidHeaders")}
+              {error || (invalidHeaders ? t("models.invalidHeaders") : t("models.invalidRetryStatusSettings"))}
             </p>
           ) : (hasDraft || saved) && (
             <p role="status" className={`mr-auto text-[12px] ${hasDraft ? "text-warning" : "text-success"}`}>
               {t(hasDraft ? "models.unsavedChanges" : "models.savedChanges")}
             </p>
           )}
-          <button type="button" disabled={saving || invalidHeaders} onClick={() => void saveChanges()} className={PROVIDER_DIALOG_PRIMARY}>
+          <button type="button" disabled={saving || invalidHeaders || invalidRetrySettings} onClick={() => void saveChanges()} className={PROVIDER_DIALOG_PRIMARY}>
             {t("models.saveConfig")}
           </button>
         </>

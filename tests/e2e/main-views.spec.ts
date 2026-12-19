@@ -306,6 +306,69 @@ test("clearing a file filter keeps the preview selected and its ancestors open",
   await expect(file).toBeInViewport({ ratio: 1 });
 });
 
+test("returns to the same source position unless the content or destination changes", async ({ page }) => {
+  await page.goto("/?scenario=session&git=review&lineLinks=long");
+  await expect(page.locator("[data-turn-id]").first()).toBeVisible();
+  const source = await page.evaluateHandle(() => {
+    const ipc = (window as unknown as {
+      __TAURI_INTERNALS__: { invoke: (cmd: string, args: { path?: string }, opts: unknown) => Promise<unknown> };
+    }).__TAURI_INTERNALS__;
+    const invoke = ipc.invoke.bind(ipc);
+    const data = { content: Array.from({ length: 280 }, (_, i) =>
+      `export const sample${i + 1} = formatDuration(${i * 12600}); // ${"duration output ".repeat(8)}`
+    ).join("\n") };
+    ipc.invoke = async (cmd, args, opts) => cmd === "workspace_read_file_preview" && args.path === "src/lib/format.ts"
+      ? { relPath: args.path, kind: "text", content: data.content, size: data.content.length, truncated: false }
+      : invoke(cmd, args, opts);
+    return data;
+  });
+
+  await openView(page, "变更");
+  const changes = page.locator("#main-view-changes");
+  await changes.getByRole("button", { name: /^src\/lib\/format\.ts/ }).click();
+  const openSource = changes.getByRole("button", { name: "在文件视图中打开" });
+  await openSource.click();
+  const files = page.locator("#main-view-files");
+  const tree = files.getByTestId("files-tree-pane");
+  const format = tree.getByRole("button", { name: "format.ts", exact: true });
+  const main = tree.getByRole("button", { name: "main.ts", exact: true });
+  const code = files.getByRole("region", { name: "src/lib/format.ts", exact: true });
+  const position = () => code.evaluate((el) => ({ top: el.scrollTop, left: el.scrollLeft }));
+  await expect(code.locator("pre.shiki")).toBeVisible();
+  const saved = { top: 1980, left: 84 };
+  await code.evaluate((el, p) => { el.scrollTop = p.top; el.scrollLeft = p.left; }, saved);
+  expect(await position()).toEqual(saved);
+  await main.click();
+  await expect(files.getByRole("region", { name: "src/main.ts" })).toBeVisible();
+  await format.click();
+  await expect(code.locator("pre.shiki")).toBeVisible();
+  await expect.poll(position).toEqual(saved);
+
+  await files.getByRole("button", { name: "在变更视图中查看" }).click();
+  await openSource.click();
+  await expect(code).toBeVisible();
+  await expect.poll(position).toEqual(saved);
+
+  await openView(page, "对话");
+  await page.keyboard.press("Control+o");
+  await page.getByRole("link", { name: "查看第 120–220 行" }).click();
+  const lines = code.locator('pre.shiki mark[data-source-line="120"] .line');
+  await expect(lines).toHaveCount(101);
+  await expect(lines.first()).toContainText("sample120");
+  const inset = await lines.first().evaluate((line) => {
+    const rect = line.getBoundingClientRect();
+    return (rect.top - line.closest(".pragent-file-preview-body")!.getBoundingClientRect().top) / rect.height;
+  });
+  expect(inset).toBeCloseTo(2, 0);
+  expect((await position()).left).toBe(0);
+
+  await main.click();
+  await source.evaluate((data) => { data.content = data.content.replace("sample1 =", "revisedSample ="); });
+  await format.click();
+  await expect(code.getByText("revisedSample", { exact: true })).toBeInViewport();
+  await expect.poll(position).toEqual({ top: 0, left: 0 });
+});
+
 test("fallback code preview stacks long files vertically instead of hiding lines off-screen", async ({ page }) => {
   const lines = Array.from({ length: 520 }, (_, i) => `line ${String(i).padStart(3, "0")} ${"x".repeat(190)}`);
   await page.goto("/?scenario=session");
@@ -388,6 +451,31 @@ test("compact terminals keep the active tab and actions reachable while switchin
   expect(errors).toEqual([]);
 });
 
+test("terminal search follows the active terminal and resets its result position", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  await openView(page, "终端");
+  const panel = page.locator("#main-view-terminal");
+  await expect(panel.locator(".xterm:visible")).toContainText("mock");
+  await page.evaluate(() => {
+    window.dispatchEvent(new CustomEvent("pty-data-term-1", { detail: "\r\nneedle needle\r\n$ " }));
+  });
+  const search = panel.getByRole("button", { name: "查找终端输出..." });
+  await search.click();
+  const input = panel.getByRole("textbox", { name: "查找终端输出..." });
+  await input.fill("needle");
+  await expect(panel.getByRole("status")).toHaveText("1/2");
+
+  await panel.getByRole("button", { name: "新建终端" }).click();
+  const tabs = panel.getByRole("tab");
+  await expect(tabs).toHaveCount(2);
+  await expect(tabs.last()).toHaveAttribute("aria-selected", "true");
+  await expect(panel.getByRole("status")).toHaveText("无匹配");
+
+  await tabs.first().click();
+  await expect(panel.getByRole("status")).toHaveText("1/2");
+  expect(await input.inputValue()).toBe("needle");
+});
+
 test("files and changes prioritize content at the minimum window size", async ({ page }) => {
   await page.setViewportSize({ width: 820, height: 580 });
   await page.goto("/?scenario=session&git=review&jobs=sample&subagents=running");
@@ -404,22 +492,38 @@ test("files and changes prioritize content at the minimum window size", async ({
   const spacer = page.locator("[data-titlebar-spacer]");
   expect(await spacer.evaluate((el) => el.getBoundingClientRect().width)).toBeGreaterThanOrEqual(32);
   const files = page.locator("#main-view-files");
-  await files.getByRole("textbox", { name: "过滤文件名..." }).fill("format.ts");
-  await files.getByRole("button", { name: "format.ts", exact: true }).click();
-
   const tree = page.getByTestId("files-tree-pane");
+  const filter = tree.getByRole("textbox", { name: "过滤文件名..." });
   const preview = page.getByTestId("files-preview-pane");
+  const source = preview.getByRole("region", { name: "src/lib/format.ts" });
+  const directory = preview.getByRole("button", { name: "目录" });
+  const currentFile = tree.getByRole("button", { name: "format.ts", exact: true });
+  await filter.fill("format.ts");
+  await filter.press("Enter");
   await expect(tree).toBeHidden();
-  await expect(preview).toBeVisible();
+  await expect(source).toBeFocused();
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(page.locator("html")).toHaveAttribute("data-motion", "reduced");
   for (const width of [820, 360]) {
     await page.setViewportSize({ width, height: 580 });
-    const directory = preview.getByRole("button", { name: "目录" });
-    await directory.click();
-    await expect(tree).toBeVisible();
+    await directory.press("Enter");
+    await expect(currentFile).toBeFocused();
+    await expect(source).toBeHidden();
     await expect(directory).toHaveAttribute("aria-expanded", "true");
-    await directory.click();
+    await page.keyboard.press("Escape");
     await expect(tree).toBeHidden();
+    await expect(directory).toBeFocused();
+    await expect(source).toBeVisible();
   }
+  await directory.press("Space");
+  await filter.fill(".ts");
+  await filter.press("Enter");
+  await expect(currentFile).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(tree.getByRole("button", { name: "main.ts", exact: true })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(preview.getByRole("region", { name: "src/main.ts" })).toBeFocused();
+  await expect(tree).toBeHidden();
   await page.setViewportSize({ width: 820, height: 580 });
 
   await openView(page, "变更");
@@ -428,9 +532,29 @@ test("files and changes prioritize content at the minimum window size", async ({
   const diff = page.getByTestId("changes-diff-pane");
   await expect(changesList).toBeHidden();
   await expect(diff).toBeVisible();
-  await changes.getByRole("button", { name: "文件列表" }).click();
-  await expect(changesList).toBeVisible();
-  await changesList.getByRole("button", { name: /format\.ts/ }).click();
+  await page.setViewportSize({ width: 360, height: 580 });
+
+  const listToggle = changes.getByRole("button", { name: "文件列表" });
+  const notes = changesList.getByRole("button", { name: /new-notes\.md/ });
+  const format = changesList.getByRole("button", { name: /format\.ts/ });
+  await listToggle.press("Enter");
+  await expect(listToggle).toHaveAttribute("aria-expanded", "true");
+  await expect(notes).toBeFocused();
+  await expect(diff).toBeHidden();
+  await page.keyboard.press("ArrowDown");
+  await expect(format).toBeFocused();
+  await expect(notes).toHaveAttribute("aria-current", "true");
+  await page.keyboard.press("Escape");
+  await expect(listToggle).toBeFocused();
   await expect(changesList).toBeHidden();
   await expect(diff).toBeVisible();
+
+  await listToggle.press("Space");
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  await expect(changesList).toBeHidden();
+  await expect(diff.getByRole("group", { name: "代码差异" })).toBeFocused();
+  await expect(diff.getByText("format.ts", { exact: true })).toBeVisible();
+  await listToggle.press("Enter");
+  await expect(format).toBeFocused();
 });

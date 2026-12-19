@@ -441,7 +441,10 @@ async fn llm_complete(
             match event {
                 LlmStreamEvent::TextDelta { delta, .. } => output.push_str(&delta),
                 LlmStreamEvent::Usage(current) => usage = Some(current),
-                LlmStreamEvent::Error { message, .. } => return Err(message),
+                LlmStreamEvent::Error { message, .. }
+                | LlmStreamEvent::HttpError { message, .. } => {
+                    return Err(message);
+                }
                 LlmStreamEvent::Done { .. } => break,
                 _ => {}
             }

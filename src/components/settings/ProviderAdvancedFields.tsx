@@ -11,6 +11,24 @@ export interface ProviderAdvancedConfig {
   headers: Array<{ name: string; value: string }>;
   authHeader?: boolean;
   compat?: OpenAiCompat;
+  retryStatusCodes: string;
+  retryStatusMaxRetries: string;
+}
+
+export function parseRetryStatusCodes(value: string): number[] | undefined {
+  const entries = value.split(",").map((item) => item.trim());
+  if (entries.length === 1 && !entries[0]) return undefined;
+  if (entries.some((item) => !/^\d{3}$/.test(item) || Number(item) < 400 || Number(item) > 599)) return undefined;
+  return [...new Set(entries.map(Number))];
+}
+
+export function validProviderRetrySettings(value: ProviderAdvancedConfig) {
+  const codes = value.retryStatusCodes.trim();
+  const retries = value.retryStatusMaxRetries.trim();
+  if (!codes && !retries) return true;
+  if (!codes || !retries || !/^\d+$/.test(retries)) return false;
+  const retryCount = Number(retries);
+  return parseRetryStatusCodes(codes) !== undefined && Number.isInteger(retryCount) && retryCount <= 0xffff_ffff;
 }
 
 export function validProviderHeaders(headers: ProviderAdvancedConfig["headers"]) {
@@ -27,6 +45,8 @@ export function readProviderAdvancedConfig(config: ProviderConfig): ProviderAdva
     headers: Object.entries(config.headers ?? {}).map(([name, value]) => ({ name, value })),
     authHeader: config.authHeader,
     compat: config.compat ? { ...config.compat } : undefined,
+    retryStatusCodes: (config.retryStatusCodes ?? []).join(", "),
+    retryStatusMaxRetries: config.retryStatusMaxRetries?.toString() ?? "",
   };
 }
 
@@ -125,6 +145,17 @@ export function ProviderAdvancedFields({ value, onChange }: {
               </Select>
             </label>
           ))}
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className={LABEL_CLASS}>
+              <span>{t("models.retryStatusCodes")}</span>
+              <input className={FIELD_CLASS} value={value.retryStatusCodes} placeholder="400, 429, 503" onChange={(event) => onChange({ ...value, retryStatusCodes: event.target.value })} />
+            </label>
+            <label className={LABEL_CLASS}>
+              <span>{t("models.retryStatusMaxRetries")}</span>
+              <input className={FIELD_CLASS} type="number" min="0" step="1" value={value.retryStatusMaxRetries} onChange={(event) => onChange({ ...value, retryStatusMaxRetries: event.target.value })} />
+            </label>
+          </div>
+          <p className="text-[10.5px] text-tx-muted">{t("models.retryStatusCodesHint")}</p>
           <div className="grid gap-2 sm:grid-cols-2">
             {([
               ["supportsStore", "models.supportsStore"],

@@ -6619,6 +6619,120 @@ async fn cli_does_not_modify_a_session_owned_by_another_process() {
     let _ = std::fs::remove_dir_all(base);
 }
 
+#[tokio::test]
+async fn e2e_provider_status_retry_overrides_request_attempts() {
+    for (label, status, max_retries, enabled, policy, expected_attempts) in [
+        ("matched", 400, 2, true, "default", 3),
+        ("unmatched", 503, 2, true, "default", 2),
+        ("zero", 429, 0, true, "default", 1),
+        ("global-off", 429, 2, false, "default", 1),
+        ("provider-off", 429, 2, true, "none", 1),
+    ] {
+        let (base, agent_dir, workspace) = new_temp_env(label);
+        let paths = PiPaths::resolve_with_dir(Some(&agent_dir));
+        save_settings(
+            &paths.global_settings_path(),
+            &PiSettings {
+                retry: Some(RetrySettings {
+                    enabled: Some(enabled),
+                    max_retries: Some(1),
+                    base_delay_ms: Some(1),
+                    max_delay_ms: Some(5),
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let server = MockServer::start(
+            (0..4)
+                .map(|_| MockHttpReply::Error {
+                    status,
+                    body: "provider is unavailable".into(),
+                })
+                .collect(),
+        )
+        .await;
+        write_mock_provider_config(
+            &agent_dir,
+            "retry",
+            &server.base_url,
+            ApiProtocol::OpenaiCompletions,
+            "m",
+            128_000,
+        );
+        let mut config = load_models_config(&paths.models_path()).unwrap();
+        let provider = config.providers.get_mut("retry").unwrap();
+        provider.retry_policy = Some(policy.into());
+        provider.retry_status_codes = vec![400, 429];
+        provider.retry_status_max_retries = Some(max_retries);
+        save_models_config(&paths.models_path(), &config).unwrap();
+
+        let session =
+            SessionManager::create_in_memory(&workspace, "retry", "m", ThinkingLevel::Off, None)
+                .unwrap();
+        let session_id = session.header.id.clone();
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let run = tokio::spawn(start_agent_run_with_sink(
+            Arc::new(AppRuntimeState::new()),
+            Arc::new(tokio::sync::Mutex::new(session)),
+            session_id,
+            label.into(),
+            AgentMessage::User {
+                content: vec![UserContentPart::Text {
+                    text: "Try the provider".into(),
+                }],
+                timestamp: Utc::now().timestamp_millis(),
+            },
+            ActiveRunHandle::new(label.into()),
+            AgentRunOptions {
+                agent_dir_override: Some(agent_dir),
+                non_interactive: true,
+                ..Default::default()
+            },
+            EventSink::Channel(sender),
+        ));
+        let mut retries = Vec::new();
+        loop {
+            match recv_ev(&mut receiver).await.expect("RunFinished") {
+                AgentStreamEvent::Retrying {
+                    attempt,
+                    max_attempts,
+                    ..
+                } => retries.push((attempt, max_attempts)),
+                AgentStreamEvent::RunFinished {
+                    status: outcome,
+                    error,
+                    ..
+                } => {
+                    assert_eq!(outcome, "error", "{label}");
+                    assert!(
+                        error
+                            .unwrap_or_default()
+                            .contains(&format!("HTTP {status}")),
+                        "{label}"
+                    );
+                    break;
+                }
+                _ => {}
+            }
+        }
+        run.await.unwrap();
+        assert_eq!(
+            retries,
+            (1..expected_attempts)
+                .map(|i| (i, expected_attempts))
+                .collect::<Vec<_>>(),
+            "{label}"
+        );
+        assert_eq!(
+            server.requests.lock().await.len(),
+            expected_attempts as usize,
+            "{label}"
+        );
+        std::fs::remove_dir_all(base).unwrap();
+    }
+}
+
 /// A gateway between the client and the model reports its own hop failing ("Upstream HTTP/2
 /// stream failed") with neither `code` nor `type`, so the provider classifies it as
 /// non-retryable even though nothing about the request was rejected. Such a failure must be

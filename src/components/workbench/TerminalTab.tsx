@@ -154,6 +154,14 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
     term.select(hit.col, hit.row, query.length);
   };
 
+  useEffect(() => {
+    if (!searchOpen) return;
+    const frame = requestAnimationFrame(() => runSearch(searchText, 0));
+    return () => cancelAnimationFrame(frame);
+    // Searching follows the active pane while keeping the query available across tabs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTabId, searchOpen, searchText]);
+
   // 标签独立滚动，切换或缩窗时让当前标题和关闭键一起留在视野内。
   useLayoutEffect(() => {
     const strip = stripRef.current;
@@ -450,10 +458,7 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
               ref={searchInputRef}
               type="text"
               value={searchText}
-              onChange={(e) => {
-                setSearchText(e.target.value);
-                runSearch(e.target.value, 0);
-              }}
+              onChange={(e) => setSearchText(e.target.value)}
               onKeyDown={(e) => {
                 if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (e.key === "Enter") {

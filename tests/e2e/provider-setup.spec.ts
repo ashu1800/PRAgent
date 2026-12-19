@@ -262,6 +262,15 @@ test("advanced provider options save headers and protocol compatibility", async 
   await advanced.press("Enter");
   await expect(advanced).toHaveAttribute("aria-expanded", "true");
   await expect(dialog.getByText(/明文保存在 models\.json/)).toBeVisible();
+  const statusCodes = dialog.getByRole("textbox", { name: "触发自定义重试的 HTTP 错误码" });
+  const statusRetries = dialog.getByRole("spinbutton", { name: "匹配后的最大重试次数" });
+  await statusCodes.fill("400,,503");
+  await statusRetries.fill("2");
+  await expect(dialog.getByRole("button", { name: "保存配置", exact: true })).toBeDisabled();
+  await expect(dialog.getByRole("alert")).toContainText("HTTP 状态码");
+  await statusCodes.fill("400, 429, 503, 429");
+  await expect(dialog.getByRole("button", { name: "保存配置", exact: true })).toBeEnabled();
+  await statusRetries.fill("2");
   await dialog.getByRole("button", { name: "添加请求头" }).click();
   const headerName = dialog.getByRole("textbox", { name: "请求头名称 1" });
   const headerValue = dialog.getByRole("textbox", { name: "请求头值 1" });
@@ -282,6 +291,8 @@ test("advanced provider options save headers and protocol compatibility", async 
   await expect(editor).toBeVisible();
   await expect(editor.getByRole("button", { name: "高级设置" })).toBeVisible();
   await editor.getByRole("button", { name: "高级设置" }).click();
+  await expect(editor.getByRole("textbox", { name: "触发自定义重试的 HTTP 错误码" })).toHaveValue("400, 429, 503");
+  await expect(editor.getByRole("spinbutton", { name: "匹配后的最大重试次数" })).toHaveValue("2");
   await editor.getByRole("button", { name: "添加请求头" }).click();
   await expect(editor.getByRole("button", { name: "保存配置", exact: true })).toBeDisabled();
   await editor.getByRole("textbox", { name: "请求头名称 2" }).fill("X-Region");
@@ -300,6 +311,8 @@ test("advanced provider options save headers and protocol compatibility", async 
   expect(saved.headers).toEqual({ "X-Gateway": "tenant-a", "X-Region": "west" });
   expect(saved.authHeader).toBe(false);
   expect(saved.compat?.maxTokensField).toBe("max_completion_tokens");
+  expect(saved.retryStatusCodes).toEqual([400, 429, 503]);
+  expect(saved.retryStatusMaxRetries).toBe(2);
 });
 
 test("key storage failure can be retried without recreating provider settings", async ({ page }) => {

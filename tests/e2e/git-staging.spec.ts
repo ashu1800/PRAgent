@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { openMainView } from "./main-view-helpers";
 import { pickOption } from "./select-helpers";
+import type { DiffHunk, GitFileDiff } from "../../src/types/ipc";
 
 async function openChanges(page: Page, git: "review" | "stale" | "hunks") {
   await page.goto(`/?scenario=session&git=${git}`);
@@ -98,6 +99,91 @@ test("changes and files can locate the same source in both directions", async ({
   await files.getByRole("button", { name: "在变更视图中查看" }).click();
   await expect(changes).toBeVisible();
   await expect(changes.getByText("src/lib/format.ts (M)", { exact: true })).toBeVisible();
+});
+
+test("resumes Git review across files, groups and unchanged hunks", async ({ page }) => {
+  await openChanges(page, "review");
+  await page.evaluate(() => {
+    const hunk = (start: number, count: number): DiffHunk => ({
+      oldStart: start - 1, oldLines: 0, newStart: start, newLines: count,
+      lines: Array.from({ length: count }, (_, i) => ({
+        kind: "add", newLine: start + i, content: `const metric${i} = ${"veryLongIdentifier + ".repeat(8)}0;`,
+      })),
+    });
+    const notes: GitFileDiff = { path: "docs/notes.md", status: "A", addedLines: 1, removedLines: 0, hunks: [hunk(1, 1)] };
+    const format: GitFileDiff = { path: "src/lib/format.ts", status: "M", addedLines: 851, removedLines: 0, hunks: [hunk(12, 1), hunk(90, 850)] };
+    const stagedFormat: GitFileDiff = { ...format, addedLines: 2, hunks: [hunk(15, 2)] };
+    window.__PRAGENT_MOCK__!.externalGitDiff = {
+      isGitRepo: true, branch: "fix/format-duration", files: [notes, format],
+      staged: [notes, stagedFormat], unstaged: [notes, format],
+    };
+  });
+
+  const changes = page.locator("#main-view-changes");
+  const refresh = changes.getByRole("button", { name: "刷新 Git Diff" });
+  const list = changes.getByTestId("changes-file-list");
+  const notes = list.getByRole("button", { name: /^docs\/notes\.md/ });
+  const format = list.getByRole("button", { name: /^src\/lib\/format\.ts/ });
+  const diff = changes.getByRole("group", { name: "代码差异" });
+  const rows = diff.locator(".pragent-diff-row");
+  const hunk = changes.getByRole("combobox", { name: "差异块" });
+  const staged = changes.getByRole("tab", { name: /^已暂存/ });
+  const unstaged = changes.getByRole("tab", { name: /^未暂存/ });
+  const position = () => diff.evaluate((el) => ({ top: el.scrollTop, left: el.scrollLeft }));
+
+  await refresh.click();
+  await expect(staged).toHaveText("已暂存 (2)");
+  await format.click();
+  await pickOption(page, hunk, "1");
+  await expect(rows).toHaveCount(400);
+  await diff.getByRole("button", { name: /^再显示 400 行/ }).press("Enter");
+  await expect(rows).toHaveCount(800);
+  await expect(diff).toBeFocused();
+  await expect(rows.nth(400).locator(".pragent-diff-gutter")).toBeInViewport({ ratio: 1 });
+  await diff.evaluate((el) => { el.scrollTop += 132; el.scrollLeft = 96; });
+  const readingPosition = await position();
+  expect(readingPosition.top).toBeGreaterThan(8000);
+  expect(readingPosition.left).toBe(96);
+
+  await notes.click();
+  await format.click();
+  await expect(hunk).toContainText("2/2");
+  await expect(rows).toHaveCount(800);
+  expect(await position()).toEqual(readingPosition);
+
+  await unstaged.press("Home");
+  await expect(staged).toBeFocused();
+  await format.click();
+  await expect(rows).toHaveCount(2);
+  await staged.press("End");
+  await expect(unstaged).toBeFocused();
+  await expect(format).toHaveAttribute("aria-current", "true");
+  await expect(rows).toHaveCount(800);
+  expect(await position()).toEqual(readingPosition);
+  await unstaged.press("Home");
+  await expect(format).toHaveAttribute("aria-current", "true");
+  await expect(rows).toHaveCount(2);
+  await staged.press("End");
+
+  // Inserting an earlier hunk changes the ordinal, not the lines we were reading.
+  await page.evaluate(() => {
+    const file = window.__PRAGENT_MOCK__!.externalGitDiff!.unstaged[1];
+    file.hunks.unshift({ oldStart: 0, oldLines: 0, newStart: 1, newLines: 1,
+      lines: [{ kind: "add", newLine: 1, content: "// inserted above the reviewed hunk" }] });
+  });
+  await refresh.click();
+  await expect(hunk).toContainText("3/3");
+  await expect(rows).toHaveCount(800);
+  expect(await position()).toEqual(readingPosition);
+
+  // Same range, different content: do not skip past the new version of those lines.
+  await page.evaluate(() => {
+    window.__PRAGENT_MOCK__!.externalGitDiff!.unstaged[1].hunks[2].lines[0].content = "const revisedMetric = 0;";
+  });
+  await refresh.click();
+  await expect(diff.getByText("const revisedMetric = 0;")).toBeInViewport();
+  await expect(rows).toHaveCount(400);
+  expect(await position()).toEqual({ top: 0, left: 0 });
 });
 
 test("long Git diffs keep file names and hunk controls in view when scrolling", async ({ page }) => {

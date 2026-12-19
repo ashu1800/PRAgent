@@ -629,7 +629,9 @@ async fn complete_text_internal(
     while let Some(ev) = rx.recv().await {
         match ev {
             LlmStreamEvent::TextDelta { delta, .. } => output.push_str(&delta),
-            LlmStreamEvent::Error { message, .. } => return Err(AppError::Llm(message)),
+            LlmStreamEvent::Error { message, .. } | LlmStreamEvent::HttpError { message, .. } => {
+                return Err(AppError::Llm(message));
+            }
             LlmStreamEvent::Usage(current_usage) => usage = Some(current_usage),
             LlmStreamEvent::Done {
                 stop_reason: reason,

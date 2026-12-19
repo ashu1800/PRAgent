@@ -1,4 +1,4 @@
-import React, { memo, useEffect, useMemo, useRef, useState } from "react";
+import React, { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -18,7 +18,7 @@ import {
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useAppStore } from "@/stores/useAppStore";
 import { useI18n } from "@/lib/i18n";
-import { highlightCodeHtml, inferLangFromPath } from "@/lib/shiki";
+import { highlightCodeHtml, inferLangFromPath, peekHighlightedHtml } from "@/lib/shiki";
 import { safeCopyText } from "@/lib/clipboard";
 import { appToast } from "@/lib/toast";
 import { appendComposerReference } from "@/lib/composerDraft";
@@ -26,9 +26,18 @@ import type { FileLineRange } from "@/lib/filePresentation";
 import { MarkdownRenderer } from "@/components/chat/MarkdownRenderer";
 import { FileTypeIcon } from "@/components/ui/FileTypeIcon";
 import { Tooltip } from "@/components/ui/Tooltip";
-import type { FileTreeNode } from "@/types/ipc";
+import type { FilePreviewPayload, FileTreeNode } from "@/types/ipc";
 import { SourceNavigation } from "./SourceNavigation";
 import { WorkbenchPath } from "./WorkbenchPath";
+
+const TREE_ROW = "button[data-tree-path]";
+const MAX_READING_POSITIONS = 16;
+type ReadingPosition = { content: string; top: number; left: number };
+
+function focusTreeRow(row: HTMLButtonElement | null | undefined) {
+  row?.focus({ preventScroll: true });
+  row?.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
 
 function filterTreeNodes(
   nodes: FileTreeNode[],
@@ -76,13 +85,21 @@ export const FileTreeTab: React.FC = () => {
   const resolvedTheme = useAppStore((s) => s.resolvedTheme);
   const palettePreset = useAppStore((s) => s.experience.palettePreset);
   const setActiveMainView = useAppStore((s) => s.setActiveMainView);
+  const visible = useAppStore((s) => s.activeMainView === "files");
 
-  const [highlightState, setHighlightState] = useState<{ key: string; html: string } | null>(null);
+  const [highlightState, setHighlightState] = useState<{ key: string; content: string; html: string } | null>(null);
   const [renderMarkdown, setRenderMarkdown] = useState(true);
   const [navigationKey, setNavigationKey] = useState<string>();
   const [directoryOpen, setDirectoryOpen] = useState(false);
+  const [focusPreview, setFocusPreview] = useState(false);
+  const directoryId = useId();
   const containerRef = useRef<HTMLDivElement>(null);
+  const directoryRef = useRef<HTMLDivElement>(null);
+  const directoryToggle = useRef<HTMLButtonElement>(null);
   const filterRef = useRef<HTMLInputElement>(null);
+  const previewRef = useRef<HTMLDivElement>(null);
+  const readingPositions = useRef(new Map<string, ReadingPosition>());
+  const positionedFile = useRef<FilePreviewPayload | null>(null);
   const splitCleanupRef = useRef<(() => void) | null>(null);
   const { t } = useI18n();
 
@@ -94,10 +111,19 @@ export const FileTreeTab: React.FC = () => {
   const fileKey = JSON.stringify([cwd, selectedFile?.relPath, selectedFile?.revision]);
   const navigationOpen = canNavigate && navigationKey === fileKey;
   const previewPath = selectedFile?.relPath ?? "";
+  const content = selectedFile?.content ?? "";
   const codePreview = selectedFile?.kind === "text" && !navigationOpen && (!isMarkdown || !renderMarkdown || Boolean(range));
-  const highlightKey = `${fileKey}:${resolvedTheme}:${palettePreset}`;
-  const highlightHtml = highlightState?.key === highlightKey ? highlightState.html : null;
+  const readyCode = codePreview && !loadingPreview;
+  const lang = inferLangFromPath(previewPath);
+  const highlightInput = readyCode && content.length <= 100_000 ? content : "";
+  const highlightKey = `${lang}:${resolvedTheme}:${palettePreset}`;
+  const highlightHtml = useMemo(() => {
+    if (!highlightInput) return null;
+    if (highlightState?.key === highlightKey && highlightState.content === highlightInput) return highlightState.html;
+    return peekHighlightedHtml(highlightInput, lang, resolvedTheme, palettePreset);
+  }, [highlightInput, highlightKey, highlightState, lang, resolvedTheme, palettePreset]);
 
+  const filtering = Boolean(fileFilter.trim());
   const filteredTree = useMemo(
     () => filterTreeNodes(tree, fileFilter, dirChildrenCache),
     [tree, fileFilter, dirChildrenCache]
@@ -108,35 +134,68 @@ export const FileTreeTab: React.FC = () => {
   const pendingChangeCount = gitDiff?.files.length ?? 0;
 
   useEffect(() => {
-    if (isMarkdown) {
-      setRenderMarkdown(true);
-    }
+    if (isMarkdown) setRenderMarkdown(true);
   }, [fileKey, isMarkdown]);
 
   useEffect(() => {
-    let cancelled = false;
-    if (
-      !selectedFile ||
-      selectedFile.kind !== "text" ||
-      !selectedFile.content ||
-      selectedFile.content.length > 100_000
-    ) {
-      return;
-    }
-    const lang = inferLangFromPath(selectedFile.relPath);
-    highlightCodeHtml(selectedFile.content, lang, resolvedTheme, palettePreset)
-      .then((out) => {
-        if (!cancelled) setHighlightState(out ? { key: highlightKey, html: out } : null);
-      })
-      .catch(() => {
-        if (!cancelled) setHighlightState(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedFile, resolvedTheme, palettePreset, highlightKey]);
+    if (!visible) setDirectoryOpen(false);
+  }, [visible]);
 
-  const quotePathToComposer = (relPath: string, lineRange?: FileLineRange) => {
+  useEffect(() => {
+    if (!highlightInput || highlightHtml) return;
+    let cancelled = false;
+    highlightCodeHtml(highlightInput, lang, resolvedTheme, palettePreset).then((html) => {
+      if (!cancelled && html) setHighlightState({ key: highlightKey, content: highlightInput, html });
+    });
+    return () => { cancelled = true; };
+  }, [highlightInput, highlightHtml, highlightKey, lang, resolvedTheme, palettePreset]);
+
+  useLayoutEffect(() => {
+    const view = previewRef.current;
+    if (!visible || !readyCode || !view || !selectedFile) return;
+    const positions = readingPositions.current;
+    const previous = positions.get(previewPath);
+    const position = previous?.content === content ? previous : { content, top: 0, left: 0 };
+    if (range && positionedFile.current !== selectedFile) {
+      // 行号链接优先；从范围首行落下，留两行上下文，不让长选区把首行顶出视口。
+      const mark = view.querySelector<HTMLElement>("mark[data-source-line]");
+      const lineHeight = mark?.firstElementChild?.getBoundingClientRect().height ?? 0;
+      position.top = mark ? view.scrollTop + mark.getBoundingClientRect().top - view.getBoundingClientRect().top - 2 * lineHeight : 0;
+      position.left = 0;
+    }
+    positionedFile.current = selectedFile;
+    // Shiki 换上高亮 DOM 时可能夹紧滚动条，用同一份位置在绘制前校正。
+    view.scrollTop = position.top;
+    view.scrollLeft = position.left;
+    positions.delete(previewPath);
+    positions.set(previewPath, position);
+    if (positions.size > MAX_READING_POSITIONS) positions.delete(positions.keys().next().value!);
+  }, [visible, readyCode, selectedFile, previewPath, content, range, highlightHtml]);
+
+  useLayoutEffect(() => {
+    if (!directoryOpen || !directoryToggle.current?.getClientRects().length) return;
+    const current = directoryRef.current?.querySelector<HTMLButtonElement>(`${TREE_ROW}[aria-current="true"]`);
+    if (current) focusTreeRow(current);
+    else filterRef.current?.focus({ preventScroll: true });
+  }, [directoryOpen]);
+
+  useLayoutEffect(() => {
+    if (!focusPreview) return;
+    setFocusPreview(false);
+    if (visible && directoryToggle.current?.getClientRects().length) previewRef.current?.focus({ preventScroll: true });
+  }, [focusPreview, visible]);
+
+  const selectFile = useCallback(async (path: string) => {
+    const result = await openFilePreview(path);
+    if (result === "file") {
+      setDirectoryOpen(false);
+      setFocusPreview(true);
+    } else if (result === null) {
+      appToast.error(t("files.openError", { path }));
+    }
+  }, [openFilePreview, t]);
+
+  const quotePathToComposer = useCallback((relPath: string, lineRange?: FileLineRange) => {
     const suffix = lineRange
       ? lineRange.end > lineRange.start
         ? `#L${lineRange.start}-L${lineRange.end}`
@@ -145,6 +204,51 @@ export const FileTreeTab: React.FC = () => {
     const mention = `@${relPath}${suffix}`;
     appendComposerReference(mention);
     appToast.success(t("files.quotedToChat"));
+  }, [t]);
+
+  const closeDirectory = () => {
+    setDirectoryOpen(false);
+    directoryToggle.current?.focus({ preventScroll: true });
+  };
+
+  const onDirectoryKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const { key, target, currentTarget } = event;
+    if (target === filterRef.current) {
+      if (key !== "Enter" && key !== "ArrowDown" && key !== "ArrowUp") return;
+      const rows = Array.from(currentTarget.querySelectorAll<HTMLButtonElement>(TREE_ROW));
+      const files = filtering ? rows.filter((row) => !row.hasAttribute("aria-expanded")) : [];
+      if (key === "Enter") {
+        if (!files.length) return;
+        event.preventDefault();
+        if (files.length === 1) files[0].click();
+        else focusTreeRow(files[0]);
+      } else {
+        const entries = files.length ? files : rows;
+        event.preventDefault();
+        focusTreeRow(key === "ArrowDown" ? entries[0] : entries[entries.length - 1]);
+      }
+      return;
+    }
+    if (!["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Home", "End"].includes(key)) return;
+    const rows = Array.from(currentTarget.querySelectorAll<HTMLButtonElement>(TREE_ROW));
+    const at = rows.indexOf(target as HTMLButtonElement);
+    if (at < 0) return;
+    const row = rows[at];
+    event.preventDefault();
+    if (key === "ArrowRight") {
+      const expanded = row.getAttribute("aria-expanded");
+      if (expanded === "false") row.click();
+      else if (expanded === "true" && rows[at + 1]?.dataset.treePath?.startsWith(`${row.dataset.treePath}/`)) focusTreeRow(rows[at + 1]);
+    } else if (key === "ArrowLeft") {
+      if (!filtering && row.getAttribute("aria-expanded") === "true") row.click();
+      else focusTreeRow(row.closest(".pragent-file-children")?.previousElementSibling?.querySelector<HTMLButtonElement>(TREE_ROW));
+    } else if (key === "ArrowUp" && at === 0) {
+      filterRef.current?.focus({ preventScroll: true });
+    } else {
+      const next = key === "Home" ? 0 : key === "End" ? rows.length - 1 : at + (key === "ArrowDown" ? 1 : -1);
+      focusTreeRow(rows[next]);
+    }
   };
 
   useEffect(() => {
@@ -197,10 +301,26 @@ export const FileTreeTab: React.FC = () => {
   }
 
   return (
-    <div ref={containerRef} data-has-selection={selectedFile ? "true" : "false"} data-directory-open={directoryOpen ? "true" : "false"} className="pragent-file-tree relative flex h-full min-w-0 flex-row overflow-hidden">
+    <div
+      ref={containerRef}
+      data-has-selection={Boolean(selectedFile)}
+      data-directory-open={directoryOpen}
+      className="pragent-file-tree relative flex h-full min-w-0 flex-row overflow-hidden"
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || event.nativeEvent.isComposing || !directoryOpen || !directoryToggle.current?.getClientRects().length) return;
+        event.preventDefault();
+        event.stopPropagation();
+        closeDirectory();
+      }}
+    >
       {/* File tree */}
       <div
+        ref={directoryRef}
+        id={directoryId}
         data-testid="files-tree-pane"
+        role="group"
+        aria-label={t("files.directory")}
+        onKeyDown={onDirectoryKeyDown}
         style={treeSplitPct === null ? undefined : { width: `${treeSplitPct}%` }}
         className="pragent-files-sidebar flex h-full min-w-[180px] shrink-0 flex-col"
       >
@@ -243,9 +363,9 @@ export const FileTreeTab: React.FC = () => {
             )}
           </div>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto px-[8px] pt-1 pb-3">
-          {filteredTree.length === 0 && fileFilter.trim() ? (
-            <div className="px-2 py-4 text-center text-[12px] text-tx-secondary">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-[8px] pt-1 pb-3">
+          {filteredTree.length === 0 && filtering ? (
+            <div role="status" className="px-2 py-4 text-center text-[12px] text-tx-secondary">
               {t("files.filterEmpty")}
             </div>
           ) : (
@@ -254,8 +374,8 @@ export const FileTreeTab: React.FC = () => {
                 key={`${cwd}:${node.relPath}`}
                 node={node}
                 depth={0}
-                forceExpanded={Boolean(fileFilter.trim())}
-                onSelectFile={(path) => { setDirectoryOpen(false); void openFilePreview(path); }}
+                forceExpanded={filtering}
+                onSelectFile={selectFile}
                 onQuoteFile={quotePathToComposer}
               />
             ))
@@ -285,7 +405,15 @@ export const FileTreeTab: React.FC = () => {
           <div className="pragent-wb-bar">
             <WorkbenchPath path={previewPath} />
             <div className="flex shrink-0 items-center gap-[2px]">
-              <button type="button" className="pragent-wb-icon pragent-file-directory-toggle" aria-label={t("files.directory")} aria-expanded={directoryOpen} onClick={() => setDirectoryOpen((open) => !open)}>
+              <button
+                ref={directoryToggle}
+                type="button"
+                className="pragent-wb-icon pragent-file-directory-toggle"
+                aria-label={t("files.directory")}
+                aria-controls={directoryId}
+                aria-expanded={directoryOpen}
+                onClick={() => directoryOpen ? closeDirectory() : setDirectoryOpen(true)}
+              >
                 <FolderTree aria-hidden="true" className="size-3.5" />
               </button>
               {gitDiff?.files.some((file) => file.path.replace(/\\/g, "/").toLowerCase() === selectedFile.relPath.replace(/\\/g, "/").toLowerCase()) && (
@@ -354,16 +482,25 @@ export const FileTreeTab: React.FC = () => {
           </div>
 
           <div
-            className={`min-h-0 flex-1 overflow-auto ${codePreview && !loadingPreview ? "pragent-file-code" : "p-4"}`}
-            tabIndex={codePreview ? 0 : undefined}
-            role={codePreview ? "region" : undefined}
-            aria-label={codePreview ? previewPath : undefined}
+            ref={previewRef}
+            className={`pragent-file-preview-body min-h-0 flex-1 overflow-auto overscroll-contain ${readyCode ? "pragent-file-code" : "p-4"}`}
+            tabIndex={codePreview ? 0 : -1}
+            role="region"
+            aria-label={previewPath}
+            aria-busy={loadingPreview || undefined}
+            onScroll={({ currentTarget }) => {
+              if (!visible || !readyCode) return;
+              const position = readingPositions.current.get(previewPath);
+              if (!position) return;
+              position.top = currentTarget.scrollTop;
+              position.left = currentTarget.scrollLeft;
+            }}
           >
             {loadingPreview ? (
               <div className="text-xs text-tx-muted">{t("files.loading")}</div>
             ) : navigationOpen && selectedFile.revision ? (
               <SourceNavigation key={fileKey} cwd={cwd} path={selectedFile.relPath} revision={selectedFile.revision}
-                content={selectedFile.content ?? ""} initialLine={range?.start}
+                content={content} initialLine={range?.start}
                 onOpen={({ path, line }) => { setNavigationKey(undefined); void openFilePreview(path, { start: line, end: line }); }} />
             ) : selectedFile.kind === "binary" ? (
               <div className="text-xs text-tx-muted">
@@ -371,12 +508,12 @@ export const FileTreeTab: React.FC = () => {
               </div>
             ) : range ? (
               <LocatedTextPreview
-                content={selectedFile.content || ""}
+                content={content}
                 range={range}
                 highlightHtml={highlightHtml}
               />
             ) : isMarkdown && renderMarkdown ? (
-              <MarkdownRenderer content={selectedFile.content || ""} />
+              <MarkdownRenderer content={content} />
             ) : highlightHtml ? (
               <div
                 data-line-numbers="true"
@@ -387,7 +524,7 @@ export const FileTreeTab: React.FC = () => {
               <div data-line-numbers="true" className="pragent-code-lines">
                 <pre className="text-tx-primary">
                   <code>
-                    {(selectedFile.content || "").split("\n").map((line, i, arr) => (
+                    {content.split("\n").map((line, i, arr) => (
                       <React.Fragment key={i}>
                         <span className="line">{line}</span>
                         {i < arr.length - 1 ? "\n" : ""}
@@ -462,8 +599,7 @@ function LocatedTextPreview({
   range: FileLineRange;
   highlightHtml: string | null;
 }) {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const lines = content.replace(/\r\n?/g, "\n").split("\n");
+  const lines = useMemo(() => content.replace(/\r\n?/g, "\n").split("\n"), [content]);
   const start = Math.max(1, range.start);
   const end = Math.max(start, Math.min(range.end, lines.length));
 
@@ -495,17 +631,9 @@ function LocatedTextPreview({
     return codeEl.parentElement?.outerHTML ?? highlightHtml;
   }, [highlightHtml, start, end, lines.length]);
 
-  useEffect(() => {
-    const root = containerRef.current;
-    if (!root) return;
-    const target = root.querySelector<HTMLElement>(`[data-source-line="${start}"]`);
-    target?.scrollIntoView({ block: "center", inline: "nearest" });
-  }, [range, content, markedHtml, start]);
-
   if (markedHtml) {
     return (
       <div
-        ref={containerRef}
         data-line-numbers="true"
         className="pragent-code-lines"
         dangerouslySetInnerHTML={{ __html: markedHtml }}
@@ -514,7 +642,7 @@ function LocatedTextPreview({
   }
 
   return (
-    <div ref={containerRef} data-line-numbers="true" className="pragent-code-lines">
+    <div data-line-numbers="true" className="pragent-code-lines">
       <pre className="text-tx-primary">
         <code>
           {start > lines.length ? (
@@ -617,6 +745,7 @@ const TreeNodeRow: React.FC<{
           aria-expanded={node.isDir ? open : undefined}
           aria-busy={loading || undefined}
           aria-current={isSelected ? "true" : undefined}
+          data-tree-path={node.relPath}
           title={node.relPath}
           style={{ paddingLeft: `min(${indent}px, 35%)` }}
           className="pragent-wb-row flex min-w-0 items-center gap-[6px] pr-[30px] text-[13px]"

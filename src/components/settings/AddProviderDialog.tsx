@@ -5,7 +5,7 @@ import type { ApiProtocol, ModelDefinition, ProviderConfig } from "@/types/ipc";
 import { ProviderDialog, PROVIDER_DIALOG_PRIMARY, PROVIDER_DIALOG_SECONDARY } from "./ProviderDialog";
 import { ModelCatalogEditor } from "./ModelCatalogEditor";
 import { DEFAULT_PROVIDER_PROTOCOL, PROTOCOL_OPTIONS, validProviderBaseUrl } from "./providerConfig";
-import { ProviderAdvancedFields, providerHeadersObject, validProviderHeaders, type ProviderAdvancedConfig } from "./ProviderAdvancedFields";
+import { ProviderAdvancedFields, parseRetryStatusCodes, providerHeadersObject, validProviderHeaders, validProviderRetrySettings, type ProviderAdvancedConfig } from "./ProviderAdvancedFields";
 
 interface AddProviderDialogProps {
   configReady: boolean;
@@ -28,7 +28,7 @@ export function AddProviderDialog({ configReady, onCreate, onSaveKey, onCreated,
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [keyRecovery, setKeyRecovery] = useState<{ providerId: string; error: string } | null>(null);
-  const [advanced, setAdvanced] = useState<ProviderAdvancedConfig>({ headers: [] });
+  const [advanced, setAdvanced] = useState<ProviderAdvancedConfig>({ headers: [], retryStatusCodes: "", retryStatusMaxRetries: "" });
   const recoveryKeyInput = useRef<HTMLInputElement>(null);
 
   const recovering = keyRecovery !== null;
@@ -36,7 +36,8 @@ export function AddProviderDialog({ configReady, onCreate, onSaveKey, onCreated,
   const cleanUrl = baseUrl.trim();
   const cleanKey = apiKey.trim();
   const invalidHeaders = !validProviderHeaders(advanced.headers);
-  const canCreate = Boolean(configReady && cleanUrl && !invalidHeaders && !creating && !recovering);
+  const invalidRetrySettings = !validProviderRetrySettings(advanced);
+  const canCreate = Boolean(configReady && cleanUrl && !invalidHeaders && !invalidRetrySettings && !creating && !recovering);
 
   useEffect(() => {
     if (recovering && !creating) recoveryKeyInput.current?.focus();
@@ -86,6 +87,8 @@ export function AddProviderDialog({ configReady, onCreate, onSaveKey, onCreated,
         ...(headers ? { headers } : {}),
         ...(advanced.authHeader !== undefined ? { authHeader: advanced.authHeader } : {}),
         ...(advanced.compat ? { compat: advanced.compat } : {}),
+        ...(advanced.retryStatusCodes.trim() ? { retryStatusCodes: parseRetryStatusCodes(advanced.retryStatusCodes) } : {}),
+        ...(advanced.retryStatusMaxRetries.trim() ? { retryStatusMaxRetries: Number(advanced.retryStatusMaxRetries) } : {}),
       });
       if (cleanKey) {
         try {
@@ -115,9 +118,9 @@ export function AddProviderDialog({ configReady, onCreate, onSaveKey, onCreated,
       onSubmit={handleSubmit}
       footer={(
         <>
-          {!recovering && (error || invalidHeaders) && (
+          {!recovering && (error || invalidHeaders || invalidRetrySettings) && (
             <p role="alert" className="mr-auto basis-full text-[12px] text-danger">
-              {error || t("models.invalidHeaders")}
+              {error || (invalidHeaders ? t("models.invalidHeaders") : t("models.invalidRetryStatusSettings"))}
             </p>
           )}
           {recovering ? (

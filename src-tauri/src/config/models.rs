@@ -104,6 +104,10 @@ pub struct ProviderConfig {
     pub has_api_key: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retry_policy: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retry_status_codes: Vec<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_status_max_retries: Option<u32>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub headers: HashMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -431,6 +435,17 @@ pub fn find_resolved_model(
     None
 }
 
+pub fn provider_status_retry_limit(
+    provider: Option<&ProviderConfig>,
+    status: u16,
+    retry_enabled: bool,
+) -> Option<u32> {
+    if !retry_enabled || !provider.is_some_and(|p| p.retry_status_codes.contains(&status)) {
+        return None;
+    }
+    provider.and_then(|p| p.retry_status_max_retries)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EffectiveRetryPolicy {
     pub enabled: bool,
@@ -701,6 +716,51 @@ pub fn is_model_enabled(enabled_models: Option<&[String]>, provider: &str, model
 mod tests {
     use super::*;
     use crate::config::settings::ThinkingLevel;
+
+    #[test]
+    fn provider_status_retry_limit_requires_enabled_policy_and_matching_status() {
+        let provider: ProviderConfig = serde_json::from_value(serde_json::json!({
+            "baseUrl": "https://gateway.invalid",
+            "retryStatusCodes": [400, 429, 503],
+            "retryStatusMaxRetries": 2
+        }))
+        .unwrap();
+
+        assert_eq!(
+            provider_status_retry_limit(Some(&provider), 429, true),
+            Some(2)
+        );
+        assert_eq!(
+            provider_status_retry_limit(Some(&provider), 400, true),
+            Some(2)
+        );
+        assert_eq!(
+            provider_status_retry_limit(Some(&provider), 500, true),
+            None
+        );
+        assert_eq!(
+            provider_status_retry_limit(Some(&provider), 429, false),
+            None
+        );
+
+        let zero_retries: ProviderConfig = serde_json::from_value(serde_json::json!({
+            "baseUrl": "https://gateway.invalid",
+            "retryStatusCodes": [400],
+            "retryStatusMaxRetries": 0
+        }))
+        .unwrap();
+        assert_eq!(
+            provider_status_retry_limit(Some(&zero_retries), 400, true),
+            Some(0)
+        );
+
+        let legacy: ProviderConfig = serde_json::from_value(serde_json::json!({
+            "baseUrl": "https://legacy.invalid"
+        }))
+        .unwrap();
+        assert_eq!(legacy.retry_status_codes, Vec::<u16>::new());
+        assert_eq!(legacy.retry_status_max_retries, None);
+    }
 
     #[test]
     fn disabled_provider_is_persisted_and_cannot_resolve_session_models() {

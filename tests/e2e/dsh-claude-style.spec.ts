@@ -70,6 +70,12 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     await expect(jump).toBeInViewport({ ratio: 1 });
     const badge = (await branch.boundingBox())!;
     expect(badge.x + badge.width).toBeLessThan((await jump.boundingBox())!.x);
+    const findBox = (await find.boundingBox())!;
+    const scroller = page.locator(".pragent-chat-scroll");
+    expect(findBox.y + findBox.height).toBeLessThan((await scroller.boundingBox())!.y);
+    const hit = (await page.locator('[data-turn-id="lu80"] code').filter({ hasText: "value80" }).boundingBox())!;
+    expect(hit.y).toBeGreaterThan(findBox.y + findBox.height);
+    expect(hit.y + hit.height).toBeLessThan((await jump.boundingBox())!.y);
     await input.fill("not-a-real-match");
     await expect(find.getByRole("status")).toHaveText("无匹配");
     await expect(find.getByRole("button", { name: /下一处/ })).toBeDisabled();
@@ -80,6 +86,68 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     await expect(jump).toBeHidden();
     await branch.click();
     await expect(page.locator("#main-view-changes")).toBeVisible();
+  });
+
+  test("find updates one highlighted hit, wraps over older turns, and gives way to the latest output", async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.goto("/?scenario=long&theme=dark");
+    const composer = page.locator("[data-composer-input]");
+    await composer.press("Control+f");
+    const find = page.getByRole("search", { name: "查找当前对话..." });
+    const input = find.getByRole("textbox");
+    const hit = page.locator('[data-turn-landing="find"]');
+    const highlightedText = () => page.evaluate(() =>
+      Array.from(CSS.highlights.get("pragent-conversation-match") ?? [], (range) => range.toString()));
+
+    await expect(page.locator('[data-turn-id="lu7"]')).toHaveCount(0);
+    await input.dispatchEvent("compositionstart");
+    await input.fill("第 8");
+    await expect(hit).toHaveCount(0);
+    await input.dispatchEvent("compositionend", { data: "第 8" });
+    await expect(find.getByRole("status")).toHaveText("11/11");
+    await expect(hit).toHaveAttribute("data-turn-id", "lu88");
+    await expect.poll(highlightedText).toEqual(["第 8"]);
+    await expect(page.locator("[data-turn-nav-mark][data-match]")).toHaveCount(11);
+    await input.press("Enter");
+    await expect(hit).toHaveAttribute("data-turn-id", "lu7");
+    await input.press("Enter");
+    await expect(hit).toHaveCount(1);
+    await expect(hit).toHaveAttribute("data-turn-id", "lu79");
+    await expect(page.locator('[data-turn-nav-mark="79"]')).toHaveAttribute("aria-current", "true");
+    await expect(find.getByRole("status")).toHaveText("2/11");
+    await input.press("Shift+Enter");
+    await expect(hit).toHaveAttribute("data-turn-id", "lu7");
+
+    await page.getByRole("button", { name: "回到底部", exact: true }).click();
+    await expect(find).toBeHidden();
+    await expect(hit).toHaveCount(0);
+    await expect.poll(highlightedText).toEqual([]);
+    await expect(composer).toBeFocused();
+    await expect.poll(() => page.locator(".pragent-chat-scroll").evaluate((el) =>
+      el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(4);
+  });
+
+  test("turn rail takes one Tab stop, previews on arrows and jumps only when activated", async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.goto("/?scenario=long");
+    const rail = page.getByRole("group", { name: "对话轮次" });
+    const current = rail.locator('[aria-current="true"]');
+    const last = rail.locator("[data-turn-nav-mark]").last();
+    await expect(last).toHaveAttribute("aria-current", "true");
+    await expect(rail.locator('button[tabindex="0"]')).toHaveCount(1);
+    await current.focus();
+    await page.keyboard.press("Home");
+    await expect(rail.locator('[data-turn-nav-mark="0"]')).toBeFocused();
+    await expect(page.locator("[data-turn-nav-preview]")).toContainText("第 1 轮");
+    await expect(last).toHaveAttribute("aria-current", "true");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await expect(current).toHaveAttribute("data-turn-nav-mark", "1");
+    const landed = page.locator('[data-turn-landing="jump"]');
+    await expect(landed).toHaveAttribute("data-turn-id", "lu1");
+    expect(await landed.evaluate((el) => getComputedStyle(el, "::after").animationName)).toBe("none");
+    await page.keyboard.press("Tab");
+    await expect(rail.locator(":focus")).toHaveCount(0);
   });
 
   test("composer width grows with the window instead of staying fixed", async ({ page }) => {

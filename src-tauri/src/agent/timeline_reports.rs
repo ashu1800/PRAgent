@@ -253,7 +253,8 @@ async fn run_text_only_summary_call(
                     stop_reason = sr;
                     break;
                 }
-                LlmStreamEvent::Error { message, .. } => {
+                LlmStreamEvent::Error { message, .. }
+                | LlmStreamEvent::HttpError { message, .. } => {
                     err = Some(message);
                     break;
                 }

@@ -336,9 +336,15 @@ pub enum LlmStreamEvent {
         retryable: bool,
         retry_after_ms: Option<u64>,
     },
+    HttpError {
+        message: String,
+        retryable: bool,
+        retry_after_ms: Option<u64>,
+        status: u16,
+    },
 }
 
-/// Rejects a non-2xx or non-SSE response by sending one `Error` event.
+/// Rejects a non-2xx response with `HttpError` or a non-SSE success response with `Error`.
 ///
 /// Returns `Some(response)` only when the caller may start streaming. `label`
 /// (e.g. "Anthropic") keeps each provider's user-visible error message intact.
@@ -351,10 +357,11 @@ pub async fn fail_unless_stream(
     if !response.status().is_success() {
         let retry_after = parse_retry_after_ms(response.headers());
         let err_text = sanitize_error_body(&response.text().await.unwrap_or_default());
-        let _ = tx.send(LlmStreamEvent::Error {
+        let _ = tx.send(LlmStreamEvent::HttpError {
             message: format!("{label} HTTP {status}: {err_text}"),
             retryable: is_retryable_status(status),
             retry_after_ms: retry_after,
+            status,
         });
         return None;
     }

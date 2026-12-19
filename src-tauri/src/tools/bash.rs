@@ -482,13 +482,13 @@ impl AgentTool for BashTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "bash".to_string(),
-            description: "Execute a shell command in a fresh shell with no stdin. Always provide a concise `description` summarizing what the command does (shown as the display title in the UI until expanded). Fast commands complete directly; foreground commands exceeding the short auto-background threshold automatically move into a background job that keeps this turn alive and resumes you on completion. Pass `run_in_background: true` to start a long command detached: the turn can end (or you can keep working) and you are called back with its result when it finishes; pass `notify_on_complete: false` for a pure fire-and-forget daemon that never wakes you. Pass `job_id` (`wait_secs` / `kill: true`) to inspect or stop a job.".to_string(),
+            description: "Execute a shell command in a fresh shell with no stdin. Always provide a concise `description` summarizing what the command does (shown as the display title in the UI until expanded). For `timeout`, pass an integer number of seconds from 1 to 86400 (default 300); do not pass milliseconds or fractions. Fast commands complete directly; foreground commands exceeding the short auto-background threshold automatically move into a background job that keeps this turn alive and resumes you on completion. Pass `run_in_background: true` to start a long command detached: the turn can end (or you can keep working) and you are called back with its result when it finishes; pass `notify_on_complete: false` for a pure fire-and-forget daemon that never wakes you. Pass `job_id` (`wait_secs` / `kill: true`) to inspect or stop a job.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "description": { "type": "string", "description": "Short, human-readable title/summary of what this command does (e.g., \"Check git status\", \"Run unit tests\"). Displayed in the UI instead of the raw command until the details are expanded." },
                     "command": { "type": "string", "minLength": 1, "pattern": "\\S", "description": "Non-empty shell command to execute. Omit `job_id` when passing `command`." },
-                    "timeout": { "type": "integer", "minimum": 1, "maximum": 86400, "description": "Optional timeout in seconds (defaults to 300). Applies to both foreground commands and background jobs." },
+                    "timeout": { "type": "integer", "minimum": 1, "maximum": 86400, "description": "Optional timeout as a whole number of seconds from 1 to 86400 (default 300); do not use milliseconds or fractions. Applies to both foreground commands and background jobs." },
                     "cwd": { "type": "string", "description": "Optional working directory for this command (absolute, or relative to the workspace root). Defaults to the workspace root." },
                     "max_line_chars": { "type": "integer", "minimum": 100, "maximum": 20000, "description": "Fold any output line longer than this many characters (default 2000). The middle of the line is replaced with an ellipsis marker." },
                     "run_in_background": { "type": "boolean", "description": "Start the command detached from the call's lifetime and return its `job_id` immediately without blocking. Use this (not `&`/`nohup`) for servers, watchers, and long builds. By default the completion wakes you with a fresh turn so you can react to the result." },
@@ -544,9 +544,12 @@ impl AgentTool for BashTool {
         ] {
             if let Some(value) = args.get(key).filter(|value| !value.is_null()) {
                 if value.as_u64().is_none_or(|n| n < min || n > max) {
-                    return Ok(bash_err(&format!(
-                        "Invalid parameter `{key}`: expected an integer between {min} and {max}."
-                    )));
+                    let message = if key == "timeout" {
+                        "Invalid parameter `timeout`: expected an integer number of seconds between 1 and 86400 (default 300); do not use milliseconds or fractions.".to_string()
+                    } else {
+                        format!("Invalid parameter `{key}`: expected an integer between {min} and {max}.")
+                    };
+                    return Ok(bash_err(&message));
                 }
             }
         }
@@ -1997,6 +2000,14 @@ mod tests {
         );
         assert_eq!(schema["properties"]["command"]["pattern"], "\\S");
         assert_eq!(schema["properties"]["job_id"]["pattern"], "\\S");
+        let timeout = &schema["properties"]["timeout"];
+        assert_eq!(timeout["type"], "integer");
+        assert_eq!(timeout["minimum"], 1);
+        assert_eq!(timeout["maximum"], 86400);
+        assert!(timeout["description"]
+            .as_str()
+            .unwrap()
+            .contains("whole number of seconds"));
     }
 
     #[test]

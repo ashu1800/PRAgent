@@ -537,6 +537,8 @@ export interface ProviderConfig {
   /** Read-only IPC hint from the backend: a key is stored in models.json but not sent to the webview. */
   hasApiKey?: boolean;
   retryPolicy?: string;
+  retryStatusCodes?: number[];
+  retryStatusMaxRetries?: number;
   headers?: Record<string, string>;
   authHeader?: boolean;
   compat?: OpenAiCompat;

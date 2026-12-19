@@ -78,6 +78,49 @@ import type { ToolCardProps } from "@/components/tools/ToolCard";
 
 // Keep the initial mount bounded for very long sessions; older entries are one click away.
 const MAX_RENDERED_ENTRIES = 300;
+const FIND_HIGHLIGHT = "pragent-conversation-match";
+const FIND_LINE_CONTEXT = 48;
+const TURN_LANDING_INSET = 20;
+
+type TurnJump = { entryId: string; query?: string };
+
+// 只在选中的轮次读取渲染文字，兼顾 Markdown 和被高亮器拆开的行内代码。
+function findRenderedMatch(turn: HTMLElement, query: string): Range | null {
+  const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu");
+  for (const body of turn.querySelectorAll<HTMLElement>("[data-user-bubble], .prose-dsh")) {
+    if (body.closest('.dsh-collapse[data-open="false"]')) continue;
+    const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT, {
+      acceptNode: (node) => node.parentElement?.closest('button, [aria-hidden="true"], .katex-mathml')
+        ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+    });
+    const nodes: Text[] = [];
+    let text = "";
+    while (walker.nextNode()) {
+      const node = walker.currentNode as Text;
+      nodes.push(node);
+      text += node.data;
+    }
+    const match = pattern.exec(text);
+    if (!match) continue;
+    const range = document.createRange();
+    const end = match.index + match[0].length;
+    let offset = 0;
+    for (const node of nodes) {
+      const next = offset + node.length;
+      if (match.index >= offset && match.index < next) range.setStart(node, match.index - offset);
+      if (end <= next) {
+        range.setEnd(node, end - offset);
+        break;
+      }
+      offset = next;
+    }
+    const rect = range.getClientRects()[0];
+    if (!rect) continue;
+    if (body.classList.contains("dsh-message-fold-collapsed") && rect.top >= body.getBoundingClientRect().bottom) continue;
+    return range;
+  }
+  return null;
+}
 
 function extractTurnSearchText(entries: readonly import("@/types/ipc").DisplayEntry[]): string {
   const parts: string[] = [];
@@ -469,14 +512,32 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   const [showAllEntries, setShowAllEntries] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
-  const [findIdx, setFindIdx] = useState(0);
+  const [findTerm, setFindTerm] = useState("");
+  const [findMatchId, setFindMatchId] = useState<string | null>(null);
   const findInputRef = useRef<HTMLInputElement>(null);
   const findOriginRef = useRef<HTMLElement | null>(null);
-  const findPulseTimerRef = useRef<number | null>(null);
+  const findComposingRef = useRef(false);
+  const appliedFindTermRef = useRef("");
+  const turnLandingRef = useRef<{ target: HTMLElement; timer: number | null } | null>(null);
   // Set by a deliberate scroll-up; cleared only once the user is back at the bottom.
   const userScrolledUpRef = useRef(false);
   // Turn to scroll to once the "show earlier" expansion has rendered.
-  const pendingJumpRef = useRef<string | null>(null);
+  const pendingJumpRef = useRef<TurnJump | null>(null);
+
+  const clearTurnJump = useCallback(() => {
+    if (jumpRafRef.current !== null) {
+      cancelAnimationFrame(jumpRafRef.current);
+      jumpRafRef.current = null;
+    }
+    pendingJumpRef.current = null;
+    const landing = turnLandingRef.current;
+    if (!landing) return;
+    landing.target.removeAttribute("data-turn-landing");
+    landing.target.removeAttribute("data-turn-text-match");
+    if (landing.timer !== null) window.clearTimeout(landing.timer);
+    CSS.highlights?.delete(FIND_HIGHLIGHT);
+    turnLandingRef.current = null;
+  }, []);
 
   const stopSlide = useCallback(() => {
     const slide = slideAnimRef.current;
@@ -516,20 +577,20 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       clearTimeout(smoothToBottomTimerRef.current);
       smoothToBottomTimerRef.current = null;
     }
-    if (jumpRafRef.current !== null) {
-      cancelAnimationFrame(jumpRafRef.current);
-      jumpRafRef.current = null;
-    }
+    clearTurnJump();
     setAutoStick(true);
     setHasTailBelow(false);
     setActiveTurnId(null);
     setShowAllEntries(false);
     setFindOpen(false);
     setFindQuery("");
-    setFindIdx(0);
+    setFindTerm("");
+    setFindMatchId(null);
+    findOriginRef.current = null;
+    findComposingRef.current = false;
+    appliedFindTermRef.current = "";
     userScrolledUpRef.current = false;
-    pendingJumpRef.current = null;
-  }, [sessionId, isHeroPhase, stopSlide, resetBottomSpacer]);
+  }, [sessionId, isHeroPhase, stopSlide, resetBottomSpacer, clearTurnJump]);
 
   useLayoutEffect(() => {
     if (isRunningInSession) {
@@ -624,14 +685,10 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       if (scrollRafRef.current !== null) {
         cancelAnimationFrame(scrollRafRef.current);
       }
-      if (jumpRafRef.current !== null) {
-        cancelAnimationFrame(jumpRafRef.current);
-      }
-      if (findPulseTimerRef.current !== null) {
-        window.clearTimeout(findPulseTimerRef.current);
-      }
+      clearTurnJump();
+      if (smoothToBottomTimerRef.current !== null) window.clearTimeout(smoothToBottomTimerRef.current);
     };
-  }, []);
+  }, [clearTurnJump]);
 
   const latestAssistantId = entries[lastAssistantIdx]?.id;
   const latestUserTurnId = useMemo(() => {
@@ -1278,7 +1335,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       if (!wasProgrammatic && !shrankToClamp) {
         scrollSnapshotRef.current = captureScrollSnapshot();
       }
-      if (bestId) setActiveTurnId(bestId);
+      if (bestId && !(suppressed && wasProgrammatic)) setActiveTurnId(bestId);
       if (!suppressed && shrankToClamp) {
         reconcileScroll("auto");
       }
@@ -1325,7 +1382,9 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     } else {
       reconcileScroll("auto");
     }
-    if (latestUserTurnId) setActiveTurnId(latestUserTurnId);
+    if (latestUserTurnId && (isInitialSessionLanding || isNewUserPromptTurn || autoStickRef.current)) {
+      setActiveTurnId(latestUserTurnId);
+    }
   }, [
     isHeroPhase,
     sessionId,
@@ -1387,13 +1446,30 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     };
   }, [isHeroPhase, sessionId, reconcileScroll]);
 
+  const closeFind = () => {
+    clearTurnJump();
+    setFindOpen(false);
+    setFindQuery("");
+    setFindTerm("");
+    setFindMatchId(null);
+    appliedFindTermRef.current = "";
+    findComposingRef.current = false;
+    const origin = findOriginRef.current;
+    findOriginRef.current = null;
+    (origin?.isConnected && origin !== document.body ? origin : scrollRef.current)?.focus({ preventScroll: true });
+  };
+
   const scrollToBottom = () => {
     const el = scrollRef.current;
     if (!el) return;
+    if (findOpen) closeFind();
+    else clearTurnJump();
+    if (document.activeElement?.closest(".pragent-dock-jump")) el.focus({ preventScroll: true });
     suppressAutoStickUntilRef.current = 0;
     autoStickRef.current = true;
     userScrolledUpRef.current = false;
     answerHoldRef.current = null;
+    setActiveTurnId(latestUserTurnId);
     // The hint goes away because the reader acted on it; the position only catches up later.
     setHasTailBelow(false);
     if (!isCollapseBusy()) {
@@ -1421,70 +1497,86 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     }, 450);
   };
 
-  const scrollTurnIntoView = useCallback((target: HTMLElement, entryId: string, pulse = false) => {
-    if (jumpRafRef.current !== null) {
-      cancelAnimationFrame(jumpRafRef.current);
+  const scrollTurnIntoView = useCallback((target: HTMLElement, { entryId, query }: TurnJump) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const range = query ? findRenderedMatch(target, query) : null;
+    target.setAttribute("data-turn-landing", query ? "find" : "jump");
+    if (range && "highlights" in CSS) {
+      CSS.highlights.set(FIND_HIGHLIGHT, new Highlight(range));
+      target.setAttribute("data-turn-text-match", "");
+    }
+    const timer = query ? null : window.setTimeout(() => {
+      target.removeAttribute("data-turn-landing");
+      turnLandingRef.current = null;
+    }, 1250);
+    turnLandingRef.current = { target, timer };
+    setActiveTurnId(entryId);
+
+    // 只滚动对话区域。命中文字时留一行上下文，否则让该轮提问作为落点。
+    const align = () => {
+      const box = el.getBoundingClientRect();
+      const turnTop = target.getBoundingClientRect().top;
+      const line = range?.getClientRects()[0];
+      const landingTop = line && line.top - turnTop >= FIND_LINE_CONTEXT
+        ? line.top - FIND_LINE_CONTEXT : turnTop - TURN_LANDING_INSET;
+      el.scrollTo({ top: el.scrollTop + landingTop - box.top, behavior: "instant" });
+      writtenScrollTopRef.current = el.scrollTop;
+      scrollAnchorRef.current = pickReadingAnchor(contentRef.current, box.top) ?? target;
+      scrollSnapshotRef.current = captureScrollSnapshot();
+      syncScrollIndicators(el);
+    };
+    align();
+    // 展开早期历史的那一帧可能还在更新布局，重查一次落点。
+    jumpRafRef.current = requestAnimationFrame(() => {
       jumpRafRef.current = null;
+      align();
+    });
+  }, [captureScrollSnapshot, syncScrollIndicators]);
+
+  // 避免流式输出或查找框输入导致导航重建整段历史的刻度。
+  const handleJumpTurn = useCallback((entryId: string, query?: string) => {
+    clearTurnJump();
+    smoothToBottomRef.current = false;
+    if (smoothToBottomTimerRef.current !== null) {
+      window.clearTimeout(smoothToBottomTimerRef.current);
+      smoothToBottomTimerRef.current = null;
     }
     suppressAutoStickUntilRef.current = performance.now() + 800;
     releaseAutoStick();
-    target.scrollIntoView({ behavior: "auto", block: "start" });
-    scrollAnchorRef.current = findVisibleBlock(target, scrollRef.current?.getBoundingClientRect().top ?? 0) ?? target;
-    setActiveTurnId(entryId);
-    if (pulse) {
-      target.setAttribute("data-find-active", "true");
-      if (findPulseTimerRef.current !== null) {
-        window.clearTimeout(findPulseTimerRef.current);
-      }
-      findPulseTimerRef.current = window.setTimeout(() => {
-        target.removeAttribute("data-find-active");
-        findPulseTimerRef.current = null;
-      }, 1150);
-    }
-    // Re-align once on the next frame in case offscreen `content-visibility: auto`
-    // children expanded and shifted the container's scroll height.
-    jumpRafRef.current = requestAnimationFrame(() => {
-      jumpRafRef.current = null;
-      const scroller = scrollRef.current;
-      if (!scroller) return;
-      const fresh = scroller.querySelector<HTMLElement>(
-        `[data-turn-id="${CSS.escape(entryId)}"]`
-      );
-      if (!fresh) return;
-      const delta = fresh.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
-      if (Math.abs(delta) > 24) {
-        fresh.scrollIntoView({ behavior: "auto", block: "start" });
-      }
-    });
-  }, [releaseAutoStick]);
-
-  // 避免流式输出或查找框输入导致导航重建整段历史的刻度。
-  const handleJumpTurn = useCallback((entryId: string, pulse = false) => {
-    const target = scrollRef.current?.querySelector<HTMLElement>(
-      `[data-turn-id="${CSS.escape(entryId)}"]`
-    );
+    const jump = { entryId, query };
+    const target = contentRef.current?.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(entryId)}"]`);
     if (target) {
-      scrollTurnIntoView(target, entryId, pulse);
+      scrollTurnIntoView(target, jump);
     } else if (!showAllEntries) {
-      // Target is outside the rendered window: expand, then jump after render.
-      suppressAutoStickUntilRef.current = performance.now() + 800;
-      releaseAutoStick();
-      pendingJumpRef.current = entryId;
+      pendingJumpRef.current = jump;
       setShowAllEntries(true);
     }
-  }, [scrollTurnIntoView, showAllEntries, releaseAutoStick]);
+  }, [clearTurnJump, scrollTurnIntoView, showAllEntries, releaseAutoStick]);
 
-  const findMatches = useMemo(() => {
-    const q = findQuery.trim().toLowerCase();
-    if (!findOpen || !q) return [] as string[];
-    const matched: string[] = [];
-    for (const turn of allTurnGroups) {
-      if (extractTurnSearchText(turn.entries).includes(q)) {
-        matched.push(turn.id);
-      }
-    }
-    return matched;
-  }, [allTurnGroups, findOpen, findQuery]);
+  // 打开查找时才整理文本；输入每个字符不再重复扫描、拼接同一批消息。
+  const findIndex = useMemo(() => findOpen
+    ? allTurnGroups.map((turn) => ({ id: turn.id, text: extractTurnSearchText(turn.entries) }))
+    : [], [allTurnGroups, findOpen]);
+  const findMatches = useMemo(() => findTerm
+    ? findIndex.filter(({ text }) => text.includes(findTerm)).map(({ id }) => id)
+    : [], [findIndex, findTerm]);
+  const findMatchSet = useMemo(() => new Set(findMatches), [findMatches]);
+  const findMatchIndex = findMatchId === null ? -1 : findMatches.indexOf(findMatchId);
+  const selectTurn = useCallback((entryId: string) => {
+    const isMatch = findMatchSet.has(entryId);
+    setFindMatchId(isMatch ? entryId : null);
+    handleJumpTurn(entryId, isMatch ? findTerm : undefined);
+  }, [findMatchSet, findTerm, handleJumpTurn]);
+
+  useLayoutEffect(() => {
+    if (!findOpen || appliedFindTermRef.current === findTerm) return;
+    appliedFindTermRef.current = findTerm;
+    const id = findMatches[findMatches.length - 1] ?? null;
+    setFindMatchId(id);
+    if (id) handleJumpTurn(id, findTerm);
+    else clearTurnJump();
+  }, [findOpen, findTerm, findMatches, handleJumpTurn, clearTurnJump]);
 
   useEffect(() => {
     if (isHeroPhase || !sessionId) return;
@@ -1507,31 +1599,24 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     return () => window.removeEventListener("keydown", onFindKey);
   }, [isHeroPhase, sessionId]);
 
-  const closeFind = () => {
-    setFindOpen(false);
-    findOriginRef.current?.focus({ preventScroll: true });
-  };
-
   const stepFindMatch = (delta: 1 | -1) => {
-    if (findMatches.length === 0) return;
-    const baseIdx = Math.min(findIdx, findMatches.length - 1);
-    const nextIdx = (baseIdx + delta + findMatches.length) % findMatches.length;
-    setFindIdx(nextIdx);
-    const id = findMatches[nextIdx];
-    if (id) handleJumpTurn(id, true);
+    const count = findMatches.length;
+    if (!count) return;
+    const base = findMatchIndex < 0 && delta < 0 ? 0 : findMatchIndex;
+    const id = findMatches[(base + delta + count) % count];
+    if (id) selectTurn(id);
   };
 
   useLayoutEffect(() => {
-    const entryId = pendingJumpRef.current;
-    if (!entryId) return;
-    pendingJumpRef.current = null;
-    const target = scrollRef.current?.querySelector<HTMLElement>(
-      `[data-turn-id="${CSS.escape(entryId)}"]`
+    const jump = pendingJumpRef.current;
+    if (!jump) return;
+    const target = contentRef.current?.querySelector<HTMLElement>(
+      `[data-turn-id="${CSS.escape(jump.entryId)}"]`
     );
-    if (target) {
-      scrollTurnIntoView(target, entryId, findOpen);
-    }
-  }, [visibleTurnGroups, scrollTurnIntoView, findOpen]);
+    if (!target) return;
+    pendingJumpRef.current = null;
+    scrollTurnIntoView(target, jump);
+  }, [visibleTurnGroups, scrollTurnIntoView]);
 
   useEffect(() => {
     if (!searchTarget) return;
@@ -1616,19 +1701,19 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   }
 
   return (
-    <div ref={chatRootRef} {...dropZoneHandlers} className="pragent-chat-body relative flex-1 min-h-0 min-w-0 flex flex-col">
+    <div ref={chatRootRef} {...dropZoneHandlers} data-find-open={findOpen || undefined} className="pragent-chat-body relative flex-1 min-h-0 min-w-0 flex flex-col">
       {dragOverlay}
       {findOpen && (
         <div
           role="search"
           aria-label={t("chat.findPlaceholder")}
           onKeyDown={(e) => {
-            if (e.key !== "Escape" || e.nativeEvent.isComposing || e.keyCode === 229) return;
+            if (e.key !== "Escape" || findComposingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
             e.preventDefault();
             e.stopPropagation();
             closeFind();
           }}
-          className="pragent-find-bar pragent-search-field pragent-animate-popover absolute right-[12px] top-[12px] z-40 w-[min(380px,calc(100%-24px))] dsw-shadow-popover"
+          className="pragent-find-bar pragent-search-field"
         >
           <Search aria-hidden="true" />
           <input
@@ -1637,26 +1722,17 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
             type="text"
             value={findQuery}
             onChange={(e) => {
-              const val = e.target.value;
-              setFindQuery(val);
-              const q = val.trim().toLowerCase();
-              if (!q) {
-                setFindIdx(0);
-                return;
-              }
-              const nextMatches = allTurnGroups
-                .filter((turn) => extractTurnSearchText(turn.entries).includes(q))
-                .map((turn) => turn.id);
-              if (nextMatches.length > 0) {
-                const idx = nextMatches.length - 1;
-                setFindIdx(idx);
-                handleJumpTurn(nextMatches[idx], true);
-              } else {
-                setFindIdx(0);
-              }
+              const value = e.target.value;
+              setFindQuery(value);
+              if (!findComposingRef.current) setFindTerm(value.trim().toLowerCase());
+            }}
+            onCompositionStart={() => { findComposingRef.current = true; }}
+            onCompositionEnd={(e) => {
+              findComposingRef.current = false;
+              setFindTerm(e.currentTarget.value.trim().toLowerCase());
             }}
             onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (findComposingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === "Enter") {
                 e.preventDefault();
                 stepFindMatch(e.shiftKey ? -1 : 1);
@@ -1664,13 +1740,16 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
             }}
             placeholder={t("chat.findPlaceholder")}
           />
-          {findQuery.trim() && (
-            <span role="status" className="shrink-0 font-mono text-[12px] text-tx-secondary tabular-nums">
-              {findMatches.length > 0
-                ? `${Math.min(findIdx, findMatches.length - 1) + 1}/${findMatches.length}`
-                : t("chat.findNoMatch")}
-            </span>
-          )}
+          <span
+            role="status"
+            className="pragent-find-count font-mono tabular-nums"
+            data-found={findMatchIndex >= 0 || undefined}
+            aria-label={findMatchIndex >= 0 ? t("chat.findMatchCount", { index: findMatchIndex + 1, total: findMatches.length }) : undefined}
+          >
+            {!findTerm ? "" : findMatches.length === 0 ? t("chat.findNoMatch")
+              : findMatchIndex < 0 ? t("chat.findTotal", { total: findMatches.length })
+              : `${findMatchIndex + 1}/${findMatches.length}`}
+          </span>
           <button
             type="button"
             disabled={findMatches.length === 0}
@@ -1708,7 +1787,8 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
           key={sessionId}
           entries={entries}
           activeTurnId={activeTurnId}
-          onSelectTurn={handleJumpTurn}
+          findMatches={findMatchSet}
+          onSelectTurn={selectTurn}
         />
       )}
       <ChatWidthResizeHandles
@@ -1723,6 +1803,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
         onWheel={handleWheel}
         onPointerDown={handlePointerDown}
         onKeyDown={handleKeyDown}
+        tabIndex={-1}
         className="pragent-chat-scroll relative flex flex-1 min-w-0 overflow-y-auto flex-col [overflow-anchor:none]"
       >
 
@@ -1989,19 +2070,20 @@ const ScrollToBottomPill: React.FC<{
           tabIndex={visible ? 0 : -1}
           aria-hidden={!visible}
           aria-label={visible ? t("chat.scrollToBottom") : undefined}
+          aria-description={visible && label !== t("chat.scrollToBottom") ? label : undefined}
           className={`pragent-scroll-pill flex min-w-[28px] min-h-[28px] items-center gap-1.5 rounded-full bg-elevated dsw-shadow-popover transition-colors cursor-pointer ${
             hasAction
               ? "h-8 border border-warning/40 px-2.5 text-[11px] font-medium text-warning hover:bg-hover-solid"
               : isRunning
                 ? "h-8 border border-bd-subtle px-2.5 text-[11px] font-medium text-tx-secondary hover:bg-hover-solid hover:text-tx-primary"
-                : "h-8 w-8 justify-center text-tx-primary hover:bg-hover-solid"
+                : "pragent-scroll-pill-idle h-8 justify-center border border-bd-subtle px-2.5 text-[11px] font-medium text-tx-secondary hover:bg-hover-solid hover:text-tx-primary"
           } ${visible ? "pointer-events-auto" : "pointer-events-none"}`}
         >
           {hasAction && <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-warning animate-pulse" />}
           {!hasAction && isRunning && (
             <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-accent animate-pulse" />
           )}
-          {(hasAction || isRunning) && <span className="truncate">{label}</span>}
+          <span className="pragent-scroll-pill-label truncate">{label}</span>
           <ArrowDown className={`size-[15px] shrink-0 ${hasAction ? "text-warning" : "text-accent-ink"}`} />
         </button>
       </Tooltip>

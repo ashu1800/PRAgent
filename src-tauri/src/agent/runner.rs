@@ -31,8 +31,9 @@ use crate::agent::todo::{self, TodoItem};
 use crate::agent::user_question::{self, UserQuestion};
 use crate::config::auth::AuthStore;
 use crate::config::models::{
-    build_resolved_providers, load_models_config, resolve_compaction_model, resolve_provider_retry,
-    resolve_session_model, ModelsConfig, ResolvedModel, ResolvedProvider,
+    build_resolved_providers, load_models_config, provider_status_retry_limit,
+    resolve_compaction_model, resolve_provider_retry, resolve_session_model, ModelsConfig,
+    ResolvedModel, ResolvedProvider,
 };
 use crate::config::paths::PiPaths;
 use crate::config::project_trust::ProjectTrust;
@@ -1920,6 +1921,7 @@ async fn run_loop(
                             message: format!("HTTP request error: {http_err}"),
                             retryable: true,
                             retry_after_ms: None,
+                            http_status: None,
                             emitted_output,
                             partial: Some(msg),
                         }
@@ -1945,6 +1947,7 @@ async fn run_loop(
                     message,
                     retryable,
                     retry_after_ms,
+                    http_status,
                     emitted_output,
                     partial,
                 } => {
@@ -1955,6 +1958,7 @@ async fn run_loop(
                         message,
                         retryable,
                         retry_after_ms,
+                        http_status,
                         emitted_output,
                         partial,
                     }
@@ -1982,6 +1986,7 @@ async fn run_loop(
                             message,
                             retryable: true,
                             retry_after_ms: None,
+                            http_status: None,
                             emitted_output: false,
                             partial: None,
                         }
@@ -2017,6 +2022,7 @@ async fn run_loop(
                     message,
                     retryable,
                     retry_after_ms,
+                    http_status,
                     emitted_output,
                     partial,
                 } => {
@@ -2058,7 +2064,18 @@ async fn run_loop(
                     // twice. Context overflow keeps its own path above: retrying the same
                     // oversized request would only fail again.
                     let transport_failure = !overflow && is_transport_failure_message(&message);
-                    let retryable = !overflow && (retryable || transport_failure);
+                    let status_retry_limit = http_status.and_then(|status| {
+                        provider_status_retry_limit(
+                            models_cfg.providers.get(&model.provider),
+                            status,
+                            retry_policy.enabled,
+                        )
+                    });
+                    let retryable = !overflow
+                        && (retryable || transport_failure || status_retry_limit.is_some());
+                    let max_attempts = status_retry_limit
+                        .map(|retries| retries.saturating_add(1))
+                        .unwrap_or(max_attempts);
                     let can_replay_partial =
                         transport_failure && channel.replaces_partial_on_retry();
                     if retryable
@@ -3089,6 +3106,7 @@ enum StreamCollectOutcome {
         message: String,
         retryable: bool,
         retry_after_ms: Option<u64>,
+        http_status: Option<u16>,
         /// True once any TextDelta/ThinkingDelta/ToolCallStart/ToolCallArgsDelta reached the
         /// channel. Ordinary errors must surface once output exists; a transport failure may still
         /// retry, but only when the sink can replace the partial (see `replaces_partial_on_retry`).
@@ -3888,6 +3906,7 @@ async fn collect_stream_events(
                     },
                     retryable: true,
                     retry_after_ms: None,
+                    http_status: None,
                     emitted_output: emitted_visible_output,
                     partial: Some(finalize_assistant_msg(
                         model,
@@ -4064,6 +4083,7 @@ async fn collect_stream_events(
                                 .to_string(),
                         retryable: true,
                         retry_after_ms: None,
+                        http_status: None,
                         emitted_output: emitted_visible_output,
                         partial: Some(finalize_assistant_msg(
                             model,
@@ -4088,6 +4108,31 @@ async fn collect_stream_events(
                     message,
                     retryable,
                     retry_after_ms,
+                    http_status: None,
+                    emitted_output: emitted_visible_output,
+                    partial: Some(finalize_assistant_msg(
+                        model,
+                        blocks,
+                        max_idx,
+                        Some(u),
+                        StopReason::Error,
+                    )),
+                };
+            }
+            LlmStreamEvent::HttpError {
+                message,
+                retryable,
+                retry_after_ms,
+                status,
+            } => {
+                let mut u = usage.take().unwrap_or_default();
+                u.duration_ms = Some(stream_started.elapsed().as_millis() as u64);
+                u.ttft_ms = first_token_ms;
+                return StreamCollectOutcome::Error {
+                    message,
+                    retryable,
+                    retry_after_ms,
+                    http_status: Some(status),
                     emitted_output: emitted_visible_output,
                     partial: Some(finalize_assistant_msg(
                         model,
@@ -4122,6 +4167,7 @@ async fn collect_stream_events(
             message: "Model stream ended before completion".to_string(),
             retryable: true,
             retry_after_ms: None,
+            http_status: None,
             emitted_output: emitted_visible_output,
             partial: Some(finalize_assistant_msg(
                 model,
