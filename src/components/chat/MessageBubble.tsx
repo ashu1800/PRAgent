@@ -227,7 +227,7 @@ const FoldableUserBubble: React.FC<{
         <div
           ref={bubbleRef}
           data-user-bubble
-          className={`max-w-[85%] rounded-[var(--ui-radius-user-bubble)] bg-user-bubble text-[14px] leading-[22px] text-tx-primary flex flex-col ${
+          className={`max-w-[85%] rounded-[var(--ui-radius-user-bubble)] bg-user-bubble text-[length:var(--dsw-font-size-base)] leading-[calc(var(--dsw-font-size-base)+8px)] text-tx-primary flex flex-col ${
             isImageOnly ? "p-2 gap-2" : "px-3.5 py-2.5 gap-2.5"
           } ${folded ? "dsh-message-fold-collapsed" : preFoldClamp ? "max-h-[360px] overflow-hidden" : ""}`}
         >
@@ -900,7 +900,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
     const textNodes = userGroups.map((group) => renderTextGroup(group));
 
     return (
-      <div className="group my-4 flex flex-col items-end">
+      <div className="group mt-4 mb-1 flex flex-col items-end">
         {label && (
           <span className="mb-1 inline-flex items-center gap-1 rounded-full bg-accent-subtle px-2 py-0.5 text-[10px] text-accent">
             <Bookmark className="w-2.5 h-2.5" />
@@ -935,7 +935,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
                   });
                 }
               }}
-              className="w-full resize-y bg-transparent text-[14px] leading-[22px] text-tx-primary outline-none"
+              className="w-full resize-y bg-transparent text-[length:var(--dsw-font-size-base)] leading-[calc(var(--dsw-font-size-base)+8px)] text-tx-primary outline-none"
             />
             <div className="mt-2 flex items-center justify-end gap-2">
               <button

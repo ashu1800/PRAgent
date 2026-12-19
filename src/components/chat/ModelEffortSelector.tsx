@@ -34,7 +34,7 @@ function effortCenter(progress: number): string {
 }
 
 function effortToneClass(level: ThinkingLevel): string {
-  return level === "off" ? "text-tx-tertiary" : "text-accent-ink";
+  return level === "off" ? "text-tx-secondary" : "text-accent-ink";
 }
 
 export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
@@ -303,7 +303,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
   return (
     <div
       ref={rootRef}
-      className="relative min-w-0 max-w-[clamp(168px,43cqw,280px)] @max-[540px]:static"
+      className="relative flex min-w-0 max-w-[clamp(204px,43cqw,280px)] @max-[540px]:static"
       onMouseEnter={() => {
         if (suppressed) return;
         clearCloseTimer();
@@ -335,23 +335,23 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
             setEffortMode(false);
             setOpen(true);
           }}
-          className="pragent-composer-pill inline-flex h-7 max-w-full items-center gap-1.5 pl-2 pr-2.5 text-[12px] leading-4 cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+          className="pragent-composer-pill pragent-model-trigger inline-flex h-7 max-w-full items-center gap-1.5 pl-2 pr-2.5 text-[12px] leading-4 cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
           aria-haspopup="menu"
           aria-expanded={open}
         >
           {selected && <ProviderIcon model={selected} size={14} />}
           <span
             className={`min-w-0 max-w-[172px] truncate font-medium ${
-              selected || unlistedModelId ? "text-tx-primary" : "text-tx-tertiary"
+              selected || unlistedModelId ? "text-tx-primary" : "text-tx-secondary"
             }`}
           >
             {selected?.name ?? unlistedModelId ?? t("composer.noModel")}
           </span>
           {selected?.reasoning && activeThinking && (
             <span
-              className={`shrink-0 text-[11.5px] ${
+              className={`pragent-model-effort shrink-0 text-[11.5px] ${
                 activeThinking.value === "off"
-                  ? "font-medium text-tx-muted"
+                  ? "font-medium text-tx-secondary"
                   : "font-semibold text-accent-ink"
               }`}
             >
@@ -381,7 +381,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
           </div>
 
           {models.length === 0 ? (
-            <div className="px-2.5 py-8 text-center text-[12px] text-tx-tertiary">
+            <div className="px-2.5 py-8 text-center text-[12px] text-tx-secondary">
               {t("composer.noModelsHint")}
             </div>
           ) : (
@@ -417,7 +417,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                     <ProviderIcon model={model} size={16} />
 
                     <div className={`min-w-0 items-center gap-x-2 ${
-                      hasMultipleProviders ? "grid grid-cols-[minmax(0,1fr)_auto] gap-y-[2px]" : "flex"
+                      hasMultipleProviders ? "grid grid-cols-[minmax(0,1fr)_auto] gap-y-[2px]" : "pragent-model-summary flex"
                     }`}>
                       <span className={`truncate text-[13px] leading-[18px] text-tx-primary ${
                         isSelectedModel ? "font-semibold" : "font-medium"
@@ -436,7 +436,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                       )}
 
                       {hasMultipleProviders ? (
-                        <span className="col-span-2 flex min-w-0 items-baseline gap-1 text-[11.5px] leading-[16px] text-tx-tertiary tabular-nums">
+                        <span className="col-span-2 flex min-w-0 items-baseline gap-1 text-[11.5px] leading-[16px] text-tx-secondary tabular-nums">
                           <span className="truncate">{providerName}</span>
                           <span className="shrink-0">· {contextLabel}</span>
                         </span>

@@ -553,9 +553,9 @@ export const ActivityRail = memo(function ActivityRail({ sessionId, running }: {
             id={dialogId}
             tabIndex={-1}
             aria-label={`${kind(active)}: ${active.name}`}
-            className="pragent-animate-popover pointer-events-auto max-h-full shrink-0 overflow-y-auto overscroll-contain rounded-[calc(var(--ui-radius-popover)+4px)] border-[0.5px] border-bd-strong bg-elevated p-3 text-xs text-tx-primary outline-none dsw-shadow-popover"
+            className="pragent-activity-detail pragent-animate-popover pointer-events-auto max-h-full shrink-0 overflow-y-auto overscroll-contain rounded-[var(--ui-radius-popover)] border border-bd-strong bg-elevated p-[12px] text-[12px] text-tx-primary outline-none dsw-shadow-popover"
           >
-            <div className="flex items-center gap-1.5 text-[11px] text-tx-secondary">
+            <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-tx-secondary">
               <span
                 data-kind={sub ? "subagent" : "process"}
                 className="pragent-activity-kind-pill"
@@ -568,7 +568,7 @@ export const ActivityRail = memo(function ActivityRail({ sessionId, running }: {
                 <span>{kind(active)}</span>
               </span>
               <span
-                className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-1.5 py-[1px] text-[10px] font-medium leading-4 ${
+                className={`inline-flex min-h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-1.5 py-[1px] text-[11px] font-medium leading-4 ${
                   active.status === "running"
                     ? "bg-success-bg text-success"
                     : "bg-warning-bg text-warning"
@@ -580,20 +580,20 @@ export const ActivityRail = memo(function ActivityRail({ sessionId, running }: {
               <LiveElapsedDuration
                 startedAt={active.startedAt}
                 active
-                className="pragent-composer-chip ml-auto shrink-0"
+                className="ml-auto shrink-0 font-mono text-[11.5px] tabular-nums"
               />
               <button
                 type="button"
                 aria-label={t("chat.dismiss")}
                 onClick={close}
-                className="-mr-1 grid size-6 shrink-0 cursor-pointer place-items-center rounded-full text-tx-tertiary transition-colors hover:bg-hover hover:text-tx-primary focus-visible:outline-accent"
+                className="pragent-dismiss -mr-1"
               >
                 <X className="size-3.5" aria-hidden="true" />
               </button>
             </div>
-            <div className={`mt-2 whitespace-pre-wrap wrap-anywhere text-[12px] leading-snug ${sub ? "font-semibold" : "font-mono"}`}>{active.name}</div>
+            <div className={`mt-2 whitespace-pre-wrap wrap-anywhere text-[13px] leading-[19px] ${sub ? "font-semibold" : "font-mono"}`}>{active.name}</div>
             {sub && sub.label !== sub.name && <p className="mt-1 wrap-anywhere text-[11px] text-tx-secondary">{sub.label}</p>}
-            <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-tx-secondary empty:hidden">
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[12px] text-tx-secondary empty:hidden">
               {active.detail && <span className="wrap-anywhere">{active.detail}</span>}
               {sub && (
                 <button
@@ -603,7 +603,7 @@ export const ActivityRail = memo(function ActivityRail({ sessionId, running }: {
                     close();
                     openInspector(sub.rootSessionId, sub.childId);
                   }}
-                  className="pragent-composer-pill inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 px-2.5 text-[11px] font-medium focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+                  className="pragent-composer-pill inline-flex h-[28px] shrink-0 cursor-pointer items-center gap-1 px-2.5 text-[12px] font-medium"
                 >
                   {t("tool.subagent.inspect")}
                   <ArrowUpRight className="size-3" aria-hidden="true" />

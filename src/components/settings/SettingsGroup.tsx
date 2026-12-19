@@ -28,9 +28,9 @@ export const SettingsGroup: React.FC<{
   }, [forceOpen]);
 
   return (
-    <section className="space-y-[8px]">
+    <section className="space-y-[10px]">
       <div className="flex items-center gap-3">
-        <h2 className="min-w-0 flex-1 text-[14.5px] font-semibold leading-[22px] text-tx-primary">
+        <h2 className="min-w-0 flex-1 text-[15px] font-semibold leading-[22px] text-tx-primary">
           {collapsible ? (
             <button
               type="button"

@@ -508,13 +508,15 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = ({ visibl
     <div
       role="status"
       aria-live="polite"
-      className="pointer-events-auto inline-flex max-w-full items-center gap-2.5 rounded-[var(--ui-radius-composer)] border-[0.5px] border-bd-subtle/80 bg-elevated px-3 py-1 text-[11.5px] text-tx-secondary"
+      aria-atomic="false"
+      title={displayPhrase}
+      className="pragent-live-status pointer-events-auto inline-flex max-w-full items-center gap-2.5 rounded-[var(--ui-radius-composer)] border bg-elevated px-3 py-1 text-[11.5px] text-tx-secondary"
     >
       <div className="flex min-w-0 items-center gap-2">
         <PaletteWaitLoader palettePreset={palettePreset} />
         <span className="truncate font-medium text-tx-primary">
           <TextShimmer active={phraseSettled} shimmerText={displayPhrase}>
-            <SwappingText text={displayPhrase} />
+            <SwappingText text={displayPhrase} className="pragent-live-phrase" />
           </TextShimmer>
         </span>
         {liveFileTool && (
@@ -525,13 +527,13 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = ({ visibl
           />
         )}
         {isOvertime && (
-          <span className="inline-flex items-center rounded-full bg-warning-bg px-2 py-0 text-[10.5px] font-medium text-warning shrink-0">
+          <span className="pragent-live-overtime shrink-0 rounded-full bg-warning-bg px-2 text-[10.5px] font-medium text-warning">
             {t("chat.wait.overtime")}
           </span>
         )}
       </div>
 
-      <span className="font-mono text-[11.5px] text-tx-muted tabular-nums shrink-0">
+      <span role="timer" className="shrink-0 border-l border-bd-strong pl-2.5 font-mono text-[11.5px] leading-4 tabular-nums">
         {formatWaitClock(elapsedMs)}
       </span>
     </div>

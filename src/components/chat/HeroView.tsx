@@ -292,6 +292,18 @@ export const HeroView: React.FC<HeroViewProps> = ({
   const sessions = useSessionStore((s) => s.sessions);
   const openSession = useSessionStore((s) => s.openSession);
   const [usageReport, setUsageReport] = useState<UsageStatsReport | null>(null);
+  const studioScrollRef = useRef<HTMLDivElement>(null);
+
+  // 统计卡片从并排变成上下排列时，浏览器不会重新滚动到已经聚焦的最近会话。
+  useEffect(() => {
+    const pane = studioScrollRef.current;
+    if (!pane) return;
+    const observer = new ResizeObserver(() => {
+      pane.querySelector("button:focus-visible")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    });
+    observer.observe(pane);
+    return () => observer.disconnect();
+  }, [homeLayout]);
 
   useEffect(() => {
     if (homeLayout !== "studio") return;
@@ -420,7 +432,7 @@ export const HeroView: React.FC<HeroViewProps> = ({
           else if (wsMenuOpen) setWsMenuStyle(null);
           else positionMenu();
         }}
-        className={`inline-flex min-w-0 items-center gap-[8px] min-h-[28px] px-2 rounded-[var(--ui-radius-pill)] text-[13px] font-medium text-tx-primary transition-colors cursor-pointer ${
+        className={`pragent-workspace-trigger inline-flex min-w-0 items-center gap-[8px] min-h-[28px] px-2 rounded-[var(--ui-radius-pill)] text-[13px] font-medium text-tx-primary transition-colors cursor-pointer ${
           wsMenuOpen ? "bg-hover" : "hover:bg-hover"
         }`}
       >
@@ -429,7 +441,7 @@ export const HeroView: React.FC<HeroViewProps> = ({
         ) : (
           <FolderClosed className="size-[15px] text-tx-secondary shrink-0" strokeWidth={1.65} />
         )}
-        <span className={wsName ? "truncate max-w-[320px]" : "text-tx-tertiary"}>
+        <span className={wsName ? "truncate max-w-[320px]" : "truncate text-tx-secondary"}>
           {wsName ?? t("hero.chooseWorkspace")}
         </span>
         {recentCwds.length > 0 && <ChevronDown className="size-[13px] text-tx-secondary shrink-0" />}
@@ -457,20 +469,20 @@ export const HeroView: React.FC<HeroViewProps> = ({
         <HomeRippleCanvas enabled={homeRipple} />
         {dragOverlay}
 
-        <div className="relative z-10 flex flex-1 flex-col overflow-y-auto px-6 py-8">
+        <div ref={studioScrollRef} className="relative z-10 flex flex-1 flex-col overflow-y-auto scroll-py-2 px-4 py-[clamp(16px,4vh,32px)]">
           <div className="my-auto mx-auto flex w-full max-w-[var(--dsh-composer-card-max-width)] flex-col gap-5">
             <div className="space-y-1.5">
               <div className="flex min-w-0 items-center gap-2 text-[13px] text-tx-secondary">
                 <BrandLogo variant="glyph" size={20} className="text-accent" />
                 {workspaceTriggerButton}
                 {worktreeBranch && !worktreeUnavailable && (
-                  <span className="font-mono text-[11px] text-tx-muted">
+                  <span className="truncate font-mono text-[11px] text-tx-secondary" title={worktreeBranch}>
                     · {worktreeBranch}
                   </span>
                 )}
               </div>
               <h1
-                className="text-[28px] leading-[36px] font-medium tracking-tight text-tx-primary"
+                className="text-balance text-[clamp(21px,3vw,28px)] leading-tight font-medium tracking-tight text-tx-primary"
                 style={{ fontFamily: "var(--ui-font-prose)" }}
               >
                 {greeting}
@@ -481,15 +493,15 @@ export const HeroView: React.FC<HeroViewProps> = ({
             {worktreeNotice}
 
             {/* 2-column Studio overview cards */}
-            <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,370px),1fr))] gap-4">
+            <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,306px),1fr))] gap-4">
               {/* Activity Heatmap Card */}
-              <div className="pragent-hero-card flex flex-col justify-between rounded-[var(--ui-radius-card)] border-[0.5px] border-[var(--ui-border-card)] bg-[var(--ui-bg-card)]/90 p-4 backdrop-blur-xs dsw-shadow-card">
-                <div className="flex items-center justify-between text-[12px] mb-3">
+              <div className="pragent-hero-card @container flex min-w-0 flex-col justify-between">
+                <div className="mb-3 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 text-[13px]">
                   <span className="font-medium text-tx-primary">
                     {t("hero.recentActivity")}
                   </span>
                   {usageReport && (
-                    <span className="font-mono text-[11px] text-tx-tertiary tabular-nums">
+                    <span className="font-mono text-[11px] text-tx-secondary tabular-nums">
                       {formatUsageTokens(usageReport.totalTokens, locale)} ·{" "}
                       {formatUsd(usageReport.totalCostUsd)}
                     </span>
@@ -497,15 +509,15 @@ export const HeroView: React.FC<HeroViewProps> = ({
                 </div>
                 {heatmap ? (
                   <>
-                    <div className="flex justify-between gap-[3px] overflow-x-auto pb-1">
+                    <div className="pragent-heatmap flex justify-between">
                       {heatmap.weeks.map((week, wIdx) => (
-                        <div key={wIdx} className="flex flex-col gap-[3px] shrink-0">
+                        <div key={wIdx} className="flex min-w-0 max-w-[14px] flex-1 flex-col">
                           {week.map((cell) => (
                             <span
                               key={cell.date}
                               data-level={cell.level}
                               title={`${cell.date}: ${formatUsageTokens(cell.tokens, locale)}`}
-                              className={`pragent-heatmap-cell h-[10px] w-[10px] rounded-[2px] ${
+                              className={`pragent-heatmap-cell aspect-square w-full rounded-[2px] ${
                                 HEATMAP_CELL_COLORS[cell.level] ?? HEATMAP_CELL_COLORS[0]
                               }`}
                             />
@@ -513,44 +525,44 @@ export const HeroView: React.FC<HeroViewProps> = ({
                         </div>
                       ))}
                     </div>
-                    <div className="mt-3 flex items-center justify-between text-[10.5px] text-tx-muted">
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-1 text-[11px] text-tx-secondary">
                       <span className="tabular-nums">{t("hero.activeDays", { count: activeDaysCount })}</span>
                       <div className="flex items-center gap-1">
                         <span>{t("hero.less")}</span>
                         {HEATMAP_CELL_COLORS.map((cls, idx) => (
-                          <span key={idx} className={`h-2 w-2 rounded-[2px] ${cls}`} />
+                          <span key={idx} data-level={idx} className={`pragent-heatmap-cell size-[8px] rounded-[2px] ${cls}`} />
                         ))}
                         <span>{t("hero.more")}</span>
                       </div>
                     </div>
                   </>
                 ) : (
-                  <div className="flex h-[96px] items-center justify-center text-[12px] text-tx-muted">
+                  <div className="flex h-[96px] items-center justify-center text-[12px] text-tx-secondary">
                     {t("hero.noLocalUsage")}
                   </div>
                 )}
               </div>
 
               {/* Model Breakdown Card */}
-              <div className="pragent-hero-card flex flex-col rounded-[var(--ui-radius-card)] border-[0.5px] border-[var(--ui-border-card)] bg-[var(--ui-bg-card)]/90 p-4 backdrop-blur-xs dsw-shadow-card">
-                <div className="flex items-center justify-between text-[12px] mb-3">
+              <div className="pragent-hero-card flex min-w-0 flex-col">
+                <div className="mb-3 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 text-[13px]">
                   <span className="inline-flex items-center gap-1.5 font-medium text-tx-primary">
                     <Sparkles className="h-3.5 w-3.5 text-accent" />
                     <span>{t("hero.topModels")}</span>
                   </span>
                   {usageReport && (
-                    <span className="text-[11px] text-tx-muted tabular-nums">
+                    <span className="text-[11px] text-tx-secondary tabular-nums">
                       {t("hero.sessionCount", { count: usageReport.totalSessions })}
                     </span>
                   )}
                 </div>
                 {topModels.length > 0 ? (
                   <div className="flex flex-1 flex-col justify-between gap-3">
-                    <div className="flex h-2 w-full overflow-hidden rounded-full bg-[color-mix(in_srgb,var(--ui-text-primary)_6%,transparent)]">
+                    <div className="pragent-model-bar flex h-[8px] w-full overflow-hidden rounded-full bg-[color-mix(in_srgb,var(--ui-text-primary)_6%,transparent)]">
                       {topModels.map((series) => (
                         <div
                           key={series.key}
-                          className="h-full first:rounded-l-full last:rounded-r-full transition-all"
+                          className="h-full first:rounded-l-full last:rounded-r-full"
                           style={{
                             width: `${Math.max(1.5, series.sharePct)}%`,
                             backgroundColor: series.color,
@@ -568,13 +580,13 @@ export const HeroView: React.FC<HeroViewProps> = ({
                               className="h-2 w-2 shrink-0 rounded-full"
                               style={{ backgroundColor: series.color }}
                             />
-                            <span className="truncate font-mono text-[11px] text-tx-secondary">{series.label}</span>
+                            <span className="truncate font-mono text-[11.5px] text-tx-secondary" title={series.label}>{series.label}</span>
                           </span>
                           <span className="flex shrink-0 items-center gap-2 font-mono tabular-nums">
-                            <span className="text-[10.5px] text-tx-muted">
+                            <span className="text-[11px] text-tx-secondary">
                               {series.sharePct >= 1 ? `${series.sharePct.toFixed(0)}%` : "<1%"}
                             </span>
-                            <span className="text-tx-primary">
+                            <span className="min-w-[8ch] text-right text-tx-primary">
                               {formatUsageTokens(series.totalTokens, locale)}
                             </span>
                           </span>
@@ -583,7 +595,7 @@ export const HeroView: React.FC<HeroViewProps> = ({
                     </div>
                   </div>
                 ) : (
-                  <div className="flex h-[96px] items-center justify-center text-[12px] text-tx-muted">
+                  <div className="flex h-[96px] items-center justify-center text-[12px] text-tx-secondary">
                     {t("hero.noModelUsage")}
                   </div>
                 )}
@@ -603,18 +615,18 @@ export const HeroView: React.FC<HeroViewProps> = ({
                         key={sess.sessionPath}
                         type="button"
                         onClick={() => void openSession(sess.sessionPath)}
-                        className="flex min-w-0 flex-col gap-0.5 rounded-xl border-[0.5px] border-bd-subtle bg-surface/60 px-3 py-2.5 text-left transition-colors hover:border-bd-strong hover:bg-hover cursor-pointer"
+                        className="pragent-hero-card flex min-w-0 flex-col gap-1 px-3 py-2.5 text-left cursor-pointer"
                       >
-                        <div className="flex w-full items-center gap-1.5 min-w-0">
-                          <MessageSquare className="h-3 w-3 shrink-0 text-tx-muted" aria-hidden="true" />
-                          <span className="truncate text-[12px] font-medium text-tx-primary">
+                        <div className="flex w-full items-center gap-[6px] min-w-0">
+                          <MessageSquare className="size-[14px] shrink-0 text-tx-secondary" aria-hidden="true" />
+                          <span className="truncate text-[13px] font-medium text-tx-primary">
                             <UserFileReferenceText
                               text={sess.name || sess.previewText || t("header.untitledSession")}
                               onOpenFile={null}
                             />
                           </span>
                         </div>
-                        <span className="w-full truncate font-mono text-[11px] text-tx-secondary pl-[18px]">
+                        <span className="w-full truncate font-mono text-[11px] text-tx-secondary pl-[20px]">
                           {base}
                         </span>
                       </button>
@@ -661,19 +673,19 @@ export const HeroView: React.FC<HeroViewProps> = ({
   return (
     <div
       {...dropZoneHandlers}
-      className="ui-hero-grid relative flex flex-1 min-h-0 min-w-0 flex-col items-center justify-center px-4 sm:px-6 pb-10"
+      className="ui-hero-grid pragent-classic-home relative flex flex-1 min-h-0 min-w-0 flex-col items-center overflow-y-auto px-4 sm:px-6"
     >
       <div aria-hidden="true" className="ui-hero-aura pointer-events-none absolute inset-0" />
       <HomeRippleCanvas enabled={homeRipple} />
       {dragOverlay}
 
-      <div className="relative z-10 w-full max-w-[var(--dsh-composer-card-max-width)] min-w-0 flex flex-col gap-3">
+      <div className="relative z-10 my-auto w-full max-w-[var(--dsh-composer-card-max-width)] min-w-0 shrink-0 flex flex-col gap-3">
         {/* Centered Headline + Responsive Logo */}
-        <h1 className="flex flex-wrap items-center justify-center gap-3 text-center text-[clamp(24px,2.4vw,34px)] leading-tight font-medium text-tx-primary mb-4">
+        <h1 className="flex items-center justify-center gap-[0.4em] text-balance text-center text-[clamp(22px,2.4vw,34px)] leading-tight font-medium text-tx-primary mb-4">
           <BrandLogo
             variant="glyph"
             size={36}
-            className="text-tx-primary transition-transform duration-200 motion-safe:hover:-rotate-6"
+            className="size-[1.15em] shrink-0 text-tx-primary"
           />
           <span style={{ fontFamily: "var(--ui-font-prose)" }}>{t("hero.headline")}</span>
         </h1>

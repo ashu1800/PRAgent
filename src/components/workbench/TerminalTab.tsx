@@ -278,7 +278,7 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
 
   if (!cwd) {
     return (
-      <div className="flex h-full items-center justify-center p-4 text-xs text-tx-muted">
+      <div className="pragent-wb-state h-full p-4">
         {t("term.openWs")}
       </div>
     );
@@ -354,7 +354,7 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
                         else cancelRename();
                       }
                     }}
-                    className="h-[26px] min-w-0 w-[116px] rounded border border-bd-focus bg-canvas px-1 text-tx-primary outline-none"
+                    className="h-[26px] min-w-0 w-[116px] bg-canvas px-[6px] text-tx-primary"
                   />
                 </div>
               )}
@@ -422,7 +422,7 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
               <Eraser className="w-3.5 h-3.5" />
             </button>
           </Tooltip>
-          <div className="pragent-term-size ml-2 flex h-[28px] items-center rounded-lg border border-bd-subtle bg-surface font-mono text-[12px] text-tx-primary">
+          <div className="pragent-term-size ml-2 flex h-[28px] items-center border border-bd-strong bg-canvas font-mono text-[12px] text-tx-primary">
             <Tooltip content={t("term.fontDecrease")}>
               <button
                 type="button"
@@ -473,7 +473,7 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
               placeholder={t("term.searchPlaceholder")}
             />
             {searchText && (
-              <span role="status" className="shrink-0 font-mono tabular-nums text-tx-secondary">
+              <span role="status" className={matchCount > 0 ? "font-mono tabular-nums" : "text-tx-secondary"}>
                 {matchCount > 0 ? `${searchIndex + 1}/${matchCount}` : t("term.searchNoMatch")}
               </span>
             )}

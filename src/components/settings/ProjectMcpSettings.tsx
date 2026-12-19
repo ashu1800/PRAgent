@@ -53,23 +53,23 @@ export function ProjectMcpSettings({ cwd }: { cwd: string }) {
     ? status.approved ? "approved" : status.hasApproval ? "changed" : "pending"
     : status?.status;
   return (
-    <section aria-labelledby="project-mcp-heading" className="space-y-3 rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)] p-4">
+    <section aria-labelledby="project-mcp-heading" className="pragent-extension-page pragent-extension-card space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 id="project-mcp-heading" className="font-medium text-tx-primary">{t("mcp.project.title")}</h3>
+        <h3 id="project-mcp-heading" className="text-[15px] font-semibold text-tx-primary">{t("mcp.project.title")}</h3>
         <button type="button" className={buttonClass} disabled={busy || (!status && !error)} onClick={reload}>{t("mcp.project.refresh")}</button>
       </div>
       {!status && !error && <p role="status" className="text-xs text-tx-secondary">{t("mcp.project.loading")}</p>}
       {error && <p role="alert" className="break-words text-xs text-danger">{error}</p>}
       {status && stateLabel && (
         <>
-          <div className="space-y-1 text-xs">
-            <p role="status" className="font-medium text-tx-primary">{t(`mcp.project.${stateLabel}`)}</p>
+          <div className="space-y-1 text-[12px]">
+            <p role="status" className={`font-medium ${status.approved ? "text-success" : status.status === "review" ? "text-warning" : "text-tx-secondary"}`}>{t(`mcp.project.${stateLabel}`)}</p>
             <p className="break-all font-mono text-tx-secondary" title={status.path}>{status.path}</p>
           </div>
           {status.servers.length > 0 && (
             <ul className="divide-y divide-bd-subtle rounded-lg border border-bd-subtle bg-canvas px-3">
               {status.servers.map((server) => (
-                <li key={server.id} className="space-y-1 py-2 text-xs">
+                <li key={server.id} className="space-y-1 py-2.5 text-[12px]">
                   <div className="flex flex-wrap gap-x-2 gap-y-1">
                     <span className="break-all font-medium text-tx-primary">{server.id}</span>
                     <span className={server.conflicts ? "text-warning" : "text-tx-secondary"}>{t(server.conflicts ? "mcp.project.conflict" : server.allowResources ? "mcp.project.toolsAndResources" : "mcp.project.toolsOnly")}</span>

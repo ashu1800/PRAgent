@@ -77,15 +77,15 @@ export const GoalBanner: React.FC<GoalBannerProps> = ({ attached = false }) => {
         }
       >
         <div className="flex items-center gap-2 min-w-0">
-          <Target className="w-3.5 h-3.5 text-accent shrink-0" />
-          <span className="font-medium text-accent shrink-0">{t("goal.pendingBadge")}</span>
-          <span className="truncate text-tx-primary">{draftGoalObjective}</span>
+          <Target className="size-3.5 shrink-0 text-accent-ink" />
+          <span className="shrink-0 font-medium text-accent-ink">{t("goal.pendingBadge")}</span>
+          <span className="truncate text-tx-primary" title={draftGoalObjective}>{draftGoalObjective}</span>
         </div>
         <Tooltip content={t("goal.clearBtn")}>
           <button
             type="button"
             onClick={() => void safeGoalAction("clear")}
-            className="p-1 rounded-lg text-tx-muted hover:bg-hover hover:text-tx-primary cursor-pointer"
+            className="p-1 rounded-lg text-tx-secondary hover:bg-hover-solid hover:text-tx-primary"
             aria-label={t("goal.clearBtn")}
           >
             <X className="w-3.5 h-3.5" />
@@ -172,9 +172,9 @@ export const GoalBanner: React.FC<GoalBannerProps> = ({ attached = false }) => {
           : "pragent-goal-card group/goal mb-2 rounded-[var(--ui-radius-composer)] border-[0.5px] border-bd-strong bg-elevated px-3 py-1.5 text-xs dsw-shadow-card"
       }
     >
-      <div className="flex min-w-0 items-center gap-2">
+      <div className="pragent-goal-row flex min-w-0 items-center gap-2">
         <Target
-          className={`size-3.5 shrink-0 ${stalled ? "text-tx-muted" : "text-accent"}`}
+          className={`size-3.5 shrink-0 ${stalled ? "text-warning" : "text-accent-ink"}`}
           strokeWidth={1.7}
           aria-hidden="true"
         />
@@ -201,12 +201,12 @@ export const GoalBanner: React.FC<GoalBannerProps> = ({ attached = false }) => {
                 setEditing(false);
               }
             }}
-            className="min-w-0 flex-1 rounded-md border border-bd-focus bg-canvas px-1.5 py-0.5 text-xs text-tx-primary focus:outline-none"
+            className="pragent-goal-objective min-w-0 flex-1 rounded-md border border-bd-focus bg-canvas px-1.5 py-0.5 text-xs text-tx-primary"
           />
         ) : (
           <span
             onDoubleClick={startEdit}
-            className="min-w-0 flex-1 truncate text-tx-secondary"
+            className="pragent-goal-objective min-w-0 flex-1 truncate text-tx-secondary"
             title={goal.objective}
           >
             {goal.objective}
@@ -215,7 +215,7 @@ export const GoalBanner: React.FC<GoalBannerProps> = ({ attached = false }) => {
 
         <span
           data-goal-elapsed="true"
-          className="shrink-0 whitespace-nowrap text-[11px] text-tx-muted tabular-nums"
+          className="shrink-0 whitespace-nowrap text-[11px] text-tx-secondary tabular-nums"
         >
           {elapsedLabel}
         </span>
@@ -225,7 +225,7 @@ export const GoalBanner: React.FC<GoalBannerProps> = ({ attached = false }) => {
             <button
               type="button"
               onClick={() => void safeGoalAction("clear")}
-              className="p-1 rounded-md text-tx-muted hover:bg-hover hover:text-danger cursor-pointer"
+              className="p-1 rounded-md text-tx-secondary hover:bg-hover-solid hover:text-danger"
               aria-label={t("goal.clearBtn")}
             >
               <Trash2 className="size-3.5" strokeWidth={1.6} />
@@ -236,7 +236,7 @@ export const GoalBanner: React.FC<GoalBannerProps> = ({ attached = false }) => {
               <button
                 type="button"
                 onClick={() => void handleResume()}
-                className="p-1 rounded-md text-tx-muted hover:bg-hover hover:text-tx-primary cursor-pointer"
+                className="p-1 rounded-md text-tx-secondary hover:bg-hover-solid hover:text-tx-primary"
                 aria-label={t("goal.resumeBtn")}
               >
                 <Play className="size-3.5" strokeWidth={1.7} />
@@ -247,7 +247,7 @@ export const GoalBanner: React.FC<GoalBannerProps> = ({ attached = false }) => {
               <button
                 type="button"
                 onClick={() => void safeGoalAction("pause")}
-                className="p-1 rounded-md text-tx-muted hover:bg-hover hover:text-tx-primary cursor-pointer"
+                className="p-1 rounded-md text-tx-secondary hover:bg-hover-solid hover:text-tx-primary"
                 aria-label={t("goal.pauseBtn")}
               >
                 <Pause className="size-3.5" strokeWidth={1.7} />
@@ -258,7 +258,7 @@ export const GoalBanner: React.FC<GoalBannerProps> = ({ attached = false }) => {
             <button
               type="button"
               onClick={startEdit}
-              className="p-1 rounded-md text-tx-muted hover:bg-hover hover:text-tx-primary cursor-pointer"
+              className="p-1 rounded-md text-tx-secondary hover:bg-hover-solid hover:text-tx-primary"
               aria-label={t("goal.editBtn")}
             >
               <Pencil className="size-3.5" strokeWidth={1.6} />
@@ -268,7 +268,7 @@ export const GoalBanner: React.FC<GoalBannerProps> = ({ attached = false }) => {
       </div>
 
       {actionError && (
-        <div role="alert" className="mt-1 text-[11px] text-danger">
+        <div role="alert" tabIndex={0} className="pragent-goal-error mt-1">
           {actionError}
         </div>
       )}

@@ -249,7 +249,7 @@ const MARKDOWN_COMPONENTS: Components = {
             </h2>
           ),
           h3: ({ children }) => (
-            <h3 className="text-[length:calc(var(--dsw-font-size-base)+4px)] leading-[calc(var(--dsw-font-size-base)+12px)] font-bold text-tx-primary mt-2.5 mb-1">
+            <h3 className="text-[length:calc(var(--dsw-font-size-base)+2px)] leading-[calc(var(--dsw-font-size-base)+12px)] font-bold text-tx-primary mt-2.5 mb-1">
               {children}
             </h3>
           ),
@@ -549,23 +549,14 @@ const TableScrollFrame: React.FC<{ children: React.ReactNode }> = ({ children })
 
   return (
     <div
-      className="group/tbl pragent-table-shell"
+      className="pragent-table-shell"
       data-scroll-left={edges.left ? "true" : undefined}
       data-scroll-right={edges.right ? "true" : undefined}
     >
-      <button
-        type="button"
-        onClick={handleCopyTsv}
-        title={copied ? t("table.copied") : t("table.copyTsv")}
-        aria-label={copied ? t("table.copied") : t("table.copyTsv")}
-        className="pragent-table-copy-btn absolute right-2 top-1.5 z-10 inline-flex items-center gap-1 rounded-md border border-bd-subtle bg-elevated/90 px-1.5 py-0.5 text-[10.5px] text-tx-secondary opacity-0 shadow-sm backdrop-blur-xs transition-opacity group-hover/tbl:opacity-100 focus-visible:opacity-100 hover:bg-hover hover:text-tx-primary cursor-pointer"
-      >
-        {copied ? <Check className="h-3 w-3 text-success" /> : <Copy className="h-3 w-3" />}
-        <span>{copied ? t("table.copied") : t("table.copyTsv")}</span>
-      </button>
       <div
         ref={scrollerRef}
         className="pragent-table-scroll"
+        tabIndex={edges.left || edges.right ? 0 : undefined}
         onScroll={(e) => {
           const el = e.currentTarget;
           const left = el.scrollLeft > 1;
@@ -573,6 +564,16 @@ const TableScrollFrame: React.FC<{ children: React.ReactNode }> = ({ children })
           setEdges((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
         }}
       >
+        <button
+          type="button"
+          onClick={handleCopyTsv}
+          title={copied ? t("table.copied") : t("table.copyTsv")}
+          aria-label={copied ? t("table.copied") : t("table.copyTsv")}
+          className="pragent-table-copy-btn inline-flex cursor-pointer items-center justify-center gap-1 border text-[11.5px] font-medium leading-4"
+        >
+          {copied ? <Check className="size-3.5 text-success" /> : <Copy className="size-3.5" />}
+          <span>{copied ? t("table.copied") : t("table.copyTsv")}</span>
+        </button>
         <table ref={tableRef} className="pragent-md-table">{children}</table>
       </div>
     </div>

@@ -294,7 +294,7 @@ export const FileTreeTab: React.FC = () => {
 
   if (!cwd) {
     return (
-      <div className="flex h-full items-center justify-center p-4 text-xs text-tx-muted">
+      <div className="pragent-wb-state h-full p-4">
         {t("files.openWs")}
       </div>
     );
@@ -365,7 +365,7 @@ export const FileTreeTab: React.FC = () => {
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-[8px] pt-1 pb-3">
           {filteredTree.length === 0 && filtering ? (
-            <div role="status" className="px-2 py-4 text-center text-[12px] text-tx-secondary">
+            <div role="status" className="pragent-wb-state px-2 py-4">
               {t("files.filterEmpty")}
             </div>
           ) : (
@@ -497,13 +497,13 @@ export const FileTreeTab: React.FC = () => {
             }}
           >
             {loadingPreview ? (
-              <div className="text-xs text-tx-muted">{t("files.loading")}</div>
+              <div role="status" className="pragent-wb-state pragent-wb-loading h-full">{t("files.loading")}</div>
             ) : navigationOpen && selectedFile.revision ? (
               <SourceNavigation key={fileKey} cwd={cwd} path={selectedFile.relPath} revision={selectedFile.revision}
                 content={content} initialLine={range?.start}
                 onOpen={({ path, line }) => { setNavigationKey(undefined); void openFilePreview(path, { start: line, end: line }); }} />
             ) : selectedFile.kind === "binary" ? (
-              <div className="text-xs text-tx-muted">
+              <div className="pragent-wb-state h-full">
                 {t("files.binary", { size: selectedFile.size })}
               </div>
             ) : range ? (
@@ -540,7 +540,7 @@ export const FileTreeTab: React.FC = () => {
         <div className="pragent-file-overview flex min-w-0 flex-1 overflow-y-auto bg-canvas px-8 py-5">
           <div className="m-auto w-full max-w-[404px] space-y-5">
             <div className="grid min-w-0 grid-cols-[44px_minmax(0,1fr)] items-center gap-x-3 gap-y-1">
-              <div className="row-span-2 inline-flex size-[44px] items-center justify-center rounded-xl border border-bd-subtle bg-surface text-accent-ink">
+              <div className="pragent-file-emblem row-span-2 inline-flex size-[44px] items-center justify-center border text-accent-ink">
                 <FolderTree className="size-[22px]" strokeWidth={1.65} aria-hidden="true" />
               </div>
               <div className="truncate text-[18px] font-semibold leading-[22px] text-tx-primary" title={workspaceName}>
@@ -553,24 +553,24 @@ export const FileTreeTab: React.FC = () => {
                 {t("files.overview.hint")}
               </p>
             </div>
-            <div className="grid grid-cols-3 divide-x divide-bd-subtle border-y border-bd-subtle py-4">
+            <div className="grid grid-cols-3 divide-x divide-bd-subtle border-y border-bd-subtle py-4 text-[12px] text-tx-secondary">
               <div className="px-3 text-center">
-                <div className="font-mono text-[15px] font-semibold tabular-nums text-tx-primary">
+                <div className="font-mono text-[17px] font-semibold tabular-nums text-tx-primary">
                   {topDirCount}
                 </div>
-                <div className="mt-0.5 text-[11px] text-tx-muted">{t("files.overview.dirs")}</div>
+                <div className="mt-1">{t("files.overview.dirs")}</div>
               </div>
               <div className="px-3 text-center">
-                <div className="font-mono text-[15px] font-semibold tabular-nums text-tx-primary">
+                <div className="font-mono text-[17px] font-semibold tabular-nums text-tx-primary">
                   {topFileCount}
                 </div>
-                <div className="mt-0.5 text-[11px] text-tx-muted">{t("files.overview.files")}</div>
+                <div className="mt-1">{t("files.overview.files")}</div>
               </div>
               <div className="px-3 text-center">
-                <div className={`font-mono text-[15px] font-semibold tabular-nums ${pendingChangeCount > 0 ? "text-accent-ink" : "text-tx-primary"}`}>
+                <div className={`font-mono text-[17px] font-semibold tabular-nums ${pendingChangeCount > 0 ? "text-accent-ink" : "text-tx-primary"}`}>
                   {pendingChangeCount}
                 </div>
-                <div className="mt-0.5 text-[11px] text-tx-muted">{t("files.overview.changes")}</div>
+                <div className="mt-1">{t("files.overview.changes")}</div>
               </div>
             </div>
             {pendingChangeCount > 0 && (
@@ -579,7 +579,7 @@ export const FileTreeTab: React.FC = () => {
                 onClick={() => setActiveMainView("changes")}
                 className="pragent-wb-action inline-flex items-center gap-1.5"
               >
-                <FileDiff className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+                <FileDiff className="size-[15px] text-accent-ink" aria-hidden="true" />
                 <span>{t("files.overview.openChanges")}</span>
               </button>
             )}
@@ -753,11 +753,11 @@ const TreeNodeRow: React.FC<{
           {node.isDir ? (
             <>
               {loading ? (
-                <RefreshCw aria-hidden="true" className="size-3 shrink-0 animate-spin text-tx-secondary" />
+                <RefreshCw aria-hidden="true" className="size-[12px] shrink-0 animate-spin text-accent-ink" />
               ) : open ? (
-                <ChevronDown className="w-3 h-3 shrink-0 text-tx-muted" />
+                <ChevronDown className="size-[12px] shrink-0 text-tx-secondary" />
               ) : (
-                <ChevronRight className="w-3 h-3 shrink-0 text-tx-muted" />
+                <ChevronRight className="size-[12px] shrink-0 text-tx-secondary" />
               )}
               {open ? (
                 <FolderOpen className="size-[16px] shrink-0 text-accent-ink" />
@@ -767,7 +767,7 @@ const TreeNodeRow: React.FC<{
             </>
           ) : (
             <>
-              <span className="w-3 shrink-0" />
+              <span className="w-[12px] shrink-0" />
               <FileTypeIcon filename={node.name} size={16} />
             </>
           )}

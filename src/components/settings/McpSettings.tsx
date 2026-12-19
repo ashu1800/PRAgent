@@ -159,7 +159,7 @@ function statusMeta(status: McpServerStatus) {
     case "error":
       return { icon: AlertCircle, className: "text-danger", dot: "bg-danger" };
     case "disabled":
-      return { icon: CircleSlash, className: "text-tx-muted", dot: "bg-tx-muted" };
+      return { icon: CircleSlash, className: "text-tx-secondary", dot: "bg-tx-muted" };
     default:
       return { icon: CircleSlash, className: "text-warning", dot: "bg-warning" };
   }
@@ -411,7 +411,7 @@ export const McpSettings: React.FC = () => {
   };
 
   return (
-    <div className="max-w-2xl space-y-6">
+    <div className="pragent-extension-page space-y-4">
       <SettingsPageHeader
         title={t("mcp.title")}
         actions={
@@ -443,15 +443,15 @@ export const McpSettings: React.FC = () => {
         }
       />
       {state && (
-        <span className="mt-1 block truncate font-mono text-[10px] text-tx-muted">
+        <span className="block font-mono text-[11.5px] leading-[18px] text-tx-secondary">
           {t("mcp.configPath")}: {state.configPath}
         </span>
       )}
 
       {error && (
-        <div role="alert" className="flex items-start justify-between gap-2 rounded-xl bg-danger-bg px-3 py-2 text-[11px] text-danger">
+        <div role="alert" className="pragent-extension-notice">
           <span className="break-words">{error}</span>
-          <button type="button" onClick={() => setError(null)} aria-label={t("chat.dismiss")} className="shrink-0">
+          <button type="button" onClick={() => setError(null)} aria-label={t("chat.dismiss")} className="pragent-dismiss">
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
@@ -460,10 +460,10 @@ export const McpSettings: React.FC = () => {
       {draft && (
         <form
           onSubmit={(event) => void save(event)}
-          className="space-y-3 rounded-2xl border border-bd-strong bg-surface p-3.5"
+          className="pragent-extension-card pragent-extension-editor space-y-3"
         >
           <div className="flex items-center justify-between">
-            <h4 className="text-[12px] font-semibold text-tx-primary">
+            <h4 className="text-[14px] font-semibold text-tx-primary">
               {editingId ? t("mcp.editTitle") : t("mcp.newTitle")}
             </h4>
             <button
@@ -475,13 +475,13 @@ export const McpSettings: React.FC = () => {
                 setDraftBaseline(null);
                 setEditingId(null);
               }}
-              className="rounded-lg p-1 text-tx-muted hover:bg-hover hover:text-tx-primary"
+              className="pragent-dismiss"
             >
               <X className="h-3.5 w-3.5" />
             </button>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="pragent-extension-fields grid gap-3">
             <label className="block text-[11px] text-tx-secondary">
               <span className="mb-1 block">{t("mcp.id")}</span>
               <input
@@ -526,7 +526,7 @@ export const McpSettings: React.FC = () => {
                   className="w-full resize-y rounded-lg border border-bd-subtle bg-canvas px-2.5 py-1.5 font-mono text-xs focus:border-bd-focus focus:outline-none"
                 />
               </label>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="pragent-extension-fields grid gap-3">
                 <label className="block text-[11px] text-tx-secondary">
                   <span className="mb-1 block">{t("mcp.env")}</span>
                   <textarea
@@ -575,14 +575,14 @@ export const McpSettings: React.FC = () => {
                 </label>
                 {draft.oauthEnabled && (
                   <>
-                    <p className="text-[12px] text-tx-muted">{t("mcp.oauthHelp")}</p>
+                    <p className="text-[12px] text-tx-secondary">{t("mcp.oauthHelp")}</p>
                     <label className="block space-y-1 text-[12px] text-tx-secondary">
                       <span className="block">{t("mcp.oauthClientMethod")}</span>
                       <Select value={draft.oauthMethod} ariaLabel={t("mcp.oauthClientMethod")} onChange={(value) => setDraft({ ...draft, oauthMethod: value as McpClientAuthMethod })} className={OAUTH_INPUT} optionClassName="font-mono">
                         {CLIENT_AUTH_METHODS.map((method) => <option key={method} value={method}>{method === "none" ? t("mcp.oauthPublicClient") : method}</option>)}
                       </Select>
                     </label>
-                    <div className="grid gap-2 sm:grid-cols-2">
+                    <div className="pragent-extension-fields grid gap-2">
                       <label className="space-y-1 text-[12px] text-tx-secondary">
                         <span className="block">{t(draft.oauthMethod === "none" ? "mcp.oauthClientId" : "mcp.oauthRequiredClientId")}</span>
                         <input value={draft.oauthClientId} onChange={(event) => setDraft({ ...draft, oauthClientId: event.target.value })} className="w-full rounded-lg border border-bd-subtle bg-canvas px-2.5 py-1.5 font-mono text-xs focus:border-bd-focus focus:outline-none" />
@@ -594,8 +594,8 @@ export const McpSettings: React.FC = () => {
                     </div>
                     {draft.oauthMethod !== "none" && (
                       <>
-                        <p className="text-[12px] text-tx-muted">{t("mcp.oauthPinsHelp")}</p>
-                        <div className="grid gap-2 sm:grid-cols-2">
+                        <p className="text-[12px] text-tx-secondary">{t("mcp.oauthPinsHelp")}</p>
+                        <div className="pragent-extension-fields grid gap-2">
                           <label className="min-w-0 space-y-1 text-[12px] text-tx-secondary">
                             <span className="block">{t("mcp.oauthIssuer")}</span>
                             <input value={draft.oauthIssuer} onChange={(event) => setDraft({ ...draft, oauthIssuer: event.currentTarget.value })} className={OAUTH_INPUT} />
@@ -625,14 +625,14 @@ export const McpSettings: React.FC = () => {
               <Checkbox checked={draft.allowResources} onChange={(allowResources) => setDraft({ ...draft, allowResources })} />
               {t("mcp.resources.enable")}
             </label>
-            <p className="text-[12px] text-tx-muted">{t("mcp.resources.enableHelp")}</p>
+            <p className="text-[12px] text-tx-secondary">{t("mcp.resources.enableHelp")}</p>
           </div>
           <div className="space-y-1">
             <label className="flex items-center gap-2 text-[12px] text-tx-primary">
               <Checkbox checked={draft.allowAppPreviews} onChange={(allowAppPreviews) => setDraft({ ...draft, allowAppPreviews })} />
               {t("mcp.apps.enable")}
             </label>
-            <p className="text-[12px] text-tx-muted">{t("mcp.apps.enableHelp")}</p>
+            <p className="text-[12px] text-tx-secondary">{t("mcp.apps.enableHelp")}</p>
           </div>
           <label className="block text-[12px] text-tx-secondary">
             <span className="mb-1 block">{t("mcp.defaultToolExposure")}</span>
@@ -644,7 +644,7 @@ export const McpSettings: React.FC = () => {
             >
               {EXPOSURES.map((mode) => <option key={mode} value={mode}>{t(`mcp.exposure.${mode}`)}</option>)}
             </Select>
-            <span className="mt-1 block text-tx-muted">{t("mcp.exposureHelp")}</span>
+            <span className="mt-1 block text-tx-secondary">{t("mcp.exposureHelp")}</span>
           </label>
 
           <div className="flex justify-end gap-2 border-t border-bd-subtle pt-3">
@@ -670,16 +670,16 @@ export const McpSettings: React.FC = () => {
       )}
 
       {loading ? (
-        <div className="py-10 text-center text-[11px] text-tx-muted">
+        <div role="status" aria-label={t("common.loading")} className="pragent-extension-empty">
           <RefreshCw className="mx-auto mb-2 h-4 w-4 animate-spin" />
         </div>
       ) : state && state.servers.length === 0 ? (
-        <div className="flex flex-col items-center justify-center rounded-2xl border-[0.5px] border-dashed border-bd-strong bg-surface/35 px-6 py-12 text-center">
-          <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-xl border-[0.5px] border-bd-subtle bg-surface text-tx-muted">
+        <div className="pragent-extension-empty">
+          <div className="pragent-extension-icon mb-3">
             <Plug className="h-4 w-4" strokeWidth={1.6} aria-hidden="true" />
           </div>
           <div className="text-[13px] font-medium text-tx-primary">{t("mcp.emptyTitle")}</div>
-          <p className="mt-1 max-w-[340px] text-[11.5px] leading-relaxed text-tx-muted">
+          <p className="mt-1 max-w-[340px] text-[12px] leading-relaxed text-tx-secondary">
             {t("mcp.emptySubtitle")}
           </p>
         </div>
@@ -702,32 +702,32 @@ export const McpSettings: React.FC = () => {
             return (
               <div
                 key={server.id}
-                className="rounded-2xl border border-bd-subtle bg-surface px-3.5 py-3"
+                className="pragent-extension-card"
               >
-                <div className="flex items-start gap-3">
-                  <div className={`mt-0.5 ${meta.className}`}>
-                    <Icon className="h-4 w-4" />
+                <div className="pragent-extension-row">
+                  <div className={`mt-0.5 shrink-0 ${meta.className}`}>
+                    <Icon className="size-[16px]" />
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span className="truncate text-[12px] font-semibold text-tx-primary">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <span className="text-[14px] font-semibold leading-5 text-tx-primary">
                         {server.id}
                       </span>
-                      <span className="rounded-full border border-bd-subtle bg-canvas px-1.5 py-px font-mono text-[9px] text-tx-muted">
+                      <span className="pragent-extension-tag font-mono">
                         {server.transport}
                       </span>
-                      <span className={`text-[10px] ${meta.className}`}>
+                      <span className={`text-[12px] font-medium ${meta.className}`}>
                         {statusLabel}
                       </span>
                     </div>
-                    <div className="mt-1 truncate font-mono text-[10px] text-tx-muted">
+                    <div className="mt-1 font-mono text-[11.5px] leading-[18px] text-tx-secondary">
                       {server.command || server.url || "—"}
                     </div>
                     {server.error && (
-                      <div className="mt-1 break-words text-[10px] text-danger">{server.error}</div>
+                      <div className="mt-1 text-[12px] text-danger">{server.error}</div>
                     )}
                   </div>
-                  <div className="flex shrink-0 items-center gap-1">
+                  <div className="pragent-extension-actions">
                     <Tooltip content={t("mcp.reconnect")} wrapperClassName="inline-flex">
                       <button
                         type="button"
@@ -774,7 +774,7 @@ export const McpSettings: React.FC = () => {
                 </div>
                 {server.oauthStatus && (
                   <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-bd-subtle pt-2 text-[12px]">
-                    <span className="text-tx-muted" role="status">
+                    <span className="text-tx-secondary" role="status">
                       {authorizingId === server.id ? t("mcp.oauthWaiting") : server.oauthStatus === "signedIn" ? t("mcp.oauthSignedIn") : t("mcp.oauthPrompt")}
                     </span>
                     {server.oauthStatus === "signedIn" ? (
@@ -791,7 +791,7 @@ export const McpSettings: React.FC = () => {
                 {server.oauthClientSecretConfigured !== undefined && (
                   <div className="mt-2 space-y-2 border-t border-bd-subtle pt-2 text-[12px]">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-tx-muted" role="status">{t(server.oauthClientSecretConfigured ? "mcp.oauthClientSecretSaved" : "mcp.oauthClientSecretMissing")}</span>
+                      <span className="text-tx-secondary" role="status">{t(server.oauthClientSecretConfigured ? "mcp.oauthClientSecretSaved" : "mcp.oauthClientSecretMissing")}</span>
                       {secretId !== server.id && <button type="button" className={OAUTH_BUTTON} disabled={!server.oauthClientRevision || busyId !== null || draft !== null} onClick={() => setSecretId(server.id)}>{t("mcp.oauthEditClientSecret")}</button>}
                       {server.oauthClientSecretConfigured && <button type="button" className={OAUTH_BUTTON} disabled={!server.oauthClientRevision || busyId !== null || draft !== null} onClick={() => void changeClientSecret(server, null)}>{t("mcp.oauthClearClientSecret")}</button>}
                     </div>
@@ -818,11 +818,11 @@ export const McpSettings: React.FC = () => {
                 )}
                 {state && server.tools.length > 0 && (
                   <details className="mt-2 border-t border-bd-subtle pt-2">
-                    <summary className="cursor-pointer rounded text-[12px] text-tx-secondary focus-visible:ring-2 focus-visible:ring-accent">
+                    <summary tabIndex={0} className="cursor-pointer text-[12px]">
                       {t("mcp.toolsCount", { count: server.tools.length })}
                     </summary>
-                    <p className="my-2 text-[12px] text-tx-muted">{t("mcp.exposureHelp")}</p>
-                    <ul className="max-h-72 divide-y divide-bd-subtle overflow-y-auto">
+                    <p className="my-2 text-[12px] text-tx-secondary">{t("mcp.exposureHelp")}</p>
+                    <ul className="pragent-extension-scroll max-h-72 divide-y divide-bd-subtle overflow-y-auto">
                       {server.tools.map((tool) => (
                         <li key={tool.name} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-2">
                           <span className="min-w-0 flex-1 basis-36 break-all font-mono text-[12px] text-tx-primary" title={tool.description}>
@@ -849,7 +849,7 @@ export const McpSettings: React.FC = () => {
                   server.supportsResources || (server.status !== "running" && server.oauthStatus !== "required") ? (
                     <McpResourcesPanel serverId={server.id} disabled={busyId !== null || draft !== null} />
                   ) : server.status === "running" ? (
-                    <p className="mt-2 border-t border-bd-subtle pt-2 text-[12px] text-tx-muted">{t("mcp.resources.unsupported")}</p>
+                    <p className="mt-2 border-t border-bd-subtle pt-2 text-[12px] text-tx-secondary">{t("mcp.resources.unsupported")}</p>
                   ) : null
                 )}
                 {state.config.mcpServers[server.id]?.allowAppPreviews && server.supportsResources && previewTools.length > 0 && editingId !== server.id && (
@@ -862,7 +862,7 @@ export const McpSettings: React.FC = () => {
       )}
 
       {state && state.servers.length > 0 && (
-        <div className="flex items-center gap-2 text-[10px] text-tx-muted">
+        <div className="flex items-center gap-2 text-[11.5px] text-tx-secondary">
           <Plug className="h-3.5 w-3.5" />
           <span>stdio + Streamable HTTP</span>
         </div>

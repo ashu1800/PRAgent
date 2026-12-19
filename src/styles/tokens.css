@@ -1121,6 +1121,7 @@
 [data-palette="deepseek"] {
   --ui-font-prose: var(--ui-font-sans);
   --ui-radius: 6px;
+  --ui-radius-hero-composer: 12px;
   --ui-radius-user-bubble: 14px;
   --ui-radius-card: 6px;
   --ui-radius-dialog: 10px;
@@ -1148,6 +1149,7 @@
   --ui-font-prose: var(--ui-font-sans);
   --ui-radius: 10px;
   --ui-radius-composer: 14px;
+  --ui-radius-hero-composer: 18px;
   --ui-radius-user-bubble: 18px;
   --ui-radius-card: 12px;
   --ui-radius-dialog: 16px;
@@ -1174,6 +1176,7 @@
 [data-palette="forest"] {
   --ui-font-prose: var(--ui-font-serif);
   --ui-radius: 9px;
+  --ui-radius-composer: 13px;
   --ui-radius-user-bubble: 18px;
   --ui-radius-card: 10px;
   --ui-radius-dialog: 14px;
@@ -1200,6 +1203,7 @@
 [data-palette="dusk"] {
   --ui-font-prose: var(--ui-font-sans);
   --ui-radius: 9px;
+  --ui-radius-hero-composer: 14px;
   --ui-radius-user-bubble: 18px;
   --ui-radius-card: 10px;
   --ui-radius-dialog: 14px;
@@ -1227,6 +1231,8 @@
 [data-palette="rose"] {
   --ui-font-prose: var(--ui-font-serif);
   --ui-radius: 10px;
+  --ui-radius-composer: 14px;
+  --ui-radius-hero-composer: 18px;
   --ui-radius-user-bubble: 18px;
   --ui-radius-card: 10px;
   --ui-radius-dialog: 14px;

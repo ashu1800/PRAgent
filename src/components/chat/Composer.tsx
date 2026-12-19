@@ -465,7 +465,7 @@ export const Composer: React.FC<ComposerProps> = ({
   }, [composerGlowEnabled, isRunning]);
 
   const markdownPreviewStrip = previewText && (
-    <div className="mb-1.5 max-h-36 overflow-y-auto rounded-[12px] border-[0.5px] border-bd-subtle bg-surface/80 px-3 py-2 text-[12.5px]">
+    <div className="pragent-draft-preview mb-1.5 overflow-y-auto overscroll-contain rounded-[var(--ui-radius-card)] border border-bd-subtle bg-surface px-3 py-2 text-[12.5px]">
       <MarkdownRenderer content={previewText} />
     </div>
   );
@@ -511,7 +511,7 @@ export const Composer: React.FC<ComposerProps> = ({
           <div
             role="menu"
             onClick={(e) => e.stopPropagation()}
-            className="dsw-composer-menu pragent-animate-popover absolute bottom-full left-0 z-40 mb-2 w-[244px] max-w-[calc(100vw-2rem)] text-xs"
+            className="dsw-composer-menu pragent-animate-popover absolute bottom-full left-0 z-40 mb-2 w-[244px] max-w-[100cqw] text-xs"
           >
             <button
               type="button"
@@ -585,14 +585,14 @@ export const Composer: React.FC<ComposerProps> = ({
   );
 
   const imageRail = images.length > 0 && (
-    <div className="dsh-attachment-rail flex flex-wrap gap-2.5 border-b border-bd-divider px-3.5 py-2.5">
+    <div className="dsh-attachment-rail flex gap-3 overflow-x-auto overscroll-x-contain border-b border-bd-divider px-4 py-3">
       {images.map((im, idx) => {
         const sig = `${im.mimeType}:${im.name ?? ""}:${im.data.length}:${im.data.slice(0, 24)}`;
         const dupRank = images.slice(0, idx).filter(
           (prev) => `${prev.mimeType}:${prev.name ?? ""}:${prev.data.length}:${prev.data.slice(0, 24)}` === sig
         ).length;
         return (
-        <div key={`${sig}#${dupRank}`} className="relative group">
+        <div key={`${sig}#${dupRank}`} className="relative shrink-0">
           <Tooltip content={t("composer.previewImage")}>
             <button
               type="button"
@@ -601,19 +601,17 @@ export const Composer: React.FC<ComposerProps> = ({
                 setPreviewGallery({ images, index: idx });
               }}
               aria-label={t("composer.previewImage")}
-              className="block cursor-zoom-in"
+              className={`pragent-attachment-preview flex cursor-zoom-in flex-col overflow-hidden ${isInline ? "w-[88px]" : "w-[76px]"}`}
             >
               <img
                 src={toImageDataUrl(im)}
                 alt={im.name || "image"}
                 onContextMenu={copyImageOnContextMenu}
-                className={`rounded-xl object-cover border-[0.5px] border-bd-strong ${
-                  isInline ? "h-[84px] w-[84px]" : "h-14 w-14"
-                }`}
+                className={`w-full object-contain ${isInline ? "h-[56px]" : "h-[46px]"}`}
               />
               <span
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-x-1 bottom-1 truncate rounded-md bg-black/55 px-1 py-px text-center font-mono text-[9px] leading-3 text-white/95 backdrop-blur-[2px]"
+                className="w-full truncate border-t border-bd-divider px-1 text-center text-[11px] font-medium leading-[19px]"
               >
                 {im.name || (im.mimeType.split("/")[1] || "img").toUpperCase()}
               </span>
@@ -626,10 +624,10 @@ export const Composer: React.FC<ComposerProps> = ({
                 event.stopPropagation();
                 setImages(images.filter((_, i) => i !== idx));
               }}
-              className="absolute -top-1.5 -right-1.5 rounded-full bg-brand text-brand-fg p-0.5 shadow cursor-pointer"
+              className="pragent-attachment-remove absolute grid size-[24px] cursor-pointer place-items-center rounded-full border"
               aria-label={t("composer.removeImage")}
             >
-              <X className="w-3 h-3" />
+              <X className="size-[13px]" />
             </button>
           </Tooltip>
         </div>
@@ -683,17 +681,13 @@ export const Composer: React.FC<ComposerProps> = ({
   const actionControls = (
     <div className="flex items-center gap-1.5 shrink-0">
       {isRunning && hasDraft && !inlineBashRunning && (
-        <div role="radiogroup" aria-label={t("composer.sendTip")} className="inline-flex h-7 items-center rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-surface p-0.5 text-[11px]">
+        <div role="radiogroup" aria-label={t("composer.sendTip")} className="pragent-send-mode inline-flex h-7 items-stretch rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-surface p-px text-[11px]">
           <Tooltip content={t("composer.steerTip")}>
             <button
               type="button"
               aria-pressed={queueMode === "steer"}
               onClick={() => setQueueMode("steer")}
-              className={`rounded-[max(4px,calc(var(--ui-radius-pill)-2px))] px-1.5 py-0.5 transition-colors cursor-pointer ${
-                queueMode === "steer"
-                  ? "bg-accent-subtle text-accent font-medium"
-                  : "text-tx-tertiary hover:text-tx-primary"
-              }`}
+              className="cursor-pointer"
             >
               {t("composer.steerLabel")}
             </button>
@@ -703,11 +697,7 @@ export const Composer: React.FC<ComposerProps> = ({
               type="button"
               aria-pressed={queueMode === "followUp"}
               onClick={() => setQueueMode("followUp")}
-              className={`rounded-[max(4px,calc(var(--ui-radius-pill)-2px))] px-1.5 py-0.5 transition-colors cursor-pointer ${
-                queueMode === "followUp"
-                  ? "bg-accent-subtle text-accent font-medium"
-                  : "text-tx-tertiary hover:text-tx-primary"
-              }`}
+              className="cursor-pointer"
             >
               {t("composer.followUpLabel")}
             </button>
@@ -722,7 +712,7 @@ export const Composer: React.FC<ComposerProps> = ({
             onClick={() => {
               void abortRun().catch((err) => flashNotice(String(err), true));
             }}
-            className="pragent-stop-btn grid h-7 w-7 shrink-0 cursor-pointer place-items-center rounded-full active:scale-[0.95]"
+            className="pragent-stop-btn grid h-7 w-7 shrink-0 cursor-pointer place-items-center rounded-full"
             aria-label={t("composer.stop")}
           >
             <span aria-hidden="true" className="pragent-stop-ring" />
@@ -748,9 +738,9 @@ export const Composer: React.FC<ComposerProps> = ({
               e.stopPropagation();
               void handleSubmit();
             }}
-            className={`grid h-7 w-7 shrink-0 place-items-center rounded-full transition-[background-color,color,opacity,transform,box-shadow] ${
+            className={`grid h-7 w-7 shrink-0 place-items-center rounded-full ${
               hasDraft && cwd
-                ? "pragent-send-btn active:scale-[0.95] cursor-pointer"
+                ? "pragent-send-btn cursor-pointer"
                 : "pragent-send-btn-idle cursor-default"
             }`}
             aria-label={t("composer.sendTip")}
@@ -817,7 +807,7 @@ export const Composer: React.FC<ComposerProps> = ({
   );
 
   return (
-    <div ref={composerRootRef} className="relative w-full">
+    <div ref={composerRootRef} className="pragent-composer-root relative w-full">
       {/* Slash / File Autocomplete Popover */}
       {acOpen && acTrigger === "slash" && (
         <ComposerCommandMenu
@@ -834,7 +824,7 @@ export const Composer: React.FC<ComposerProps> = ({
           id={acListId}
           role="listbox"
           aria-label={t("composer.autocompleteLabel")}
-          className="absolute bottom-full left-0 right-0 mb-2 max-h-60 overflow-y-auto rounded-[var(--ui-radius-popover)] border-[0.5px] border-bd-strong bg-elevated dsw-shadow-popover p-1.5 z-30"
+          className="pragent-file-options absolute left-0 right-0 z-30 mb-2 overflow-y-auto overscroll-contain p-1.5 dsw-shadow-popover"
         >
           {acItems.map((it, idx) => (
             <button
@@ -847,14 +837,10 @@ export const Composer: React.FC<ComposerProps> = ({
               }}
               type="button"
               onClick={() => applyAutocomplete(it)}
-              className={`flex w-full items-center gap-2 rounded-xl px-3 py-1.5 text-left text-xs ${
-                idx === acIndex
-                  ? "bg-accent-subtle text-accent-ink"
-                  : "text-tx-primary hover:bg-hover"
-              }`}
+              className="pragent-command-option relative flex min-h-[32px] w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left"
             >
               <FileTypeIcon filename={it.label} size={14} />
-              <span className="font-mono font-medium shrink-0">{it.label}</span>
+              <span className="min-w-0 wrap-anywhere font-mono text-[12px] font-medium leading-[18px]">{it.label}</span>
               {it.description && (
                 <span className="truncate text-tx-tertiary text-[11px]">{it.description}</span>
               )}
@@ -901,7 +887,7 @@ export const Composer: React.FC<ComposerProps> = ({
           onPointerLeave={(event) => {
             delete event.currentTarget.dataset.glowActive;
           }}
-          className={`pragent-composer-shell group/composer dsw-shadow-composer relative has-[[role=tooltip]]:z-20 has-[[role=menu]]:z-40 has-[[role=listbox]]:z-40 flex flex-col bg-composer transition-[border-color,box-shadow] ${
+          className={`pragent-composer-shell group/composer dsw-shadow-composer relative has-[[role=tooltip]]:z-20 has-[[role=menu]]:z-40 has-[[role=listbox]]:z-40 flex flex-col bg-composer ${
             isInline
               ? "rounded-[var(--ui-radius-composer)]"
               : bottomTray
@@ -922,13 +908,13 @@ export const Composer: React.FC<ComposerProps> = ({
           {imageRail}
           <div
             data-composer-box="true"
-            className={`relative ${
-              isInline ? "px-4 pt-3 pb-2" : "px-4 pt-4 pb-3"
-            } ${showEditorTools ? "pr-14" : ""}`}
+            className={`relative flex items-start gap-2 pl-4 ${
+              isInline ? "pt-3 pb-2" : "pt-4 pb-3"
+            } ${showEditorTools ? "pr-2.5" : "pr-4"}`}
           >
             {composerEditorNode}
             {showEditorTools && (
-              <div className="absolute top-2 right-2.5 z-10 flex items-center gap-0.5">
+              <div className="pragent-draft-tools flex shrink-0 items-center gap-0.5">
                 {isInline && hasMarkdownSyntax && (
                   <Tooltip content={t("composer.previewMarkdown")}>
                     <button
@@ -940,11 +926,7 @@ export const Composer: React.FC<ComposerProps> = ({
                         editorRef.current?.focus();
                       }}
                       aria-label={t("composer.previewMarkdown")}
-                      className={`grid h-6 w-6 place-items-center rounded-[var(--ui-radius-pill)] transition-colors cursor-pointer ${
-                        composerMarkdownEnabled
-                          ? "bg-accent-subtle text-accent"
-                          : "text-tx-muted hover:bg-hover hover:text-tx-primary"
-                      }`}
+                      className="grid size-[24px] cursor-pointer place-items-center rounded-[var(--ui-radius-pill)] transition-colors"
                     >
                       {composerMarkdownEnabled ? (
                         <Eye className="h-3 w-3" strokeWidth={1.75} />
@@ -963,7 +945,7 @@ export const Composer: React.FC<ComposerProps> = ({
                       editorRef.current?.focus();
                     }}
                     aria-label={t(editorExpanded ? "composer.collapseEditor" : "composer.expandEditor")}
-                    className="grid h-6 w-6 place-items-center rounded-[var(--ui-radius-pill)] text-tx-muted transition-colors hover:bg-hover hover:text-tx-primary cursor-pointer"
+                    className="grid size-[24px] cursor-pointer place-items-center rounded-[var(--ui-radius-pill)] transition-colors"
                   >
                     {editorExpanded ? (
                       <Minimize2 className="h-3 w-3" strokeWidth={1.75} />
@@ -983,7 +965,7 @@ export const Composer: React.FC<ComposerProps> = ({
                         editorRef.current?.focus();
                       }}
                       aria-label={t("composer.clearDraft")}
-                      className="grid h-6 w-6 place-items-center rounded-[var(--ui-radius-pill)] text-tx-muted transition-colors hover:bg-hover hover:text-tx-primary cursor-pointer"
+                      className="grid size-[24px] cursor-pointer place-items-center rounded-[var(--ui-radius-pill)] transition-colors"
                     >
                       <X className="h-3 w-3" strokeWidth={1.75} />
                     </button>
@@ -1003,7 +985,7 @@ export const Composer: React.FC<ComposerProps> = ({
             <div ref={leftControlsRef} className="relative flex max-w-full flex-wrap items-center gap-1.5 shrink-0 min-w-0">
               {attachTriggerBtn}
               <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-bd-divider shrink-0" />
-              <div ref={permMenuRef} className="relative inline-flex shrink-0">
+              <div ref={permMenuRef} className="relative inline-flex shrink-0 @max-[304px]:static">
               <Tooltip content={`${permissionTip} (Ctrl+Shift+M)`} disabled={permMenuOpen}>
                 <button
                   type="button"
@@ -1036,7 +1018,7 @@ export const Composer: React.FC<ComposerProps> = ({
                   <div
                     role="menu"
                     onClick={(e) => e.stopPropagation()}
-                    className="dsw-composer-menu pragent-animate-popover absolute bottom-full left-0 z-40 mb-2 w-[248px] max-w-[calc(100vw-2rem)] text-xs"
+                    className="dsw-composer-menu pragent-animate-popover absolute bottom-full left-0 z-40 mb-2 w-[248px] max-w-[100cqw] text-xs"
                   >
                     <div className="dsw-composer-menu-head">
                       <span>{t("composer.permissionMenuTitle")}</span>
@@ -1110,7 +1092,7 @@ export const Composer: React.FC<ComposerProps> = ({
                       e.stopPropagation();
                       useAppStore.getState().setSessionSettingsOpen(true);
                     }}
-                    className="inline-flex h-7 items-center gap-1 rounded-[var(--ui-radius-pill)] border-[0.5px] border-success/30 bg-success-bg/75 px-2 text-[11.5px] font-medium text-success transition-colors hover:bg-success-bg cursor-pointer"
+                    className="inline-flex h-7 min-h-[var(--ui-control-h-sm)] items-center gap-1 rounded-[var(--ui-radius-pill)] border-[0.5px] border-success/30 bg-success-bg/75 px-2 text-[11.5px] font-medium text-success transition-colors hover:bg-success-bg cursor-pointer"
                   >
                     <ShieldCheck className="w-3.5 h-3.5 shrink-0" strokeWidth={1.6} />
                     <span className="max-w-[110px] truncate">{purgeActiveLabel}</span>
@@ -1140,7 +1122,7 @@ export const Composer: React.FC<ComposerProps> = ({
               />
             )}
 
-            <div ref={rightControlsRef} className="relative ml-auto flex max-w-full items-center gap-1.5 shrink-0">
+            <div ref={rightControlsRef} className="pragent-composer-actions relative ml-auto flex max-w-full items-center gap-1.5 shrink-0">
               {(hasSession || cwd) && (
                 <ModelEffortSelector
                   key={`${projectCwd ?? ""}:${sessionId ?? ""}`}

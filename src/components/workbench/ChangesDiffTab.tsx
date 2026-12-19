@@ -120,7 +120,7 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
 
   if (!cwd) {
     return (
-      <div className="flex h-full items-center justify-center p-4 text-xs text-tx-muted">
+      <div className="pragent-wb-state h-full p-4">
         {t("changes.openWs")}
       </div>
     );
@@ -287,32 +287,32 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
 
       {showPullRequest ? <PullRequestPanel key={cwd} cwd={cwd} /> : <>
 
-      {error && <p role="alert" className="shrink-0 px-3 py-1.5 text-xs text-danger">{t("changes.actionFailed")}: {error}</p>}
-      {committed && <p role="status" className="shrink-0 px-3 py-1.5 text-xs text-success">{t("changes.commitSucceeded", { id: committed })}</p>}
+      {error && <p role="alert" className="pragent-wb-notice">{t("changes.actionFailed")}: {error}</p>}
+      {committed && <p role="status" className="pragent-wb-notice">{t("changes.commitSucceeded", { id: committed })}</p>}
 
       {gitDiff === null ? (
         gitDiffError ? (
-          <div className="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-center text-xs">
-            <p role="alert" className="break-words text-danger">{gitDiffError}</p>
+          <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-4">
+            <p role="alert" className="pragent-wb-notice max-w-[min(100%,56ch)] rounded-[var(--ui-radius-card)]">{gitDiffError}</p>
             <button
               type="button"
               onClick={() => void refreshGitDiff()}
-              className="rounded border border-bd-strong bg-surface px-2.5 py-1 text-tx-primary hover:bg-hover cursor-pointer"
+              className="pragent-wb-action shrink-0"
             >
               {t("app.retry")}
             </button>
           </div>
         ) : (
-          <div role="status" className="flex flex-1 items-center justify-center text-xs text-tx-muted">
+          <div role="status" className={`pragent-wb-state flex-1 ${loadingGitDiff ? "pragent-wb-loading" : ""}`}>
             {loadingGitDiff ? t("files.loading") : t("changes.clean")}
           </div>
         )
       ) : !hasChanges ? (
-        <div className="flex flex-1 items-center justify-center text-xs text-tx-muted">
+        <div className="pragent-wb-state flex-1">
           {t("changes.clean")}
         </div>
       ) : files.length === 0 ? (
-        <div className="flex flex-1 items-center justify-center text-xs text-tx-muted">
+        <div className="pragent-wb-state flex-1">
           {t("changes.noChangesInView")}
         </div>
       ) : (
@@ -475,7 +475,7 @@ function GitHunkReview({ cwd, group, file, bookmarks }: {
     setSelectedRange(bookmark ? hunkRange(bookmark.hunk) : undefined);
   }, [bookmarks, file.path, bookmark]);
   const hunkList = useMemo(() => (hunk ? [hunk] : []), [hunk]);
-  if (!hunk) return <p className="p-3 text-xs text-tx-muted">{t("changes.diffUnavailable")}</p>;
+  if (!hunk) return <p className="pragent-wb-state flex-1 p-3">{t("changes.diffUnavailable")}</p>;
 
   const quote = () => {
     const session = useSessionStore.getState();
@@ -489,8 +489,8 @@ function GitHunkReview({ cwd, group, file, bookmarks }: {
 
   return (
     <>
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-[8px] border-b border-bd-subtle bg-surface px-[10px] py-[6px] text-[12px]">
-        <label className="flex min-w-0 max-w-[440px] flex-[1_1_224px] items-center gap-[8px] text-tx-secondary">
+      <div className="pragent-changes-hunk flex shrink-0 flex-wrap items-center justify-between gap-[8px] border-b px-[10px] py-[6px] text-[12px]">
+        <label className="flex min-w-0 max-w-[440px] flex-[1_1_224px] items-center gap-[8px]">
           <span className="shrink-0">{t("changes.hunk")}</span>
           <Select value={String(index)} onChange={(value) => { setSelectedRange(hunkRange(file.hunks[Number(value)])); setNotice(""); }}
             ariaLabel={t("changes.hunk")}

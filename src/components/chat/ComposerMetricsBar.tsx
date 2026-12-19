@@ -289,7 +289,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
             <span className="size-[2px] rounded-full bg-tx-muted/60" aria-hidden="true" />
             <span className="dsw-metric-speed inline-flex items-center gap-0.5 tabular-nums">
               <span className="font-mono font-semibold text-tx-primary">{speedParts.value}</span>
-              {speedParts.unit && <span className="text-tx-muted">{" "}{speedParts.unit}</span>}
+              {speedParts.unit && <span className="text-tx-secondary">{" "}{speedParts.unit}</span>}
             </span>
           </>
         )}
@@ -400,7 +400,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
             onMouseEnter={popover.show}
             onMouseLeave={popover.scheduleHide}
             onClick={(e) => e.stopPropagation()}
-            className="pragent-animate-popover absolute bottom-full left-1/2 z-40 mb-2.5 flex w-[520px] -translate-x-1/2 max-w-[100cqw] max-h-[calc(100dvh-148px)] overflow-y-auto overscroll-contain rounded-[var(--ui-radius-popover)] border border-bd-strong bg-elevated text-[12px] leading-5 dsw-shadow-popover"
+            className="pragent-metrics-panel pragent-animate-popover absolute bottom-full left-1/2 z-40 mb-2.5 flex w-[520px] -translate-x-1/2 max-w-[100cqw] overflow-y-auto overscroll-contain text-[12px] leading-5 dsw-shadow-popover"
           >
             {/* Left test-tube gauge column */}
             {contextStats && (
@@ -488,7 +488,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
                           style={{ backgroundColor: seg.colorVar }}
                         />
                         <span>{seg.label}</span>
-                        <span className="font-mono tabular-nums text-tx-muted">
+                        <span className="font-mono tabular-nums text-tx-primary">
                           {formatContextTokens(seg.tokens)}
                         </span>
                       </span>
@@ -498,7 +498,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
               )}
 
               {/* 3-column KPI strip matching reference screenshot */}
-              <div className="mt-4 grid grid-cols-[1fr_0.85fr_1.4fr] divide-x divide-bd-divider rounded-[10px] border border-bd-subtle bg-surface/60 @max-[460px]:grid-cols-1 @max-[460px]:divide-x-0 @max-[460px]:divide-y">
+              <div className="pragent-metrics-kpis mt-4 grid grid-cols-[1fr_0.85fr_1.4fr] divide-x divide-bd-divider rounded-[var(--ui-radius-card)] border border-bd-subtle bg-surface/60 @max-[460px]:grid-cols-1 @max-[460px]:divide-x-0 @max-[460px]:divide-y">
                 <div className="px-2.5 py-2">
                   <div className="text-[11.5px] text-tx-secondary">{t("stats.composer.speedShort")}</div>
                   <div className="mt-1 flex flex-wrap items-baseline gap-x-1">
@@ -600,7 +600,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
                     <span className="font-medium text-tx-primary">
                       {t("stats.composer.totalSpent")}
                     </span>
-                    <span className="font-mono font-semibold tabular-nums text-accent">
+                    <span className="font-mono font-semibold tabular-nums text-accent-ink">
                       {formatDollarSuffix(metrics.totalCostUsd)}
                     </span>
                   </div>

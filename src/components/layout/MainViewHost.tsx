@@ -54,7 +54,7 @@ export const MainViewHost: React.FC<{ activeView: MainView }> = ({ activeView })
                 {view === "files" && <FileTreeTab />}
                 {view === "changes" && <ChangesDiffTab />}
                 {view === "terminal" && (
-                  <Suspense fallback={<div role="status" className="p-4 text-xs text-tx-muted">{t("common.loading")}</div>}>
+                  <Suspense fallback={<div role="status" className="pragent-wb-state pragent-wb-loading h-full">{t("common.loading")}</div>}>
                     <TerminalTab visible={visible} />
                   </Suspense>
                 )}

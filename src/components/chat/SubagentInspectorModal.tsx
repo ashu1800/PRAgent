@@ -39,7 +39,7 @@ import type { DisplayEntry, SessionLoadedState, SubagentInfo } from "@/types/ipc
 function statusClass(status: string): string {
   switch (status) {
     case "running":
-      return "bg-accent-subtle text-accent border-accent/25";
+      return "bg-accent-subtle text-accent-ink border-accent/25";
     case "completed":
       return "bg-success-bg text-success border-success/25";
     case "error":
@@ -47,7 +47,7 @@ function statusClass(status: string): string {
     case "aborted":
       return "bg-warning-bg text-warning border-warning/25";
     default:
-      return "bg-elevated text-tx-muted border-bd-subtle";
+      return "bg-elevated text-tx-secondary border-bd-subtle";
   }
 }
 
@@ -318,11 +318,11 @@ export const SubagentInspectorModal: React.FC = () => {
     view.taskText.split("\n").length > TASK_CLAMP_LINES;
 
   const metaChip =
-    "inline-flex items-center gap-1 rounded-md bg-canvas px-1.5 py-0.5 text-[10.5px] text-tx-muted tabular-nums";
+    "inline-flex max-w-full items-center gap-1 text-[11.5px] text-tx-secondary tabular-nums";
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-xs p-4"
+      className="pragent-animate-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-[3px] p-[8px] min-[720px]:p-[16px]"
       onMouseDown={(e) => {
         backdropPressRef.current = e.target === e.currentTarget;
       }}
@@ -337,13 +337,13 @@ export const SubagentInspectorModal: React.FC = () => {
         aria-modal="true"
         aria-labelledby={titleId}
         tabIndex={-1}
-        className="flex flex-col w-full max-w-4xl h-[85vh] rounded-[var(--ui-radius-dialog)] border border-bd-strong bg-surface shadow-2xl overflow-hidden outline-none"
+        className="pragent-agent-inspector pragent-animate-modal flex h-full max-h-[85dvh] w-full max-w-[840px] flex-col overflow-hidden rounded-[var(--ui-radius-dialog)] border border-bd-strong bg-canvas outline-none dsw-shadow-popover"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-start justify-between gap-3 px-5 pt-4 pb-3 border-b border-bd-subtle">
-          <div className="flex items-start gap-3 min-w-0">
-            <div className="mt-0.5 w-9 h-9 rounded-xl bg-accent-subtle text-accent flex items-center justify-center shrink-0">
+        <div className="pragent-agent-header flex items-start justify-between gap-3 border-b border-bd-subtle">
+          <div className="flex min-w-0 items-start gap-3">
+            <div className="pragent-extension-icon">
               {subagentInfo?.mode === "fork" ? (
                 <GitFork className="w-[18px] h-[18px]" />
               ) : (
@@ -359,7 +359,7 @@ export const SubagentInspectorModal: React.FC = () => {
                   {subagentInfo?.name || childId}
                 </span>
                 <span
-                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${statusClass(
+                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11.5px] font-medium ${statusClass(
                     subagentInfo?.status ?? "inactive"
                   )}`}
                 >
@@ -372,7 +372,7 @@ export const SubagentInspectorModal: React.FC = () => {
                   {subagentInfo.label}
                 </div>
               )}
-              <div className="mt-1.5 flex items-center gap-1.5 flex-wrap">
+              <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
                 <span className={metaChip}>
                   {subagentInfo?.mode === "fork" ? t("subagent.mode.fork") : t("subagent.mode.spawn")}
                 </span>
@@ -388,7 +388,7 @@ export const SubagentInspectorModal: React.FC = () => {
                   </span>
                 )}
                 {elapsedLabel && (
-                  <span className={`${metaChip} font-mono ${isChildRunning ? "text-accent" : ""}`}>
+                  <span className={`${metaChip} font-mono`}>
                     <Clock className="w-3 h-3" />
                     {elapsedLabel}
                   </span>
@@ -408,7 +408,7 @@ export const SubagentInspectorModal: React.FC = () => {
               <button
                 type="button"
                 onClick={handleInterrupt}
-                className="inline-flex items-center gap-1 rounded-lg border border-danger/35 bg-danger-bg px-2.5 py-1.5 text-xs font-medium text-danger hover:bg-danger/15 transition-colors cursor-pointer"
+                className="inline-flex min-h-[30px] items-center gap-1 rounded-lg border border-danger/35 bg-danger-bg px-2.5 py-1 text-[12px] font-medium text-danger hover:bg-danger/15 transition-colors cursor-pointer"
               >
                 <OctagonX className="w-3.5 h-3.5" />
                 <span>{t("subagent.panel.interrupt")}</span>
@@ -418,7 +418,7 @@ export const SubagentInspectorModal: React.FC = () => {
               type="button"
               onClick={closeSubagentInspector}
               aria-label={t("subagent.inspector.close")}
-              className="grid place-items-center h-8 w-8 rounded-lg text-tx-muted hover:text-tx-primary hover:bg-hover transition-colors cursor-pointer"
+              className="pragent-dismiss"
             >
               <X className="w-4 h-4" />
             </button>
@@ -432,21 +432,24 @@ export const SubagentInspectorModal: React.FC = () => {
             const el = e.currentTarget;
             stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
           }}
-          className="flex-1 overflow-y-auto px-5"
+          role="region"
+          aria-label={t("tool.subagent.inspect")}
+          tabIndex={entries.length > 0 ? 0 : undefined}
+          className="pragent-agent-record min-h-0 flex-1 overflow-y-auto"
           style={{ scrollbarGutter: "stable" }}
         >
           <div className="mx-auto w-full max-w-[740px] py-4">
             {loading && !transcript ? (
-              <div className="flex items-center justify-center gap-2 py-16 text-xs text-tx-muted">
+              <div role="status" className="pragent-agent-placeholder flex items-center justify-center gap-2">
                 <Loader2 className="w-4 h-4 animate-spin" />
                 <span>{t("subagent.inspector.loading")}</span>
               </div>
             ) : error && !transcript ? (
-              <div className="rounded-xl border border-danger/30 bg-danger-bg px-3.5 py-2.5 text-xs text-danger">
+              <div role="alert" className="pragent-extension-notice">
                 {error}
               </div>
             ) : entries.length === 0 ? (
-              <div className="text-center py-16 text-xs text-tx-muted">
+              <div className="pragent-agent-placeholder">
                 {t("subagent.inspector.empty")}
               </div>
             ) : (
@@ -457,7 +460,7 @@ export const SubagentInspectorModal: React.FC = () => {
                       type="button"
                       onClick={() => setShowInherited((v) => !v)}
                       aria-expanded={showInherited}
-                      className="inline-flex items-center gap-1.5 rounded-lg px-1 -mx-1 py-0.5 text-[12px] text-tx-tertiary hover:bg-hover hover:text-tx-secondary transition-colors cursor-pointer"
+                      className="inline-flex min-h-[28px] items-center gap-1.5 rounded-lg px-1 -mx-1 py-0.5 text-[12px] text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
                     >
                       {showInherited ? (
                         <ChevronDown className="w-3.5 h-3.5" />
@@ -468,7 +471,7 @@ export const SubagentInspectorModal: React.FC = () => {
                       {t("subagent.inspector.inherited", { count: view.inherited.length })}
                     </button>
                     {showInherited && (
-                      <div className="mt-1 ml-[7px] pl-3 border-l-[0.5px] border-bd-strong opacity-80">
+                      <div className="mt-1 ml-[7px] pl-3 border-l border-bd-strong">
                         {view.inherited.map((e) => renderEntry(e))}
                       </div>
                     )}
@@ -487,7 +490,7 @@ export const SubagentInspectorModal: React.FC = () => {
                           type="button"
                           onClick={() => setTaskExpanded((v) => !v)}
                           aria-expanded={taskExpanded}
-                          className="text-[11px] text-tx-muted hover:text-accent transition-colors cursor-pointer"
+                          className="min-h-[26px] text-[12px] text-tx-secondary hover:text-accent-ink transition-colors cursor-pointer"
                         >
                           {taskExpanded
                             ? t("subagent.inspector.collapseTask")
@@ -511,7 +514,7 @@ export const SubagentInspectorModal: React.FC = () => {
                 {view.rest.map((e) => renderEntry(e, view.plan))}
 
                 {isChildRunning && (
-                  <div className="mt-2 inline-flex items-center gap-1.5 text-[12px] text-accent">
+                  <div className="mt-2 inline-flex items-center gap-1.5 text-[12px] text-accent-ink">
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     <span>{statusText}</span>
                   </div>
@@ -522,7 +525,7 @@ export const SubagentInspectorModal: React.FC = () => {
         </div>
 
         {/* Footer follow-up / steer bar */}
-        <div className="border-t border-bd-subtle px-5 py-3">
+        <div className="pragent-agent-footer border-t border-bd-subtle bg-surface">
           <div className="mx-auto w-full max-w-[740px]">
             {error && transcript && <div className="mb-2 text-[11px] text-danger">{error}</div>}
             {isRootRunning ? (
@@ -555,14 +558,14 @@ export const SubagentInspectorModal: React.FC = () => {
                     }}
                     placeholder={t("subagent.inspector.sendPlaceholder")}
                     disabled={sending}
-                    className="flex-1 resize-none bg-transparent py-1 text-[13px] leading-5 max-h-32 overflow-y-auto text-tx-primary placeholder:text-tx-muted focus-visible:outline-none"
+                    className="min-w-0 flex-1 resize-none bg-transparent py-1 text-[13px] leading-5 max-h-32 overflow-y-auto text-tx-primary placeholder:text-tx-secondary focus-visible:outline-none"
                   />
                   <Tooltip content={t("subagent.inspector.sendBtn")} wrapperClassName="inline-flex shrink-0">
                     <button
                       type="submit"
                       disabled={sending || !messageDraft.trim()}
                       aria-label={t("subagent.inspector.sendBtn")}
-                      className="grid place-items-center h-8 w-8 shrink-0 rounded-lg bg-accent text-white disabled:opacity-40 hover:opacity-90 transition-opacity cursor-pointer"
+                      className="pragent-btn-primary grid size-[32px] shrink-0 cursor-pointer place-items-center rounded-lg"
                     >
                       {sending ? (
                         <Loader2 className="w-4 h-4 animate-spin" />
@@ -572,12 +575,12 @@ export const SubagentInspectorModal: React.FC = () => {
                     </button>
                   </Tooltip>
                 </div>
-                <div className="mt-1 px-1 text-[10.5px] text-tx-muted">
+                <div className="mt-1 px-1 text-[11.5px] text-tx-secondary">
                   {t("subagent.inspector.sendHint")}
                 </div>
               </form>
             ) : (
-              <div className="flex items-center gap-1.5 text-[11.5px] text-tx-muted">
+              <div className="flex items-center gap-2 text-[12px] text-tx-secondary">
                 <Info className="w-3.5 h-3.5 shrink-0" />
                 {t("subagent.inspector.requiresActiveRoot")}
               </div>

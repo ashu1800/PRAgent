@@ -112,7 +112,7 @@ export function MainViewTabs({ title, renaming, children }: MainViewTabsProps) {
         <span
           aria-hidden="true"
           data-count={count}
-          className="rounded-[5px] bg-hover px-1 font-mono text-[10.5px] tabular-nums after:content-[attr(data-count)] @max-[120px]/tab:hidden"
+          className="pragent-tab-count px-1 font-mono tabular-nums after:content-[attr(data-count)] @max-[120px]/tab:hidden"
         />
       );
     }
@@ -265,7 +265,7 @@ export function MainViewTabs({ title, renaming, children }: MainViewTabsProps) {
                       }}
                       onLostPointerCapture={() => setDrag(null)}
                     >
-                      <Icon className="size-3.5 shrink-0" strokeWidth={1.65} aria-hidden="true" />
+                      <Icon className="size-[15px] shrink-0" strokeWidth={1.75} aria-hidden="true" />
                       <span className="truncate">{label}</span>
                       {badge(view)}
                     </button>
@@ -350,7 +350,7 @@ function AddTabButton({ options }: { options: ToolTabOption[] }) {
           aria-controls={open ? "main-view-options" : undefined}
           disabled={!options.length}
           onClick={() => setHighlighted(open ? null : options[0]?.id ?? null)}
-          className="grid size-[28px] cursor-pointer place-items-center rounded-full text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary aria-expanded:bg-hover disabled:cursor-default disabled:opacity-40"
+          className="pragent-tab-add grid size-[28px] cursor-pointer place-items-center text-tx-secondary disabled:cursor-default disabled:opacity-40"
         >
           <Plus className="size-[17px]" strokeWidth={1.75} aria-hidden="true" />
         </button>

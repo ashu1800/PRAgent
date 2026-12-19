@@ -184,8 +184,8 @@ const SettingRow: React.FC<{
   return (
     <Row className="pragent-setting-row">
       <div className="min-w-0">
-        <div className="text-[13.5px] font-medium leading-[20px] text-tx-primary">{title}</div>
-        {status && <div className="mt-[3px] text-[12px] leading-[18px] text-tx-secondary">{status}</div>}
+        <div className="text-[13.5px] leading-[20px] text-tx-primary">{title}</div>
+        {status && <div className="mt-[4px] text-[12px] leading-[18px] text-tx-secondary">{status}</div>}
       </div>
       <div className="pragent-setting-field">{children}</div>
     </Row>
@@ -767,6 +767,7 @@ export const SettingsModal: React.FC = () => {
                         value={fontSize}
                         aria-label={t("settings.fontSize")}
                         onChange={(e) => setFontSize(Number(e.target.value))}
+                        style={{ "--font-progress": `${((fontSize - 12) / 5) * 100}%` } as React.CSSProperties}
                         className="min-w-0 flex-1 cursor-pointer accent-[var(--ui-accent)]"
                       />
                       <button

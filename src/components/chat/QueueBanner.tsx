@@ -86,7 +86,7 @@ function SessionQueue() {
           </span>
           <span className="queue-item-text" title={text}>{text}</span>
           {item.images.length > 0 && (
-            <span className="inline-flex items-center gap-1 shrink-0">
+            <span className="queue-item-images inline-flex items-center gap-1 shrink-0">
               {item.images.slice(0, 3).map((im, idx) => (
                 <img
                   key={idx}
@@ -115,7 +115,7 @@ function SessionQueue() {
               disabled={!isRunning || !workspaceAvailable || pending || edit !== null}
               onClick={() => void submit(() => sendRecovered(item.id, true))}
               data-action="send"
-              className="queue-action enabled:cursor-pointer focus-visible:outline-1 focus-visible:outline-accent"
+              className="queue-action"
               aria-label={t("queue.interruptAndSend")}
               title={t("queue.interruptAndSend")}
             >
@@ -176,7 +176,7 @@ function SessionQueue() {
                   setError(null);
                 }
               }}
-              className="w-full resize-none rounded-lg border border-bd-subtle bg-canvas px-2.5 py-2 text-xs text-tx-primary focus-visible:border-accent-border focus-visible:outline-none"
+              className="w-full resize-none rounded-lg border border-bd-subtle bg-canvas px-2.5 py-1.5 text-xs text-tx-primary"
             />
             <div className="flex justify-end gap-1.5 text-xs">
               <button
@@ -190,7 +190,7 @@ function SessionQueue() {
               <button
                 type="submit"
                 disabled={pending || editIsEmpty}
-                className="rounded-md bg-brand px-2.5 py-1 font-medium text-brand-fg disabled:opacity-50"
+                className="rounded-md px-2.5 py-1 font-medium text-elevated disabled:opacity-50"
               >
                 {t("queue.save")}
               </button>
@@ -202,7 +202,7 @@ function SessionQueue() {
   }
 
   return (
-    <div className="queue-dock mb-2 max-h-56 overflow-y-auto overscroll-contain" data-testid="queue-dock">
+    <div className="queue-dock mb-2 overscroll-contain" data-testid="queue-dock">
       {queuedCount > 0 && (
         <div className="queue-dock-head">
           <span className="queue-dock-pulse" aria-hidden="true" />

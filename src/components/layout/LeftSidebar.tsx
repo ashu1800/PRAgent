@@ -448,7 +448,7 @@ const SessionRow: React.FC<SessionRowProps> = memo(
         data-session-row={sessionPath}
         data-active={isActive ? "true" : undefined}
         data-running={isRunningBadge ? "true" : undefined}
-        className={`pragent-session-row group relative flex h-[34px] items-center rounded-[10px] border border-transparent pl-[13px] pr-[4px] text-[13.5px] transition-[background-color,border-color,color,box-shadow] ${
+        className={`pragent-session-row group relative flex h-[34px] items-center rounded-[var(--ui-radius)] border border-transparent pl-[14px] pr-[4px] text-[13.5px] transition-[background-color,border-color,color,box-shadow] ${
           isActive
             ? "text-tx-primary font-medium"
             : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
@@ -1384,21 +1384,21 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         </Tooltip>
       )}
 
-      {/* 侧栏主操作：克制的中性描边表面按钮，仅在图标与悬停态体现主题强调色 */}
+      {/* 新建会话保留主题表面的纹理，焦点轮廓不参与布局。 */}
       <div data-testid="sidebar-top-actions" className="pb-3 shrink-0">
         <button
           type="button"
           onClick={() => handleNewSession()}
-          className="group flex h-9 w-full cursor-pointer items-center justify-center gap-1.5 rounded-[var(--ui-radius)] border-[0.5px] border-bd-strong/85 bg-surface px-3 text-[13.5px] font-medium text-tx-primary transition-[background-color,border-color,color] hover:border-accent/45 hover:bg-elevated focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 active:bg-hover"
+          className="pragent-new-session flex h-[36px] w-full cursor-pointer items-center justify-center gap-2 rounded-[var(--ui-radius)] border px-3 text-[13.5px] font-medium text-tx-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-ink"
         >
-          <Plus className="h-3.5 w-3.5 shrink-0 text-accent transition-transform duration-150 group-hover:scale-105" strokeWidth={2.2} />
+          <Plus className="size-[16px] shrink-0 text-accent-ink" strokeWidth={1.8} />
           <span className="truncate">{t("sidebar.newSession")}</span>
         </button>
       </div>
 
       {/* Workspaces Section Header */}
-      <div className="border-t border-bd-divider pt-3 pb-1 px-2 flex items-center justify-between gap-2 shrink-0">
-        <span className="text-[12.5px] font-medium text-tx-secondary select-none">
+      <div className="border-t border-bd-divider pt-3 pb-1 px-[8px] flex items-center justify-between gap-2 shrink-0">
+        <span className="text-[12px] font-medium text-tx-secondary select-none">
           {t("sidebar.workspaces")}
         </span>
         <div className="flex items-center gap-0.5">
@@ -1682,7 +1682,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                 {/* Project Group Row */}
                 <div
                   onPointerDown={(e) => startWorkspaceDrag(e, group.wsKey)}
-                  className={`pragent-workspace-row group relative flex h-[34px] items-center justify-between rounded-[9px] pl-[6px] pr-[5px] text-[14px] transition-colors ${
+                  className={`pragent-workspace-row group relative flex h-[34px] items-center justify-between rounded-[var(--ui-radius)] pl-[6px] pr-[4px] text-[14px] transition-colors ${
                     hasSearch ? "cursor-pointer" : "cursor-grab active:cursor-grabbing"
                   } ${dropEdge ? "bg-hover" : "hover:bg-hover"}`}
                   title={

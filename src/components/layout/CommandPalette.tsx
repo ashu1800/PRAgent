@@ -421,7 +421,7 @@ export const CommandPalette: React.FC = () => {
         }}
         className="pragent-palette-dialog pragent-animate-modal w-full max-w-[592px] overflow-hidden rounded-[var(--ui-radius-dialog)] border border-bd-strong bg-elevated dsw-shadow-popover"
       >
-        <div className="pragent-palette-header flex items-center gap-3 border-b border-bd-subtle px-5 py-4">
+        <div className="pragent-palette-header flex items-center gap-3 border-b border-bd-subtle px-5 max-[400px]:gap-2 max-[400px]:px-[12px]">
           <Search className="size-[18px] shrink-0 text-tx-secondary" />
           <input
             ref={inputRef}
@@ -437,7 +437,7 @@ export const CommandPalette: React.FC = () => {
               setSelectedIndex(0);
             }}
             placeholder={t("palette.placeholder")}
-            className="min-w-0 flex-1 bg-transparent text-[15px] leading-6 text-tx-primary placeholder:text-tx-secondary focus:outline-none"
+            className="min-w-0 flex-1 text-ellipsis bg-transparent text-[15px] leading-6 text-tx-primary focus:outline-none max-[400px]:text-[14px]"
           />
           {query && (
             <button
@@ -453,7 +453,7 @@ export const CommandPalette: React.FC = () => {
               <X size={15} aria-hidden="true" />
             </button>
           )}
-          <Kbd className="hidden sm:inline-flex">Esc</Kbd>
+          <Kbd className="max-sm:hidden">Esc</Kbd>
         </div>
 
         <div
@@ -479,7 +479,7 @@ export const CommandPalette: React.FC = () => {
               return (
                 <React.Fragment key={item.id}>
                   {showGroupHeader && (
-                    <div className="px-3 pt-4 pb-1.5 first:pt-2 text-[12px] font-medium text-tx-secondary">
+                    <div className="pragent-palette-group px-3 pt-4 pb-1.5 first:pt-2 text-[12px]">
                       {categoryLabel(item.category)}
                     </div>
                   )}
@@ -494,11 +494,7 @@ export const CommandPalette: React.FC = () => {
                     data-selected={selected ? "true" : undefined}
                     onMouseEnter={() => setSelectedIndex(idx)}
                     onClick={() => execute(item)}
-                    className={`pragent-palette-option relative flex min-h-9 w-full items-center gap-3 rounded-lg px-3 py-1.5 text-left text-[13.5px] transition-colors cursor-pointer [&>svg]:size-4 ${
-                      selected
-                        ? "bg-accent-subtle/65 text-tx-primary [&>svg]:text-accent-ink"
-                        : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
-                    }`}
+                    className="pragent-palette-option relative flex min-h-[32px] w-full items-center gap-3 px-3 py-1.5 text-left text-[13.5px] text-tx-primary cursor-pointer [&>svg]:size-4"
                   >
                     {item.icon}
                     <span className="min-w-0 flex-1 truncate font-medium">{item.title}</span>

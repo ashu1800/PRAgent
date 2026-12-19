@@ -197,7 +197,7 @@ export const PluginsSettings: React.FC = () => {
     const canShowPage =
       activePlugin.enabled && !activePlugin.error && pluginHasSettingsPage(activePlugin);
     return (
-      <div className="space-y-4">
+      <div className="pragent-extension-page space-y-4">
         <button
           type="button"
           onClick={() => setActivePluginId(null)}
@@ -214,7 +214,7 @@ export const PluginsSettings: React.FC = () => {
             defaultHeight={620}
           />
         ) : (
-          <div className="rounded-[var(--ui-radius-card)] border border-dashed border-bd-subtle bg-surface px-4 py-8 text-center text-[12px] leading-relaxed text-tx-tertiary">
+          <div className="pragent-extension-empty">
             {activePlugin.error ?? t("plugins.pageDisabled")}
           </div>
         )}
@@ -223,7 +223,7 @@ export const PluginsSettings: React.FC = () => {
   }
 
   return (
-    <div className="space-y-4">
+    <div className="pragent-extension-page space-y-4">
       <SettingsPageHeader
         title={t("plugins.title")}
         actions={
@@ -264,19 +264,13 @@ export const PluginsSettings: React.FC = () => {
       />
 
       {error && (
-        <div
-          role="alert"
-          className="flex items-start gap-2 rounded-[var(--ui-radius-card)] border border-danger/40 bg-danger/10 px-3 py-2 text-[12px] text-danger"
-        >
+        <div role="alert" className="pragent-extension-notice">
           <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           <span className="break-words">{error}</span>
         </div>
       )}
       {notice && !error && (
-        <div
-          role="status"
-          className="flex items-start gap-2 rounded-[var(--ui-radius-card)] border border-success/40 bg-success/10 px-3 py-2 text-[12px] text-success"
-        >
+        <div role="status" className="pragent-extension-notice">
           <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           <span className="break-words">{notice}</span>
         </div>
@@ -285,14 +279,14 @@ export const PluginsSettings: React.FC = () => {
       {preview && (
         <section
           aria-label={t(preview.development ? "plugins.dev.previewTitle" : "plugins.previewTitle")}
-          className="space-y-3 rounded-[var(--ui-radius-card)] border border-accent/40 bg-accent-subtle/20 p-4"
+          className="pragent-extension-card pragent-extension-editor space-y-3"
         >
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div className="min-w-0">
               <h2 className="text-[15px] font-semibold text-tx-primary">
                 {preview.info.name}
               </h2>
-              <p className="font-mono text-[11px] text-tx-tertiary">
+              <p className="font-mono text-[11.5px] text-tx-secondary">
                 {preview.info.id} · v{preview.info.version}
               </p>
             </div>
@@ -307,22 +301,22 @@ export const PluginsSettings: React.FC = () => {
             </p>
           )}
 
-          <dl className="grid grid-cols-[auto,1fr] gap-x-3 gap-y-1 text-[11.5px]">
-            <dt className="text-tx-tertiary">{t("plugins.source")}</dt>
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-[12px]">
+            <dt className="text-tx-secondary">{t("plugins.source")}</dt>
             <dd className="break-all font-mono text-tx-secondary">{preview.source}</dd>
             {preview.info.digest && (
               <>
-                <dt className="text-tx-tertiary">{t("plugins.digest")}</dt>
-                <dd className="break-all font-mono text-tx-tertiary">{preview.info.digest}</dd>
+                <dt className="text-tx-secondary">{t("plugins.digest")}</dt>
+                <dd className="break-all font-mono text-tx-secondary">{preview.info.digest}</dd>
               </>
             )}
           </dl>
 
           {preview.development && (
-            <p className="text-[11.5px] leading-relaxed text-warning">{t("plugins.dev.previewHint")}</p>
+            <p className="text-[12px] leading-relaxed text-warning">{t("plugins.dev.previewHint")}</p>
           )}
 
-          <p className="text-[11.5px] leading-relaxed text-tx-tertiary">
+          <p className="text-[12px] leading-relaxed text-tx-secondary">
             {t("plugins.contents", {
               commands: preview.info.commands?.length ?? 0,
               prompts: preview.info.prompts?.length ?? 0,
@@ -355,15 +349,15 @@ export const PluginsSettings: React.FC = () => {
       )}
 
       {loading && plugins.length === 0 ? (
-        <div className="flex items-center gap-2 rounded-[var(--ui-radius-card)] border border-bd-subtle bg-surface px-4 py-6 text-[12px] text-tx-tertiary">
+        <div role="status" className="pragent-extension-empty gap-2">
           <Loader2 className="h-4 w-4 animate-spin" />
           <span>{t("common.loading")}</span>
         </div>
       ) : plugins.length === 0 ? (
-        <div className="rounded-[var(--ui-radius-card)] border border-dashed border-bd-subtle bg-surface px-4 py-8 text-center">
-          <Puzzle className="mx-auto mb-2 h-6 w-6 text-tx-muted" />
+        <div className="pragent-extension-empty">
+          <Puzzle className="mx-auto mb-2 h-6 w-6 text-tx-secondary" />
           <p className="text-[13px] font-medium text-tx-secondary">{t("plugins.empty")}</p>
-          <p className="mx-auto mt-1 max-w-[460px] text-[11.5px] leading-relaxed text-tx-tertiary">
+          <p className="mx-auto mt-1 max-w-[460px] text-[12px] leading-relaxed text-tx-secondary">
             {t("plugins.emptyHint")}
           </p>
         </div>
@@ -382,44 +376,41 @@ export const PluginsSettings: React.FC = () => {
             return (
               <li
                 key={plugin.id}
-                className={`group relative rounded-[var(--ui-radius-card)] border-[0.5px] border-bd-subtle bg-surface/65 p-4 dsw-shadow-card ${
-                  hasSettingsPage
-                    ? "transition-colors hover:border-accent/40 hover:bg-surface/85"
-                    : ""
-                }`}
+                className="pragent-extension-card group relative"
+                data-enabled={plugin.enabled}
               >
                 {hasSettingsPage && (
                   <button
                     type="button"
                     onClick={() => setActivePluginId(plugin.id)}
                     aria-label={t("plugins.openPageAria", { name })}
-                    className="absolute inset-0 z-0 rounded-[var(--ui-radius-card)] bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 cursor-pointer"
+                    className="pragent-plugin-open absolute inset-0 z-0 cursor-pointer rounded-[var(--ui-radius-card)] bg-transparent"
                   />
                 )}
                 <div
-                  className={`flex flex-wrap items-start justify-between gap-3 ${
+                  className={`pragent-extension-row ${
                     hasSettingsPage ? "pointer-events-none relative z-10" : ""
                   }`}
                 >
-                  <div className="flex min-w-0 items-start gap-3">
-                    <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border-[0.5px] border-bd-subtle bg-canvas text-accent">
+                  <div className="flex min-w-0 flex-1 items-start gap-[12px]">
+                    <div className="pragent-extension-icon">
                       <Puzzle className="h-4 w-4" strokeWidth={1.65} aria-hidden="true" />
                     </div>
                     <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="truncate text-[13.5px] font-semibold text-tx-primary">
+                      <h3 className="text-[14px] font-semibold text-tx-primary">
                         {name}
                       </h3>
-                      <span className="font-mono text-[10.5px] text-tx-muted">
+                      <span className="font-mono text-[11.5px] text-tx-secondary">
                         v{plugin.version}
                       </span>
                       {plugin.developmentPath && (
-                        <span className="rounded-[5px] bg-hover px-1.5 py-0.5 text-[10.5px] text-tx-secondary">
+                        <span className="pragent-extension-tag">
                           {t("plugins.dev.label")}
                         </span>
                       )}
                       {plugin.isBuiltin && (
-                        <span className="rounded-[5px] border-[0.5px] border-bd-divider bg-hover px-1.5 py-[1px] text-[10.5px] text-tx-secondary">
+                        <span className="pragent-extension-tag">
                           {t("plugins.builtin")}
                         </span>
                       )}
@@ -428,7 +419,7 @@ export const PluginsSettings: React.FC = () => {
                           {t("plugins.legacyIdConflictBadge")}
                         </span>
                       )}
-                      <span className="inline-flex items-center gap-1 text-[11px] text-tx-muted">
+                      <span className="inline-flex items-center gap-1.5 text-[11.5px] text-tx-secondary">
                         <span
                           aria-hidden="true"
                           className={`h-1.5 w-1.5 rounded-full ${
@@ -438,14 +429,14 @@ export const PluginsSettings: React.FC = () => {
                         {plugin.enabled ? t("plugins.enabled") : t("plugins.disabled")}
                       </span>
                     </div>
-                    <p className="mt-0.5 break-all font-mono text-[10.5px] text-tx-muted">
+                    <p className="mt-1 font-mono text-[11.5px] text-tx-secondary">
                       {plugin.id}
                     </p>
                     {plugin.developmentPath && (
-                      <p className="break-all font-mono text-[10px] text-accent">{plugin.developmentPath}</p>
+                      <p className="font-mono text-[11.5px] text-accent-ink">{plugin.developmentPath}</p>
                     )}
                     {description && (
-                      <p className="mt-1 max-w-[620px] text-[12px] leading-relaxed text-tx-secondary">
+                      <p className="mt-1 max-w-[620px] text-[13px] leading-[20px] text-tx-primary">
                         {description}
                       </p>
                     )}
@@ -454,7 +445,7 @@ export const PluginsSettings: React.FC = () => {
                         {t("plugins.legacyIdConflict")}
                       </p>
                     )}
-                    <p className="mt-1 text-[11px] text-tx-tertiary">
+                    <p className="mt-1.5 text-[12px] text-tx-secondary tabular-nums">
                       {t("plugins.contents", counts)}
                     </p>
                     {plugin.error && (
@@ -463,7 +454,7 @@ export const PluginsSettings: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="flex shrink-0 items-center gap-2">
+                  <div className="pragent-extension-actions">
                     {busy ? (
                       <Loader2 className="h-4 w-4 animate-spin text-tx-tertiary" />
                     ) : (
@@ -506,7 +497,7 @@ export const PluginsSettings: React.FC = () => {
                   plugin.prompts?.length ||
                   plugin.panels?.length) ? (
                   <div
-                    className={`mt-2.5 flex flex-wrap gap-x-4 gap-y-1 pl-12 text-[11px] text-tx-tertiary ${
+                    className={`pragent-plugin-contributions mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11.5px] text-tx-secondary ${
                       hasSettingsPage ? "pointer-events-none relative z-10" : ""
                     }`}
                   >

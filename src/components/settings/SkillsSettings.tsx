@@ -422,12 +422,12 @@ export const SkillsSettings: React.FC = () => {
   };
 
   return (
-    <div className="space-y-6 text-xs">
+    <div className="pragent-extension-page space-y-4 text-xs">
       <SettingsPageHeader
         title={t("skills.title")}
         badge={
           allSkills.length > 0 ? (
-            <span className="rounded-md bg-hover px-1.5 py-0.5 text-[10.5px] font-medium text-tx-muted tabular-nums">
+            <span className="pragent-extension-tag tabular-nums">
               {t("skills.enabledCount", { enabled: enabledTotal, total: allSkills.length })}
             </span>
           ) : undefined
@@ -466,7 +466,7 @@ export const SkillsSettings: React.FC = () => {
       />
 
       {notice && (
-        <div className="flex items-center justify-between gap-2 rounded-lg border border-success/30 bg-success-bg px-3 py-2 text-[11.5px] text-success">
+        <div role="status" className="pragent-extension-notice">
           <span className="inline-flex items-center gap-1.5">
             <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
             {notice}
@@ -475,7 +475,7 @@ export const SkillsSettings: React.FC = () => {
             type="button"
             aria-label={t("chat.dismiss")}
             onClick={() => setNotice(null)}
-            className="text-success/80 hover:text-success cursor-pointer"
+            className="pragent-dismiss"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -483,13 +483,13 @@ export const SkillsSettings: React.FC = () => {
       )}
 
       {error && (
-        <div role="alert" className="flex items-center justify-between gap-2 rounded-lg border border-danger/30 bg-danger-bg px-3 py-2 text-[11.5px] text-danger">
+        <div role="alert" className="pragent-extension-notice">
           <span className="break-words">{error}</span>
           <button
             type="button"
             aria-label={t("chat.dismiss")}
             onClick={() => setError(null)}
-            className="shrink-0 text-danger/80 hover:text-danger cursor-pointer"
+            className="pragent-dismiss"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -498,7 +498,7 @@ export const SkillsSettings: React.FC = () => {
 
       {/* Search & Scope Filter */}
       <div className="flex flex-wrap items-center gap-2">
-        <div className="relative flex-1 min-w-[200px]">
+        <div className="relative min-w-0 flex-auto basis-[210px]">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-tx-muted" />
           <input
             type="text"
@@ -521,7 +521,7 @@ export const SkillsSettings: React.FC = () => {
                 data-active={active || undefined}
                 disabled={disabled}
                 onClick={() => setScopeFilter(scope)}
-                className="dsw-settings-segment !px-2.5 !text-[11px] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                className="dsw-settings-segment cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 {t(`skills.filter.${scope}`)}
               </button>
@@ -534,7 +534,7 @@ export const SkillsSettings: React.FC = () => {
       {formOpen && (
         <form
           onSubmit={handleSaveForm}
-          className="rounded-xl border border-bd-strong bg-surface/65 p-4 space-y-3"
+          className="pragent-extension-card pragent-extension-editor space-y-3"
         >
           <div className="flex items-center justify-between gap-2">
             <h4 className="text-[13px] font-semibold text-tx-primary">
@@ -549,13 +549,13 @@ export const SkillsSettings: React.FC = () => {
                 setFormOpen(false);
               }}
               aria-label={t("chat.dismiss")}
-              className="rounded-md p-1 text-tx-muted hover:bg-hover hover:text-tx-primary cursor-pointer"
+              className="pragent-dismiss"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="pragent-extension-fields grid gap-3">
             <label className="space-y-1">
               <span className="block text-[11.5px] font-medium text-tx-secondary">
                 {t("skills.form.name")}
@@ -620,7 +620,7 @@ export const SkillsSettings: React.FC = () => {
             />
           </label>
 
-          <div className="flex items-center justify-end gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
             <button
               type="button"
               onClick={async () => {
@@ -634,7 +634,7 @@ export const SkillsSettings: React.FC = () => {
             <button
               type="submit"
               disabled={savingForm}
-              className="inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] bg-brand px-3.5 py-1.5 text-[11.5px] font-medium text-brand-fg hover:opacity-90 disabled:opacity-50 cursor-pointer"
+              className="pragent-btn-primary inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] px-3.5 py-1.5 text-[12px] font-medium cursor-pointer"
             >
               {savingForm && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               <span>{savingForm ? t("skills.form.saving") : t("skills.form.save")}</span>
@@ -645,13 +645,13 @@ export const SkillsSettings: React.FC = () => {
 
       {/* Import Skills Panel */}
       {importOpen && (
-        <div className="rounded-xl border border-bd-strong bg-surface/65 p-4 space-y-3">
+        <div className="pragent-extension-card pragent-extension-editor space-y-3">
           <div className="flex items-start justify-between gap-2">
             <div>
               <h4 className="text-[13px] font-semibold text-tx-primary">
                 {t("skills.importModal.title")}
               </h4>
-              <p className="mt-0.5 text-[11.5px] text-tx-muted">
+              <p className="mt-0.5 text-[12px] text-tx-secondary">
                 {t("skills.importModal.desc")}
               </p>
             </div>
@@ -659,7 +659,7 @@ export const SkillsSettings: React.FC = () => {
               type="button"
               onClick={() => setImportOpen(false)}
               aria-label={t("chat.dismiss")}
-              className="rounded-md p-1 text-tx-muted hover:bg-hover hover:text-tx-primary cursor-pointer"
+              className="pragent-dismiss"
             >
               <X className="w-4 h-4" />
             </button>
@@ -667,7 +667,7 @@ export const SkillsSettings: React.FC = () => {
 
           {/* Import Tabs + Target Scope */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-bd-subtle pb-2.5">
-            <div role="tablist" className="inline-flex rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-canvas p-0.5">
+            <div role="tablist" aria-label={t("skills.importModal.title")} className="inline-flex max-w-full rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-canvas p-0.5">
               <button
                 type="button"
                 role="tab"
@@ -676,7 +676,7 @@ export const SkillsSettings: React.FC = () => {
                 className={`rounded-[4px] px-2.5 py-1 text-[11.5px] font-medium transition-colors cursor-pointer ${
                   importTab === "agents"
                     ? "bg-elevated text-tx-primary"
-                    : "text-tx-tertiary hover:text-tx-primary"
+                    : "text-tx-secondary hover:text-tx-primary"
                 }`}
               >
                 {t("skills.importModal.tabAgents")}
@@ -689,7 +689,7 @@ export const SkillsSettings: React.FC = () => {
                 className={`rounded-[4px] px-2.5 py-1 text-[11.5px] font-medium transition-colors cursor-pointer ${
                   importTab === "local"
                     ? "bg-elevated text-tx-primary"
-                    : "text-tx-tertiary hover:text-tx-primary"
+                    : "text-tx-secondary hover:text-tx-primary"
                 }`}
               >
                 {t("skills.importModal.tabLocal")}
@@ -697,7 +697,7 @@ export const SkillsSettings: React.FC = () => {
             </div>
 
             <div className="flex flex-wrap items-center gap-3">
-              <label className="inline-flex items-center gap-1.5 text-[11.5px] text-tx-secondary">
+              <label className="inline-flex items-center gap-1.5 text-[12px] text-tx-secondary">
                 <span>{t("skills.importModal.targetScope")}</span>
                 <Select
                   value={importScope}
@@ -710,7 +710,7 @@ export const SkillsSettings: React.FC = () => {
                 </Select>
               </label>
 
-              <label className="inline-flex items-center gap-1.5 text-[11.5px] text-tx-secondary cursor-pointer">
+              <label className="inline-flex items-center gap-1.5 text-[12px] text-tx-secondary cursor-pointer">
                 <Checkbox
                   checked={overwriteExisting}
                   onChange={(checked) => setOverwriteExisting(checked)}
@@ -723,7 +723,7 @@ export const SkillsSettings: React.FC = () => {
           {importTab === "agents" ? (
             <div className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-x-2">
                   <button
                     type="button"
                     onClick={() => setAllNewSelected(true)}
@@ -731,11 +731,11 @@ export const SkillsSettings: React.FC = () => {
                   >
                     {t("skills.importModal.selectAll")}
                   </button>
-                  <span className="text-tx-muted">·</span>
+                  <span className="text-tx-secondary">·</span>
                   <button
                     type="button"
                     onClick={() => setAllNewSelected(false)}
-                    className="text-[11.5px] text-tx-muted hover:text-tx-primary cursor-pointer"
+                    className="text-[12px] text-tx-secondary hover:text-tx-primary cursor-pointer"
                   >
                     {t("skills.importModal.clearSelection")}
                   </button>
@@ -753,16 +753,16 @@ export const SkillsSettings: React.FC = () => {
               </div>
 
               {scanningExternal ? (
-                <div className="flex items-center gap-2 py-6 justify-center text-tx-muted">
+                <div role="status" className="flex items-center gap-2 py-6 justify-center text-tx-secondary">
                   <Loader2 className="w-4 h-4 animate-spin text-accent" />
                   <span>{t("skills.importModal.scanning")}</span>
                 </div>
               ) : nonEmptyExternalGroups.length === 0 ? (
-                <div className="rounded-lg border border-dashed border-bd-subtle px-4 py-6 text-center text-[11.5px] text-tx-muted">
+                <div className="rounded-lg border border-dashed border-bd-subtle px-4 py-6 text-center text-[12px] text-tx-secondary">
                   {t("skills.importModal.noExternal")}
                 </div>
               ) : (
-                <div className="max-h-[260px] space-y-2.5 overflow-y-auto pr-1">
+                <div className="pragent-extension-scroll max-h-[260px] space-y-2.5 overflow-y-auto pr-1">
                   {nonEmptyExternalGroups.map((group) => {
                     const isCollapsed = Boolean(collapsedGroups[group.agentId]);
                     const selectedInGroup = group.skills.filter((c) => selectedSources[c.location]).length;
@@ -784,13 +784,13 @@ export const SkillsSettings: React.FC = () => {
                         >
                           <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-tx-primary">
                             {isCollapsed ? (
-                              <ChevronRight className="w-3.5 h-3.5 text-tx-muted" />
+                              <ChevronRight className="w-3.5 h-3.5 text-tx-secondary" />
                             ) : (
-                              <ChevronDown className="w-3.5 h-3.5 text-tx-muted" />
+                              <ChevronDown className="w-3.5 h-3.5 text-tx-secondary" />
                             )}
                             <span>{group.agentName}</span>
                           </span>
-                          <span className="rounded bg-active px-1.5 py-0.5 font-mono text-[10px] text-tx-muted tabular-nums">
+                          <span className="pragent-extension-tag font-mono tabular-nums">
                             {selectedInGroup > 0
                               ? `${selectedInGroup}/${group.skills.length}`
                               : group.skills.length}
@@ -804,7 +804,7 @@ export const SkillsSettings: React.FC = () => {
                               return (
                                 <label
                                   key={cand.location}
-                                  className="flex items-start gap-2 rounded-md px-2 py-1.5 hover:bg-hover cursor-pointer"
+                                  className="pragent-skill-choice flex cursor-pointer items-start gap-2 rounded-md px-2 py-2 hover:bg-hover"
                                 >
                                   <Checkbox
                                     checked={checked}
@@ -816,17 +816,17 @@ export const SkillsSettings: React.FC = () => {
                                     }
                                   />
                                   <div className="min-w-0 flex-1">
-                                    <div className="flex items-center gap-1.5">
-                                      <span className="font-mono text-[11.5px] font-medium text-tx-primary">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="font-mono text-[12px] font-medium text-tx-primary">
                                         {cand.name}
                                       </span>
                                       {cand.alreadyInstalled && (
-                                        <span className="rounded bg-warning-bg px-1.5 py-0 text-[10px] text-warning">
+                                        <span className="rounded bg-warning-bg px-1.5 py-0 text-[11.5px] text-warning">
                                           {t("skills.importModal.alreadyInstalled")}
                                         </span>
                                       )}
                                     </div>
-                                    <p className="mt-0.5 line-clamp-2 text-[11px] text-tx-muted">
+                                    <p className="mt-0.5 line-clamp-2 text-[12px] leading-5 text-tx-secondary">
                                       {cand.description}
                                     </p>
                                   </div>
@@ -841,15 +841,15 @@ export const SkillsSettings: React.FC = () => {
                 </div>
               )}
 
-              <div className="flex items-center justify-between gap-2 pt-1">
-                <span className="text-[11.5px] text-tx-muted tabular-nums">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <span className="text-[12px] text-tx-secondary tabular-nums">
                   {t("skills.importModal.selectedCount", { count: selectedCount })}
                 </span>
                 <button
                   type="button"
                   disabled={importing || selectedCount === 0}
                   onClick={() => void handleImportExternalSelected()}
-                  className="inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] bg-brand px-3.5 py-1.5 text-[11.5px] font-medium text-brand-fg hover:opacity-90 disabled:opacity-40 cursor-pointer"
+                  className="pragent-btn-primary inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] px-3.5 py-1.5 text-[12px] font-medium cursor-pointer"
                 >
                   {importing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   <span>
@@ -869,12 +869,12 @@ export const SkillsSettings: React.FC = () => {
                   value={localImportPath}
                   onChange={(e) => setLocalImportPath(e.target.value)}
                   placeholder={t("skills.importModal.localPathPlaceholder")}
-                  className="flex-1 min-w-[220px] rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 font-mono text-[12px] text-tx-primary outline-none focus:border-accent"
+                  className="min-w-0 flex-auto basis-[220px] rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 font-mono text-[12px] text-tx-primary outline-none focus:border-accent"
                 />
                 <button
                   type="button"
                   onClick={() => void handlePickLocalSource("folder")}
-                  className="inline-flex items-center gap-1 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-canvas px-2.5 py-1.5 text-[11.5px] text-tx-secondary hover:bg-hover hover:text-tx-primary cursor-pointer"
+                  className="inline-flex items-center gap-1 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-canvas px-2.5 py-1.5 text-[12px] text-tx-secondary hover:bg-hover hover:text-tx-primary cursor-pointer"
                 >
                   <FolderOpen className="w-3.5 h-3.5" />
                   <span>{t("skills.importModal.pickFolder")}</span>
@@ -882,7 +882,7 @@ export const SkillsSettings: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => void handlePickLocalSource("file")}
-                  className="inline-flex items-center gap-1 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-canvas px-2.5 py-1.5 text-[11.5px] text-tx-secondary hover:bg-hover hover:text-tx-primary cursor-pointer"
+                  className="inline-flex items-center gap-1 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-canvas px-2.5 py-1.5 text-[12px] text-tx-secondary hover:bg-hover hover:text-tx-primary cursor-pointer"
                 >
                   <FileText className="w-3.5 h-3.5" />
                   <span>{t("skills.importModal.pickFile")}</span>
@@ -892,7 +892,7 @@ export const SkillsSettings: React.FC = () => {
                 <button
                   type="submit"
                   disabled={importing || !localImportPath.trim()}
-                  className="inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] bg-brand px-3.5 py-1.5 text-[11.5px] font-medium text-brand-fg hover:opacity-90 disabled:opacity-40 cursor-pointer"
+                  className="pragent-btn-primary inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] px-3.5 py-1.5 text-[12px] font-medium cursor-pointer"
                 >
                   {importing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   <span>
@@ -909,16 +909,16 @@ export const SkillsSettings: React.FC = () => {
 
       {/* Skills List */}
       {loading && !overview ? (
-        <div className="flex items-center justify-center gap-2 py-10 text-tx-muted">
+        <div role="status" aria-label={t("common.loading")} className="pragent-extension-empty">
           <Loader2 className="w-4 h-4 animate-spin text-accent" />
         </div>
       ) : allSkills.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-bd-subtle px-4 py-8 text-center text-[12px] text-tx-muted space-y-2">
+        <div className="pragent-extension-empty space-y-2">
           <Sparkles className="mx-auto w-5 h-5 text-tx-tertiary" />
           <p>{t("skills.empty")}</p>
         </div>
       ) : filteredSkills.length === 0 ? (
-        <div className="rounded-xl border border-bd-subtle px-4 py-6 text-center text-[12px] text-tx-muted">
+        <div role="status" className="pragent-extension-empty">
           {t("skills.noMatch")}
         </div>
       ) : (
@@ -929,23 +929,22 @@ export const SkillsSettings: React.FC = () => {
             return (
               <div
                 key={`${skill.source}:${skill.location}`}
-                className={`rounded-xl border border-bd-subtle px-3.5 py-2.5 transition-colors ${
-                  skill.enabled ? "bg-elevated/60" : "bg-surface/40 opacity-75"
-                }`}
+                className="pragent-extension-card"
+                data-enabled={skill.enabled}
               >
-                <div className="flex items-start justify-between gap-3">
+                <div className="pragent-extension-row">
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="font-mono text-[12.5px] font-semibold text-tx-primary">
+                      <span className="font-mono text-[13px] font-semibold leading-5 text-tx-primary">
                         /skill:{skill.name}
                       </span>
-                      <span className="rounded-md bg-active px-1.5 py-0 text-[10.5px] leading-4 text-tx-secondary">
+                      <span className="pragent-extension-tag">
                         {skill.source === "project"
                           ? t("skills.scope.project")
                           : t("skills.scope.global")}
                       </span>
                       {!skill.enabled && (
-                        <span className="rounded-md bg-warning-bg px-1.5 py-0 text-[10.5px] leading-4 text-warning">
+                        <span className="rounded-md bg-warning-bg px-1.5 text-[11.5px] leading-5 text-warning">
                           {t("skills.status.disabled")}
                         </span>
                       )}
@@ -954,14 +953,14 @@ export const SkillsSettings: React.FC = () => {
                       {skill.description}
                     </p>
                     <div
-                      className="mt-1 truncate font-mono text-[10.5px] text-tx-muted"
+                      className="mt-1 font-mono text-[11.5px] leading-[17px] text-tx-secondary"
                       title={skill.location}
                     >
                       {skill.location}
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1.5 shrink-0 pt-0.5">
+                  <div className="pragent-extension-actions">
                     <Tooltip content={t("skills.openFolder")}>
                       <button
                         type="button"

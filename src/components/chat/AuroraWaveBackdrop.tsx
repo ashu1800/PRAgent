@@ -692,6 +692,7 @@ export const AuroraWaveBackdrop: React.FC = memo(() => {
     let resizeTimer = 0;
     let lastDrawAt = 0;
     let originTime = performance.now();
+    let pausedAt = originTime;
     let resumeAt = 0;
     // 从视觉层次丰富的相位起步，首帧即呈现完整的色彩与律动层次。
     const phaseOffset = 1.6;
@@ -714,10 +715,6 @@ export const AuroraWaveBackdrop: React.FC = memo(() => {
     const drawAt = (timeMs: number) => {
       const elapsed = (Math.max(timeMs, resumeAt) - originTime) / 1000 + phaseOffset;
       drawThemeBackdrop(ctx, width, height, elapsed, palettePreset, isDark);
-    };
-
-    const drawStatic = () => {
-      drawThemeBackdrop(ctx, width, height, phaseOffset, palettePreset, isDark);
     };
 
     const measureAndResize = () => {
@@ -759,10 +756,7 @@ export const AuroraWaveBackdrop: React.FC = memo(() => {
       resizing = false;
       if (document.hidden) return;
       const changed = measureAndResize();
-      if (changed) {
-        if (running) drawAt(performance.now());
-        else drawStatic();
-      }
+      if (changed) drawAt(running ? performance.now() : pausedAt);
       if (running && !rafId) {
         lastDrawAt = 0;
         rafId = window.requestAnimationFrame(tick);
@@ -788,25 +782,29 @@ export const AuroraWaveBackdrop: React.FC = memo(() => {
       else resizeTimer = window.setTimeout(resizeAndDraw, RESIZE_SETTLE_MS);
     };
 
+    const forcedColors = window.matchMedia("(forced-colors: active)");
     const syncPlayback = () => {
       const shouldRun =
         !isMotionReduced() &&
-        document.visibilityState !== "hidden" &&
-        !window.matchMedia?.("(forced-colors: active)").matches;
+        !document.hidden &&
+        document.documentElement.dataset.windowBlur !== "true" &&
+        !forcedColors.matches;
 
       if (shouldRun && !running) {
+        // 失焦保留最后一帧，恢复时不把输入停顿与失焦重叠的时间扣两次。
+        originTime += Math.max(0, performance.now() - pausedAt);
         running = true;
         if (!resizing) {
           lastDrawAt = 0;
           rafId = window.requestAnimationFrame(tick);
         }
       } else if (!shouldRun && running) {
+        pausedAt = Math.max(performance.now(), resumeAt);
         running = false;
         if (rafId) {
           window.cancelAnimationFrame(rafId);
           rafId = 0;
         }
-        if (!resizing && !document.hidden) drawStatic();
       }
     };
 
@@ -828,8 +826,9 @@ export const AuroraWaveBackdrop: React.FC = memo(() => {
     const motionAttrObserver = new MutationObserver(syncPlayback);
     motionAttrObserver.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["data-motion"],
+      attributeFilter: ["data-motion", "data-window-blur"],
     });
+    forcedColors.addEventListener("change", syncPlayback);
     const media = window.matchMedia?.("(prefers-reduced-motion: reduce)");
     media?.addEventListener?.("change", syncPlayback);
 
@@ -843,6 +842,7 @@ export const AuroraWaveBackdrop: React.FC = memo(() => {
       stopWatchingRatio();
       document.removeEventListener("visibilitychange", onVisibilityChange);
       motionAttrObserver.disconnect();
+      forcedColors.removeEventListener("change", syncPlayback);
       media?.removeEventListener?.("change", syncPlayback);
     };
   }, [palettePreset, resolvedTheme, visible]);

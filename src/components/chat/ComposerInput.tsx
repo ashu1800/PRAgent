@@ -102,7 +102,7 @@ export function ComposerInput({
         >
           <div style={{ transform: `translate(${-scrollOffset.left}px, ${-scrollOffset.top}px)` }}>
             <span className="select-none text-transparent">{value}</span>
-            <span className="select-none text-tx-muted">{commandPreview}</span>
+            <span className="select-none text-tx-secondary">{commandPreview}</span>
           </div>
         </div>
       )}
@@ -139,7 +139,7 @@ export function ComposerInput({
           if (event.dataTransfer.types.some((type) => type !== "text/plain")) event.preventDefault();
         }}
         className={`pragent-composer-input relative min-h-[44px] w-full min-w-0 overflow-y-auto whitespace-pre-wrap wrap-anywhere bg-transparent py-px text-[14px] leading-[24px] text-tx-primary transition-[max-height] duration-150 focus:outline-none caret-accent ${
-          expanded ? "max-h-[460px]" : "max-h-[280px]"
+          expanded ? "max-h-[min(460px,calc(var(--draft-space)+64px))]" : "max-h-[min(280px,var(--draft-space))]"
         } ${disabled ? "pointer-events-none cursor-pointer" : ""}`}
       />
       {smoothCaretEnabled && caret.visible && (

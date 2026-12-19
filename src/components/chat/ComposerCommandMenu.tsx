@@ -94,10 +94,10 @@ export function ComposerCommandMenu({ anchor, panelRef, listId, items, activeInd
     <div
       ref={panelRef}
       data-testid="composer-command-menu"
-      className="pragent-animate-popover fixed z-40 flex flex-col overflow-hidden rounded-[var(--ui-radius-popover)] border border-bd-strong bg-elevated dsw-shadow-popover"
+      className="pragent-command-menu pragent-animate-popover fixed z-40 flex flex-col overflow-hidden dsw-shadow-popover"
       style={position}
     >
-      <div className="flex shrink-0 items-center gap-3 border-b border-bd-subtle px-4 py-3">
+      <div className="pragent-command-header flex shrink-0 items-center gap-3 border-b border-bd-subtle px-4 py-2.5">
         <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-accent-subtle text-accent-ink">
           <SquareTerminal aria-hidden="true" className="size-4" strokeWidth={1.7} />
         </span>
@@ -110,7 +110,7 @@ export function ComposerCommandMenu({ anchor, panelRef, listId, items, activeInd
           const Icon = GROUP_ICONS[key];
           return (
             <div key={key} role="group" aria-label={label} className="pt-1.5 [&+&]:mt-1.5 [&+&]:border-t [&+&]:border-bd-subtle">
-              <div aria-hidden="true" className="flex items-center gap-2 px-3 pb-1.5 pt-1 text-[12px] font-medium text-tx-secondary">
+              <div aria-hidden="true" className="pragent-palette-group flex items-center gap-2 px-3 pb-1 pt-1 text-[12px]">
                 <Icon className="size-3.5" strokeWidth={1.65} />
                 {label}
               </div>
@@ -130,10 +130,10 @@ export function ComposerCommandMenu({ anchor, panelRef, listId, items, activeInd
                     tabIndex={-1}
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => onSelect(item)}
-                    className={`pragent-command-option relative flex w-full cursor-pointer items-center gap-3 rounded-lg px-3 py-2 text-left transition-colors ${active ? "bg-accent-subtle/65" : "hover:bg-hover"}`}
+                    className="pragent-command-option relative flex min-h-[32px] w-full cursor-pointer items-center gap-3 px-3 py-1.5 text-left"
                   >
                     <span className="min-w-0 flex-1">
-                      <span id={`${id}-label`} className={`block wrap-anywhere font-mono text-[13px] font-semibold leading-[18px] ${active ? "text-accent-ink" : "text-tx-primary"}`}>
+                      <span id={`${id}-label`} className="block wrap-anywhere font-mono text-[13px] font-semibold leading-[18px]">
                         {item.label}
                       </span>
                       {item.description && (

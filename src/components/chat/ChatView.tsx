@@ -1997,15 +1997,15 @@ const ChatStatusBanners: React.FC = memo(() => {
       <ToolApprovalCard />
 
       {isCompacting && (
-        <div className="my-3 inline-flex items-center gap-2 rounded-xl bg-surface px-3 py-2 text-xs text-tx-secondary">
-          <RefreshCw className="w-3.5 h-3.5 animate-spin text-accent" />
+        <div role="status" className="pragent-run-notice my-3 inline-flex items-center gap-2 text-xs">
+          <RefreshCw aria-hidden="true" className="size-3.5 shrink-0 animate-spin" />
           <span>{t("chat.compacting")}</span>
         </div>
       )}
 
       {retryInfo && (
-        <div className="my-2 flex items-center gap-2 rounded-xl bg-warning-bg px-3 py-2 text-xs text-warning">
-          <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+        <div role="status" data-tone="warning" className="pragent-run-notice my-2 flex items-center gap-2 text-xs">
+          <RefreshCw aria-hidden="true" className="size-3.5 shrink-0 animate-spin" />
           <span>{t("chat.retrying", retryInfo)}</span>
         </div>
       )}
@@ -2014,27 +2014,28 @@ const ChatStatusBanners: React.FC = memo(() => {
         <div
           tabIndex={-1}
           data-task-reminder={lastRunId ? taskReminderKey({ kind: "failure", id: lastRunId }) : undefined}
-          className="pragent-animate-popover my-2 flex items-center justify-between gap-2 rounded-xl bg-danger-bg px-3 py-2 text-xs text-danger"
+          data-tone="error"
+          className="pragent-run-notice pragent-animate-popover my-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs"
         >
-          <div className="flex items-center gap-2 min-w-0">
-            <AlertTriangle className="w-4 h-4 shrink-0" />
-            <span className="break-words">{lastError}</span>
+          <div role="alert" className="flex min-w-0 flex-[1_1_18rem] items-start gap-2">
+            <AlertTriangle aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+            <span className="whitespace-pre-wrap">{lastError}</span>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="ml-auto flex shrink-0 items-center gap-1">
             {!isRunning && retryablePromptId && (
               <button
                 type="button"
                 onClick={handleRetryLastPrompt}
-                className="inline-flex items-center gap-1 rounded-md bg-danger/15 px-2 py-0.5 text-[11px] font-medium hover:bg-danger/25 transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1 rounded-md bg-danger/10 px-2 text-xs font-medium hover:bg-danger/15"
               >
-                <RotateCcw className="w-3 h-3" />
+                <RotateCcw aria-hidden="true" className="size-3" />
                 <span>{t("app.retry")}</span>
               </button>
             )}
             <button
               type="button"
               onClick={clearError}
-              className="text-[11px] underline cursor-pointer"
+              className="rounded-md px-2 text-xs text-tx-secondary hover:bg-hover hover:text-tx-primary"
             >
               {t("chat.dismiss")}
             </button>

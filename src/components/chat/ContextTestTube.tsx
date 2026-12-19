@@ -368,7 +368,7 @@ export const ContextTestTube: React.FC<ContextTestTubeProps> = ({
       className="pragent-test-tube-col flex w-[138px] shrink-0 cursor-pointer flex-col items-center justify-between border-r-[0.5px] border-bd-divider px-2 py-3.5 select-none"
     >
       <div className="flex w-full items-baseline justify-between px-2">
-        <span className="text-[10.5px] font-medium tracking-[0.06em] text-tx-muted">CTX</span>
+        <span className="text-[11px] font-medium tracking-[0.06em] text-tx-secondary">CTX</span>
         <span className={`font-mono text-[13.5px] font-semibold tabular-nums ${pctColorClass}`}>
           {pct}%
         </span>
@@ -378,7 +378,7 @@ export const ContextTestTube: React.FC<ContextTestTubeProps> = ({
         width={SVG_W}
         height={SVG_H}
         viewBox={`0 0 ${SVG_W} ${SVG_H}`}
-        className="my-2 shrink-0 overflow-visible"
+        className="my-2 min-h-0 overflow-visible"
         aria-hidden="true"
       >
         <defs>
@@ -654,7 +654,7 @@ export const ContextTestTube: React.FC<ContextTestTubeProps> = ({
                 fontSize="10"
                 fontWeight={active ? 600 : 500}
                 fontFamily="var(--ui-font-mono)"
-                fill={active ? "var(--ui-text-primary)" : "var(--ui-text-muted)"}
+                fill={active ? "var(--ui-text-primary)" : "var(--ui-text-secondary)"}
               >
                 {tick.label}
               </text>
@@ -663,7 +663,7 @@ export const ContextTestTube: React.FC<ContextTestTubeProps> = ({
         })}
       </svg>
 
-      <span className="w-full truncate text-center font-mono text-[11px] tabular-nums text-tx-secondary">
+      <span className="w-full shrink-0 truncate text-center font-mono text-[11px] tabular-nums text-tx-secondary">
         {speedLabel}
       </span>
     </div>

@@ -329,10 +329,8 @@ export const Select: React.FC<SelectProps> = ({
         data-value={option.value}
         data-text={option.text}
         onClick={() => choose(option)}
-        className={`flex min-h-[32px] w-full items-center justify-between gap-3 rounded-[var(--ui-radius-pill)] px-2.5 py-1.5 text-left text-[13px] transition-colors ${
-          isSelected
-            ? "bg-accent-subtle font-medium text-accent-ink"
-            : "text-tx-primary enabled:hover:bg-hover focus-visible:bg-hover"
+        className={`flex min-h-[32px] w-full items-center justify-between gap-3 px-2.5 py-1.5 text-left text-[13px] ${
+          isSelected ? "font-medium text-accent-ink" : "text-tx-primary"
         } ${
           option.disabled ? "cursor-not-allowed opacity-45" : "cursor-pointer"
         } ${optionClassName}`}
@@ -398,7 +396,7 @@ export const Select: React.FC<SelectProps> = ({
               maxWidth: position.maxWidth,
             }}
             data-side={position.bottom !== undefined ? "above" : "below"}
-            className="pragent-select-menu pragent-animate-popover fixed z-[115] overflow-y-auto overscroll-contain rounded-[var(--ui-radius-popover)] border border-bd-strong bg-elevated p-1 dsw-shadow-popover"
+            className="pragent-select-menu pragent-animate-popover fixed z-[115] overflow-y-auto overscroll-contain p-1 dsw-shadow-popover"
           >
             {entries.map((entry, index) =>
               entry.kind === "option" ? (

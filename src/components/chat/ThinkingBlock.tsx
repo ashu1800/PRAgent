@@ -387,7 +387,7 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
               <button
                 type="button"
                 onClick={copyThinking}
-                className="relative col-start-2 row-start-1 inline-flex min-h-[24px] items-center gap-1 rounded-md px-2 text-[12px] text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
+                className="pragent-thinking-copy relative col-start-2 row-start-1 inline-flex min-h-[24px] items-center gap-1 rounded-md px-2 text-[12px] text-tx-secondary transition-colors cursor-pointer"
               >
                 {copiedThinking ? <Check className="size-[13px] text-success" /> : <Copy className="size-[13px]" />}
                 <span>{t(copiedThinking ? "code.copied" : "thinking.copy")}</span>
@@ -397,15 +397,16 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
         )}
 
         <Collapse open={effectiveExpanded}>
-          <div className={suppressHeader ? "relative group/thinking-body" : "pb-1"}>
+          <div className={suppressHeader ? "relative" : "pb-1"}>
             {suppressHeader && thinking.trim() && (
               <button
                 type="button"
                 onClick={copyThinking}
-                className="absolute right-2 top-1.5 z-10 inline-flex min-h-[24px] items-center gap-1 rounded-md border border-bd-subtle bg-elevated px-1.5 text-[12px] text-tx-secondary opacity-0 transition-opacity group-hover/thinking-body:opacity-100 focus:opacity-100 hover:text-tx-primary cursor-pointer"
+                title={t(copiedThinking ? "code.copied" : "thinking.copy")}
+                className="pragent-thinking-copy absolute right-3 top-1.5 z-10 grid size-[24px] place-items-center rounded-md text-tx-secondary transition-colors cursor-pointer"
               >
                 {copiedThinking ? <Check className="size-[13px] text-success" /> : <Copy className="size-[13px]" />}
-                <span>{t(copiedThinking ? "code.copied" : "thinking.copy")}</span>
+                <span className="sr-only">{t(copiedThinking ? "code.copied" : "thinking.copy")}</span>
               </button>
             )}
             <div
@@ -415,9 +416,9 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
               data-scrolled-top={scrolledFromTop ? "true" : "false"}
               data-capped={inProcessColumn ? "true" : undefined}
               data-thinking-streaming={isStreaming ? "true" : undefined}
-              className={`dsh-thinking-scroll max-h-[260px] overflow-y-auto border-l-2 border-accent/30 rounded-r-lg bg-surface/55 px-3 py-2 ${
+              className={`dsh-thinking-scroll max-h-[260px] overflow-y-auto border-l-2 px-3 py-2 ${
                 inProcessColumn || suppressHeader ? "ml-1" : "ml-[22px]"
-              } ${suppressHeader ? "" : "mt-1"} leading-[1.65] text-tx-secondary whitespace-pre-wrap [overflow-wrap:anywhere] [overflow-anchor:none]`}
+              } ${suppressHeader ? "" : "mt-1"} leading-[1.75] whitespace-pre-wrap [overflow-wrap:anywhere] [overflow-anchor:none]`}
             >
               {visibleText || "..."}
               {isStreaming && visibleText.length > 0 && (

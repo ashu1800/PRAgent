@@ -553,7 +553,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
   return (
     <div className="@container/tool flex min-w-0 flex-col">
       <div
-        className={`pragent-tool-row group/row relative flex min-w-0 items-center select-none transition-colors hover:bg-hover @max-[288px]/tool:flex-wrap @max-[288px]/tool:py-[5px] ${
+        className={`pragent-tool-row group/row relative flex min-w-0 items-center select-none transition-colors @max-[288px]/tool:flex-wrap @max-[288px]/tool:py-[5px] ${
           processColumn
             ? "min-h-[36px] -mx-[4px] rounded-md px-[4px]"
             : "min-h-[28px] -mx-[4px] rounded-lg px-[4px]"
@@ -589,7 +589,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
 
         {/* Title (13px, SwappingText + TextShimmer on active state) */}
         <span
-          className={`pointer-events-none relative max-w-[45%] truncate text-[13px] leading-[24px] ${
+          className={`pragent-tool-title pointer-events-none relative max-w-[45%] truncate text-[13px] leading-[24px] ${
             isRunning ? "text-tx-primary font-medium" : ""
           }`}
         >
@@ -728,7 +728,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
       </div>
 
       {expanded && (
-        <div className={`mb-2 min-w-0 overflow-hidden rounded-[var(--ui-radius-card)] border border-bd-subtle bg-code ${
+        <div className={`pragent-tool-detail mb-2 min-w-0 overflow-hidden ${
           processColumn ? "mt-0" : "mt-1 ml-[22px]"
         }`}>
           {questionResult ? (
@@ -869,7 +869,6 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
                           type="button"
                           onClick={() => handleCopyField("cmd", cmdArg)}
                           aria-label={t("tool.copyCommand")}
-                          className="hover:bg-hover hover:text-tx-primary"
                         >
                           {copiedField === "cmd" ? (
                             <Check className="h-3 w-3 text-success" />
@@ -883,7 +882,6 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
                           type="button"
                           onClick={() => handleSendToTerminal(cmdArg)}
                           aria-label={t("tool.runInTerminal")}
-                          className="hover:bg-hover hover:text-accent-ink"
                         >
                           <Terminal className="h-3 w-3" />
                         </button>
@@ -909,7 +907,6 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
                         type="button"
                         onClick={() => handleQuoteOutput(resultText)}
                         aria-label={t("tool.quoteOutput")}
-                        className="hover:bg-hover hover:text-accent-ink"
                       >
                         <MessageSquarePlus className="h-3 w-3" />
                       </button>
@@ -919,7 +916,6 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
                         type="button"
                         onClick={() => handleCopyField("out", resultText)}
                         aria-label={t("tool.copyOutput")}
-                        className="hover:bg-hover hover:text-tx-primary"
                       >
                         {copiedField === "out" ? (
                           <Check className="h-3 w-3 text-success" />
