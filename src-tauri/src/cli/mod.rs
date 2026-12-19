@@ -1290,7 +1290,7 @@ async fn run_oneshot_with_lease(
     };
 
     let state = Arc::new(AppRuntimeState::new());
-    let _plugin_manager = crate::plugins::attach_default_plugin_runtime(
+    let plugin_manager = crate::plugins::attach_default_plugin_runtime(
         &state,
         run_opts.agent_dir_override.as_deref(),
     );
@@ -1365,6 +1365,7 @@ async fn run_oneshot_with_lease(
         }
     }
 
+    plugin_manager.shutdown().await;
     state.jobs.shutdown().await;
     Ok(exit_code)
 }
@@ -1708,7 +1709,7 @@ where
     }
 
     let state = Arc::new(AppRuntimeState::new());
-    let _plugin_manager = crate::plugins::attach_default_plugin_runtime(
+    let plugin_manager = crate::plugins::attach_default_plugin_runtime(
         &state,
         run_opts.agent_dir_override.as_deref(),
     );
@@ -2410,6 +2411,7 @@ where
     for h in active_run_handles {
         let _ = h.await;
     }
+    plugin_manager.shutdown().await;
     state.jobs.shutdown().await;
     drop(ev_tx);
     let _ = ev_fwd_task.await;

@@ -1,0 +1,185 @@
+{
+  "name": "@pragent/extension-sdk",
+  "type": "module",
+  "main": "./src/index.js",
+  "module": "./src/index.js",
+  "types": "./src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "import": "./src/index.js",
+      "default": "./src/index.js"
+    },
+    "./manifest": {
+      "types": "./src/manifest.d.ts",
+      "import": "./src/manifest.js",
+      "default": "./src/manifest.js"
+    },
+    "./testing": {
+      "types": "./src/testing.d.ts",
+      "import": "./src/testing.js",
+      "default": "./src/testing.js"
+    },
+    "./ui": {
+      "types": "./src/ui.d.ts",
+      "import": "./src/ui.js",
+      "default": "./src/ui.js"
+    },
+    "./plugin.schema.json": "./plugin.schema.json",
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "pragent-plugin": "./src/cli.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "sideEffects": false,
+  "entries": {
+    ".": {
+      "runtime": {
+        "HostCallError": "function",
+        "LIMITS": {
+          "requestLineBytes": 65536,
+          "requestArgsBytes": 16384,
+          "requestCommandChars": 64,
+          "requestInputs": 64,
+          "requestInputKeyChars": 64,
+          "requestInputValueBytes": 16384,
+          "requestInputsBytes": 65536,
+          "responseBytes": 1048576,
+          "resultMessageBytes": 65536,
+          "resultPromptBytes": 65536,
+          "manifestBytes": 262144,
+          "bundleBytes": 8388608,
+          "uiBytes": 2097152,
+          "serviceLineBytes": 16777216,
+          "hookTimeoutMs": 5000,
+          "timeoutMs": 30000,
+          "perPluginConcurrency": 2,
+          "totalConcurrency": 4
+        },
+        "PLUGIN_API_VERSION": 1,
+        "PLUGIN_BUNDLE_FILE": "bundle.mjs",
+        "PLUGIN_MANIFEST_FILE": "plugin.json",
+        "PLUGIN_UI_FILE": "ui.html",
+        "PluginError": "function",
+        "RPC_ERROR_CODES": {
+          "PLUGIN_ERROR": -32000,
+          "PERMISSION_DENIED": -32003,
+          "METHOD_NOT_FOUND": -32601,
+          "INVALID_PARAMS": -32602,
+          "INTERNAL_ERROR": -32603,
+          "CANCELLED": -32800
+        },
+        "runExtension": "function",
+        "runService": "function"
+      },
+      "declarations": [
+        "export const PLUGIN_API_VERSION: 1;",
+        "export const PLUGIN_MANIFEST_FILE: \"plugin.json\";",
+        "export const PLUGIN_BUNDLE_FILE: \"bundle.mjs\";",
+        "export const PLUGIN_UI_FILE: \"ui.html\";",
+        "export const LIMITS: Readonly<{ requestLineBytes: number; requestArgsBytes: number; requestCommandChars: number; requestInputs: number; requestInputKeyChars: number; requestInputValueBytes: number; requestInputsBytes: number; responseBytes: number; resultMessageBytes: number; resultPromptBytes: number; manifestBytes: number; bundleBytes: number; uiBytes: number; serviceLineBytes: number; hookTimeoutMs: number; timeoutMs: number; perPluginConcurrency: number; totalConcurrency: number; }>;",
+        "export type JsonPrimitive = string | number | boolean | null;",
+        "export type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue; };",
+        "export type PluginConfigValue = string | number | boolean;",
+        "export type PluginConfig = Readonly<Record<string, PluginConfigValue>>;",
+        "export const RPC_ERROR_CODES: Readonly<{ PLUGIN_ERROR: -32000; PERMISSION_DENIED: -32003; METHOD_NOT_FOUND: -32601; INVALID_PARAMS: -32602; INTERNAL_ERROR: -32603; CANCELLED: -32800; }>;",
+        "export class PluginError extends Error { constructor(message: string, code?: number); readonly code: number; }",
+        "export type HostCallErrorCode = number | \"TIMEOUT\" | \"CLOSED\" | \"INVALID_RESPONSE\" | \"WRITE_FAILED\";",
+        "export class HostCallError extends Error { constructor(method: string, code: HostCallErrorCode, message: string); readonly method: string; readonly code: HostCallErrorCode; }",
+        "export interface ExtensionContext { readonly command: string; readonly commandId: string; readonly args: string; readonly inputs: Readonly<Record<string, string>>; readonly config: PluginConfig; log(...args: unknown[]): void; warn(...args: unknown[]): void; error(...args: unknown[]): void; }",
+        "export interface ExtensionResult { message?: string; prompt?: string; data?: JsonValue; }",
+        "export type ExtensionHandler = (context: ExtensionContext) => ExtensionResult | void | Promise<ExtensionResult | void>;",
+        "export interface ExtensionHandlersObject { run?: ExtensionHandler; command?: ExtensionHandler; commands?: Record<string, ExtensionHandler>; fallback?: ExtensionHandler; }",
+        "export type ExtensionHandlers = ExtensionHandler | ExtensionHandlersObject;",
+        "export function runExtension(handlers: ExtensionHandlers): Promise<void>;",
+        "export interface PluginManifestCommand { id: string; title: string; }",
+        "export interface PluginManifestPrompt { id: string; title: string; text: string; }",
+        "export interface PluginManifestPanelField { id: string; label: string; }",
+        "export interface PluginManifestPanelAction { command: string; label: string; }",
+        "export interface PluginManifestPanel { id: string; title: string; text?: string; fields?: PluginManifestPanelField[]; actions?: PluginManifestPanelAction[]; ui?: typeof PLUGIN_UI_FILE; placement?: PluginPanelPlacement; }",
+        "export type PluginPermission = \"session/info\" | \"session/messages\" | \"session/entries\" | \"session/plugin-log\" | \"session/plugin-append\" | \"session/enqueue\" | \"sessions/loaded\" | \"llm/complete\" | \"ui/publish\" | \"settings/get\" | \"settings/set\" | \"workspace/read-text\" | \"event/notify\" | \"session.sendPrompt\" | \"shell.setMainView\" | \"shell.openSettings\" | \"shell.toast\";",
+        "export interface PluginManifest { $schema?: string; apiVersion: 1; id: string; name: string; version: string; description?: string; commands?: PluginManifestCommand[]; prompts?: PluginManifestPrompt[]; panels?: PluginManifestPanel[]; runtime?: \"command\" | \"service\"; tools?: PluginManifestTool[]; agent?: PluginManifestAgent; permissions?: PluginPermission[]; configuration?: PluginManifestConfiguration[]; minHostVersion?: string; minSdkVersion?: string; }",
+        "export interface PluginManifestTool { name: string; title?: string; description: string; parameters: Record<string, JsonValue>; mutating?: boolean; scope?: \"root\" | \"subagent\" | \"all\"; }",
+        "export interface PluginManifestAgent { systemPrompt?: string; workerSystemPrompt?: string; beforeTurn?: boolean; requestContext?: boolean; afterStep?: boolean; }",
+        "export type PluginPanelPlacement = \"workbench\" | \"tool-tab\" | \"chat-dock\" | \"settings\";",
+        "interface PluginManifestConfigurationBase { key: string; title: string; description?: string; renamedFrom?: string; }",
+        "export type PluginManifestConfiguration = (PluginManifestConfigurationBase & { type: \"string\"; default: string; minLength?: number; maxLength?: number; }) | (PluginManifestConfigurationBase & { type: \"number\"; default: number; min?: number; max?: number; }) | (PluginManifestConfigurationBase & { type: \"boolean\"; default: boolean; }) | (PluginManifestConfigurationBase & { type: \"enum\"; default: string; options: string[]; });",
+        "export interface ServiceHostSessionApi { info(sessionId: string): Promise<{ sessionId: string; cwd: string; createdAt: string; createdAtMs: number; name: string | null; activeProvider: string; activeModelId: string; thinkingLevel: string; planMode: boolean; isRunning: boolean; }>; messages(sessionId: string): Promise<{ sessionId: string; cwd: string; createdAtMs: number; messages: JsonValue[]; activeProvider: string; activeModelId: string; thinkingLevel: string; planMode: boolean; estimatedTokens: number; }>; entries(sessionId: string): Promise<{ entries: Array<{ entryId: string; timestamp: string; timestampMs: number; payload: JsonValue; }>; }>; pluginLog(sessionId: string, key?: string): Promise<{ entries: Array<{ entryId: string; timestamp: string; timestampMs: number; key: string; data: JsonValue; }>; }>; pluginAppend(sessionId: string, entries: Array<{ key: string; data: JsonValue; }>): Promise<{ entries: Array<{ entryId: string; timestamp: string; timestampMs: number; key: string; data: JsonValue; }>; }>; enqueue(sessionId: string, text: string, mode?: \"steer\" | \"followUp\"): Promise<{ accepted: boolean; }>; }",
+        "export interface ServiceHostApi { session: ServiceHostSessionApi; sessions: { loaded(): Promise<{ sessions: Array<{ sessionId: string; isRunning: boolean; }>; }>; }; llm: { complete(sessionId: string, params: { systemPrompt: string; messages: JsonValue[]; maxTokens?: number; thinkingLevel?: string; purpose?: string; }): Promise<{ text: string; usage: JsonValue | null; provider: string; modelId: string; }>; }; ui: { publish(panelId: string, sessionId: string, payload: JsonValue): Promise<{ ok: boolean; }>; }; settings: { get(): Promise<{ settings: Record<string, JsonValue>; }>; set(settings: Record<string, JsonValue>): Promise<{ settings: Record<string, JsonValue>; }>; }; config: { get(): Promise<PluginConfig>; update(patch: Record<string, PluginConfigValue>): Promise<PluginConfig>; reset(): Promise<PluginConfig>; }; workspace: { readText(sessionId: string, path: string, maxBytes?: number): Promise<{ path: string; text: string; }>; }; }",
+        "export interface ServiceBaseContext { host: ServiceHostApi; readonly signal: AbortSignal; log(...args: unknown[]): void; warn(...args: unknown[]): void; error(...args: unknown[]): void; }",
+        "export interface ServiceRequestBaseContext extends ServiceBaseContext { readonly signal: AbortSignal; }",
+        "export interface ServiceCommandContext extends ServiceRequestBaseContext, ExtensionContext { host: ServiceHostApi; sessionId?: string; }",
+        "export interface ServiceToolResult { content?: Array<{ type: \"text\"; text: string; } | { type: \"image\"; data: string; mimeType: string; }>; text?: string; isError?: boolean; details?: JsonValue; }",
+        "export interface ServiceToolContext extends ServiceRequestBaseContext { tool: string; sessionId?: string; toolCallId?: string; arguments: Record<string, JsonValue>; }",
+        "export interface ServiceHookContext extends ServiceRequestBaseContext { sessionId?: string; includePlanSnapshot: boolean; }",
+        "export interface ServiceRequestContext extends ServiceRequestBaseContext { sessionId?: string; runId?: string; isSubagent: boolean; }",
+        "export interface ServiceRequestHookResult { systemPrompt?: string; reminder?: string; }",
+        "export interface ServiceStepToolCall { id: string; name: string; }",
+        "export interface ServiceAfterStepContext extends ServiceRequestBaseContext { sessionId?: string; runId?: string; isSubagent: boolean; hasText: boolean; hasToolCalls: boolean; toolCalls: ServiceStepToolCall[]; stopReason?: string; }",
+        "export interface ServiceAfterStepHookResult { blockTools?: boolean | { message?: string; }; }",
+        "export interface ServiceUiContext extends ServiceRequestBaseContext { sessionId?: string; method: string; params: JsonValue; }",
+        "export interface ServiceEventContext extends ServiceBaseContext { event: string; readonly signal: AbortSignal; sessionId?: string; payload: JsonValue; }",
+        "export type ServiceHandler<Context, Result = void> = (context: Context) => Result | void | Promise<Result | void>;",
+        "export type ServiceLifecycleHandler = (context: ServiceBaseContext) => void | Promise<void>;",
+        "export interface ServiceHooks { beforeTurn?: ServiceHandler<ServiceHookContext, { reminder?: string; }>; requestContext?: ServiceHandler<ServiceRequestContext, ServiceRequestHookResult>; afterStep?: ServiceHandler<ServiceAfterStepContext, ServiceAfterStepHookResult>; }",
+        "export interface ServiceHandlers extends ServiceHooks { activate?: ServiceLifecycleHandler; deactivate?: ServiceLifecycleHandler; run?: ServiceHandler<ServiceCommandContext, ExtensionResult>; commands?: Record<string, ServiceHandler<ServiceCommandContext, ExtensionResult>>; command?: ServiceHandler<ServiceCommandContext, ExtensionResult>; fallback?: ServiceHandler<ServiceCommandContext, ExtensionResult>; tools?: Record<string, ServiceHandler<ServiceToolContext, ServiceToolResult>>; tool?: ServiceHandler<ServiceToolContext, ServiceToolResult>; hooks?: ServiceHooks; ui?: { call?: ServiceHandler<ServiceUiContext, JsonValue>; }; uiCall?: ServiceHandler<ServiceUiContext, JsonValue>; events?: { onEvent?: ServiceHandler<ServiceEventContext>; }; onEvent?: ServiceHandler<ServiceEventContext>; }",
+        "export interface ServiceOptions { hostCallTimeoutMs?: number; }",
+        "export function runService(handlers: ServiceHandlers, options?: ServiceOptions): Promise<void>;"
+      ]
+    },
+    "./manifest": {
+      "runtime": {
+        "checkPluginDirectory": "function",
+        "inspectPluginDirectory": "function",
+        "validateManifest": "function"
+      },
+      "declarations": [
+        "export interface ManifestIssue { path: string; message: string; }",
+        "export interface ManifestCheckOptions { hostVersion?: string; }",
+        "export function validateManifest(value: unknown, options?: ManifestCheckOptions): ManifestIssue[];",
+        "export function checkPluginDirectory(dir: string, options?: ManifestCheckOptions): Promise<ManifestIssue[]>;",
+        "export function inspectPluginDirectory(dir: string, options?: ManifestCheckOptions): Promise<{ issues: ManifestIssue[]; manifest?: import(\"./index.js\").PluginManifest; revision?: string; }>;"
+      ]
+    },
+    "./testing": {
+      "runtime": {
+        "createPluginTest": "function"
+      },
+      "declarations": [
+        "import type { ExtensionResult, JsonValue, PluginConfig, PluginPermission, ServiceAfterStepContext, ServiceAfterStepHookResult, ServiceRequestHookResult, ServiceToolResult } from \"./index.js\";",
+        "import type { ManifestCheckOptions } from \"./manifest.js\";",
+        "import type { PanelBridge } from \"./ui.js\";",
+        "export interface PluginTestOptions extends ManifestCheckOptions { sessionId?: string; config?: PluginConfig; settings?: Record<string, JsonValue>; }",
+        "export interface TestHostCall { method: string; params: Record<string, JsonValue>; error?: { code: number; message: string; }; }",
+        "interface RequestOptions { sessionId?: string; cancelAfter?: number; }",
+        "interface RunOptions extends RequestOptions { runId?: string; isSubagent?: boolean; }",
+        "export interface PluginTest { command(id: string, options?: RequestOptions & { args?: string; inputs?: Record<string, string>; }): Promise<ExtensionResult>; tool(name: string, args?: Record<string, JsonValue>, options?: RequestOptions & { toolCallId?: string; }): Promise<ServiceToolResult>; hook(name: \"beforeTurn\", options?: RequestOptions & { includePlanSnapshot?: boolean; }): Promise<{ reminder?: string; }>; hook(name: \"requestContext\", options?: RunOptions): Promise<ServiceRequestHookResult>; hook(name: \"afterStep\", options?: RunOptions & Partial<Pick<ServiceAfterStepContext, \"hasText\" | \"hasToolCalls\" | \"toolCalls\" | \"stopReason\">>): Promise<ServiceAfterStepHookResult>; event(name: string, payload?: JsonValue, options?: { sessionId?: string; }): Promise<void>; ui<T = unknown>(method: string, params?: JsonValue, options?: RequestOptions): Promise<T>; panel(panelId: string, sessionId?: string): PanelBridge; mock(method: Exclude<PluginPermission, \"event/notify\">, result?: JsonValue): void; readonly config: { get(): PluginConfig; update(patch: PluginConfig): PluginConfig; reset(): PluginConfig; }; readonly calls: readonly TestHostCall[]; readonly settings: Readonly<Record<string, JsonValue>>; readonly stderr: string; close(): Promise<void>; }",
+        "export function createPluginTest(dir?: string, options?: PluginTestOptions): Promise<PluginTest>;"
+      ]
+    },
+    "./ui": {
+      "runtime": {
+        "PanelCallError": "function",
+        "createPanelBridge": "function"
+      },
+      "declarations": [
+        "import type { JsonValue, PluginPanelPlacement } from \"./index.js\";",
+        "export type PanelPlacement = PluginPanelPlacement;",
+        "export interface PanelInit { pluginId: string; panelId: string; placement: PanelPlacement; sessionId: string; locale: string; theme: \"light\" | \"dark\"; resolvedTheme: \"light\" | \"dark\"; hasSession: boolean; isRunning: boolean; cwd: string; activeMainView: string; toolTabId: string | null; }",
+        "export type PanelToastLevel = \"info\" | \"success\" | \"error\";",
+        "export interface PanelBridgeOptions { timeoutMs?: number; targetOrigin?: string; }",
+        "export type PanelCallErrorCode = \"TIMEOUT\" | \"CLOSED\" | \"WRITE_FAILED\" | \"RPC_ERROR\";",
+        "export class PanelCallError extends Error { constructor(method: string, code: PanelCallErrorCode, message: string, options?: ErrorOptions); readonly method: string; readonly code: PanelCallErrorCode; }",
+        "export type PanelCallParams = JsonValue;",
+        "export interface PanelOkResult { ok: boolean; }",
+        "export interface PanelBridge { ready(): void; onInit(listener: (init: PanelInit) => void): () => void; onState<T = unknown>(listener: (payload: T) => void): () => void; call<T = unknown>(method: string, params?: PanelCallParams, sessionId?: string): Promise<T>; getInit(): Promise<PanelInit>; sendPrompt(text: string): Promise<PanelOkResult>; setMainView(view: string): Promise<PanelOkResult>; openSettings(section?: string): Promise<PanelOkResult>; toast(text: string, level?: PanelToastLevel): Promise<PanelOkResult>; resize(height: number): void; reportError(message: unknown): void; dispose(): void; }",
+        "type PanelMessageListener = (event: { source: unknown; data: unknown; origin?: string; }) => void;",
+        "export interface PanelWindow { parent: { postMessage(message: unknown, targetOrigin: string): void; }; addEventListener(type: \"message\", listener: PanelMessageListener): void; removeEventListener(type: \"message\", listener: PanelMessageListener): void; }",
+        "export function createPanelBridge(options?: PanelBridgeOptions, win?: PanelWindow): PanelBridge;"
+      ]
+    }
+  }
+}

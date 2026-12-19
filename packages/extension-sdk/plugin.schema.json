@@ -1,0 +1,1016 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "urn:pragent:schema:plugin-manifest:1",
+  "title": "PRAgent 插件清单 v1",
+  "description": "PRAgent apiVersion 1 插件清单（plugin.json）的 Draft 7 JSON Schema，供 IDE 补全与编辑期提示。宿主 Rust 校验与 pragent-plugin check 是最终依据：本 Schema 不执行插件、不检查分发目录中的固定文件、不检查跨项唯一 ID、面板 action 的命令引用或精确的 UTF-8 字节上限。未知字段会被宿主忽略，因此不禁止附加属性；$schema 也可直接写在 plugin.json 中。",
+  "type": "object",
+  "required": [
+    "apiVersion",
+    "id",
+    "name",
+    "version"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "编辑器可选的 Schema 引用；宿主会忽略该未知顶层字段。"
+    },
+    "apiVersion": {
+      "type": "integer",
+      "const": 1,
+      "description": "清单元数据版本；目前仅支持整数 1。"
+    },
+    "id": {
+      "description": "插件唯一 ID。小写 ASCII，以字母或数字开头，可含点、连字符、下划线；不能以点结尾或含连续点，不能是 state.json 或 Windows 保留设备名。外部安装或开发链接还不能使用宿主内置 ID（pragent.timeline、pragent.progress-rules），详见 CLI check。",
+      "allOf": [
+        {
+          "$ref": "#/definitions/identifier"
+        },
+        {
+          "not": {
+            "const": "state.json"
+          }
+        },
+        {
+          "not": {
+            "type": "string",
+            "pattern": "^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\\.|$)"
+          }
+        }
+      ]
+    },
+    "name": {
+      "description": "插件显示名称，必填，最多 120 个字符；首尾空白会由宿主去掉。",
+      "allOf": [
+        {
+          "$ref": "#/definitions/singleLineText"
+        },
+        {
+          "type": "string",
+          "maxLength": 120
+        }
+      ]
+    },
+    "version": {
+      "description": "插件版本号，必填，最多 64 个字符；宿主不强制 semver。",
+      "allOf": [
+        {
+          "$ref": "#/definitions/singleLineText"
+        },
+        {
+          "type": "string",
+          "maxLength": 64
+        }
+      ]
+    },
+    "description": {
+      "description": "可选插件说明，最多 4096 个字符；允许换行、回车和制表符。",
+      "allOf": [
+        {
+          "$ref": "#/definitions/multilineText"
+        },
+        {
+          "type": "string",
+          "maxLength": 4096
+        }
+      ]
+    },
+    "runtime": {
+      "type": "string",
+      "enum": [
+        "command",
+        "service"
+      ],
+      "default": "command",
+      "description": "运行时模式：command（默认，每次调用启动独立进程）或 service（常驻进程）。声明非空 tools 或启用的 agent 扩展时必须为 service。"
+    },
+    "commands": {
+      "type": "array",
+      "maxItems": 64,
+      "description": "可选斜杠命令与命令面板入口，最多 64 项；id 在 commands 内必须唯一。",
+      "items": {
+        "$ref": "#/definitions/command"
+      }
+    },
+    "prompts": {
+      "type": "array",
+      "maxItems": 64,
+      "description": "可选提示词模板，最多 64 项；id 在 prompts 内必须唯一。",
+      "items": {
+        "$ref": "#/definitions/prompt"
+      }
+    },
+    "panels": {
+      "type": "array",
+      "maxItems": 32,
+      "description": "可选声明式表单或富 UI 面板，最多 32 项；id 在 panels 内必须唯一。",
+      "items": {
+        "$ref": "#/definitions/panel"
+      }
+    },
+    "tools": {
+      "type": "array",
+      "maxItems": 64,
+      "description": "可选模型工具（仅 runtime: service），最多 64 项；name 必须唯一。",
+      "items": {
+        "$ref": "#/definitions/tool"
+      }
+    },
+    "agent": {
+      "$ref": "#/definitions/agent"
+    },
+    "permissions": {
+      "type": "array",
+      "uniqueItems": true,
+      "description": "可选受控权限列表，元素为精确的 RPC 方法名；省略保持旧版不限，[] 不授予任何受控调用。服务权限仅限 runtime: \"service\"，面板权限仅限声明面板 ui: \"ui.html\" 的清单。声明 configuration 的服务若显式给出 permissions，必须包含 settings/get。",
+      "items": {
+        "$ref": "#/definitions/permission"
+      }
+    },
+    "configuration": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "description": "可选声明式插件配置项，1–32 项；key 与 renamedFrom 全局唯一，禁止首尾空白、控制字符、null、错误类型的约束和未知字段。约束含端点，具体校验以 CLI check、宿主与 SDK 预检为准。",
+      "items": {
+        "$ref": "#/definitions/configurationItem"
+      }
+    },
+    "minHostVersion": {
+      "description": "可选最低宿主版本（X.Y.Z）；仅在开发工具明确提供目标宿主版本时比较。",
+      "allOf": [
+        {
+          "$ref": "#/definitions/stableVersion"
+        }
+      ]
+    },
+    "minSdkVersion": {
+      "description": "可选最低 SDK 版本（X.Y.Z）；由 SDK 开发期预检按本包版本比较。",
+      "allOf": [
+        {
+          "$ref": "#/definitions/stableVersion"
+        }
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "runtime": {
+            "const": "service"
+          }
+        },
+        "required": [
+          "runtime"
+        ]
+      },
+      "else": {
+        "description": "runtime 省略或为 command 时，不允许声明模型工具或启用的 Agent 扩展。",
+        "properties": {
+          "tools": {
+            "type": "array",
+            "maxItems": 0
+          },
+          "agent": {
+            "type": "object",
+            "properties": {
+              "systemPrompt": {
+                "type": "string",
+                "pattern": "^\\s*$"
+              },
+              "workerSystemPrompt": {
+                "type": "string",
+                "pattern": "^\\s*$"
+              },
+              "beforeTurn": {
+                "const": false
+              },
+              "requestContext": {
+                "const": false
+              },
+              "afterStep": {
+                "const": false
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "runtime",
+          "configuration"
+        ],
+        "properties": {
+          "runtime": {
+            "const": "service"
+          },
+          "configuration": {
+            "type": "array",
+            "minItems": 1
+          },
+          "permissions": {
+            "type": "array"
+          }
+        }
+      },
+      "then": {
+        "description": "声明 configuration 的服务若显式给出 permissions，必须包含 settings/get。",
+        "properties": {
+          "permissions": {
+            "type": "array",
+            "contains": {
+              "const": "settings/get"
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "not": {
+          "properties": {
+            "runtime": {
+              "const": "service"
+            }
+          },
+          "required": [
+            "runtime"
+          ]
+        }
+      },
+      "then": {
+        "description": "runtime 省略或为 command 时，不允许声明服务权限（服务权限名包含 /）。",
+        "properties": {
+          "permissions": {
+            "type": "array",
+            "items": {
+              "not": {
+                "type": "string",
+                "pattern": "/"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "not": {
+          "properties": {
+            "panels": {
+              "type": "array",
+              "contains": {
+                "type": "object",
+                "required": [
+                  "ui"
+                ],
+                "properties": {
+                  "ui": {
+                    "const": "ui.html"
+                  }
+                }
+              }
+            }
+          },
+          "required": [
+            "panels"
+          ]
+        }
+      },
+      "then": {
+        "description": "未声明 ui: \"ui.html\" 面板时，不允许声明面板权限（面板权限名包含 .）。",
+        "properties": {
+          "permissions": {
+            "type": "array",
+            "items": {
+              "not": {
+                "type": "string",
+                "pattern": "\\."
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "definitions": {
+    "identifier": {
+      "title": "短 ID",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^(?!.*\\.\\.)[a-z0-9](?:[a-z0-9._-]*[a-z0-9_-])?$"
+    },
+    "stableVersion": {
+      "title": "稳定版本号",
+      "type": "string",
+      "pattern": "^(?:0|[1-9][0-9]{0,8})\\.(?:0|[1-9][0-9]{0,8})\\.(?:0|[1-9][0-9]{0,8})(?![\\s\\S])",
+      "description": "标准稳定版本 X.Y.Z；每段 1–9 位 ASCII 数字，不能有前导 0（单独的 0 除外）。不接受修饰、空白或 null。"
+    },
+    "permission": {
+      "title": "受控权限",
+      "type": "string",
+      "enum": [
+        "session/info",
+        "session/messages",
+        "session/entries",
+        "session/plugin-log",
+        "session/plugin-append",
+        "session/enqueue",
+        "sessions/loaded",
+        "llm/complete",
+        "ui/publish",
+        "settings/get",
+        "settings/set",
+        "workspace/read-text",
+        "event/notify",
+        "session.sendPrompt",
+        "shell.setMainView",
+        "shell.openSettings",
+        "shell.toast"
+      ],
+      "description": "精确 RPC 方法名。前 13 项为服务权限（仅 runtime: \"service\"）；后 4 项为面板权限（仅声明面板 ui: \"ui.html\" 的清单）。"
+    },
+    "singleLineText": {
+      "title": "单行文本",
+      "type": "string",
+      "pattern": "^(?!\\s*$)[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+    },
+    "trimmedSingleLineText": {
+      "title": "无首尾空白的单行文本",
+      "type": "string",
+      "pattern": "^(?!\\s)(?!.*\\s$)[^\\u0000-\\u001F\\u007F-\\u009F]+$",
+      "description": "非空单行文本，不含 C0/C1 控制字符，首尾不能有空白。"
+    },
+    "configKey": {
+      "title": "配置键",
+      "type": "string",
+      "pattern": "^[a-z][a-zA-Z0-9_-]{0,63}$",
+      "not": {
+        "enum": [
+          "constructor",
+          "prototype"
+        ]
+      },
+      "description": "配置键或旧键 renamedFrom；以 a-z 开头，仅允许大小写字母、数字、_、-，最多 64 个字符，不能为 constructor 或 prototype。"
+    },
+    "configurationItem": {
+      "title": "声明式配置项",
+      "type": "object",
+      "required": [
+        "key",
+        "title",
+        "type",
+        "default"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "$ref": "#/definitions/configKey"
+        },
+        "title": {
+          "description": "配置项标题，最多 120 个字符。",
+          "allOf": [
+            {
+              "$ref": "#/definitions/trimmedSingleLineText"
+            },
+            {
+              "type": "string",
+              "maxLength": 120
+            }
+          ]
+        },
+        "description": {
+          "description": "可选说明，最多 512 个字符。",
+          "allOf": [
+            {
+              "$ref": "#/definitions/trimmedSingleLineText"
+            },
+            {
+              "type": "string",
+              "maxLength": 512
+            }
+          ]
+        },
+        "renamedFrom": {
+          "$ref": "#/definitions/configKey",
+          "description": "旧配置键，用于读取已保存的旧键覆盖值；与所有配置键、旧键全局唯一。"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "string",
+            "number",
+            "boolean",
+            "enum"
+          ]
+        },
+        "default": {
+          "description": "必填默认值，必须符合 type 及对应约束；enum 默认值必须是 options 之一。"
+        },
+        "minLength": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 256,
+          "description": "仅 string：最小长度（含端点），按 Unicode 码点计。"
+        },
+        "maxLength": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 256,
+          "description": "仅 string：最大长度（含端点），按 Unicode 码点计。"
+        },
+        "min": {
+          "type": "number",
+          "description": "仅 number：最小值（含端点），可为小数。"
+        },
+        "max": {
+          "type": "number",
+          "description": "仅 number：最大值（含端点），可为小数。"
+        },
+        "options": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "uniqueItems": true,
+          "description": "仅 enum：1–32 个唯一字符串选项，每项 1–120 个字符。",
+          "items": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/trimmedSingleLineText"
+              },
+              {
+                "type": "string",
+                "maxLength": 120
+              }
+            ]
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "string"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "default": {
+                "type": "string",
+                "maxLength": 256,
+                "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$",
+                "description": "string 默认值：可为空白或空字符串，长度 0–256 个字符，不含控制字符。"
+              },
+              "minLength": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 256
+              },
+              "maxLength": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 256
+              },
+              "min": false,
+              "max": false,
+              "options": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "number"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "default": {
+                "type": "number"
+              },
+              "min": {
+                "type": "number"
+              },
+              "max": {
+                "type": "number"
+              },
+              "minLength": false,
+              "maxLength": false,
+              "options": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "boolean"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "default": {
+                "type": "boolean"
+              },
+              "minLength": false,
+              "maxLength": false,
+              "min": false,
+              "max": false,
+              "options": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "enum"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "required": [
+              "options"
+            ],
+            "properties": {
+              "default": {
+                "type": "string"
+              },
+              "options": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 32,
+                "uniqueItems": true,
+                "items": {
+                  "allOf": [
+                    {
+                      "$ref": "#/definitions/trimmedSingleLineText"
+                    },
+                    {
+                      "type": "string",
+                      "maxLength": 120
+                    }
+                  ]
+                }
+              },
+              "minLength": false,
+              "maxLength": false,
+              "min": false,
+              "max": false
+            }
+          }
+        }
+      ]
+    },
+    "multilineText": {
+      "title": "多行文本",
+      "type": "string",
+      "pattern": "^[^\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F-\\u009F]*$"
+    },
+    "multilineBody": {
+      "title": "非空多行正文",
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?!\\s*$)[^\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F-\\u009F]*$"
+    },
+    "command": {
+      "title": "命令贡献",
+      "type": "object",
+      "required": [
+        "id",
+        "title"
+      ],
+      "properties": {
+        "id": {
+          "description": "命令短 id（commands 内唯一）；宿主以 params.command 原样发送。",
+          "allOf": [
+            {
+              "$ref": "#/definitions/identifier"
+            }
+          ]
+        },
+        "title": {
+          "description": "命令显示标题，最多 120 个字符。",
+          "allOf": [
+            {
+              "$ref": "#/definitions/singleLineText"
+            },
+            {
+              "type": "string",
+              "maxLength": 120
+            }
+          ]
+        }
+      }
+    },
+    "prompt": {
+      "title": "提示词模板贡献",
+      "type": "object",
+      "required": [
+        "id",
+        "title",
+        "text"
+      ],
+      "properties": {
+        "id": {
+          "description": "提示词短 id（prompts 内唯一）。",
+          "allOf": [
+            {
+              "$ref": "#/definitions/identifier"
+            }
+          ]
+        },
+        "title": {
+          "description": "提示词显示标题，最多 120 个字符。",
+          "allOf": [
+            {
+              "$ref": "#/definitions/singleLineText"
+            },
+            {
+              "type": "string",
+              "maxLength": 120
+            }
+          ]
+        },
+        "text": {
+          "description": "多行提示词模板（支持 $ARGUMENTS、$@、$1–$9、${@:N} 等展开），保留原始换行和缩进，不能全空白，超过 64 KiB UTF-8 字节会被宿主拒绝。Schema 的 maxLength 按字符数近似，非 ASCII 文本请以 CLI check 为准。",
+          "allOf": [
+            {
+              "$ref": "#/definitions/multilineBody"
+            },
+            {
+              "type": "string",
+              "maxLength": 65536
+            }
+          ]
+        }
+      }
+    },
+    "panel": {
+      "title": "面板贡献",
+      "type": "object",
+      "required": [
+        "id",
+        "title"
+      ],
+      "properties": {
+        "id": {
+          "description": "面板短 id（panels 内唯一）。",
+          "allOf": [
+            {
+              "$ref": "#/definitions/identifier"
+            }
+          ]
+        },
+        "title": {
+          "description": "面板标题，最多 120 个字符。",
+          "allOf": [
+            {
+              "$ref": "#/definitions/singleLineText"
+            },
+            {
+              "type": "string",
+              "maxLength": 120
+            }
+          ]
+        },
+        "text": {
+          "description": "可选纯文本说明，可包含换行，超过 64 KiB UTF-8 字节会被宿主拒绝；空白等同未设置。",
+          "allOf": [
+            {
+              "$ref": "#/definitions/multilineText"
+            },
+            {
+              "type": "string",
+              "maxLength": 65536
+            }
+          ]
+        },
+        "fields": {
+          "type": "array",
+          "maxItems": 32,
+          "description": "声明式表单字段，最多 32 项；id 在同一面板内必须唯一。",
+          "items": {
+            "$ref": "#/definitions/panelField"
+          }
+        },
+        "actions": {
+          "type": "array",
+          "maxItems": 32,
+          "description": "面板按钮，最多 32 项；command 必须引用顶层 commands[] 中已声明的 id（跨项引用由 CLI 和宿主验证）。",
+          "items": {
+            "$ref": "#/definitions/panelAction"
+          }
+        },
+        "ui": {
+          "type": "string",
+          "enum": [
+            "ui.html"
+          ],
+          "description": "声明富 UI 面板并加载沙箱 iframe；目前只支持固定文件名 ui.html，分发目录必须同时提供该文件。"
+        },
+        "placement": {
+          "type": "string",
+          "enum": [
+            "workbench",
+            "tool-tab",
+            "chat-dock",
+            "settings"
+          ],
+          "default": "workbench",
+          "description": "面板位置：workbench（默认，插件工作台）、tool-tab（工具标签页）、chat-dock（聊天底部 Dock）或 settings（插件设置卡片）。tool-tab 必须同时声明 ui: \"ui.html\"。"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "placement": {
+                "const": "tool-tab"
+              }
+            },
+            "required": [
+              "placement"
+            ]
+          },
+          "then": {
+            "required": [
+              "ui"
+            ],
+            "properties": {
+              "ui": {
+                "const": "ui.html"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "panelField": {
+      "title": "面板表单字段",
+      "type": "object",
+      "required": [
+        "id",
+        "label"
+      ],
+      "properties": {
+        "id": {
+          "description": "字段 id（同一面板内唯一）；宿主用该键在命令调用的 params.inputs 中传递字段值。",
+          "allOf": [
+            {
+              "$ref": "#/definitions/identifier"
+            }
+          ]
+        },
+        "label": {
+          "description": "字段标签，最多 120 个字符。",
+          "allOf": [
+            {
+              "$ref": "#/definitions/singleLineText"
+            },
+            {
+              "type": "string",
+              "maxLength": 120
+            }
+          ]
+        }
+      }
+    },
+    "panelAction": {
+      "title": "面板按钮",
+      "type": "object",
+      "required": [
+        "command",
+        "label"
+      ],
+      "properties": {
+        "command": {
+          "description": "引用的命令短 id；必须在顶层 commands[] 中已声明。",
+          "allOf": [
+            {
+              "$ref": "#/definitions/identifier"
+            }
+          ]
+        },
+        "label": {
+          "description": "按钮文案，最多 120 个字符。",
+          "allOf": [
+            {
+              "$ref": "#/definitions/singleLineText"
+            },
+            {
+              "type": "string",
+              "maxLength": 120
+            }
+          ]
+        }
+      }
+    },
+    "tool": {
+      "title": "模型工具贡献",
+      "type": "object",
+      "required": [
+        "name",
+        "description",
+        "parameters"
+      ],
+      "properties": {
+        "name": {
+          "description": "工具名，最多 64 个字符；以小写字母或数字开头，仅允许 a-z、0-9、_、-。不能与宿主内置工具重名，且在 tools 内必须唯一。",
+          "allOf": [
+            {
+              "$ref": "#/definitions/toolName"
+            }
+          ]
+        },
+        "title": {
+          "description": "可选工具标题，最多 120 个字符。",
+          "allOf": [
+            {
+              "$ref": "#/definitions/singleLineText"
+            },
+            {
+              "type": "string",
+              "maxLength": 120
+            }
+          ]
+        },
+        "description": {
+          "description": "必填工具说明，最多 4096 个字符。",
+          "allOf": [
+            {
+              "$ref": "#/definitions/singleLineText"
+            },
+            {
+              "type": "string",
+              "maxLength": 4096
+            }
+          ]
+        },
+        "parameters": {
+          "type": "object",
+          "description": "必填 JSON Schema 对象，用来描述工具参数；序列化后的 UTF-8 JSON 不得超过 64 KiB（由 CLI 和宿主验证）。"
+        },
+        "mutating": {
+          "type": "boolean",
+          "default": false,
+          "description": "是否为会修改工作区或外部状态的工具；默认 false。"
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "root",
+            "subagent",
+            "all"
+          ],
+          "default": "root",
+          "description": "工具可用范围：root（默认）、subagent 或 all。"
+        }
+      }
+    },
+    "toolName": {
+      "title": "工具名",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-z0-9][a-z0-9_-]*$",
+      "not": {
+        "enum": [
+          "read",
+          "write",
+          "edit",
+          "bash",
+          "grep",
+          "code_navigate",
+          "find",
+          "ls",
+          "web_search",
+          "web_fetch",
+          "record_verification",
+          "ask_user",
+          "exit_plan_mode",
+          "get_goal",
+          "create_goal",
+          "update_goal",
+          "subagent",
+          "subagent_fork",
+          "list_subagent_models",
+          "list_agents",
+          "send_message",
+          "wait_agent",
+          "interrupt_agent",
+          "team_task_create",
+          "team_task_list",
+          "team_task_get",
+          "team_task_update"
+        ]
+      }
+    },
+    "agent": {
+      "title": "Agent 扩展",
+      "type": "object",
+      "description": "声明系统提示与动态钩子需要 runtime: service。所有字段可选；布尔开关默认 false。",
+      "properties": {
+        "systemPrompt": {
+          "description": "追加到根智能体系统提示的多行文本，超过 64 KiB UTF-8 字节会被宿主拒绝；空白等同未设置。",
+          "allOf": [
+            {
+              "$ref": "#/definitions/multilineText"
+            },
+            {
+              "type": "string",
+              "maxLength": 65536
+            }
+          ]
+        },
+        "workerSystemPrompt": {
+          "description": "追加到子智能体系统提示的多行文本，超过 64 KiB UTF-8 字节会被宿主拒绝；空白等同未设置。",
+          "allOf": [
+            {
+              "$ref": "#/definitions/multilineText"
+            },
+            {
+              "type": "string",
+              "maxLength": 65536
+            }
+          ]
+        },
+        "beforeTurn": {
+          "type": "boolean",
+          "default": false,
+          "description": "为 true 时每回合调用 hook/beforeTurn 请求动态提醒。"
+        },
+        "requestContext": {
+          "type": "boolean",
+          "default": false,
+          "description": "为 true 时每次模型请求前调用 hook/requestContext。"
+        },
+        "afterStep": {
+          "type": "boolean",
+          "default": false,
+          "description": "为 true 时每个助手步骤结束后调用 hook/afterStep，可拦截该步骤待执行的整批工具调用。"
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "apiVersion": 1,
+      "id": "example.session-status",
+      "name": "会话概览",
+      "version": "0.1.0",
+      "description": "展示已加载会话数量与运行状态。",
+      "runtime": "service",
+      "permissions": [
+        "sessions/loaded",
+        "settings/get"
+      ],
+      "configuration": [
+        {
+          "key": "onlyRunning",
+          "type": "boolean",
+          "title": "仅统计运行中的会话",
+          "default": false
+        }
+      ],
+      "minHostVersion": "1.0.9",
+      "minSdkVersion": "0.1.0",
+      "commands": [
+        {
+          "id": "stats",
+          "title": "查看会话统计"
+        }
+      ],
+      "panels": [
+        {
+          "id": "stats",
+          "title": "会话概览",
+          "placement": "workbench",
+          "ui": "ui.html"
+        }
+      ]
+    }
+  ]
+}

@@ -1,4 +1,4 @@
-import { runExtension } from "../../src/index.js";
+import { PluginError, runExtension } from "../../src/index.js";
 
 await runExtension({
   commands: {
@@ -14,6 +14,9 @@ await runExtension({
       const error = new Error("secret-token-must-not-leak");
       error.stack = "SECRET_STACK_FRAME";
       throw error;
+    },
+    async publicError() {
+      throw new PluginError("需要名字", -32602);
     },
     async invalid() {
       return { prompt: 123 };
@@ -40,6 +43,15 @@ await runExtension({
     },
     async empty() {
       return undefined;
+    },
+    async config({ config }) {
+      return {
+        data: {
+          config: { ...config },
+          frozen: Object.isFrozen(config),
+          plain: Object.getPrototypeOf(config) === null
+        }
+      };
     }
   }
 });

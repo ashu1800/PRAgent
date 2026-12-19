@@ -1,0 +1,14 @@
+{
+  "apiVersion": 1,
+  "id": "example.command",
+  "name": "文本统计",
+  "version": "1.0.0",
+  "description": "一次性命令示例：统计一段文本的字符数、词数和行数。",
+  "runtime": "command",
+  "permissions": [],
+  "minHostVersion": "1.0.8",
+  "minSdkVersion": "0.1.0",
+  "commands": [
+    { "id": "count", "title": "统计文本" }
+  ]
+}

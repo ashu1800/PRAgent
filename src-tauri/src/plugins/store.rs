@@ -75,6 +75,66 @@ pub(crate) fn load_plugin_dir(dir: &Path) -> Result<PluginFiles, String> {
     })
 }
 
+/// 单文件分发包 v1：固定文件槽，包内不接受任何文件名或解压路径。
+const PACKAGE_MAGIC: &[u8; 16] = b"PRAGENT-PLUGIN\0\x01";
+const PACKAGE_HEADER: usize = PACKAGE_MAGIC.len() + 3 * 4;
+const DIGEST_LEN: usize = 64;
+
+pub(super) fn is_package(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pragent-plugin"))
+        && !path.is_dir()
+}
+
+pub(super) fn load_package(path: &Path) -> Result<PluginFiles, String> {
+    let limit =
+        MANIFEST_MAX_BYTES + BUNDLE_MAX_BYTES + UI_MAX_BYTES + (PACKAGE_HEADER + DIGEST_LEN) as u64;
+    let (mut file, size) = open_regular_file_capped(path, limit, "插件包")?;
+    let mut header = [0u8; PACKAGE_HEADER];
+    file.read_exact(&mut header)
+        .map_err(|_| "插件包头部不完整")?;
+    if !header.starts_with(PACKAGE_MAGIC) {
+        return Err("不是受支持的 PRAgent 插件包（格式版本 1）".into());
+    }
+    let length = |offset| u32::from_be_bytes(header[offset..offset + 4].try_into().unwrap()) as u64;
+    let (manifest_len, bundle_len, ui_len) = (length(16), length(20), length(24));
+    if manifest_len > MANIFEST_MAX_BYTES || bundle_len > BUNDLE_MAX_BYTES || ui_len > UI_MAX_BYTES {
+        return Err("插件包中的文件超出大小限制".into());
+    }
+    if size != (PACKAGE_HEADER + DIGEST_LEN) as u64 + manifest_len + bundle_len + ui_len {
+        return Err("插件包长度不符，文件可能已截断或包含额外数据".into());
+    }
+    let mut read = |len: u64| {
+        let mut bytes = vec![0; len as usize];
+        file.read_exact(&mut bytes)
+            .map_err(|error| format!("无法读取插件包：{error}"))?;
+        Ok::<_, String>(bytes)
+    };
+    let manifest_bytes = read(manifest_len)?;
+    let manifest = parse_manifest(&manifest_bytes)?;
+    super::manifest::validate_installable_plugin_id(&manifest.id)?;
+    super::manifest::version_parts(&manifest.version, "插件包 version")?;
+    if !manifest.requires_ui_file() && ui_len != 0 {
+        return Err("插件包包含清单未声明的 ui.html".into());
+    }
+    let bundle_bytes = read(bundle_len)?;
+    let ui_bytes = manifest
+        .requires_ui_file()
+        .then(|| read(ui_len))
+        .transpose()?;
+    let digest = compute_files_digest_with_ui(&manifest_bytes, &bundle_bytes, ui_bytes.as_deref());
+    if read(DIGEST_LEN as u64)? != digest.as_bytes() {
+        return Err("插件包内容摘要不匹配，请重新获取文件".into());
+    }
+    Ok(PluginFiles {
+        manifest,
+        digest,
+        manifest_bytes,
+        bundle_bytes,
+        ui_bytes,
+    })
+}
+
 /// 加载清单并流式计算摘要，不保留 bundle 字节；供列表/启用/调用使用。
 pub(crate) fn load_plugin_meta(dir: &Path) -> Result<PluginMeta, String> {
     ensure_plain_directory(dir, "plugin directory")?;
@@ -301,7 +361,7 @@ fn compute_bundle_digest(
 
 /// 判断是否为摘要格式（64 位小写十六进制）。
 pub(crate) fn is_digest(value: &str) -> bool {
-    value.len() == 64
+    value.len() == DIGEST_LEN
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))

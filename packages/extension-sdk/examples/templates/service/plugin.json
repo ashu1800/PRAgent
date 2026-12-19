@@ -1,0 +1,14 @@
+{
+  "apiVersion": 1,
+  "id": "example.service",
+  "name": "会话概要服务",
+  "version": "1.0.0",
+  "description": "常驻服务示例：通过命令反向读取当前会话的名称、模型与运行状态。",
+  "runtime": "service",
+  "minHostVersion": "1.0.8",
+  "minSdkVersion": "0.1.0",
+  "permissions": ["session/info"],
+  "commands": [
+    { "id": "info", "title": "查看当前会话概要" }
+  ]
+}

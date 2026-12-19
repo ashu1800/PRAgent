@@ -5,7 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { emit as emitTauriEvent } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
-import { isBuiltinPluginId, setBuiltinPluginEnabled } from "@/lib/plugins";
+import { isBuiltinPluginId, setBuiltinPluginEnabled, type PluginRuntimeStatus, type PluginUpgradeInfo } from "@/lib/plugins";
 import type { NavigationRequest, NavigationResult, PullRequestLookup, RunReport, SessionSearchFilters, TaskArtifactEdit, TaskArtifactLink, TaskArtifacts, TaskEvidence, TaskEvidenceTarget } from "@/types/ipc";
 import { appendTraceEvent, type TraceRow } from "@/lib/runTrace";
 import type {
@@ -52,6 +52,7 @@ interface MockProbe {
   scenario: string;
   theme: string;
   calls: string[];
+  pluginConfigChanges?: unknown[];
   copiedImage?: string;
   activeRuns: number;
   beforeReply?: Promise<void>;
@@ -602,21 +603,174 @@ function terminalSession(ch: ChannelRef, cwd: string) {
 
 const MOCK_PLUGIN_SOURCE = "C:/plugins/test-fixture";
 
+const MOCK_PLUGIN_CONFIG_FIELDS = [
+  {
+    key: "greeting",
+    title: "问候语",
+    description: "运行夹具命令时使用的问候文字",
+    renamedFrom: "message",
+    type: "string",
+    default: "你好",
+    minLength: 2,
+    maxLength: 12,
+  },
+  {
+    key: "limit",
+    title: "次数上限",
+    description: "允许带小数的上限值",
+    type: "number",
+    default: 3,
+    min: 0.5,
+    max: 10,
+  },
+  { key: "verbose", title: "详细输出", type: "boolean", default: false },
+  {
+    key: "mode",
+    title: "运行模式",
+    type: "enum",
+    default: "fast",
+    options: ["fast", "slow"],
+  },
+] as const;
+
+type MockPluginConfig = Record<string, string | number | boolean>;
+
+function mockPluginConfigDefaults(): MockPluginConfig {
+  return Object.fromEntries(MOCK_PLUGIN_CONFIG_FIELDS.map((field) => [field.key, field.default]));
+}
+
+
 export function installMockIpc() {
   const { scenario, theme } = readMockParams();
-  const pluginFixture = {
+  const pluginFixtureMode = new URLSearchParams(window.location.search).get("pluginFixture");
+  const pluginUpgradeMode =
+    pluginFixtureMode === "upgrade" ||
+    pluginFixtureMode === "upgradeLegacy" ||
+    pluginFixtureMode === "upgradeKeep";
+  type MockPluginFixture = {
+    apiVersion: number;
+    id: string;
+    name: string;
+    version: string;
+    description: string;
+    commands: Array<{ id: string; title: string }>;
+    prompts: Array<{ id: string; title: string; text: string }>;
+    panels: Array<{
+      id: string;
+      title: string;
+      fields: Array<{ id: string; label: string }>;
+      actions: Array<{ command: string; label: string }>;
+    }>;
+    runtime?: string;
+    minHostVersion?: string;
+    permissions?: string[];
+    configuration?: typeof MOCK_PLUGIN_CONFIG_FIELDS;
+  };
+  type MockPluginRecord = MockPluginFixture & {
+    enabled: boolean;
+    digest: string;
+    developmentPath?: string;
+    upgrade?: PluginUpgradeInfo;
+  };
+  const pluginFixtureBase = {
     apiVersion: 1,
     id: "test.fixture",
     name: "测试夹具",
-    version: "1.0.0",
     description: "插件生命周期测试",
     commands: [{ id: "verify", title: "执行夹具命令" }],
     prompts: [{ id: "template", title: "夹具提示词", text: "测试模板 $ARGUMENTS" }],
     panels: [{ id: "fixture", title: "夹具面板", fields: [{ id: "value", label: "夹具参数" }], actions: [{ command: "verify", label: "运行夹具" }] }],
   };
+  const pluginFixture: MockPluginFixture = {
+    ...pluginFixtureBase,
+    version: "1.0.0",
+    ...(pluginFixtureMode === "permissions"
+      ? { runtime: "service", minHostVersion: "1.0.8", permissions: ["settings/get"] }
+      : {}),
+    ...(pluginFixtureMode === "config" ? { configuration: MOCK_PLUGIN_CONFIG_FIELDS } : {}),
+    ...(pluginUpgradeMode
+      ? { runtime: "service", permissions: ["settings/get"], configuration: MOCK_PLUGIN_CONFIG_FIELDS }
+      : {}),
+  };
+  const pluginPackageFixture: MockPluginFixture | null = pluginUpgradeMode
+    ? {
+        ...pluginFixtureBase,
+        version: "2.0.0",
+        runtime: "service",
+        description: pluginFixtureMode === "upgradeLegacy"
+          ? "插件升级测试（旧版模式）"
+          : pluginFixtureMode === "upgradeKeep"
+            ? "插件升级测试（保留启用）"
+            : "插件升级测试（新增权限）",
+        configuration: MOCK_PLUGIN_CONFIG_FIELDS,
+        ...(pluginFixtureMode === "upgradeLegacy"
+          ? {}
+          : { permissions: pluginFixtureMode === "upgrade" ? ["settings/get", "session/info"] : ["settings/get"] }),
+      }
+    : null;
   const pluginDigest = "0".repeat(64);
-  let installedPlugin: (typeof pluginFixture & { enabled: boolean; digest: string }) | null = null;
-  let developmentPlugin: (typeof pluginFixture & { enabled: boolean; developmentPath: string }) | null = null;
+  const pluginFixtureDigest = (fixture: MockPluginFixture): string =>
+    fixture.version === "2.0.0" ? "1".repeat(64) : pluginDigest;
+  const pluginPackageSource = (version: string) => `C:/plugins/test-fixture-${version}.pragent-plugin`;
+  const isPluginPackageSource = (source: string) => source.toLowerCase().endsWith(".pragent-plugin");
+  const pluginFixtureHasConfig = pluginFixtureMode === "config" || pluginUpgradeMode;
+  const upgradeChanges = {
+    addedPermissions: pluginFixtureMode === "upgradeKeep" ? [] : ["session/info"],
+    legacyPermissions: pluginFixtureMode === "upgradeLegacy",
+  };
+  const upgradeRequiresReenable =
+    upgradeChanges.addedPermissions.length > 0 || upgradeChanges.legacyPermissions;
+  const packageFixtureFromSource = (source: string): MockPluginFixture => {
+    if (pluginUpgradeMode && source.toLowerCase().endsWith("-2.0.0.pragent-plugin")) {
+      if (!pluginPackageFixture) throw new Error("Invalid plugin package");
+      return pluginPackageFixture;
+    }
+    if (source.toLowerCase().endsWith("-1.0.0.pragent-plugin")) return pluginFixture;
+    throw new Error("Invalid plugin package");
+  };
+  let installedPlugin: MockPluginRecord | null = null;
+  let developmentPlugin: MockPluginRecord | null = null;
+  let mockPluginConfig: MockPluginConfig = mockPluginConfigDefaults();
+  const mockPluginRuntime = new Map<string, PluginRuntimeStatus>();
+  const pluginRuntimeIsService = (id: string): boolean => {
+    if (id === pluginFixture.id) return pluginFixture.runtime === "service";
+    return id === "pragent.timeline" || id === "pragent.progress-rules";
+  };
+  const mockPluginRuntimeStatus = (id: string): PluginRuntimeStatus => {
+    const existing = mockPluginRuntime.get(id);
+    if (existing) return existing;
+    const seeded: PluginRuntimeStatus = pluginRuntimeIsService(id)
+      ? id === pluginFixture.id && pluginFixtureMode === "permissions"
+        ? {
+            state: "backoff",
+            inFlight: 0,
+            lastDurationMs: 120,
+            restartCount: 1,
+            lastRestartAt: 1_700_000_000_000,
+            retryAfterMs: 1500,
+            lastError: "exited",
+          }
+        : {
+            state: "running",
+            inFlight: 0,
+            lastDurationMs: null,
+            restartCount: 0,
+            lastRestartAt: null,
+            retryAfterMs: 0,
+            lastError: null,
+          }
+      : {
+          state: "idle",
+          inFlight: 0,
+          lastDurationMs: 24,
+          restartCount: 0,
+          lastRestartAt: null,
+          retryAfterMs: 0,
+          lastError: "request",
+        };
+    mockPluginRuntime.set(id, seeded);
+    return seeded;
+  };
   const mockMcpServers: Record<string, McpServerConfig> = new URLSearchParams(window.location.search).has("mcp")
     ? { notes: { transport: "http", url: "http://localhost:4567/mcp", defaultToolExposure: "deferred" } }
     : {};
@@ -1377,16 +1531,76 @@ export function installMockIpc() {
           return [...(installedPlugin ? [installedPlugin] : []), ...(developmentPlugin ? [developmentPlugin] : [])];
         case "plugin_list_development":
           return developmentPlugin ? [developmentPlugin] : [];
-        case "plugin_inspect":
+        case "plugin_inspect": {
+          const source = String(p.source ?? "");
+          if (isPluginPackageSource(source)) {
+            const candidate = packageFixtureFromSource(source);
+            const digest = pluginFixtureDigest(candidate);
+            if (developmentPlugin && developmentPlugin.id === candidate.id) {
+              throw new Error("Cannot upgrade a development-linked plugin");
+            }
+            if (isBuiltinPluginId(candidate.id)) throw new Error("Cannot install a built-in plugin id");
+            if (installedPlugin && installedPlugin.id === candidate.id) {
+              if (installedPlugin.version !== "1.0.0" || candidate.version !== "2.0.0") {
+                throw new Error("Plugin package must be a higher version than the installed plugin");
+              }
+              return {
+                ...candidate,
+                digest,
+                enabled: false,
+                upgrade: {
+                  installedVersion: installedPlugin.version,
+                  installedDigest: installedPlugin.digest,
+                  installedEnabled: installedPlugin.enabled,
+                  ...upgradeChanges,
+                  requiresReenable: upgradeRequiresReenable,
+                },
+              };
+            }
+            return { ...candidate, digest, enabled: false };
+          }
           return { ...pluginFixture, digest: pluginDigest, enabled: false };
-        case "plugin_install":
-          if (p.expectedDigest !== pluginDigest) throw new Error("Plugin inspection expired");
+        }
+        case "plugin_install": {
+          const source = String(p.source ?? "");
+          const fixture = isPluginPackageSource(source)
+            ? packageFixtureFromSource(source)
+            : pluginFixture;
+          const digest = pluginFixtureDigest(fixture);
+          if (p.expectedDigest !== digest) throw new Error("Plugin inspection expired");
           if (installedPlugin) throw new Error("Plugin already installed");
-          installedPlugin = { ...pluginFixture, digest: pluginDigest, enabled: false };
+          if (developmentPlugin && developmentPlugin.id === fixture.id) {
+            throw new Error("Plugin is linked for development");
+          }
+          installedPlugin = { ...fixture, digest, enabled: false };
           return installedPlugin;
+        }
+        case "plugin_update": {
+          const source = String(p.source ?? "");
+          if (!isPluginPackageSource(source)) throw new Error("Plugin update requires a plugin package");
+          const candidate = packageFixtureFromSource(source);
+          const digest = pluginFixtureDigest(candidate);
+          if (!installedPlugin) throw new Error("Plugin not installed");
+          if (candidate.id !== installedPlugin.id) throw new Error("Plugin id mismatch");
+          if (developmentPlugin && developmentPlugin.id === candidate.id) {
+            throw new Error("Cannot upgrade a development-linked plugin");
+          }
+          if (p.expectedDigest !== digest) throw new Error("Plugin inspection expired");
+          if (p.installedDigest !== installedPlugin.digest) throw new Error("Installed plugin changed");
+          if (p.expectedEnabled !== installedPlugin.enabled) throw new Error("Installed plugin state changed");
+          if (installedPlugin.version !== "1.0.0" || candidate.version !== "2.0.0") {
+            throw new Error("Plugin package must be a higher version than the installed plugin");
+          }
+          installedPlugin = {
+            ...candidate,
+            digest,
+            enabled: upgradeRequiresReenable ? false : installedPlugin.enabled,
+          };
+          return installedPlugin;
+        }
         case "plugin_link_development":
           if (p.expectedDigest !== pluginDigest) throw new Error("Plugin inspection expired");
-          developmentPlugin = { ...pluginFixture, enabled: false, developmentPath: MOCK_PLUGIN_SOURCE };
+          developmentPlugin = { ...pluginFixture, enabled: false, digest: pluginDigest, developmentPath: MOCK_PLUGIN_SOURCE };
           return developmentPlugin;
         case "plugin_set_enabled":
           if (isBuiltinPluginId(p.id)) {
@@ -1403,6 +1617,38 @@ export function installMockIpc() {
           if (developmentPlugin && p.id === developmentPlugin.id) developmentPlugin = null;
           else installedPlugin = null;
           return null;
+        case "plugin_config_get":
+          if (!pluginFixtureHasConfig || p.id !== pluginFixture.id) throw new Error("插件未声明配置");
+          return { ...mockPluginConfig };
+        case "plugin_config_set": {
+          if (!pluginFixtureHasConfig || p.id !== pluginFixture.id) throw new Error("插件未声明配置");
+          (probe.pluginConfigChanges ??= []).push(p);
+          const change = p.change as { patch?: MockPluginConfig; reset?: boolean };
+          if (change.reset === true) {
+            mockPluginConfig = mockPluginConfigDefaults();
+          } else if (change.patch && typeof change.patch === "object") {
+            mockPluginConfig = { ...mockPluginConfig, ...change.patch };
+          }
+          return { ...mockPluginConfig };
+        }
+        case "plugin_runtime_status":
+          return { ...mockPluginRuntimeStatus(String(p.id)) };
+        case "plugin_service_restart": {
+          const id = String(p.id);
+          if (!pluginRuntimeIsService(id)) throw new Error("插件不是常驻服务");
+          const current = mockPluginRuntimeStatus(id);
+          const next: PluginRuntimeStatus = {
+            ...current,
+            state: "running",
+            inFlight: 0,
+            restartCount: current.restartCount + 1,
+            lastRestartAt: Date.now(),
+            retryAfterMs: 0,
+            lastError: current.lastError,
+          };
+          mockPluginRuntime.set(id, next);
+          return { ...next };
+        }
         case "plugin_ui_state":
           return null;
         case "plugin_ui_call":
@@ -2585,10 +2831,13 @@ export function installMockIpc() {
           return null;
         case "plugin:clipboard-manager|write_text":
           return navigator.clipboard?.writeText(String(p.text ?? "")).then(() => null);
-        case "plugin:dialog|open":
-          return new URLSearchParams(window.location.search).has("pluginFixture")
-            ? `${MOCK_CWD}/plugin-fixture`
-            : null;
+        case "plugin:dialog|open": {
+          if (!new URLSearchParams(window.location.search).has("pluginFixture")) return null;
+          const options = (p.options ?? p) as { directory?: boolean };
+          if (options.directory === true) return `${MOCK_CWD}/plugin-fixture`;
+          if (pluginUpgradeMode) return pluginPackageSource(installedPlugin ? "2.0.0" : "1.0.0");
+          return pluginPackageSource(pluginFixture.version);
+        }
         case "plugin:dialog|save":
           return null;
         case "plugin:notification|is_permission_granted":

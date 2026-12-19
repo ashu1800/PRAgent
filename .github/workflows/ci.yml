@@ -37,6 +37,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm test
+      - name: 验证插件 SDK 离线安装与模板
+        run: npm run release:check --prefix packages/extension-sdk
       - run: pnpm test:coverage
       - run: pnpm build
       - run: pnpm test:bundle

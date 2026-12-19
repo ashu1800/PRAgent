@@ -161,7 +161,24 @@ import {
 } from "../src/stores/sessionEntryEvents.ts";
 import { renameSessionInState } from "../src/stores/sessionRenameEvents.ts";
 import { createSessionTimelineActions } from "../src/stores/sessionTimelineActions.ts";
-import { BUILTIN_PROGRESS_RULES_PLUGIN_ID, BUILTIN_TIMELINE_PLUGIN_ID, builtinPluginKey, listBuiltinPlugins, listPluginToolTabs, mergeBuiltinPlugins, setBuiltinPluginEnabled, pluginCommandSyntax, pluginPromptSyntax, isPluginPromptInvocation, TIMELINE_TOOL_TAB_ID } from "../src/lib/plugins.ts";
+import {
+  BUILTIN_PROGRESS_RULES_PLUGIN_ID,
+  BUILTIN_TIMELINE_PLUGIN_ID,
+  builtinPluginKey,
+  listBuiltinPlugins,
+  listPluginToolTabs,
+  mergeBuiltinPlugins,
+  PLUGIN_CAPABILITY_LABEL_KEYS,
+  pluginAllowsHostMethod,
+  pluginCapabilityLabel,
+  pluginMinHostVersionLabel,
+  pluginPermissionSummaryText,
+  setBuiltinPluginEnabled,
+  pluginCommandSyntax,
+  pluginPromptSyntax,
+  isPluginPromptInvocation,
+  TIMELINE_TOOL_TAB_ID,
+} from "../src/lib/plugins.ts";
 import { createSubagentActions, type SubagentStoreState } from "../src/stores/subagentActions.ts";
 import { createSessionModelActions } from "../src/stores/sessionModelActions.ts";
 import { createSessionPlanActions } from "../src/stores/sessionPlanActions.ts";
@@ -1766,6 +1783,95 @@ describe("built-in timeline plugin host", () => {
     assert.equal(calls.filter(([kind]) => kind === "send").length, 2);
     assert.deepEqual(calls[calls.length - 1], ["removeView", "first", "tree-1", view]);
     assert.ok(calls.some(([kind]) => kind === "removeView"));
+  });
+});
+
+describe("plugin permissions and compatibility", () => {
+  const pseudoTranslate = (key: string, vars?: Record<string, string | number>) => {
+    if (vars?.value != null) return `${key}:${vars.value}`;
+    if (vars?.version != null) return `${key}:${vars.version}`;
+    return key;
+  };
+
+  it("treats omitted permissions as legacy unrestricted and explicit [] as denied", () => {
+    const controlled = [
+      "session.sendPrompt",
+      "shell.setMainView",
+      "shell.openSettings",
+      "shell.toast",
+    ];
+    assert.equal(Object.keys(PLUGIN_CAPABILITY_LABEL_KEYS).length, 17);
+    for (const method of controlled) {
+      assert.equal(pluginAllowsHostMethod({}, method), true);
+      assert.equal(pluginAllowsHostMethod({ permissions: [] }, method), false);
+      assert.equal(pluginAllowsHostMethod({ permissions: [method] }, method), true);
+    }
+    assert.equal(
+      pluginAllowsHostMethod({ permissions: ["session.sendPrompt"] }, "shell.toast"),
+      false
+    );
+    for (const method of ["plugin.call", "host.getInit"]) {
+      assert.equal(pluginAllowsHostMethod({ permissions: [] }, method), true);
+    }
+    const panelSource = fs.readFileSync(
+      path.join(ROOT, "src/components/plugins/PluginUiPanel.tsx"),
+      "utf8"
+    );
+    const guardIndex = panelSource.indexOf("pluginAllowsHostMethod(plugin, method)");
+    assert.ok(guardIndex > 0, "PluginUiPanel must check plugin permissions for host methods");
+    assert.ok(guardIndex < panelSource.indexOf("switch (method)"), "guard must run before execution");
+    assert.ok(panelSource.includes("插件未声明受控能力"));
+  });
+
+  it("formats readable capability usage and minimum host version", () => {
+    assert.equal(pluginPermissionSummaryText({}, pseudoTranslate), "plugins.permissions.legacy");
+    assert.equal(pluginPermissionSummaryText({ permissions: [] }, pseudoTranslate), "plugins.permissions.none");
+    const summary = pluginPermissionSummaryText(
+      { permissions: ["llm/complete", "session.sendPrompt", "shell.toast"] },
+      pseudoTranslate
+    );
+    assert.equal(
+      summary,
+      [
+        "plugins.capability.llmComplete",
+        "plugins.capability.sessionSendPrompt",
+        "plugins.capability.shellToast",
+      ].join("plugins.permissions.listSeparator")
+    );
+    assert.equal(pluginCapabilityLabel("llm/complete", pseudoTranslate), "plugins.capability.llmComplete");
+    assert.equal(pluginCapabilityLabel("unknown/op", pseudoTranslate), "unknown/op");
+    assert.equal(
+      pluginMinHostVersionLabel({ minHostVersion: "1.2.0" }, pseudoTranslate),
+      "plugins.permissions.minHostVersion:1.2.0"
+    );
+    assert.equal(pluginMinHostVersionLabel({}, pseudoTranslate), null);
+  });
+
+  it("declares builtin fallback capabilities and merges missing host declarations", () => {
+    const timeline = listBuiltinPlugins().find((item) => item.id === BUILTIN_TIMELINE_PLUGIN_ID);
+    assert.ok(timeline);
+    assert.equal(timeline.permissions?.length, 16);
+    assert.equal(new Set(timeline.permissions).size, 16);
+    assert.equal(timeline.permissions?.includes("shell.openSettings"), false);
+    assert.equal(timeline.permissions?.includes("session.sendPrompt"), true);
+    assert.equal(timeline.permissions?.includes("shell.toast"), true);
+
+    const progress = listBuiltinPlugins().find((item) => item.id === BUILTIN_PROGRESS_RULES_PLUGIN_ID);
+    assert.ok(progress);
+    assert.deepEqual(progress.permissions, ["settings/get", "settings/set", "event/notify"]);
+
+    const merged = mergeBuiltinPlugins([
+      {
+        apiVersion: 1,
+        id: BUILTIN_TIMELINE_PLUGIN_ID,
+        name: "Timeline",
+        version: "2.0.0",
+        isBuiltin: true,
+        enabled: true,
+      },
+    ]);
+    const restored = merged.find((item) => item.id === BUILTIN_TIMELINE_PLUGIN_ID);
+    assert.equal(restored?.permissions?.length, 16);
   });
 });
 

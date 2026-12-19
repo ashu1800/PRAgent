@@ -23,7 +23,7 @@ use super::PluginInvokeResult;
 pub(crate) const INVOKE_TIMEOUT: Duration = Duration::from_secs(30);
 /// 读取 stdout 的上限；超过即视为失败并终止子进程。
 pub(crate) const RESPONSE_MAX_BYTES: usize = 1024 * 1024;
-/// 请求行上限：由 args/inputs 的细项上限共同保证。
+/// 请求行上限：含可选配置快照在内的整个 JSON 行。
 pub(crate) const REQUEST_LINE_MAX_BYTES: usize = 64 * 1024;
 pub(crate) const ARGS_MAX_BYTES: usize = 16 * 1024;
 pub(crate) const INPUTS_MAX_COUNT: usize = 64;
@@ -85,11 +85,12 @@ pub(crate) async fn invoke(
     command: &str,
     args: &str,
     inputs: &HashMap<String, String>,
+    config: Option<Value>,
     cancel: &CancellationToken,
     development: bool,
 ) -> Result<PluginInvokeResult, String> {
     validate_invoke_inputs(command, args, inputs)?;
-    let request = build_request(command, args, inputs)?;
+    let request = build_request(command, args, inputs, config)?;
     // 总预算从探测 Node 之前开始计算，探测本身也受取消控制。
     let deadline = Instant::now() + INVOKE_TIMEOUT;
     let node = tokio::select! {
@@ -144,8 +145,9 @@ fn build_request(
     command: &str,
     args: &str,
     inputs: &HashMap<String, String>,
+    config: Option<Value>,
 ) -> Result<String, String> {
-    let payload = json!({
+    let mut payload = json!({
         "jsonrpc": "2.0",
         "id": 1,
         "method": "command/run",
@@ -155,6 +157,9 @@ fn build_request(
             "inputs": inputs,
         }
     });
+    if let Some(config) = config {
+        payload["params"]["config"] = config;
+    }
     let mut line = serde_json::to_string(&payload)
         .map_err(|error| format!("failed to encode plugin request: {error}"))?;
     line.push('\n');
@@ -396,7 +401,7 @@ fn tail_text(value: &str, max_bytes: usize) -> String {
     format!("…{}", value[start..].trim())
 }
 
-async fn terminate(child: &mut Child) {
+pub(super) async fn terminate(child: &mut Child) {
     #[cfg(windows)]
     {
         // 现有 Windows Job 帮助函数位于 bash 工具内部且不可复用；这里做尽力而为的
@@ -826,6 +831,7 @@ console.log(JSON.stringify({
             "greet",
             "hi",
             &inputs(),
+            None,
             &CancellationToken::new(),
             false,
         )
@@ -856,7 +862,7 @@ setInterval(() => {}, 1000);
             token.cancel();
         });
         let started = Instant::now();
-        let error = invoke(&dir.0, "run", "", &HashMap::new(), &cancel, false)
+        let error = invoke(&dir.0, "run", "", &HashMap::new(), None, &cancel, false)
             .await
             .expect_err("hanging plugin must be cancelled");
         assert!(error.contains("cancelled"), "unexpected error: {error}");
@@ -885,6 +891,7 @@ writeSync(1, 'x'.repeat(2 * 1024 * 1024));
             "run",
             "",
             &HashMap::new(),
+            None,
             &CancellationToken::new(),
             false,
         )

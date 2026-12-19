@@ -1,8 +1,15 @@
-import { runService } from "../../src/index.js";
+import { HostCallError, LIMITS, PluginError, runService } from "../../src/index.js";
+
+const events = [];
 
 await runService({
   commands: {
-    ping: async ({ args }) => ({ message: `pong:${args}` })
+    ping: async ({ args }) => ({ message: `pong:${args}` }),
+    inputs: ({ inputs, commandId }) => ({
+      data: { commandId, inputs, frozen: Object.isFrozen(inputs), plain: Object.getPrototypeOf(inputs) === null }
+    }),
+    boom: () => { throw new Error("secret-token-must-not-leak"); },
+    large: () => ({ data: "x".repeat(LIMITS.serviceLineBytes) })
   },
   tools: {
     echo: async ({ arguments: args, sessionId, host }) => {
@@ -27,9 +34,21 @@ await runService({
         : {}
   },
   ui: {
-    call: async ({ method, params }) => ({ method, params })
+    async call({ method, params, host }) {
+      if (method === "events") return events;
+      if (method === "fail") throw new PluginError("请先选择会话");
+      if (method === "settings") {
+        try {
+          return await host.settings.get();
+        } catch (error) {
+          if (!(error instanceof HostCallError)) throw error;
+          return { method: error.method, code: error.code };
+        }
+      }
+      return { method, params };
+    }
   },
   events: {
-    onEvent: async () => {}
+    onEvent: ({ event }) => { events.push(event); }
   }
-});
+}, process.argv[2] ? { hostCallTimeoutMs: Number(process.argv[2]) } : {});

@@ -9,7 +9,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -17,23 +17,25 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
-use super::runtime;
-use super::PluginHostShared;
+use super::health::{Activity, Fault, Health};
+use super::{config, lock, manifest, runtime, PluginHostShared, PluginMeta};
 
 /// 服务协议单行上限。会话消息等加载到插件时可能明显大于一次性命令响应。
 pub(crate) const SERVICE_LINE_MAX_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const SERVICE_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const STDERR_KEEP_BYTES: usize = 4 * 1024;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
-const KILL_WAIT: Duration = Duration::from_secs(3);
+const STOP_GRACE: Duration = Duration::from_millis(750);
 const MAX_CONCURRENT_HOST_CALLS: usize = 8;
 
 pub(crate) struct ServiceWorker {
-    plugin_id: String,
+    pub(super) plugin_id: String,
+    pub(super) configuration: Vec<config::ConfigField>,
+    permissions: Option<Vec<String>>,
     pub(crate) digest: String,
     pub(crate) development: bool,
     child: tokio::sync::Mutex<Child>,
-    pid: u32,
+    health: Arc<Mutex<Health>>,
     stdin: tokio::sync::Mutex<Option<ChildStdin>>,
     pending: Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>,
     next_id: AtomicU64,
@@ -42,16 +44,42 @@ pub(crate) struct ServiceWorker {
     host_call_permits: Arc<tokio::sync::Semaphore>,
 }
 
+/// 即使外层任务被取消，丢弃 future 时也要移除等待项，并通知服务中断对应处理器。
+struct PendingRequest<'a> {
+    worker: &'a Arc<ServiceWorker>,
+    id: u64,
+    reason: Option<&'static str>,
+}
+
+impl Drop for PendingRequest<'_> {
+    fn drop(&mut self) {
+        if lock(&self.worker.pending).remove(&self.id).is_none() {
+            return;
+        }
+        if let Some(reason) = self.reason {
+            let worker = Arc::clone(self.worker);
+            let params = json!({"id": self.id, "reason": reason});
+            // 协议控制消息不属于插件订阅事件，不受 event/notify 权限限制。
+            tokio::spawn(async move {
+                let _ = worker
+                    .send_value(json!({
+                        "jsonrpc": "2.0", "method": "$/cancelRequest", "params": params
+                    }))
+                    .await;
+            });
+        }
+    }
+}
+
 impl ServiceWorker {
-    pub(crate) async fn spawn(
+    pub(super) fn spawn(
         node: &Path,
-        directory: &Path,
-        plugin_id: &str,
-        digest: &str,
+        meta: PluginMeta,
         development: bool,
         shared: Arc<PluginHostShared>,
+        health: Arc<Mutex<Health>>,
     ) -> Result<Arc<Self>, String> {
-        let plugin_dir = runtime::path_for_node(directory);
+        let plugin_dir = runtime::path_for_node(&meta.dir);
         let mut command = Command::new(node);
         command
             .arg("--")
@@ -88,11 +116,14 @@ impl ServiceWorker {
             .take()
             .ok_or_else(|| "Node.js plugin service stderr unavailable".to_string())?;
 
+        lock(&health).started();
         let worker = Arc::new(Self {
-            plugin_id: plugin_id.to_string(),
-            digest: digest.to_string(),
+            plugin_id: meta.manifest.id,
+            permissions: meta.manifest.permissions,
+            configuration: meta.manifest.configuration,
+            digest: meta.digest,
             development,
-            pid: child.id().unwrap_or(0),
+            health,
             child: tokio::sync::Mutex::new(child),
             stdin: tokio::sync::Mutex::new(Some(stdin)),
             pending: Mutex::new(HashMap::new()),
@@ -136,7 +167,7 @@ impl ServiceWorker {
             let mut buffer: Vec<u8> = Vec::with_capacity(8 * 1024);
             loop {
                 buffer.clear();
-                // 有界读取，避免无换行输出引发 OOM；读错误时立即 fail_closed 唤醒所有等待方。
+                // 有界读取，避免无换行输出引发 OOM；读错误时立即关闭连接并唤醒等待方。
                 let mut oversized = false;
                 match (&mut reader)
                     .take((SERVICE_LINE_MAX_BYTES + 1) as u64)
@@ -151,9 +182,10 @@ impl ServiceWorker {
                     }
                     Err(error) => {
                         if let Some(worker) = read_worker.upgrade() {
-                            worker.fail_closed(&format!(
-                                "plugin service stdout read failed: {error}"
-                            ));
+                            worker.close(
+                                Some(Fault::Transport),
+                                &format!("读取插件服务输出失败：{error}"),
+                            );
                             let _ = worker.terminate().await;
                         }
                         return;
@@ -166,9 +198,7 @@ impl ServiceWorker {
                     break;
                 };
                 if oversized {
-                    worker.fail_closed(&format!(
-                        "plugin service line exceeds {SERVICE_LINE_MAX_BYTES} bytes"
-                    ));
+                    worker.close(Some(Fault::Protocol), "插件服务消息超过 16 MiB");
                     let _ = worker.terminate().await;
                     return;
                 }
@@ -179,27 +209,36 @@ impl ServiceWorker {
                 let message: Value = match serde_json::from_slice(line) {
                     Ok(value) => value,
                     Err(error) => {
-                        worker
-                            .fail_closed(&format!("plugin service produced invalid JSON: {error}"));
+                        worker.close(
+                            Some(Fault::Protocol),
+                            &format!("插件服务输出不是有效 JSON：{error}"),
+                        );
                         let _ = worker.terminate().await;
                         return;
                     }
                 };
-                worker.handle_message(message, &read_shared);
+                let Some(object) = message.as_object() else {
+                    worker.close(Some(Fault::Protocol), "插件服务消息必须是 JSON 对象");
+                    worker.terminate().await;
+                    return;
+                };
+                worker.handle_message(object, &read_shared);
             }
             if let Some(worker) = read_worker.upgrade() {
-                worker.fail_closed("plugin service exited");
+                if worker.close(Some(Fault::Exited), "插件服务意外退出") {
+                    worker.terminate().await;
+                }
             }
         });
 
         Ok(worker)
     }
 
-    fn handle_message(self: &Arc<Self>, message: Value, shared: &Arc<PluginHostShared>) {
-        let Some(object) = message.as_object() else {
-            self.fail_closed("plugin service message must be a JSON object");
-            return;
-        };
+    fn handle_message(
+        self: &Arc<Self>,
+        object: &serde_json::Map<String, Value>,
+        shared: &Arc<PluginHostShared>,
+    ) {
         if let Some(method) = object.get("method").and_then(Value::as_str) {
             let params = object.get("params").cloned().unwrap_or(Value::Null);
             let Some(id) = object.get("id").cloned() else {
@@ -214,7 +253,6 @@ impl ServiceWorker {
             }
             let worker = Arc::clone(self);
             let shared = Arc::clone(shared);
-            let plugin_id = self.plugin_id.clone();
             let method = method.to_string();
             let cancel = self.cancel.clone();
             let permits = Arc::clone(&self.host_call_permits);
@@ -230,10 +268,23 @@ impl ServiceWorker {
                 if worker.is_closed() || cancel.is_cancelled() {
                     return;
                 }
+                // 在分派宿主操作前检查启动该进程的清单，直接使用 JSON-RPC 也遵循同一规则。
+                if !manifest::allows(worker.permissions.as_deref(), &method) {
+                    let message = format!(
+                        "未声明宿主权限：{}",
+                        method.chars().take(128).collect::<String>()
+                    );
+                    let response = json!({
+                        "jsonrpc": "2.0", "id": id,
+                        "error": {"code": -32003, "message": message}
+                    });
+                    let _ = worker.send_value(response).await;
+                    return;
+                }
                 let result = tokio::select! {
                     biased;
                     _ = cancel.cancelled() => return,
-                    res = super::host::handle_host_call(&shared, &plugin_id, &method, params) => res,
+                    res = super::host::handle_host_call(&shared, &worker, &method, params) => res,
                 };
                 if worker.is_closed() || cancel.is_cancelled() {
                     return;
@@ -268,71 +319,77 @@ impl ServiceWorker {
         } else {
             Err("plugin service response is missing `result` or `error`".to_string())
         };
-        let sender = self
-            .pending
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .remove(&id);
+        let sender = lock(&self.pending).remove(&id);
         if let Some(sender) = sender {
             let _ = sender.send(outcome);
         }
     }
 
     pub(crate) async fn request(
-        &self,
+        self: &Arc<Self>,
         method: &str,
         params: Value,
         timeout: Duration,
         cancel: Option<&CancellationToken>,
     ) -> Result<Value, String> {
-        if self.closed.load(Ordering::SeqCst) {
-            return Err("plugin service is not running".to_string());
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            return Err("插件请求已取消".into());
         }
-        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (sender, receiver) = oneshot::channel();
-        self.pending
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .insert(id, sender);
-        let message = json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": method,
-            "params": params,
-        });
-        if let Err(error) = self.send_value(message).await {
-            self.remove_pending(id);
-            return Err(error);
+        {
+            let mut pending = lock(&self.pending);
+            if self.is_closed() {
+                return Err("插件服务已停止".into());
+            }
+            pending.insert(id, sender);
         }
+        let activity = Activity::begin(Arc::clone(&self.health));
+        let mut pending = PendingRequest {
+            worker: self,
+            id,
+            reason: None,
+        };
+        self.send_value(json!({"jsonrpc":"2.0", "id":id, "method":method, "params":params}))
+            .await?;
+        pending.reason = Some("cancelled");
+        let cancelled = async {
+            match cancel {
+                Some(token) => token.cancelled().await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = cancelled => Err("插件请求已取消".into()),
+            reply = receiver => {
+                let result = reply.map_err(|_| "插件服务连接已关闭".to_string())?;
+                if result.is_err() && !self.is_closed() {
+                    activity.failed(Fault::Request);
+                }
+                result
+            },
+            _ = tokio::time::sleep(timeout) => {
+                pending.reason = Some("timeout");
+                activity.failed(Fault::Timeout);
+                Err(format!("插件请求 `{method}` 超时"))
+            }
+        }
+    }
 
-        let wait = async {
-            match receiver.await {
-                Ok(outcome) => outcome,
-                Err(_) => Err("plugin service connection closed".to_string()),
-            }
-        };
-        let result = if let Some(cancel) = cancel {
-            tokio::select! {
-                biased;
-                _ = cancel.cancelled() => Err("plugin request was cancelled".to_string()),
-                outcome = tokio::time::timeout(timeout, wait) => match outcome {
-                    Ok(result) => result,
-                    Err(_) => Err(format!("plugin request `{method}` timed out")),
-                },
-            }
-        } else {
-            match tokio::time::timeout(timeout, wait).await {
-                Ok(result) => result,
-                Err(_) => Err(format!("plugin request `{method}` timed out")),
-            }
-        };
-        if result.is_err() {
-            self.remove_pending(id);
+    /// 不走全局事件广播，配置只交给本插件，通知失败不撤销已完成的保存。
+    pub(super) async fn notify_config(&self, values: &Value) {
+        let params = json!({"event":"config/changed", "payload":{"config": values}});
+        if let Err(error) = self.notify("event/notify", params).await {
+            tracing::debug!(target: "plugins", "插件 `{}` 配置变更通知失败：{error}", self.plugin_id);
         }
-        result
     }
 
     pub(crate) async fn notify(&self, method: &str, params: Value) -> Result<(), String> {
+        // 开发目录可能在筛选订阅者与启动服务之间完成重建，以实际启动时的清单为准。
+        if !manifest::allows(self.permissions.as_deref(), method) {
+            return Ok(());
+        }
         if self.closed.load(Ordering::SeqCst) {
             return Err("plugin service is not running".to_string());
         }
@@ -354,60 +411,70 @@ impl ServiceWorker {
         }
         line.push(b'\n');
         let mut guard = self.stdin.lock().await;
-        let Some(stdin) = guard.as_mut() else {
-            return Err("plugin service stdin is closed".to_string());
+        // 持有完整帧的写端；写入途中任务若被丢弃，关闭管道，不再把下一帧拼到半行后。
+        let mut stdin = guard.take().ok_or("插件服务输入已关闭")?;
+        let write = async {
+            stdin.write_all(&line).await?;
+            stdin.flush().await
         };
-        match tokio::time::timeout(WRITE_TIMEOUT, stdin.write_all(&line)).await {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => {
-                return Err(format!("failed to write plugin service request: {error}"))
+        let error = match tokio::time::timeout(WRITE_TIMEOUT, write).await {
+            Ok(Ok(())) => {
+                if !self.is_closed() {
+                    *guard = Some(stdin);
+                }
+                return Ok(());
             }
-            Err(_) => return Err("timed out writing plugin service request".to_string()),
+            Ok(Err(error)) => format!("写入插件服务失败：{error}"),
+            Err(_) => "写入插件服务超时".to_string(),
+        };
+        drop(guard);
+        drop(stdin);
+        if self.close(Some(Fault::Transport), &error) {
+            self.terminate().await;
         }
-        match tokio::time::timeout(WRITE_TIMEOUT, stdin.flush()).await {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(error)) => Err(format!("failed to flush plugin service request: {error}")),
-            Err(_) => Err("timed out flushing plugin service request".to_string()),
-        }
+        Err(error)
     }
 
-    fn remove_pending(&self, id: u64) {
-        self.pending
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .remove(&id);
-    }
-
-    fn fail_closed(&self, reason: &str) {
-        if self.closed.swap(true, Ordering::SeqCst) {
-            return;
+    /// 同一个进程只结算一次；主动停用不算故障，后续 EOF 也不再记一次崩溃。
+    fn close(&self, fault: Option<Fault>, reason: &str) -> bool {
+        {
+            let mut health = lock(&self.health);
+            if self.closed.swap(true, Ordering::SeqCst) {
+                return false;
+            }
+            health.stopped(fault);
         }
         self.cancel.cancel();
-        let mut pending = self
-            .pending
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        for (_, sender) in pending.drain() {
+        if let Ok(mut stdin) = self.stdin.try_lock() {
+            stdin.take();
+        }
+        for (_, sender) in lock(&self.pending).drain() {
             let _ = sender.send(Err(reason.to_string()));
         }
+        true
     }
 
     pub(crate) fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
     }
 
-    /// 同步终止服务进程树，供禁用/卸载在删除插件目录前调用。
-    pub(crate) fn terminate_blocking(&self, reason: &str) {
-        self.fail_closed(reason);
-        if self.pid == 0 {
+    /// 禁用/卸载运行在阻塞线程，先让 SDK 收到 EOF 并执行 deactivate，再清理卡住的进程。
+    pub(super) fn terminate_blocking(&self) {
+        self.close(None, "插件服务已停止");
+        let Ok(mut child) = self.child.try_lock() else {
             return;
+        };
+        let deadline = Instant::now() + STOP_GRACE;
+        while matches!(child.try_wait(), Ok(None)) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
         }
+        let Some(pid) = child.id() else { return };
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x08000000;
             let _ = std::process::Command::new("taskkill")
-                .args(["/T", "/F", "/PID", &self.pid.to_string()])
+                .args(["/T", "/F", "/PID", &pid.to_string()])
                 .creation_flags(CREATE_NO_WINDOW)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -418,50 +485,30 @@ impl ServiceWorker {
         {
             // SAFETY: 只终止本运行时创建的进程组。
             unsafe {
-                libc::kill(-(self.pid as i32), libc::SIGKILL);
-            }
-        }
-    }
-
-    pub(crate) async fn terminate(&self) {
-        self.fail_closed("plugin service stopped");
-        // 先尝试非阻塞释放 stdin，避免被挂起的 send_value 阻塞 5-10s 才杀死卡死子进程。
-        if let Ok(mut stdin) = self.stdin.try_lock() {
-            stdin.take();
-        }
-        let mut child = self.child.lock().await;
-        #[cfg(windows)]
-        {
-            if let Some(pid) = child.id() {
-                const CREATE_NO_WINDOW: u32 = 0x08000000;
-                let mut killer = Command::new("taskkill");
-                killer
-                    .args(["/T", "/F", "/PID", &pid.to_string()])
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .kill_on_drop(true);
-                let _ = tokio::time::timeout(KILL_WAIT, killer.status()).await;
-            }
-        }
-        #[cfg(unix)]
-        {
-            if let Some(pid) = child.id() {
-                // SAFETY: 只终止本运行时创建的进程组。
-                unsafe {
-                    libc::kill(-(pid as i32), libc::SIGKILL);
-                }
+                libc::kill(-(pid as i32), libc::SIGKILL);
             }
         }
         let _ = child.start_kill();
-        let _ = tokio::time::timeout(KILL_WAIT, child.wait()).await;
+    }
+
+    pub(super) async fn terminate(&self) {
+        let graceful = self.close(None, "插件服务已停止");
+        let mut child = self.child.lock().await;
+        if graceful
+            && matches!(
+                tokio::time::timeout(STOP_GRACE, child.wait()).await,
+                Ok(Ok(_))
+            )
+        {
+            return;
+        }
+        runtime::terminate(&mut child).await;
     }
 }
 
 impl Drop for ServiceWorker {
     fn drop(&mut self) {
-        self.fail_closed("plugin service stopped");
+        self.close(None, "插件服务已停止");
     }
 }
 

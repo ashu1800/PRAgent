@@ -1,16 +1,19 @@
 //! 本地插件宿主：安装、启停、卸载、贡献数据与受控 Node 调用。
 //!
 //! 设计约束：
-//! - 安装目录固定为 `<agent_dir>/plugins/<pluginId>`，只复制 `plugin.json` 与
-//!   固定文件名的 `bundle.mjs`，其它文件一律不复制；
+//! - 安装目录固定为 `<agent_dir>/plugins/<pluginId>`，目录和单文件包共用文件白名单：
+//!   `plugin.json`、`bundle.mjs` 与声明的 `ui.html`；
 //! - 安装后默认禁用，只有用户显式启用才会执行插件代码；
-//! - 安装/启用使用 `plugin.json + bundle.mjs` 的 SHA-256 摘要绑定同一份字节，
+//! - 安装、升级与启用使用上述文件的 SHA-256 摘要绑定同一份字节，
 //!   重启后仍能发现文件被替换；
 //! - 这是进程边界而不是系统沙箱，也没有宿主特权动作。同一用户的其它进程理论上
 //!   仍可在摘要校验与 Node 打开文件之间替换字节，宿主不对此做虚假承诺。
 
 mod builtin;
+mod config;
+mod health;
 mod host;
+mod install;
 mod manifest;
 mod runtime;
 mod service;
@@ -32,9 +35,11 @@ use crate::error::{AppError, AppResult};
 use crate::llm::ToolResultContentPart;
 use crate::resources::prompts::PromptTemplateInfo;
 
+pub(crate) use health::RuntimeStatus;
+use health::{Activity, Fault, Health};
 use store::{
-    ensure_plain_directory, load_plugin_dir, load_plugin_meta, load_state, save_state, PluginMeta,
-    PluginStateEntry, PluginsState, BUNDLE_FILE_NAME,
+    ensure_plain_directory, load_plugin_meta, load_state, save_state, PluginMeta, PluginStateEntry,
+    PluginsState, BUNDLE_FILE_NAME,
 };
 
 /// 已安装插件数量上限，避免一个被污染的目录拖垮列表/扫描。
@@ -174,6 +179,14 @@ pub(crate) struct PluginInfo {
     pub name: String,
     pub version: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_host_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_sdk_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub configuration: Vec<config::ConfigField>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<PluginCommand>,
@@ -194,6 +207,9 @@ pub(crate) struct PluginInfo {
     pub enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub digest: Option<String>,
+    /// 仅在检查同 ID 新版插件包时返回。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upgrade: Option<install::UpgradePreview>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -206,6 +222,10 @@ impl manifest::ValidatedManifest {
             id: self.id,
             name: self.name,
             version: self.version,
+            min_host_version: self.min_host_version,
+            min_sdk_version: self.min_sdk_version,
+            permissions: self.permissions,
+            configuration: self.configuration,
             description: self.description,
             commands: self.commands,
             prompts: self.prompts,
@@ -217,6 +237,7 @@ impl manifest::ValidatedManifest {
             development_path: None,
             enabled: false,
             digest: None,
+            upgrade: None,
             error: None,
         }
     }
@@ -259,6 +280,7 @@ pub(crate) struct PluginHostShared {
     pub(crate) host_state: OnceLock<Weak<AppRuntimeState>>,
     pub(crate) app_handle: OnceLock<tauri::AppHandle>,
     pub(crate) ui_states: Mutex<HashMap<String, Value>>,
+    config_writes: Mutex<()>,
 }
 
 pub(crate) fn ui_state_key(plugin_id: &str, panel_id: &str, session_id: &str) -> String {
@@ -277,6 +299,8 @@ pub(crate) struct PluginManager {
     shared: Arc<PluginHostShared>,
     services: Mutex<HashMap<String, Arc<service::ServiceWorker>>>,
     service_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    health: Mutex<HashMap<String, Arc<Mutex<Health>>>>,
+    shutdown: CancellationToken,
 }
 
 impl PluginManager {
@@ -290,6 +314,7 @@ impl PluginManager {
                 host_state: OnceLock::new(),
                 app_handle: OnceLock::new(),
                 ui_states: Mutex::new(HashMap::new()),
+                config_writes: Mutex::new(()),
             }),
             root,
             state: Mutex::new(state),
@@ -300,6 +325,8 @@ impl PluginManager {
             global: Arc::new(Semaphore::new(MAX_CONCURRENT_INVOCATIONS)),
             services: Mutex::new(HashMap::new()),
             service_locks: Mutex::new(HashMap::new()),
+            health: Mutex::new(HashMap::new()),
+            shutdown: CancellationToken::new(),
         }
     }
 
@@ -414,7 +441,7 @@ impl PluginManager {
         Ok(())
     }
 
-    pub(crate) fn load_enabled_ui(&self, id: &str) -> AppResult<String> {
+    fn load_enabled_meta(&self, id: &str) -> AppResult<PluginMeta> {
         manifest::validate_plugin_id(id).map_err(AppError::InvalidArg)?;
         self.checked_root()?;
         let (directory, development, expected_digest) = {
@@ -430,161 +457,54 @@ impl PluginManager {
         } else {
             load_installed(id, &directory)?
         };
-        if !meta.manifest.requires_ui_file() {
-            return Err(AppError::InvalidArg(format!(
-                "plugin `{id}` does not declare a ui.html panel"
-            )));
-        }
         if !development && expected_digest.as_deref() != Some(meta.digest.as_str()) {
             return Err(AppError::InvalidArg(format!(
                 "plugin `{id}` files changed since installation; reinstall before enabling"
             )));
         }
+        Ok(meta)
+    }
+
+    /// 设置页直接读写声明式配置，不因查看或保存配置而启动插件进程。
+    pub(crate) async fn plugin_config(
+        self: &Arc<Self>,
+        id: String,
+        change: Option<Value>,
+    ) -> AppResult<Value> {
+        let manager = Arc::clone(self);
+        let (values, worker) = tokio::task::spawn_blocking(move || {
+            let meta = manager.load_enabled_meta(&id)?;
+            let (values, changed) = config::access(
+                &manager.shared,
+                &id,
+                &meta.manifest.configuration,
+                change.as_ref(),
+            )
+            .map_err(AppError::InvalidArg)?;
+            let worker = lock(&manager.services)
+                .get(&id)
+                .filter(|worker| changed && worker.digest == meta.digest)
+                .cloned();
+            Ok::<_, AppError>((values, worker))
+        })
+        .await
+        .map_err(|error| AppError::Internal(error.to_string()))??;
+        if let Some(worker) = worker {
+            worker.notify_config(&values).await;
+        }
+        Ok(values)
+    }
+
+    pub(crate) fn load_enabled_ui(&self, id: &str) -> AppResult<String> {
+        let meta = self.load_enabled_meta(id)?;
+        if !meta.manifest.requires_ui_file() {
+            return Err(AppError::InvalidArg(format!(
+                "plugin `{id}` does not declare a ui.html panel"
+            )));
+        }
         let bytes = store::load_ui_file(&meta.dir).map_err(AppError::InvalidArg)?;
         String::from_utf8(bytes)
             .map_err(|error| AppError::InvalidArg(format!("plugin ui.html is not UTF-8: {error}")))
-    }
-
-    pub(crate) fn inspect(&self, source: &str) -> AppResult<PluginInfo> {
-        let dir = store::canonical_source_dir(source).map_err(AppError::InvalidArg)?;
-        let files = load_plugin_meta(&dir).map_err(AppError::InvalidArg)?;
-        manifest::validate_installable_plugin_id(&files.manifest.id)
-            .map_err(AppError::InvalidArg)?;
-        let mut info = files.manifest.into_info();
-        info.digest = Some(files.digest.clone());
-
-        // 只有当 source 就是该 id 的已安装目录时，才回填已启用状态。
-        let installed = self.root.join(&info.id);
-        if same_path(&installed, &dir) {
-            let state = lock(&self.state);
-            if let Some(entry) = state.plugins.get(&info.id) {
-                info.enabled =
-                    entry.enabled && entry.digest.as_deref() == Some(files.digest.as_str());
-            }
-        }
-        Ok(info)
-    }
-
-    pub(crate) fn install(&self, source: &str, expected_digest: &str) -> AppResult<PluginInfo> {
-        self.checked_root()?;
-        let expected = expected_digest.trim().to_ascii_lowercase();
-        if !store::is_digest(&expected) {
-            return Err(AppError::InvalidArg(
-                "expectedDigest must be the 64-character digest returned by plugin_inspect"
-                    .to_string(),
-            ));
-        }
-        let dir = store::canonical_source_dir(source).map_err(AppError::InvalidArg)?;
-        let files = load_plugin_dir(&dir).map_err(AppError::InvalidArg)?;
-        if files.digest != expected {
-            return Err(AppError::InvalidArg(
-                "plugin source changed since inspection; inspect the plugin again".to_string(),
-            ));
-        }
-        manifest::validate_installable_plugin_id(&files.manifest.id)
-            .map_err(AppError::InvalidArg)?;
-        if installed_plugin_dirs(&self.root).len() >= MAX_INSTALLED_PLUGINS {
-            return Err(AppError::InvalidArg(format!(
-                "at most {MAX_INSTALLED_PLUGINS} plugins can be installed"
-            )));
-        }
-
-        let target = self.root.join(&files.manifest.id);
-        if std::fs::symlink_metadata(&target).is_ok() {
-            return Err(AppError::InvalidArg(format!(
-                "plugin `{}` is already installed",
-                files.manifest.id
-            )));
-        }
-
-        // 先复制到同目录下的临时目录，校验字节数后再原子改名，避免半个插件可见。
-        let temp = self.root.join(format!(".install-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&temp).map_err(|error| {
-            AppError::InvalidArg(format!(
-                "failed to create plugin staging directory: {error}"
-            ))
-        })?;
-        let copy_result =
-            std::fs::write(temp.join(store::MANIFEST_FILE_NAME), &files.manifest_bytes)
-                .and_then(|()| std::fs::write(temp.join(BUNDLE_FILE_NAME), &files.bundle_bytes))
-                .and_then(|()| {
-                    if let Some(ui_bytes) = &files.ui_bytes {
-                        std::fs::write(temp.join(store::UI_FILE_NAME), ui_bytes)?;
-                    }
-                    Ok(())
-                });
-        if let Err(error) = copy_result {
-            let _ = std::fs::remove_dir_all(&temp);
-            return Err(AppError::InvalidArg(format!(
-                "failed to stage plugin files: {error}"
-            )));
-        }
-        let copied_digest = std::fs::read(temp.join(store::MANIFEST_FILE_NAME))
-            .ok()
-            .zip(std::fs::read(temp.join(BUNDLE_FILE_NAME)).ok())
-            .map(|(manifest, bundle)| {
-                let ui = if files.ui_bytes.is_some() {
-                    std::fs::read(temp.join(store::UI_FILE_NAME)).ok()
-                } else {
-                    None
-                };
-                store::compute_files_digest_with_ui(&manifest, &bundle, ui.as_deref())
-            });
-        if copied_digest.as_deref() != Some(files.digest.as_str()) {
-            let _ = std::fs::remove_dir_all(&temp);
-            return Err(AppError::InvalidArg(
-                "plugin files changed while staging; inspect the plugin again".to_string(),
-            ));
-        }
-
-        // 与启停/卸载共用生命周期锁：重新检查目标名与数量后再原子改名并写状态，
-        // 避免同进程内两个并发安装互相覆盖或绕过数量上限。
-        let _lifecycle = lock(&self.generations);
-        let mut state = lock(&self.state);
-        if plugin_count(&self.root, &state) >= MAX_INSTALLED_PLUGINS {
-            let _ = std::fs::remove_dir_all(&temp);
-            return Err(AppError::InvalidArg(format!(
-                "at most {MAX_INSTALLED_PLUGINS} plugins can be installed"
-            )));
-        }
-        if std::fs::symlink_metadata(&target).is_ok()
-            || state.plugins.contains_key(&files.manifest.id)
-        {
-            let _ = std::fs::remove_dir_all(&temp);
-            return Err(AppError::InvalidArg(format!(
-                "plugin `{}` is already installed",
-                files.manifest.id
-            )));
-        }
-        if let Err(error) = std::fs::rename(&temp, &target) {
-            let _ = std::fs::remove_dir_all(&temp);
-            return Err(AppError::InvalidArg(format!(
-                "failed to install plugin `{}`: {error}",
-                files.manifest.id
-            )));
-        }
-
-        let snapshot = state.clone();
-        state.plugins.insert(
-            files.manifest.id.clone(),
-            PluginStateEntry {
-                enabled: false,
-                digest: Some(files.digest.clone()),
-                ..Default::default()
-            },
-        );
-        if let Err(error) = save_state(&self.root, &state) {
-            *state = snapshot;
-            drop(state);
-            let _ = std::fs::remove_dir_all(&target);
-            return Err(AppError::InvalidArg(error));
-        }
-        drop(state);
-
-        let mut info = files.manifest.into_info();
-        info.enabled = false;
-        info.digest = Some(files.digest);
-        Ok(info)
     }
 
     /// 只登记目录，用户随后显式启用该路径下的构建产物。
@@ -732,11 +652,10 @@ impl PluginManager {
             save_state(&self.root, &updated).map_err(AppError::InvalidArg)?;
             *state = updated;
             bump_generation(&mut generations, id);
+            drop(state);
             self.cancel_plugin(id);
             self.kill_service(id);
-            let info = development_info(id, &dir, enabled);
-            drop(state);
-            return Ok(info);
+            return Ok(development_info(id, &dir, enabled));
         }
         let dir = self.root.join(id);
         ensure_plain_directory(&dir, "installed plugin").map_err(AppError::NotFound)?;
@@ -812,6 +731,7 @@ impl PluginManager {
             save_state(&self.root, &updated).map_err(AppError::InvalidArg)?;
             *state = updated;
             bump_generation(&mut generations, id);
+            drop(state);
             self.cancel_plugin(id);
             self.kill_service(id);
             return Ok(());
@@ -897,23 +817,49 @@ impl PluginManager {
                     "plugin `{id}` does not declare command `{command}`"
                 )));
             }
+            let snapshot = |fields: &[config::ConfigField]| {
+                if fields.is_empty() {
+                    return Ok(None);
+                }
+                config::access(&self.shared, id, fields, None)
+                    .map(|(values, _)| Some(values))
+                    .map_err(AppError::InvalidArg)
+            };
             match files.manifest.runtime {
                 PluginRuntime::Command => {
-                    runtime::invoke(&files.dir, command, args, &inputs, &token, development)
-                        .await
-                        .map_err(AppError::Tool)
+                    let config = snapshot(&files.manifest.configuration)?;
+                    let activity = Activity::begin(self.health_for(id));
+                    let result = runtime::invoke(
+                        &files.dir,
+                        command,
+                        args,
+                        &inputs,
+                        config,
+                        &token,
+                        development,
+                    )
+                    .await;
+                    if !token.is_cancelled()
+                        && result
+                            .as_ref()
+                            .map_or(true, |out| out.debug_error.is_some())
+                    {
+                        activity.failed(Fault::Request);
+                    }
+                    result.map_err(AppError::Tool)
                 }
                 PluginRuntime::Service => {
                     let worker = self.ensure_service(id).await?;
+                    let mut params = serde_json::json!({
+                        "command": command, "args": args, "inputs": inputs, "sessionId": session_id,
+                    });
+                    if let Some(config) = snapshot(&worker.configuration)? {
+                        params["config"] = config;
+                    }
                     let value = worker
                         .request(
                             "command/run",
-                            serde_json::json!({
-                                "command": command,
-                                "args": args,
-                                "inputs": inputs,
-                                "sessionId": session_id,
-                            }),
+                            params,
                             service::SERVICE_REQUEST_TIMEOUT,
                             Some(&token),
                         )
@@ -946,18 +892,55 @@ impl PluginManager {
         )
     }
 
+    fn health_for(&self, id: &str) -> Arc<Mutex<Health>> {
+        Arc::clone(lock(&self.health).entry(id.to_owned()).or_default())
+    }
+
+    /// 只读内存快照，不会探测 Node、加载插件文件或启动服务。
+    pub(crate) fn runtime_status(&self, id: &str) -> AppResult<RuntimeStatus> {
+        enabled_entry(&lock(&self.state), id)?;
+        Ok(lock(&self.health_for(id)).snapshot())
+    }
+
+    pub(crate) async fn restart_service(&self, id: &str) -> AppResult<RuntimeStatus> {
+        self.load_service(id, true).await?;
+        self.runtime_status(id)
+    }
+
+    pub(crate) async fn shutdown(&self) {
+        let workers = {
+            let _lifecycle = lock(&self.generations);
+            self.shutdown.cancel();
+            std::mem::take(&mut *lock(&self.services))
+        };
+        // 并行关闭，退出宽限不随插件数量累加。
+        futures::future::join_all(workers.values().map(|worker| worker.terminate())).await;
+    }
+
     fn kill_service(&self, id: &str) {
+        lock(&self.health).remove(id);
         let worker = lock(&self.services).remove(id);
         if let Some(worker) = worker {
-            worker.terminate_blocking("plugin stopped");
+            worker.terminate_blocking();
         }
     }
 
-    pub(crate) async fn ensure_service(&self, id: &str) -> AppResult<Arc<service::ServiceWorker>> {
+    async fn ensure_service(&self, id: &str) -> AppResult<Arc<service::ServiceWorker>> {
+        self.load_service(id, false).await
+    }
+
+    async fn load_service(&self, id: &str, manual: bool) -> AppResult<Arc<service::ServiceWorker>> {
         manifest::validate_plugin_id(id).map_err(AppError::InvalidArg)?;
         self.checked_root()?;
+        let generation = lock(&self.generations).get(id).copied();
         let service_lock = self.service_lock(id);
         let _guard = service_lock.lock().await;
+        let check_generation = |generations: &HashMap<String, u64>| {
+            if self.shutdown.is_cancelled() || generations.get(id).copied() != generation {
+                return Err(AppError::Tool(format!("插件 `{id}` 已停止或状态已改变")));
+            }
+            Ok(())
+        };
 
         let (directory, development, expected_digest) = {
             let state = lock(&self.state);
@@ -992,47 +975,48 @@ impl PluginManager {
                 "plugin `{id}` files changed since installation; reinstall before enabling"
             )));
         }
-        // 加载文件期间插件可能已被禁用/卸载。
-        {
-            let state = lock(&self.state);
-            enabled_entry(&state, id)?;
-        }
-
-        let existing = lock(&self.services).get(id).cloned();
-        if let Some(worker) = existing {
-            if !worker.is_closed()
-                && worker.digest == meta.digest
-                && worker.development == development
-            {
-                return Ok(worker);
+        // 手动重启和开发重载也必须先通过启用状态、文件及摘要检查。
+        let (health, previous) = {
+            let generations = lock(&self.generations);
+            check_generation(&generations)?;
+            let mut services = lock(&self.services);
+            if let Some(worker) = services.get(id) {
+                if !manual
+                    && !worker.is_closed()
+                    && worker.digest == meta.digest
+                    && worker.development == development
+                {
+                    return Ok(Arc::clone(worker));
+                }
             }
-            lock(&self.services).remove(id);
+            let health = self.health_for(id);
+            lock(&health)
+                .allow_start(&meta.digest, manual)
+                .map_err(AppError::Tool)?;
+            (health, services.remove(id))
+        };
+        if let Some(worker) = previous {
             worker.terminate().await;
         }
 
-        let node = runtime::resolve_node_until(Instant::now() + Duration::from_secs(5))
-            .await
-            .map_err(AppError::Tool)?;
-        let worker = service::ServiceWorker::spawn(
-            &node,
-            &meta.dir,
-            id,
-            &meta.digest,
-            development,
-            Arc::clone(&self.shared),
-        )
-        .await
-        .map_err(AppError::Tool)?;
-        let still_enabled = {
-            let state = lock(&self.state);
-            enabled_entry(&state, id).is_ok()
-        };
-        if !still_enabled {
-            worker.terminate().await;
-            return Err(AppError::InvalidArg(format!(
-                "plugin `{id}` is not enabled"
-            )));
-        }
+        let node = runtime::resolve_node_until(Instant::now() + Duration::from_secs(5)).await;
+        // 与禁用、卸载互斥，避免检查状态后、登记进程前出现悬空服务。
+        let generations = lock(&self.generations);
+        check_generation(&generations)?;
+        let worker = node
+            .and_then(|node| {
+                service::ServiceWorker::spawn(
+                    &node,
+                    meta,
+                    development,
+                    Arc::clone(&self.shared),
+                    Arc::clone(&health),
+                )
+            })
+            .map_err(|error| {
+                lock(&health).stopped(Some(Fault::Start));
+                AppError::Tool(error)
+            })?;
         lock(&self.services).insert(id.to_string(), Arc::clone(&worker));
         Ok(worker)
     }
@@ -1296,6 +1280,9 @@ impl PluginManager {
         arguments: Value,
         cancel: &CancellationToken,
     ) -> AppResult<PluginToolResult> {
+        if cancel.is_cancelled() {
+            return Err(AppError::Tool("插件工具调用已取消".into()));
+        }
         let worker = self.ensure_service(plugin_id).await?;
         let value = worker
             .request(
@@ -1318,7 +1305,10 @@ impl PluginManager {
         let plugins: Vec<String> = self
             .enabled_manifests()
             .into_iter()
-            .filter(|(_, manifest)| manifest.runtime == PluginRuntime::Service)
+            .filter(|(_, manifest)| {
+                manifest.runtime == PluginRuntime::Service
+                    && manifest::allows(manifest.permissions.as_deref(), "event/notify")
+            })
             .map(|(id, _)| id)
             .collect();
         for id in plugins {
@@ -1373,7 +1363,10 @@ impl PluginManager {
         let state = lock(&self.state);
         let entry = enabled_entry(&state, id)?;
         let call_id = self.next_call.fetch_add(1, Ordering::SeqCst);
-        let token = CancellationToken::new();
+        if self.shutdown.is_cancelled() {
+            return Err(AppError::Tool("插件宿主已停止".into()));
+        }
+        let token = self.shutdown.child_token();
         lock(&self.running)
             .entry(id.to_string())
             .or_default()
@@ -1782,6 +1775,10 @@ fn degraded_info(id: String, dir: PathBuf, error: &str) -> PluginInfo {
             .unwrap_or("plugin")
             .to_string(),
         version: String::new(),
+        min_host_version: None,
+        min_sdk_version: None,
+        permissions: None,
+        configuration: Vec::new(),
         description: None,
         commands: Vec::new(),
         prompts: Vec::new(),
@@ -1793,6 +1790,7 @@ fn degraded_info(id: String, dir: PathBuf, error: &str) -> PluginInfo {
         development_path: None,
         enabled: false,
         digest: None,
+        upgrade: None,
         error: Some(error.to_string()),
     }
 }
@@ -1899,6 +1897,8 @@ fn append_prompt_templates(
 mod tests {
     use super::*;
     use std::io::Write;
+
+    mod distribution;
 
     struct TempRoot(PathBuf);
 
@@ -2515,6 +2515,372 @@ console.log(JSON.stringify({ jsonrpc: "2.0", id: request.id, result: { message: 
         assert_eq!(listed.len(), 1);
         assert!(listed[0].error.is_some());
         assert!(!listed[0].enabled);
+    }
+
+    fn lifecycle_fixture(manager: &PluginManager, root: &Path, id: &str, script: &str) {
+        let source = root.join(id);
+        let manifest = serde_json::json!({
+            "apiVersion":1, "id":id, "name":id, "version":"1", "runtime":"service", "permissions":[]
+        });
+        write_file(&source.join("plugin.json"), manifest.to_string().as_bytes());
+        write_file(
+            &source.join("bundle.mjs"),
+            [SDK_SOURCE, script].join("\n").as_bytes(),
+        );
+        install(manager, &source);
+        manager.set_enabled(id, true).unwrap();
+    }
+
+    #[tokio::test]
+    async fn service_lifecycle_backoff_restart_and_cleanup() {
+        let root = TempRoot::new("service-recovery");
+        let manager = PluginManager::new(root.0.join("plugins"));
+        let script = r#"
+import {appendFileSync} from 'node:fs';
+await runService({
+  async deactivate({signal}) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+    if (signal.aborted) appendFileSync('trace', 'D');
+  },
+  uiCall({method}) {
+    if (method === 'crash') { appendFileSync('trace', 'X'); process.exit(1); }
+    if (method === 'error') throw new PluginError('业务提示');
+    if (method === 'bad') process.stdout.write('not JSON\n');
+    return 'ok';
+  }
+});"#;
+        lifecycle_fixture(&manager, &root.0, "demo", script);
+        lifecycle_fixture(&manager, &root.0, "other", script);
+        let status = || serde_json::to_value(manager.runtime_status("demo").unwrap()).unwrap();
+        let trace = || std::fs::read_to_string(root.0.join("plugins/demo/trace")).unwrap();
+        let call = |method| manager.ui_call("demo", "", method, Value::Null);
+        assert_eq!(status()["state"], "idle");
+        assert!(lock(&manager.services).is_empty());
+        if let Err(error) = call("ping").await {
+            if error.to_string().contains("Node.js 20 or newer") {
+                return;
+            }
+            panic!("服务启动失败：{error}");
+        }
+        assert!(call("error").await.is_err());
+        assert_eq!(status()["lastError"], "request");
+        assert_eq!(status()["state"], "running");
+        assert!(!status().to_string().contains("业务提示"));
+        assert!(call("crash").await.is_err());
+        assert_eq!(status()["state"], "backoff");
+        assert_eq!(status()["lastError"], "exited");
+        assert!(call("ping")
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("秒后重试"));
+        assert_eq!(
+            manager
+                .ui_call("other", "", "ping", Value::Null)
+                .await
+                .unwrap(),
+            "ok"
+        );
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(status()["state"], "idle");
+        let (a, b) = tokio::join!(call("ping"), call("ping"));
+        assert_eq!(a.unwrap(), "ok");
+        assert_eq!(b.unwrap(), "ok");
+        assert_eq!(trace(), "X");
+        assert_eq!(status()["restartCount"], 1);
+        assert!(status()["lastRestartAt"].is_number());
+        assert!(status()["lastDurationMs"].is_number());
+        assert!(call("bad").await.is_err());
+        assert_eq!(status()["lastError"], "protocol");
+        assert_eq!(status()["state"], "backoff");
+        manager.restart_service("demo").await.unwrap();
+        assert_eq!(call("ping").await.unwrap(), "ok");
+        assert_eq!(status()["restartCount"], 2);
+        // 协议损坏时 SDK 可能来得及清理，也可能被强制终止；只比较正常停用的增量。
+        let before = trace();
+        manager.restart_service("demo").await.unwrap();
+        assert_eq!(trace(), format!("{before}D"));
+        assert_eq!(call("ping").await.unwrap(), "ok");
+        manager.set_enabled("demo", false).unwrap();
+        assert_eq!(trace(), format!("{before}DD"));
+        assert!(manager.restart_service("demo").await.is_err());
+        manager.shutdown().await;
+        assert_eq!(
+            std::fs::read_to_string(root.0.join("plugins/other/trace")).unwrap(),
+            "D"
+        );
+        assert!(manager.ensure_service("other").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn service_lifecycle_cancels_only_the_target_request() {
+        use serde_json::json;
+        let root = TempRoot::new("request-cancellation");
+        let manager = PluginManager::new(root.0.join("plugins"));
+        lifecycle_fixture(
+            &manager,
+            &root.0,
+            "demo",
+            r#"
+let announce;
+const started = new Promise(resolve => { announce = resolve; });
+let first, second;
+const aborted = [new Promise(resolve => { first = resolve; }), new Promise(resolve => { second = resolve; })];
+await runService({
+  tools: {
+    wait({signal}) {
+      announce();
+      return new Promise(resolve => signal.addEventListener('abort', () => { first(true); resolve({}); }));
+    }
+  },
+  async uiCall({method,signal}) {
+    if (method === 'started') { await started; return !signal.aborted; }
+    if (method === 'slow') return new Promise(resolve => signal.addEventListener('abort', () => { second(true); resolve('late'); }));
+    if (method === 'aborted') return Promise.all(aborted);
+    return !signal.aborted;
+  }
+});"#,
+        );
+        let worker = match manager.ensure_service("demo").await {
+            Ok(worker) => worker,
+            Err(error) if error.to_string().contains("Node.js 20 or newer") => return,
+            Err(error) => panic!("服务启动失败：{error}"),
+        };
+        let status = || serde_json::to_value(manager.runtime_status("demo").unwrap()).unwrap();
+        let ui = |method| {
+            worker.request(
+                "ui/call",
+                json!({"method":method}),
+                Duration::from_secs(3),
+                None,
+            )
+        };
+        let cancel = CancellationToken::new();
+        let (result, ()) = tokio::join!(
+            manager.call_tool("demo", "wait", "s1", "t1", json!({}), &cancel),
+            async {
+                assert_eq!(ui("started").await.unwrap(), true);
+                assert_eq!(status()["inFlight"], 1);
+                cancel.cancel();
+            }
+        );
+        assert!(result.unwrap_err().to_string().contains("已取消"));
+        assert!(status()["lastError"].is_null());
+        assert!(worker
+            .request(
+                "ui/call",
+                json!({"method":"slow"}),
+                Duration::from_millis(50),
+                None
+            )
+            .await
+            .unwrap_err()
+            .contains("超时"));
+        assert_eq!(ui("aborted").await.unwrap(), json!([true, true]));
+        assert_eq!(ui("ping").await.unwrap(), true);
+        assert_eq!(status()["lastError"], "timeout");
+        assert_eq!(status()["inFlight"], 0);
+        assert_eq!(status()["restartCount"], 0);
+        manager.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn configuration_migrates_overrides_and_saves_atomically() {
+        use serde_json::json;
+        let root = TempRoot::new("config");
+        let source = write_source(&root.0, "demo", false);
+        let plugins = root.0.join("plugins");
+        let manager = Arc::new(PluginManager::new(plugins.clone()));
+        let manifest = json!({"apiVersion":1,"id":"demo","name":"示例","version":"2","configuration":[
+            {"key":"name","renamedFrom":"label","title":"名称","type":"string","maxLength":4,"default":"默认"},
+            {"key":"count","title":"条数","type":"number","min":1,"max":5,"default":3},
+            {"key":"mode","title":"模式","type":"enum","options":["a","b"],"default":"a"}
+        ]});
+        write_file(&source.join("plugin.json"), manifest.to_string().as_bytes());
+        install(&manager, &source);
+        assert!(manager.plugin_config("demo".into(), None).await.is_err());
+        manager.set_enabled("demo", true).unwrap();
+        let path = plugins.join(".config/demo.json");
+        let previous = json!({"label":"旧名称", "count":9, "removed":true});
+        write_file(&path, previous.to_string().as_bytes());
+        let access = |change| manager.plugin_config("demo".into(), change);
+        assert_eq!(
+            access(None).await.unwrap(),
+            json!({"name":"旧名称","count":3,"mode":"a"})
+        );
+        for patch in [
+            json!({"count":4, "mode":"z"}),
+            json!({"extra":true}),
+            json!({"count":"2"}),
+        ] {
+            assert!(access(Some(json!({"patch":patch}))).await.is_err());
+        }
+        let saved = || serde_json::from_slice::<Value>(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved(), previous);
+        let (first, second) = tokio::join!(
+            access(Some(json!({"patch":{"count":4}}))),
+            access(Some(json!({"patch":{"mode":"b"}})))
+        );
+        first.unwrap();
+        second.unwrap();
+        let updated = json!({"name":"旧名称","count":4,"mode":"b"});
+        assert_eq!(saved(), updated);
+        let restarted = Arc::new(PluginManager::new(plugins.clone()));
+        assert_eq!(
+            restarted.plugin_config("demo".into(), None).await.unwrap(),
+            updated
+        );
+        assert_eq!(
+            access(Some(json!({"reset":true}))).await.unwrap(),
+            json!({"name":"默认","count":3,"mode":"a"})
+        );
+        access(Some(json!({"patch":{"count":3.0}}))).await.unwrap();
+        assert_eq!(saved(), json!({}));
+        write_file(&plugins.join("demo/bundle.mjs"), b"// changed");
+        assert!(access(Some(json!({"patch":{"count":4}}))).await.is_err());
+        assert_eq!(saved(), json!({}));
+    }
+
+    #[tokio::test]
+    async fn configuration_reaches_real_commands_and_only_the_subscribed_service() {
+        use serde_json::json;
+        let root = TempRoot::new("config-rpc");
+        let manager = Arc::new(PluginManager::new(root.0.join("plugins")));
+        let service = r#"
+const changes = [];
+await runService({
+  onEvent({event, payload}) { if (event === 'config/changed') changes.push(payload.config.count); },
+  async uiCall({method, host}) {
+    if (method === 'save') {
+      try { return await host.config.update({ count: 4 }); } catch (error) { return error.code; }
+    }
+    if (method === 'reset') return host.config.reset();
+    await host.settings.set({count: 99}).catch(() => {});
+    return {changes, config: await host.config.get(), private: (await host.settings.get()).settings};
+  },
+  commands: { run({config}) { return {data: config}; } }
+});"#;
+        for (id, permissions) in [
+            ("command", json!([])),
+            (
+                "writer",
+                json!(["settings/get", "settings/set", "event/notify"]),
+            ),
+            ("reader", json!(["settings/get"])),
+        ] {
+            let source = root.0.join(id);
+            let manifest = json!({
+                "apiVersion":1, "id":id, "name":id, "version":"1", "permissions":permissions,
+                "runtime":if id == "command" {"command"} else {"service"},
+                "commands":[{"id":"run","title":"运行"}],
+                "configuration":[{"key":"count","title":"条数","type":"number","default":1}]
+            });
+            let script = if id == "command" {
+                "await runExtension(({config}) => ({data:config}));"
+            } else {
+                service
+            };
+            write_file(&source.join("plugin.json"), manifest.to_string().as_bytes());
+            write_file(
+                &source.join("bundle.mjs"),
+                [SDK_SOURCE, script].join("\n").as_bytes(),
+            );
+            install(&manager, &source);
+            manager.set_enabled(id, true).unwrap();
+        }
+        let save =
+            |id: &str, n| manager.plugin_config(id.to_owned(), Some(json!({"patch":{"count":n}})));
+        let call = |id, method| manager.ui_call(id, "", method, Value::Null);
+        save("writer", 2).await.unwrap();
+        assert!(lock(&manager.services).is_empty());
+        save("command", 5).await.unwrap();
+        for (id, n) in [("command", 5), ("writer", 2)] {
+            let result = manager.invoke(id, "run", "", HashMap::new(), None).await;
+            if let Err(error) = &result {
+                if error.to_string().contains("Node.js 20 or newer") {
+                    return;
+                }
+            }
+            assert_eq!(result.unwrap().data, Some(json!({"count":n})));
+        }
+        assert_eq!(call("reader", "save").await.unwrap(), -32003);
+        save("reader", 8).await.unwrap();
+        save("writer", 3).await.unwrap();
+        manager
+            .plugin_config("writer".into(), Some(json!({"patch":{"count":3.0}})))
+            .await
+            .unwrap();
+        assert_eq!(call("writer", "save").await.unwrap(), json!({"count":4}));
+        assert_eq!(call("writer", "reset").await.unwrap(), json!({"count":1}));
+        assert_eq!(
+            call("writer", "read").await.unwrap(),
+            json!({"changes":[3,4,1],"config":{"count":1},"private":{"count":99}})
+        );
+        assert_eq!(
+            call("reader", "read").await.unwrap(),
+            json!({"changes":[],"config":{"count":8},"private":{}})
+        );
+        manager.set_enabled("reader", false).unwrap();
+        manager.set_enabled("writer", false).unwrap();
+    }
+
+    #[tokio::test]
+    async fn service_permissions_gate_events_and_host_writes() {
+        let root = TempRoot::new("permissions");
+        let manager = PluginManager::new(root.0.join("plugins"));
+        let bundle = [
+            SDK_SOURCE,
+            r#"
+const events = [];
+await runService({
+  onEvent({ event }) { events.push(event); },
+  async uiCall({ host }) {
+    let code = null;
+    try {
+      await host.settings.set({ saved: true });
+    } catch (error) {
+      code = error.code;
+    }
+    const { settings } = await host.settings.get();
+    return { events, code, settings };
+  }
+});"#,
+        ]
+        .join("\n");
+        for id in ["legacy", "readonly"] {
+            let source = root.0.join(id);
+            let mut manifest = serde_json::json!({
+                "apiVersion": 1, "id": id, "name": id, "version": "1", "runtime": "service"
+            });
+            if id == "readonly" {
+                manifest["permissions"] = serde_json::json!(["settings/get"]);
+            }
+            write_file(&source.join("plugin.json"), manifest.to_string().as_bytes());
+            write_file(&source.join("bundle.mjs"), bundle.as_bytes());
+            install(&manager, &source);
+            manager.set_enabled(id, true).unwrap();
+        }
+        manager.notify_event("run/started", None, Value::Null).await;
+        assert!(!lock(&manager.services).contains_key("readonly"));
+        let call = |id| manager.ui_call(id, "", "probe", Value::Null);
+        let legacy = match call("legacy").await {
+            Err(error) if error.to_string().contains("Node.js 20 or newer") => return,
+            result => result.unwrap(),
+        };
+        assert_eq!(
+            legacy,
+            serde_json::json!({
+                "events": ["run/started"], "code": null, "settings": {"saved": true}
+            })
+        );
+        assert_eq!(
+            call("readonly").await.unwrap(),
+            serde_json::json!({
+                "events": [], "code": -32003, "settings": {}
+            })
+        );
+        manager.set_enabled("legacy", false).unwrap();
+        manager.set_enabled("readonly", false).unwrap();
     }
 
     #[tokio::test]

@@ -1,0 +1,28 @@
+{
+  "apiVersion": 1,
+  "id": "example.tool",
+  "name": "文本统计工具",
+  "version": "1.0.0",
+  "description": "Agent 工具示例：让模型调用只读工具统计文本的字符数、词数和行数。",
+  "runtime": "service",
+  "permissions": [],
+  "minHostVersion": "1.0.8",
+  "minSdkVersion": "0.1.0",
+  "tools": [
+    {
+      "name": "text_stats",
+      "title": "文本统计",
+      "description": "统计给定文本的字符数、词数和行数。只读工具，不修改任何文件。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "text": { "type": "string", "description": "要统计的文本" }
+        },
+        "required": ["text"],
+        "additionalProperties": false
+      },
+      "mutating": false,
+      "scope": "all"
+    }
+  ]
+}

@@ -7,7 +7,7 @@ use serde_json::Value;
 use tauri::State;
 
 use crate::error::{AppError, AppResult};
-use crate::plugins::{PluginInfo, PluginInvokeResult, PluginManager};
+use crate::plugins::{PluginInfo, PluginInvokeResult, PluginManager, RuntimeStatus};
 
 async fn with_plugin_manager<T: Send + 'static>(
     manager: State<'_, Arc<PluginManager>>,
@@ -19,7 +19,7 @@ async fn with_plugin_manager<T: Send + 'static>(
         .map_err(|error| AppError::Internal(error.to_string()))?
 }
 
-/// 读取并校验一个本地插件目录，返回 manifest 扁平字段与安装确认用摘要。
+/// 读取本地插件目录或插件包，返回清单、内容摘要及可用的升级预览。
 #[tauri::command]
 pub(crate) async fn plugin_inspect(
     manager: State<'_, Arc<PluginManager>>,
@@ -37,6 +37,26 @@ pub(crate) async fn plugin_install(
 ) -> AppResult<PluginInfo> {
     with_plugin_manager(manager, move |manager| {
         manager.install(&source, &expected_digest)
+    })
+    .await
+}
+
+/// 同时绑定预览时的包内容、旧版内容和启用状态，授权差异始终由宿主重算。
+#[tauri::command]
+pub(crate) async fn plugin_update(
+    manager: State<'_, Arc<PluginManager>>,
+    source: String,
+    expected_digest: String,
+    installed_digest: String,
+    expected_enabled: bool,
+) -> AppResult<PluginInfo> {
+    with_plugin_manager(manager, move |manager| {
+        manager.update(
+            &source,
+            &expected_digest,
+            &installed_digest,
+            expected_enabled,
+        )
     })
     .await
 }
@@ -105,6 +125,39 @@ pub(crate) async fn plugin_invoke(
     manager
         .invoke(&id, &command, &args, inputs, session_id)
         .await
+}
+
+#[tauri::command]
+pub(crate) fn plugin_runtime_status(
+    manager: State<'_, Arc<PluginManager>>,
+    id: String,
+) -> AppResult<RuntimeStatus> {
+    manager.runtime_status(&id)
+}
+
+#[tauri::command]
+pub(crate) async fn plugin_service_restart(
+    manager: State<'_, Arc<PluginManager>>,
+    id: String,
+) -> AppResult<RuntimeStatus> {
+    manager.restart_service(&id).await
+}
+
+#[tauri::command]
+pub(crate) async fn plugin_config_get(
+    manager: State<'_, Arc<PluginManager>>,
+    id: String,
+) -> AppResult<Value> {
+    manager.plugin_config(id, None).await
+}
+
+#[tauri::command]
+pub(crate) async fn plugin_config_set(
+    manager: State<'_, Arc<PluginManager>>,
+    id: String,
+    change: Value,
+) -> AppResult<Value> {
+    manager.plugin_config(id, Some(change)).await
 }
 
 #[tauri::command]

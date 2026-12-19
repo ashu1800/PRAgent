@@ -1,6 +1,7 @@
 // UI RPC handlers for the Timeline service plugin (ui/call).
 
 import { randomUUID } from "node:crypto";
+import { PluginError } from "../../../packages/extension-sdk/src/index.js";
 import {
   CHECKPOINT_BYTES,
   MAX_ANNOTATIONS
@@ -29,7 +30,7 @@ function resolveSessionId(ctx, params) {
       ? ctx.sessionId
       : null;
   const sessionId = fromParams ?? fromContext;
-  if (!sessionId) throw new Error("Session not loaded.");
+  if (!sessionId) throw new PluginError("Session not loaded.");
   return sessionId;
 }
 
@@ -146,10 +147,10 @@ async function annotate(runtime, ctx, params) {
   const sessionId = resolveSessionId(ctx, params);
   const trimmed = typeof params.text === "string" ? params.text.trim() : "";
   if (trimmed.length === 0 || Array.from(trimmed).length > 4000) {
-    throw new Error("Annotation text must be 1–4000 characters.");
+    throw new PluginError("Annotation text must be 1–4000 characters.");
   }
   if (typeof params.id !== "string") {
-    throw new Error("Annotation id must be a string.");
+    throw new PluginError("Annotation id must be a string.");
   }
   const id = params.id;
   const target = normalizeTarget(params.target);
@@ -164,7 +165,7 @@ async function annotate(runtime, ctx, params) {
         prev.text !== trimmed ||
         !targetsEqual(prev.target, target)
       ) {
-        throw new Error(
+        throw new PluginError(
           "An annotation identity cannot be reused for different content."
         );
       }
@@ -179,7 +180,7 @@ async function annotate(runtime, ctx, params) {
       };
     }
     if (view.annotations.length >= MAX_ANNOTATIONS) {
-      throw new Error("Maximum annotations reached for this session.");
+      throw new PluginError("Maximum annotations reached for this session.");
     }
     let targetOk;
     if (target.kind === "report") {
@@ -195,7 +196,7 @@ async function annotate(runtime, ctx, params) {
           )
       );
     }
-    if (!targetOk) throw new Error("Unknown available Timeline target.");
+    if (!targetOk) throw new PluginError("Unknown available Timeline target.");
 
     const ann = {
       id,
@@ -230,17 +231,17 @@ async function controlTask(runtime, ctx, params) {
   const sessionId = resolveSessionId(ctx, params);
   const action = params.action;
   if (action !== "pause" && action !== "resume") {
-    throw new Error('action must be "pause" or "resume".');
+    throw new PluginError('action must be "pause" or "resume".');
   }
   if (typeof params.treeId !== "string") {
-    throw new Error("treeId must be a string.");
+    throw new PluginError("treeId must be a string.");
   }
   if (
     params.taskId !== undefined &&
     params.taskId !== null &&
     typeof params.taskId !== "string"
   ) {
-    throw new Error("taskId must be a string.");
+    throw new PluginError("taskId must be a string.");
   }
   const target =
     params.taskId != null
@@ -253,12 +254,12 @@ async function controlTask(runtime, ctx, params) {
     const now = Date.now();
     const curView = state.view;
     if (pendingControlExists(curView.annotations, target, curView.trees, now)) {
-      throw new Error(
+      throw new PluginError(
         "A control request for this scope is already awaiting confirmation."
       );
     }
     if (curView.annotations.length >= MAX_ANNOTATIONS) {
-      throw new Error("Maximum annotations reached for this session.");
+      throw new PluginError("Maximum annotations reached for this session.");
     }
     const ann = {
       id: newId("note", null),
@@ -307,10 +308,10 @@ async function markDelivery(runtime, ctx, params) {
   const sessionId = resolveSessionId(ctx, params);
   const delivery = params.delivery;
   if (!["sending", "accepted", "unknown"].includes(delivery)) {
-    throw new Error('delivery must be "accepted" or "unknown".');
+    throw new PluginError('delivery must be "accepted" or "unknown".');
   }
   if (typeof params.id !== "string") {
-    throw new Error("id must be a string.");
+    throw new PluginError("id must be a string.");
   }
   return runtime.withSessionLock(sessionId, async () => {
     const state = await runtime.ensureState(sessionId);
@@ -328,12 +329,12 @@ async function markDelivery(runtime, ctx, params) {
 async function setPriority(runtime, ctx, params) {
   const sessionId = resolveSessionId(ctx, params);
   if (typeof params.treeId !== "string" || typeof params.taskId !== "string") {
-    throw new Error("treeId and taskId must be strings.");
+    throw new PluginError("treeId and taskId must be strings.");
   }
   let priority = null;
   if (params.priority !== undefined && params.priority !== null) {
     if (!["P0", "P1", "P2", "P3"].includes(params.priority)) {
-      throw new Error("priority must be P0, P1, P2, P3, or null.");
+      throw new PluginError("priority must be P0, P1, P2, P3, or null.");
     }
     priority = params.priority;
   }
@@ -341,11 +342,11 @@ async function setPriority(runtime, ctx, params) {
     const state = await runtime.ensureState(sessionId);
     const prevView = state.view;
     const prevTree = prevView.trees.find((t) => t.id === params.treeId);
-    if (!prevTree) throw new Error("Unknown Timeline tree.");
+    if (!prevTree) throw new PluginError("Unknown Timeline tree.");
     const prevTask = prevTree.tasks.find(
       (t) => t.id === params.taskId && t.status !== "retired"
     );
-    if (!prevTask) throw new Error("Unknown available Timeline task.");
+    if (!prevTask) throw new PluginError("Unknown available Timeline task.");
     if ((prevTask.priority ?? null) === priority) {
       return { view: state.view };
     }
@@ -409,7 +410,7 @@ async function importCheckpoint(runtime, state, sessionId, callId, content, copy
   }
 
   if (view.trees.length >= 30) {
-    throw new Error("At most 30 task trees.");
+    throw new PluginError("At most 30 task trees.");
   }
   const treeId = view.trees.some((t) => t.id === deterministicId)
     ? newId("tree", null)
@@ -417,7 +418,7 @@ async function importCheckpoint(runtime, state, sessionId, callId, content, copy
   const now = Date.now();
   const { tree, annotations } = restoreCheckpointFromString(content, treeId, now);
   if (view.annotations.length + annotations.length > MAX_ANNOTATIONS) {
-    throw new Error(
+    throw new PluginError(
       "Importing discussions would exceed the session annotation limit."
     );
   }
@@ -443,12 +444,12 @@ async function importCheckpoint(runtime, state, sessionId, callId, content, copy
 async function importTree(runtime, ctx, params) {
   const sessionId = resolveSessionId(ctx, params);
   if (await sessionIsRunning(runtime, sessionId)) {
-    throw new Error(
+    throw new PluginError(
       "Wait for the current turn to finish, or stop it before importing a task tree."
     );
   }
   if (typeof params.content !== "string") {
-    throw new Error("Timeline checkpoint content must be a string.");
+    throw new PluginError("Timeline checkpoint content must be a string.");
   }
   const callId =
     typeof params.callId === "string" && params.callId.length > 0
@@ -473,12 +474,12 @@ async function importTree(runtime, ctx, params) {
 async function importFromPath(runtime, ctx, params) {
   const sessionId = resolveSessionId(ctx, params);
   if (await sessionIsRunning(runtime, sessionId)) {
-    throw new Error(
+    throw new PluginError(
       "Wait for the current turn to finish, or stop it before importing a task tree."
     );
   }
   if (typeof params.path !== "string" || params.path.trim().length === 0) {
-    throw new Error("path must be a non-empty string.");
+    throw new PluginError("path must be a non-empty string.");
   }
   let res;
   try {
@@ -492,10 +493,10 @@ async function importFromPath(runtime, ctx, params) {
   }
   const content = res?.text;
   if (typeof content !== "string") {
-    throw new Error("Failed to read Timeline checkpoint file.");
+    throw new PluginError("Failed to read Timeline checkpoint file.");
   }
   if (Buffer.byteLength(content, "utf8") > CHECKPOINT_BYTES) {
-    throw new Error("Timeline checkpoint exceeds 2 MiB.");
+    throw new PluginError("Timeline checkpoint exceeds 2 MiB.");
   }
   const callId = randomUUID();
   const copy = params.copy === true;
@@ -517,18 +518,18 @@ async function importFromPath(runtime, ctx, params) {
 async function removeTree(runtime, ctx, params) {
   const sessionId = resolveSessionId(ctx, params);
   if (await sessionIsRunning(runtime, sessionId)) {
-    throw new Error(
+    throw new PluginError(
       "Wait for the current turn to finish, or stop it before deleting a task tree."
     );
   }
   if (typeof params.treeId !== "string") {
-    throw new Error("treeId must be a string.");
+    throw new PluginError("treeId must be a string.");
   }
   const treeId = params.treeId;
   return runtime.withSessionLock(sessionId, async () => {
     const state = await runtime.ensureState(sessionId);
     const tree = state.view.trees.find((t) => t.id === treeId);
-    if (!tree) throw new Error("Unknown Timeline tree.");
+    if (!tree) throw new PluginError("Unknown Timeline tree.");
     const title = tree.title;
     await runtime.appendEvents(sessionId, [
       { type: "timeline_remove", data: { treeId } }
@@ -566,7 +567,7 @@ async function getSettings(runtime) {
 
 async function saveSettings(runtime, params) {
   const patch = hasOwn(params, "settings") ? params.settings : params;
-  if (!isPlainObject(patch)) throw new Error("settings must be an object.");
+  if (!isPlainObject(patch)) throw new PluginError("settings must be an object.");
   const settings = await runtime.saveSettings(patch);
   return { settings };
 }

@@ -2,7 +2,7 @@
   "name": "pragent",
   "private": true,
   "license": "MIT",
-  "version": "1.0.8",
+  "version": "1.0.9",
   "packageManager": "pnpm@10.0.0",
   "engines": {
     "node": ">=22.6.0"
@@ -14,8 +14,8 @@
     "build": "tsc && vite build",
     "build:vite": "vite build",
     "test:bundle": "node scripts/check-bundle-budget.mjs",
-    "lint": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test tests/frontend.test.ts tests/release-notes.test.mjs packages/extension-sdk/test/sdk.test.mjs plugins/progress-rules/test/progress-rules.test.mjs plugins/timeline/test/timeline.test.mjs",
+    "lint": "tsc --noEmit && tsc --noEmit --strict --module nodenext --target es2022 packages/extension-sdk/test/types.mts",
+    "test": "node --experimental-strip-types --test tests/frontend.test.ts tests/release-notes.test.mjs packages/extension-sdk/test/api.test.mjs packages/extension-sdk/test/sdk.test.mjs packages/extension-sdk/test/manifest.test.mjs packages/extension-sdk/test/pack.test.mjs packages/extension-sdk/test/ui.test.mjs packages/extension-sdk/test/dev.test.mjs packages/extension-sdk/test/testing.test.mjs packages/extension-sdk/test/project.test.mjs plugins/progress-rules/test/progress-rules.test.mjs plugins/timeline/test/timeline.test.mjs",
     "test:coverage": "node --experimental-strip-types --experimental-test-coverage --test-coverage-include=\"src/**\" --test-coverage-lines=85 --test-coverage-branches=80 --test-coverage-functions=80 --test tests/frontend.test.ts",
     "test:e2e": "playwright test tests/e2e",
     "test:visual": "playwright test tests/visual",

@@ -7,6 +7,7 @@ import {
   ChevronRight,
   FolderCode,
   Loader2,
+  Package,
   Puzzle,
   RefreshCw,
   Trash2,
@@ -14,16 +15,26 @@ import {
 } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { usePluginStore } from "@/stores/usePluginStore";
-import { builtinPluginKey, type PluginInfo } from "@/lib/plugins";
+import {
+  builtinPluginKey,
+  pluginCapabilityLabel,
+  pluginMinHostVersionLabel,
+  pluginPermissionSummaryText,
+  type PluginInfo,
+} from "@/lib/plugins";
 import { appConfirm } from "@/components/ui/AppDialog";
 import { ToggleSwitch } from "@/components/ui/FormControls";
 import { PluginPanels } from "@/components/plugins/PluginPanels";
+import { PluginConfigForm } from "./PluginConfigForm";
+import { PluginRuntimeDiagnostics } from "./PluginRuntimeDiagnostics";
 import { SettingsPageHeader } from "./SettingsPageHeader";
+
+type PluginPreviewKind = "directory" | "package" | "development";
 
 interface PluginPreview {
   info: PluginInfo;
   source: string;
-  development: boolean;
+  kind: PluginPreviewKind;
 }
 
 function pluginHasSettingsPage(plugin: PluginInfo): boolean {
@@ -34,6 +45,39 @@ function pluginHasSettingsPage(plugin: PluginInfo): boolean {
   );
 }
 
+function pluginHasConfigForm(plugin: PluginInfo): boolean {
+  return Boolean(plugin.configuration?.length);
+}
+
+const PluginPermissionsSummary: React.FC<{ plugin: PluginInfo; showNote?: boolean }> = ({
+  plugin,
+  showNote = false,
+}) => {
+  const { t } = useI18n();
+  const permissions = plugin.permissions;
+  const minHostVersion = pluginMinHostVersionLabel(plugin, t);
+  return (
+    <div className="space-y-1 text-[11.5px] leading-relaxed text-tx-secondary">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span>{t("plugins.permissions.heading")}</span>
+        {permissions === undefined ? (
+          <span>{t("plugins.permissions.legacy")}</span>
+        ) : permissions.length === 0 ? (
+          <span>{t("plugins.permissions.none")}</span>
+        ) : (
+          permissions.map((permission) => (
+            <span key={permission} className="pragent-extension-tag" title={permission}>
+              {pluginCapabilityLabel(permission, t)}
+            </span>
+          ))
+        )}
+      </div>
+      {minHostVersion && <p>{minHostVersion}</p>}
+      {showNote && <p>{t("plugins.permissions.scopeNote")}</p>}
+    </div>
+  );
+};
+
 export const PluginsSettings: React.FC = () => {
   const { t } = useI18n();
   const plugins = usePluginStore((s) => s.plugins);
@@ -42,6 +86,7 @@ export const PluginsSettings: React.FC = () => {
   const refresh = usePluginStore((s) => s.refresh);
   const inspect = usePluginStore((s) => s.inspect);
   const install = usePluginStore((s) => s.install);
+  const update = usePluginStore((s) => s.update);
   const linkDevelopment = usePluginStore((s) => s.linkDevelopment);
   const setEnabled = usePluginStore((s) => s.setEnabled);
   const uninstall = usePluginStore((s) => s.uninstall);
@@ -66,7 +111,7 @@ export const PluginsSettings: React.FC = () => {
 
   const [preview, setPreview] = useState<PluginPreview | null>(null);
   const [activePluginId, setActivePluginId] = useState<string | null>(null);
-  const [inspecting, setInspecting] = useState(false);
+  const [inspecting, setInspecting] = useState<PluginPreviewKind | null>(null);
   const [installing, setInstalling] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -78,36 +123,47 @@ export const PluginsSettings: React.FC = () => {
 
   const error = actionError || storeError;
 
-  const pickAndInspect = useCallback(async (development: boolean) => {
+  const pickAndInspect = useCallback(async (kind: PluginPreviewKind) => {
     setActionError(null);
     setNotice(null);
-    setInspecting(true);
+    setInspecting(kind);
     try {
-      const picked = await open({
-        directory: true,
-        multiple: false,
-        title: t(development ? "plugins.dev.pickDirTitle" : "plugins.pickDirTitle"),
-      });
+      const picked = await open(
+        kind === "package"
+          ? {
+              multiple: false,
+              directory: false,
+              filters: [{ name: t("plugins.packageFilterName"), extensions: ["pragent-plugin"] }],
+              title: t("plugins.pickPackageTitle"),
+            }
+          : {
+              directory: true,
+              multiple: false,
+              title: t(kind === "development" ? "plugins.dev.pickDirTitle" : "plugins.pickDirTitle"),
+            }
+      );
       if (typeof picked !== "string" || !picked) return;
       setPreview(null);
       const info = await inspect(picked);
-      setPreview({ info, source: picked, development });
+      setPreview({ info, source: picked, kind });
       if (info.apiVersion !== 1) setActionError(t("plugins.apiUnsupported"));
     } catch (e) {
       setActionError(t("plugins.inspectFailed", { error: String(e) }));
     } finally {
-      setInspecting(false);
+      setInspecting(null);
     }
   }, [inspect, t]);
 
   const handleInstall = useCallback(async () => {
     if (!preview) return;
-    const { info, source, development } = preview;
+    const { info, source, kind } = preview;
+    const development = kind === "development";
+    const upgrade = info.upgrade;
     if (info.apiVersion !== 1) {
       setActionError(t("plugins.apiUnsupported"));
       return;
     }
-    if (!info.digest) {
+    if (!info.digest || (upgrade && !upgrade.installedDigest)) {
       setActionError(t("plugins.missingDigest"));
       return;
     }
@@ -115,15 +171,40 @@ export const PluginsSettings: React.FC = () => {
     setActionError(null);
     setNotice(null);
     try {
-      const linked = await (development ? linkDevelopment : install)(source, info.digest);
-      setPreview(null);
-      setNotice(t(development ? "plugins.dev.linkSuccess" : "plugins.installSuccess", { name: linked.name }));
+      if (upgrade) {
+        const updated = await update(
+          source,
+          info.digest,
+          upgrade.installedDigest,
+          upgrade.installedEnabled
+        );
+        setPreview(null);
+        setNotice(
+          t(
+            upgrade.requiresReenable
+              ? "plugins.upgrade.successReenable"
+              : updated.enabled
+                ? "plugins.upgrade.successEnabled"
+                : "plugins.upgrade.successDisabled",
+            { name: updated.name }
+          )
+        );
+      } else {
+        const linked = await (development ? linkDevelopment : install)(source, info.digest);
+        setPreview(null);
+        setNotice(t(development ? "plugins.dev.linkSuccess" : "plugins.installSuccess", { name: linked.name }));
+      }
     } catch (e) {
-      setActionError(`${t(development ? "plugins.dev.linkFailed" : "plugins.installFailed")}: ${String(e)}`);
+      const failedKey = upgrade
+        ? "plugins.upgrade.failed"
+        : development
+          ? "plugins.dev.linkFailed"
+          : "plugins.installFailed";
+      setActionError(`${t(failedKey)}: ${String(e)}`);
     } finally {
       setInstalling(false);
     }
-  }, [install, linkDevelopment, preview, t]);
+  }, [install, linkDevelopment, preview, t, update]);
 
   const handleToggle = useCallback(
     async (plugin: PluginInfo, next: boolean) => {
@@ -131,11 +212,18 @@ export const PluginsSettings: React.FC = () => {
       setNotice(null);
       if (next) {
         if (!plugin.isBuiltin) {
+          const baseMessage = plugin.developmentPath
+            ? t("plugins.dev.enableMessage", { path: plugin.developmentPath })
+            : t("plugins.enableMessage");
+          const details = [
+            t("plugins.permissions.detail", { value: pluginPermissionSummaryText(plugin, t) }),
+            pluginMinHostVersionLabel(plugin, t),
+            ...(plugin.developmentPath ? [t("plugins.dev.permissionsNote")] : []),
+            t("plugins.permissions.scopeNote"),
+          ].filter((line): line is string => Boolean(line));
           const confirmed = await appConfirm({
             title: t("plugins.enableTitle", { name: pluginName(plugin) }),
-            message: plugin.developmentPath
-              ? t("plugins.dev.enableMessage", { path: plugin.developmentPath })
-              : t("plugins.enableMessage"),
+            message: `${baseMessage}\n\n${details.join("\n")}`,
             confirmLabel: t("plugins.enableConfirm"),
             cancelLabel: t("plugins.cancel"),
           });
@@ -194,8 +282,9 @@ export const PluginsSettings: React.FC = () => {
 
   if (activePlugin) {
     const name = pluginName(activePlugin);
-    const canShowPage =
-      activePlugin.enabled && !activePlugin.error && pluginHasSettingsPage(activePlugin);
+    const enabled = activePlugin.enabled && !activePlugin.error;
+    const canShowPage = enabled && pluginHasSettingsPage(activePlugin);
+    const fields = enabled ? activePlugin.configuration : undefined;
     return (
       <div className="pragent-extension-page space-y-4">
         <button
@@ -207,12 +296,17 @@ export const PluginsSettings: React.FC = () => {
           <span>{t("plugins.backToList")}</span>
         </button>
         <SettingsPageHeader title={name} />
-        {canShowPage ? (
-          <PluginPanels
-            placement="settings"
-            pluginId={activePlugin.id}
-            defaultHeight={620}
-          />
+        {canShowPage || fields?.length ? (
+          <>
+            {fields && <PluginConfigForm key={activePlugin.id} pluginId={activePlugin.id} fields={fields} />}
+            {canShowPage && (
+              <PluginPanels
+                placement="settings"
+                pluginId={activePlugin.id}
+                defaultHeight={620}
+              />
+            )}
+          </>
         ) : (
           <div className="pragent-extension-empty">
             {activePlugin.error ?? t("plugins.pageDisabled")}
@@ -239,20 +333,37 @@ export const PluginsSettings: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={() => void pickAndInspect(true)}
-              disabled={inspecting || installing}
+              onClick={() => void pickAndInspect("development")}
+              disabled={inspecting !== null || installing}
               className="inline-flex items-center gap-1.5 rounded-lg bg-hover px-2.5 py-1.5 text-[11.5px] text-tx-secondary transition-colors hover:bg-hover-solid hover:text-tx-primary disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
             >
-              <FolderCode className="h-3.5 w-3.5" aria-hidden="true" />
+              {inspecting === "development" ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <FolderCode className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
               <span>{t("plugins.dev.pickDirTitle")}</span>
             </button>
             <button
               type="button"
-              onClick={() => void pickAndInspect(false)}
-              disabled={inspecting || installing}
+              onClick={() => void pickAndInspect("package")}
+              disabled={inspecting !== null || installing}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-hover px-2.5 py-1.5 text-[11.5px] text-tx-secondary transition-colors hover:bg-hover-solid hover:text-tx-primary disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
+            >
+              {inspecting === "package" ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Package className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span>{t("plugins.pickPackage")}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void pickAndInspect("directory")}
+              disabled={inspecting !== null || installing}
               className="pragent-btn-primary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11.5px] font-medium disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
             >
-              {inspecting ? (
+              {inspecting === "directory" ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
                 <Puzzle className="h-3.5 w-3.5" />
@@ -278,7 +389,7 @@ export const PluginsSettings: React.FC = () => {
 
       {preview && (
         <section
-          aria-label={t(preview.development ? "plugins.dev.previewTitle" : "plugins.previewTitle")}
+          aria-label={t(preview.kind === "development" ? "plugins.dev.previewTitle" : "plugins.previewTitle")}
           className="pragent-extension-card pragent-extension-editor space-y-3"
         >
           <div className="flex flex-wrap items-start justify-between gap-2">
@@ -287,7 +398,12 @@ export const PluginsSettings: React.FC = () => {
                 {preview.info.name}
               </h2>
               <p className="font-mono text-[11.5px] text-tx-secondary">
-                {preview.info.id} · v{preview.info.version}
+                {preview.info.id} · {preview.info.upgrade
+                  ? t("plugins.upgrade.version", {
+                      from: preview.info.upgrade.installedVersion,
+                      to: preview.info.version,
+                    })
+                  : `v${preview.info.version}`}
               </p>
             </div>
             <span className="rounded-full bg-hover px-2 py-0.5 font-mono text-[10.5px] text-tx-secondary">
@@ -302,7 +418,9 @@ export const PluginsSettings: React.FC = () => {
           )}
 
           <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-[12px]">
-            <dt className="text-tx-secondary">{t("plugins.source")}</dt>
+            <dt className="text-tx-secondary">
+              {t(preview.kind === "package" ? "plugins.sourcePackage" : "plugins.source")}
+            </dt>
             <dd className="break-all font-mono text-tx-secondary">{preview.source}</dd>
             {preview.info.digest && (
               <>
@@ -312,8 +430,13 @@ export const PluginsSettings: React.FC = () => {
             )}
           </dl>
 
-          {preview.development && (
+          {preview.kind === "development" && (
             <p className="text-[12px] leading-relaxed text-warning">{t("plugins.dev.previewHint")}</p>
+          )}
+          {preview.kind === "package" && !preview.info.upgrade && (
+            <p className="text-[12px] leading-relaxed text-tx-secondary">
+              {t("plugins.package.previewHint")}
+            </p>
           )}
 
           <p className="text-[12px] leading-relaxed text-tx-secondary">
@@ -324,6 +447,39 @@ export const PluginsSettings: React.FC = () => {
             })}
           </p>
 
+          <PluginPermissionsSummary plugin={preview.info} showNote />
+
+          {preview.info.upgrade && (
+            <div className="space-y-1 rounded-lg border border-bd-subtle bg-surface px-3 py-2 text-[11.5px] leading-relaxed text-tx-secondary">
+              <p className="font-medium text-tx-primary">{t("plugins.upgrade.title")}</p>
+              {preview.info.upgrade.addedPermissions.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span>{t("plugins.upgrade.addedPermissions")}</span>
+                  {preview.info.upgrade.addedPermissions.map((permission) => (
+                    <span key={permission} className="pragent-extension-tag" title={permission}>
+                      {pluginCapabilityLabel(permission, t)}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {preview.info.upgrade.legacyPermissions && (
+                <p className="text-warning">{t("plugins.upgrade.legacyWarning")}</p>
+              )}
+              <p className={preview.info.upgrade.requiresReenable ? "text-warning" : undefined}>
+                {t(
+                  preview.info.upgrade.requiresReenable
+                    ? "plugins.upgrade.reenableWarning"
+                    : preview.info.upgrade.installedEnabled
+                      ? "plugins.upgrade.keepEnabled"
+                      : "plugins.upgrade.keepDisabled"
+                )}
+              </p>
+              <p>{t("plugins.upgrade.preserveNote")}</p>
+              <p>{t("plugins.upgrade.interruptNote")}</p>
+              <p>{t("plugins.package.previewHint")}</p>
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -332,9 +488,11 @@ export const PluginsSettings: React.FC = () => {
               className="pragent-btn-primary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
             >
               {installing && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              <span>{preview.development
-                ? t(installing ? "plugins.dev.linking" : "plugins.dev.linkConfirm")
-                : t(installing ? "plugins.installing" : "plugins.installConfirm")}</span>
+              <span>{preview.info.upgrade
+                ? t(installing ? "plugins.upgrade.updating" : "plugins.upgrade.confirm")
+                : preview.kind === "development"
+                  ? t(installing ? "plugins.dev.linking" : "plugins.dev.linkConfirm")
+                  : t(installing ? "plugins.installing" : "plugins.installConfirm")}</span>
             </button>
             <button
               type="button"
@@ -368,6 +526,7 @@ export const PluginsSettings: React.FC = () => {
             const description = pluginDescription(plugin);
             const busy = busyId === plugin.id;
             const hasSettingsPage = pluginHasSettingsPage(plugin);
+            const hasDetailPage = hasSettingsPage || pluginHasConfigForm(plugin);
             const counts = {
               commands: plugin.commands?.length ?? 0,
               prompts: plugin.prompts?.length ?? 0,
@@ -379,7 +538,7 @@ export const PluginsSettings: React.FC = () => {
                 className="pragent-extension-card group relative"
                 data-enabled={plugin.enabled}
               >
-                {hasSettingsPage && (
+                {hasDetailPage && (
                   <button
                     type="button"
                     onClick={() => setActivePluginId(plugin.id)}
@@ -389,7 +548,7 @@ export const PluginsSettings: React.FC = () => {
                 )}
                 <div
                   className={`pragent-extension-row ${
-                    hasSettingsPage ? "pointer-events-none relative z-10" : ""
+                    hasDetailPage ? "pointer-events-none relative z-10" : ""
                   }`}
                 >
                   <div className="flex min-w-0 flex-1 items-start gap-[12px]">
@@ -448,6 +607,9 @@ export const PluginsSettings: React.FC = () => {
                     <p className="mt-1.5 text-[12px] text-tx-secondary tabular-nums">
                       {t("plugins.contents", counts)}
                     </p>
+                    <div className="mt-1.5">
+                      <PluginPermissionsSummary plugin={plugin} />
+                    </div>
                     {plugin.error && (
                       <p className="mt-1 break-words text-[11px] text-danger">{plugin.error}</p>
                     )}
@@ -484,7 +646,7 @@ export const PluginsSettings: React.FC = () => {
                         <span>{t(plugin.developmentPath ? "plugins.dev.disconnect" : "plugins.uninstall")}</span>
                       </button>
                     )}
-                    {hasSettingsPage && (
+                    {hasDetailPage && (
                       <ChevronRight
                         aria-hidden="true"
                         className="h-4 w-4 shrink-0 text-tx-muted transition-colors group-hover:text-tx-primary"
@@ -498,7 +660,7 @@ export const PluginsSettings: React.FC = () => {
                   plugin.panels?.length) ? (
                   <div
                     className={`pragent-plugin-contributions mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11.5px] text-tx-secondary ${
-                      hasSettingsPage ? "pointer-events-none relative z-10" : ""
+                      hasDetailPage ? "pointer-events-none relative z-10" : ""
                     }`}
                   >
                     {plugin.commands?.map((command) => (
@@ -518,6 +680,14 @@ export const PluginsSettings: React.FC = () => {
                     ))}
                   </div>
                 ) : null}
+
+                {plugin.enabled && (
+                  <PluginRuntimeDiagnostics
+                    key={`${plugin.id}:${plugin.digest ?? plugin.version}`}
+                    plugin={plugin}
+                    name={name}
+                  />
+                )}
               </li>
             );
           })}

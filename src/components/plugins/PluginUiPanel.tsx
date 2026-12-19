@@ -6,6 +6,7 @@ import { usePluginStore } from "@/stores/usePluginStore";
 import {
   listPluginToolTabs,
   parsePluginToolTabId,
+  pluginAllowsHostMethod,
   pluginToolTabIdForPanel,
   pluginApi,
   type PluginInfo,
@@ -43,7 +44,12 @@ function isHostView(value: unknown): value is MainView {
   return listPluginToolTabs(usePluginStore.getState().plugins).some((tab) => tab.id === value);
 }
 
-export const PluginUiPanel: React.FC<PluginUiPanelProps> = ({
+// 同 ID 升级也要重建 iframe 和桥接状态，旧请求的延迟结果不能发给新页面。
+export const PluginUiPanel: React.FC<PluginUiPanelProps> = (props) => (
+  <PluginUiFrame key={props.plugin.digest} {...props} />
+);
+
+const PluginUiFrame: React.FC<PluginUiPanelProps> = ({
   plugin,
   panel,
   sessionId,
@@ -151,6 +157,9 @@ export const PluginUiPanel: React.FC<PluginUiPanelProps> = ({
         params && typeof params === "object" && !Array.isArray(params)
           ? (params as Record<string, unknown>)
           : {};
+      if (!pluginAllowsHostMethod(plugin, method)) {
+        throw new Error(`插件未声明受控能力：${method}`);
+      }
       switch (method) {
         case "plugin.call": {
           const innerMethod = typeof safeParams.method === "string" ? safeParams.method : "";
@@ -217,7 +226,7 @@ export const PluginUiPanel: React.FC<PluginUiPanelProps> = ({
           throw new Error(`Unknown host bridge method: ${method}`);
       }
     },
-    [effectiveSessionId, panel.id, panel.placement, plugin.id, toolTabId]
+    [effectiveSessionId, panel.id, panel.placement, plugin, toolTabId]
   );
 
   useEffect(() => {

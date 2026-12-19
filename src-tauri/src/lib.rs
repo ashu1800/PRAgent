@@ -42,6 +42,7 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
     let exit_requested = Arc::new(AtomicBool::new(false));
     let exit_for_run = Arc::clone(&exit_requested);
     let rt_for_exit = Arc::clone(&runtime_state);
+    let plugins_for_exit = Arc::clone(&plugin_manager);
     let tm_for_exit = Arc::clone(&terminal_mgr);
 
     tauri::Builder::default()
@@ -200,10 +201,15 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             commands::plugins_cmd::plugin_refresh_development,
             commands::plugins_cmd::plugin_inspect,
             commands::plugins_cmd::plugin_install,
+            commands::plugins_cmd::plugin_update,
             commands::plugins_cmd::plugin_list,
             commands::plugins_cmd::plugin_set_enabled,
             commands::plugins_cmd::plugin_uninstall,
             commands::plugins_cmd::plugin_invoke,
+            commands::plugins_cmd::plugin_runtime_status,
+            commands::plugins_cmd::plugin_service_restart,
+            commands::plugins_cmd::plugin_config_get,
+            commands::plugins_cmd::plugin_config_set,
             commands::plugins_cmd::plugin_ui_state,
             commands::plugins_cmd::plugin_ui_call,
             commands::instructions_cmd::instructions_get_overview,
@@ -297,6 +303,7 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
                 for entry in rt_for_exit.active_runs.iter() {
                     entry.value().cancel.cancel();
                 }
+                tauri::async_runtime::block_on(plugins_for_exit.shutdown());
                 tauri::async_runtime::block_on(rt_for_exit.jobs.shutdown());
                 tauri::async_runtime::block_on(workspace::navigation::shutdown());
                 tm_for_exit.kill_all();

@@ -5,6 +5,7 @@
   "version": "2.0.0",
   "description": "PRAgent's built-in progress discipline rules as an SDK service plugin.",
   "runtime": "service",
+  "permissions": ["settings/get", "settings/set", "event/notify"],
   "agent": {
     "requestContext": true,
     "afterStep": true

@@ -1,7 +1,7 @@
 {
   "name": "@pragent/extension-sdk",
   "version": "0.1.0",
-  "description": "PRAgent local plugin SDK: one JSON-RPC command per Node process, no runtime dependencies.",
+  "description": "PRAgent 插件 SDK：命令、常驻服务、面板通信、脚手架、构建与测试，零运行时依赖。",
   "type": "module",
   "main": "./src/index.js",
   "module": "./src/index.js",
@@ -12,19 +12,80 @@
       "import": "./src/index.js",
       "default": "./src/index.js"
     },
+    "./manifest": {
+      "types": "./src/manifest.d.ts",
+      "import": "./src/manifest.js",
+      "default": "./src/manifest.js"
+    },
+    "./testing": {
+      "types": "./src/testing.d.ts",
+      "import": "./src/testing.js",
+      "default": "./src/testing.js"
+    },
+    "./ui": {
+      "types": "./src/ui.d.ts",
+      "import": "./src/ui.js",
+      "default": "./src/ui.js"
+    },
+    "./plugin.schema.json": "./plugin.schema.json",
     "./package.json": "./package.json"
   },
+  "bin": {
+    "pragent-plugin": "./src/cli.js"
+  },
   "files": [
-    "src",
+    "LICENSE",
     "README.md",
-    "LICENSE"
+    "CHANGELOG.md",
+    "MIGRATING.md",
+    "plugin.schema.json",
+    "src/cli.js",
+    "src/config.js",
+    "src/dev-worker.js",
+    "src/dev.js",
+    "src/index.d.ts",
+    "src/index.js",
+    "src/local-host.js",
+    "src/manifest-core.js",
+    "src/manifest.d.ts",
+    "src/manifest.js",
+    "src/pack.js",
+    "src/project.js",
+    "src/scaffold.js",
+    "src/testing.d.ts",
+    "src/testing.js",
+    "src/ui.d.ts",
+    "src/ui.js",
+    "src/version.js",
+    "examples/session-status/build.mjs",
+    "examples/session-status/index.mjs",
+    "examples/session-status/panel.mjs",
+    "examples/session-status/plugin.json",
+    "examples/session-status/plugin.test.mjs",
+    "examples/session-status/ui.html",
+    "examples/templates/command/index.mjs",
+    "examples/templates/command/index.ts",
+    "examples/templates/command/plugin.json",
+    "examples/templates/command/plugin.test.mjs",
+    "examples/templates/panel/index.ts",
+    "examples/templates/panel/panel.ts",
+    "examples/templates/service/index.mjs",
+    "examples/templates/service/plugin.json",
+    "examples/templates/service/plugin.test.mjs",
+    "examples/templates/tool/index.mjs",
+    "examples/templates/tool/index.ts",
+    "examples/templates/tool/plugin.json",
+    "examples/templates/tool/plugin.test.mjs"
   ],
   "engines": {
     "node": ">=20"
   },
   "scripts": {
-    "test": "node --test test/sdk.test.mjs",
-    "pack:dry": "npm pack --dry-run"
+    "test": "node --test test/api.test.mjs test/sdk.test.mjs test/manifest.test.mjs test/ui.test.mjs test/dev.test.mjs test/pack.test.mjs test/testing.test.mjs test/project.test.mjs",
+    "api:check": "node --test test/api.test.mjs",
+    "api:update": "node test/api.test.mjs --update",
+    "pack:dry": "npm pack --offline --ignore-scripts --dry-run",
+    "release:check": "node scripts/check-release.mjs"
   },
   "keywords": [
     "pragent",
@@ -33,6 +94,11 @@
     "json-rpc"
   ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ashu1800/PRAgent.git",
+    "directory": "packages/extension-sdk"
+  },
   "publishConfig": {
     "access": "public"
   },

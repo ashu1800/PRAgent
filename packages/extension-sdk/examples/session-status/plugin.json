@@ -1,0 +1,15 @@
+{
+  "apiVersion": 1,
+  "id": "example.session-status",
+  "name": "会话概览",
+  "version": "1.0.0",
+  "runtime": "service",
+  "permissions": ["sessions/loaded", "settings/get"],
+  "configuration": [
+    { "key": "onlyRunning", "type": "boolean", "title": "仅统计运行中的会话", "default": false }
+  ],
+  "minHostVersion": "1.0.9",
+  "minSdkVersion": "0.1.0",
+  "commands": [{ "id": "stats", "title": "查看会话数量" }],
+  "panels": [{ "id": "stats", "title": "会话概览", "ui": "ui.html", "placement": "workbench" }]
+}

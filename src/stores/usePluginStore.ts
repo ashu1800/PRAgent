@@ -23,6 +23,12 @@ interface PluginStoreState {
   ensureLoaded: () => Promise<void>;
   inspect: (source: string) => Promise<PluginInfo>;
   install: (source: string, expectedDigest: string) => Promise<PluginInfo>;
+  update: (
+    source: string,
+    expectedDigest: string,
+    installedDigest: string,
+    expectedEnabled: boolean
+  ) => Promise<PluginInfo>;
   linkDevelopment: (source: string, expectedDigest: string) => Promise<PluginInfo>;
   setEnabled: (id: string, enabled: boolean) => Promise<PluginInfo>;
   uninstall: (id: string) => Promise<void>;
@@ -226,6 +232,30 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
       const plugin = await pluginApi.install(source, expectedDigest);
       invalidateRefresh();
       set({ plugins: upsert(get().plugins, plugin), loaded: true, loading: false });
+      await refreshPromptResources();
+      return plugin;
+    } catch (e) {
+      set({ error: String(e) });
+      throw e;
+    }
+  },
+
+  async update(source, expectedDigest, installedDigest, expectedEnabled) {
+    set({ error: null });
+    try {
+      const plugin = await pluginApi.update(
+        source,
+        expectedDigest,
+        installedDigest,
+        expectedEnabled
+      );
+      invalidateRefresh();
+      set((state) => ({
+        plugins: upsert(state.plugins, plugin),
+        loaded: true,
+        loading: false,
+        results: discardResults(state.results, plugin.id),
+      }));
       await refreshPromptResources();
       return plugin;
     } catch (e) {

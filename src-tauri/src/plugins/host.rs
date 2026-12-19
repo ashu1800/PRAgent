@@ -11,7 +11,7 @@ use tauri::Emitter;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use super::{ui_state_key, PluginHostShared};
+use super::{config, service::ServiceWorker, ui_state_key, PluginHostShared};
 use crate::agent::state::{AppRuntimeState, QueuedInput};
 use crate::config::auth::AuthStore;
 use crate::config::models::{build_resolved_providers, load_models_config, resolve_session_model};
@@ -33,10 +33,11 @@ const MAX_SETTINGS_BYTES: usize = 1024 * 1024;
 
 pub(crate) async fn handle_host_call(
     shared: &Arc<PluginHostShared>,
-    plugin_id: &str,
+    worker: &ServiceWorker,
     method: &str,
     params: Value,
 ) -> Result<Value, String> {
+    let plugin_id = &worker.plugin_id;
     match method {
         "session/info" => session_info(shared, &params).await,
         "session/messages" => session_messages(shared, &params).await,
@@ -47,6 +48,15 @@ pub(crate) async fn handle_host_call(
         "sessions/loaded" => sessions_loaded(shared).await,
         "llm/complete" => llm_complete(shared, plugin_id, &params).await,
         "ui/publish" => ui_publish(shared, plugin_id, &params),
+        "settings/get" | "settings/set" if params["scope"] == "config" => {
+            let change = (method == "settings/set").then_some(&params);
+            let (values, changed) =
+                config::access(shared, plugin_id, &worker.configuration, change)?;
+            if changed {
+                worker.notify_config(&values).await;
+            }
+            Ok(json!({"config":values}))
+        }
         "settings/get" => plugin_settings_get(shared, plugin_id),
         "settings/set" => plugin_settings_set(shared, plugin_id, &params),
         "workspace/read-text" => workspace_read_text(shared, &params).await,

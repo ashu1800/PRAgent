@@ -6,6 +6,7 @@
 
 use serde::Deserialize;
 
+use super::config::{self, ConfigField};
 use super::{
     PluginAgent, PluginCommand, PluginField, PluginPanel, PluginPanelAction, PluginPanelPlacement,
     PluginPrompt, PluginRuntime, PluginTool, PluginToolScope,
@@ -33,6 +34,33 @@ const MAX_TOOL_DESCRIPTION_CHARS: usize = 4096;
 const MAX_TOOL_PARAMETERS_BYTES: usize = 64 * 1024;
 const MAX_AGENT_PROMPT_BYTES: usize = 64 * 1024;
 
+// 权限直接使用协议方法名。未声明的 v1 插件保留旧行为，显式空数组不授予任何受控调用。
+const SERVICE_PERMISSIONS: &[&str] = &[
+    "session/info",
+    "session/messages",
+    "session/entries",
+    "session/plugin-log",
+    "session/plugin-append",
+    "session/enqueue",
+    "sessions/loaded",
+    "llm/complete",
+    "ui/publish",
+    "settings/get",
+    "settings/set",
+    "workspace/read-text",
+    "event/notify",
+];
+const PANEL_PERMISSIONS: &[&str] = &[
+    "session.sendPrompt",
+    "shell.setMainView",
+    "shell.openSettings",
+    "shell.toast",
+];
+
+pub(crate) fn allows(permissions: Option<&[String]>, method: &str) -> bool {
+    permissions.is_none_or(|list| list.iter().any(|permission| permission == method))
+}
+
 /// 通过校验的清单，已经转换成对外序列化的扁平结构。
 #[derive(Debug, Clone)]
 pub(crate) struct ValidatedManifest {
@@ -40,6 +68,10 @@ pub(crate) struct ValidatedManifest {
     pub id: String,
     pub name: String,
     pub version: String,
+    pub min_host_version: Option<String>,
+    pub min_sdk_version: Option<String>,
+    pub permissions: Option<Vec<String>>,
+    pub configuration: Vec<ConfigField>,
     pub description: Option<String>,
     pub commands: Vec<PluginCommand>,
     pub prompts: Vec<PluginPrompt>,
@@ -52,6 +84,19 @@ pub(crate) struct ValidatedManifest {
 impl ValidatedManifest {
     pub(crate) fn requires_ui_file(&self) -> bool {
         self.panels.iter().any(|panel| panel.ui.is_some())
+    }
+
+    /// 旧版未声明权限时，也只拥有当前运行时和面板实际可用的接口。
+    pub(super) fn effective_permissions(&self) -> Vec<&'static str> {
+        let mut methods = Vec::new();
+        if self.runtime == PluginRuntime::Service {
+            methods.extend_from_slice(SERVICE_PERMISSIONS);
+        }
+        if self.requires_ui_file() {
+            methods.extend_from_slice(PANEL_PERMISSIONS);
+        }
+        methods.retain(|method| allows(self.permissions.as_deref(), method));
+        methods
     }
 }
 
@@ -66,6 +111,14 @@ struct RawManifest {
     name: Option<String>,
     #[serde(default)]
     version: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    min_host_version: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    min_sdk_version: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    permissions: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "present")]
+    configuration: Option<Vec<ConfigField>>,
     #[serde(default)]
     description: Option<String>,
     #[serde(default)]
@@ -171,6 +224,58 @@ struct RawAction {
     label: Option<String>,
 }
 
+// 仅省略字段才表示兼容模式，显式 null 不能被反序列化为未声明权限。
+pub(super) fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
+}
+
+pub(super) fn version_parts(value: &str, field: &str) -> Result<[u32; 3], String> {
+    let invalid = || format!("{field} 必须为 X.Y.Z，每段为 1–9 位数字且不含前导零");
+    let mut parts = value.split('.');
+    let mut version = [0; 3];
+    for number in &mut version {
+        let part = parts.next().ok_or_else(invalid)?;
+        if part.len() > 9
+            || (part.len() > 1 && part.starts_with('0'))
+            || !part.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Err(invalid());
+        }
+        *number = part.parse().map_err(|_| invalid())?;
+    }
+    if parts.next().is_some() {
+        return Err(invalid());
+    }
+    Ok(version)
+}
+
+fn validate_permissions(
+    permissions: &[String],
+    runtime: PluginRuntime,
+    has_ui: bool,
+) -> Result<(), String> {
+    let mut seen = std::collections::HashSet::new();
+    for name in permissions {
+        if !seen.insert(name) {
+            return Err(format!("permissions 重复声明了 `{name}`"));
+        }
+        if SERVICE_PERMISSIONS.contains(&name.as_str()) {
+            if runtime != PluginRuntime::Service {
+                return Err(format!("权限 `{name}` 要求 runtime 为 service"));
+            }
+        } else if PANEL_PERMISSIONS.contains(&name.as_str()) {
+            if !has_ui {
+                return Err(format!("权限 `{name}` 要求声明 ui.html 面板"));
+            }
+        } else {
+            return Err(format!("permissions 包含未知权限 `{name}`"));
+        }
+    }
+    Ok(())
+}
+
 /// 解析并校验 `plugin.json` 的 UTF-8 字节。
 ///
 /// 未知顶层字段会被忽略，便于同一 `apiVersion` 下向前兼容；已知字段则严格校验。
@@ -194,6 +299,18 @@ pub(crate) fn parse_manifest(bytes: &[u8]) -> Result<ValidatedManifest, String> 
     validate_plugin_id(&id)?;
     let name = required_text(raw.name, "name", MAX_NAME_CHARS)?;
     let version = required_text(raw.version, "version", MAX_VERSION_CHARS)?;
+    if let Some(minimum) = &raw.min_host_version {
+        let host = env!("CARGO_PKG_VERSION");
+        if version_parts(minimum, "minHostVersion")? > version_parts(host, "PRAgent 版本")? {
+            return Err(format!(
+                "插件要求 PRAgent {minimum} 或更高版本，当前版本为 {host}"
+            ));
+        }
+    }
+    // SDK 随 bundle 一起构建，只有开发工具能比对其版本，宿主仅校验格式。
+    if let Some(minimum) = &raw.min_sdk_version {
+        version_parts(minimum, "minSdkVersion")?;
+    }
 
     let description = match raw.description {
         Some(value) => {
@@ -484,11 +601,26 @@ pub(crate) fn parse_manifest(bytes: &[u8]) -> Result<ValidatedManifest, String> 
         return Err("tools and agent hooks require `runtime: \"service\"`".to_string());
     }
 
+    if let Some(permissions) = &raw.permissions {
+        validate_permissions(permissions, runtime, panels.iter().any(|p| p.ui.is_some()))?;
+    }
+    if let Some(fields) = &raw.configuration {
+        config::validate(fields)?;
+        if runtime == PluginRuntime::Service && !allows(raw.permissions.as_deref(), "settings/get")
+        {
+            return Err("声明 configuration 的服务需要 settings/get 权限".into());
+        }
+    }
+
     Ok(ValidatedManifest {
         api_version,
         id,
         name,
         version,
+        min_host_version: raw.min_host_version,
+        min_sdk_version: raw.min_sdk_version,
+        permissions: raw.permissions,
+        configuration: raw.configuration.unwrap_or_default(),
         description,
         commands,
         prompts,
@@ -738,6 +870,117 @@ mod tests {
         .expect("valid manifest");
         assert_eq!(parsed.id, "acme.tools");
         assert!(parsed.commands.is_empty());
+    }
+
+    #[test]
+    fn validates_configuration_and_preserves_field_types() {
+        use serde_json::json;
+        let fields = json!([
+            {"key":"name","title":"名称","type":"string","minLength":1,"maxLength":4,"default":"会话"},
+            {"key":"rate","title":"比例","type":"number","min":0.1,"max":1.5,"default":0.5},
+            {"key":"showAll","title":"显示全部","type":"boolean","default":false,"renamedFrom":"all"},
+            {"key":"mode","title":"模式","type":"enum","options":["详细","简洁"],"default":"详细"}
+        ]);
+        let mut value = json!({"apiVersion":1,"id":"demo","name":"示例","version":"1","configuration":fields,"permissions":[]});
+        let parse = |v: &serde_json::Value| manifest(&v.to_string());
+        let info = parse(&value).unwrap().into_info();
+        assert_eq!(serde_json::to_value(info).unwrap()["configuration"], fields);
+        value["runtime"] = "service".into();
+        assert!(parse(&value).unwrap_err().contains("settings/get"));
+        value["permissions"] = json!(["settings/get"]);
+        assert!(parse(&value).is_ok());
+        for invalid in [
+            json!(null),
+            json!([]),
+            json!([fields[0], fields[0]]),
+            json!([{"key":"showAll","title":"选项","type":"boolean","default":false,"max":1}]),
+            json!([{"key":"mode","title":"模式","type":"enum","options":["a","a"],"default":"a"}]),
+            json!([{"key":"rate","title":"比例","type":"number","min":2,"default":1}]),
+            json!([{"key":"note","title":"说明","type":"string","maxLength":1,"default":"过长"}]),
+            json!([{"key":"note","title":"说明","type":"string","renamedFrom":"note","default":""}]),
+        ] {
+            value["configuration"] = invalid;
+            assert!(parse(&value).is_err(), "{}", value["configuration"]);
+        }
+    }
+
+    #[test]
+    fn permission_names_match_sdk_schema() {
+        let schema: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../packages/extension-sdk/plugin.schema.json"
+        ))
+        .unwrap();
+        let mut names: Vec<String> =
+            serde_json::from_value(schema["definitions"]["permission"]["enum"].clone()).unwrap();
+        let mut supported = [SERVICE_PERMISSIONS, PANEL_PERMISSIONS].concat();
+        names.sort();
+        supported.sort();
+        assert_eq!(names, supported);
+    }
+
+    #[test]
+    fn distinguishes_legacy_empty_and_explicit_permissions() {
+        let mut value = serde_json::json!({
+            "apiVersion": 1, "id": "demo", "name": "示例", "version": "1", "runtime": "service"
+        });
+        let parse = |v: &serde_json::Value| manifest(&v.to_string());
+        let legacy = parse(&value).unwrap();
+        assert!(allows(legacy.permissions.as_deref(), "settings/set"));
+        value["permissions"] = serde_json::json!([]);
+        let empty = parse(&value).unwrap().into_info();
+        assert!(!allows(empty.permissions.as_deref(), "settings/get"));
+        assert_eq!(
+            serde_json::to_value(empty).unwrap()["permissions"],
+            serde_json::json!([])
+        );
+        for invalid in [
+            "null",
+            "{}",
+            r#"["unknown"]"#,
+            r#"["settings/get","settings/get"]"#,
+            r#"["shell.toast"]"#,
+        ] {
+            value["permissions"] = serde_json::from_str(invalid).unwrap();
+            assert!(parse(&value).is_err(), "{invalid}");
+        }
+        value["runtime"] = "command".into();
+        value["permissions"] = serde_json::json!(["settings/get"]);
+        assert!(parse(&value).is_err());
+        value["permissions"] = serde_json::json!(["shell.toast"]);
+        value["panels"] = serde_json::json!([{"id":"main", "title":"面板", "ui":"ui.html"}]);
+        assert!(parse(&value).is_ok());
+    }
+
+    #[test]
+    fn checks_minimum_host_version_but_sdk_is_bundled() {
+        let mut value = serde_json::json!({
+            "apiVersion": 1, "id": "demo", "name": "示例", "version": "自定义",
+            "minHostVersion": env!("CARGO_PKG_VERSION"), "minSdkVersion": "999.0.0"
+        });
+        let info = manifest(&value.to_string()).unwrap().into_info();
+        assert_eq!(
+            info.min_host_version.as_deref(),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
+        assert_eq!(info.min_sdk_version.as_deref(), Some("999.0.0"));
+        assert!(version_parts("1.10.0", "host").unwrap() > version_parts("1.9.9", "host").unwrap());
+        value["minHostVersion"] = "999.0.0".into();
+        let error = manifest(&value.to_string()).unwrap_err();
+        assert!(error.contains("999.0.0") && error.contains(env!("CARGO_PKG_VERSION")));
+        value["minHostVersion"] = serde_json::Value::Null;
+        assert!(manifest(&value.to_string()).is_err());
+        value["minHostVersion"] = "0.0.0".into();
+        for invalid in [
+            "1.0",
+            "1.02.3",
+            "1.0.0-beta",
+            "+1.0.0",
+            "1.0.0.0",
+            "1000000000.0.0",
+        ] {
+            value["minSdkVersion"] = invalid.into();
+            assert!(manifest(&value.to_string()).is_err(), "{invalid}");
+        }
     }
 
     #[test]

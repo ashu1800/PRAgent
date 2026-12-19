@@ -1,20 +1,12 @@
 /**
  * @pragent/extension-sdk
  *
- * PRAgent starts one fresh Node.js child process per user-invoked plugin
- * command. The host writes exactly one JSON-RPC 2.0 request line to stdin:
- *
- *   {"jsonrpc":"2.0","id":1,"method":"command/run",
- *    "params":{"command":"<commandId>","args":"<raw text>","inputs":{"k":"v"}}}
- *
- * The SDK writes exactly one JSON-RPC response line to stdout and nothing
- * else. Logs must go to stderr. Business errors are returned as a JSON-RPC
- * error response with exit code 0; malformed transport input exits non-zero
- * with empty stdout and one short diagnostic line on stderr.
+ * runExtension 处理一次 command/run；runService 处理双向 JSON-RPC 和事件通知。
+ * 两者的 stdout 都只承载协议，日志写入 stderr。Rust 的集成测试会直接把该文件
+ * 嵌入 bundle.mjs，此入口只依赖 Node 内置模块。
  */
 
 import { format } from "node:util";
-import { createInterface } from "node:readline";
 
 /** Host/plugin API version accepted by PRAgent's manifest validator. */
 export const PLUGIN_API_VERSION = 1;
@@ -22,6 +14,8 @@ export const PLUGIN_API_VERSION = 1;
 export const PLUGIN_MANIFEST_FILE = "plugin.json";
 /** Fixed prebundled entry filename, relative to the selected plugin directory. */
 export const PLUGIN_BUNDLE_FILE = "bundle.mjs";
+/** 富面板共用的独立 HTML 文件。 */
+export const PLUGIN_UI_FILE = "ui.html";
 
 /**
  * Wire limits shared with the Rust host. Sizes are bytes unless the name says
@@ -40,9 +34,22 @@ export const LIMITS = Object.freeze({
   resultPromptBytes: 64 * 1024,
   manifestBytes: 256 * 1024,
   bundleBytes: 8 * 1024 * 1024,
+  uiBytes: 2 * 1024 * 1024,
+  serviceLineBytes: 16 * 1024 * 1024,
+  hookTimeoutMs: 5_000,
   timeoutMs: 30_000,
   perPluginConcurrency: 2,
   totalConcurrency: 4
+});
+
+/** 插件、宿主及本地调试器共用的 JSON-RPC 数值错误码。 */
+export const RPC_ERROR_CODES = Object.freeze({
+  PLUGIN_ERROR: -32000,
+  PERMISSION_DENIED: -32003,
+  METHOD_NOT_FOUND: -32601,
+  INVALID_PARAMS: -32602,
+  INTERNAL_ERROR: -32603,
+  CANCELLED: -32800
 });
 
 const MAX_DATA_DEPTH = 64;
@@ -62,18 +69,40 @@ class ResultError extends Error {
   }
 }
 
-class CommandError extends Error {
-  constructor(message) {
+/** 仅用来传达允许宿主展示的业务错误，不要传入底层异常或敏感信息。 */
+export class PluginError extends Error {
+  constructor(message, code = RPC_ERROR_CODES.PLUGIN_ERROR) {
     super(message);
-    this.name = "CommandError";
+    this.name = "PluginError";
+    this.code = code;
   }
+}
+
+/** 反向调用失败时，插件可按 method 和 code 区分宿主错误与连接错误。 */
+export class HostCallError extends Error {
+  constructor(method, code, message) {
+    super(message);
+    this.name = "HostCallError";
+    this.method = method;
+    this.code = code;
+  }
+}
+
+function rpcError(error) {
+  if (error instanceof ProtocolError) return { code: RPC_ERROR_CODES.INVALID_PARAMS, message: error.message };
+  if (error instanceof ResultError) return { code: RPC_ERROR_CODES.INTERNAL_ERROR, message: error.message };
+  if (error instanceof PluginError && Number.isSafeInteger(error.code)) {
+    // 公开消息控制在 4 KiB 内；截断不能产生未配对的 UTF-16 代理项。
+    return { code: error.code, message: error.message.slice(0, 1024).toWellFormed() };
+  }
+  return { code: RPC_ERROR_CODES.INTERNAL_ERROR, message: "插件执行失败" };
 }
 
 /**
  * Run the plugin entry point. Reads one command request from stdin, invokes
  * the matching handler, writes one JSON-RPC response to stdout, and returns.
  *
- * @param {Function | {run?: Function, commands?: Record<string, Function>, fallback?: Function}} handlers
+ * @param {Function | {run?: Function, command?: Function, commands?: Record<string, Function>, fallback?: Function}} handlers
  * @returns {Promise<void>}
  */
 export async function runExtension(handlers) {
@@ -89,19 +118,11 @@ export async function runExtension(handlers) {
 
   let response;
   try {
-    const result = await invokeHandler(handlers, request.params);
+    const handler = commandHandler(handlers, request);
+    const result = normalizeResult(await handler({ ...createLogger(), ...request }));
     response = { jsonrpc: "2.0", id: 1, result };
   } catch (error) {
-    response = {
-      jsonrpc: "2.0",
-      id: 1,
-      error: {
-        code: error instanceof CommandError ? -32602 : -32603,
-        message: error instanceof CommandError || error instanceof ResultError
-          ? error.message
-          : "插件执行失败"
-      }
-    };
+    response = { jsonrpc: "2.0", id: 1, error: rpcError(error) };
   }
 
   try {
@@ -178,12 +199,15 @@ function validateRequest(message) {
     throw new ProtocolError("params 必须是对象");
   }
 
-  const { command, args, inputs } = message.params;
+  return validateCommandParams(message.params);
+}
 
+function validateCommandParams({ command, args, inputs, config }) {
   if (typeof command !== "string" || command.length === 0) {
     throw new ProtocolError("params.command 必须是非空字符串");
   }
-  if (command.length > LIMITS.requestCommandChars) {
+  const commandId = stripCommandNamespace(command);
+  if (commandId.length > LIMITS.requestCommandChars) {
     throw new ProtocolError("params.command 超过 64 字符");
   }
   if (/[\u0000-\u001f\u007f]/.test(command)) {
@@ -233,70 +257,51 @@ function validateRequest(message) {
   }
 
   return {
-    params: {
-      command,
-      args,
-      inputs: safeInputs
-    }
+    command,
+    commandId,
+    args,
+    inputs: Object.freeze(safeInputs),
+    config: validateCommandConfig(config)
   };
 }
 
-async function invokeHandler(handlers, params) {
-  const handler = resolveHandler(handlers, params.command);
-  const context = {
-    command: params.command,
-    commandId: stripCommandNamespace(params.command),
-    args: params.args,
-    inputs: Object.freeze(params.inputs),
-    log: makeLogger("log"),
-    warn: makeLogger("warn"),
-    error: makeLogger("error")
-  };
-
-  let rawResult;
-  try {
-    rawResult = await handler(context);
-  } catch {
-    // Never forward a handler stack, error message, or environment-derived
-    // text to the host. Developers can log explicit diagnostics to stderr.
-    throw new Error("handler failed");
+function validateCommandConfig(value) {
+  const config = Object.create(null);
+  if (value === undefined) return Object.freeze(config);
+  if (!isPlainObject(value)) throw new ProtocolError("params.config 必须是对象");
+  const keys = Object.keys(value);
+  if (keys.length > 32) throw new ProtocolError("params.config 超过 32 项");
+  for (const key of keys) {
+    if (!/^[a-z][a-zA-Z0-9_-]{0,63}$/.test(key) || key === "constructor" || key === "prototype") {
+      throw new ProtocolError("params.config 的键无效");
+    }
+    const item = value[key];
+    if (!(
+      typeof item === "string" ||
+      typeof item === "boolean" ||
+      (typeof item === "number" && Number.isFinite(item))
+    )) {
+      throw new ProtocolError("params.config 的值必须是字符串、有限数或布尔值");
+    }
+    config[key] = item;
   }
-
-  return normalizeResult(rawResult);
+  return Object.freeze(config);
 }
 
-function resolveHandler(handlers, command) {
-  if (typeof handlers === "function") {
-    return handlers;
-  }
-  if (!isPlainObject(handlers)) {
-    throw new Error("invalid handlers");
-  }
+function ownHandler(map, key) {
+  if (map && Object.hasOwn(map, key) && typeof map[key] === "function") return map[key];
+}
 
-  if (Object.hasOwn(handlers, "commands") && handlers.commands !== undefined) {
-    if (!isPlainObject(handlers.commands)) {
-      throw new Error("invalid commands map");
-    }
-    const candidates = [command, stripCommandNamespace(command)];
-    for (const candidate of candidates) {
-      if (
-        Object.hasOwn(handlers.commands, candidate) &&
-        typeof handlers.commands[candidate] === "function"
-      ) {
-        return handlers.commands[candidate];
-      }
-    }
-    if (Object.hasOwn(handlers, "fallback") && typeof handlers.fallback === "function") {
-      return handlers.fallback;
-    }
-    throw new CommandError("未知命令");
-  }
-
-  if (Object.hasOwn(handlers, "run") && typeof handlers.run === "function") {
-    return handlers.run;
-  }
-
-  throw new Error("no handler");
+function commandHandler(handlers, { command, commandId }) {
+  if (typeof handlers === "function") return handlers;
+  if (!isPlainObject(handlers)) throw new Error("处理器配置无效");
+  const commands = Object.hasOwn(handlers, "commands") ? handlers.commands : undefined;
+  if (commands !== undefined && !isPlainObject(commands)) throw new Error("commands 必须是对象");
+  const run = commands ? undefined : ownHandler(handlers, "run");
+  const handler = ownHandler(commands, command) ?? ownHandler(commands, commandId)
+    ?? ownHandler(handlers, "command") ?? run ?? ownHandler(handlers, "fallback");
+  if (!handler) throw new ProtocolError("未知命令");
+  return handler;
 }
 
 function stripCommandNamespace(command) {
@@ -400,12 +405,16 @@ function encodeResponse(response) {
       jsonrpc: "2.0",
       id: 1,
       error: {
-        code: -32603,
+        code: RPC_ERROR_CODES.INTERNAL_ERROR,
         message: "插件返回结果超过 1 MiB"
       }
     });
   }
   return line;
+}
+
+function createLogger() {
+  return { log: makeLogger("log"), warn: makeLogger("warn"), error: makeLogger("error") };
 }
 
 function makeLogger(level) {
@@ -451,318 +460,315 @@ function isPlainObject(value) {
 }
 
 /**
- * 常驻服务插件入口。宿主与插件通过换行分隔的 JSON-RPC 2.0 双向通信：
- * 宿主调用命令/工具/钩子/UI，插件也可以反向调用宿主提供的会话、LLM、设置与 UI 能力。
- * stdin 关闭时进程正常退出，生命周期由宿主管理。
- *
- * @param {{
- *   commands?: Record<string, Function>,
- *   tools?: Record<string, Function>,
- *   hooks?: { beforeTurn?: Function, requestContext?: Function, afterStep?: Function },
- *   ui?: { call?: Function },
- *   events?: { onEvent?: Function },
- *   fallback?: Function
- * }} handlers
- * @returns {Promise<void>}
+ * 按字节分行再解码，避免切断多字节字符，也不必等到换行才发现超限。
+ * 和宿主一样，长度计入换行符。
  */
-export async function runService(handlers) {
-  if (!isPlainObject(handlers)) {
-    protocolFailure("服务处理器配置无效");
-    return;
+async function* readServiceLines(stream) {
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let parts = [];
+  let length = 0;
+  for await (const chunk of stream) {
+    let start = 0;
+    while (start < chunk.length) {
+      const lf = chunk.indexOf(10, start);
+      const end = lf === -1 ? chunk.length : lf + 1;
+      length += end - start;
+      if (length > LIMITS.serviceLineBytes) throw new ProtocolError("服务请求行超过 16 MiB");
+      parts.push(chunk.subarray(start, end));
+      if (lf === -1) break;
+      yield decoder.decode(parts.length === 1 ? parts[0] : Buffer.concat(parts, length));
+      parts = [];
+      length = 0;
+      start = end;
+    }
   }
-  const pending = new Map();
-  let nextHostRequestId = 1;
-
-  const writeLineSafe = (value) =>
-    new Promise((resolve, reject) => {
-      let line;
-      try {
-        line = JSON.stringify(value);
-      } catch {
-        reject(new Error("无法编码响应"));
-        return;
-      }
-      if (Buffer.byteLength(line, "utf8") + 1 > 16 * 1024 * 1024) {
-        reject(new Error("响应超过 16 MiB"));
-        return;
-      }
-      process.stdout.write(`${line}\n`, (error) => (error ? reject(error) : resolve()));
-    });
-
-  const callHost = (method, params = {}) => {
-    if (typeof method !== "string" || method.length === 0) {
-      return Promise.reject(new Error("host method 必须是非空字符串"));
-    }
-    const id = nextHostRequestId++;
-    return new Promise((resolve, reject) => {
-      pending.set(id, { resolve, reject });
-      writeLineSafe({ jsonrpc: "2.0", id, method, params }).catch((error) => {
-        pending.delete(id);
-        reject(error);
-      });
-    });
-  };
-
-  const log = makeLogger("log");
-  const warn = makeLogger("warn");
-  const errorLogger = makeLogger("error");
-  const host = createHostApi(callHost);
-  const baseContext = { host, log, warn, error: errorLogger };
-
-  const respond = (id, result) => {
-    void writeLineSafe({ jsonrpc: "2.0", id, result }).catch((error) => errorLogger(error));
-  };
-  const respondError = (id, code, message) => {
-    const safe = String(message ?? "插件执行失败").slice(0, 4096);
-    void writeLineSafe({ jsonrpc: "2.0", id, error: { code, message: safe } }).catch((err) =>
-      errorLogger(err)
-    );
-  };
-
-  const handleHostRequest = async (id, method, params) => {
-    try {
-      if (!isPlainObject(params)) {
-        respondError(id, -32602, "params 必须是对象");
-        return;
-      }
-      if (method === "command/run") {
-        const handler = resolveServiceCommandHandler(handlers, params.command);
-        const context = {
-          ...baseContext,
-          command: params.command,
-          commandId: stripCommandNamespace(params.command),
-          args: typeof params.args === "string" ? params.args : "",
-          inputs: Object.freeze(isPlainObject(params.inputs) ? { ...params.inputs } : {}),
-          sessionId: typeof params.sessionId === "string" ? params.sessionId : undefined
-        };
-        const result = normalizeResult(await handler(context));
-        respond(id, result);
-        return;
-      }
-      if (method === "tool/call") {
-        const tool = typeof params.tool === "string" ? params.tool : "";
-        const handler =
-          (isPlainObject(handlers.tools) && typeof handlers.tools[tool] === "function"
-            ? handlers.tools[tool]
-            : undefined) ??
-          (typeof handlers.tool === "function" ? handlers.tool : undefined) ??
-          (typeof handlers.fallback === "function" ? handlers.fallback : undefined);
-        if (!handler) {
-          respondError(id, -32602, `未知工具 ${tool}`);
-          return;
-        }
-        const result = await handler({
-          ...baseContext,
-          tool,
-          sessionId: typeof params.sessionId === "string" ? params.sessionId : undefined,
-          toolCallId: typeof params.toolCallId === "string" ? params.toolCallId : undefined,
-          arguments: isPlainObject(params.arguments) ? params.arguments : {}
-        });
-        const normalized = result === undefined ? {} : result;
-        if (!isPlainObject(normalized)) {
-          throw new ResultError("工具返回结果必须是对象");
-        }
-        assertJsonValue(normalized, new Set(), 0);
-        respond(id, normalized);
-        return;
-      }
-      if (method === "hook/beforeTurn") {
-        const handler =
-          handlers.hooks && typeof handlers.hooks.beforeTurn === "function"
-            ? handlers.hooks.beforeTurn
-            : typeof handlers.beforeTurn === "function"
-              ? handlers.beforeTurn
-              : undefined;
-        if (!handler) {
-          respond(id, {});
-          return;
-        }
-        const result = await handler({
-          ...baseContext,
-          sessionId: typeof params.sessionId === "string" ? params.sessionId : undefined,
-          includePlanSnapshot: params.includePlanSnapshot === true
-        });
-        const normalized = result === undefined ? {} : result;
-        if (!isPlainObject(normalized)) {
-          throw new ResultError("钩子返回结果必须是对象");
-        }
-        assertJsonValue(normalized, new Set(), 0);
-        respond(id, normalized);
-        return;
-      }
-      if (method === "hook/requestContext") {
-        const handler =
-          handlers.hooks && typeof handlers.hooks.requestContext === "function"
-            ? handlers.hooks.requestContext
-            : typeof handlers.requestContext === "function"
-              ? handlers.requestContext
-              : undefined;
-        if (!handler) {
-          respond(id, {});
-          return;
-        }
-        const result = await handler({
-          ...baseContext,
-          sessionId: typeof params.sessionId === "string" ? params.sessionId : undefined,
-          runId: typeof params.runId === "string" ? params.runId : undefined,
-          isSubagent: params.isSubagent === true
-        });
-        const normalized = result === undefined ? {} : result;
-        if (!isPlainObject(normalized)) {
-          throw new ResultError("钩子返回结果必须是对象");
-        }
-        assertJsonValue(normalized, new Set(), 0);
-        respond(id, normalized);
-        return;
-      }
-      if (method === "hook/afterStep") {
-        const handler =
-          handlers.hooks && typeof handlers.hooks.afterStep === "function"
-            ? handlers.hooks.afterStep
-            : typeof handlers.afterStep === "function"
-              ? handlers.afterStep
-              : undefined;
-        if (!handler) {
-          respond(id, {});
-          return;
-        }
-        const toolCalls = Array.isArray(params.toolCalls)
-          ? params.toolCalls
-              .filter(isPlainObject)
-              .map((call) => ({
-                id: typeof call.id === "string" ? call.id : "",
-                name: typeof call.name === "string" ? call.name : ""
-              }))
-          : [];
-        const result = await handler({
-          ...baseContext,
-          sessionId: typeof params.sessionId === "string" ? params.sessionId : undefined,
-          runId: typeof params.runId === "string" ? params.runId : undefined,
-          isSubagent: params.isSubagent === true,
-          hasText: params.hasText === true,
-          hasToolCalls: params.hasToolCalls === true,
-          toolCalls,
-          stopReason: typeof params.stopReason === "string" ? params.stopReason : undefined
-        });
-        const normalized = result === undefined ? {} : result;
-        if (!isPlainObject(normalized)) {
-          throw new ResultError("钩子返回结果必须是对象");
-        }
-        assertJsonValue(normalized, new Set(), 0);
-        respond(id, normalized);
-        return;
-      }
-      if (method === "ui/call") {
-        const handler =
-          handlers.ui && typeof handlers.ui.call === "function"
-            ? handlers.ui.call
-            : typeof handlers.uiCall === "function"
-              ? handlers.uiCall
-              : undefined;
-        if (!handler) {
-          respondError(id, -32602, "插件未实现 ui/call");
-          return;
-        }
-        const result = await handler({
-          ...baseContext,
-          sessionId: typeof params.sessionId === "string" ? params.sessionId : undefined,
-          method: typeof params.method === "string" ? params.method : "",
-          params: isPlainObject(params.params) ? params.params : params.params ?? {}
-        });
-        const normalized = result === undefined ? null : result;
-        assertJsonValue(normalized, new Set(), 0);
-        respond(id, normalized);
-        return;
-      }
-      respondError(id, -32602, `未知方法 ${method}`);
-    } catch (error) {
-      const message =
-        error instanceof CommandError || error instanceof ResultError
-          ? error.message
-          : error instanceof Error
-            ? String(error.message).slice(0, 1000)
-            : "插件执行失败";
-      respondError(id, error instanceof CommandError ? -32602 : -32603, message);
-    }
-  };
-
-  const handleEvent = async (params) => {
-    const handler = handlers.events && typeof handlers.events.onEvent === "function"
-      ? handlers.events.onEvent
-      : typeof handlers.onEvent === "function"
-        ? handlers.onEvent
-        : undefined;
-    if (!handler) return;
-    try {
-      await handler({
-        ...baseContext,
-        event: typeof params.event === "string" ? params.event : "",
-        sessionId: typeof params.sessionId === "string" ? params.sessionId : undefined,
-        payload: params.payload ?? null
-      });
-    } catch (error) {
-      errorLogger("event handler failed:", error instanceof Error ? error.message : error);
-    }
-  };
-
-  const handleLine = async (line) => {
-    let message;
-    try {
-      message = JSON.parse(line);
-    } catch {
-      errorLogger("invalid JSON input");
-      return;
-    }
-    if (!isPlainObject(message) || message.jsonrpc !== "2.0") return;
-    if (typeof message.method === "string") {
-      if (Object.hasOwn(message, "id") && message.id !== undefined && message.id !== null) {
-        void handleHostRequest(message.id, message.method, message.params ?? {});
-      } else {
-        void handleEvent(isPlainObject(message.params) ? message.params : {});
-      }
-      return;
-    }
-    if (Object.hasOwn(message, "id")) {
-      const entry = pending.get(message.id);
-      if (!entry) return;
-      pending.delete(message.id);
-      if (message.error) {
-        entry.reject(new Error(String(message.error.message ?? "宿主调用失败")));
-      } else {
-        entry.resolve(message.result ?? null);
-      }
-    }
-  };
-
-  const reader = createInterface({ input: process.stdin, crlfDelay: Infinity });
-  reader.on("line", (line) => {
-    if (line.trim().length === 0) return;
-    void handleLine(line);
-  });
-  await new Promise((resolve) => reader.on("close", resolve));
-  for (const entry of pending.values()) {
-    entry.reject(new Error("host connection closed"));
-  }
-  pending.clear();
-  process.exitCode = 0;
+  if (length) yield decoder.decode(Buffer.concat(parts, length));
 }
 
-function resolveServiceCommandHandler(handlers, command) {
-  if (isPlainObject(handlers.commands)) {
-    if (typeof handlers.commands[command] === "function") {
-      return handlers.commands[command];
-    }
-    if (typeof handlers.command === "function") {
-      return handlers.command;
-    }
-    if (typeof handlers.fallback === "function") return handlers.fallback;
-    throw new CommandError("未知命令");
+function encodeServiceMessage(message) {
+  const line = JSON.stringify(message);
+  if (Buffer.byteLength(line) + 1 > LIMITS.serviceLineBytes) {
+    throw new ResultError("服务消息超过 16 MiB");
   }
-  if (typeof handlers.command === "function") return handlers.command;
-  throw new CommandError("未知命令");
+  return line;
+}
+
+// 两个方向的请求编号彼此独立。只有无 method 的响应才会取走这里的等待项。
+function createHostConnection(hostCallTimeoutMs) {
+  const pending = new Map();
+  let nextId = 1;
+  let closed = false;
+
+  function take(id) {
+    const entry = pending.get(id);
+    if (entry) {
+      pending.delete(id);
+      clearTimeout(entry.timer);
+    }
+    return entry;
+  }
+
+  async function callHost(method, params) {
+    if (closed) throw new HostCallError(method, "CLOSED", "宿主连接已关闭");
+    const id = nextId++;
+    // 宿主收集 LLM 输出的上限是 90 秒，为后台任务预留传输时间。
+    const timeout = hostCallTimeoutMs ?? (method === "llm/complete" ? 95_000 : LIMITS.timeoutMs);
+    let line;
+    try {
+      line = encodeServiceMessage({ jsonrpc: "2.0", id, method, params });
+    } catch (error) {
+      const reason = error instanceof ResultError ? error.message : "无法编码宿主请求";
+      throw new HostCallError(method, "WRITE_FAILED", reason);
+    }
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        take(id)?.reject(new HostCallError(method, "TIMEOUT", `宿主调用超时: ${method}`));
+      }, timeout);
+      pending.set(id, { method, resolve, reject, timer });
+      writeLine(line).catch(() => {
+        take(id)?.reject(new HostCallError(method, "WRITE_FAILED", "无法写入宿主请求"));
+      });
+    });
+  }
+
+  function receive(message) {
+    const entry = take(message.id);
+    if (!entry) return;
+    const { error } = message;
+    if (!Object.hasOwn(message, "error") && Object.hasOwn(message, "result")) {
+      entry.resolve(message.result);
+    } else if (!Object.hasOwn(message, "result") && Number.isSafeInteger(error?.code) && typeof error.message === "string") {
+      entry.reject(new HostCallError(entry.method, error.code, error.message));
+    } else {
+      entry.reject(new HostCallError(entry.method, "INVALID_RESPONSE", "宿主响应格式无效"));
+    }
+  }
+
+  function close() {
+    closed = true;
+    for (const id of pending.keys()) {
+      const entry = take(id);
+      entry.reject(new HostCallError(entry.method, "CLOSED", "宿主连接已关闭"));
+    }
+  }
+
+  return { host: createHostApi(callHost), receive, close };
+}
+
+function stringOrUndefined(value) {
+  return typeof value === "string" ? value : undefined;
+}
+
+async function dispatchService(handlers, base, method, params) {
+  if (!isPlainObject(params)) throw new ProtocolError("params 必须是对象");
+  const ctx = { ...base, sessionId: stringOrUndefined(params.sessionId) };
+  if (method === "command/run") {
+    const command = validateCommandParams({ args: "", inputs: {}, ...params });
+    const handler = commandHandler(handlers, command);
+    return normalizeResult(await handler({ ...ctx, ...command }));
+  }
+  if (method === "ui/call") {
+    const handler = ownHandler(handlers.ui, "call") ?? ownHandler(handlers, "uiCall");
+    if (!handler) throw new ProtocolError("插件未实现 ui/call");
+    if (typeof params.method !== "string" || !params.method.trim() || [...params.method].length > 128) {
+      throw new ProtocolError("面板方法名必须是 1–128 个字符");
+    }
+    const result = await handler({ ...ctx, method: params.method, params: params.params ?? {} });
+    assertJsonValue(result ?? null, new Set(), 0);
+    return result ?? null;
+  }
+
+  let handler;
+  if (method === "tool/call") {
+    const { tool, arguments: args = {} } = params;
+    if (typeof tool !== "string" || !tool || !isPlainObject(args)) {
+      throw new ProtocolError("工具名必须是非空字符串，arguments 必须是对象");
+    }
+    handler = ownHandler(handlers.tools, tool) ?? ownHandler(handlers, "tool") ?? ownHandler(handlers, "fallback");
+    if (!handler) throw new ProtocolError("未知工具");
+    ctx.tool = tool;
+    ctx.toolCallId = stringOrUndefined(params.toolCallId);
+    ctx.arguments = args;
+  } else {
+    if (method === "hook/beforeTurn") {
+      ctx.includePlanSnapshot = params.includePlanSnapshot === true;
+    } else if (method === "hook/requestContext" || method === "hook/afterStep") {
+      ctx.runId = stringOrUndefined(params.runId);
+      ctx.isSubagent = params.isSubagent === true;
+      if (method === "hook/afterStep") {
+        ctx.hasText = params.hasText === true;
+        ctx.hasToolCalls = params.hasToolCalls === true;
+        ctx.stopReason = stringOrUndefined(params.stopReason);
+        ctx.toolCalls = Array.isArray(params.toolCalls)
+          ? params.toolCalls.filter(isPlainObject).map((call) => ({
+              id: stringOrUndefined(call.id) ?? "",
+              name: stringOrUndefined(call.name) ?? ""
+            }))
+          : [];
+      }
+    } else {
+      throw new ProtocolError("未知方法");
+    }
+    const hook = method.slice("hook/".length);
+    handler = ownHandler(handlers.hooks, hook) ?? ownHandler(handlers, hook);
+    if (!handler) return {};
+  }
+
+  const result = await handler(ctx);
+  if (result === undefined) return {};
+  if (!isPlainObject(result)) {
+    throw new ResultError(method === "tool/call" ? "工具返回结果必须是对象" : "钩子返回结果必须是对象");
+  }
+  assertJsonValue(result, new Set(), 0);
+  return result;
+}
+
+// 请求编号只在宿主 → 插件方向匹配，不取走同号的反向调用。
+function cancelRequest(requests, params) {
+  if (!isPlainObject(params)) return;
+  const { id, reason } = params;
+  if (reason !== "cancelled" && reason !== "timeout") return;
+  const request = requests.get(id);
+  if (!request) return;
+  requests.delete(id);
+  request.cancelled = true;
+  request.controller.abort(reason);
+}
+
+async function replyToHost(handlers, base, { id, method, params = {} }, ready, requests) {
+  if (requests.has(id)) return;
+  const request = { controller: new AbortController(), cancelled: false };
+  requests.set(id, request);
+  let line;
+  try {
+    if (!(await ready)) throw new ResultError("服务未就绪");
+    if (request.cancelled) return;
+    const result = await dispatchService(handlers, { ...base, signal: request.controller.signal }, method, params);
+    if (request.cancelled) return;
+    // 先完整编码再写入，结果超限也必须给当前请求一条可读的错误响应。
+    line = encodeServiceMessage({ jsonrpc: "2.0", id, result });
+  } catch (error) {
+    if (request.cancelled) return;
+    line = encodeServiceMessage({ jsonrpc: "2.0", id, error: rpcError(error) });
+  } finally {
+    if (requests.get(id) === request) requests.delete(id);
+  }
+  await writeLine(line);
+}
+
+async function handleEvent(handlers, base, params) {
+  const handler = ownHandler(handlers.events, "onEvent") ?? ownHandler(handlers, "onEvent");
+  if (!handler || !isPlainObject(params) || typeof params.event !== "string") return;
+  await handler({
+    ...base,
+    event: params.event,
+    sessionId: stringOrUndefined(params.sessionId),
+    payload: params.payload ?? null
+  });
+}
+
+// 激活期间继续处理宿主响应，但暂不分派新请求或通知。
+async function activateService(activate, base) {
+  if (!activate) return true;
+  try {
+    await activate(base);
+    return !base.signal.aborted;
+  } catch {
+    if (!base.signal.aborted) {
+      protocolFailure("服务激活失败");
+      // 宿主可能仍在等待首个响应，不能等它主动关闭 stdin。
+      process.stdin.destroy();
+    }
+    return false;
+  }
+}
+
+/**
+ * 常驻服务入口。不要在读取循环中等待处理器，否则反向调用会等不到宿主响应。
+ * activate 与读取循环并行启动，可反向调用宿主；期间到达的请求会等待激活结果。
+ * 关闭时先拒绝未完成的宿主调用并中止服务信号，再等待 deactivate 完成。
+ * 每个命令、工具、钩子和面板请求获得独立的 ctx.signal；无顶层 id 的
+ * $/cancelRequest 通知只中止匹配 id 的请求（激活排队期间也生效），
+ * 被取消的请求不再回传迟到响应。
+ */
+export async function runService(handlers, options = {}) {
+  if (!isPlainObject(handlers)) return protocolFailure("服务处理器配置无效");
+  const { hostCallTimeoutMs } = options;
+  if (hostCallTimeoutMs !== undefined &&
+      (!Number.isInteger(hostCallTimeoutMs) || hostCallTimeoutMs < 1 || hostCallTimeoutMs > 2_147_483_647)) {
+    return protocolFailure("hostCallTimeoutMs 必须是有效的正整数毫秒数");
+  }
+  for (const name of ["activate", "deactivate"]) {
+    if (Object.hasOwn(handlers, name) && handlers[name] !== undefined && typeof handlers[name] !== "function") {
+      return protocolFailure(`handlers.${name} 必须是函数`);
+    }
+  }
+
+  const connection = createHostConnection(hostCallTimeoutMs);
+  const controller = new AbortController();
+  const requests = new Map();
+  const base = { host: connection.host, ...createLogger(), signal: controller.signal };
+  const deactivate = ownHandler(handlers, "deactivate");
+  let activated = false;
+  const ready = activateService(ownHandler(handlers, "activate"), base);
+  ready.then(success => { activated = success; });
+
+  try {
+    for await (const line of readServiceLines(process.stdin)) {
+      if (!line.trim()) continue;
+      let message;
+      try {
+        message = JSON.parse(line);
+      } catch {
+        base.error("服务输入不是合法的 JSON");
+        continue;
+      }
+      if (!isPlainObject(message) || message.jsonrpc !== "2.0") continue;
+      if (!Object.hasOwn(message, "method")) {
+        connection.receive(message);
+      } else if (typeof message.method === "string") {
+        if (!Object.hasOwn(message, "id") && message.method === "$/cancelRequest") {
+          cancelRequest(requests, message.params);
+        } else if (Number.isSafeInteger(message.id) || typeof message.id === "string") {
+          void replyToHost(handlers, base, message, ready, requests).catch(() => base.error("无法写入响应"));
+        } else if (!Object.hasOwn(message, "id") && message.method === "event/notify") {
+          void ready
+            .then((isReady) => (isReady ? handleEvent(handlers, base, message.params) : undefined))
+            .catch(() => {
+              if (!base.signal.aborted) base.error("事件处理失败");
+            });
+        }
+      }
+    }
+  } catch (error) {
+    if (error.code !== "ERR_STREAM_PREMATURE_CLOSE") {
+      protocolFailure(error instanceof ProtocolError ? error.message : "无法读取服务输入");
+    }
+  } finally {
+    connection.close();
+    controller.abort();
+    // EOF 不等同于单次取消：处理器仍可返回由 CLOSED 产生的最终响应。
+    for (const request of requests.values()) request.controller.abort(controller.signal.reason);
+    requests.clear();
+    // 未完成的激活和正在执行的处理器自行响应 signal，不能阻塞关闭。
+    if (activated && deactivate) {
+      try {
+        await deactivate(base);
+      } catch {
+        protocolFailure("服务停用失败");
+      }
+    }
+  }
 }
 
 function createHostApi(callHost) {
+  async function configCall(method, params) {
+    const response = await callHost(method, params);
+    if (!isPlainObject(response) || !Object.hasOwn(response, "config") || !isPlainObject(response.config)) {
+      throw new HostCallError(method, "INVALID_RESPONSE", "宿主不支持插件配置：响应缺少 config");
+    }
+    return response.config;
+  }
   return {
     session: {
       info: (sessionId) => callHost("session/info", { sessionId }),
@@ -778,7 +784,7 @@ function createHostApi(callHost) {
       loaded: () => callHost("sessions/loaded", {})
     },
     llm: {
-      complete: (sessionId, params) => callHost("llm/complete", { sessionId, ...params })
+      complete: (sessionId, params) => callHost("llm/complete", { ...params, sessionId })
     },
     ui: {
       publish: (panelId, sessionId, payload) =>
@@ -787,6 +793,11 @@ function createHostApi(callHost) {
     settings: {
       get: () => callHost("settings/get", {}),
       set: (settings) => callHost("settings/set", { settings })
+    },
+    config: {
+      get: () => configCall("settings/get", { scope: "config" }),
+      update: (patch) => configCall("settings/set", { scope: "config", patch }),
+      reset: () => configCall("settings/set", { scope: "config", reset: true })
     },
     workspace: {
       readText: (sessionId, path, maxBytes) =>

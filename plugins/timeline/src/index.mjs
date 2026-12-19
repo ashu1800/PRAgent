@@ -53,6 +53,10 @@ async function beforeTurn(ctx) {
 const toolHandler = (ctx) => handleTimelineTool(getRuntime(ctx), ctx);
 
 const handlers = {
+  deactivate() {
+    stopReports?.();
+    stopReports = null;
+  },
   commands: {},
   tools: {
     timeline_tree: toolHandler,
@@ -79,17 +83,4 @@ const handlers = {
   }
 };
 
-const stopScheduler = () => {
-  if (stopReports) {
-    stopReports();
-    stopReports = null;
-  }
-};
-
-process.stdin.once("close", stopScheduler);
-process.once("exit", stopScheduler);
-
-runService(handlers).finally(() => {
-  stopScheduler();
-  process.stdin.removeListener("close", stopScheduler);
-});
+runService(handlers);

@@ -1,6 +1,5 @@
 // packages/extension-sdk/src/index.js
 import { format } from "node:util";
-import { createInterface } from "node:readline";
 var LIMITS = Object.freeze({
   requestLineBytes: 64 * 1024,
   requestArgsBytes: 16 * 1024,
@@ -14,24 +13,139 @@ var LIMITS = Object.freeze({
   resultPromptBytes: 64 * 1024,
   manifestBytes: 256 * 1024,
   bundleBytes: 8 * 1024 * 1024,
+  uiBytes: 2 * 1024 * 1024,
+  serviceLineBytes: 16 * 1024 * 1024,
+  hookTimeoutMs: 5e3,
   timeoutMs: 3e4,
   perPluginConcurrency: 2,
   totalConcurrency: 4
 });
 var MAX_DATA_DEPTH = 64;
 var PROTOCOL_PREFIX = "[pragent-extension-sdk]";
+var ProtocolError = class extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "ProtocolError";
+  }
+};
 var ResultError = class extends Error {
   constructor(message) {
     super(message);
     this.name = "ResultError";
   }
 };
-var CommandError = class extends Error {
-  constructor(message) {
+var PluginError = class extends Error {
+  constructor(message, code = -32e3) {
     super(message);
-    this.name = "CommandError";
+    this.name = "PluginError";
+    this.code = code;
   }
 };
+var HostCallError = class extends Error {
+  constructor(method, code, message) {
+    super(message);
+    this.name = "HostCallError";
+    this.method = method;
+    this.code = code;
+  }
+};
+function rpcError(error) {
+  if (error instanceof ProtocolError) return { code: -32602, message: error.message };
+  if (error instanceof ResultError) return { code: -32603, message: error.message };
+  if (error instanceof PluginError && Number.isSafeInteger(error.code)) {
+    return { code: error.code, message: error.message.slice(0, 1024).toWellFormed() };
+  }
+  return { code: -32603, message: "\u63D2\u4EF6\u6267\u884C\u5931\u8D25" };
+}
+function validateCommandParams({ command, args, inputs, config }) {
+  if (typeof command !== "string" || command.length === 0) {
+    throw new ProtocolError("params.command \u5FC5\u987B\u662F\u975E\u7A7A\u5B57\u7B26\u4E32");
+  }
+  const commandId = stripCommandNamespace(command);
+  if (commandId.length > LIMITS.requestCommandChars) {
+    throw new ProtocolError("params.command \u8D85\u8FC7 64 \u5B57\u7B26");
+  }
+  if (/[\u0000-\u001f\u007f]/.test(command)) {
+    throw new ProtocolError("params.command \u5305\u542B\u63A7\u5236\u5B57\u7B26");
+  }
+  if (typeof args !== "string") {
+    throw new ProtocolError("params.args \u5FC5\u987B\u662F\u539F\u59CB\u5B57\u7B26\u4E32");
+  }
+  if (Buffer.byteLength(args, "utf8") > LIMITS.requestArgsBytes) {
+    throw new ProtocolError("params.args \u8D85\u8FC7 16 KiB");
+  }
+  if (!isPlainObject(inputs)) {
+    throw new ProtocolError("params.inputs \u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u5BF9\u8C61");
+  }
+  const inputKeys = Object.keys(inputs);
+  if (inputKeys.length > LIMITS.requestInputs) {
+    throw new ProtocolError("params.inputs \u8D85\u8FC7 64 \u9879");
+  }
+  const safeInputs = /* @__PURE__ */ Object.create(null);
+  let inputBytes = 0;
+  for (const key of inputKeys) {
+    const value = inputs[key];
+    if (key.length === 0) {
+      throw new ProtocolError("params.inputs \u7684\u952E\u4E0D\u80FD\u4E3A\u7A7A");
+    }
+    if ([...key].length > LIMITS.requestInputKeyChars) {
+      throw new ProtocolError("params.inputs \u7684\u952E\u8D85\u8FC7 64 \u5B57\u7B26");
+    }
+    if (/[\u0000-\u001f\u007f-\u009f:]/.test(key)) {
+      throw new ProtocolError("params.inputs \u7684\u952E\u5305\u542B\u4E0D\u652F\u6301\u7684\u5B57\u7B26");
+    }
+    if (typeof value !== "string") {
+      throw new ProtocolError("params.inputs \u7684\u503C\u5FC5\u987B\u662F\u5B57\u7B26\u4E32");
+    }
+    const valueBytes = Buffer.byteLength(value, "utf8");
+    if (valueBytes > LIMITS.requestInputValueBytes) {
+      throw new ProtocolError("params.inputs \u7684\u5355\u4E2A\u503C\u8D85\u8FC7 16 KiB");
+    }
+    inputBytes += Buffer.byteLength(key, "utf8") + valueBytes;
+    if (inputBytes > LIMITS.requestInputsBytes) {
+      throw new ProtocolError("params.inputs \u603B\u5927\u5C0F\u8D85\u8FC7 64 KiB");
+    }
+    safeInputs[key] = value;
+  }
+  return {
+    command,
+    commandId,
+    args,
+    inputs: Object.freeze(safeInputs),
+    config: validateCommandConfig(config)
+  };
+}
+function validateCommandConfig(value) {
+  const config = /* @__PURE__ */ Object.create(null);
+  if (value === void 0) return Object.freeze(config);
+  if (!isPlainObject(value)) throw new ProtocolError("params.config \u5FC5\u987B\u662F\u5BF9\u8C61");
+  const keys = Object.keys(value);
+  if (keys.length > 32) throw new ProtocolError("params.config \u8D85\u8FC7 32 \u9879");
+  for (const key of keys) {
+    if (!/^[a-z][a-zA-Z0-9_-]{0,63}$/.test(key) || key === "constructor" || key === "prototype") {
+      throw new ProtocolError("params.config \u7684\u952E\u65E0\u6548");
+    }
+    const item = value[key];
+    if (!(typeof item === "string" || typeof item === "boolean" || typeof item === "number" && Number.isFinite(item))) {
+      throw new ProtocolError("params.config \u7684\u503C\u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u3001\u6709\u9650\u6570\u6216\u5E03\u5C14\u503C");
+    }
+    config[key] = item;
+  }
+  return Object.freeze(config);
+}
+function ownHandler(map, key) {
+  if (map && Object.hasOwn(map, key) && typeof map[key] === "function") return map[key];
+}
+function commandHandler(handlers2, { command, commandId }) {
+  if (typeof handlers2 === "function") return handlers2;
+  if (!isPlainObject(handlers2)) throw new Error("\u5904\u7406\u5668\u914D\u7F6E\u65E0\u6548");
+  const commands = Object.hasOwn(handlers2, "commands") ? handlers2.commands : void 0;
+  if (commands !== void 0 && !isPlainObject(commands)) throw new Error("commands \u5FC5\u987B\u662F\u5BF9\u8C61");
+  const run = commands ? void 0 : ownHandler(handlers2, "run");
+  const handler = ownHandler(commands, command) ?? ownHandler(commands, commandId) ?? ownHandler(handlers2, "command") ?? run ?? ownHandler(handlers2, "fallback");
+  if (!handler) throw new ProtocolError("\u672A\u77E5\u547D\u4EE4");
+  return handler;
+}
 function stripCommandNamespace(command) {
   const match = /^\/?plugin:[^:]+:(.+)$/.exec(command);
   return match ? match[1] : command;
@@ -109,6 +223,9 @@ function assertJsonValue(value, seen, depth) {
   }
   throw new ResultError("result.data \u5FC5\u987B\u662F\u53EF\u5E8F\u5217\u5316 JSON");
 }
+function createLogger() {
+  return { log: makeLogger("log"), warn: makeLogger("warn"), error: makeLogger("error") };
+}
 function makeLogger(level) {
   return (...args) => {
     let text;
@@ -123,6 +240,15 @@ function makeLogger(level) {
     } catch {
     }
   };
+}
+function writeLine(line) {
+  return new Promise((resolve, reject) => {
+    process.stdout.write(`${line}
+`, (error) => {
+      if (error) reject(error);
+      else resolve();
+    });
+  });
 }
 function protocolFailure(message) {
   try {
@@ -139,208 +265,274 @@ function isPlainObject(value) {
   const prototype = Object.getPrototypeOf(value);
   return prototype === Object.prototype || prototype === null;
 }
-async function runService(handlers2) {
-  if (!isPlainObject(handlers2)) {
-    protocolFailure("\u670D\u52A1\u5904\u7406\u5668\u914D\u7F6E\u65E0\u6548");
-    return;
+async function* readServiceLines(stream) {
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let parts = [];
+  let length = 0;
+  for await (const chunk of stream) {
+    let start = 0;
+    while (start < chunk.length) {
+      const lf = chunk.indexOf(10, start);
+      const end = lf === -1 ? chunk.length : lf + 1;
+      length += end - start;
+      if (length > LIMITS.serviceLineBytes) throw new ProtocolError("\u670D\u52A1\u8BF7\u6C42\u884C\u8D85\u8FC7 16 MiB");
+      parts.push(chunk.subarray(start, end));
+      if (lf === -1) break;
+      yield decoder.decode(parts.length === 1 ? parts[0] : Buffer.concat(parts, length));
+      parts = [];
+      length = 0;
+      start = end;
+    }
   }
+  if (length) yield decoder.decode(Buffer.concat(parts, length));
+}
+function encodeServiceMessage(message) {
+  const line = JSON.stringify(message);
+  if (Buffer.byteLength(line) + 1 > LIMITS.serviceLineBytes) {
+    throw new ResultError("\u670D\u52A1\u6D88\u606F\u8D85\u8FC7 16 MiB");
+  }
+  return line;
+}
+function createHostConnection(hostCallTimeoutMs) {
   const pending = /* @__PURE__ */ new Map();
-  let nextHostRequestId = 1;
-  const writeLineSafe = (value) => new Promise((resolve, reject) => {
+  let nextId = 1;
+  let closed = false;
+  function take(id) {
+    const entry = pending.get(id);
+    if (entry) {
+      pending.delete(id);
+      clearTimeout(entry.timer);
+    }
+    return entry;
+  }
+  async function callHost(method, params) {
+    if (closed) throw new HostCallError(method, "CLOSED", "\u5BBF\u4E3B\u8FDE\u63A5\u5DF2\u5173\u95ED");
+    const id = nextId++;
+    const timeout = hostCallTimeoutMs ?? (method === "llm/complete" ? 95e3 : LIMITS.timeoutMs);
     let line;
     try {
-      line = JSON.stringify(value);
-    } catch {
-      reject(new Error("\u65E0\u6CD5\u7F16\u7801\u54CD\u5E94"));
-      return;
+      line = encodeServiceMessage({ jsonrpc: "2.0", id, method, params });
+    } catch (error) {
+      const reason = error instanceof ResultError ? error.message : "\u65E0\u6CD5\u7F16\u7801\u5BBF\u4E3B\u8BF7\u6C42";
+      throw new HostCallError(method, "WRITE_FAILED", reason);
     }
-    if (Buffer.byteLength(line, "utf8") + 1 > 16 * 1024 * 1024) {
-      reject(new Error("\u54CD\u5E94\u8D85\u8FC7 16 MiB"));
-      return;
-    }
-    process.stdout.write(`${line}
-`, (error) => error ? reject(error) : resolve());
-  });
-  const callHost = (method, params = {}) => {
-    if (typeof method !== "string" || method.length === 0) {
-      return Promise.reject(new Error("host method \u5FC5\u987B\u662F\u975E\u7A7A\u5B57\u7B26\u4E32"));
-    }
-    const id = nextHostRequestId++;
     return new Promise((resolve, reject) => {
-      pending.set(id, { resolve, reject });
-      writeLineSafe({ jsonrpc: "2.0", id, method, params }).catch((error) => {
-        pending.delete(id);
-        reject(error);
+      const timer = setTimeout(() => {
+        take(id)?.reject(new HostCallError(method, "TIMEOUT", `\u5BBF\u4E3B\u8C03\u7528\u8D85\u65F6: ${method}`));
+      }, timeout);
+      pending.set(id, { method, resolve, reject, timer });
+      writeLine(line).catch(() => {
+        take(id)?.reject(new HostCallError(method, "WRITE_FAILED", "\u65E0\u6CD5\u5199\u5165\u5BBF\u4E3B\u8BF7\u6C42"));
       });
     });
-  };
-  const log = makeLogger("log");
-  const warn = makeLogger("warn");
-  const errorLogger = makeLogger("error");
-  const host = createHostApi(callHost);
-  const baseContext = { host, log, warn, error: errorLogger };
-  const respond = (id, result) => {
-    void writeLineSafe({ jsonrpc: "2.0", id, result }).catch((error) => errorLogger(error));
-  };
-  const respondError = (id, code, message) => {
-    const safe = String(message ?? "\u63D2\u4EF6\u6267\u884C\u5931\u8D25").slice(0, 4096);
-    void writeLineSafe({ jsonrpc: "2.0", id, error: { code, message: safe } }).catch(
-      (err) => errorLogger(err)
-    );
-  };
-  const handleHostRequest = async (id, method, params) => {
-    try {
-      if (!isPlainObject(params)) {
-        respondError(id, -32602, "params \u5FC5\u987B\u662F\u5BF9\u8C61");
-        return;
-      }
-      if (method === "command/run") {
-        const handler = resolveServiceCommandHandler(handlers2, params.command);
-        const context = {
-          ...baseContext,
-          command: params.command,
-          commandId: stripCommandNamespace(params.command),
-          args: typeof params.args === "string" ? params.args : "",
-          inputs: Object.freeze(isPlainObject(params.inputs) ? { ...params.inputs } : {}),
-          sessionId: typeof params.sessionId === "string" ? params.sessionId : void 0
-        };
-        const result = normalizeResult(await handler(context));
-        respond(id, result);
-        return;
-      }
-      if (method === "tool/call") {
-        const tool = typeof params.tool === "string" ? params.tool : "";
-        const handler = (isPlainObject(handlers2.tools) && typeof handlers2.tools[tool] === "function" ? handlers2.tools[tool] : void 0) ?? (typeof handlers2.tool === "function" ? handlers2.tool : void 0) ?? (typeof handlers2.fallback === "function" ? handlers2.fallback : void 0);
-        if (!handler) {
-          respondError(id, -32602, `\u672A\u77E5\u5DE5\u5177 ${tool}`);
-          return;
-        }
-        const result = await handler({
-          ...baseContext,
-          tool,
-          sessionId: typeof params.sessionId === "string" ? params.sessionId : void 0,
-          toolCallId: typeof params.toolCallId === "string" ? params.toolCallId : void 0,
-          arguments: isPlainObject(params.arguments) ? params.arguments : {}
-        });
-        const normalized = result === void 0 ? {} : result;
-        if (!isPlainObject(normalized)) {
-          throw new ResultError("\u5DE5\u5177\u8FD4\u56DE\u7ED3\u679C\u5FC5\u987B\u662F\u5BF9\u8C61");
-        }
-        assertJsonValue(normalized, /* @__PURE__ */ new Set(), 0);
-        respond(id, normalized);
-        return;
-      }
-      if (method === "hook/beforeTurn") {
-        const handler = handlers2.hooks && typeof handlers2.hooks.beforeTurn === "function" ? handlers2.hooks.beforeTurn : typeof handlers2.beforeTurn === "function" ? handlers2.beforeTurn : void 0;
-        if (!handler) {
-          respond(id, {});
-          return;
-        }
-        const result = await handler({
-          ...baseContext,
-          sessionId: typeof params.sessionId === "string" ? params.sessionId : void 0,
-          includePlanSnapshot: params.includePlanSnapshot === true
-        });
-        const normalized = result === void 0 ? {} : result;
-        if (!isPlainObject(normalized)) {
-          throw new ResultError("\u94A9\u5B50\u8FD4\u56DE\u7ED3\u679C\u5FC5\u987B\u662F\u5BF9\u8C61");
-        }
-        assertJsonValue(normalized, /* @__PURE__ */ new Set(), 0);
-        respond(id, normalized);
-        return;
-      }
-      if (method === "ui/call") {
-        const handler = handlers2.ui && typeof handlers2.ui.call === "function" ? handlers2.ui.call : typeof handlers2.uiCall === "function" ? handlers2.uiCall : void 0;
-        if (!handler) {
-          respondError(id, -32602, "\u63D2\u4EF6\u672A\u5B9E\u73B0 ui/call");
-          return;
-        }
-        const result = await handler({
-          ...baseContext,
-          sessionId: typeof params.sessionId === "string" ? params.sessionId : void 0,
-          method: typeof params.method === "string" ? params.method : "",
-          params: isPlainObject(params.params) ? params.params : params.params ?? {}
-        });
-        const normalized = result === void 0 ? null : result;
-        assertJsonValue(normalized, /* @__PURE__ */ new Set(), 0);
-        respond(id, normalized);
-        return;
-      }
-      respondError(id, -32602, `\u672A\u77E5\u65B9\u6CD5 ${method}`);
-    } catch (error) {
-      const message = error instanceof CommandError || error instanceof ResultError ? error.message : error instanceof Error ? String(error.message).slice(0, 1e3) : "\u63D2\u4EF6\u6267\u884C\u5931\u8D25";
-      respondError(id, error instanceof CommandError ? -32602 : -32603, message);
-    }
-  };
-  const handleEvent = async (params) => {
-    const handler = handlers2.events && typeof handlers2.events.onEvent === "function" ? handlers2.events.onEvent : typeof handlers2.onEvent === "function" ? handlers2.onEvent : void 0;
-    if (!handler) return;
-    try {
-      await handler({
-        ...baseContext,
-        event: typeof params.event === "string" ? params.event : "",
-        sessionId: typeof params.sessionId === "string" ? params.sessionId : void 0,
-        payload: params.payload ?? null
-      });
-    } catch (error) {
-      errorLogger("event handler failed:", error instanceof Error ? error.message : error);
-    }
-  };
-  const handleLine = async (line) => {
-    let message;
-    try {
-      message = JSON.parse(line);
-    } catch {
-      errorLogger("invalid JSON input");
-      return;
-    }
-    if (!isPlainObject(message) || message.jsonrpc !== "2.0") return;
-    if (typeof message.method === "string") {
-      if (Object.hasOwn(message, "id") && message.id !== void 0 && message.id !== null) {
-        void handleHostRequest(message.id, message.method, message.params ?? {});
-      } else {
-        void handleEvent(isPlainObject(message.params) ? message.params : {});
-      }
-      return;
-    }
-    if (Object.hasOwn(message, "id")) {
-      const entry = pending.get(message.id);
-      if (!entry) return;
-      pending.delete(message.id);
-      if (message.error) {
-        entry.reject(new Error(String(message.error.message ?? "\u5BBF\u4E3B\u8C03\u7528\u5931\u8D25")));
-      } else {
-        entry.resolve(message.result ?? null);
-      }
-    }
-  };
-  const reader = createInterface({ input: process.stdin, crlfDelay: Infinity });
-  reader.on("line", (line) => {
-    if (line.trim().length === 0) return;
-    void handleLine(line);
-  });
-  await new Promise((resolve) => reader.on("close", resolve));
-  for (const entry of pending.values()) {
-    entry.reject(new Error("host connection closed"));
   }
-  pending.clear();
-  process.exitCode = 0;
+  function receive(message) {
+    const entry = take(message.id);
+    if (!entry) return;
+    const { error } = message;
+    if (!Object.hasOwn(message, "error") && Object.hasOwn(message, "result")) {
+      entry.resolve(message.result);
+    } else if (!Object.hasOwn(message, "result") && Number.isSafeInteger(error?.code) && typeof error.message === "string") {
+      entry.reject(new HostCallError(entry.method, error.code, error.message));
+    } else {
+      entry.reject(new HostCallError(entry.method, "INVALID_RESPONSE", "\u5BBF\u4E3B\u54CD\u5E94\u683C\u5F0F\u65E0\u6548"));
+    }
+  }
+  function close() {
+    closed = true;
+    for (const id of pending.keys()) {
+      const entry = take(id);
+      entry.reject(new HostCallError(entry.method, "CLOSED", "\u5BBF\u4E3B\u8FDE\u63A5\u5DF2\u5173\u95ED"));
+    }
+  }
+  return { host: createHostApi(callHost), receive, close };
 }
-function resolveServiceCommandHandler(handlers2, command) {
-  if (isPlainObject(handlers2.commands)) {
-    if (typeof handlers2.commands[command] === "function") {
-      return handlers2.commands[command];
-    }
-    if (typeof handlers2.command === "function") {
-      return handlers2.command;
-    }
-    if (typeof handlers2.fallback === "function") return handlers2.fallback;
-    throw new CommandError("\u672A\u77E5\u547D\u4EE4");
+function stringOrUndefined(value) {
+  return typeof value === "string" ? value : void 0;
+}
+async function dispatchService(handlers2, base, method, params) {
+  if (!isPlainObject(params)) throw new ProtocolError("params \u5FC5\u987B\u662F\u5BF9\u8C61");
+  const ctx = { ...base, sessionId: stringOrUndefined(params.sessionId) };
+  if (method === "command/run") {
+    const command = validateCommandParams({ args: "", inputs: {}, ...params });
+    const handler2 = commandHandler(handlers2, command);
+    return normalizeResult(await handler2({ ...ctx, ...command }));
   }
-  if (typeof handlers2.command === "function") return handlers2.command;
-  throw new CommandError("\u672A\u77E5\u547D\u4EE4");
+  if (method === "ui/call") {
+    const handler2 = ownHandler(handlers2.ui, "call") ?? ownHandler(handlers2, "uiCall");
+    if (!handler2) throw new ProtocolError("\u63D2\u4EF6\u672A\u5B9E\u73B0 ui/call");
+    if (typeof params.method !== "string" || !params.method.trim() || [...params.method].length > 128) {
+      throw new ProtocolError("\u9762\u677F\u65B9\u6CD5\u540D\u5FC5\u987B\u662F 1\u2013128 \u4E2A\u5B57\u7B26");
+    }
+    const result2 = await handler2({ ...ctx, method: params.method, params: params.params ?? {} });
+    assertJsonValue(result2 ?? null, /* @__PURE__ */ new Set(), 0);
+    return result2 ?? null;
+  }
+  let handler;
+  if (method === "tool/call") {
+    const { tool, arguments: args = {} } = params;
+    if (typeof tool !== "string" || !tool || !isPlainObject(args)) {
+      throw new ProtocolError("\u5DE5\u5177\u540D\u5FC5\u987B\u662F\u975E\u7A7A\u5B57\u7B26\u4E32\uFF0Carguments \u5FC5\u987B\u662F\u5BF9\u8C61");
+    }
+    handler = ownHandler(handlers2.tools, tool) ?? ownHandler(handlers2, "tool") ?? ownHandler(handlers2, "fallback");
+    if (!handler) throw new ProtocolError("\u672A\u77E5\u5DE5\u5177");
+    ctx.tool = tool;
+    ctx.toolCallId = stringOrUndefined(params.toolCallId);
+    ctx.arguments = args;
+  } else {
+    if (method === "hook/beforeTurn") {
+      ctx.includePlanSnapshot = params.includePlanSnapshot === true;
+    } else if (method === "hook/requestContext" || method === "hook/afterStep") {
+      ctx.runId = stringOrUndefined(params.runId);
+      ctx.isSubagent = params.isSubagent === true;
+      if (method === "hook/afterStep") {
+        ctx.hasText = params.hasText === true;
+        ctx.hasToolCalls = params.hasToolCalls === true;
+        ctx.stopReason = stringOrUndefined(params.stopReason);
+        ctx.toolCalls = Array.isArray(params.toolCalls) ? params.toolCalls.filter(isPlainObject).map((call) => ({
+          id: stringOrUndefined(call.id) ?? "",
+          name: stringOrUndefined(call.name) ?? ""
+        })) : [];
+      }
+    } else {
+      throw new ProtocolError("\u672A\u77E5\u65B9\u6CD5");
+    }
+    const hook = method.slice("hook/".length);
+    handler = ownHandler(handlers2.hooks, hook) ?? ownHandler(handlers2, hook);
+    if (!handler) return {};
+  }
+  const result = await handler(ctx);
+  if (result === void 0) return {};
+  if (!isPlainObject(result)) {
+    throw new ResultError(method === "tool/call" ? "\u5DE5\u5177\u8FD4\u56DE\u7ED3\u679C\u5FC5\u987B\u662F\u5BF9\u8C61" : "\u94A9\u5B50\u8FD4\u56DE\u7ED3\u679C\u5FC5\u987B\u662F\u5BF9\u8C61");
+  }
+  assertJsonValue(result, /* @__PURE__ */ new Set(), 0);
+  return result;
+}
+function cancelRequest(requests, params) {
+  if (!isPlainObject(params)) return;
+  const { id, reason } = params;
+  if (reason !== "cancelled" && reason !== "timeout") return;
+  const request = requests.get(id);
+  if (!request) return;
+  requests.delete(id);
+  request.cancelled = true;
+  request.controller.abort(reason);
+}
+async function replyToHost(handlers2, base, { id, method, params = {} }, ready, requests) {
+  if (requests.has(id)) return;
+  const request = { controller: new AbortController(), cancelled: false };
+  requests.set(id, request);
+  let line;
+  try {
+    if (!await ready) throw new ResultError("\u670D\u52A1\u672A\u5C31\u7EEA");
+    if (request.cancelled) return;
+    const result = await dispatchService(handlers2, { ...base, signal: request.controller.signal }, method, params);
+    if (request.cancelled) return;
+    line = encodeServiceMessage({ jsonrpc: "2.0", id, result });
+  } catch (error) {
+    if (request.cancelled) return;
+    line = encodeServiceMessage({ jsonrpc: "2.0", id, error: rpcError(error) });
+  } finally {
+    if (requests.get(id) === request) requests.delete(id);
+  }
+  await writeLine(line);
+}
+async function handleEvent(handlers2, base, params) {
+  const handler = ownHandler(handlers2.events, "onEvent") ?? ownHandler(handlers2, "onEvent");
+  if (!handler || !isPlainObject(params) || typeof params.event !== "string") return;
+  await handler({
+    ...base,
+    event: params.event,
+    sessionId: stringOrUndefined(params.sessionId),
+    payload: params.payload ?? null
+  });
+}
+async function activateService(activate, base) {
+  if (!activate) return true;
+  try {
+    await activate(base);
+    return !base.signal.aborted;
+  } catch {
+    if (!base.signal.aborted) {
+      protocolFailure("\u670D\u52A1\u6FC0\u6D3B\u5931\u8D25");
+      process.stdin.destroy();
+    }
+    return false;
+  }
+}
+async function runService(handlers2, options = {}) {
+  if (!isPlainObject(handlers2)) return protocolFailure("\u670D\u52A1\u5904\u7406\u5668\u914D\u7F6E\u65E0\u6548");
+  const { hostCallTimeoutMs } = options;
+  if (hostCallTimeoutMs !== void 0 && (!Number.isInteger(hostCallTimeoutMs) || hostCallTimeoutMs < 1 || hostCallTimeoutMs > 2147483647)) {
+    return protocolFailure("hostCallTimeoutMs \u5FC5\u987B\u662F\u6709\u6548\u7684\u6B63\u6574\u6570\u6BEB\u79D2\u6570");
+  }
+  for (const name of ["activate", "deactivate"]) {
+    if (Object.hasOwn(handlers2, name) && handlers2[name] !== void 0 && typeof handlers2[name] !== "function") {
+      return protocolFailure(`handlers.${name} \u5FC5\u987B\u662F\u51FD\u6570`);
+    }
+  }
+  const connection = createHostConnection(hostCallTimeoutMs);
+  const controller = new AbortController();
+  const requests = /* @__PURE__ */ new Map();
+  const base = { host: connection.host, ...createLogger(), signal: controller.signal };
+  const deactivate = ownHandler(handlers2, "deactivate");
+  let activated = false;
+  const ready = activateService(ownHandler(handlers2, "activate"), base);
+  ready.then((success) => {
+    activated = success;
+  });
+  try {
+    for await (const line of readServiceLines(process.stdin)) {
+      if (!line.trim()) continue;
+      let message;
+      try {
+        message = JSON.parse(line);
+      } catch {
+        base.error("\u670D\u52A1\u8F93\u5165\u4E0D\u662F\u5408\u6CD5\u7684 JSON");
+        continue;
+      }
+      if (!isPlainObject(message) || message.jsonrpc !== "2.0") continue;
+      if (!Object.hasOwn(message, "method")) {
+        connection.receive(message);
+      } else if (typeof message.method === "string") {
+        if (!Object.hasOwn(message, "id") && message.method === "$/cancelRequest") {
+          cancelRequest(requests, message.params);
+        } else if (Number.isSafeInteger(message.id) || typeof message.id === "string") {
+          void replyToHost(handlers2, base, message, ready, requests).catch(() => base.error("\u65E0\u6CD5\u5199\u5165\u54CD\u5E94"));
+        } else if (!Object.hasOwn(message, "id") && message.method === "event/notify") {
+          void ready.then((isReady) => isReady ? handleEvent(handlers2, base, message.params) : void 0).catch(() => {
+            if (!base.signal.aborted) base.error("\u4E8B\u4EF6\u5904\u7406\u5931\u8D25");
+          });
+        }
+      }
+    }
+  } catch (error) {
+    if (error.code !== "ERR_STREAM_PREMATURE_CLOSE") {
+      protocolFailure(error instanceof ProtocolError ? error.message : "\u65E0\u6CD5\u8BFB\u53D6\u670D\u52A1\u8F93\u5165");
+    }
+  } finally {
+    connection.close();
+    controller.abort();
+    for (const request of requests.values()) request.controller.abort(controller.signal.reason);
+    requests.clear();
+    if (activated && deactivate) {
+      try {
+        await deactivate(base);
+      } catch {
+        protocolFailure("\u670D\u52A1\u505C\u7528\u5931\u8D25");
+      }
+    }
+  }
 }
 function createHostApi(callHost) {
+  async function configCall(method, params) {
+    const response = await callHost(method, params);
+    if (!isPlainObject(response) || !Object.hasOwn(response, "config") || !isPlainObject(response.config)) {
+      throw new HostCallError(method, "INVALID_RESPONSE", "\u5BBF\u4E3B\u4E0D\u652F\u6301\u63D2\u4EF6\u914D\u7F6E\uFF1A\u54CD\u5E94\u7F3A\u5C11 config");
+    }
+    return response.config;
+  }
   return {
     session: {
       info: (sessionId) => callHost("session/info", { sessionId }),
@@ -354,7 +546,7 @@ function createHostApi(callHost) {
       loaded: () => callHost("sessions/loaded", {})
     },
     llm: {
-      complete: (sessionId, params) => callHost("llm/complete", { sessionId, ...params })
+      complete: (sessionId, params) => callHost("llm/complete", { ...params, sessionId })
     },
     ui: {
       publish: (panelId, sessionId, payload) => callHost("ui/publish", { panelId, sessionId, payload })
@@ -362,6 +554,11 @@ function createHostApi(callHost) {
     settings: {
       get: () => callHost("settings/get", {}),
       set: (settings) => callHost("settings/set", { settings })
+    },
+    config: {
+      get: () => configCall("settings/get", { scope: "config" }),
+      update: (patch) => configCall("settings/set", { scope: "config", patch }),
+      reset: () => configCall("settings/set", { scope: "config", reset: true })
     },
     workspace: {
       readText: (sessionId, path, maxBytes) => callHost("workspace/read-text", { sessionId, path, maxBytes })
@@ -2993,7 +3190,7 @@ function resolveSessionId(ctx, params) {
   const fromParams = typeof params.sessionId === "string" && params.sessionId.length > 0 ? params.sessionId : null;
   const fromContext = typeof ctx.sessionId === "string" && ctx.sessionId.length > 0 ? ctx.sessionId : null;
   const sessionId = fromParams ?? fromContext;
-  if (!sessionId) throw new Error("Session not loaded.");
+  if (!sessionId) throw new PluginError("Session not loaded.");
   return sessionId;
 }
 async function sessionIsRunning(runtime2, sessionId) {
@@ -3106,10 +3303,10 @@ async function annotate(runtime2, ctx, params) {
   const sessionId = resolveSessionId(ctx, params);
   const trimmed = typeof params.text === "string" ? params.text.trim() : "";
   if (trimmed.length === 0 || Array.from(trimmed).length > 4e3) {
-    throw new Error("Annotation text must be 1\u20134000 characters.");
+    throw new PluginError("Annotation text must be 1\u20134000 characters.");
   }
   if (typeof params.id !== "string") {
-    throw new Error("Annotation id must be a string.");
+    throw new PluginError("Annotation id must be a string.");
   }
   const id = params.id;
   const target = normalizeTarget(params.target);
@@ -3119,7 +3316,7 @@ async function annotate(runtime2, ctx, params) {
     const prev = view.annotations.find((a) => a.id === id);
     if (prev) {
       if (prev.control != null || prev.text !== trimmed || !targetsEqual(prev.target, target)) {
-        throw new Error(
+        throw new PluginError(
           "An annotation identity cannot be reused for different content."
         );
       }
@@ -3134,7 +3331,7 @@ async function annotate(runtime2, ctx, params) {
       };
     }
     if (view.annotations.length >= MAX_ANNOTATIONS) {
-      throw new Error("Maximum annotations reached for this session.");
+      throw new PluginError("Maximum annotations reached for this session.");
     }
     let targetOk;
     if (target.kind === "report") {
@@ -3148,7 +3345,7 @@ async function annotate(runtime2, ctx, params) {
         )
       );
     }
-    if (!targetOk) throw new Error("Unknown available Timeline target.");
+    if (!targetOk) throw new PluginError("Unknown available Timeline target.");
     const ann = {
       id,
       target,
@@ -3179,13 +3376,13 @@ async function controlTask(runtime2, ctx, params) {
   const sessionId = resolveSessionId(ctx, params);
   const action = params.action;
   if (action !== "pause" && action !== "resume") {
-    throw new Error('action must be "pause" or "resume".');
+    throw new PluginError('action must be "pause" or "resume".');
   }
   if (typeof params.treeId !== "string") {
-    throw new Error("treeId must be a string.");
+    throw new PluginError("treeId must be a string.");
   }
   if (params.taskId !== void 0 && params.taskId !== null && typeof params.taskId !== "string") {
-    throw new Error("taskId must be a string.");
+    throw new PluginError("taskId must be a string.");
   }
   const target = params.taskId != null ? { kind: "task", tree: params.treeId, task: params.taskId } : { kind: "tree", tree: params.treeId };
   const text = controlText(action);
@@ -3194,12 +3391,12 @@ async function controlTask(runtime2, ctx, params) {
     const now = Date.now();
     const curView = state.view;
     if (pendingControlExists(curView.annotations, target, curView.trees, now)) {
-      throw new Error(
+      throw new PluginError(
         "A control request for this scope is already awaiting confirmation."
       );
     }
     if (curView.annotations.length >= MAX_ANNOTATIONS) {
-      throw new Error("Maximum annotations reached for this session.");
+      throw new PluginError("Maximum annotations reached for this session.");
     }
     const ann = {
       id: newId("note", null),
@@ -3247,10 +3444,10 @@ async function markDelivery(runtime2, ctx, params) {
   const sessionId = resolveSessionId(ctx, params);
   const delivery = params.delivery;
   if (!["sending", "accepted", "unknown"].includes(delivery)) {
-    throw new Error('delivery must be "accepted" or "unknown".');
+    throw new PluginError('delivery must be "accepted" or "unknown".');
   }
   if (typeof params.id !== "string") {
-    throw new Error("id must be a string.");
+    throw new PluginError("id must be a string.");
   }
   return runtime2.withSessionLock(sessionId, async () => {
     const state = await runtime2.ensureState(sessionId);
@@ -3267,12 +3464,12 @@ async function markDelivery(runtime2, ctx, params) {
 async function setPriority(runtime2, ctx, params) {
   const sessionId = resolveSessionId(ctx, params);
   if (typeof params.treeId !== "string" || typeof params.taskId !== "string") {
-    throw new Error("treeId and taskId must be strings.");
+    throw new PluginError("treeId and taskId must be strings.");
   }
   let priority = null;
   if (params.priority !== void 0 && params.priority !== null) {
     if (!["P0", "P1", "P2", "P3"].includes(params.priority)) {
-      throw new Error("priority must be P0, P1, P2, P3, or null.");
+      throw new PluginError("priority must be P0, P1, P2, P3, or null.");
     }
     priority = params.priority;
   }
@@ -3280,11 +3477,11 @@ async function setPriority(runtime2, ctx, params) {
     const state = await runtime2.ensureState(sessionId);
     const prevView = state.view;
     const prevTree = prevView.trees.find((t) => t.id === params.treeId);
-    if (!prevTree) throw new Error("Unknown Timeline tree.");
+    if (!prevTree) throw new PluginError("Unknown Timeline tree.");
     const prevTask = prevTree.tasks.find(
       (t) => t.id === params.taskId && t.status !== "retired"
     );
-    if (!prevTask) throw new Error("Unknown available Timeline task.");
+    if (!prevTask) throw new PluginError("Unknown available Timeline task.");
     if ((prevTask.priority ?? null) === priority) {
       return { view: state.view };
     }
@@ -3338,13 +3535,13 @@ async function importCheckpoint(runtime2, state, sessionId, callId, content, cop
     };
   }
   if (view.trees.length >= 30) {
-    throw new Error("At most 30 task trees.");
+    throw new PluginError("At most 30 task trees.");
   }
   const treeId = view.trees.some((t) => t.id === deterministicId) ? newId("tree", null) : deterministicId;
   const now = Date.now();
   const { tree, annotations } = restoreCheckpointFromString(content, treeId, now);
   if (view.annotations.length + annotations.length > MAX_ANNOTATIONS) {
-    throw new Error(
+    throw new PluginError(
       "Importing discussions would exceed the session annotation limit."
     );
   }
@@ -3367,12 +3564,12 @@ async function importCheckpoint(runtime2, state, sessionId, callId, content, cop
 async function importTree(runtime2, ctx, params) {
   const sessionId = resolveSessionId(ctx, params);
   if (await sessionIsRunning(runtime2, sessionId)) {
-    throw new Error(
+    throw new PluginError(
       "Wait for the current turn to finish, or stop it before importing a task tree."
     );
   }
   if (typeof params.content !== "string") {
-    throw new Error("Timeline checkpoint content must be a string.");
+    throw new PluginError("Timeline checkpoint content must be a string.");
   }
   const callId = typeof params.callId === "string" && params.callId.length > 0 ? params.callId : randomUUID();
   const copy = params.copy === true;
@@ -3393,12 +3590,12 @@ async function importTree(runtime2, ctx, params) {
 async function importFromPath(runtime2, ctx, params) {
   const sessionId = resolveSessionId(ctx, params);
   if (await sessionIsRunning(runtime2, sessionId)) {
-    throw new Error(
+    throw new PluginError(
       "Wait for the current turn to finish, or stop it before importing a task tree."
     );
   }
   if (typeof params.path !== "string" || params.path.trim().length === 0) {
-    throw new Error("path must be a non-empty string.");
+    throw new PluginError("path must be a non-empty string.");
   }
   let res;
   try {
@@ -3412,10 +3609,10 @@ async function importFromPath(runtime2, ctx, params) {
   }
   const content = res?.text;
   if (typeof content !== "string") {
-    throw new Error("Failed to read Timeline checkpoint file.");
+    throw new PluginError("Failed to read Timeline checkpoint file.");
   }
   if (Buffer.byteLength(content, "utf8") > CHECKPOINT_BYTES) {
-    throw new Error("Timeline checkpoint exceeds 2 MiB.");
+    throw new PluginError("Timeline checkpoint exceeds 2 MiB.");
   }
   const callId = randomUUID();
   const copy = params.copy === true;
@@ -3436,18 +3633,18 @@ async function importFromPath(runtime2, ctx, params) {
 async function removeTree(runtime2, ctx, params) {
   const sessionId = resolveSessionId(ctx, params);
   if (await sessionIsRunning(runtime2, sessionId)) {
-    throw new Error(
+    throw new PluginError(
       "Wait for the current turn to finish, or stop it before deleting a task tree."
     );
   }
   if (typeof params.treeId !== "string") {
-    throw new Error("treeId must be a string.");
+    throw new PluginError("treeId must be a string.");
   }
   const treeId = params.treeId;
   return runtime2.withSessionLock(sessionId, async () => {
     const state = await runtime2.ensureState(sessionId);
     const tree = state.view.trees.find((t) => t.id === treeId);
-    if (!tree) throw new Error("Unknown Timeline tree.");
+    if (!tree) throw new PluginError("Unknown Timeline tree.");
     const title = tree.title;
     await runtime2.appendEvents(sessionId, [
       { type: "timeline_remove", data: { treeId } }
@@ -3482,7 +3679,7 @@ async function getSettings(runtime2) {
 }
 async function saveSettings(runtime2, params) {
   const patch = hasOwn4(params, "settings") ? params.settings : params;
-  if (!isPlainObject2(patch)) throw new Error("settings must be an object.");
+  if (!isPlainObject2(patch)) throw new PluginError("settings must be an object.");
   const settings = await runtime2.saveSettings(patch);
   return { settings };
 }
@@ -4157,6 +4354,10 @@ async function beforeTurn(ctx) {
 }
 var toolHandler = (ctx) => handleTimelineTool(getRuntime(ctx), ctx);
 var handlers = {
+  deactivate() {
+    stopReports?.();
+    stopReports = null;
+  },
   commands: {},
   tools: {
     timeline_tree: toolHandler,
@@ -4181,15 +4382,4 @@ var handlers = {
     }
   }
 };
-var stopScheduler = () => {
-  if (stopReports) {
-    stopReports();
-    stopReports = null;
-  }
-};
-process.stdin.once("close", stopScheduler);
-process.once("exit", stopScheduler);
-runService(handlers).finally(() => {
-  stopScheduler();
-  process.stdin.removeListener("close", stopScheduler);
-});
+runService(handlers);

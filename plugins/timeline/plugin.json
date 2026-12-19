@@ -5,6 +5,12 @@
   "version": "2.0.0",
   "description": "PRAgent's built-in task trees, annotations, and progress reports as an SDK service plugin.",
   "runtime": "service",
+  "permissions": [
+    "session/info", "session/messages", "session/entries", "session/plugin-log",
+    "session/plugin-append", "session/enqueue", "sessions/loaded", "llm/complete",
+    "ui/publish", "settings/get", "settings/set", "workspace/read-text", "event/notify",
+    "session.sendPrompt", "shell.setMainView", "shell.toast"
+  ],
   "tools": [
     {
       "name": "timeline_tree",
