@@ -1,0 +1,28 @@
+{
+  "exclude": "(^|-)(embeddings?|rerank(er)?|whisper|tts|transcribe|audio|moderation|dall-e|live-translate)(-|$)|^gemma3:(1b|270m)(-|$)",
+  "image": [
+    "^(gpt-4(o|[.]1|[.]5|-turbo|-vision)|chatgpt-4o|gpt-[56]([.-]|$)|o1(-pro|-20|$)|o3(-pro|-20|$)|o4-mini|codex-mini)",
+    "^claude-((opus|sonnet|haiku|fable)-)?[345]([.-]|$)",
+    "^(gemini-(1[.-]5|[234][.-]|pro-vision|flash)|gemma-?3(-|[.])(4b|12b|27b|n)|gemma-?4|gemma3$)",
+    "^(glm-?[45]([.-][0-9]+)?v|glm-?5[.-](3-flash|4)|deepseek-(flash|v4[.-]1-(flash|fast)|vl|ocr)|kimi-(k2[.-][5-9]|k3|latest|for-coding|vl)|minimax-(vl|m[34]))",
+    "^(qwen-?([23]([.-][0-9])?-)?(vl|omni)|qwen-?3[.-][5-9]|qwen-?4|qvq|doubao-(seed-[12]|1[.-][56]-vision)|seed-2[.-]|grok-(2-vision|4))",
+    "^(llava|llama-?4-|pixtral|mistral-(small-3[.-][12]|large-[34]|medium-3)|internvl|minicpm-?v|moondream|idefics|paligemma|cogvlm|nova-(lite|pro|premier)|amazon[.]nova-(lite|pro|premier))",
+    "(^|[-_.])(vision|vl|vlm|multimodal)([-_.]|$)"
+  ],
+  "reasoning": [
+    { "pattern": "(^|-)(non-reasoning|non-thinking|nothink|no-thinking|instruct)(-|$)|^gpt-5([.][0-9]+)?-chat|^qwen-?3-coder", "levels": [] },
+    { "pattern": "^(gpt-5[.-][6-9]|gpt-6|claude-.*(4[.-][78]|5[.-]5)|claude-(opus|sonnet|haiku|fable)-5|minimax-(m3[.]1|m4))", "levels": ["low", "medium", "high", "xhigh", "max"] },
+    { "pattern": "^gpt-5[.-][2-5]-pro", "levels": ["medium", "high", "xhigh"] },
+    { "pattern": "^(gpt-5[.-]([2-5]|1-codex-max)|gemini-4-(hydrogen|neon))", "levels": ["low", "medium", "high", "xhigh"] },
+    { "pattern": "^gpt-5-pro", "levels": ["high"] },
+    { "pattern": "^(gpt-5([.-]1|-codex)|gpt-oss|o[134](-|$)|codex-mini)", "levels": ["low", "medium", "high"] },
+    { "pattern": "^gpt-5(-|$)", "levels": ["minimal", "low", "medium", "high"] },
+    { "pattern": "^claude-.*4[.-]6", "levels": ["low", "medium", "high", "max"] },
+    { "pattern": "^claude-((opus|sonnet|haiku)-)?(3[.-]7|4)", "levels": ["low", "medium", "high"] },
+    { "pattern": "^(gemini-3-pro|grok-(3-mini|4|code))", "levels": ["low", "high"] },
+    { "pattern": "^gemini-3([.-][0-6])?-flash", "levels": ["minimal", "low", "medium", "high"] },
+    { "pattern": "^glm-?5[.-]2", "levels": ["high", "max"] },
+    { "pattern": "^(glm-?5[.-][34]|deepseek-(v4|flash)|kimi-k3)", "levels": ["low", "high", "max"] },
+    { "pattern": "^(glm-?(z1|4[.-][5-9]|5)|gemini-(2[.-](5|0-flash-thinking)|[34])|gemma-?4|deepseek-(reasoner|r1|v3[.-][12])|qwq|qvq|qwen-?[34]|kimi-(k1|k2[.-][5-9]|latest|for-coding)|minimax-m[1-4]|doubao-seed-[12]|seed-2[.-]|magistral)|(^|[-_.])(r1|reasoner|reasoning|thinking)([-_.]|$)", "levels": ["low", "medium", "high"] }
+  ]
+}

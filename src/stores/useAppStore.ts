@@ -90,6 +90,7 @@ interface AppStoreState {
   lastModelId?: string;
   lastThinkingLevel?: ThinkingLevel;
   autoCheckUpdates: boolean;
+  autoUpdateFingerprintReference: boolean;
   enableContextMenu: boolean;
   systemNotifications: boolean;
   experience: ExperiencePrefs;
@@ -144,12 +145,13 @@ interface AppStoreState {
   pinSession: (sessionId: string, pinned: boolean) => void;
   archiveSession: (sessionId: string) => void;
   unarchiveSession: (sessionId: string) => void;
-  removeArchivedSession: (sessionId: string) => void;
+  removeArchivedSessions: (sessionIds: ReadonlySet<string>) => void;
   renameWorkspace: (wsKey: string, label: string) => void;
   setWorkspaceOrder: (order: string[]) => void;
   removeWorkspace: (wsKey: string) => void;
   setLastModelChoice: (provider?: string, modelId?: string, thinkingLevel?: ThinkingLevel) => void;
   setAutoCheckUpdates: (enabled: boolean) => void;
+  setAutoUpdateFingerprintReference: (enabled: boolean) => void;
   setEnableContextMenu: (enabled: boolean) => void;
   setSystemNotifications: (enabled: boolean) => void;
   persistPrefs: () => void;
@@ -409,6 +411,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   lastModelId: undefined,
   lastThinkingLevel: undefined,
   autoCheckUpdates: true,
+  autoUpdateFingerprintReference: true,
   enableContextMenu: false,
   systemNotifications: true,
   experience: (() => {
@@ -472,6 +475,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       lastModelId: prefs.lastModelId || undefined,
       lastThinkingLevel,
       autoCheckUpdates: prefs.autoCheckUpdates ?? true,
+      autoUpdateFingerprintReference: prefs.autoUpdateFingerprintReference ?? true,
       enableContextMenu: prefs.enableContextMenu ?? false,
       systemNotifications: prefs.systemNotifications ?? true,
     });
@@ -810,15 +814,12 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   },
 
   unarchiveSession(sessionId) {
-    set((s) => ({
-      archivedSessionIds: s.archivedSessionIds.filter((id) => id !== sessionId),
-    }));
-    get().persistPrefs();
+    get().removeArchivedSessions(new Set([sessionId]));
   },
 
-  removeArchivedSession(sessionId) {
+  removeArchivedSessions(sessionIds) {
     set((s) => ({
-      archivedSessionIds: s.archivedSessionIds.filter((id) => id !== sessionId),
+      archivedSessionIds: s.archivedSessionIds.filter((id) => !sessionIds.has(id)),
     }));
     get().persistPrefs();
   },
@@ -885,6 +886,11 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     get().persistPrefs();
   },
 
+  setAutoUpdateFingerprintReference(enabled) {
+    set({ autoUpdateFingerprintReference: enabled });
+    get().persistPrefs();
+  },
+
   setEnableContextMenu(enabled) {
     set({ enableContextMenu: enabled });
     get().persistPrefs();
@@ -925,6 +931,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       lastModelId: s.lastModelId,
       lastThinkingLevel: s.lastThinkingLevel,
       autoCheckUpdates: s.autoCheckUpdates,
+      autoUpdateFingerprintReference: s.autoUpdateFingerprintReference,
       enableContextMenu: s.enableContextMenu,
       systemNotifications: s.systemNotifications,
     };

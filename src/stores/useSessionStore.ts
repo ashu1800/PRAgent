@@ -212,7 +212,9 @@ interface SessionStoreState {
     worktreeRevision?: string,
   ) => Promise<SessionLoadedState | null>;
   openSession: (sessionPath: string) => Promise<SessionLoadedState | null>;
-  deleteSession: (sessionPath: string) => Promise<void>;
+  deletingArchived: SessionSummary[];
+  deleteArchivedSessions: (sessions: SessionSummary[]) => Promise<{ deleted: number; failures: string[] }>;
+  deleteSession: (sessionPath: string, options?: { sessionId: string; refresh: boolean }) => Promise<void>;
   renameSession: (name: string) => Promise<void>;
   setModel: (provider: string, modelId: string) => Promise<void>;
   setThinkingLevel: (level: ThinkingLevel) => Promise<void>;
@@ -493,6 +495,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     update: (updater) => set((state) => updater(state)),
   }),
   sessions: [],
+  deletingArchived: [],
   current: null,
   runStates: {},
   unreadCounts: {},
@@ -708,10 +711,35 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     return loaded;
   },
 
-  async deleteSession(sessionPath) {
-    // Resolve the id before the await; the session list is reloaded afterwards.
+  async deleteArchivedSessions(sessions) {
+    const deleted = new Set<string>();
+    const failures: string[] = [];
+    set({ deletingArchived: sessions });
+    try {
+      // 复用单条删除的运行中保护和草稿等清理逻辑，整批只刷新一次侧栏。
+      for (const { sessionId, sessionPath } of sessions) {
+        if (!useAppStore.getState().archivedSessionIds.includes(sessionId)) continue;
+        try {
+          await get().deleteSession(sessionPath, { sessionId, refresh: false });
+          deleted.add(sessionId);
+        } catch (err) {
+          failures.push(err instanceof Error ? err.message : String(err));
+        }
+      }
+      if (deleted.size) {
+        await get().loadSessionList();
+        useAppStore.getState().removeArchivedSessions(deleted);
+      }
+      return { deleted: deleted.size, failures };
+    } finally {
+      set({ deletingArchived: [] });
+    }
+  },
+
+  async deleteSession(sessionPath, options) {
+    // 归档页可直接传入侧栏最近 200 条之外的会话 ID。
     const before = get();
-    const sid =
+    const sid = options?.sessionId ??
       before.sessions.find((s) => s.sessionPath === sessionPath)?.sessionId ??
       (before.current?.sessionPath === sessionPath ? before.current.sessionId : undefined);
     await api.sessionDelete(sessionPath);
@@ -782,7 +810,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     if (isCurrent && cur?.worktree) {
       void useWorkspaceStore.getState().setCwd(cur.worktree.projectCwd);
     }
-    await get().loadSessionList();
+    if (options?.refresh !== false) await get().loadSessionList();
   },
 
   async renameSession(name) {

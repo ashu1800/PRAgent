@@ -18,6 +18,7 @@ import type {
   McpServerConfig,
   McpState,
   McpToolExposure,
+  ModelFingerprint,
   QueuedInput,
   PurgeOverview,
   PurgeSettingsPatch,
@@ -66,6 +67,9 @@ interface MockProbe {
   updateInstalledVersion?: string;
   downloadFailureVersion?: string;
   failAuthSaveOnce?: boolean;
+  fingerprintOutcome?: ModelFingerprint["grade"] | "error" | "retryExhausted";
+  fingerprintVersion?: string;
+  referenceOutcome?: "updated" | "failed";
   externalGitDiff?: GitWorkspaceDiff;
   openedInIde?: { path: string; ideId: string };
   openedFile?: { action: "browser" | "default" | "reveal"; path: string };
@@ -1350,6 +1354,7 @@ export function installMockIpc() {
   }
   const mockJobSummary = ({ output: _output, outputTruncated: _truncated, error: _error, ...summary }: BashJobSnapshot) => summary;
   const addedSessions = new Map<string, SessionLoadedState>();
+  const deletedSessionPaths = new Set<string>();
   const otherSessions = new Map<string, SessionLoadedState>();
   const loadedSession = (id: string) => id === session.sessionId
     ? session
@@ -1535,7 +1540,17 @@ export function installMockIpc() {
   });
 
   let mockConfig = buildConfig(theme);
+  let reference = {
+    builtAt: "2026-12-18T17:45:14.810Z", modelCount: 84, checkedAt: Date.now() - 86_400_000, failed: false,
+  };
   const mockParams = new URLSearchParams(window.location.search);
+  if (mockParams.has("fingerprintModels")) {
+    const provider = mockConfig.resolvedProviders[0];
+    for (const id of ["deepseek-flash", "deepseek-v4.1-flash"]) {
+      provider.models.push({ ...provider.models[0], id, name: id });
+      mockConfig.modelsConfig.providers[provider.id].models.push({ id, name: id, reasoning: true });
+    }
+  }
   if (mockParams.has("computerUseModels")) {
     const mockProvider = mockConfig.resolvedProviders[0];
     const providerConfig = mockConfig.modelsConfig.providers[mockProvider.id];
@@ -1761,6 +1776,59 @@ export function installMockIpc() {
         case "tray_hide_menu":
         case "tray_quit_app":
           return null;
+        case "fingerprint_reference": {
+          if (p.action === "status") return reference;
+          probe.calls.push(`reference:${p.action}`);
+          return sleep(100).then(() => {
+            reference = { ...reference, checkedAt: Date.now(), failed: probe.referenceOutcome === "failed" };
+            if (probe.referenceOutcome === "updated") {
+              reference.builtAt = "2026-12-20T01:00:00.000Z";
+              reference.modelCount = 85;
+            }
+            return reference;
+          });
+        }
+        case "test_model_fingerprint": {
+          const progress = channelSender(p.onProgress as ChannelRef);
+          return (async () => {
+            const grade = probe.fingerprintOutcome === undefined ? "full" : probe.fingerprintOutcome;
+            for (let completed = 0; completed < 3; completed++) {
+              progress.send({ completed, retries: [null, null, null] });
+              await sleep(150);
+            }
+            if (grade === "retryExhausted") {
+              for (const [attempt, seconds] of [[1, 2], [2, 5]]) {
+                for (const waitSeconds of [seconds, 0]) {
+                  progress.send({ completed: 2, retries: [null, null, { attempt, waitSeconds }] });
+                  await sleep(650);
+                }
+              }
+              progress.end();
+              throw new Error("retryExhausted");
+            }
+            if (grade === "error") {
+              progress.end();
+              throw new Error("provider");
+            }
+            progress.send({ completed: 3, retries: [null, null, null] });
+            await sleep(150);
+            progress.end();
+            const badgeVersion = grade === "full" ? probe.fingerprintVersion ?? null : null;
+            const result: ModelFingerprint = {
+              provider: p.provider, modelId: p.modelId, grade, badgeVersion,
+              matchKind: grade === null ? null : grade !== "full" ? "crossFamily"
+                : !badgeVersion ? "exact" : p.modelId === "deepseek-flash" ? "alias" : "snapshot",
+              closest: badgeVersion ? `deepseek-v4.1-flash-${badgeVersion}` : grade === "full" ? p.modelId : "gpt-5.4",
+              confidence: 0.91,
+              targetRank: grade === null ? null : grade === "full" ? 1 : grade === "partial" ? 2 : 4,
+              testedAt: Date.now(), referenceVersion: reference.builtAt,
+            };
+            mockConfig.modelFingerprints = [result, ...(mockConfig.modelFingerprints ?? []).filter(
+              (r) => r.provider !== result.provider || r.modelId !== result.modelId
+            )];
+            return result;
+          })();
+        }
         case "config_fetch_models":
           // Deliberately mixed limits: imported models without provider limits must fall back
           // to the 500K / 128K defaults the settings UI promises.
@@ -2318,7 +2386,8 @@ export function installMockIpc() {
           // `?sessions=many` seeds a long workspace so the sidebar's 5-session preview fold
           // and its "show the rest" affordance can be exercised.
           const manySessions = bulkSessionSummaries();
-          return [...Array.from(addedSessions.values(), (item) => {
+          const ids = Array.isArray(p.sessionIds) ? new Set(p.sessionIds) : null;
+          const summaries = [...Array.from(addedSessions.values(), (item) => {
             const extraEntries = appendedEntries.get(item.sessionId) ?? [];
             const allEntries = [...item.linearEntries, ...extraEntries];
             let firstUserText = "";
@@ -2338,6 +2407,9 @@ export function installMockIpc() {
               hasUserMessage: allEntries.some((entry) => entry.kind === "message" && entry.message.role === "user"),
             };
           }), ...(scenario === "empty" ? [] : buildSessionList(scenario)), ...manySessions];
+          return summaries
+            .filter((item) => !deletedSessionPaths.has(item.sessionPath) && (!ids || ids.has(item.sessionId)))
+            .slice(0, Number(p.limit ?? 100));
         }
         case "session_search": {
           const query = String(p.query ?? "").trim().toLowerCase();
@@ -2594,7 +2666,9 @@ export function installMockIpc() {
           return null;
         case "session_rename":
         case "session_rename_by_path":
+          return null;
         case "session_delete":
+          deletedSessionPaths.add(String(p.sessionPath));
           return null;
         case "subagent_list_tree": {
           const running = new URLSearchParams(window.location.search).get("subagents") === "running";

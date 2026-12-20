@@ -37,12 +37,17 @@ test("fetched models wait for an explicit selection instead of filling the confi
   await providerDialog.getByRole("button", { name: "Mock Defaults" }).click();
   await expect(providerDialog.getByLabel("上下文窗口")).toHaveValue("500K");
   await expect(providerDialog.getByLabel("最大输出 token 数")).toHaveValue("128K");
+  await expect(providerDialog.getByRole("checkbox", { name: "图片", exact: true })).not.toBeChecked();
+  await expect(providerDialog.getByRole("switch", { name: "推理等级" })).not.toBeChecked();
   await providerDialog.getByRole("button", { name: "Mock Defaults" }).click();
 
   // Catalog-provided limits are preserved.
   await providerDialog.getByRole("button", { name: "Mock Sonnet" }).click();
   await expect(providerDialog.getByLabel("上下文窗口")).toHaveValue("200K");
   await expect(providerDialog.getByLabel("最大输出 token 数")).toHaveValue("32K");
+  await expect(providerDialog.getByRole("checkbox", { name: "图片", exact: true })).toBeChecked();
+  await expect(providerDialog.getByRole("switch", { name: "推理等级" })).toBeChecked();
+  await expect(providerDialog.getByRole("combobox", { name: "档位 1" })).toHaveAttribute("data-value", "low");
   await providerDialog.getByRole("button", { name: "Mock Sonnet" }).click();
 
   // A second fetch only offers what is still missing and marks imported models.

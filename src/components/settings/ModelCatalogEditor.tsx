@@ -15,11 +15,8 @@ import { Select } from "@/components/ui/Select";
 import { isWindowsDesktop } from "@/lib/computerTool";
 import { ReasoningLevelsEditor } from "./ReasoningLevelsEditor";
 import { ModelImportDialog } from "./ModelImportDialog";
-import {
-  defaultReasoningLevelsForModel,
-  inferModelReasoningProfile,
-  sameReasoningLevels,
-} from "@/lib/modelPresets";
+import { defaultReasoningLevelsForModel, inferModelCapabilities } from "@/lib/modelCapabilities";
+import { sameReasoningLevels } from "@/lib/modelPresets";
 import type { ApiProtocol, ModelDefinition } from "@/types/ipc";
 
 interface ModelCatalogEditorProps {
@@ -94,7 +91,8 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
   // back to a WeakMap so they keep their original behaviour.
   const uidMapRef = useRef<WeakMap<object, string>>(new WeakMap());
   const uidCounterRef = useRef(0);
-  const autoReasoningUidsRef = useRef<Set<string>>(new Set());
+  // 仅跟踪本次新增的行。手工调整输入类型和推理档位各自独立生效。
+  const autoFieldsRef = useRef(new Map<string, { input: boolean; reasoning: boolean }>());
   const latestModelsRef = useRef(models);
   latestModelsRef.current = models;
   const mountedRef = useRef(true);
@@ -135,33 +133,25 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
   const updateModelAt = (idx: number, patch: Partial<ModelDefinition>) => {
     const current = models[idx];
     if (!current) return;
-    const uid = getUid(current);
-    const hasExplicitReasoningEdit =
-      patch.reasoning !== undefined || patch.reasoningLevels !== undefined;
-
-    if (hasExplicitReasoningEdit) {
-      autoReasoningUidsRef.current.delete(uid);
-    }
-
-    const isAutoEligible =
-      autoReasoningUidsRef.current.has(uid) ||
-      (!current.id.trim() && !current.reasoning && !(current.reasoningLevels?.length));
-
-    let effectivePatch = patch;
-    if (patch.id !== undefined && !hasExplicitReasoningEdit && isAutoEligible) {
-      const inferred = inferModelReasoningProfile(patch.id);
-      effectivePatch = {
-        ...patch,
-        reasoning: inferred.reasoning,
-        reasoningLevels: inferred.reasoningLevels,
-      };
-      autoReasoningUidsRef.current.add(uid);
+    const auto = autoFieldsRef.current.get(getUid(current));
+    const effectivePatch = { ...patch };
+    if (auto) {
+      if (patch.input !== undefined) auto.input = false;
+      if (patch.reasoning !== undefined || patch.reasoningLevels !== undefined) auto.reasoning = false;
+      if (patch.id !== undefined) {
+        const inferred = inferModelCapabilities(patch.id);
+        if (auto.input) effectivePatch.input = inferred.input;
+        if (auto.reasoning) {
+          effectivePatch.reasoning = inferred.reasoning;
+          effectivePatch.reasoningLevels = inferred.reasoningLevels;
+        }
+      }
     }
 
     // 更换模型或关闭图片输入后，不能沿用上一个模型的动作协议。
     if ((patch.id !== undefined && patch.id.trim() !== current.id.trim()) ||
-        (patch.input && !patch.input.includes("image"))) {
-      effectivePatch = { ...effectivePatch, desktopProfile: undefined };
+        (effectivePatch.input && !effectivePatch.input.includes("image"))) {
+      effectivePatch.desktopProfile = undefined;
     }
     const next = models.map((m, i) => (i === idx ? cloneWithUid(m, effectivePatch) : m));
     onChange(next);
@@ -170,7 +160,7 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
   const removeModelAt = (idx: number, rowUid: string) => {
     const target = models[idx];
     if (target) {
-      autoReasoningUidsRef.current.delete(getUid(target));
+      autoFieldsRef.current.delete(getUid(target));
       setExpandedIds((prev) => {
         if (!(rowUid in prev)) return prev;
         const copy = { ...prev };
@@ -202,7 +192,7 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
       reasoningLevels: [],
     };
     const uid = getUid(created);
-    autoReasoningUidsRef.current.add(uid);
+    autoFieldsRef.current.set(uid, { input: true, reasoning: true });
     onChange([...models, created]);
     setExpandedIds((prev) => ({ ...prev, [uid]: true }));
   };
@@ -242,24 +232,16 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
     let added = 0;
     for (const fm of picked) {
       if (byId.has(fm.id)) continue;
-      const inferred = inferModelReasoningProfile(fm.id);
-      const fetchedLevels = fm.reasoningLevels ?? [];
-      const reasoning = fetchedLevels.length > 0 ? true : fm.reasoning || inferred.reasoning;
-      const reasoningLevels = !reasoning
-        ? []
-        : fetchedLevels.length > 0
-          ? fetchedLevels
-          : inferred.reasoningLevels.length > 0
-            ? inferred.reasoningLevels
-            : defaultReasoningLevelsForModel(fm.id, protocol);
+      // 目录已按服务商声明和模型 ID 补齐能力，不能再用预设覆盖显式的 false。
       merged.push({
         ...fm,
         name: fm.name || fm.id,
         contextWindow: fm.contextWindow || DEFAULT_CONTEXT_WINDOW,
         maxTokens: fm.maxTokens || DEFAULT_MAX_TOKENS,
-        input: fm.input || ["text"],
-        reasoning,
-        reasoningLevels,
+        input: fm.input ?? inferModelCapabilities(fm.id).input,
+        reasoningLevels: fm.reasoning && !fm.reasoningLevels?.length
+          ? defaultReasoningLevelsForModel(fm.id, protocol)
+          : fm.reasoningLevels,
       });
       byId.add(fm.id);
       added++;
@@ -624,7 +606,7 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
 
                     {/* Reasoning Toggle & Level Mappings */}
                     {(() => {
-                      const inferredProfile = inferModelReasoningProfile(m.id);
+                      const inferredProfile = inferModelCapabilities(m.id);
                       const canAutoFillLevels =
                         inferredProfile.matched &&
                         (m.reasoning !== inferredProfile.reasoning ||

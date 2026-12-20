@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -69,9 +70,18 @@ fn build_loaded_with_queue(
 pub async fn session_list(
     cwd: Option<String>,
     limit: Option<usize>,
+    session_ids: Option<HashSet<String>>,
 ) -> AppResult<Vec<SessionSummary>> {
     let cwd_pb = cwd.filter(|s| !s.trim().is_empty()).map(PathBuf::from);
-    list_sessions(cwd_pb.as_deref(), limit.unwrap_or(100))
+    let limit = limit.unwrap_or(100);
+    let Some(ids) = session_ids else {
+        return list_sessions(cwd_pb.as_deref(), limit);
+    };
+    // 归档可能早于侧栏最近的会话，按 ID 选出摘要后再截取条数。
+    let mut sessions = list_sessions(cwd_pb.as_deref(), usize::MAX)?;
+    sessions.retain(|session| ids.contains(&session.session_id));
+    sessions.truncate(limit);
+    Ok(sessions)
 }
 
 #[tauri::command]

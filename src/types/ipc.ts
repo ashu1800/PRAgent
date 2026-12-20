@@ -630,6 +630,31 @@ export interface McpState {
   servers: McpServerStatus[];
 }
 
+export interface FingerprintProgress {
+  completed: number;
+  retries: Array<{ attempt: number; waitSeconds: number } | null>;
+}
+
+export interface FingerprintReference {
+  builtAt: string | null;
+  modelCount: number;
+  checkedAt: number | null;
+  failed: boolean;
+}
+
+export interface ModelFingerprint {
+  provider: string;
+  modelId: string;
+  grade: "full" | "partial" | "degraded" | null;
+  matchKind: "exact" | "snapshot" | "alias" | "differentSnapshot" | "sameFamily" | "crossFamily" | null;
+  badgeVersion: string | null;
+  closest: string;
+  confidence: number | null;
+  targetRank: number | null;
+  testedAt: number;
+  referenceVersion: string | null;
+}
+
 export interface ResolvedModel {
   id: string;
   name: string;
@@ -690,6 +715,7 @@ export interface UiPreferences {
   lastModelId?: string;
   lastThinkingLevel?: ThinkingLevel;
   autoCheckUpdates?: boolean;
+  autoUpdateFingerprintReference?: boolean;
   enableContextMenu?: boolean;
   systemNotifications?: boolean;
 }
@@ -710,6 +736,7 @@ export interface ConfigBundle {
   effectiveSettings: PiSettings;
   modelsConfig: ModelsConfig;
   resolvedProviders: ResolvedProvider[];
+  modelFingerprints?: ModelFingerprint[];
   authStatuses: AuthStatusEntry[];
   webSearchStatuses?: AuthStatusEntry[];
   uiPrefs: UiPreferences;

@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Pencil, Plus, Trash2 } from "lucide-react";
+import { Fingerprint, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
@@ -10,6 +11,7 @@ import { ProviderIcon } from "@/components/ui/ProviderIcon";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { AddProviderDialog } from "./AddProviderDialog";
 import { EditProviderDialog } from "./EditProviderDialog";
+import { SettingsGroup } from "./SettingsGroup";
 import { SettingsPageHeader } from "./SettingsPageHeader";
 import { DEFAULT_PROVIDER_PROTOCOL, PROTOCOL_OPTIONS, generateProviderId, getProviderDisplayName } from "./providerConfig";
 import type { AuthStatusEntry, ProviderConfig } from "@/types/ipc";
@@ -195,6 +197,8 @@ export function ModelsSettings() {
         {t("models.addCustomProvider")}
       </button>
 
+      <FingerprintReferenceSettings />
+
       {dialog?.kind === "add" && (
         <AddProviderDialog
           configReady={Boolean(bundle)}
@@ -218,6 +222,56 @@ export function ModelsSettings() {
         />
       )}
     </div>
+  );
+}
+
+function FingerprintReferenceSettings() {
+  const { t, locale } = useI18n();
+  const reference = useConfigStore((s) => s.fingerprintReference);
+  const checking = useConfigStore((s) => s.checkingReference);
+  const check = useConfigStore((s) => s.checkReference);
+  const automatic = useAppStore((s) => s.autoUpdateFingerprintReference);
+  const setAutomatic = useAppStore((s) => s.setAutoUpdateFingerprintReference);
+  const recent = reference?.checkedAt && Date.now() - reference.checkedAt < 86_400_000;
+  const status = checking ? t("settings.updates.checking")
+    : reference?.failed ? t(reference.builtAt ? "fingerprint.keptLocal" : "fingerprint.syncFailed")
+    : !reference?.builtAt ? t("fingerprint.notInstalled")
+    : t(recent ? "settings.updates.upToDate" : "fingerprint.installed");
+
+  return (
+    <SettingsGroup title={t("fingerprint.library")}>
+      <div className="pragent-setting-row">
+        <div className="space-y-1 text-xs text-tx-secondary">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="inline-flex items-center gap-1.5 text-[13px] font-medium text-tx-primary">
+              <Fingerprint size={16} aria-hidden="true" /> Dubias
+            </span>
+            {reference?.builtAt && <span>{t("models.metaCount", { count: reference.modelCount })}</span>}
+            <span role="status" className={reference?.failed && !checking ? "text-warning" : "text-accent-ink"}>{status}</span>
+          </div>
+          <div className="flex flex-wrap gap-x-4 gap-y-1 tabular-nums">
+            <span>{t("fingerprint.version")} · {reference?.builtAt?.slice(0, 10) ?? "—"}</span>
+            <span>{t("fingerprint.lastChecked")} · {reference?.checkedAt ? new Date(reference.checkedAt).toLocaleString(locale) : "—"}</span>
+          </div>
+        </div>
+        <button
+          type="button"
+          disabled={checking}
+          onClick={() => void check("manual")}
+          className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-bd-subtle bg-surface px-3 py-2 text-xs font-medium text-tx-primary hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-wait disabled:opacity-60"
+        >
+          <RefreshCw size={14} aria-hidden="true" className={checking ? "motion-safe:animate-spin" : ""} />
+          {t("fingerprint.check")}
+        </button>
+      </div>
+      <div className="pragent-setting-row">
+        <div>
+          <p className="text-[13px] font-medium text-tx-primary">{t("fingerprint.autoUpdate")}</p>
+          <p className="mt-1 text-xs text-tx-secondary">{t("fingerprint.autoHint")}</p>
+        </div>
+        <ToggleSwitch checked={automatic} onChange={setAutomatic} ariaLabel={t("fingerprint.autoUpdate")} />
+      </div>
+    </SettingsGroup>
   );
 }
 

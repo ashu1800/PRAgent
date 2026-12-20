@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -11,7 +12,7 @@ import {
   Plus,
   RefreshCw,
   Search,
-  Sparkles,
+  SearchX,
   Trash2,
   X,
 } from "lucide-react";
@@ -50,6 +51,21 @@ const EMPTY_DRAFT: SkillDraft = {
   scope: "global",
 };
 
+// 命中长描述末尾时，从关键词附近开始预览，展开后仍展示完整原文。
+function skillDescription(text: string, query: string, expanded: boolean) {
+  if (!expanded && !query) return text.replace(/^>\s+/, "").replace(/\*\*([^*\n]+)\*\*/g, "$1");
+  const match = query ? text.toLowerCase().indexOf(query) : -1;
+  if (match < 0) return text;
+  const start = expanded ? 0 : Math.max(0, match - 18);
+  return (
+    <>
+      {start > 0 && "…"}{text.slice(start, match)}
+      <mark>{text.slice(match, match + query.length)}</mark>
+      {text.slice(match + query.length)}
+    </>
+  );
+}
+
 export const SkillsSettings: React.FC = () => {
   const { t } = useI18n();
   const cwd = useWorkspaceStore((s) => s.cwd);
@@ -64,6 +80,10 @@ export const SkillsSettings: React.FC = () => {
 
   const [search, setSearch] = useState("");
   const [scopeFilter, setScopeFilter] = useState<ScopeFilter>("all");
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const searchRef = useRef<HTMLInputElement>(null);
+  const editTrigger = useRef<HTMLButtonElement | null>(null);
+  const editorRef = useRef<HTMLFormElement>(null);
 
   // Add / Edit Skill Drawer
   const [formOpen, setFormOpen] = useState(false);
@@ -118,10 +138,24 @@ export const SkillsSettings: React.FC = () => {
   }, [loadSkills]);
 
   useEffect(() => {
-    if (!cwd && importScope === "project") {
+    if (!cwd) {
       setImportScope("global");
+      setScopeFilter((scope) => scope === "project" ? "all" : scope);
     }
-  }, [cwd, importScope]);
+  }, [cwd]);
+
+  // 编辑入口可能在长列表底部。保存刷新时按钮仍禁用，结束后再还焦。
+  useLayoutEffect(() => {
+    if (savingForm) return;
+    if (formOpen) {
+      editorRef.current?.closest(".pragent-settings-scroll")?.scrollTo({ top: 0 });
+      editorRef.current?.querySelector<HTMLElement>("input:enabled, textarea")?.focus();
+    } else if (editTrigger.current) {
+      const target = editTrigger.current.isConnected ? editTrigger.current : searchRef.current;
+      target?.focus();
+      editTrigger.current = null;
+    }
+  }, [formOpen, initialDraft, savingForm]);
 
   const isFormDirty =
     formOpen &&
@@ -144,9 +178,17 @@ export const SkillsSettings: React.FC = () => {
     return appConfirm({
       title: t("settings.discardTitle"),
       message: t("settings.discardMessage"),
+      confirmLabel: t("settings.discardConfirm"),
       destructive: true,
     });
   }, [isFormDirty, t]);
+
+  const closeForm = async () => {
+    if (await confirmDiscardForm()) {
+      setError(null);
+      setFormOpen(false);
+    }
+  };
 
   const scanExternalAgents = useCallback(async () => {
     const seq = ++scanSeq.current;
@@ -179,6 +221,7 @@ export const SkillsSettings: React.FC = () => {
   const openImportPanel = async () => {
     if (!(await confirmDiscardForm())) return;
     editSeq.current += 1;
+    editTrigger.current = null;
     setFormOpen(false);
     setImportOpen(true);
     setImportTab("agents");
@@ -187,9 +230,10 @@ export const SkillsSettings: React.FC = () => {
     void scanExternalAgents();
   };
 
-  const openCreateForm = async () => {
+  const openCreateForm = async (trigger: HTMLButtonElement) => {
     if (!(await confirmDiscardForm())) return;
     editSeq.current += 1;
+    editTrigger.current = trigger;
     const nextDraft: SkillDraft = {
       ...EMPTY_DRAFT,
       scope: "global",
@@ -203,7 +247,7 @@ export const SkillsSettings: React.FC = () => {
   };
 
   const editSeq = useRef(0);
-  const openEditForm = async (skill: SkillInfo) => {
+  const openEditForm = async (skill: SkillInfo, trigger: HTMLButtonElement) => {
     if (!(await confirmDiscardForm())) return;
     const seq = ++editSeq.current;
     setImportOpen(false);
@@ -221,6 +265,7 @@ export const SkillsSettings: React.FC = () => {
         scope: skill.source === "project" ? "project" : "global",
         originalLocation: doc.location,
       };
+      editTrigger.current = trigger;
       setInitialDraft(loadedDraft);
       setDraft(loadedDraft);
       setFormOpen(true);
@@ -275,7 +320,8 @@ export const SkillsSettings: React.FC = () => {
   const handleDelete = async (skill: SkillInfo) => {
     const ok = await appConfirm({
       title: t("skills.delete"),
-      message: t("skills.deleteConfirm", { name: skill.name }),
+      message: `${t("skills.deleteConfirm", { name: skill.name })}\n\n${skill.location}`,
+      confirmLabel: t("skills.delete"),
       destructive: true,
     });
     if (!ok) return;
@@ -314,14 +360,12 @@ export const SkillsSettings: React.FC = () => {
         errors: errorsText,
       })
     );
-    if (res.errors.length > 0) {
-      setError(res.errors[0]);
-    }
     await loadSkills();
     await syncStoresAfterMutation();
     if (importTab === "agents") {
       await scanExternalAgents();
     }
+    if (res.errors.length > 0) setError(res.errors[0]);
   };
 
   const handleImportExternalSelected = async () => {
@@ -384,18 +428,22 @@ export const SkillsSettings: React.FC = () => {
 
   const allSkills = overview?.skills ?? [];
   const enabledTotal = allSkills.filter((s) => s.enabled).length;
-  const filteredSkills = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return allSkills.filter((s) => {
-      if (scopeFilter !== "all" && s.source !== scopeFilter) return false;
-      if (!q) return true;
-      return (
-        s.name.toLowerCase().includes(q) ||
-        s.description.toLowerCase().includes(q) ||
-        s.location.toLowerCase().includes(q)
-      );
-    });
-  }, [allSkills, search, scopeFilter]);
+  const query = search.trim().toLowerCase();
+  const matches = useMemo(() => !query ? allSkills : allSkills.filter((skill) =>
+    `/skill:${skill.name}`.toLowerCase().includes(query) ||
+    skill.description.toLowerCase().includes(query) ||
+    skill.location.toLowerCase().includes(query)
+  ), [allSkills, query]);
+  const filteredSkills = scopeFilter === "all" ? matches : matches.filter((skill) => skill.source === scopeFilter);
+  const scopeCounts = {
+    all: matches.length,
+    global: matches.filter((skill) => skill.source === "global").length,
+    project: matches.filter((skill) => skill.source === "project").length,
+  };
+  const clearSearch = () => {
+    setSearch("");
+    searchRef.current?.focus();
+  };
 
   const nonEmptyExternalGroups = useMemo(
     () => externalGroups.filter((g) => g.skills.length > 0),
@@ -422,12 +470,12 @@ export const SkillsSettings: React.FC = () => {
   };
 
   return (
-    <div className="pragent-extension-page space-y-4 text-xs">
+    <div className="pragent-extension-page pragent-skills-page space-y-4">
       <SettingsPageHeader
         title={t("skills.title")}
         badge={
           allSkills.length > 0 ? (
-            <span className="pragent-extension-tag tabular-nums">
+            <span className="text-[13px] tabular-nums text-tx-secondary">
               {t("skills.enabledCount", { enabled: enabledTotal, total: allSkills.length })}
             </span>
           ) : undefined
@@ -438,27 +486,29 @@ export const SkillsSettings: React.FC = () => {
               <button
                 type="button"
                 onClick={() => void loadSkills()}
-                disabled={loading}
-                className="inline-flex items-center gap-1 rounded-lg bg-hover px-2.5 py-1.5 text-[11.5px] text-tx-secondary hover:bg-hover-solid hover:text-tx-primary disabled:opacity-50 cursor-pointer"
+                aria-label={t("skills.refresh")}
+                disabled={loading || !!busyKey || savingForm || importing}
+                className="pragent-dismiss disabled:opacity-50"
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-                <span>{t("skills.refresh")}</span>
+                <RefreshCw aria-hidden="true" className={loading ? "motion-safe:animate-spin" : ""} />
               </button>
             </Tooltip>
             <button
               type="button"
               onClick={openImportPanel}
-              className="inline-flex items-center gap-1 rounded-lg bg-hover px-2.5 py-1.5 text-[11.5px] font-medium text-tx-primary hover:bg-hover-solid cursor-pointer"
+              disabled={!!busyKey || savingForm || importing}
+              className="inline-flex items-center gap-1.5 border border-bd-subtle bg-elevated text-tx-primary hover:bg-hover disabled:opacity-50"
             >
-              <Download className="w-3.5 h-3.5 text-accent" />
+              <Download aria-hidden="true" />
               <span>{t("skills.import")}</span>
             </button>
             <button
               type="button"
-              onClick={openCreateForm}
-              className="pragent-btn-primary inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-[11.5px] font-medium cursor-pointer"
+              onClick={(e) => void openCreateForm(e.currentTarget)}
+              disabled={!!busyKey || savingForm || importing}
+              className="pragent-btn-primary inline-flex items-center gap-1.5"
             >
-              <Plus className="w-3.5 h-3.5" />
+              <Plus aria-hidden="true" />
               <span>{t("skills.add")}</span>
             </button>
           </>
@@ -496,58 +546,30 @@ export const SkillsSettings: React.FC = () => {
         </div>
       )}
 
-      {/* Search & Scope Filter */}
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="relative min-w-0 flex-auto basis-[210px]">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-tx-muted" />
-          <input
-            type="text"
-            aria-label={t("skills.searchPlaceholder")}
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder={t("skills.searchPlaceholder")}
-            className="pragent-input w-full pl-8 pr-3 py-1.5 text-[12px] text-tx-primary"
-          />
-        </div>
-        <div className="dsw-settings-segmented">
-          {(["all", "global", "project"] as const).map((scope) => {
-            const active = scopeFilter === scope;
-            const disabled = scope === "project" && !cwd;
-            return (
-              <button
-                key={scope}
-                type="button"
-                aria-pressed={active}
-                data-active={active || undefined}
-                disabled={disabled}
-                onClick={() => setScopeFilter(scope)}
-                className="dsw-settings-segment cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-              >
-                {t(`skills.filter.${scope}`)}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
       {/* Add / Edit Skill Form */}
       {formOpen && (
         <form
+          ref={editorRef}
           onSubmit={handleSaveForm}
+          onKeyDown={(event) => {
+            if (event.key === "Escape" && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+              event.preventDefault();
+              event.stopPropagation();
+              if (!savingForm) void closeForm();
+            }
+          }}
           className="pragent-extension-card pragent-extension-editor space-y-3"
         >
           <div className="flex items-center justify-between gap-2">
-            <h4 className="text-[13px] font-semibold text-tx-primary">
+            <h2 className="text-[14px] font-semibold text-tx-primary">
               {draft.originalLocation
                 ? t("skills.form.editTitle", { name: draft.name })
                 : t("skills.form.createTitle")}
-            </h4>
+            </h2>
             <button
               type="button"
-              onClick={async () => {
-                if (!(await confirmDiscardForm())) return;
-                setFormOpen(false);
-              }}
+              disabled={savingForm}
+              onClick={closeForm}
               aria-label={t("chat.dismiss")}
               className="pragent-dismiss"
             >
@@ -566,7 +588,7 @@ export const SkillsSettings: React.FC = () => {
                 onChange={(e) => setDraft((d) => ({ ...d, name: e.target.value }))}
                 placeholder={t("skills.form.namePlaceholder")}
                 disabled={Boolean(draft.originalLocation)}
-                className="w-full rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 font-mono text-[12px] text-tx-primary outline-none focus:border-accent disabled:opacity-60"
+                className="pragent-input w-full px-2.5 py-1.5 font-mono disabled:opacity-60"
               />
             </label>
 
@@ -598,12 +620,12 @@ export const SkillsSettings: React.FC = () => {
             <span className="block text-[11.5px] font-medium text-tx-secondary">
               {t("skills.form.description")}
             </span>
-            <input
-              type="text"
+            <textarea
+              rows={3}
               value={draft.description}
               onChange={(e) => setDraft((d) => ({ ...d, description: e.target.value }))}
               placeholder={t("skills.form.descriptionPlaceholder")}
-              className="w-full rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-[12px] text-tx-primary outline-none focus:border-accent"
+              className="pragent-input block w-full resize-y px-2.5 py-2"
             />
           </label>
 
@@ -616,17 +638,15 @@ export const SkillsSettings: React.FC = () => {
               value={draft.body}
               onChange={(e) => setDraft((d) => ({ ...d, body: e.target.value }))}
               placeholder={t("skills.form.bodyPlaceholder")}
-              className="w-full rounded-lg border border-bd-subtle bg-composer px-2.5 py-2 font-mono text-[12px] leading-relaxed text-tx-primary outline-none focus:border-accent resize-y"
+              className="pragent-input block w-full resize-y px-2.5 py-2 font-mono"
             />
           </label>
 
           <div className="flex flex-wrap items-center justify-end gap-2">
             <button
               type="button"
-              onClick={async () => {
-                if (!(await confirmDiscardForm())) return;
-                setFormOpen(false);
-              }}
+              disabled={savingForm}
+              onClick={closeForm}
               className="rounded-[var(--ui-radius-pill)] border border-bd-subtle px-3 py-1.5 text-[11.5px] text-tx-secondary hover:bg-hover cursor-pointer"
             >
               {t("skills.form.cancel")}
@@ -648,9 +668,9 @@ export const SkillsSettings: React.FC = () => {
         <div className="pragent-extension-card pragent-extension-editor space-y-3">
           <div className="flex items-start justify-between gap-2">
             <div>
-              <h4 className="text-[13px] font-semibold text-tx-primary">
+              <h2 className="text-[14px] font-semibold text-tx-primary">
                 {t("skills.importModal.title")}
-              </h4>
+              </h2>
               <p className="mt-0.5 text-[12px] text-tx-secondary">
                 {t("skills.importModal.desc")}
               </p>
@@ -869,7 +889,7 @@ export const SkillsSettings: React.FC = () => {
                   value={localImportPath}
                   onChange={(e) => setLocalImportPath(e.target.value)}
                   placeholder={t("skills.importModal.localPathPlaceholder")}
-                  className="min-w-0 flex-auto basis-[220px] rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 font-mono text-[12px] text-tx-primary outline-none focus:border-accent"
+                  className="pragent-input min-w-0 flex-auto basis-[220px] px-2.5 py-1.5 font-mono"
                 />
                 <button
                   type="button"
@@ -907,105 +927,160 @@ export const SkillsSettings: React.FC = () => {
         </div>
       )}
 
-      {/* Skills List */}
+      <div className="pragent-skill-filters">
+        <div className="pragent-search-field flex-1">
+          <Search aria-hidden="true" />
+          <input
+            ref={searchRef}
+            type="search"
+            className="[&::-webkit-search-cancel-button]:hidden"
+            aria-label={t("skills.searchPlaceholder")}
+            placeholder={t("skills.searchPlaceholder")}
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && search && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+                event.preventDefault();
+                event.stopPropagation();
+                clearSearch();
+              }
+            }}
+          />
+          {search && (
+            <button type="button" className="pragent-dismiss" aria-label={t("settings.clearSearch")} onClick={clearSearch}>
+              <X size={14} aria-hidden="true" />
+            </button>
+          )}
+        </div>
+        <div className="dsw-settings-segmented" role="group" aria-label={t("skills.filter.label")}>
+          {(["all", "global", "project"] as const).map((scope) => (
+            <button
+              key={scope}
+              type="button"
+              aria-pressed={scopeFilter === scope}
+              data-active={scopeFilter === scope || undefined}
+              disabled={scope === "project" && !cwd}
+              onClick={() => setScopeFilter(scope)}
+              className="dsw-settings-segment gap-1.5 disabled:opacity-50"
+            >
+              {t(`skills.filter.${scope}`)}
+              <span className="tabular-nums text-tx-secondary">{scopeCounts[scope]}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+
       {loading && !overview ? (
         <div role="status" aria-label={t("common.loading")} className="pragent-extension-empty">
-          <Loader2 className="w-4 h-4 animate-spin text-accent" />
+          <Loader2 className="size-4 motion-safe:animate-spin text-accent" />
         </div>
-      ) : allSkills.length === 0 ? (
-        <div className="pragent-extension-empty space-y-2">
-          <Sparkles className="mx-auto w-5 h-5 text-tx-tertiary" />
+      ) : !overview && error ? null : allSkills.length === 0 ? (
+        <div className="pragent-extension-empty gap-2">
+          <FileText size={22} aria-hidden="true" />
           <p>{t("skills.empty")}</p>
         </div>
       ) : filteredSkills.length === 0 ? (
-        <div role="status" className="pragent-extension-empty">
-          {t("skills.noMatch")}
+        <div className="pragent-extension-empty gap-2">
+          <SearchX size={22} aria-hidden="true" />
+          <p role="status" className="font-medium text-tx-primary">{t("skills.noMatch")}</p>
+          <button
+            type="button"
+            className="rounded-md px-2 text-accent-ink hover:bg-accent-subtle"
+            onClick={() => {
+              setScopeFilter("all");
+              clearSearch();
+            }}
+          >
+            {t("skills.filter.reset")}
+          </button>
         </div>
       ) : (
-        <div className="space-y-2">
-          {filteredSkills.map((skill) => {
-            const isToggling = busyKey === `toggle:${skill.location}`;
-            const isDeleting = busyKey === `delete:${skill.location}`;
+        <ul className="pragent-settings-panel pragent-skill-list divide-y divide-bd-divider" aria-label={t("skills.title")}>
+          {filteredSkills.map((skill, index) => {
+            const { name, location, enabled, source, warning } = skill;
+            const open = !!expanded[location];
+            const pathMatch = query && location.toLowerCase().includes(query) && !name.toLowerCase().includes(query);
+            const isEditing = busyKey === `edit:${location}`;
+            const isDeleting = busyKey === `delete:${location}`;
             return (
-              <div
-                key={`${skill.source}:${skill.location}`}
-                className="pragent-extension-card"
-                data-enabled={skill.enabled}
-              >
-                <div className="pragent-extension-row">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="font-mono text-[13px] font-semibold leading-5 text-tx-primary">
-                        /skill:{skill.name}
-                      </span>
-                      <span className="pragent-extension-tag">
-                        {skill.source === "project"
-                          ? t("skills.scope.project")
-                          : t("skills.scope.global")}
-                      </span>
-                      {!skill.enabled && (
-                        <span className="rounded-md bg-warning-bg px-1.5 text-[11.5px] leading-5 text-warning">
-                          {t("skills.status.disabled")}
-                        </span>
-                      )}
-                    </div>
-                    <p className="mt-1 text-[12px] leading-relaxed text-tx-secondary">
-                      {skill.description}
-                    </p>
-                    <div
-                      className="mt-1 font-mono text-[11.5px] leading-[17px] text-tx-secondary"
-                      title={skill.location}
-                    >
-                      {skill.location}
-                    </div>
-                  </div>
-
-                  <div className="pragent-extension-actions">
-                    <Tooltip content={t("skills.openFolder")}>
-                      <button
-                        type="button"
-                        onClick={() => void handleOpenFolder(skill.location)}
-                        className="rounded-md p-1.5 text-tx-tertiary hover:bg-hover hover:text-tx-primary cursor-pointer"
-                        aria-label={t("skills.openFolder")}
-                      >
-                        <FolderOpen className="w-3.5 h-3.5" />
-                      </button>
-                    </Tooltip>
-                    <Tooltip content={t("skills.edit")}>
-                      <button
-                        type="button"
-                        onClick={() => void openEditForm(skill)}
-                        className="rounded-md p-1.5 text-tx-tertiary hover:bg-hover hover:text-tx-primary cursor-pointer"
-                        aria-label={`${t("skills.edit")} ${skill.name}`}
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
-                    </Tooltip>
-                    <Tooltip content={t("skills.delete")} wrapperClassName="inline-flex">
-                      <button
-                        type="button"
-                        disabled={isDeleting}
-                        onClick={() => void handleDelete(skill)}
-                        className="rounded-md p-1.5 text-tx-tertiary hover:bg-danger-bg hover:text-danger disabled:opacity-40 cursor-pointer"
-                        aria-label={`${t("skills.delete")} ${skill.name}`}
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </Tooltip>
-                    <div className="pl-1">
-                      <ToggleSwitch
-                        checked={skill.enabled}
-                        disabled={isToggling}
-                        ariaLabel={skill.name}
-                        onChange={(checked) => void handleToggleEnabled(skill, checked)}
-                      />
-                    </div>
-                  </div>
+              <li key={location} className="pragent-skill-row" data-enabled={enabled} aria-labelledby={`skill-name-${index}`}>
+                <Tooltip content={t(open ? "skills.hideDetails" : "skills.showDetails")}>
+                  <button
+                    type="button"
+                    className="pragent-skill-name"
+                    aria-expanded={open}
+                    aria-controls={`skill-info-${index}`}
+                    onClick={() => setExpanded((prev) => ({ ...prev, [location]: !open }))}
+                  >
+                    <ChevronRight size={15} aria-hidden="true" />
+                    <span id={`skill-name-${index}`}><span className="font-normal text-tx-secondary">/skill:</span>{name}</span>
+                  </button>
+                </Tooltip>
+                <div className="pragent-skill-meta">
+                  <span className="pragent-skill-scope" data-scope={source}>
+                    {t(source === "project" ? "skills.scope.project" : "skills.scope.global")}
+                  </span>
+                  {!enabled && <span>{t("skills.status.disabled")}</span>}
+                  {warning && (
+                    <span className="inline-flex items-center gap-1 text-warning">
+                      <AlertTriangle size={13} aria-hidden="true" />{t("skills.fileWarning")}
+                    </span>
+                  )}
                 </div>
-              </div>
+                <div className="pragent-extension-actions">
+                  <Tooltip content={t("skills.openFolder")}>
+                    <button
+                      type="button"
+                      onClick={() => void handleOpenFolder(location)}
+                      aria-label={`${t("skills.openFolder")} ${name}`}
+                    >
+                      <FolderOpen aria-hidden="true" />
+                    </button>
+                  </Tooltip>
+                  <Tooltip content={t("skills.edit")}>
+                    <button
+                      type="button"
+                      disabled={isEditing || isDeleting || savingForm || importing}
+                      onClick={(event) => void openEditForm(skill, event.currentTarget)}
+                      aria-label={`${t("skills.edit")} ${name}`}
+                    >
+                      {isEditing ? <Loader2 className="motion-safe:animate-spin" /> : <Pencil aria-hidden="true" />}
+                    </button>
+                  </Tooltip>
+                  <Tooltip content={t("skills.delete")}>
+                    <button
+                      type="button"
+                      className="pragent-skill-delete"
+                      disabled={!!busyKey || savingForm || importing || (formOpen && draft.originalLocation === location)}
+                      onClick={() => void handleDelete(skill)}
+                      aria-label={`${t("skills.delete")} ${name}`}
+                    >
+                      {isDeleting ? <Loader2 className="motion-safe:animate-spin" /> : <Trash2 aria-hidden="true" />}
+                    </button>
+                  </Tooltip>
+                </div>
+                <ToggleSwitch
+                  checked={enabled}
+                  disabled={!!busyKey || savingForm || importing}
+                  ariaLabel={name}
+                  onChange={(checked) => void handleToggleEnabled(skill, checked)}
+                />
+                <div id={`skill-info-${index}`} className="pragent-skill-info">
+                  <p className={open ? "whitespace-pre-wrap" : "line-clamp-2"}>
+                    {skillDescription(skill.description, query, open)}
+                  </p>
+                  {(open || pathMatch) && (
+                    <div className="mt-2 flex items-start gap-1.5 text-[12px] leading-[18px]">
+                      <FileText size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
+                      <span className="select-text font-mono">{skillDescription(location, query, true)}</span>
+                    </div>
+                  )}
+                  {open && warning && <p className="mt-2 text-[12px] text-warning">{warning}</p>}
+                </div>
+              </li>
             );
           })}
-        </div>
+        </ul>
       )}
     </div>
   );

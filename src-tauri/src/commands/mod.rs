@@ -2,6 +2,8 @@ pub mod agent_cmd;
 pub mod clipboard_cmd;
 pub mod composer_cmd;
 pub mod config_cmd;
+pub mod fingerprint_cmd;
+pub mod fingerprint_reference;
 pub mod instructions_cmd;
 pub mod jobs_cmd;
 pub mod mcp_cmd;

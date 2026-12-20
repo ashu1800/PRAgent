@@ -63,6 +63,8 @@ pub struct UiPreferences {
     pub last_thinking_level: Option<String>,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
+    #[serde(default = "default_true")]
+    pub auto_update_fingerprint_reference: bool,
     #[serde(default)]
     pub enable_context_menu: bool,
     #[serde(default = "default_true")]
@@ -94,6 +96,7 @@ impl Default for UiPreferences {
             last_model_id: None,
             last_thinking_level: None,
             auto_check_updates: true,
+            auto_update_fingerprint_reference: true,
             enable_context_menu: false,
             system_notifications: true,
         }

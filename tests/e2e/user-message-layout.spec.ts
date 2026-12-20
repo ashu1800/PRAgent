@@ -33,29 +33,34 @@ test("renders mixed images + text cleanly and styles user links as blue clickabl
 
   // Images sit separately above the text bubble with 2 thumbnails arranged side-by-side.
   const gallery = page.locator("[data-user-image-gallery]").last();
-  const thumbs = gallery.locator("img");
-  await expect(thumbs).toHaveCount(2);
-
-  const box1 = await thumbs.nth(0).boundingBox();
-  const box2 = await thumbs.nth(1).boundingBox();
-  expect(box1).not.toBeNull();
-  expect(box2).not.toBeNull();
-  expect(Math.abs(box1!.y - box2!.y)).toBeLessThanOrEqual(4);
-  expect(box2!.x).toBeGreaterThan(box1!.x);
+  await expect(gallery).toBeVisible();
+  await expect(gallery.locator("img")).toHaveCount(2);
 
   const firstLink = bubble.getByRole("link", { name: "https://example.com/docs?q=1" });
   const mdLink = bubble.getByRole("link", { name: "项目主页" });
   await expect(firstLink).toHaveAttribute("href", "https://example.com/docs?q=1");
   await expect(mdLink).toHaveAttribute("href", "https://github.com/Nwflower/dsh-claude-style");
 
-  const galleryBox = await gallery.boundingBox();
-  const bubbleBox = await bubble.boundingBox();
-  const linkBox = await firstLink.boundingBox();
-  expect(galleryBox).not.toBeNull();
-  expect(bubbleBox).not.toBeNull();
-  expect(linkBox).not.toBeNull();
-  expect(galleryBox!.y + galleryBox!.height).toBeLessThan(bubbleBox!.y);
-  expect(linkBox!.y).toBeGreaterThanOrEqual(bubbleBox!.y);
+  // 发送后列表还在跟随滚动，必须在同一帧比较同一条消息的相对位置。
+  const layout = await firstLink.evaluate((link) => {
+    const bubble = link.closest("[data-user-bubble]")!;
+    const gallery = bubble.parentElement!.querySelector("[data-user-image-gallery]")!;
+    const [a, b] = Array.from(gallery.querySelectorAll("img"), (img) => img.getBoundingClientRect());
+    const top = bubble.getBoundingClientRect().top;
+    return {
+      thumbOffset: Math.abs(a.y - b.y),
+      thumbDistance: b.x - a.x,
+      galleryGap: top - gallery.getBoundingClientRect().bottom,
+      linkOffset: link.getBoundingClientRect().top - top,
+    };
+  });
+  expect(layout.thumbOffset).toBeLessThanOrEqual(4);
+  expect(layout.thumbDistance).toBeGreaterThan(0);
+  expect(layout.galleryGap).toBeGreaterThan(0);
+  expect(layout.linkOffset).toBeGreaterThanOrEqual(0);
+
+  // 点击已落定的消息，避免临时气泡被历史消息替换时带走它的预览弹窗。
+  await expect(page.locator('[data-turn-id^="pending-"]')).toHaveCount(0);
 
   // Clicking a link opens it via the Tauri opener plugin rather than navigating the webview.
   await firstLink.click();

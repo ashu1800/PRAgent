@@ -502,7 +502,7 @@ test("prose markdown references open file preview and parenthesized md refs rend
   await expect(preview.getByText("CHANGELOG.md").first()).toBeVisible();
 });
 
-test("adding a model auto-configures its supported reasoning levels based on model ID", async ({
+test("新增模型按 ID 匹配图片与推理档位，手动选择只锁定对应字段", async ({
   page,
 }) => {
   await page.goto("/?scenario=session");
@@ -515,19 +515,39 @@ test("adding a model auto-configures its supported reasoning levels based on mod
 
   const idInput = editor.getByPlaceholder("模型 ID，如 gpt-4o").last();
   const reasoningToggle = editor.getByRole("switch", { name: "推理等级" }).last();
+  const image = editor.getByRole("checkbox", { name: "图片", exact: true }).last();
 
   await idInput.fill("glm-5.3-flash");
+  await expect(image).toBeChecked();
   await expect(reasoningToggle).toBeChecked();
   await expect(editor.getByRole("combobox", { name: "档位 1" })).toHaveAttribute("data-value", "low");
-  await expect(editor.getByRole("combobox", { name: "档位 2" })).toHaveAttribute("data-value", "medium");
-  await expect(editor.getByRole("combobox", { name: "档位 3" })).toHaveAttribute("data-value", "high");
+  await expect(editor.getByRole("combobox", { name: "档位 2" })).toHaveAttribute("data-value", "high");
+  await expect(editor.getByRole("combobox", { name: "档位 3" })).toHaveAttribute("data-value", "max");
+
+  await idInput.fill("glm-5.3");
+  await expect(image).not.toBeChecked();
+  await expect(reasoningToggle).toBeChecked();
 
   await idInput.fill("claude-opus-4-6");
   await expect(reasoningToggle).toBeChecked();
   await expect(editor.getByRole("combobox", { name: "档位 4" })).toHaveAttribute("data-value", "max");
 
   await idInput.fill("gpt-4o-mini");
+  await expect(image).toBeChecked();
   await expect(reasoningToggle).not.toBeChecked();
+  await image.uncheck();
+  await idInput.fill("openai/gpt-5.4");
+  await expect(image).not.toBeChecked();
+  await expect(reasoningToggle).toBeChecked();
+
+  await editor.getByRole("button", { name: "添加模型", exact: true }).click();
+  await idInput.fill("deepseek-r1");
+  await reasoningToggle.uncheck();
+  await idInput.fill("glm-5.3-flash");
+  await expect(reasoningToggle).not.toBeChecked();
+  await expect(image).toBeChecked();
+  await idInput.fill("my-custom-model");
+  await expect(image).not.toBeChecked();
 });
 
 test("multi-step MCP tool calls merge live streaming step into one single row and deduplicate summary", async ({

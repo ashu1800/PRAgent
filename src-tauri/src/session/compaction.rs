@@ -10,8 +10,9 @@ use crate::config::models::ResolvedModel;
 use crate::config::settings::{PiSettings, ThinkingBudgets, ThinkingLevel};
 use crate::error::{AppError, AppResult};
 use crate::llm::{
-    is_context_overflow_error, AgentMessage, AssistantContentPart, LlmProvider, LlmRequest,
-    LlmStreamEvent, StopReason, TokenUsage, ToolResultContentPart, UserContentPart,
+    is_context_overflow_error, is_transport_failure_message, AgentMessage, AssistantContentPart,
+    LlmProvider, LlmRequest, LlmStreamEvent, StopReason, TokenUsage, ToolResultContentPart,
+    UserContentPart,
 };
 use crate::session::manager::{
     bash_execution_to_user_message, estimate_msg_chars, estimate_text_equiv_chars, SessionManager,
@@ -583,7 +584,7 @@ pub async fn complete_text_once(
     max_tokens: u32,
     cancel: CancellationToken,
 ) -> AppResult<(String, Option<TokenUsage>)> {
-    complete_text_internal(
+    complete_text_attempt(
         provider,
         model,
         api_key,
@@ -594,10 +595,34 @@ pub async fn complete_text_once(
         cancel,
     )
     .await
+    .map_err(|failure| failure.error)
+}
+
+// 单次请求保留供应商的重试提示，是否重发由调用方决定。
+#[derive(Debug)]
+pub(crate) struct TextRequestError {
+    pub error: AppError,
+    pub retryable: bool,
+    pub retry_after_ms: Option<u64>,
+}
+
+impl From<AppError> for TextRequestError {
+    fn from(error: AppError) -> Self {
+        let retryable = match &error {
+            AppError::Http(e) => e.is_timeout() || e.is_connect() || e.is_request() || e.is_body(),
+            AppError::Llm(message) => is_transport_failure_message(message),
+            _ => false,
+        };
+        Self {
+            error,
+            retryable,
+            retry_after_ms: None,
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn complete_text_internal(
+pub(crate) async fn complete_text_attempt(
     provider: &dyn LlmProvider,
     model: &ResolvedModel,
     api_key: Option<String>,
@@ -606,7 +631,7 @@ async fn complete_text_internal(
     max_tokens: u32,
     allow_length_truncation: bool,
     cancel: CancellationToken,
-) -> AppResult<(String, Option<TokenUsage>)> {
+) -> Result<(String, Option<TokenUsage>), TextRequestError> {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let req = LlmRequest {
         model: model.clone(),
@@ -633,8 +658,28 @@ async fn complete_text_internal(
     while let Some(ev) = rx.recv().await {
         match ev {
             LlmStreamEvent::TextDelta { delta, .. } => output.push_str(&delta),
-            LlmStreamEvent::Error { message, .. } | LlmStreamEvent::HttpError { message, .. } => {
-                return Err(AppError::Llm(message));
+            LlmStreamEvent::Error {
+                message,
+                retryable,
+                retry_after_ms,
+            } => {
+                return Err(TextRequestError {
+                    retryable: retryable || is_transport_failure_message(&message),
+                    error: AppError::Llm(message),
+                    retry_after_ms,
+                });
+            }
+            LlmStreamEvent::HttpError {
+                message,
+                retryable,
+                retry_after_ms,
+                ..
+            } => {
+                return Err(TextRequestError {
+                    error: AppError::Llm(message),
+                    retryable,
+                    retry_after_ms,
+                });
             }
             LlmStreamEvent::Usage(current_usage) => usage = Some(current_usage),
             LlmStreamEvent::Done {
@@ -647,9 +692,7 @@ async fn complete_text_internal(
         }
     }
     if stop_reason.is_none() {
-        return Err(AppError::Llm(
-            "Summarizer stream ended before completion".to_string(),
-        ));
+        return Err(AppError::Llm("Summarizer stream ended before completion".to_string()).into());
     }
     match stop_reason {
         Some(StopReason::Stop | StopReason::ToolUse) => {}
@@ -667,17 +710,19 @@ async fn complete_text_internal(
             }
             return Err(AppError::Llm(
                 "Summarizer output was truncated at the token limit".to_string(),
-            ));
+            )
+            .into());
         }
-        Some(StopReason::Aborted) => return Err(AppError::Aborted),
+        Some(StopReason::Aborted) => return Err(AppError::Aborted.into()),
         Some(StopReason::Error) | None => {
             return Err(AppError::Llm(
                 "Summarizer ended without a successful completion".to_string(),
-            ));
+            )
+            .into());
         }
     }
     if output.trim().is_empty() {
-        return Err(AppError::Llm("Summarizer returned empty text".to_string()));
+        return Err(AppError::Llm("Summarizer returned empty text".to_string()).into());
     }
     Ok((output, usage))
 }
@@ -1086,7 +1131,7 @@ async fn call_summarizer_with_usage(
     cancel: CancellationToken,
     usage_accumulator: Option<SharedUsageAccumulator>,
 ) -> AppResult<String> {
-    let (summary, usage) = complete_text_internal(
+    let (summary, usage) = complete_text_attempt(
         provider,
         model,
         api_key,
@@ -1096,7 +1141,8 @@ async fn call_summarizer_with_usage(
         true,
         cancel,
     )
-    .await?;
+    .await
+    .map_err(|failure| failure.error)?;
     if let Some(accumulator) = usage_accumulator {
         record_usage(&accumulator, usage);
     }

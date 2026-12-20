@@ -26,6 +26,15 @@ pub struct ReasoningLevelOption {
     pub api_value: String,
 }
 
+impl From<&str> for ReasoningLevelOption {
+    fn from(level: &str) -> Self {
+        Self {
+            level: level.to_string(),
+            api_value: level.to_string(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelCost {
@@ -594,152 +603,92 @@ pub fn resolve_computer_use_model(
     Ok(Some(model))
 }
 
-fn to_level_options(levels: &[&str]) -> Vec<ReasoningLevelOption> {
-    levels
-        .iter()
-        .map(|&level| ReasoningLevelOption {
-            level: level.to_string(),
-            api_value: level.to_string(),
-        })
-        .collect()
+/// 与设置页共用离线目录。只在导入时推断，不修改已保存的 ModelDefinition。
+#[derive(Default)]
+pub(crate) struct ModelCapabilities {
+    pub image: bool,
+    pub reasoning_levels: Vec<ReasoningLevelOption>,
 }
 
-fn normalize_model_lookup_id(model_id: &str) -> String {
-    let trimmed = model_id.trim().to_ascii_lowercase();
-    if trimmed.is_empty() {
-        return String::new();
+pub(crate) fn infer_model_capabilities(model_id: &str) -> ModelCapabilities {
+    use regex::Regex;
+    use std::sync::LazyLock;
+
+    #[derive(Deserialize)]
+    struct Group {
+        ids: Vec<String>,
+        image: bool,
+        levels: Vec<String>,
     }
-    let after_slash = trimmed.rsplit('/').next().unwrap_or(&trimmed);
-    after_slash
-        .split(':')
+    static CATALOG: LazyLock<HashMap<&str, &Group>> = LazyLock::new(|| {
+        static GROUPS: LazyLock<Vec<Group>> = LazyLock::new(|| {
+            serde_json::from_str(include_str!("../../../src/lib/modelCapabilities.json")).unwrap()
+        });
+        GROUPS
+            .iter()
+            .flat_map(|group| group.ids.iter().map(move |id| (id.as_str(), group)))
+            .collect()
+    });
+    fn capabilities(image: bool, levels: &[String]) -> ModelCapabilities {
+        ModelCapabilities {
+            image,
+            reasoning_levels: levels.iter().map(|level| level.as_str().into()).collect(),
+        }
+    }
+
+    let name = model_id
+        .trim()
+        .rsplit('/')
         .next()
-        .unwrap_or(after_slash)
-        .to_string()
-}
-
-/// Infers `(reasoning, reasoning_levels)` for known model families so fetched or newly added
-/// models pre-populate the supported reasoning effort tiers automatically.
-pub fn infer_model_reasoning_profile(model_id: &str) -> (bool, Vec<ReasoningLevelOption>) {
-    let base = normalize_model_lookup_id(model_id);
-    if base.is_empty()
-        || base.starts_with("gpt-5-chat")
-        || base.ends_with("-non-reasoning")
-        || base.ends_with("-instruct")
-        || base.starts_with("text-embedding")
-        || base.starts_with("embedding")
-        || base.starts_with("whisper")
-        || base.starts_with("tts-")
-        || base.starts_with("dall-e")
+        .unwrap()
+        .to_ascii_lowercase();
+    let id = super::pricing::model_id_without_provider(&name);
+    if let Some(group) = CATALOG
+        .get(name.as_str())
+        .or_else(|| CATALOG.get(id.as_str()))
     {
-        return (false, Vec::new());
+        return capabilities(group.image, &group.levels);
     }
 
-    if base.starts_with("gpt-oss") {
-        return (true, to_level_options(&["low", "medium", "high"]));
+    #[derive(Deserialize)]
+    struct Rule {
+        pattern: String,
+        levels: Vec<String>,
     }
-
-    if base.starts_with("gpt-5.2")
-        || base.starts_with("gpt-5.3")
-        || base.starts_with("gpt-5.4")
-        || base.starts_with("gpt-5.1-codex-max")
-    {
-        let levels: &[&str] = if base.contains("-pro") {
-            &["medium", "high", "xhigh"]
-        } else {
-            &["low", "medium", "high", "xhigh"]
-        };
-        return (true, to_level_options(levels));
+    #[derive(Deserialize)]
+    struct Families {
+        exclude: String,
+        image: Vec<String>,
+        reasoning: Vec<Rule>,
     }
-    if base.starts_with("gpt-5") && base.contains("codex") {
-        return (true, to_level_options(&["low", "medium", "high"]));
+    struct Rules {
+        exclude: Regex,
+        image: Regex,
+        reasoning: Vec<(Regex, Vec<String>)>,
     }
-    if base.starts_with("gpt-5") {
-        let levels: &[&str] = if base.contains("-pro") {
-            &["medium", "high", "xhigh"]
-        } else {
-            &["minimal", "low", "medium", "high"]
-        };
-        return (true, to_level_options(levels));
+    static RULES: LazyLock<Rules> = LazyLock::new(|| {
+        let families: Families =
+            serde_json::from_str(include_str!("../../../src/lib/modelFamilies.json")).unwrap();
+        Rules {
+            exclude: Regex::new(&families.exclude).unwrap(),
+            image: Regex::new(&families.image.join("|")).unwrap(),
+            reasoning: families
+                .reasoning
+                .into_iter()
+                .map(|rule| (Regex::new(&rule.pattern).unwrap(), rule.levels))
+                .collect(),
+        }
+    });
+    if RULES.exclude.is_match(&id) || RULES.exclude.is_match(&name) {
+        return ModelCapabilities::default();
     }
-    if base == "o1"
-        || base.starts_with("o1-pro")
-        || base.starts_with("o1-preview")
-        || base.starts_with("o3")
-        || base.starts_with("o4")
-        || base.starts_with("codex-mini")
-    {
-        return (true, to_level_options(&["low", "medium", "high"]));
-    }
-
-    if base.starts_with("claude") && (base.contains("4-6") || base.contains("4.6")) {
-        return (true, to_level_options(&["low", "medium", "high", "max"]));
-    }
-    if base.starts_with("claude-3-7-sonnet")
-        || base.starts_with("claude-3.7-sonnet")
-        || base.starts_with("claude-sonnet-4")
-        || base.starts_with("claude-opus-4")
-        || base.starts_with("claude-haiku-4-5")
-        || base.starts_with("claude-haiku-4.5")
-        || base.starts_with("claude-4")
-    {
-        return (true, to_level_options(&["low", "medium", "high"]));
-    }
-
-    if base.starts_with("glm-5")
-        || base.starts_with("glm-4.7")
-        || base.starts_with("glm-4.6")
-        || base.starts_with("glm-4.5")
-        || base.starts_with("glm-z1")
-    {
-        return (true, to_level_options(&["low", "medium", "high"]));
-    }
-
-    if base.starts_with("gemini-3") {
-        let levels: &[&str] = if base.contains("-pro") {
-            &["low", "high"]
-        } else {
-            &["minimal", "low", "medium", "high"]
-        };
-        return (true, to_level_options(levels));
-    }
-    if base.starts_with("gemini-2.5")
-        || base.starts_with("gemini-2-5")
-        || base.starts_with("gemini-2.0-flash-thinking")
-        || base.starts_with("gemini-2-0-flash-thinking")
-    {
-        return (true, to_level_options(&["low", "medium", "high"]));
-    }
-
-    if base.starts_with("grok-3-mini")
-        || base.starts_with("grok-4")
-        || base.starts_with("grok-code")
-    {
-        return (true, to_level_options(&["low", "high"]));
-    }
-
-    if base.starts_with("deepseek-reasoner")
-        || base.starts_with("deepseek-r1")
-        || base.starts_with("deepseek-v3.1")
-        || base.starts_with("deepseek-v3-1")
-        || base.starts_with("deepseek-v3.2")
-        || base.starts_with("deepseek-v3-2")
-        || base.starts_with("deepseek-v4")
-        || base.starts_with("qwq")
-        || base.starts_with("qwen3")
-        || base.starts_with("kimi-k1")
-        || base.starts_with("kimi-k2")
-        || base.starts_with("kimi-thinking")
-        || base.starts_with("kimi-latest")
-        || base.starts_with("minimax-m")
-        || base.starts_with("doubao-seed-1")
-        || base.contains("-r1")
-        || base.contains("reasoner")
-        || base.contains("thinking")
-    {
-        return (true, to_level_options(&["low", "medium", "high"]));
-    }
-
-    (false, Vec::new())
+    let levels = RULES
+        .reasoning
+        .iter()
+        .find(|(pattern, _)| pattern.is_match(&id))
+        .map(|(_, levels)| levels.as_slice())
+        .unwrap_or_default();
+    capabilities(RULES.image.is_match(&id), levels)
 }
 
 /// Checks whether a model passes the configured `enabledModels` scope filter.
@@ -1105,68 +1054,62 @@ mod tests {
     }
 
     #[test]
-    fn infers_supported_reasoning_levels_for_model_families() {
-        let (r_glm, l_glm) = infer_model_reasoning_profile("glm-5.3-flash");
-        assert!(r_glm);
-        assert_eq!(
-            l_glm.iter().map(|o| o.level.as_str()).collect::<Vec<_>>(),
-            vec!["low", "medium", "high"]
-        );
-
-        let (r_gpt52, l_gpt52) = infer_model_reasoning_profile("openai/gpt-5.2-codex");
-        assert!(r_gpt52);
-        assert_eq!(
-            l_gpt52.iter().map(|o| o.level.as_str()).collect::<Vec<_>>(),
-            vec!["low", "medium", "high", "xhigh"]
-        );
-
-        let (r_opus, l_opus) = infer_model_reasoning_profile("claude-opus-4-6");
-        assert!(r_opus);
-        assert_eq!(
-            l_opus.iter().map(|o| o.level.as_str()).collect::<Vec<_>>(),
-            vec!["low", "medium", "high", "max"]
-        );
-
-        let (r_gemini3, l_gemini3) = infer_model_reasoning_profile("gemini-3-pro-preview");
-        assert!(r_gemini3);
-        assert_eq!(
-            l_gemini3
-                .iter()
-                .map(|o| o.level.as_str())
-                .collect::<Vec<_>>(),
-            vec!["low", "high"]
-        );
-
-        let tiers = |id: &str| {
-            infer_model_reasoning_profile(id)
-                .1
-                .iter()
-                .map(|o| o.level.clone())
-                .collect::<Vec<_>>()
-        };
-        for (id, expected) in [
-            ("claude-sonnet-4-5-20250929", vec!["low", "medium", "high"]),
-            ("claude-opus-4-6", vec!["low", "medium", "high", "max"]),
-            ("gpt-5.1-codex-max", vec!["low", "medium", "high", "xhigh"]),
-            ("gpt-oss-120b", vec!["low", "medium", "high"]),
+    fn infers_input_and_reasoning_for_model_families() {
+        for (id, image, expected) in [
+            (
+                "magpie/GLM-5.3-Flash:free",
+                true,
+                vec!["low", "high", "max"],
+            ),
+            ("glm-5.3", false, vec!["low", "high", "max"]),
+            (
+                "openai/gpt-5.2-codex",
+                true,
+                vec!["low", "medium", "high", "xhigh"],
+            ),
+            (
+                "us.anthropic.claude-opus-4-6-v1:0",
+                true,
+                vec!["low", "medium", "high", "max"],
+            ),
+            ("gemini-3-pro-preview", true, vec!["low", "high"]),
+            (
+                "claude-sonnet-4-5-20250929",
+                true,
+                vec!["low", "medium", "high"],
+            ),
+            (
+                "gpt-5.1-codex-max",
+                true,
+                vec!["low", "medium", "high", "xhigh"],
+            ),
+            ("gpt-oss-120b", false, vec!["low", "medium", "high"]),
             (
                 "gemini-3-flash-preview",
+                true,
                 vec!["minimal", "low", "medium", "high"],
             ),
-            ("grok-4.1-fast", vec!["low", "high"]),
-            ("grok-code-fast-1", vec!["low", "high"]),
-            ("deepseek-v4.1-flash", vec!["low", "medium", "high"]),
-            ("deepseek-v3.2-exp", vec!["low", "medium", "high"]),
-            ("kimi-k2.5", vec!["low", "medium", "high"]),
-            ("minimax-m2.1", vec!["low", "medium", "high"]),
-            ("glm-4.6", vec!["low", "medium", "high"]),
-            ("qwen3-max", vec!["low", "medium", "high"]),
+            ("grok-4.1-fast-reasoning", true, vec!["low", "high"]),
+            ("grok-code-fast-1", false, vec!["low", "high"]),
+            ("deepseek-v4.1-flash", true, vec!["low", "high", "max"]),
+            ("deepseek-v3.2-exp", false, vec!["low", "medium", "high"]),
+            ("kimi-k2.5", true, vec!["low", "medium", "high"]),
+            ("minimax-m2.1", false, vec!["low", "medium", "high"]),
+            ("glm-4.6", false, vec!["low", "medium", "high"]),
+            ("qwen3-max-thinking", false, vec!["low", "medium", "high"]),
+            ("gpt-4o-mini", true, vec![]),
+            ("llama3.2-vision:11b", true, vec![]),
+            ("gemini-2.5-flash-preview-tts", false, vec![]),
+            ("unknown-custom", false, vec![]),
         ] {
-            assert_eq!(tiers(id), expected, "{id}");
+            let profile = infer_model_capabilities(id);
+            assert_eq!(profile.image, image, "{id}");
+            let levels: Vec<_> = profile
+                .reasoning_levels
+                .iter()
+                .map(|o| o.level.as_str())
+                .collect();
+            assert_eq!(levels, expected, "{id}");
         }
-
-        let (r_plain, l_plain) = infer_model_reasoning_profile("gpt-4o-mini");
-        assert!(!r_plain);
-        assert!(l_plain.is_empty());
     }
 }

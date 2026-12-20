@@ -2,24 +2,11 @@ import React, { memo, useEffect, useRef } from "react";
 import { useAppStore } from "@/stores/useAppStore";
 import { isMotionReduced, watchPixelRatio } from "@/lib/motion";
 import type { PalettePreset } from "@/lib/experiencePrefs";
+import { AURORA_DARK_STOPS, AURORA_LIGHT_STOPS, AURORA_ROWS, auroraColumns } from "@/lib/backdrop/aurora";
+import { createPlayer, type BackdropPlayer, type BackdropState } from "@/lib/backdrop/playback";
+import { startAurora } from "@/lib/backdrop/startAurora";
 
 type Rgb = readonly [number, number, number];
-
-const AURORA_DARK_STOPS: readonly Rgb[] = [
-  [34, 211, 238], // cyan
-  [59, 130, 246], // sapphire
-  [139, 92, 246], // violet
-  [232, 121, 185], // magenta
-  [251, 146, 60], // warm amber
-];
-
-const AURORA_LIGHT_STOPS: readonly Rgb[] = [
-  [14, 165, 233], // sky-cyan
-  [79, 114, 246], // cobalt-periwinkle
-  [139, 92, 246], // iris-violet
-  [217, 70, 166], // orchid-rose
-  [245, 130, 56], // warm amber-peach
-];
 
 const CLAUDE_DARK_STOPS: readonly Rgb[] = [
   [217, 119, 87], // terracotta
@@ -176,8 +163,8 @@ function drawAuroraWave(
   ]);
 
   const colors = isDark ? auroraDarkColors : auroraLightColors;
-  const cols = Math.max(76, Math.min(148, Math.round(w / 9.2)));
-  const rows = 24;
+  const cols = auroraColumns(w);
+  const rows = AURORA_ROWS;
   const dotBaseAlpha = isDark ? 0.62 : 0.5;
   const crestSpread = h * 0.22;
 
@@ -672,190 +659,137 @@ function drawThemeBackdrop(
 
 export const AuroraWaveBackdrop: React.FC = memo(() => {
   const palettePreset = useAppStore((s) => s.experience.palettePreset);
-  const resolvedTheme = useAppStore((s) => s.resolvedTheme);
-  const visible = useAppStore((s) => s.activeMainView === "chat");
-  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const hostRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas || !visible) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-
-    const isDark = resolvedTheme === "dark";
-    let width = 0;
-    let height = 0;
-    let dpr = 0;
-    let rafId = 0;
-    let running = false;
-    let resizing = false;
-    let resizeTimer = 0;
-    let lastDrawAt = 0;
-    let originTime = performance.now();
-    let pausedAt = originTime;
-    let resumeAt = 0;
-    // 从视觉层次丰富的相位起步，首帧即呈现完整的色彩与律动层次。
-    const phaseOffset = 1.6;
-    // 柔和的氛围光层不需要原生 DPR 与 60fps；降低分辨率与帧率给缩放/输入留出余量。
-    const MAX_DPR = 1.5;
-    const MIN_FRAME_MS = 1000 / 30;
-    const RESIZE_SETTLE_MS = 120;
-    const INPUT_IDLE_MS = 180;
-
-    // 持续输入时保留当前位图。只扣掉新增的暂停时长，停笔后从原相位续播。
-    const seat = canvas.parentElement!;
-    const onInput = (event: Event) => {
-      if (!running || !(event.target instanceof HTMLElement) || !event.target.hasAttribute("data-composer-input")) return;
-      const now = performance.now();
-      const next = now + INPUT_IDLE_MS;
-      originTime += next - Math.max(now, resumeAt);
-      resumeAt = next;
-    };
-
-    const drawAt = (timeMs: number) => {
-      const elapsed = (Math.max(timeMs, resumeAt) - originTime) / 1000 + phaseOffset;
-      drawThemeBackdrop(ctx, width, height, elapsed, palettePreset, isDark);
-    };
-
-    const measureAndResize = () => {
-      const rect = canvas.getBoundingClientRect();
-      const nextWidth = Math.max(1, Math.round(rect.width));
-      const nextHeight = Math.max(1, Math.round(rect.height));
-      const nextDpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
-      const bitmapWidth = Math.max(1, Math.round(nextWidth * nextDpr));
-      const bitmapHeight = Math.max(1, Math.round(nextHeight * nextDpr));
-      if (
-        nextWidth === width &&
-        nextHeight === height &&
-        nextDpr === dpr &&
-        canvas.width === bitmapWidth &&
-        canvas.height === bitmapHeight
-      ) {
-        return false;
-      }
-      width = nextWidth;
-      height = nextHeight;
-      dpr = nextDpr;
-      canvas.width = bitmapWidth;
-      canvas.height = bitmapHeight;
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      return true;
-    };
-
-    const tick = (now: number) => {
-      rafId = 0;
-      if (!running) return;
-      rafId = window.requestAnimationFrame(tick);
-      if (resizing || now < resumeAt || now - lastDrawAt < MIN_FRAME_MS - 1) return;
-      lastDrawAt = now;
-      drawAt(now);
-    };
-
-    const resizeAndDraw = () => {
-      resizeTimer = 0;
-      resizing = false;
-      if (document.hidden) return;
-      const changed = measureAndResize();
-      if (changed) drawAt(running ? performance.now() : pausedAt);
-      if (running && !rafId) {
-        lastDrawAt = 0;
-        rafId = window.requestAnimationFrame(tick);
-      }
-    };
-
-    // 拖动时先拉伸旧画面。跨屏或缩放改变像素密度时立即重绘，不再等待拖动结束。
-    const scheduleResize = () => {
-      if (document.hidden) return;
-      const rect = canvas.getBoundingClientRect();
-      const nextWidth = Math.max(1, Math.round(rect.width));
-      const nextHeight = Math.max(1, Math.round(rect.height));
-      const nextDpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
-      if (nextWidth === width && nextHeight === height && nextDpr === dpr) return;
-      resizing = true;
-      lastDrawAt = 0;
-      if (rafId) {
-        window.cancelAnimationFrame(rafId);
-        rafId = 0;
-      }
-      if (resizeTimer) window.clearTimeout(resizeTimer);
-      if (nextDpr !== dpr) resizeAndDraw();
-      else resizeTimer = window.setTimeout(resizeAndDraw, RESIZE_SETTLE_MS);
-    };
-
+    const host = hostRef.current!;
+    const seat = host.parentElement!;
     const forcedColors = window.matchMedia("(forced-colors: active)");
-    const syncPlayback = () => {
-      const shouldRun =
-        !isMotionReduced() &&
-        !document.hidden &&
-        document.documentElement.dataset.windowBlur !== "true" &&
-        !forcedColors.matches;
+    const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    let canvas: HTMLCanvasElement;
+    let fallback: BackdropPlayer | undefined;
+    let player: BackdropPlayer | undefined;
+    let state: BackdropState;
+    let inputTimer = 0;
+    let resizeTimer = 0;
 
-      if (shouldRun && !running) {
-        // 失焦保留最后一帧，恢复时不把输入停顿与失焦重叠的时间扣两次。
-        originTime += Math.max(0, performance.now() - pausedAt);
-        running = true;
-        if (!resizing) {
-          lastDrawAt = 0;
-          rafId = window.requestAnimationFrame(tick);
-        }
-      } else if (!shouldRun && running) {
-        pausedAt = Math.max(performance.now(), resumeAt);
-        running = false;
-        if (rafId) {
-          window.cancelAnimationFrame(rafId);
-          rafId = 0;
-        }
-      }
+    const show = (next: HTMLCanvasElement) => {
+      next.dataset.auroraWave = "true";
+      next.dataset.themeBackdrop = palettePreset;
+      next.className = "block size-full";
+      if (next.dataset.renderer !== "canvas2d") fallback = undefined;
+      canvas = next;
+      host.replaceChildren(next);
+      observer.disconnect();
+      observer.observe(next);
+    };
+    const startCanvas = (): BackdropPlayer => {
+      if (fallback) return fallback;
+      const el = document.createElement("canvas");
+      const ctx = el.getContext("2d");
+      el.dataset.renderer = "canvas2d";
+      show(el);
+      if (!ctx) return { update() {}, dispose() {} };
+      return createPlayer({
+        configure({ width, height, dpr }) {
+          el.width = Math.round(width * dpr);
+          el.height = Math.round(height * dpr);
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        },
+        draw(seconds) {
+          drawThemeBackdrop(ctx, state.width, state.height, seconds, palettePreset, state.dark);
+        },
+      }, 30);
     };
 
-    resizeAndDraw();
-    syncPlayback();
+    const isVisible = () => useAppStore.getState().activeMainView === "chat" && !document.hidden && !forcedColors.matches;
+    const pixelRatio = () => Math.min(window.devicePixelRatio || 1, 1.5);
+    const sync = () => {
+      if (!isVisible() || inputTimer || resizeTimer) {
+        if (player && state.running) {
+          state = { ...state, running: false };
+          player.update(state);
+        }
+        return;
+      }
+      const rect = (canvas ?? host).getBoundingClientRect();
+      state = {
+        width: Math.max(1, Math.round(rect.width)),
+        height: Math.max(1, Math.round(rect.height)),
+        dpr: pixelRatio(),
+        dark: useAppStore.getState().resolvedTheme === "dark",
+        running: !isMotionReduced(),
+      };
+      if (!player) {
+        player = startCanvas();
+        if (palettePreset === "aurora") {
+          // 用原有绘制器填充启动帧，不让 Worker 加载和着色器编译留下空白。
+          player.update({ ...state, running: false });
+          fallback = player;
+          player = startAurora(state, show, startCanvas);
+          return;
+        }
+      }
+      player.update(state);
+    };
 
-    const ro =
-      typeof ResizeObserver === "function" ? new ResizeObserver(scheduleResize) : null;
-    ro?.observe(canvas);
+    const onInput = (event: Event) => {
+      if (!(event.target instanceof HTMLElement) || !event.target.hasAttribute("data-composer-input")) return;
+      const wasTyping = Boolean(inputTimer);
+      window.clearTimeout(inputTimer);
+      inputTimer = window.setTimeout(() => {
+        inputTimer = 0;
+        sync();
+      }, 180);
+      if (!wasTyping) sync();
+    };
+    // 普通拖动拉伸最后一帧，跨屏/缩放则立即按新密度绘制。
+    const scheduleResize = () => {
+      if (!player || !isVisible()) return;
+      const rect = canvas.getBoundingClientRect();
+      const dpr = pixelRatio();
+      if (dpr === state.dpr && Math.round(rect.width) === state.width && Math.round(rect.height) === state.height) return;
+      window.clearTimeout(resizeTimer);
+      resizeTimer = 0;
+      if (dpr === state.dpr) {
+        resizeTimer = window.setTimeout(() => {
+          resizeTimer = 0;
+          sync();
+        }, 120);
+      }
+      sync();
+    };
+    const observer = new ResizeObserver(scheduleResize);
+    const motionObserver = new MutationObserver(sync);
+    motionObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-motion"] });
+    const stopWatchingRatio = watchPixelRatio(scheduleResize);
+    const unsubscribe = useAppStore.subscribe((next, prev) => {
+      if (next.activeMainView !== prev.activeMainView || next.resolvedTheme !== prev.resolvedTheme) sync();
+    });
     seat.addEventListener("input", onInput);
     window.addEventListener("resize", scheduleResize);
-
-    const onVisibilityChange = () => {
-      scheduleResize();
-      syncPlayback();
-    };
-    const stopWatchingRatio = watchPixelRatio(scheduleResize);
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    const motionAttrObserver = new MutationObserver(syncPlayback);
-    motionAttrObserver.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["data-motion", "data-window-blur"],
-    });
-    forcedColors.addEventListener("change", syncPlayback);
-    const media = window.matchMedia?.("(prefers-reduced-motion: reduce)");
-    media?.addEventListener?.("change", syncPlayback);
-
+    document.addEventListener("visibilitychange", sync);
+    forcedColors.addEventListener("change", sync);
+    motion.addEventListener("change", sync);
+    sync();
     return () => {
-      running = false;
-      if (rafId) window.cancelAnimationFrame(rafId);
-      if (resizeTimer) window.clearTimeout(resizeTimer);
-      ro?.disconnect();
+      unsubscribe();
+      stopWatchingRatio();
+      window.clearTimeout(inputTimer);
+      window.clearTimeout(resizeTimer);
+      observer.disconnect();
+      motionObserver.disconnect();
       seat.removeEventListener("input", onInput);
       window.removeEventListener("resize", scheduleResize);
-      stopWatchingRatio();
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-      motionAttrObserver.disconnect();
-      forcedColors.removeEventListener("change", syncPlayback);
-      media?.removeEventListener?.("change", syncPlayback);
+      document.removeEventListener("visibilitychange", sync);
+      forcedColors.removeEventListener("change", sync);
+      motion.removeEventListener("change", sync);
+      player?.dispose();
+      host.replaceChildren();
     };
-  }, [palettePreset, resolvedTheme, visible]);
+  }, [palettePreset]);
 
-  return (
-    <canvas
-      ref={canvasRef}
-      data-aurora-wave="true"
-      data-theme-backdrop={palettePreset}
-      aria-hidden="true"
-      className="pointer-events-none absolute inset-0 -z-[1] size-full"
-    />
-  );
+  return <div ref={hostRef} aria-hidden="true" className="pointer-events-none absolute inset-0 -z-[1]" />;
 });
 
 AuroraWaveBackdrop.displayName = "AuroraWaveBackdrop";

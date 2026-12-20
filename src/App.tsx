@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useEffect, useState } from "react";
 import { AlertTriangle, RotateCcw, X } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { ChatImagePreviewProvider } from "@/components/chat/ChatImage";
+import { ModelFingerprintDialog } from "@/components/chat/ModelFingerprint";
 import { LocalFileLinkContextMenu } from "@/components/chat/LocalFileLinkContextMenu";
 import { AppDialogHost } from "@/components/ui/AppDialog";
 import { ToastHost } from "@/components/ui/ToastHost";
@@ -68,6 +69,8 @@ export const App: React.FC = () => {
   const { t } = useI18n();
   const enableContextMenu = useAppStore((s) => s.enableContextMenu);
   const autoCheckUpdates = useAppStore((s) => s.autoCheckUpdates);
+  const autoReference = useAppStore((s) => s.autoUpdateFingerprintReference);
+  const reference = useConfigStore((s) => s.fingerprintReference);
   const hydrateFromPrefs = useAppStore((s) => s.hydrateFromPrefs);
   const refreshConfig = useConfigStore((s) => s.refreshConfig);
   const loadSessionList = useSessionStore((s) => s.loadSessionList);
@@ -99,7 +102,7 @@ export const App: React.FC = () => {
     let active = true;
     let dispose: (() => void) | undefined;
     void initNotificationActionListener((sessionPath) => {
-      if (active) {
+      if (active && !useConfigStore.getState().fingerprintTest) {
         void useSessionStore
           .getState()
           .openSession(sessionPath)
@@ -124,7 +127,7 @@ export const App: React.FC = () => {
     ) {
       void import("@tauri-apps/api/event").then(async ({ listen }) => {
         const u1 = await listen("tray://new-session", () => {
-          if (active) {
+          if (active && !useConfigStore.getState().fingerprintTest) {
             const cwd = useWorkspaceStore.getState().projectCwd || undefined;
             if (!cwd) return;
             void useSessionStore
@@ -196,6 +199,15 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    // 偏好与本地状态均已加载后再调度；长时间不退出应用也按上次检查时间更新。
+    if (!autoReference || !reference) return;
+    const day = 86_400_000;
+    const delay = Math.min(day, Math.max(0, (reference.checkedAt ?? 0) + day - Date.now()));
+    const timer = window.setTimeout(() => void useConfigStore.getState().checkReference("automatic"), delay);
+    return () => window.clearTimeout(timer);
+  }, [autoReference, reference]);
+
+  useEffect(() => {
     if (!autoCheckUpdates) return;
     const runVisibleCheck = () => {
       if (document.visibilityState === "visible") {
@@ -252,6 +264,7 @@ export const App: React.FC = () => {
         if (cancelled) return;
 
         hydrateFromPrefs(initialBundle.uiPrefs);
+        void useConfigStore.getState().checkReference("status");
         const sessions = useSessionStore.getState().sessions;
         const targetCwd = startupOpts?.cwd || initialBundle.uiPrefs.lastCwd;
 
@@ -399,6 +412,7 @@ export const App: React.FC = () => {
         {subagentInspectorOpen && <SubagentInspectorModal />}
         {updateModalOpen && <UpdateProgressModal />}
       </Suspense>
+      <ModelFingerprintDialog />
       <AppDialogHost />
       <ToastHost />
       <LocalFileLinkContextMenu />

@@ -1,9 +1,11 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Check, ChevronDown } from "lucide-react";
 import { formatContextTokens } from "@/lib/contextStats";
 import { useI18n } from "@/lib/i18n";
 import { ProviderIcon } from "@/components/ui/ProviderIcon";
 import { Tooltip } from "@/components/ui/Tooltip";
+import { ModelFingerprintBadge, ModelFingerprintButton } from "./ModelFingerprint";
+import { useConfigStore } from "@/stores/useConfigStore";
 import type { ResolvedModel, ThinkingLevel } from "@/types/ipc";
 
 export interface ThinkingOption {
@@ -29,14 +31,6 @@ interface ModelEffortSelectorProps {
 
 const THUMB_RADIUS = 7;
 
-function effortCenter(progress: number): string {
-  return `calc(${progress * 100}% + ${(1 - 2 * progress) * THUMB_RADIUS}px)`;
-}
-
-function effortToneClass(level: ThinkingLevel): string {
-  return level === "off" ? "text-tx-secondary" : "text-accent-ink";
-}
-
 export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
   models,
   selected,
@@ -53,7 +47,12 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
   onError,
 }) => {
   const { t } = useI18n();
+  const testing = useConfigStore((s) => s.fingerprintTest !== null);
+  const fingerprints = useConfigStore((s) => s.bundle?.modelFingerprints);
   const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const railRef = useRef<HTMLDivElement>(null);
   const dragStateRef = useRef<{
     pointerId: number;
     track: HTMLDivElement;
@@ -97,12 +96,23 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
     clearCloseTimer();
     closeTimerRef.current = window.setTimeout(() => {
       closeTimerRef.current = null;
-      if (dragStateRef.current) return;
+      if (dragStateRef.current || useConfigStore.getState().fingerprintTest) return;
       close();
     }, 120);
   }, [clearCloseTimer, close]);
 
   useEffect(() => clearCloseTimer, [clearCloseTimer]);
+
+  // 悬停预览不抢输入焦点，键盘从入口打开时则落在当前模型上。
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!open || !list) return;
+    const current = list.querySelector<HTMLButtonElement>('[aria-checked="true"]') ?? list.querySelector("button");
+    current?.scrollIntoView({ block: "nearest" });
+    if (!openedByHoverRef.current && triggerRef.current?.matches(":focus-visible")) {
+      current?.focus({ preventScroll: true });
+    }
+  }, [open]);
 
   useEffect(() => {
     onOpenChangeRef.current?.(open);
@@ -125,14 +135,18 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
   const displayIdx = dragIdx ?? currentThinkingIdx;
   const activeThinking = thinkingOptions[displayIdx] ?? thinkingOptions[0];
   const hasEffortSlider = Boolean(selected?.reasoning && thinkingOptions.length > 1);
-  const busy = pendingSelection !== null;
+  const busy = pendingSelection !== null || testing;
 
   const select = useCallback(async (
     action: () => Promise<void>,
     shouldClose: boolean,
     selection: ThinkingLevel | "model" = "model",
   ) => {
-    if (selectionPending.current || dragStateRef.current) return;
+    if (selectionPending.current || dragStateRef.current || testing) return;
+    // 禁用当前按钮会让焦点落到页面主体；提交前归还，避免保存完成后抢走新焦点。
+    if (shouldClose && rootRef.current?.querySelector(":focus-visible")) {
+      triggerRef.current?.focus({ preventScroll: true });
+    }
     selectionPending.current = true;
     setPendingSelection(selection);
     try {
@@ -144,7 +158,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
       selectionPending.current = false;
       setPendingSelection(null);
     }
-  }, [close, onError]);
+  }, [close, onError, testing]);
 
   const commitThinkingIndex = useCallback(
     (idx: number, shouldClose = false) => {
@@ -157,16 +171,17 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
 
   // Outside click / Escape dismissal without a blocking full-screen backdrop
   useEffect(() => {
-    if (!open) return;
+    if (!open || testing) return;
     const onMouseDown = (event: MouseEvent) => {
       if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
         close();
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !event.isComposing && event.keyCode !== 229) {
         event.preventDefault();
         event.stopPropagation();
+        if (rootRef.current?.contains(document.activeElement)) triggerRef.current?.focus();
         close();
       }
     };
@@ -176,7 +191,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
       document.removeEventListener("mousedown", onMouseDown);
       document.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [open, close]);
+  }, [open, testing, close]);
 
   const openRef = useRef(open);
   openRef.current = open;
@@ -185,7 +200,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
 
   useEffect(() => {
     const onGlobalKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing || event.keyCode === 229) return;
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       const targetEl = event.target as HTMLElement | null;
       if (targetEl?.closest(".xterm")) return;
 
@@ -228,16 +243,29 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
         return;
       }
 
-      if (hasEffortSlider && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+      const { key } = event;
+      const vertical = key === "ArrowDown" || key === "ArrowUp";
+      const jump = key === "Home" || key === "End";
+      const effort = targetEl?.closest(".pragent-effort-box");
+      if (hasEffortSlider && (key === "ArrowLeft" || key === "ArrowRight" || (effort && (vertical || jump)))) {
         event.preventDefault();
-        const delta = event.key === "ArrowRight" ? 1 : -1;
-        const nextIdx = Math.min(
-          thinkingOptions.length - 1,
-          Math.max(0, currentThinkingIdx + delta)
-        );
-        if (nextIdx !== currentThinkingIdx) {
-          commitThinkingIndex(nextIdx, false);
-        }
+        const delta = key === "ArrowRight" || key === "ArrowUp" ? 1 : -1;
+        const next = key === "Home" ? 0 : key === "End" ? thinkingOptions.length - 1 : currentThinkingIdx + delta;
+        effort?.querySelector<HTMLElement>('[role="slider"]')?.focus();
+        if (next !== currentThinkingIdx) commitThinkingIndex(next);
+        return;
+      }
+
+      if ((vertical || jump) && listRef.current && rootRef.current?.contains(targetEl)) {
+        event.preventDefault();
+        const rows = Array.from(listRef.current.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'));
+        const index = rows.findIndex((row) => row.parentElement?.contains(targetEl));
+        const next = key === "Home" ? 0 : key === "End" ? rows.length - 1
+          : index < 0 ? rows.findIndex((row) => row.ariaChecked === "true")
+          : index + (key === "ArrowDown" ? 1 : -1);
+        const row = rows[Math.min(rows.length - 1, Math.max(0, next))];
+        row.focus({ preventScroll: true });
+        row.scrollIntoView({ block: "nearest" });
         return;
       }
 
@@ -273,21 +301,20 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
 
   const lastThinkingIdx = thinkingOptions.length - 1;
   const progress = lastThinkingIdx > 0 ? currentThinkingIdx / lastThinkingIdx : 1;
-  const thumbCenter = effortCenter(progress);
+  const thumbCenter = `var(--effort-drag-center, ${progress * 100}%)`;
   const isOff = activeThinking?.value === "off";
 
   const previewProgress = (track: HTMLDivElement, position: number) => {
     // 连续位置交给轨道样式，只有跨档时才更新 React 里的档位预览。
-    track.style.setProperty("--effort-drag-center", effortCenter(position));
+    track.style.setProperty("--effort-drag-center", `${position * 100}%`);
     setDragIdx(Math.round(position * lastThinkingIdx));
   };
 
   const startDrag = (event: React.PointerEvent<HTMLDivElement>) => {
     if (selectionPending.current || !event.isPrimary || event.button !== 0) return;
     const track = event.currentTarget;
-    const rect = track.getBoundingClientRect();
-    const left = rect.left + THUMB_RADIUS;
-    const width = Math.max(1, rect.width - 2 * THUMB_RADIUS);
+    // 轨道两端就是首尾档的中心，按同一组坐标计算点击、拖动和松手吸附。
+    const { left, width } = railRef.current!.getBoundingClientRect();
     const offset = event.clientX - (left + progress * width);
     const grabOffset = Math.abs(offset) <= THUMB_RADIUS ? offset : 0;
     const progressAt = (clientX: number) => Math.min(1, Math.max(0, (clientX - left - grabOffset) / width));
@@ -314,12 +341,22 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
         }
       }}
       onMouseLeave={() => {
-        if (open) scheduleClose();
+        if (open && openedByHoverRef.current && !testing) scheduleClose();
+      }}
+      onBlur={(event) => {
+        if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget) && !testing) close();
       }}
     >
-      <Tooltip content="Ctrl+Shift+I / Ctrl+Shift+E" disabled={open}>
+      <Tooltip content={hasEffortSlider ? "Ctrl+Shift+I / Ctrl+Shift+E" : "Ctrl+Shift+I"} disabled={open}>
         <button
+          ref={triggerRef}
           type="button"
+          onKeyDown={(event) => {
+            if (!open && !suppressed && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+              event.preventDefault();
+              setOpen(true);
+            }
+          }}
           onClick={(e) => {
             e.stopPropagation();
             if (suppressed) return;
@@ -337,6 +374,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
           }}
           className="pragent-composer-pill pragent-model-trigger inline-flex h-7 max-w-full items-center gap-1.5 pl-2 pr-2.5 text-[12px] leading-4 cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
           aria-haspopup="menu"
+          aria-keyshortcuts="Control+Shift+I"
           aria-expanded={open}
         >
           {selected && <ProviderIcon model={selected} size={14} />}
@@ -365,18 +403,24 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
       {open && (
         <div
           onClick={(e) => e.stopPropagation()}
-          className={`pragent-model-popover absolute bottom-full right-0 z-40 mb-2 flex max-h-[min(68dvh,460px)] max-w-[100cqw] flex-col overflow-hidden rounded-2xl border border-bd-strong bg-elevated p-2 text-xs dsw-shadow-popover ${
-            hasMultipleProviders ? "w-[384px]" : "w-[352px]"
+          onFocus={() => {
+            clearCloseTimer();
+            openedByHoverRef.current = false;
+          }}
+          className={`pragent-model-popover @container absolute bottom-full right-0 z-40 mb-2 flex max-h-[min(72dvh,460px)] max-w-[100cqw] flex-col overflow-hidden rounded-2xl border border-bd-strong bg-elevated p-2 text-xs dsw-shadow-popover ${
+            hasMultipleProviders ? "w-[424px]" : "w-[396px]"
           }`}
         >
-          <div className="flex shrink-0 items-center justify-between px-2.5 pt-1 pb-2">
+          <div className="flex shrink-0 items-center justify-between gap-2 px-[10px] pt-1 pb-2">
             <span className="pragent-model-heading text-[12px] font-semibold text-tx-secondary">
               {t("composer.modelHeading")}
             </span>
-            {isScoped && (
+            {isScoped ? (
               <span className="pragent-card-badge rounded-md bg-accent-subtle px-1.5 py-0.5 text-[11px] font-medium text-accent-ink">
                 {t("composer.scopedBadge")}
               </span>
+            ) : (
+              <kbd className="font-sans text-[11px] text-tx-secondary">Ctrl+Shift+I</kbd>
             )}
           </div>
 
@@ -386,74 +430,61 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
             </div>
           ) : (
             <div
+              ref={listRef}
               role="menu"
               aria-label={t("composer.modelHeading")}
-              className={`pragent-model-list min-h-0 overflow-y-auto overscroll-contain ${
-                hasMultipleProviders ? "[--model-row-height:50px]" : "[--model-row-height:36px]"
-              }`}
+              data-multi={hasMultipleProviders || undefined}
+              className="pragent-model-list min-h-0 overflow-y-auto overscroll-contain"
             >
               {models.map((model) => {
                 const isSelectedModel =
                   selected?.provider === model.provider && selected.id === model.id;
                 const contextLabel = formatContextTokens(model.contextWindow);
                 const providerName = providerNames.get(model.provider) || model.provider;
+                const modelTitle = `${hasMultipleProviders ? `${providerName} / ` : ""}${model.id} · ${contextLabel}`;
+                const result = fingerprints?.find((r) => r.provider === model.provider && r.modelId === model.id);
 
                 return (
-                  <button
-                    key={`${model.provider}/${model.id}`}
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={isSelectedModel}
+                  <div
+                    key={JSON.stringify([model.provider, model.id])}
+                    role="none"
                     data-selected={isSelectedModel ? "true" : undefined}
-                    disabled={busy}
-                    onClick={() => void select(() => onSelectModel(model), true)}
-                    title={
-                      hasMultipleProviders
-                        ? `${providerName} / ${model.id} · ${contextLabel}`
-                        : `${model.id} · ${contextLabel}`
-                    }
-                    className="pragent-model-row grid min-h-[var(--model-row-height)] w-full grid-cols-[16px_minmax(0,1fr)_16px] items-center gap-2.5 rounded-[10px] px-2.5 py-[7px] text-left cursor-pointer"
+                    className="pragent-model-row"
                   >
-                    <ProviderIcon model={model} size={16} />
-
-                    <div className={`min-w-0 items-center gap-x-2 ${
-                      hasMultipleProviders ? "grid grid-cols-[minmax(0,1fr)_auto] gap-y-[2px]" : "pragent-model-summary flex"
-                    }`}>
-                      <span className={`truncate text-[13px] leading-[18px] text-tx-primary ${
-                        isSelectedModel ? "font-semibold" : "font-medium"
-                      }`}>
-                        {model.name}
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={isSelectedModel}
+                      disabled={busy}
+                      onClick={() => void select(() => onSelectModel(model), true)}
+                      title={model.name === model.id ? modelTitle : `${modelTitle}\n${model.name}`}
+                      className="pragent-model-select min-w-0 cursor-pointer text-left"
+                    >
+                      <ProviderIcon model={model} size={16} className="row-span-full justify-self-center" />
+                      <span className="pragent-model-name flex min-w-0 items-center gap-1.5 text-[13px] leading-[18px] text-tx-primary">
+                        <span className={`truncate ${isSelectedModel ? "font-semibold" : "font-medium"}`}>
+                          {model.name}
+                        </span>
+                        {isSelectedModel && (
+                          <Check className="pragent-model-check shrink-0" size={15} strokeWidth={2.4} aria-hidden="true" />
+                        )}
                       </span>
-
-                      {isSelectedModel && model.reasoning && activeThinking && (
-                        <span
-                          className={`shrink-0 text-[12px] font-medium ${effortToneClass(
-                            activeThinking.value
-                          )}`}
-                        >
-                          {activeThinking.label}
+                      <span className="pragent-model-meta flex min-w-0 items-baseline gap-1 text-[11.5px] leading-4 text-tx-secondary">
+                        {hasMultipleProviders && <span className="truncate">{providerName}</span>}
+                        <span className="pragent-model-cap shrink-0 tabular-nums">
+                          {hasMultipleProviders && "· "}{contextLabel}
                         </span>
-                      )}
-
-                      {hasMultipleProviders ? (
-                        <span className="col-span-2 flex min-w-0 items-baseline gap-1 text-[11.5px] leading-[16px] text-tx-secondary tabular-nums">
-                          <span className="truncate">{providerName}</span>
-                          <span className="shrink-0">· {contextLabel}</span>
-                        </span>
-                      ) : (
-                        <span className="pragent-model-cap ml-auto shrink-0 rounded-[5px] border px-1.5 py-px text-[11px] leading-4 tabular-nums">
-                          {contextLabel}
-                        </span>
-                      )}
-                    </div>
-
-                    {isSelectedModel && (
-                      <Check
-                        className="pragent-model-check h-4 w-4 text-accent"
-                        strokeWidth={2}
-                      />
-                    )}
-                  </button>
+                      </span>
+                      {result && <ModelFingerprintBadge result={result} disabled={busy} />}
+                    </button>
+                    <ModelFingerprintButton
+                      model={model}
+                      name={hasMultipleProviders ? `${providerName} / ${model.name}` : model.name}
+                      result={result}
+                      disabled={busy}
+                      onStart={clearCloseTimer}
+                    />
+                  </div>
                 );
               })}
             </div>
@@ -465,23 +496,14 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
               aria-label={t("composer.reasoningLevel")}
               data-effort-mode={effortMode ? "true" : undefined}
               data-dragging={dragIdx !== null || undefined}
-              className={`pragent-effort-box mt-2 shrink-0 rounded-xl border px-3 py-2.5 transition-colors ${
-                effortMode
-                  ? "border-accent/60 bg-surface/90 ring-1 ring-accent/20"
-                  : "border-bd-subtle bg-surface/55"
-              }`}
+              aria-keyshortcuts="Control+Shift+E"
+              className="pragent-effort-box mt-2 shrink-0 border px-[10px] py-2 transition-colors"
             >
-              <div className="mb-1 flex items-center justify-between gap-2">
-                <span className="pragent-effort-heading text-[12px] font-medium text-tx-secondary">
+              <div className="flex items-center justify-between gap-2">
+                <span className="pragent-effort-heading text-[12px] font-semibold text-tx-secondary">
                   {t("composer.reasoningLevel")}
                 </span>
-                <span
-                  className={`text-[12px] font-medium tabular-nums ${effortToneClass(
-                    activeThinking.value
-                  )}`}
-                >
-                  {activeThinking.label}
-                </span>
+                <kbd className="font-sans text-[11px] text-tx-secondary">Ctrl+Shift+E</kbd>
               </div>
 
               <div
@@ -501,81 +523,66 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                 }}
                 onPointerCancel={cancelPointerDrag}
                 onLostPointerCapture={cancelPointerDrag}
-                className="relative flex h-[28px] w-full touch-pan-y items-center select-none cursor-pointer"
+                className="relative mt-1 h-[44px] touch-pan-y select-none"
               >
-                {/* Minimal precision rail */}
-                <div className="pragent-effort-rail pointer-events-none absolute inset-x-0 top-1/2 h-[4px] -translate-y-1/2 rounded-full bg-[color-mix(in_srgb,var(--ui-text-primary)_12%,transparent)]">
+                <div
+                  ref={railRef}
+                  className="pragent-effort-rail pointer-events-none absolute top-[14px] -translate-y-1/2"
+                  style={{ insetInline: `${50 / thinkingOptions.length}%` }}
+                >
                   <div
-                    data-off={isOff ? "true" : undefined}
-                    className={`pragent-effort-rail-fill h-full rounded-full ${isOff ? "bg-tx-muted/50" : "bg-accent"}`}
-                    style={{ width: isOff ? "0px" : `var(--effort-drag-center, ${progress === 1 ? "100%" : thumbCenter})` }}
+                    className="pragent-effort-rail-fill h-full"
+                    style={{ width: isOff ? "0px" : thumbCenter }}
+                  />
+                  {/* 滑杆和逐档按钮平级，刻度与下方等宽的点击区共用中心线。 */}
+                  <div
+                    role="slider"
+                    aria-label={t("composer.reasoningLevel")}
+                    aria-valuemin={0}
+                    aria-valuemax={lastThinkingIdx}
+                    aria-valuenow={displayIdx}
+                    aria-valuetext={activeThinking.label}
+                    tabIndex={0}
+                    className="absolute -inset-x-[3px] top-1/2 flex h-[20px] -translate-y-1/2 items-center justify-between rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                  >
+                    {thinkingOptions.map((opt, idx) => (
+                      <span
+                        key={opt.value}
+                        data-active={(!isOff && idx <= displayIdx) || undefined}
+                        className="pragent-effort-stop size-[6px] rounded-full transition-colors"
+                      />
+                    ))}
+                  </div>
+                  <div
+                    data-off={isOff || undefined}
+                    className="pragent-effort-thumb absolute top-1/2 size-[14px] -translate-1/2 rounded-full border"
+                    style={{ left: thumbCenter }}
                   />
                 </div>
-
-                {/* 轨道与逐档按钮是同组控件，不能把可聚焦按钮嵌在 slider 内。 */}
-                <div
-                  role="slider"
-                  aria-label={t("composer.reasoningLevel")}
-                  aria-valuemin={0}
-                  aria-valuemax={thinkingOptions.length - 1}
-                  aria-valuenow={displayIdx}
-                  aria-valuetext={activeThinking.label}
-                  tabIndex={0}
-                  className="pointer-events-none absolute inset-0 flex items-center justify-between rounded-md px-[4px] focus-visible:outline-2 focus-visible:outline-accent"
-                >
-                  {thinkingOptions.map((opt, idx) => (
-                    <span
-                      key={opt.value}
-                      data-active={idx <= displayIdx ? (isOff ? "off" : "true") : undefined}
-                      className={`pragent-effort-stop size-[6px] rounded-full transition-colors ${
-                        idx <= displayIdx
-                          ? isOff
-                            ? "bg-tx-muted"
-                            : "bg-accent"
-                          : "bg-bd-strong"
-                      }`}
-                    />
-                  ))}
-                </div>
-
-                {/* Clean elevated thumb */}
-                <div
-                  data-off={isOff ? "true" : undefined}
-                  className="pragent-effort-thumb pointer-events-none absolute top-1/2 z-[2] size-[14px] -translate-1/2 rounded-full border border-bd-strong/70 bg-elevated shadow-[0_1px_3px_rgba(0,0,0,0.28)] dark:bg-tx-primary"
-                  style={{ left: `var(--effort-drag-center, ${thumbCenter})` }}
-                />
-
-                {/* 首尾各占半个刻度间距和半个滑块，点击与拖动都按刻度中点换档。 */}
                 <div
                   role="menu"
                   aria-label={t("composer.reasoningLevel")}
                   aria-orientation="horizontal"
-                  className="relative z-10 flex h-full w-full"
+                  className="relative flex h-full"
                 >
-                  {thinkingOptions.map((option, idx) => {
-                    const isChecked = idx === currentThinkingIdx;
-                    return (
-                      <Tooltip
-                        key={option.value}
-                        content={option.label}
-                        disabled={dragIdx !== null}
-                        wrapperClassName="flex h-full flex-1 first:flex-[0.5_0_7px] last:flex-[0.5_0_7px]"
-                      >
-                        <button
-                          type="button"
-                          role="menuitemradio"
-                          disabled={busy}
-                          aria-checked={isChecked}
-                          aria-label={option.label}
-                          onClick={(event) => {
-                            // 鼠标和触摸统一由轨道的 pointerup 提交，按钮只处理键盘激活。
-                            if (event.detail === 0) commitThinkingIndex(idx);
-                          }}
-                          className="h-full w-full bg-transparent cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent rounded-full"
-                        />
-                      </Tooltip>
-                    );
-                  })}
+                  {thinkingOptions.map((option, idx) => (
+                    <button
+                      key={option.value}
+                      type="button"
+                      role="menuitemradio"
+                      disabled={busy}
+                      aria-checked={idx === currentThinkingIdx}
+                      aria-label={option.label}
+                      data-active={idx === displayIdx || undefined}
+                      onClick={(event) => {
+                        // 鼠标和触摸统一由轨道的 pointerup 提交，按钮只处理键盘激活。
+                        if (event.detail === 0) commitThinkingIndex(idx);
+                      }}
+                      className="pragent-effort-option @container flex min-w-0 flex-1 cursor-pointer items-center justify-center rounded-md pt-[26px] text-[11px] leading-4 focus-visible:outline-2 focus-visible:outline-accent"
+                    >
+                      {option.value === "medium" ? <span>Med<span className="@max-[44px]:hidden">ium</span></span> : option.label}
+                    </button>
+                  ))}
                 </div>
               </div>
             </div>

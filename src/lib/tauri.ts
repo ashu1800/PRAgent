@@ -14,6 +14,8 @@ import type {
   FilePreviewPayload,
   FileRewindPreview,
   FileTreeNode,
+  FingerprintProgress,
+  FingerprintReference,
   GitCommitOutcome,
   GitWorkspaceDiff,
   GoalState,
@@ -29,6 +31,7 @@ import type {
   McpState,
   McpToolExposure,
   ModelDefinition,
+  ModelFingerprint,
   ModelsConfig,
   NavigationRequest,
   NavigationResult,
@@ -292,8 +295,8 @@ export const api = {
   },
 
   // Sessions
-  sessionList(cwd?: string, limit = 100): Promise<SessionSummary[]> {
-    return invoke("session_list", { cwd, limit });
+  sessionList(cwd?: string, limit = 100, sessionIds?: string[]): Promise<SessionSummary[]> {
+    return invoke("session_list", { cwd, limit, sessionIds });
   },
 
   sessionImportScan(source: SessionImportSource, limit?: number): Promise<SessionImportScan> {
@@ -498,6 +501,16 @@ export const api = {
     providerId?: string
   ): Promise<ModelDefinition[]> {
     return invoke("config_fetch_models", { baseUrl, api, apiKey, providerId });
+  },
+
+  fingerprintReference(action: "status" | "automatic" | "manual"): Promise<FingerprintReference> {
+    return invoke("fingerprint_reference", { action });
+  },
+
+  testModelFingerprint(provider: string, modelId: string, onProgress: (progress: FingerprintProgress) => void) {
+    return invokeWithChannel<FingerprintProgress, ModelFingerprint>(
+      "test_model_fingerprint", { provider, modelId }, "onProgress", onProgress
+    );
   },
 
   configTestWebSearch(opts: {

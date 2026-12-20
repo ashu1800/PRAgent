@@ -190,6 +190,8 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             commands::config_cmd::auth_logout,
             commands::config_cmd::config_save_ui_prefs,
             commands::config_cmd::config_fetch_models,
+            commands::fingerprint_cmd::test_model_fingerprint,
+            commands::fingerprint_reference::fingerprint_reference,
             commands::config_cmd::config_test_web_search,
             commands::config_cmd::system_list_shells,
             commands::config_cmd::system_pick_shell,

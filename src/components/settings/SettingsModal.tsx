@@ -51,7 +51,7 @@ import { UsageSettings } from "./UsageSettings";
 import { ArchivedSessionsSettings } from "./ArchivedSessionsSettings";
 import { ProjectMcpSettings } from "./ProjectMcpSettings";
 import { WebSearchSettings } from "./WebSearchSettings";
-import { ExperienceSettingsSection, PalettePresetGrid } from "./ExperienceSettingsSection";
+import { ExperienceSettingsSection, PalettePresetGrid, TypographySettings } from "./ExperienceSettingsSection";
 import { SettingsGroup } from "./SettingsGroup";
 import { SettingsPageHeader } from "./SettingsPageHeader";
 import type { PiSettings, ShellOption, ThinkingLevel } from "@/types/ipc";
@@ -100,7 +100,7 @@ const SETTINGS_NAV_GROUPS: ReadonlyArray<{
       {
         id: "general",
         labelKey: "settings.nav.general",
-        keywords: "general language theme appearance font motion thinking update github release version context menu right click 通用 语言 主题 外观 字体 动效 思考 更新 版本 检查更新 自动更新 自动下载 基础设置 外观预设与交互 对话与行为 关于与更新 右键 菜单",
+        keywords: "general language theme appearance palette font size ligatures layout width motion notifications thinking update github release version context menu right click 通用 语言 主题 外观 字体 字号 排版 连字 布局 正文 宽度 动效 通知 思考 更新 版本 检查更新 自动更新 自动下载 基础设置 外观预设与交互 对话与行为 关于与更新 右键 菜单",
       },
       {
         id: "agent",
@@ -701,13 +701,10 @@ export const SettingsModal: React.FC = () => {
             )}
 
             {section === "general" && (
-              <div className="pragent-settings-stack max-w-[720px] space-y-[22px]">
-                <SettingsGroup
-                  title={t("settings.group.basics")}
-                  forceOpen={Boolean(navSearch.trim())}
-                >
+              <div className="pragent-settings-stack pragent-general max-w-[720px] space-y-[22px]">
+                <SettingsGroup title={t("settings.group.basics")}>
                   <SettingRow title={t("settings.language")}>
-                    <div className={segmentedWrap}>
+                    <div className={segmentedWrap} role="group" aria-label={t("settings.language")}>
                       {(
                         [
                           { id: "zh-CN", label: "简体中文" },
@@ -729,7 +726,7 @@ export const SettingsModal: React.FC = () => {
                   </SettingRow>
 
                   <SettingRow title={t("settings.theme")}>
-                    <div className={segmentedWrap}>
+                    <div className={segmentedWrap} role="group" aria-label={t("settings.theme")}>
                       {(
                         [
                           { id: "light", label: t("settings.theme.light"), Icon: Sun },
@@ -740,38 +737,28 @@ export const SettingsModal: React.FC = () => {
                           key={id}
                           type="button"
                           onClick={() => setTheme(id)}
-                          title={label}
-                          aria-label={label}
                           aria-pressed={theme === id}
                           data-active={theme === id || undefined}
-                          className="dsw-settings-segment dsw-settings-segment-icon cursor-pointer"
+                          className="dsw-settings-segment cursor-pointer gap-[6px]"
                         >
-                          <Icon className="size-[15px]" strokeWidth={1.5} />
+                          <Icon size={15} strokeWidth={1.6} aria-hidden="true" />
+                          {label}
                         </button>
                       ))}
                     </div>
                   </SettingRow>
 
-                  <SettingRow
-                    title={
-                      <span className="inline-flex items-center gap-2">
-                        <span>{t("settings.fontSize")}</span>
-                        <span className="font-mono text-[12px] font-normal text-tx-secondary tabular-nums">
-                          {fontSize}px
-                        </span>
-                      </span>
-                    }
-                  >
-                    <div className="pragent-stepper inline-flex items-center gap-[8px]">
+                  <SettingRow title={t("settings.fontSize")}>
+                    <div className="pragent-stepper">
+                      <span className="pragent-setting-value" aria-hidden="true">{fontSize} px</span>
                       <button
                         type="button"
                         onClick={() => setFontSize(fontSize - 1)}
                         disabled={fontSize <= 12}
                         title={t("settings.fontSizeDecrease")}
                         aria-label={t("settings.fontSizeDecrease")}
-                        className="grid size-[28px] shrink-0 cursor-pointer place-items-center rounded-[8px] border border-bd-subtle bg-elevated text-tx-secondary transition-colors enabled:hover:border-bd-strong enabled:hover:text-tx-primary disabled:cursor-not-allowed disabled:opacity-45"
                       >
-                        <Minus className="size-[15px]" strokeWidth={1.75} />
+                        <Minus size={15} strokeWidth={1.75} aria-hidden="true" />
                       </button>
                       <input
                         type="range"
@@ -780,9 +767,9 @@ export const SettingsModal: React.FC = () => {
                         step={1}
                         value={fontSize}
                         aria-label={t("settings.fontSize")}
+                        aria-valuetext={`${fontSize} px`}
                         onChange={(e) => setFontSize(Number(e.target.value))}
-                        style={{ "--font-progress": `${((fontSize - 12) / 5) * 100}%` } as React.CSSProperties}
-                        className="min-w-0 flex-1 cursor-pointer accent-[var(--ui-accent)]"
+                        style={{ "--range-progress": `${((fontSize - 12) / 5) * 100}%` } as React.CSSProperties}
                       />
                       <button
                         type="button"
@@ -790,17 +777,14 @@ export const SettingsModal: React.FC = () => {
                         disabled={fontSize >= 17}
                         title={t("settings.fontSizeIncrease")}
                         aria-label={t("settings.fontSizeIncrease")}
-                        className="grid size-[28px] shrink-0 cursor-pointer place-items-center rounded-[8px] border border-bd-subtle bg-elevated text-tx-secondary transition-colors enabled:hover:border-bd-strong enabled:hover:text-tx-primary disabled:cursor-not-allowed disabled:opacity-45"
                       >
-                        <Plus className="size-[15px]" strokeWidth={1.75} />
+                        <Plus size={15} strokeWidth={1.75} aria-hidden="true" />
                       </button>
                     </div>
                   </SettingRow>
 
-                  <SettingRow
-                    title={t("settings.motion")}
-                  >
-                    <div className={segmentedWrap}>
+                  <SettingRow title={t("settings.motion")}>
+                    <div className={segmentedWrap} role="group" aria-label={t("settings.motion")}>
                       {(
                         [
                           { id: "system", label: t("settings.motion.system") },
@@ -829,46 +813,40 @@ export const SettingsModal: React.FC = () => {
                 <SettingsGroup
                   title={t("settings.experience.title")}
                   collapsible
+                  frameless
                   defaultOpen={false}
                   forceOpen={Boolean(navSearch.trim())}
                 >
+                  <div className="pragent-settings-panel">
+                    <TypographySettings />
+                    <SettingRow asLabel title={t("settings.preferLocalAnthropicFonts")}>
+                      <ToggleSwitch
+                        checked={preferLocalAnthropicFonts}
+                        onChange={setPreferLocalAnthropicFonts}
+                      />
+                    </SettingRow>
+                    <SettingRow title={t("settings.customSansFont")}>
+                      <input
+                        type="text"
+                        aria-label={t("settings.customSansFont")}
+                        value={fontFamilySans}
+                        onChange={(e) => setFontFamilySans(e.target.value)}
+                        placeholder={t("settings.customSansFontPlaceholder")}
+                        className="pragent-input w-[260px] px-2.5 text-tx-primary placeholder:text-tx-secondary"
+                      />
+                    </SettingRow>
+                    <SettingRow title={t("settings.customMonoFont")}>
+                      <input
+                        type="text"
+                        aria-label={t("settings.customMonoFont")}
+                        value={fontFamilyMono}
+                        onChange={(e) => setFontFamilyMono(e.target.value)}
+                        placeholder={t("settings.customMonoFontPlaceholder")}
+                        className="pragent-input w-[260px] px-2.5 font-mono text-tx-primary placeholder:text-tx-secondary"
+                      />
+                    </SettingRow>
+                  </div>
                   <ExperienceSettingsSection />
-
-                  <SettingRow
-                    asLabel
-                    title={t("settings.preferLocalAnthropicFonts")}
-                  >
-                    <ToggleSwitch
-                      checked={preferLocalAnthropicFonts}
-                      onChange={setPreferLocalAnthropicFonts}
-                    />
-                  </SettingRow>
-
-                  <SettingRow
-                    title={t("settings.customSansFont")}
-                  >
-                    <input
-                      type="text"
-                      aria-label={t("settings.customSansFont")}
-                      value={fontFamilySans}
-                      onChange={(e) => setFontFamilySans(e.target.value)}
-                      placeholder={t("settings.customSansFontPlaceholder")}
-                      className="pragent-input w-[232px] px-2.5 text-[13px] text-tx-primary placeholder:text-tx-secondary"
-                    />
-                  </SettingRow>
-
-                  <SettingRow
-                    title={t("settings.customMonoFont")}
-                  >
-                    <input
-                      type="text"
-                      aria-label={t("settings.customMonoFont")}
-                      value={fontFamilyMono}
-                      onChange={(e) => setFontFamilyMono(e.target.value)}
-                      placeholder={t("settings.customMonoFontPlaceholder")}
-                      className="pragent-input w-[232px] px-2.5 font-mono text-[13px] text-tx-primary placeholder:text-tx-secondary"
-                    />
-                  </SettingRow>
                 </SettingsGroup>
 
                 <SettingsGroup
@@ -919,19 +897,17 @@ export const SettingsModal: React.FC = () => {
                     />
                   </SettingRow>
 
-                    <SettingRow
-                      asLabel
-                      title={t("settings.updates.autoCheck")}
-                      status={t("settings.updates.autoCheckDesc")}
-                    >
-                      <ToggleSwitch
-                        checked={autoCheckUpdates}
-                        onChange={(checked) => setAutoCheckUpdates(checked)}
-                      />
-                    </SettingRow>
+                  <SettingRow
+                    asLabel
+                    title={t("settings.updates.autoCheck")}
+                    status={t("settings.updates.autoCheckDesc")}
+                  >
+                    <ToggleSwitch
+                      checked={autoCheckUpdates}
+                      onChange={(checked) => setAutoCheckUpdates(checked)}
+                    />
+                  </SettingRow>
                 </SettingsGroup>
-
-
               </div>
             )}
 

@@ -57,9 +57,8 @@ import {
   getLiveFileStats,
 } from "../src/lib/liveFileStats.ts";
 import { applyContextUsage, describeRingArc, formatContextTokens, getContextBreakdown, withModelContextWindow } from "../src/lib/contextStats.ts";
+import { defaultReasoningLevelsForModel, inferModelCapabilities } from "../src/lib/modelCapabilities.ts";
 import {
-  defaultReasoningLevelsForModel,
-  inferModelReasoningProfile,
   availableReasoningLevels,
   nextReasoningLevel,
   modelThinkingLevels,
@@ -5782,20 +5781,22 @@ describe("UX polish, layout hysteresis, command palette, and toast queue", () =>
   });
 
   it("infers supported reasoning levels cleanly across model families when adding models", () => {
-    const glm = inferModelReasoningProfile("glm-5.3-flash");
+    const glm = inferModelCapabilities("glm-5.3-flash");
     assert.equal(glm.matched, true);
     assert.equal(glm.reasoning, true);
-    assert.deepEqual(glm.reasoningLevels.map((l) => l.level), ["low", "medium", "high"]);
+    assert.deepEqual(glm.input, ["text", "image"]);
+    assert.deepEqual(glm.reasoningLevels.map((l) => l.level), ["low", "high", "max"]);
 
-    const opus = inferModelReasoningProfile("claude-opus-4-6");
+    const opus = inferModelCapabilities("claude-opus-4-6");
     assert.equal(opus.reasoning, true);
     assert.deepEqual(opus.reasoningLevels.map((l) => l.level), ["low", "medium", "high", "max"]);
 
-    const codex = inferModelReasoningProfile("openai/gpt-5.2-codex");
+    const codex = inferModelCapabilities("openai/gpt-5.2-codex");
     assert.equal(codex.reasoning, true);
     assert.deepEqual(codex.reasoningLevels.map((l) => l.level), ["low", "medium", "high", "xhigh"]);
 
-    const nonReasoning = inferModelReasoningProfile("gpt-4o-mini");
+    const nonReasoning = inferModelCapabilities("gpt-4o-mini");
+    assert.deepEqual(nonReasoning.input, ["text", "image"]);
     assert.equal(nonReasoning.reasoning, false);
     assert.deepEqual(nonReasoning.reasoningLevels, []);
 
@@ -5824,21 +5825,43 @@ describe("UX polish, layout hysteresis, command palette, and toast queue", () =>
     assert.equal(nextReasoningLevel(levels(["custom"])), "minimal");
   });
 
+  it("按完整型号区分图片输入，识别渠道、版本和本地标签", () => {
+    for (const id of [
+      " [VIP]GLM-5.3-Flash:free ", "us.anthropic.claude-opus-4-6-v1:0", "models/gemini-4-carbon",
+      "Qwen/Qwen3-VL-8B-Instruct", "kimi-k2.5", "llama3.2-vision:11b", "google/gemma-3-27b-it", "pixtral-12b-2409",
+    ]) {
+      assert.deepEqual(inferModelCapabilities(id).input, ["text", "image"], id);
+    }
+    for (const id of [
+      "glm-5.3", "o3-mini", "deepseek-r1", "qwen3-coder-plus", "kimi-k2-thinking",
+      "gpt-4o-mini-tts", "gemini-embedding-001", "gemma3:1b", "",
+    ]) {
+      assert.deepEqual(inferModelCapabilities(id).input, ["text"], id);
+    }
+    assert.deepEqual(inferModelCapabilities("unknown-custom"), {
+      matched: false, input: ["text"], reasoning: false, reasoningLevels: [],
+    });
+  });
+
   it("preloads reasoning tiers for the built-in vendor families", () => {
-    const tiers = (id: string) => inferModelReasoningProfile(id).reasoningLevels.map((l) => l.level);
+    const tiers = (id: string) => inferModelCapabilities(id).reasoningLevels.map((l) => l.level);
     assert.deepEqual(tiers("claude-sonnet-4-5-20250929"), ["low", "medium", "high"]);
     assert.deepEqual(tiers("claude-opus-4-6"), ["low", "medium", "high", "max"]);
     assert.deepEqual(tiers("gpt-5.1-codex-max"), ["low", "medium", "high", "xhigh"]);
     assert.deepEqual(tiers("gpt-oss-120b"), ["low", "medium", "high"]);
     assert.deepEqual(tiers("gemini-3-flash-preview"), ["minimal", "low", "medium", "high"]);
-    assert.deepEqual(tiers("grok-4.1-fast"), ["low", "high"]);
+    assert.deepEqual(tiers("grok-4.1-fast-reasoning"), ["low", "high"]);
+    assert.deepEqual(tiers("grok-4.1-fast-non-reasoning"), []);
     assert.deepEqual(tiers("grok-code-fast-1"), ["low", "high"]);
-    assert.deepEqual(tiers("deepseek-v4.1-flash"), ["low", "medium", "high"]);
+    assert.deepEqual(tiers("deepseek-v4.1-flash"), ["low", "high", "max"]);
     assert.deepEqual(tiers("deepseek-v3.2-exp"), ["low", "medium", "high"]);
     assert.deepEqual(tiers("kimi-k2.5"), ["low", "medium", "high"]);
     assert.deepEqual(tiers("minimax-m2.1"), ["low", "medium", "high"]);
     assert.deepEqual(tiers("glm-4.6"), ["low", "medium", "high"]);
-    assert.deepEqual(tiers("qwen3-max"), ["low", "medium", "high"]);
+    assert.deepEqual(tiers("qwen3-max-thinking"), ["low", "medium", "high"]);
+    assert.deepEqual(tiers("qwen3-coder-plus"), []);
+    assert.deepEqual(tiers("Qwen/Qwen3-VL-8B-Instruct"), []);
+    assert.deepEqual(tiers("openai/gpt-6.3-astra"), ["low", "medium", "high", "xhigh", "max"]);
   });
 
   it("summarizes consecutive MCP and custom tools without repeating verbs and formats running args", () => {

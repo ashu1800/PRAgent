@@ -3,8 +3,12 @@ import { api } from "@/lib/tauri";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import type {
   ConfigBundle,
+  FingerprintProgress,
+  FingerprintReference,
+  ModelFingerprint,
   ModelsConfig,
   PiSettings,
+  ResolvedModel,
   ResourcesBundle,
 } from "@/types/ipc";
 
@@ -12,6 +16,11 @@ interface ConfigStoreState {
   bundle: ConfigBundle | null;
   resources: ResourcesBundle;
   loading: boolean;
+  fingerprintReference: FingerprintReference | null;
+  checkingReference: boolean;
+  checkReference: (action: "status" | "automatic" | "manual") => Promise<void>;
+  fingerprintTest: { name: string; progress: FingerprintProgress | null } | null;
+  testModelFingerprint: (model: ResolvedModel) => Promise<ModelFingerprint>;
 
   refreshConfig: (cwd?: string) => Promise<ConfigBundle>;
   refreshResources: (cwd: string) => Promise<void>;
@@ -35,6 +44,42 @@ export const useConfigStore = create<ConfigStoreState>((set, get) => ({
   bundle: null,
   resources: EMPTY_RESOURCES,
   loading: false,
+  fingerprintReference: null,
+  checkingReference: false,
+  fingerprintTest: null,
+
+  async checkReference(action) {
+    if (get().checkingReference) return;
+    set({ checkingReference: true });
+    try {
+      const fingerprintReference = await api.fingerprintReference(action);
+      set({ fingerprintReference });
+    } catch {
+      const previous = get().fingerprintReference;
+      set({ fingerprintReference: {
+        builtAt: previous?.builtAt ?? null, modelCount: previous?.modelCount ?? 0,
+        checkedAt: Date.now(), failed: true,
+      } });
+    } finally {
+      set({ checkingReference: false });
+    }
+  },
+
+  async testModelFingerprint(model) {
+    if (get().fingerprintTest) throw new Error("busy");
+    const { provider, id, name } = model;
+    set({ fingerprintTest: { name, progress: null } });
+    try {
+      const result = await api.testModelFingerprint(provider, id, (progress) => {
+        if (get().fingerprintTest) set({ fingerprintTest: { name, progress } });
+      });
+      await get().refreshConfig();
+      return result;
+    } finally {
+      set({ fingerprintTest: null });
+      if (!get().fingerprintReference?.builtAt) void get().checkReference("status");
+    }
+  },
 
   async refreshConfig(cwd) {
     const seq = ++refreshSeq;

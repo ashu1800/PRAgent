@@ -188,7 +188,7 @@ const BUILTIN_PRICES: readonly BuiltinModelRate[] = [
   { id: "codestral", input: 0.3, output: 0.9, cacheRead: 0.03, cacheWrite: 0 },
 ];
 
-function normalizeModelKey(raw: string): string {
+export function modelIdWithoutProvider(raw: string): string {
   let s = raw.trim().toLowerCase();
   const slashIdx = s.lastIndexOf("/");
   if (slashIdx >= 0) s = s.slice(slashIdx + 1);
@@ -220,6 +220,11 @@ function normalizeModelKey(raw: string): string {
       break;
     }
   }
+  return s;
+}
+
+function normalizeModelKey(raw: string): string {
+  let s = modelIdWithoutProvider(raw);
   for (const suffix of ["-latest", "-preview", "-exp"]) {
     if (s.length > suffix.length && s.endsWith(suffix)) {
       s = s.slice(0, -suffix.length);

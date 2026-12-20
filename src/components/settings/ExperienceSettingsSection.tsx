@@ -1,300 +1,39 @@
 import React from "react";
-import { useAppStore } from "@/stores/useAppStore";
-import { useI18n } from "@/lib/i18n";
+import { Check, RotateCcw } from "lucide-react";
+import { ThemePreview } from "@/components/layout/ThemePicker";
 import { ToggleSwitch } from "@/components/ui/FormControls";
-import {
-  MAX_CHAT_CONTENT_WIDTH,
-  MIN_CHAT_CONTENT_WIDTH,
-  type CollapseTimingMode,
-  type HomeLayoutMode,
-  type PalettePreset,
-  type ProcessLayoutMode,
-  type ProseFontMode,
-  type TurnNavPosition,
-} from "@/lib/experiencePrefs";
-
-const PALETTE_PRESETS: ReadonlyArray<{
-  id: PalettePreset;
-  accent: string;
-  accentDark?: string;
-  canvasLight: string;
-  canvasDark: string;
-  surfaceLight: string;
-  surfaceDark: string;
-  codeLight: string;
-  codeDark: string;
-  inkLight: string;
-  inkDark: string;
-  radiusPx: number;
-  proseFont: "serif" | "sans";
-  pattern: "grid" | "blueprint" | "ruled" | "dots" | "twilight" | "weave" | "aurora";
-}> = [
-  {
-    id: "aurora",
-    accent: "#3f63e0",
-    accentDark: "#7da2ff",
-    canvasLight: "#ffffff",
-    canvasDark: "#0f1014",
-    surfaceLight: "#f4f6fc",
-    surfaceDark: "#16181e",
-    codeLight: "#f5f7fc",
-    codeDark: "#14161b",
-    inkLight: "#171a21",
-    inkDark: "#eceef4",
-    radiusPx: 8,
-    proseFont: "sans",
-    pattern: "aurora",
-  },
-  {
-    id: "claude",
-    accent: "#d97757",
-    canvasLight: "#ffffff",
-    canvasDark: "#191919",
-    surfaceLight: "#fafafa",
-    surfaceDark: "#242424",
-    codeLight: "#fcfbfa",
-    codeDark: "#212121",
-    inkLight: "#161616",
-    inkDark: "#fdfdfd",
-    radiusPx: 7,
-    proseFont: "serif",
-    pattern: "grid",
-  },
-  {
-    id: "deepseek",
-    accent: "#4d6bfe",
-    canvasLight: "#fbfcff",
-    canvasDark: "#13161d",
-    surfaceLight: "#f1f4ff",
-    surfaceDark: "#1b1e26",
-    codeLight: "#f6f8ff",
-    codeDark: "#10141c",
-    inkLight: "#131416",
-    inkDark: "#f4f9ff",
-    radiusPx: 4,
-    proseFont: "sans",
-    pattern: "blueprint",
-  },
-  {
-    id: "forest",
-    accent: "#3f8f6f",
-    canvasLight: "#f7fbf7",
-    canvasDark: "#161c18",
-    surfaceLight: "#eff6f0",
-    surfaceDark: "#1d2420",
-    codeLight: "#f4f9f5",
-    codeDark: "#1d221f",
-    inkLight: "#101310",
-    inkDark: "#f7fffa",
-    radiusPx: 8,
-    proseFont: "serif",
-    pattern: "dots",
-  },
-  {
-    id: "dusk",
-    accent: "#8a6ae6",
-    canvasLight: "#faf8ff",
-    canvasDark: "#1a1821",
-    surfaceLight: "#f1edf9",
-    surfaceDark: "#211f29",
-    codeLight: "#f6f3fc",
-    codeDark: "#201e28",
-    inkLight: "#121116",
-    inkDark: "#fcf9ff",
-    radiusPx: 8,
-    proseFont: "sans",
-    pattern: "twilight",
-  },
-  {
-    id: "rose",
-    accent: "#b85c75",
-    accentDark: "#c96f88",
-    canvasLight: "#fcfafa",
-    canvasDark: "#1d1a1c",
-    surfaceLight: "#f6f1f2",
-    surfaceDark: "#242022",
-    codeLight: "#f9f6f7",
-    codeDark: "#221e20",
-    inkLight: "#1a1517",
-    inkDark: "#fcf8fa",
-    radiusPx: 9,
-    proseFont: "serif",
-    pattern: "weave",
-  },
-];
-
-function previewBackdropStyle(
-  pattern: (typeof PALETTE_PRESETS)[number]["pattern"],
-  accent: string,
-  dark: boolean
-): React.CSSProperties {
-  const line = dark ? "rgba(255,255,255,0.08)" : "rgba(20,20,20,0.07)";
-  if (pattern === "blueprint") {
-    return {
-      backgroundImage: `linear-gradient(to right, ${accent}20 1px, transparent 1px), linear-gradient(to bottom, ${accent}20 1px, transparent 1px)`,
-      backgroundSize: "12px 12px",
-    };
-  }
-  if (pattern === "aurora") {
-    return dark
-      ? {
-          backgroundImage:
-            "radial-gradient(56% 96% at 10% 108%, rgba(168,85,148,0.42), transparent 70%), radial-gradient(52% 90% at 36% 114%, rgba(99,102,241,0.34), transparent 70%), radial-gradient(54% 96% at 74% 110%, rgba(28,168,184,0.34), transparent 72%), radial-gradient(40% 80% at 96% 104%, rgba(245,158,11,0.24), transparent 74%)",
-        }
-      : {
-          backgroundImage:
-            "radial-gradient(60% 105% at 15% 112%, rgba(147,197,253,0.52), transparent 72%), radial-gradient(55% 100% at 55% 116%, rgba(165,180,252,0.42), transparent 70%), radial-gradient(52% 98% at 92% 112%, rgba(253,186,162,0.42), transparent 70%)",
-        };
-  }
-  if (pattern === "ruled") {
-    return {
-      backgroundImage: `linear-gradient(to bottom, ${accent}24 1px, transparent 1px)`,
-      backgroundSize: "100% 10px",
-    };
-  }
-  if (pattern === "dots") {
-    return {
-      backgroundImage: `radial-gradient(circle, ${accent}45 1px, transparent 1px)`,
-      backgroundSize: "10px 10px",
-    };
-  }
-  if (pattern === "twilight") {
-    return {
-      backgroundImage: `radial-gradient(ellipse 80% 70% at 50% 0%, ${accent}33, transparent 70%), radial-gradient(circle, ${accent}40 1px, transparent 1px)`,
-      backgroundSize: "100% 100%, 14px 14px",
-    };
-  }
-  if (pattern === "weave") {
-    return {
-      backgroundImage: `repeating-linear-gradient(45deg, ${line} 0 1px, transparent 1px 10px), repeating-linear-gradient(-45deg, ${line} 0 1px, transparent 1px 10px)`,
-    };
-  }
-  return {
-    backgroundImage: `linear-gradient(to right, ${line} 1px, transparent 1px), linear-gradient(to bottom, ${line} 1px, transparent 1px)`,
-    backgroundSize: "14px 14px",
-  };
-}
+import { MAX_CHAT_CONTENT_WIDTH, MIN_CHAT_CONTENT_WIDTH, PALETTE_PRESETS } from "@/lib/experiencePrefs";
+import { useI18n } from "@/lib/i18n";
+import { useAppStore } from "@/stores/useAppStore";
 
 export const PalettePresetGrid: React.FC = () => {
   const { t } = useI18n();
-  const palettePreset = useAppStore((s) => s.experience.palettePreset);
-  const isDark = useAppStore((s) => s.resolvedTheme === "dark");
+  const current = useAppStore((s) => s.experience.palettePreset);
+  const theme = useAppStore((s) => s.resolvedTheme);
   const setExperiencePrefs = useAppStore((s) => s.setExperiencePrefs);
 
   return (
-    <div className="pragent-settings-presets grid grid-cols-3 gap-[12px]">
-      {PALETTE_PRESETS.map((p) => {
-        const active = palettePreset === p.id;
-        const accent = isDark && p.accentDark ? p.accentDark : p.accent;
-        const canvas = isDark ? p.canvasDark : p.canvasLight;
-        const surface = isDark ? p.surfaceDark : p.surfaceLight;
-        const code = isDark ? p.codeDark : p.codeLight;
-        const ink = isDark ? p.inkDark : p.inkLight;
+    <div className="pragent-settings-presets grid grid-cols-3 gap-[12px]" role="group" aria-label={t("settings.experience.palette")}>
+      {PALETTE_PRESETS.map((preset) => {
+        const active = current === preset;
         return (
           <button
-            key={p.id}
+            key={preset}
             type="button"
             aria-pressed={active}
-            onClick={() => setExperiencePrefs({ palettePreset: p.id })}
-            className={`pragent-settings-preset flex min-w-0 cursor-pointer flex-col overflow-hidden rounded-[12px] border text-left transition-[border-color,background-color,box-shadow] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-ink ${
-              active
-                ? "border-accent bg-accent-subtle/35 ring-1 ring-accent"
-                : "border-bd-subtle bg-canvas hover:border-accent/65 hover:bg-surface"
-            }`}
+            onClick={() => setExperiencePrefs({ palettePreset: preset })}
+            className="pragent-settings-preset"
           >
-            <div
-              aria-hidden="true"
-              className="flex h-[62px] w-full items-center border-b px-[12px]"
-              style={{
-                backgroundColor: canvas,
-                borderColor: isDark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.06)",
-                ...previewBackdropStyle(p.pattern, accent, isDark),
-              }}
-            >
-              <div
-                className="flex h-[38px] min-w-0 flex-1 items-center gap-[9px] border px-[10px]"
-                style={{
-                  backgroundColor:
-                    p.id === "aurora"
-                      ? isDark
-                        ? "rgba(28,33,46,0.72)"
-                        : "rgba(255,255,255,0.78)"
-                      : surface,
-                  backdropFilter: p.id === "aurora" ? "blur(8px)" : undefined,
-                  borderColor:
-                    p.id === "aurora"
-                      ? isDark
-                        ? "rgba(180,198,255,0.22)"
-                        : "rgba(68,92,160,0.16)"
-                      : isDark
-                        ? "rgba(255,255,255,0.14)"
-                        : "rgba(0,0,0,0.1)",
-                  borderRadius: `${p.radiusPx}px`,
-                  boxShadow:
-                    isDark && p.id === "dusk"
-                      ? "inset 0 1px 0 rgba(195,175,255,0.18)"
-                      : p.id === "aurora"
-                        ? isDark
-                          ? "inset 0 1px 0 rgba(255,255,255,0.14), 0 2px 8px rgba(0,0,0,0.28)"
-                          : "inset 0 1px 0 rgba(255,255,255,0.95), 0 2px 8px rgba(68,92,160,0.11)"
-                        : undefined,
-                }}
-              >
-                {p.id === "aurora" && (
-                  <span
-                    aria-hidden="true"
-                    className="h-[20px] w-[3px] shrink-0 rounded-full"
-                    style={{ background: `linear-gradient(180deg, #60a5fa, ${accent}, #e89bb8)` }}
-                  />
-                )}
-                <span
-                  className="text-[22px] font-medium leading-none tracking-[-0.03em]"
-                  style={{
-                    color: ink,
-                    fontFamily:
-                      p.proseFont === "serif"
-                        ? "var(--ui-font-serif)"
-                        : "var(--ui-font-sans)",
-                  }}
-                >
-                  Aa
-                </span>
-                <span
-                  className="pragent-preset-sample h-[22px] min-w-0 flex-1 rounded-[4px] border"
-                  style={{
-                    color: accent,
-                    backgroundColor: code,
-                    borderColor:
-                      p.id === "deepseek"
-                        ? `${accent}44`
-                        : isDark
-                          ? "rgba(255,255,255,0.08)"
-                          : "rgba(0,0,0,0.07)",
-                  }}
-                />
-                <span
-                  className="size-[12px] shrink-0"
-                  style={{
-                    backgroundColor: accent,
-                    borderRadius:
-                      p.id === "deepseek"
-                        ? "1.5px"
-                        : p.id === "forest" || p.id === "rose"
-                          ? "999px"
-                          : `${Math.max(2, Math.round(p.radiusPx / 2))}px`,
-                    transform: p.id === "deepseek" ? "rotate(45deg) scale(0.82)" : undefined,
-                  }}
-                />
-              </div>
-            </div>
-            <div className="w-full min-w-0 px-[12px] py-[9px]">
-              <div className="pragent-preset-name flex items-center justify-between gap-[4px] text-[13.5px] font-medium leading-[20px] text-tx-primary">
-                {t(`settings.experience.preset.${p.id}`)}
-              </div>
-              <div className="mt-[2px] text-[12px] leading-[17px] text-tx-secondary">
-                {t(`settings.experience.preset.${p.id}.detail`)}
-              </div>
-            </div>
+            <ThemePreview preset={preset} theme={theme} />
+            <span className="pragent-preset-caption">
+              <span className="flex items-center justify-between gap-1 text-[13.5px] font-medium leading-[20px] text-tx-primary">
+                {t(`settings.experience.preset.${preset}`)}
+                {active && <Check size={16} strokeWidth={2.4} aria-hidden="true" className="shrink-0 text-accent-ink" />}
+              </span>
+              <span className="text-[12px] leading-[18px] text-tx-secondary">
+                {t(`settings.experience.preset.${preset}.detail`)}
+              </span>
+            </span>
           </button>
         );
       })}
@@ -302,230 +41,144 @@ export const PalettePresetGrid: React.FC = () => {
   );
 };
 
+export const TypographySettings: React.FC = () => {
+  const { t } = useI18n();
+  const fontSize = useAppStore((s) => s.fontSize);
+  const proseFont = useAppStore((s) => s.experience.proseFont ?? "auto");
+  const ligatures = useAppStore((s) => s.experience.codeLigatures !== false);
+  const setExperiencePrefs = useAppStore((s) => s.setExperiencePrefs);
+
+  return (
+    <>
+      <div className="border-b border-bd-divider py-[14px]">
+        <div className="mb-2 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+          <h3>{t("exp.previewLabel")}</h3>
+          <span className="text-[12px] text-tx-secondary tabular-nums">
+            {fontSize} px · {t(`exp.proseFont.${proseFont}`)} · {t(ligatures ? "exp.previewLigaturesOn" : "exp.previewLigaturesOff")}
+          </span>
+        </div>
+        <div className="prose-dsh rounded-[8px] border border-bd-subtle bg-canvas px-3 py-2.5 text-tx-primary" style={{ fontSize }}>
+          <div className="mb-2 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+            <span>{t("exp.previewProse")}</span>
+            <span className="inline-flex items-baseline gap-2 font-mono text-[12px] tabular-nums">
+              <span className="text-accent-ink">LeftSidebar.tsx</span>
+              <span className="text-success">+12</span>
+              <span className="text-danger">−4</span>
+            </span>
+          </div>
+          <pre className="rounded-md bg-code px-2.5 py-1.5 font-mono whitespace-pre-wrap wrap-anywhere">
+            <code><span className="text-accent-ink">const</span> isActive = (id) =&gt; id === currentId;</code>
+          </pre>
+        </div>
+      </div>
+      <div className="pragent-setting-row">
+        <span>{t("settings.experience.proseFont")}</span>
+        <div className="dsw-settings-segmented" role="group" aria-label={t("settings.experience.proseFont")}>
+          {(["auto", "serif", "sans"] as const).map((mode) => (
+            <button
+              key={mode}
+              type="button"
+              aria-pressed={proseFont === mode}
+              data-active={proseFont === mode || undefined}
+              onClick={() => setExperiencePrefs({ proseFont: mode })}
+              className="dsw-settings-segment cursor-pointer"
+            >
+              {t(`exp.proseFont.${mode}`)}
+            </button>
+          ))}
+        </div>
+      </div>
+      <label className="pragent-setting-row">
+        <span>{t("exp.toggle.codeLigatures")}</span>
+        <ToggleSwitch checked={ligatures} onChange={(checked) => setExperiencePrefs({ codeLigatures: checked })} />
+      </label>
+    </>
+  );
+};
+
 export const ExperienceSettingsSection: React.FC = () => {
   const { t } = useI18n();
   const exp = useAppStore((s) => s.experience);
-  const fontSize = useAppStore((s) => s.fontSize);
   const setExperiencePrefs = useAppStore((s) => s.setExperiencePrefs);
-
-  const segmentedWrap = "dsw-settings-segmented flex-wrap";
-  const segBtn = "dsw-settings-segment cursor-pointer";
+  const width = exp.chatContentWidth ?? 880;
+  const widthLabel = exp.chatContentWidth == null ? t("chat.widthAuto") : `${width} px`;
+  const progress = (width - MIN_CHAT_CONTENT_WIDTH) / (MAX_CHAT_CONTENT_WIDTH - MIN_CHAT_CONTENT_WIDTH);
 
   return (
-    <div>
-      {/* 实时预览沿用当前主题、正文与代码字体。 */}
-      <div className="border-b border-bd-divider py-[14px]">
-        <div className="mb-[8px] flex flex-wrap items-center justify-between gap-[6px] text-[12px] font-medium leading-[18px] text-tx-secondary">
-          <span>{t("exp.previewLabel")}</span>
-          <span className="font-mono tabular-nums">
-            {fontSize}px · {exp.proseFont} · {exp.codeLigatures ? "liga" : "noliga"}
-          </span>
-        </div>
-        <div
-          className="prose-dsh space-y-[8px] rounded-[8px] border border-bd-subtle bg-canvas px-[12px] py-[10px] text-tx-primary"
-          style={{ fontSize: `${fontSize}px`, lineHeight: `${fontSize + 9}px` }}
-        >
-          <p className="m-0">
-            {t("exp.previewProse")}{" "}
-            <code className="pragent-file-chip font-mono text-[0.88em]">src/App.tsx</code>{" "}
-            <span className="font-mono text-[11px] tabular-nums">
-              <span className="text-success">+12</span> <span className="text-danger">−4</span>
-            </span>
-          </p>
-          <div className="rounded-md bg-code px-[8px] py-[6px] font-mono text-[12px] leading-[20px] text-tx-secondary">
-            <span>const check = (a, b, c) =&gt; a !== b &amp;&amp; a === c;</span>
+    <>
+      <div className="pragent-settings-panel mt-3">
+        <h3 className="pt-[14px]">{t("settings.experience.layout")}</h3>
+        {([
+          { key: "homeLayout", options: [["classic", "exp.homeLayout.classic"], ["studio", "exp.homeLayout.studio"]] },
+          { key: "processLayout", options: [["column", "exp.processLayout.column"], ["flat", "exp.processLayout.flat"]] },
+          { key: "collapseTiming", options: [["immediate", "exp.collapseTiming.immediate"], ["next-input", "exp.collapseTiming.nextInput"]] },
+          { key: "turnNavPosition", options: [["left-top", "exp.turnNav.leftTop"], ["left-center", "exp.turnNav.leftCenter"], ["right-center", "exp.turnNav.rightCenter"]] },
+        ] as const).map(({ key, options }) => (
+          <div className="pragent-setting-row" key={key}>
+            <span>{t(`settings.experience.${key}`)}</span>
+            <div className="dsw-settings-segmented" role="group" aria-label={t(`settings.experience.${key}`)}>
+              {options.map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  aria-pressed={exp[key] === value}
+                  data-active={exp[key] === value || undefined}
+                  onClick={() => setExperiencePrefs({ [key]: value })}
+                  className="dsw-settings-segment cursor-pointer"
+                >
+                  {t(label)}
+                </button>
+              ))}
+            </div>
           </div>
-        </div>
-      </div>
-
-      {/* Home Layout */}
-      <div className="pragent-setting-row">
-        <div className="text-[13.5px] font-medium text-tx-primary">{t("settings.experience.homeLayout")}</div>
-        <div className={segmentedWrap} role="group" aria-label={t("settings.experience.homeLayout")}>
-          {(
-            [
-              { id: "classic", label: t("exp.homeLayout.classic") },
-              { id: "studio", label: t("exp.homeLayout.studio") },
-            ] as ReadonlyArray<{ id: HomeLayoutMode; label: string }>
-          ).map((opt) => (
-            <button
-              key={opt.id}
-              type="button"
-              aria-pressed={exp.homeLayout === opt.id}
-              data-active={exp.homeLayout === opt.id || undefined}
-              onClick={() => setExperiencePrefs({ homeLayout: opt.id })}
-              className={segBtn}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Process Column Layout */}
-      <div className="pragent-setting-row">
-        <div className="text-[13.5px] font-medium text-tx-primary">{t("settings.experience.processLayout")}</div>
-        <div className={segmentedWrap} role="group" aria-label={t("settings.experience.processLayout")}>
-          {(
-            [
-              { id: "column", label: t("exp.processLayout.column") },
-              { id: "flat", label: t("exp.processLayout.flat") },
-            ] as ReadonlyArray<{ id: ProcessLayoutMode; label: string }>
-          ).map((opt) => (
-            <button
-              key={opt.id}
-              type="button"
-              aria-pressed={exp.processLayout === opt.id}
-              data-active={exp.processLayout === opt.id || undefined}
-              onClick={() => setExperiencePrefs({ processLayout: opt.id })}
-              className={segBtn}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Collapse Timing */}
-      <div className="pragent-setting-row">
-        <div className="text-[13.5px] font-medium text-tx-primary">{t("settings.experience.collapseTiming")}</div>
-        <div className={segmentedWrap} role="group" aria-label={t("settings.experience.collapseTiming")}>
-          {(
-            [
-              { id: "immediate", label: t("exp.collapseTiming.immediate") },
-              { id: "next-input", label: t("exp.collapseTiming.nextInput") },
-            ] as ReadonlyArray<{ id: CollapseTimingMode; label: string }>
-          ).map((opt) => (
-            <button
-              key={opt.id}
-              type="button"
-              aria-pressed={exp.collapseTiming === opt.id}
-              data-active={exp.collapseTiming === opt.id || undefined}
-              onClick={() => setExperiencePrefs({ collapseTiming: opt.id })}
-              className={segBtn}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Prose Font Style */}
-      <div className="pragent-setting-row">
-        <div className="text-[13.5px] font-medium text-tx-primary">{t("settings.experience.proseFont")}</div>
-        <div className={segmentedWrap} role="group" aria-label={t("settings.experience.proseFont")}>
-          {(
-            [
-              { id: "auto", label: t("exp.proseFont.auto") },
-              { id: "serif", label: t("exp.proseFont.serif") },
-              { id: "sans", label: t("exp.proseFont.sans") },
-            ] as ReadonlyArray<{ id: ProseFontMode; label: string }>
-          ).map((opt) => (
-            <button
-              key={opt.id}
-              type="button"
-              aria-pressed={(exp.proseFont ?? "auto") === opt.id}
-              data-active={(exp.proseFont ?? "auto") === opt.id || undefined}
-              onClick={() => setExperiencePrefs({ proseFont: opt.id })}
-              className={segBtn}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* TurnNav Position */}
-      <div className="pragent-setting-row">
-        <div className="text-[13.5px] font-medium text-tx-primary">{t("settings.experience.turnNavPosition")}</div>
-        <div className={segmentedWrap} role="group" aria-label={t("settings.experience.turnNavPosition")}>
-          {(
-            [
-              { id: "left-top", label: t("exp.turnNav.leftTop") },
-              { id: "left-center", label: t("exp.turnNav.leftCenter") },
-              { id: "right-center", label: t("exp.turnNav.rightCenter") },
-            ] as ReadonlyArray<{ id: TurnNavPosition; label: string }>
-          ).map((opt) => (
-            <button
-              key={opt.id}
-              type="button"
-              aria-pressed={exp.turnNavPosition === opt.id}
-              data-active={exp.turnNavPosition === opt.id || undefined}
-              onClick={() => setExperiencePrefs({ turnNavPosition: opt.id })}
-              className={segBtn}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Chat Reading Column Width */}
-      <div className="pragent-setting-row">
-        <div className="min-w-0">
-          <div className="text-[13.5px] font-medium text-tx-primary">
+        ))}
+        <div className="pragent-setting-row">
+          <div>
             {t("settings.experience.chatWidth")}
+            <div className="mt-1 text-[12px] leading-[18px] text-tx-secondary">{t("settings.experience.chatWidthDesc")}</div>
           </div>
-          <div className="mt-[3px] text-[12px] leading-[18px] text-tx-secondary">
-            {t("settings.experience.chatWidthDesc")}
-          </div>
-        </div>
-        <div className="pragent-setting-field w-[246px] gap-[8px]">
-          <input
-            type="range"
-            min={MIN_CHAT_CONTENT_WIDTH}
-            max={MAX_CHAT_CONTENT_WIDTH}
-            step={8}
-            value={exp.chatContentWidth ?? 880}
-            aria-label={t("settings.experience.chatWidth")}
-            onChange={(e) => setExperiencePrefs({ chatContentWidth: Number(e.target.value) })}
-            className="min-w-0 flex-1 cursor-pointer accent-[var(--ui-accent)]"
-          />
-          <span className="min-w-[54px] text-right font-mono text-[11.5px] text-tx-secondary tabular-nums">
-            {exp.chatContentWidth != null ? `${exp.chatContentWidth}px` : t("chat.widthAuto")}
-          </span>
-          <button
-            type="button"
-            disabled={exp.chatContentWidth == null}
-            onClick={() => setExperiencePrefs({ chatContentWidth: null })}
-            className="rounded-lg border border-bd-subtle bg-surface px-2 py-1 text-[11px] font-medium text-tx-secondary transition-colors cursor-pointer hover:bg-hover hover:text-tx-primary disabled:opacity-40 disabled:cursor-not-allowed"
-          >
-            {t("chat.widthAuto")}
-          </button>
-        </div>
-      </div>
-
-      {/* Granular Interactive Feature Toggles */}
-      <div className="space-y-[10px] border-b border-bd-divider py-[14px]">
-        <div className="text-[13.5px] font-medium text-tx-primary">
-          {t("settings.experience.toggles")}
-        </div>
-        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,240px),1fr))] gap-x-[20px] gap-y-[2px]">
-          {(
-            [
-              { key: "homeRipple", label: t("exp.toggle.homeRipple") },
-              { key: "sendFlightEnabled", label: t("exp.toggle.sendFlightEnabled") },
-              { key: "chatRevealEnabled", label: t("exp.toggle.chatRevealEnabled") },
-              { key: "reasoningStepped", label: t("exp.toggle.reasoningStepped") },
-              { key: "messageFoldEnabled", label: t("exp.toggle.messageFoldEnabled") },
-              { key: "smoothCaretEnabled", label: t("exp.toggle.smoothCaretEnabled") },
-              { key: "composerMarkdownEnabled", label: t("exp.toggle.composerMarkdownEnabled") },
-              { key: "codeLigatures", label: t("exp.toggle.codeLigatures") },
-            ] as const
-          ).map((item) => (
-            <label
-              key={item.key}
-              className="flex min-h-[38px] cursor-pointer items-center justify-between gap-[10px] rounded-[8px] px-[6px] py-[6px] transition-colors hover:bg-hover focus-within:bg-hover"
-            >
-              <span className="text-[12.5px] text-tx-primary">{item.label}</span>
-              <ToggleSwitch
-                checked={item.key === "codeLigatures" ? exp.codeLigatures !== false : Boolean(exp[item.key])}
-                onChange={(checked) => setExperiencePrefs({ [item.key]: checked })}
+          <div className="pragent-setting-field">
+            <div className="pragent-stepper">
+              <span className="pragent-setting-value w-[56px]" aria-hidden="true">{widthLabel}</span>
+              <input
+                type="range"
+                min={MIN_CHAT_CONTENT_WIDTH}
+                max={MAX_CHAT_CONTENT_WIDTH}
+                step={8}
+                value={width}
+                aria-label={t("settings.experience.chatWidth")}
+                aria-valuetext={widthLabel}
+                onChange={(e) => setExperiencePrefs({ chatContentWidth: Number(e.target.value) })}
+                style={{ "--range-progress": `${progress * 100}%` } as React.CSSProperties}
               />
+              <button
+                type="button"
+                disabled={exp.chatContentWidth == null}
+                title={t("settings.experience.resetWidth")}
+                aria-label={t("settings.experience.resetWidth")}
+                onClick={() => setExperiencePrefs({ chatContentWidth: null })}
+              >
+                <RotateCcw size={14} strokeWidth={1.75} aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        </div>
+        <label className="pragent-setting-row">
+          <span>{t("exp.toggle.messageFoldEnabled")}</span>
+          <ToggleSwitch checked={exp.messageFoldEnabled} onChange={(checked) => setExperiencePrefs({ messageFoldEnabled: checked })} />
+        </label>
+      </div>
+      <div className="pragent-settings-panel mt-3 py-3">
+        <h3 className="mb-2">{t("settings.experience.toggles")}</h3>
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,240px),1fr))] gap-x-7">
+          {(["homeRipple", "sendFlightEnabled", "chatRevealEnabled", "reasoningStepped", "smoothCaretEnabled", "composerMarkdownEnabled"] as const).map((key) => (
+            <label key={key} className="flex min-h-[40px] items-center justify-between gap-3 text-tx-primary">
+              <span>{t(`exp.toggle.${key}`)}</span>
+              <ToggleSwitch checked={exp[key]} onChange={(checked) => setExperiencePrefs({ [key]: checked })} />
             </label>
           ))}
         </div>
       </div>
-    </div>
+    </>
   );
 };

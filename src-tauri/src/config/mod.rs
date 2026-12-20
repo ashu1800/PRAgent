@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod fingerprints;
 pub mod logging;
 pub mod models;
 pub mod paths;
@@ -180,6 +181,8 @@ pub struct ConfigBundle {
     pub effective_settings: PiSettings,
     pub models_config: ModelsConfig,
     pub resolved_providers: Vec<ResolvedProvider>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_fingerprints: Vec<fingerprints::ModelFingerprint>,
     pub auth_statuses: Vec<AuthStatusEntry>,
     #[serde(default)]
     pub web_search_statuses: Vec<AuthStatusEntry>,
@@ -208,6 +211,8 @@ pub fn load_config_bundle(cwd: Option<&std::path::Path>) -> AppResult<ConfigBund
         }
         resolved_providers.retain(|provider| !provider.models.is_empty());
     }
+    let model_fingerprints =
+        fingerprints::list(&paths, &resolved_providers, &models_config, &auth_store);
     let web_search_statuses = auth_store.list_web_search_statuses();
     let ui_prefs = ui_prefs::load_ui_prefs(&paths.ui_prefs_path())?;
 
@@ -230,6 +235,7 @@ pub fn load_config_bundle(cwd: Option<&std::path::Path>) -> AppResult<ConfigBund
         effective_settings,
         models_config: redacted_models_config,
         resolved_providers,
+        model_fingerprints,
         auth_statuses,
         web_search_statuses,
         ui_prefs,

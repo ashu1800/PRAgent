@@ -95,6 +95,9 @@ for (const theme of THEMES) {
     const settings = page.getByRole("dialog", { name: "设置", exact: true });
     await settings.getByRole("button", { name: /森野苔绿/ }).click();
     await expect(page.locator("html")).toHaveAttribute("data-palette", "forest");
+    await settings.getByRole("button", { name: "外观预设与交互" }).click();
+    await expect(settings.locator(".prose-dsh pre code")).toBeVisible();
+    await expectNoAxeViolations(page, `settings-typography-${theme}`);
     await settings.getByRole("button", { name: "Agent", exact: true }).click();
     const select = settings.getByRole("combobox", { name: "压缩模型" });
     await select.press("ArrowDown");
@@ -102,6 +105,19 @@ for (const theme of THEMES) {
     await expectNoAxeViolations(page, `settings-options-${theme}`);
     await page.keyboard.press("Escape");
     await expect(select).toBeFocused();
+  });
+
+  test(`Skills list and editor pass WCAG A/AA axe checks (${theme})`, async ({ page }) => {
+    await page.goto(`/?scenario=session&theme=${theme}`);
+    await expect(page.locator("[data-turn-id]").first()).toBeVisible();
+    await page.keyboard.press("Control+Comma");
+    const settings = page.getByRole("dialog", { name: "设置", exact: true });
+    await settings.getByRole("button", { name: "Skills", exact: true }).click();
+    await settings.getByRole("button", { name: /\/skill:code-review/ }).click();
+    await expectNoAxeViolations(page, `skills-${theme}`);
+    await settings.getByRole("button", { name: "编辑 code-review" }).click();
+    await expect(settings.getByRole("textbox", { name: "触发描述" })).toBeFocused();
+    await expectNoAxeViolations(page, `skills-editor-${theme}`);
   });
 
   test(`command palette passes WCAG A/AA axe checks (${theme})`, async ({ page }) => {

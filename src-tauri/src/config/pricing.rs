@@ -1078,7 +1078,7 @@ const BUILTIN_PRICES: &[BuiltinModelPrice] = &[
     },
 ];
 
-fn normalize_model_key(raw: &str) -> String {
+pub(super) fn model_id_without_provider(raw: &str) -> String {
     let mut s = raw.trim().to_ascii_lowercase();
     if let Some((_, tail)) = s.rsplit_once('/') {
         s = tail.to_string();
@@ -1116,6 +1116,11 @@ fn normalize_model_key(raw: &str) -> String {
             s = rest.to_string();
         }
     }
+    s
+}
+
+pub(super) fn normalize_model_key(raw: &str) -> String {
+    let mut s = model_id_without_provider(raw);
     // Strip common trailing version/preview suffixes
     for suffix in ["-latest", "-preview", "-exp"] {
         if s.len() > suffix.len() {

@@ -187,6 +187,7 @@ const FoldableUserBubble: React.FC<{
   const messageFoldEnabled = useAppStore((s) => s.experience.messageFoldEnabled);
   const { t } = useI18n();
   const bubbleRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const [overflowing, setOverflowing] = useState(false);
   const [expanded, setExpanded] = useState(false);
 
@@ -207,12 +208,15 @@ const FoldableUserBubble: React.FC<{
     const measure = () => {
       setOverflowing(el.scrollHeight >= MESSAGE_FOLD_THRESHOLD_PX);
     };
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
+    if (typeof ResizeObserver === "undefined") {
+      measure();
+      return;
+    }
+    // 折叠后外框高度不变，观察内层才能感知附件收起。运行状态切换不会再重测历史气泡。
     const observer = new ResizeObserver(measure);
-    observer.observe(el);
+    observer.observe(contentRef.current!);
     return () => observer.disconnect();
-  }, [messageFoldEnabled, children]);
+  }, [messageFoldEnabled]);
 
   const folded = messageFoldEnabled && overflowing && !expanded;
   // Cap overflowing drafts before the first measure pass so tall prompts never flash
@@ -226,11 +230,13 @@ const FoldableUserBubble: React.FC<{
         <div
           ref={bubbleRef}
           data-user-bubble
-          className={`max-w-[85%] rounded-[var(--ui-radius-user-bubble)] bg-user-bubble text-[length:var(--dsw-font-size-base)] leading-[calc(var(--dsw-font-size-base)+8px)] text-tx-primary flex flex-col ${
-            isImageOnly ? "p-2 gap-2" : "px-3.5 py-2.5 gap-2.5"
-          } ${folded ? "dsh-message-fold-collapsed" : preFoldClamp ? "max-h-[360px] overflow-hidden" : ""}`}
+          className={`max-w-[85%] rounded-[var(--ui-radius-user-bubble)] bg-user-bubble text-[length:var(--dsw-font-size-base)] leading-[calc(var(--dsw-font-size-base)+8px)] text-tx-primary ${
+            folded ? "dsh-message-fold-collapsed" : preFoldClamp ? "max-h-[360px] overflow-hidden" : ""
+          }`}
         >
-          {children}
+          <div ref={contentRef} className={`flex flex-col ${isImageOnly ? "p-2 gap-2" : "px-3.5 py-2.5 gap-2.5"}`}>
+            {children}
+          </div>
         </div>
       </div>
       {messageFoldEnabled && overflowing && (

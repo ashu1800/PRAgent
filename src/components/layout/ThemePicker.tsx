@@ -59,7 +59,7 @@ const motifs: Record<PalettePreset, React.ReactNode> = {
   ),
 };
 
-function ThemePreview({ preset, theme }: { preset: PalettePreset; theme: "light" | "dark" }) {
+export function ThemePreview({ preset, theme }: { preset: PalettePreset; theme: "light" | "dark" }) {
   return (
     <span className="pragent-theme-preview" data-palette={preset} data-theme={theme} aria-hidden="true">
       <svg viewBox="0 0 120 52" preserveAspectRatio="xMidYMid slice" className="absolute inset-0 size-full">

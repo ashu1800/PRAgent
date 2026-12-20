@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -350,11 +350,31 @@ fn parse_explicit_reasoning_levels(
 ) -> Option<Vec<crate::config::models::ReasoningLevelOption>> {
     use crate::config::models::ReasoningLevelOption;
     const VALID: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "max"];
+    // Anthropic 的模型目录按档位分别声明 supported。
+    if let Some(effort) = item.pointer("/capabilities/effort") {
+        let levels: Vec<_> = VALID
+            .iter()
+            .copied()
+            .filter(|&level| effort[level]["supported"] == true)
+            .map(ReasoningLevelOption::from)
+            .collect();
+        if !levels.is_empty() {
+            return Some(levels);
+        }
+    }
     let raw = item
         .get("reasoning_levels")
         .or_else(|| item.get("reasoningLevels"))
         .or_else(|| item.get("supported_reasoning_levels"))
         .or_else(|| item.get("supported_reasoning_efforts"))
+        .or_else(|| item.get("reasoning_efforts"))
+        .or_else(|| {
+            item.get("reasoning_options")?
+                .as_array()?
+                .iter()
+                .find(|option| option["type"] == "effort")?
+                .get("values")
+        })
         .and_then(serde_json::Value::as_array)?;
     let mut seen = HashSet::new();
     let mut parsed = Vec::new();
@@ -392,67 +412,83 @@ fn parse_explicit_reasoning_levels(
     Some(parsed)
 }
 
-fn resolve_fetched_model_reasoning(
-    id: &str,
-    item: &serde_json::Value,
-) -> (bool, Vec<crate::config::models::ReasoningLevelOption>) {
-    use crate::config::models::{infer_model_reasoning_profile, ReasoningLevelOption};
-    let (inferred_reasoning, inferred_levels) = infer_model_reasoning_profile(id);
-
-    if let Some(explicit_levels) = parse_explicit_reasoning_levels(item) {
-        if !explicit_levels.is_empty() {
-            return (true, explicit_levels);
-        }
-    }
-
-    if let Some(explicit_bool) = item
-        .get("reasoning")
-        .or_else(|| item.get("thinking"))
-        .and_then(serde_json::Value::as_bool)
-    {
-        if !explicit_bool {
-            return (false, Vec::new());
-        }
-        let levels = if inferred_levels.is_empty() {
-            ["low", "medium", "high"]
+// 服务商声明只覆盖对应字段；仅返回 ID 时使用与手动新增相同的能力表。
+fn fetched_model(id: &str, item: &serde_json::Value) -> ModelDefinition {
+    use crate::config::models::{infer_model_capabilities, ReasoningLevelOption};
+    let inferred = infer_model_capabilities(id);
+    let flag = |paths: &[&str]| paths.iter().find_map(|path| item.pointer(path)?.as_bool());
+    let image = flag(&[
+        "/supports_image",
+        "/supportsImage",
+        "/supports_vision",
+        "/supportsVision",
+        "/vision",
+        "/capabilities/vision",
+        "/capabilities/image_input/supported",
+    ])
+    .or_else(|| {
+        [
+            "/architecture/input_modalities",
+            "/input_modalities",
+            "/inputModalities",
+            "/modalities/input",
+            "/input",
+        ]
+        .iter()
+        .find_map(|path| item.pointer(path)?.as_array().filter(|a| !a.is_empty()))
+        .map(|modalities| {
+            modalities
                 .iter()
-                .map(|&l| ReasoningLevelOption {
-                    level: l.to_string(),
-                    api_value: l.to_string(),
-                })
-                .collect()
-        } else {
-            inferred_levels
-        };
-        return (true, levels);
+                .any(|v| v.as_str().is_some_and(|s| s.eq_ignore_ascii_case("image")))
+        })
+    })
+    .unwrap_or(inferred.image);
+    let mut input = vec!["text".to_string()];
+    if image {
+        input.push("image".to_string());
     }
 
-    if let Some(params) = item
+    let explicit = flag(&[
+        "/reasoning",
+        "/thinking",
+        "/supports_reasoning",
+        "/supportsReasoning",
+        "/capabilities/reasoning",
+        "/capabilities/thinking/supported",
+    ]);
+    let mut levels = parse_explicit_reasoning_levels(item).unwrap_or_default();
+    let supported_param = item
         .get("supported_parameters")
-        .and_then(serde_json::Value::as_array)
-    {
-        let has_reasoning_param = params.iter().any(|v| {
-            v.as_str()
-                .is_some_and(|s| s == "reasoning" || s == "include_reasoning")
+        .and_then(|v| v.as_array())
+        .map(|params| {
+            params.iter().any(|v| {
+                matches!(
+                    v.as_str(),
+                    Some("reasoning" | "include_reasoning" | "reasoning_effort")
+                )
+            })
         });
-        if has_reasoning_param {
-            let levels = if inferred_levels.is_empty() {
-                ["low", "medium", "high"]
-                    .iter()
-                    .map(|&l| ReasoningLevelOption {
-                        level: l.to_string(),
-                        api_value: l.to_string(),
-                    })
-                    .collect()
-            } else {
-                inferred_levels
-            };
-            return (true, levels);
+    let reasoning = explicit.unwrap_or(
+        !levels.is_empty() || supported_param.unwrap_or(!inferred.reasoning_levels.is_empty()),
+    );
+    if !reasoning {
+        levels.clear();
+    } else if levels.is_empty() {
+        levels = inferred.reasoning_levels;
+        if levels.is_empty() {
+            levels = ["low", "medium", "high"]
+                .into_iter()
+                .map(ReasoningLevelOption::from)
+                .collect();
         }
-        return (false, Vec::new());
     }
-
-    (inferred_reasoning, inferred_levels)
+    ModelDefinition {
+        id: id.to_string(),
+        input: Some(input),
+        reasoning,
+        reasoning_levels: levels,
+        ..Default::default()
+    }
 }
 
 fn parse_models_response(
@@ -490,21 +526,11 @@ fn parse_models_response(
                 .get("outputTokenLimit")
                 .and_then(|v| v.as_u64())
                 .map(|n| n as u32);
-            let (reasoning, reasoning_levels) = resolve_fetched_model_reasoning(id, item);
             out.push(ModelDefinition {
-                id: id.to_string(),
                 name: display,
-                api: None,
-                reasoning,
-                reasoning_levels,
-                input: Some(vec!["text".to_string(), "image".to_string()]),
                 context_window: cw,
                 max_tokens: mt,
-                compaction_keep_recent_tokens: None,
-                cost: None,
-                headers: None,
-                compat: None,
-                extra: HashMap::new(),
+                ..fetched_model(id, item)
             });
         }
     } else {
@@ -529,21 +555,11 @@ fn parse_models_response(
                 .or_else(|| item.get("max_output_tokens"))
                 .and_then(|v| v.as_u64())
                 .map(|n| n as u32);
-            let (reasoning, reasoning_levels) = resolve_fetched_model_reasoning(id, item);
             out.push(ModelDefinition {
-                id: id.to_string(),
                 name: display,
-                api: None,
-                reasoning,
-                reasoning_levels,
-                input: Some(vec!["text".to_string()]),
                 context_window: cw,
                 max_tokens: mt,
-                compaction_keep_recent_tokens: None,
-                cost: None,
-                headers: None,
-                compat: None,
-                extra: HashMap::new(),
+                ..fetched_model(id, item)
             });
         }
     }
@@ -724,6 +740,7 @@ pub async fn auth_logout(provider: String) -> AppResult<()> {
 #[cfg(test)]
 mod model_catalog_tests {
     use super::*;
+    use std::collections::HashMap;
 
     #[test]
     fn credential_lookup_keeps_path_case_and_rejects_ambiguous_urls() {
@@ -750,6 +767,49 @@ mod model_catalog_tests {
     }
 
     #[test]
+    fn catalog_declarations_override_presets_independently() {
+        let disabled = fetched_model(
+            "glm-5.3-flash",
+            &serde_json::json!({
+                "reasoning": false, "architecture": { "input_modalities": ["text"] }
+            }),
+        );
+        assert_eq!(disabled.input.unwrap(), ["text"]);
+        assert!(!disabled.reasoning);
+        assert!(disabled.reasoning_levels.is_empty());
+
+        let custom = fetched_model(
+            "custom",
+            &serde_json::json!({
+                "input_modalities": ["text", "image"],
+                "reasoning_levels": [{"level":"high", "apiValue":"deep"}]
+            }),
+        );
+        assert_eq!(custom.input.unwrap(), ["text", "image"]);
+        assert_eq!(custom.reasoning_levels[0].api_value, "deep");
+
+        let claude = fetched_model(
+            "claude-opus-4-6",
+            &serde_json::json!({
+                "capabilities": {
+                    "image_input": { "supported": false },
+                    "effort": { "high": {"supported": true}, "max": {"supported": false} }
+                }
+            }),
+        );
+        assert_eq!(claude.input.unwrap(), ["text"]);
+        assert_eq!(claude.reasoning_levels.len(), 1);
+        assert_eq!(claude.reasoning_levels[0].level, "high");
+
+        let google = parse_models_response(ApiProtocol::GoogleGenerativeAi, &serde_json::json!({
+            "models": [{"name":"models/gemini-2.5-flash", "thinking":false}, {"name":"models/gemini-embedding-001"}]
+        })).unwrap();
+        assert_eq!(google[0].input.as_ref().unwrap(), &["text", "image"]);
+        assert!(!google[0].reasoning);
+        assert_eq!(google[1].input.as_ref().unwrap(), &["text"]);
+    }
+
+    #[test]
     fn parse_models_response_populates_reasoning_levels_from_metadata_and_id() {
         let payload = serde_json::json!({
             "data": [
@@ -764,13 +824,14 @@ mod model_catalog_tests {
             models.iter().map(|m| (m.id.as_str(), m)).collect();
 
         let glm = by_id["glm-5.3-flash"];
+        assert_eq!(glm.input.as_ref().unwrap(), &["text", "image"]);
         assert!(glm.reasoning);
         assert_eq!(
             glm.reasoning_levels
                 .iter()
                 .map(|l| l.level.as_str())
                 .collect::<Vec<_>>(),
-            vec!["low", "medium", "high"]
+            vec!["low", "high", "max"]
         );
 
         let gpt4o = by_id["gpt-4o-mini"];
