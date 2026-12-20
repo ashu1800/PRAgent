@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { ArrowUpLeft, Boxes, GitBranch, MessageSquare, Settings2, Sparkles, SquareTerminal, Target, Workflow } from "lucide-react";
+import { ArrowUpLeft, Boxes, GitBranch, MessageSquare, Monitor, Settings2, Sparkles, SquareTerminal, Target, Workflow } from "lucide-react";
 import type { AutocompleteItem, CommandGroup } from "@/hooks/useComposerAutocomplete";
 import { computeAnchoredMenuStyle, type AnchoredMenuStyle } from "@/lib/floatingMenu";
 import { useI18n } from "@/lib/i18n";
@@ -10,6 +10,7 @@ const HEIGHT = 376;
 const GROUP_ICONS = {
   goals: Target,
   workflow: Workflow,
+  computer: Monitor,
   sessions: GitBranch,
   tools: Settings2,
   plugins: Boxes,

@@ -61,7 +61,15 @@ pub async fn agent_prompt(
         mgr.header.ensure_workspace_available()?;
         PathBuf::from(&mgr.header.cwd)
     };
-    let text = if expand_resources == Some(true) {
+    let computer_task = crate::agent::desktop::command(&text);
+    if let Some(task) = computer_task {
+        if !cfg!(windows) || task.is_empty() {
+            return Err(AppError::InvalidArg(
+                "Use /computer <task> on a Windows desktop.".into(),
+            ));
+        }
+    }
+    let text = if expand_resources == Some(true) && computer_task.is_none() {
         crate::resources::resolve_resource_prompt(&PiPaths::resolve(), &cwd, text)?
     } else {
         text
@@ -78,6 +86,11 @@ pub async fn agent_prompt(
     // If a run is active, push atomically into steering or followUp queue; otherwise start new run
     match state.active_runs.entry(session_id.clone()) {
         dashmap::mapref::entry::Entry::Occupied(entry) => {
+            if crate::agent::desktop::command(&prepared_text).is_some() {
+                return Err(AppError::Session(
+                    "Finish or stop the current run before starting a desktop task.".into(),
+                ));
+            }
             let active = entry.get();
             active.enqueue_input(
                 &mut mgr,
@@ -538,6 +551,7 @@ pub async fn agent_resolve_tool_approval(
     approved: bool,
     allow_for_session: Option<bool>,
     feedback: Option<String>,
+    observation_id: Option<String>,
 ) -> AppResult<()> {
     let active = state
         .active_runs
@@ -548,15 +562,7 @@ pub async fn agent_resolve_tool_approval(
             .pending_tool_approval
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let Some(ref p) = *guard else {
-            return Err(AppError::Session("No pending tool approval.".to_string()));
-        };
-        if p.approval_id != approval_id {
-            return Err(AppError::InvalidArg(
-                "Tool approval ID mismatch.".to_string(),
-            ));
-        }
-        guard.take().unwrap()
+        take_matching_pending_approval(&mut guard, &approval_id, approved, observation_id)?
     };
     let _ = pending.responder.send(ToolApprovalDecision {
         approved,
@@ -564,6 +570,28 @@ pub async fn agent_resolve_tool_approval(
         feedback,
     });
     Ok(())
+}
+
+fn take_matching_pending_approval(
+    pending: &mut Option<crate::agent::state::PendingToolApproval>,
+    approval_id: &str,
+    approved: bool,
+    observation_id: Option<String>,
+) -> AppResult<crate::agent::state::PendingToolApproval> {
+    let Some(current) = pending.as_ref() else {
+        return Err(AppError::Session("No pending tool approval.".to_string()));
+    };
+    if current.approval_id != approval_id {
+        return Err(AppError::InvalidArg(
+            "Tool approval ID mismatch.".to_string(),
+        ));
+    }
+    if approved && current.observation_id != observation_id {
+        return Err(AppError::InvalidArg(
+            "Desktop screenshot does not match the approval request.".to_string(),
+        ));
+    }
+    Ok(pending.take().unwrap())
 }
 
 #[tauri::command]
@@ -699,6 +727,7 @@ pub async fn agent_run_inline_bash(
         file_rewind: None,
         jobs: None,
         web_search: None,
+        computer_observation_id: None,
     };
     let exec_res = BashTool
         .execute(
@@ -1012,5 +1041,31 @@ mod tests {
         assert!(handle.cancel.is_cancelled());
         assert_eq!(mgr.recovered_inputs(None)[0].id, item.id);
         assert!(cancel_for_queued_input(&mut mgr, &handle, &target).is_err());
+    }
+
+    #[tokio::test]
+    async fn mismatched_observation_does_not_take_pending_approval() {
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        let mut pending = Some(crate::agent::state::PendingToolApproval {
+            approval_id: "approval".into(),
+            observation_id: Some("fresh-frame".into()),
+            responder: tx,
+        });
+        assert!(take_matching_pending_approval(
+            &mut pending,
+            "approval",
+            true,
+            Some("stale-frame".into())
+        )
+        .is_err());
+        assert!(pending.is_some());
+        assert!(take_matching_pending_approval(
+            &mut pending,
+            "approval",
+            true,
+            Some("fresh-frame".into())
+        )
+        .is_ok());
+        assert!(pending.is_none());
     }
 }

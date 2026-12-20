@@ -37,6 +37,12 @@ export interface CompactionSettings {
   modelId?: string;
 }
 
+export interface ComputerUseSettings {
+  /** 可选的桌面任务模型；省略时跟随当前对话模型。 */
+  modelProvider?: string;
+  modelId?: string;
+}
+
 export interface RetrySettings {
   enabled?: boolean;
   maxRetries?: number;
@@ -406,6 +412,7 @@ export interface PiSettings {
   shellPath?: string;
   bashAutoBackgroundSecs?: number;
   compaction?: CompactionSettings;
+  computerUse?: ComputerUseSettings;
   retry?: RetrySettings;
   subagent?: SubagentSettings;
   timeline?: TimelineSettings;
@@ -512,7 +519,10 @@ export interface OpenAiCompat {
   promptCacheRetention?: string;
 }
 
+export type DesktopProfile = "readOnly" | "pixels" | "relative1000";
+
 export interface ModelDefinition {
+  desktopProfile?: DesktopProfile;
   id: string;
   name?: string;
   api?: ApiProtocol;
@@ -629,6 +639,7 @@ export interface ResolvedModel {
   reasoning: boolean;
   reasoningLevels?: ReasoningLevelOption[];
   supportsImage: boolean;
+  desktopProfile?: DesktopProfile;
   contextWindow: number;
   maxTokens: number;
   compactionKeepRecentTokens?: number;
@@ -865,6 +876,11 @@ export interface TodoListDetails {
 }
 
 export interface ToolResultDetails {
+  observationId?: string;
+  windowLabel?: string;
+  desktopChange?: "changed" | "unchanged";
+  desktopChangedRegions?: Array<{ column: number; row: number }>;
+  frameSettled?: boolean;
   path?: string;
   fileUnchanged?: boolean;
   fileRewindId?: string;
@@ -918,6 +934,25 @@ export interface ToolResultDetails {
     nextOffset?: number;
     truncated: boolean;
   };
+}
+
+/** 过滤 4×4 网格外的非法变化格，仅保留 0..3 的整数坐标并按输入顺序去重。 */
+export function filterDesktopChangedRegions(value: unknown): Array<{ column: number; row: number }> {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const regions: Array<{ column: number; row: number }> = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const { column, row } = item as { column?: unknown; row?: unknown };
+    if (typeof column !== "number" || typeof row !== "number") continue;
+    if (!Number.isInteger(column) || !Number.isInteger(row)) continue;
+    if (column < 0 || column > 3 || row < 0 || row > 3) continue;
+    const key = `${column},${row}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    regions.push({ column, row });
+  }
+  return regions;
 }
 
 export interface FileRewindPreview {
@@ -1435,7 +1470,7 @@ export type AgentStreamEvent =
   | { type: "planModeChanged"; planMode: boolean }
   | { type: "planReviewRequested"; reviewId: string; title?: string; plan: string }
   | { type: "planReviewResolved"; reviewId: string; approved: boolean }
-  | { type: "toolApprovalRequested"; approvalId: string; toolCallId: string; toolName: string; arguments: Record<string, unknown>; projectMcpUrl?: string; windowLabel?: string }
+  | { type: "toolApprovalRequested"; approvalId: string; toolCallId: string; toolName: string; arguments: Record<string, unknown>; projectMcpUrl?: string; windowLabel?: string; observationId?: string }
   | { type: "toolApprovalResolved"; approvalId: string; approved: boolean }
   | { type: "userQuestionRequested"; runId: string; requestId: string; question: UserQuestion }
   | { type: "userQuestionResolved"; runId: string; requestId: string }

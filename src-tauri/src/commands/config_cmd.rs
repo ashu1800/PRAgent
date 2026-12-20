@@ -67,6 +67,7 @@ pub async fn config_save_settings(
     settings.bash_auto_background_secs = None;
     settings.default_tools = None;
     settings.subagent = None;
+    settings.computer_use = None;
     settings.web_search = None;
     settings.default_max_goal_rounds = None;
     settings.project_doc_max_bytes = None;

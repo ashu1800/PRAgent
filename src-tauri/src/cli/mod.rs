@@ -2294,6 +2294,7 @@ where
                         file_rewind: None,
                         jobs: None,
                         web_search: None,
+                        computer_observation_id: None,
                     };
                     let res = BashTool
                         .execute(json!({ "command": command }), &ctx, cancel.clone())

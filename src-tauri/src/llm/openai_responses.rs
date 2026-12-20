@@ -606,7 +606,7 @@ pub fn build_responses_body(req: &LlmRequest) -> Value {
         }
     }
 
-    if let Some(effort) = req.model.resolve_reasoning_effort(req.thinking_level) {
+    if let Some(effort) = req.reasoning_effort() {
         if let Some(obj) = body.as_object_mut() {
             obj.insert(
                 "reasoning".to_string(),
@@ -685,6 +685,42 @@ fn resolve_prompt_cache_retention(req: &LlmRequest) -> Option<String> {
 mod tests {
     use super::extract_reasoning_item_text;
     use serde_json::json;
+
+    #[test]
+    fn desktop_responses_uses_lowest_declared_effort_and_chat_is_unchanged() {
+        use super::build_responses_body;
+        use crate::config::models::ApiProtocol;
+        use crate::config::settings::ThinkingLevel;
+        use crate::llm::test_support::request;
+
+        let mut req = request(
+            "openai",
+            "https://api.openai.com/v1",
+            "gpt-5.2",
+            true,
+            &[("low", "low"), ("medium", "medium"), ("high", "high")],
+        );
+        req.model.api = ApiProtocol::OpenaiResponses;
+        req.desktop_task = true;
+        assert_eq!(
+            build_responses_body(&req)["reasoning"]["effort"],
+            json!("low")
+        );
+        req.thinking_level = ThinkingLevel::High;
+        assert_eq!(
+            build_responses_body(&req)["reasoning"]["effort"],
+            json!("low"),
+            "desktop_task must ignore the chat thinking level"
+        );
+        req.desktop_task = false;
+        assert_eq!(
+            build_responses_body(&req)["reasoning"]["effort"],
+            json!("high")
+        );
+        req.desktop_task = true;
+        req.model.reasoning_levels.clear();
+        assert!(build_responses_body(&req).get("reasoning").is_none());
+    }
 
     #[test]
     fn extracts_reasoning_text_from_done_item_content_or_summary() {

@@ -69,6 +69,23 @@ pub struct CompactionSettings {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
+pub struct ComputerUseSettings {
+    /// 可选的 Windows 桌面规划专用模型。
+    pub model_provider: Option<String>,
+    pub model_id: Option<String>,
+}
+
+impl ComputerUseSettings {
+    pub fn trimmed_route(&self) -> (&str, &str) {
+        (
+            self.model_provider.as_deref().unwrap_or_default().trim(),
+            self.model_id.as_deref().unwrap_or_default().trim(),
+        )
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
 pub struct RetrySettings {
     pub enabled: Option<bool>,
     pub max_retries: Option<u32>,
@@ -289,6 +306,8 @@ pub struct PiSettings {
     pub bash_auto_background_secs: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compaction: Option<CompactionSettings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub computer_use: Option<ComputerUseSettings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retry: Option<RetrySettings>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -511,7 +530,7 @@ pub fn merge_settings(global: &PiSettings, project: Option<&PiSettings>) -> PiSe
     }
     // Security invariant: even trusted project settings must NOT override
     // `default_tools`, `permission_mode`, `shell_path`, `subagent` delegation limits,
-    // the goal round cap (`default_max_goal_rounds`), or custom instruction discovery caps
+    // `computer_use`, the goal round cap (`default_max_goal_rounds`), or custom instruction discovery caps
     // (`project_doc_max_bytes`, `project_doc_fallback_filenames`, `enable_codex_global_guidance`).
     // Those policies remain governed by global user settings and explicit CLI/runtime flags.
     // `schema`, `timeline`, and `unknown_fields` are likewise taken from global only: `timeline`
@@ -633,6 +652,34 @@ mod patch_tests {
             Some("project-provider")
         );
         assert_eq!(compaction.model_id, None);
+    }
+
+    #[test]
+    fn computer_use_round_trips_and_project_cannot_override_it() {
+        let global: PiSettings = serde_json::from_value(json!({
+            "computerUse": {"modelProvider": "local", "modelId": "vision"}
+        }))
+        .unwrap();
+        assert_eq!(
+            global.computer_use.as_ref().unwrap().trimmed_route(),
+            ("local", "vision")
+        );
+        let serialized = serde_json::to_value(&global).unwrap();
+        assert_eq!(
+            serialized["computerUse"],
+            json!({"modelProvider": "local", "modelId": "vision"})
+        );
+        let project: PiSettings = serde_json::from_value(json!({
+            "computerUse": {"modelProvider": "other", "modelId": "other-model"}
+        }))
+        .unwrap();
+        let merged = merge_settings(&global, Some(&project));
+        assert_eq!(
+            merged.computer_use.unwrap().trimmed_route(),
+            ("local", "vision")
+        );
+        let inherited = merge_settings(&PiSettings::default(), Some(&project));
+        assert!(inherited.computer_use.is_none());
     }
 
     #[test]

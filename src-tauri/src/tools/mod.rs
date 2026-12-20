@@ -114,6 +114,8 @@ pub struct ToolContext {
     pub file_rewind: Option<crate::session::file_rewind::FileRewindRecorder>,
     pub jobs: Option<jobs::JobContext>,
     pub web_search: Option<web::WebSearchRuntimeConfig>,
+    /// 点击、拖放或滚动绑定的截图，两种权限模式都从宿主获取，不能从模型参数读取。
+    pub computer_observation_id: Option<String>,
 }
 
 #[async_trait]
@@ -138,6 +140,22 @@ pub const COMPUTER_TOOL_NAMES: &[&str] = &[
     "computer_type",
     "computer_key",
     "computer_scroll",
+    "computer_drag",
+];
+
+/// 结构化桌面调用和工具说明共用同一份按键白名单。
+pub(crate) const COMPUTER_KEYS: &[&str] = &[
+    "enter",
+    "tab",
+    "escape",
+    "backspace",
+    "delete",
+    "up",
+    "down",
+    "left",
+    "right",
+    "ctrl+a",
+    "ctrl+z",
 ];
 
 pub fn is_computer_tool_name(name: &str) -> bool {

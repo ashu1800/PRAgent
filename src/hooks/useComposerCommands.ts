@@ -13,7 +13,9 @@ import {
   computeSessionMetrics,
   extractUserPromptText,
   formatCacheHitRate,
+  normalizePermissionPolicy,
 } from "@/lib/agentHelpers";
+import { computerUseIssue, isComputerCommand, isWindowsDesktop } from "@/lib/computerTool";
 import { safeCopyText } from "@/lib/clipboard";
 import { appPrompt } from "@/components/ui/AppDialog";
 import { appToast } from "@/lib/toast";
@@ -99,16 +101,36 @@ export function useComposerCommands({
     }
     // 在提交时取一次快照，异步命令返回后仍只消费这一份草稿。
     const {
-      current, sessions, composerDraft: text, isRunning, runStates,
+      current, sessions, composerDraft: text, isRunning, runStates, draftPlanMode,
       sendPrompt, runInlineBash, setPlanMode, togglePlanMode, runGoalAction, compactNow,
       createNewSession, openSession, loadSessionList, renameSession, forkFrom,
     } = useSessionStore.getState();
-    const { refreshConfig, refreshResources } = useConfigStore.getState();
+    const { refreshConfig, refreshResources, bundle } = useConfigStore.getState();
     const {
       locale, openSettings, setTreeModalOpen, setSessionSettingsOpen, setActiveMainView, triggerSessionSearch,
     } = useAppStore.getState();
     const raw = text.trim();
     if (!raw && images.length === 0) return;
+    const computerTask = isComputerCommand(raw);
+    if (computerTask) {
+      const issue = computerUseIssue({
+        windows: isWindowsDesktop(),
+        permissionMode: normalizePermissionPolicy(bundle?.effectiveSettings.permissionMode),
+        planMode: current?.planMode ?? draftPlanMode,
+      });
+      if (issue) {
+        flashNotice(t(issue), true);
+        return;
+      }
+      if (raw === "/computer") {
+        flashNotice(t("cmd.computerUsage"), true);
+        return;
+      }
+      if (isRunning) {
+        flashNotice(t("cmd.computerBusy"), true);
+        return;
+      }
+    }
     if (submittingRef.current) return;
     // Inline shell runs own the session slot with `accepts_queued_inputs = false`; offering
     // steer/follow-up here would clear the draft and then fail on the backend. Keep the
@@ -686,7 +708,7 @@ export function useComposerCommands({
           refreshTree();
           refreshGitDiff();
         },
-        raw.startsWith("/") && outgoing === raw,
+        raw.startsWith("/") && outgoing === raw && !computerTask,
         activeSession
       );
     } catch (err) {

@@ -48,6 +48,7 @@ import {
   LIVE_PROCESS_ENTRY_ID,
   planProcessSegments,
 } from "../src/lib/processSegments.ts";
+import { computerApprovalIssue, computerDesktopChangeHint, computerRunInfo, computerToolAction, computerUseIssue, findComputerScreenshot, isComputerCommand, isComputerInput, isComputerPointTool, isComputerToolName, keyName } from "../src/lib/computerTool.ts";
 import { describeRunningCall, summarizeCompletedCalls } from "../src/lib/toolSummary.ts";
 import { resolveSummaryIconKind, resolveToolIconKind } from "../src/lib/processIcon.ts";
 import {
@@ -190,6 +191,7 @@ import {
   type TimelineUiStoreState,
 } from "../src/stores/timelineUiActions.ts";
 import type { GoalState, SubagentTreeSnapshot, ThinkingLevel } from "../src/types/ipc.ts";
+import { filterDesktopChangedRegions } from "../src/types/ipc.ts";
 import {
   applySessionWorkspaceEvent,
   sessionWorkspaceAttention,
@@ -2381,11 +2383,199 @@ describe("session goal actions", () => {
   });
 });
 
+describe("桌面操作审批与结果", () => {
+  const approval = {
+    approvalId: "a", toolCallId: "c", toolName: "computer_click", arguments: { window: "w", x: 0, y: 49 },
+    windowLabel: "fixture.exe", observationId: "first",
+  };
+  const capture = (id: string, window = "w") => ({
+    kind: "message" as const, id, timestamp: "", message: {
+      role: "toolResult" as const, toolName: "computer_observe", toolCallId: id, isError: false, timestamp: 0,
+      details: { observationId: id }, content: [
+        { type: "text" as const, text: JSON.stringify({ window, coordinateSpace: "screenshot", width: 100, height: 50 }) },
+        { type: "image" as const, mimeType: "image/jpeg", data: "" },
+      ],
+    },
+  });
+
+  it("只接受当前窗口匹配的最新截图，并保留延迟加载所需的索引", () => {
+    const shot = findComputerScreenshot([capture("first"), capture("other", "w2")], approval);
+    assert.equal(shot?.entryId, "first");
+    assert.equal(shot?.index, 1);
+    assert.equal(computerApprovalIssue(approval, shot), null);
+    assert.equal(findComputerScreenshot([capture("first"), capture("new")], approval), undefined);
+    assert.equal(findComputerScreenshot([capture("first", "w2")], approval), undefined);
+    assert.equal(computerApprovalIssue(approval), "approval.computer.noImage");
+    assert.equal(computerApprovalIssue({ ...approval, windowLabel: undefined }, shot), "approval.computer.noWindow");
+    for (const x of [-1, 1.5, 100]) {
+      assert.equal(computerApprovalIssue({ ...approval, arguments: { ...approval.arguments, x } }, shot), "approval.computer.outside");
+    }
+  });
+
+  it("识别滚动方向、按 Unicode 字符计数，并区分拒绝和执行失败", () => {
+    const t = (key: string, vars?: Record<string, string | number>) => `${key}:${vars?.count ?? ""}`;
+    const scroll = { ...approval, toolName: "computer_scroll", arguments: { ...approval.arguments, delta: 0 } };
+    assert.equal(computerApprovalIssue(scroll, findComputerScreenshot([capture("first")], scroll)), "approval.computer.invalidScroll");
+    assert.equal(computerToolAction(scroll.toolName, { ...scroll.arguments, delta: -3 }, t), "approval.computer.scrollDown:3");
+    assert.equal(computerToolAction("computer_type", { text: "草稿𠮷" }, t), "approval.computer.type:3");
+    const denied = { toolName: "computer_click", status: "error", details: { status: "denied" } };
+    assert.equal(isToolSummaryError(denied), false);
+    assert.equal(summarizeCompletedCalls([denied], t, "zh-CN"), "computer.deniedSummary:");
+    assert.equal(isToolSummaryError({ ...denied, details: {} }), true);
+  });
+
+  it("窗口切换只取当前目标标签，任务结束后恢复普通聊天", () => {
+    const user = (id: string, text: string) => ({
+      kind: "message" as const, id, timestamp: "",
+      message: { role: "user" as const, content: [{ type: "text" as const, text }], timestamp: 1 },
+    });
+    const entries = { linearEntries: [user("u1", "/computer 整理草稿")] };
+    let run = startAssistantMessage(startSessionRun(createEmptyRunState(), "run-1", 10), "a-1", 11);
+    const observe = (index: number, id: string, window: string, label: string, now: number) => {
+      let next = startToolExecution(readyToolCall(startToolCall(run, index, id, "computer_observe", now), id, { window }), id, "computer_observe", now + 1);
+      const event = {
+        type: "toolExecEnd" as const, toolCallId: id, toolName: "computer_observe", isError: false, durationMs: 1,
+        result: { content: [], details: { windowLabel: label } },
+      };
+      run = finishToolExecution(next, event, createToolResultEntry(event));
+    };
+    observe(0, "o-a", "w-a", "记事本", 20);
+    observe(1, "o-b", "w-b", "终端", 30);
+    assert.equal(computerRunInfo(entries, run, true).target, "终端");
+    const clickB = startToolExecution(readyToolCall(startToolCall(run, 2, "click-b", "computer_click", 40), "click-b", { window: "w-b", x: 1, y: 1 }), "click-b", "computer_click", 41);
+    run = applySessionInteractionEvent(clickB, {
+      type: "toolApprovalRequested", approvalId: "ap-a", toolCallId: "click-b",
+      toolName: "computer_click", arguments: { window: "w-a", x: 1, y: 1 },
+    }, "s1");
+    const approval = computerRunInfo(entries, run, true);
+    assert.equal(approval.waitingApproval, true);
+    assert.equal(approval.target, "记事本");
+    const finished = finishSessionRun(run, "run-1", "completed", null);
+    assert.equal(computerRunInfo(entries, finished, true).active, false);
+    const chat = startSessionRun(finished, "run-2", 60);
+    assert.equal(computerRunInfo({ linearEntries: [user("u1", "/computer 整理草稿"), user("u2", "继续普通聊天")] }, chat, true).active, false);
+  });
+
+  it("拖放审批校验两端落点、同点、过期截图与组合键边界", () => {
+    const t = (key: string, vars?: Record<string, string | number>) => `${key}${vars ? JSON.stringify(vars) : ""}`;
+    const drag = {
+      ...approval, approvalId: "drag", toolName: "computer_drag",
+      arguments: { window: "w", x: 16, y: 12, toX: 60, toY: 36 },
+    };
+    assert.equal(isComputerToolName("computer_drag"), true);
+    assert.equal(isComputerInput("computer_drag"), true);
+    assert.equal(isComputerPointTool("computer_drag"), true);
+    assert.equal(resolveToolIconKind("computer_drag"), "computer");
+    const shot = findComputerScreenshot([capture("first")], drag);
+    assert.equal(shot?.entryId, "first");
+    assert.equal(computerApprovalIssue(drag, shot), null);
+    assert.equal(computerApprovalIssue(drag), "approval.computer.noImage");
+    assert.equal(findComputerScreenshot([capture("first"), capture("new")], drag), undefined);
+    assert.equal(findComputerScreenshot([capture("first", "w2")], drag), undefined);
+    assert.equal(computerApprovalIssue({ ...drag, windowLabel: undefined }, shot), "approval.computer.noWindow");
+    for (const bad of [{ x: -1 }, { toX: 100 }, { toY: 50 }, { toX: 1.5 }]) {
+      assert.equal(computerApprovalIssue({ ...drag, arguments: { ...drag.arguments, ...bad } }, shot), "approval.computer.outside", JSON.stringify(bad));
+    }
+    assert.equal(computerApprovalIssue({ ...drag, arguments: { ...drag.arguments, toX: 16, toY: 12 } }, shot), "approval.computer.samePoint");
+    assert.equal(computerToolAction("computer_drag", drag.arguments, t), 'approval.computer.drag{"x":16,"y":12,"toX":60,"toY":36}');
+    assert.equal(computerToolAction("computer_drag", { x: 16, y: 12, toX: -1, toY: 36 }, t), "tool.computer");
+    assert.equal(summarizeCompletedCalls([{ toolName: "computer_drag", argumentsObj: drag.arguments, status: "done" }], t, "zh-CN"), "computer.sentSummary");
+    assert.equal(describeRunningCall({ toolName: "computer_drag", argumentsObj: drag.arguments, status: "running" }, t), 'approval.computer.drag{"x":16,"y":12,"toX":60,"toY":36}');
+
+    const key = (value: unknown) => ({ ...approval, toolName: "computer_key", arguments: { window: "w", key: value }, observationId: undefined });
+    assert.equal(keyName("Ctrl+A"), "Ctrl+A");
+    assert.equal(keyName(" ctrl+z "), "Ctrl+Z");
+    assert.equal(resolveToolIconKind("computer_key"), "computer");
+    assert.equal(computerApprovalIssue(key("Ctrl+A"), shot), null);
+    assert.equal(computerApprovalIssue(key(" ctrl+z "), shot), null);
+    for (const bad of ["ctrl+x", "ctrl", "a", "", 1]) {
+      assert.equal(computerApprovalIssue(key(bad), shot), "approval.computer.invalidKey", String(bad));
+    }
+    assert.equal(computerToolAction("computer_key", { key: "ctrl+a" }, t), 'approval.computer.key{"key":"Ctrl+A"}');
+    assert.equal(summarizeCompletedCalls([{ toolName: "computer_key", argumentsObj: { key: "ctrl+a" }, status: "done" }], t, "zh-CN"), "computer.sentSummary");
+  });
+
+  it("仅成功的截图或控件读取展示界面变化提示，不把变化当作任务成功", () => {
+    assert.equal(computerDesktopChangeHint("computer_observe", "done", { desktopChange: "changed" }), "computer.desktopChange.changed");
+    assert.equal(computerDesktopChangeHint("computer_inspect", "done", { desktopChange: "unchanged" }), "computer.desktopChange.unchanged");
+    assert.equal(computerDesktopChangeHint("computer_observe", "error", { desktopChange: "changed" }), null);
+    assert.equal(computerDesktopChangeHint("computer_inspect", "running", { desktopChange: "unchanged" }), null);
+    assert.equal(computerDesktopChangeHint("computer_click", "done", { desktopChange: "changed" }), null);
+    assert.equal(computerDesktopChangeHint("computer_observe", "done", {}), null);
+    assert.equal(computerDesktopChangeHint("computer_observe", "done", { desktopChange: "other" as never }), null);
+  });
+
+  it("仅成功的 changed 提示旁展示过滤后的 4×4 变化格，unchanged 与错误不呈现区域", () => {
+    const rawRegions = [
+      { column: 0, row: 0 },
+      { column: 3, row: 2 },
+      { column: 2, row: 1 },
+      { column: -1, row: 0 },
+      { column: 4, row: 0 },
+      { column: 0, row: 4 },
+      { column: 1.5, row: 0 },
+      { column: "2", row: 0 },
+      { row: 0 },
+      null,
+      { column: 2, row: 1 },
+    ];
+    assert.deepEqual(filterDesktopChangedRegions(rawRegions), [
+      { column: 0, row: 0 },
+      { column: 3, row: 2 },
+      { column: 2, row: 1 },
+    ]);
+    assert.deepEqual(filterDesktopChangedRegions(undefined), []);
+    assert.deepEqual(filterDesktopChangedRegions({ column: 0, row: 0 }), []);
+
+    // 组件只在成功 observe/inspect 的 changed 提示旁渲染变化格；unchanged/error 不显示区域。
+    const source = fs.readFileSync(
+      path.join(ROOT, "src/components/tools/ComputerToolResult.tsx"),
+      "utf8"
+    );
+    assert.ok(source.includes('desktopChangeHint === "computer.desktopChange.changed"'));
+    assert.ok(source.includes("filterDesktopChangedRegions(details?.desktopChangedRegions)"));
+    assert.ok(source.includes("desktopChangedRegionsText &&"));
+    assert.ok(source.includes('t("computer.desktopChange.region", { row: row + 1, column: column + 1 })'));
+    assert.ok(source.includes('Array.isArray(data?.controls)'));
+    assert.ok(source.includes('t("computer.semanticControls", { count: rows.length })'));
+    assert.ok(source.includes('Array.isArray(data?.nodes)'));
+    const i18nSource = fs.readFileSync(path.join(ROOT, "src/lib/i18n.ts"), "utf8");
+    assert.ok(i18nSource.includes('"computer.semanticControls": "读取了 {count} 个语义控件"'));
+    assert.ok(i18nSource.includes('"computer.semanticControls": "Semantic controls read: {count}"'));
+    assert.equal(computerDesktopChangeHint("computer_observe", "done", { desktopChange: "unchanged" }), "computer.desktopChange.unchanged");
+    assert.equal(computerDesktopChangeHint("computer_observe", "error", { desktopChange: "changed" }), null);
+  });
+
+  it("仅成功的 observe 且 frameSettled === false 时显示短帧未静止提示，不影响变化格与任务成功语义", () => {
+    const source = fs.readFileSync(
+      path.join(ROOT, "src/components/tools/ComputerToolResult.tsx"),
+      "utf8"
+    );
+    assert.ok(source.includes('toolName === "computer_observe" && status === "done" && details?.frameSettled === false'));
+    assert.ok(source.includes('t("computer.frameSettled.notSettled")'));
+    assert.ok(source.includes("data-frame-settled=\"false\""));
+    const i18nSource = fs.readFileSync(path.join(ROOT, "src/lib/i18n.ts"), "utf8");
+    assert.ok(i18nSource.includes('"computer.frameSettled.notSettled": "短帧采样未静止；当前截图仍是可绑定快照，但不能据此判断应用已就绪"'));
+    assert.ok(i18nSource.includes('"computer.frameSettled.notSettled": "Short-frame sampling did not settle; the current screenshot is still a bindable snapshot, but it is not proof that the app is ready."'));
+    assert.equal(computerDesktopChangeHint("computer_observe", "done", { desktopChange: "changed", frameSettled: false }), "computer.desktopChange.changed");
+    assert.deepEqual(filterDesktopChangedRegions([{ column: 2, row: 1 }]), [{ column: 2, row: 1 }]);
+  });
+
+  it("识别 /computer 命令并限制平台、只读和计划模式", () => {
+    for (const text of ["/computer 整理草稿", " /computer\t点击确定 ", "/computer\n滚动"]) assert.equal(isComputerCommand(text), true, text);
+    for (const text of ["/computerize", "/Computer 任务", "请 /computer 任务", "/computer/任务"]) assert.equal(isComputerCommand(text), false, text);
+    assert.equal(computerUseIssue({ windows: false, permissionMode: "full", planMode: false }), "computerUse.unavailable.notWindows");
+    assert.equal(computerUseIssue({ windows: true, permissionMode: "readOnly", planMode: false }), "computerUse.unavailable.readOnly");
+    assert.equal(computerUseIssue({ windows: true, permissionMode: "confirm", planMode: true }), "computerUse.unavailable.planMode");
+    assert.equal(computerUseIssue({ windows: true, permissionMode: "full", planMode: false }), null);
+  });
+});
+
 describe("session review actions", () => {
   function createHarness() {
     let current: { sessionId: string } | null = { sessionId: "first" };
     let planReview: { reviewId: string } | null = { reviewId: "review-1" };
-    let toolApproval: { approvalId: string } | null = { approvalId: "approval-1" };
+    let toolApproval: { approvalId: string; observationId?: string } | null = { approvalId: "approval-1" };
     const calls: unknown[][] = [];
     const cleared: string[] = [];
     const errors: Array<[string, string]> = [];
@@ -2445,6 +2635,19 @@ describe("session review actions", () => {
     assert.deepEqual(harness.cleared, []);
   });
 
+  it("只提交当前审批看过的截图，迟到的回执不清除下一条审批", async () => {
+    const harness = createHarness();
+    const reviewed = { sessionId: "first", approvalId: "a", observationId: "frame" };
+    harness.setToolApproval(reviewed);
+    await harness.actions.resolveToolApproval(true, false, undefined, { ...reviewed, observationId: "old" });
+    await harness.actions.resolveToolApproval(true, false, undefined, { ...reviewed, approvalId: "old" });
+    const sent = harness.actions.resolveToolApproval(true, false, undefined, reviewed);
+    harness.setToolApproval({ approvalId: "b" });
+    await sent;
+    assert.deepEqual(harness.calls, [["tool", "first", "a", true, false, undefined, "frame"]]);
+    assert.deepEqual(harness.cleared, []);
+  });
+
   it("resolves plan reviews and tool approvals with feedback and clears pending state", async () => {
     const harness = createHarness();
 
@@ -2457,7 +2660,7 @@ describe("session review actions", () => {
 
     assert.deepEqual(harness.calls, [
       ["plan", "first", "review-1", false, "需要调整"],
-      ["tool", "first", "approval-1", true, true, "允许本会话"],
+      ["tool", "first", "approval-1", true, true, "允许本会话", undefined],
       ["question", "second", "run-2", "req-2", { type: "answer", optionId: "compat" }],
     ]);
     assert.deepEqual(harness.cleared, ["plan:first", "tool:first"]);

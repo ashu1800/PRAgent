@@ -3,23 +3,50 @@ use super::tests::{call, observe, text, wait_for};
 use super::*;
 use std::path::{Path, PathBuf};
 use std::thread;
+use std::time::{Duration, Instant};
 
 const PAGE: &str = r#"<!doctype html><meta charset="utf-8">
 <style>
 body{margin:0;height:300vh;background:#fff}
-button,input{position:absolute;left:10vw;width:80vw;height:15vh;box-sizing:border-box}
+button,input,#track{position:absolute;left:10vw;width:80vw;height:15vh;box-sizing:border-box}
 button{top:5vh;background:#147bd1;color:white} #edit{top:25vh} #secret{top:45vh}
+#track{top:62vh;background:#e5e5e5;overflow:hidden}
+#thumb{position:absolute;top:0;left:0;width:15%;height:100%;background:#2a8f4c}
 </style>
 <button id="push">Fixture Push</button>
 <input id="edit" aria-label="Fixture Edit">
 <input id="secret" type="password" aria-label="Fixture Password" value="masked-fixture">
+<div id="track"><div id="thumb"></div></div>
 <script>
 let clicks=0;
+let dragDown=false,dragStartX=0,dragUpX=null,dragMoves=0;
+const track=document.getElementById('track');
+const thumb=document.getElementById('thumb');
+function pctOf(x){
+  const r=track.getBoundingClientRect();
+  if(!r.width) return 0;
+  return Math.round(Math.max(0,Math.min(100,(x-r.left)/r.width*100)));
+}
 function report(){
+  const dragFrom=(dragDown||dragUpX!==null)?String(pctOf(dragStartX)):'';
+  const dragTo=dragUpX!==null?String(pctOf(dragUpX)):'';
   document.title='@id@|clicks='+clicks+'|focus='+document.activeElement.id+
-    '|value='+document.getElementById('edit').value+'|scroll='+(scrollY>0)+'|';
+    '|value='+document.getElementById('edit').value+'|scroll='+(scrollY>0)+
+    '|drag='+(dragDown?'down':'idle')+'|dragFrom='+dragFrom+
+    '|dragTo='+dragTo+'|dragMoves='+dragMoves+'|';
 }
 document.getElementById('push').onclick=()=>{clicks++;report()};
+track.addEventListener('mousedown',e=>{
+  dragDown=true; dragStartX=e.clientX; dragUpX=null; dragMoves=0; report();
+});
+addEventListener('mousemove',e=>{
+  if(!dragDown) return;
+  dragMoves++; thumb.style.left=pctOf(e.clientX)+'%'; report();
+});
+addEventListener('mouseup',e=>{
+  if(!dragDown) return;
+  dragDown=false; dragUpX=e.clientX; report();
+});
 for(const name of ['input','focusin','scroll']) addEventListener(name,report);
 requestAnimationFrame(()=>requestAnimationFrame(report));
 </script>"#;
@@ -52,6 +79,17 @@ impl Drop for Page {
             eprintln!("Profile not removed: {}", self.dir.display());
         }
     }
+}
+
+fn dom_field<'a>(title: &'a str, key: &str) -> Option<&'a str> {
+    let prefix = format!("{key}=");
+    title
+        .split('|')
+        .find_map(|part| part.strip_prefix(prefix.as_str()))
+}
+
+fn dom_number(title: &str, key: &str) -> Option<i32> {
+    dom_field(title, key)?.parse().ok()
 }
 
 fn exercise(pid: u32, id: &str) {
@@ -132,6 +170,125 @@ fn exercise(pid: u32, id: &str) {
     );
     step("computer_type", json!({"text":"PR中文"}), "|value=PR中文|");
     step("computer_key", json!({"key":"backspace"}), "|value=PR中|");
+
+    let current_title = || {
+        window::enumerate()
+            .ok()
+            .and_then(|windows| {
+                windows
+                    .into_iter()
+                    .find(|w| same_window(w, &target))
+                    .map(|w| w.title)
+            })
+            .unwrap_or_default()
+    };
+    let drag_x1 = w * 25 / 100;
+    let drag_x2 = w * 3 / 4;
+    let drag_y = h * 70 / 100;
+    let mut drag_failures = Vec::new();
+    // 越界目标在发消息前被拒绝，页面 DOM 不进入按下状态。
+    let idle_before = current_title();
+    let rejected_drag = call(
+        "computer_drag",
+        json!({"window":token,"x":drag_x1,"y":drag_y,"toX":w,"toY":drag_y}),
+    );
+    let rejected_ok = rejected_drag
+        .as_ref()
+        .err()
+        .is_some_and(|e| e.contains("outside the last observed screenshot"));
+    std::thread::sleep(Duration::from_millis(120));
+    let rejected_clean = current_title() == idle_before;
+    eprintln!("computer_drag rejected: {:?}", rejected_drag.err());
+    if !(rejected_ok && rejected_clean) {
+        drag_failures.push("drag-rejected");
+    }
+    // 正常拖放：DOM 记录真实起点/终点和移动事件，结果只说明消息已投递。
+    let normal_drag = call(
+        "computer_drag",
+        json!({"window":token,"x":drag_x1,"y":drag_y,"toX":drag_x2,"toY":drag_y}),
+    );
+    let normal_meta_ok = normal_drag.as_ref().is_ok_and(|out| {
+        let meta = text(out);
+        meta["via"] == "window-message" && meta["moves"] == 8
+    });
+    let normal_dom_ok = normal_meta_ok
+        && wait_for(
+            || {
+                let title = current_title();
+                dom_field(&title, "drag") == Some("idle")
+                    && dom_number(&title, "dragFrom").is_some_and(|v| (v - 19).abs() <= 3)
+                    && dom_number(&title, "dragTo").is_some_and(|v| (v - 81).abs() <= 3)
+                    && dom_number(&title, "dragMoves").is_some_and(|m| (1..=8).contains(&m))
+            },
+            2,
+        );
+    eprintln!(
+        "computer_drag normal: {normal_drag:?} => {}",
+        current_title()
+    );
+    if !normal_dom_ok {
+        drag_failures.push("drag-dom");
+    }
+    // 浏览器密码字段复用 UIA 密码检查，不得触发 DOM mousedown/move/up。
+    let title_before_secret = current_title();
+    let secret_drag = call(
+        "computer_drag",
+        json!({"window":token,"x":w/4,"y":h*50/100,"toX":w*3/4,"toY":h*50/100}),
+    );
+    let secret_ok = secret_drag
+        .as_ref()
+        .err()
+        .is_some_and(|e| e.contains("secure text field"));
+    std::thread::sleep(Duration::from_millis(120));
+    let secret_clean = current_title() == title_before_secret;
+    eprintln!("computer_drag password: {:?}", secret_drag.err());
+    if !(secret_ok && secret_clean) {
+        drag_failures.push("drag-password");
+    }
+    // 中断释放：等待页面进入拖动状态后取消，DOM 必须回到 idle 且收到抬起。
+    let cancel_token = CancellationToken::new();
+    let cancel_worker = cancel_token.clone();
+    let cancel_args = json!({
+        "window":token,"x":w*30/100,"y":drag_y,"toX":drag_x2,"toY":drag_y
+    });
+    let drag_thread =
+        thread::spawn(move || super::execute("computer_drag", &cancel_args, &cancel_worker));
+    let mut saw_down = false;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !drag_thread.is_finished() && !saw_down && Instant::now() < deadline {
+        if current_title().contains("|drag=down|") {
+            saw_down = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    if saw_down {
+        cancel_token.cancel();
+    }
+    let cancelled_drag = drag_thread.join().unwrap();
+    let cancelled_ok = saw_down
+        && cancelled_drag
+            .as_ref()
+            .err()
+            .is_some_and(|e| e.contains("cancelled"));
+    let cancelled_released = wait_for(
+        || {
+            let title = current_title();
+            dom_field(&title, "drag") == Some("idle")
+                && dom_number(&title, "dragFrom").is_some_and(|v| (v - 25).abs() <= 1)
+                && dom_number(&title, "dragTo").is_some()
+                && dom_number(&title, "dragMoves").is_some_and(|m| m <= 8)
+        },
+        2,
+    );
+    eprintln!(
+        "computer_drag cancel: saw_down={saw_down} result={:?} => {}",
+        cancelled_drag.err(),
+        current_title()
+    );
+    if !(cancelled_ok && cancelled_released) {
+        drag_failures.push("drag-cancel");
+    }
     let secure = call(
         "computer_click",
         json!({"window":token,"x":w/2,"y":h*52/100}),
@@ -145,6 +302,8 @@ fn exercise(pid: u32, id: &str) {
         json!({"x":w/2,"y":h*8/10,"delta":-3}),
         "|scroll=true|",
     );
+    drop(step);
+    failures.extend(drag_failures);
     if !protected {
         failures.push("password protection");
     }

@@ -33,7 +33,8 @@ import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
 import { bashCommandTitle, formatCompactToolName, formatToolDuration, pickCompactToolArg } from "@/lib/agentHelpers";
 import { markUserLayoutIntent } from "@/lib/layoutIntent";
-import { computerToolAction, isComputerToolName } from "@/lib/computerTool";
+import { computerToolAction, isComputerInput, isComputerToolName } from "@/lib/computerTool";
+import { ComputerToolResult } from "./ComputerToolResult";
 
 /** Both task-writing tools return the same `details.timeline` receipt payload. */
 export const isTimelineTaskTool = (name: string): boolean =>
@@ -71,8 +72,9 @@ export interface ToolCardProps {
 }
 
 // 只区分已有的结果提示，不改变执行状态和摘要的错误计数。
-export function toolStopLabel({ status, details, missingResult }: Pick<ToolCardProps, "status" | "details" | "missingResult">) {
+export function toolStopLabel({ status, details, missingResult, toolName }: Pick<ToolCardProps, "status" | "details" | "missingResult" | "toolName">) {
   if (status !== "error") return null;
+  if (details?.status === "denied" && isComputerToolName(toolName)) return "computer.denied";
   if (missingResult) return "tool.status.missing";
   return details?.aborted || details?.cancelled || details?.status === "cancelled"
     ? "tool.status.interrupted"
@@ -101,6 +103,7 @@ const ElapsedText: React.FC<{ startedAt: number }> = memo(({ startedAt }) => {
 ElapsedText.displayName = "ElapsedText";
 
 export const ToolCard: React.FC<ToolCardProps> = memo(({
+  toolCallId,
   toolName,
   argumentsObj,
   status,
@@ -144,7 +147,9 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
     : durationMs;
   const isRunning = effectiveRunning;
   const isError = effectiveError;
-  const stopLabel = isMergedFile ? null : toolStopLabel({ status, details, missingResult });
+  const stopLabel = isMergedFile ? null : toolStopLabel({ status, details, missingResult, toolName });
+  const isComputer = isComputerToolName(toolName);
+  const pending = useSessionStore((s) => isComputer && isRunning && s.pendingToolApproval?.toolCallId === toolCallId);
 
   const openFilePreview = useWorkspaceStore((s) => s.openFilePreview);
   const setActiveMainView = useAppStore((s) => s.setActiveMainView);
@@ -230,13 +235,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
   const isDone = status === "done";
   const titleLabel = (() => {
     if (toolName === "ask_user") return t("question.title");
-    if (isComputerToolName(toolName)) {
-      return isRunning
-        ? t("tool.running.computer")
-        : isDone
-          ? t("tool.verb.computer")
-          : t("tool.computer");
-    }
+    if (isComputer) return t("tool.computer");
     if (isRunning) {
       switch (toolName) {
         case "read":
@@ -414,8 +413,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
     if (toolName === "ask_user") return questionTitle || "…";
     if (isComputerToolName(toolName)) {
       const action = computerToolAction(toolName, argumentsObj, t);
-      const window = typeof argumentsObj?.window === "string" ? argumentsObj.window : "";
-      return window ? `${action} · ${window}` : action;
+      return details?.windowLabel ? `${action} · ${details.windowLabel}` : action;
     }
     if (toolName === "bash") return bashTitle || cmdArg || (bashJobArg ? `job:${bashJobArg}` : "...");
     if (toolName === "grep") {
@@ -545,6 +543,12 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
   const resultText = outputTruncated
     ? rawResultText.slice(0, MAX_RENDERED_OUTPUT_CHARS)
     : rawResultText;
+
+  const renderOutput = (raw: React.ReactNode) => isComputer && !isRunning ? (
+    <ComputerToolResult toolName={toolName} argumentsObj={argumentsObj} status={status} details={details} text={rawResultText} stopLabel={stopLabel}>
+      {raw}
+    </ComputerToolResult>
+  ) : raw;
 
   const handleOpenInWorkbench = async (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -686,7 +690,9 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
               <span>{t("tool.subagent.inspect")}</span>
             </button>
           )}
-          {isRunning ? (
+          {pending ? (
+            <span className="pragent-tool-status" data-tone="aborted">{t("approval.badge")}</span>
+          ) : isRunning ? (
             <span className="pragent-tool-status" data-tone="running">
               {status === "streamingArgs"
                 ? t("tool.status.preparing")
@@ -716,6 +722,8 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
             <span className="pragent-tool-status">
               {t(questionResult.status === "cancelled" ? "question.cancelled" : "question.answered")}
             </span>
+          ) : isDone && isComputerInput(toolName) ? (
+            <span className="pragent-tool-status">{t("computer.sent")}</span>
           ) : !isRunning && !isError && status === "done" ? (
             <span className="pragent-tool-status" data-tone="completed">
               <Check className="size-[13px]" />
@@ -859,9 +867,9 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
           details?.hunks &&
           details.hunks.length > 0 ? (
             <DiffView hunks={details.hunks} />
-          ) : (
+          ) : renderOutput(
             <div className="pragent-tool-io divide-y divide-bd-subtle font-mono text-tx-primary">
-              {(cmdArg || bashJobArg) && (
+              {!isComputer && (cmdArg || bashJobArg) && (
                 <div className="pragent-tool-band pragent-tool-command">
                   <span className="pragent-tool-io-label">IN</span>
                   <span tabIndex={0} className="pragent-tool-stream whitespace-pre-wrap font-medium">

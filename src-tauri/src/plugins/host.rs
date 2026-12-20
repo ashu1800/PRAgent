@@ -434,6 +434,7 @@ async fn llm_complete(
         tools: Vec::new(),
         thinking_level,
         thinking_budgets: ThinkingBudgets::default(),
+        desktop_task: false,
         max_tokens_override: max_tokens,
         extra_headers: HashMap::new(),
         session_id: Some(session_id.to_string()),

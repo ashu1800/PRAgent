@@ -46,18 +46,10 @@ export function applySessionInteractionEvent(
         ? { ...state, pendingPlanReview: null }
         : state;
 
-    case "toolApprovalRequested":
-      return {
-        ...state,
-        pendingToolApproval: {
-          approvalId: event.approvalId,
-          toolCallId: event.toolCallId,
-          toolName: event.toolName,
-          arguments: event.arguments,
-          projectMcpUrl: event.projectMcpUrl,
-          windowLabel: event.windowLabel,
-        },
-      };
+    case "toolApprovalRequested": {
+      const { type: _, ...pendingToolApproval } = event;
+      return { ...state, pendingToolApproval };
+    }
 
     case "toolApprovalResolved":
       return state.pendingToolApproval?.approvalId === event.approvalId

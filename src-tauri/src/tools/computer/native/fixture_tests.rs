@@ -1,6 +1,6 @@
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
-use std::sync::mpsc;
+use std::sync::{mpsc, Mutex, MutexGuard, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -8,26 +8,121 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{COLOR_WINDOW, HBRUSH};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{ClientToScreen, COLOR_WINDOW, HBRUSH};
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, LoadLibraryW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, GetWindowRect, PostMessageW,
-    PostQuitMessage, RegisterClassExW, SendMessageW, SetWindowPos, SetWindowTextW,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW, GetWindowRect,
+    PostMessageW, PostQuitMessage, RegisterClassExW, SendMessageW, SetWindowPos, SetWindowTextW,
     TranslateMessage, BS_PUSHBUTTON, ES_AUTOHSCROLL, ES_PASSWORD, HWND_TOPMOST, LBS_NOTIFY,
     LB_ADDSTRING, LB_GETTOPINDEX, MSG, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_GETTEXT, WM_GETTEXTLENGTH, WNDCLASSEXW,
-    WS_BORDER, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE, WS_VSCROLL,
+    WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_GETTEXT, WM_GETTEXTLENGTH, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WNDCLASSEXW, WS_BORDER, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    WS_VSCROLL,
 };
 
-use super::{execute, window, window_label};
+use super::{observation_id, window, window_label};
 use crate::llm::ToolResultContentPart;
-use crate::tools::ToolExecutionOutput;
+use crate::tools::{AgentTool, ToolContext, ToolExecutionOutput};
 
-const FIXTURE_TITLE: &str = "PRAgent Native Fixture";
+pub(super) const FIXTURE_TITLE: &str = "PRAgent Native Fixture";
 const BUTTON_ID: usize = 102;
 static CLICKS: AtomicUsize = AtomicUsize::new(0);
 static STATUS_HWND: AtomicIsize = AtomicIsize::new(0);
+// 同一进程内的测试窗口共用标题与进程；串行持有，避免选窗命中另一个测试的 fixture。
+static FIXTURE_LOCK: Mutex<()> = Mutex::new(());
+static FIXTURE_CLASS: OnceLock<u16> = OnceLock::new();
+static DRAG_CLASS: OnceLock<u16> = OnceLock::new();
+const MK_LBUTTON_MASK: usize = 0x0001;
+
+/// 自定义拖放子控件的真实消息记录：只统计带 MK_LBUTTON 的按下/移动/抬起。
+#[derive(Clone, Debug, Default)]
+struct DragLog {
+    down: usize,
+    moves: usize,
+    up: usize,
+    bad_moves: usize,
+    held: bool,
+    down_at: Option<(i32, i32)>,
+    last_move: Option<(i32, i32)>,
+    up_at: Option<(i32, i32)>,
+}
+
+static DRAG_LOG: Mutex<DragLog> = Mutex::new(DragLog {
+    down: 0,
+    moves: 0,
+    up: 0,
+    bad_moves: 0,
+    held: false,
+    down_at: None,
+    last_move: None,
+    up_at: None,
+});
+/// 中断测试用：目标收到 WM_LBUTTONDOWN 时触发取消令牌。
+static DRAG_CANCEL: Mutex<Option<CancellationToken>> = Mutex::new(None);
+
+fn drag_log() -> MutexGuard<'static, DragLog> {
+    DRAG_LOG.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn reset_drag_log() {
+    *drag_log() = DragLog::default();
+}
+
+fn drag_snapshot() -> DragLog {
+    drag_log().clone()
+}
+
+fn lparam_point(lparam: LPARAM) -> (i32, i32) {
+    let raw = lparam.0 as u32;
+    (
+        (raw & 0xFFFF) as i16 as i32,
+        ((raw >> 16) & 0xFFFF) as i16 as i32,
+    )
+}
+
+unsafe extern "system" fn drag_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_LBUTTONDOWN => {
+            let mut log = drag_log();
+            log.down += 1;
+            log.held = true;
+            log.down_at = Some(lparam_point(lparam));
+            drop(log);
+            let cancel = DRAG_CANCEL
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if let Some(token) = cancel {
+                token.cancel();
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let mut log = drag_log();
+            if log.held && wparam.0 & MK_LBUTTON_MASK != 0 {
+                log.moves += 1;
+                log.last_move = Some(lparam_point(lparam));
+            } else {
+                log.bad_moves += 1;
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let mut log = drag_log();
+            log.up += 1;
+            log.held = false;
+            log.up_at = Some(lparam_point(lparam));
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
 
 fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -67,30 +162,42 @@ unsafe extern "system" fn fixture_proc(
     }
 }
 
-struct Ready {
-    hwnd: isize,
-    edit: isize,
-    password: isize,
-    listbox: isize,
+pub(super) struct Ready {
+    pub(super) hwnd: isize,
+    pub(super) edit: isize,
+    pub(super) password: isize,
+    pub(super) listbox: isize,
+    pub(super) richedit: isize,
+    pub(super) drag: isize,
+}
+
+pub(super) fn control_text(raw: isize) -> String {
+    let len = unsafe { SendMessageW(as_hwnd(raw), WM_GETTEXTLENGTH, None, None) }
+        .0
+        .max(0) as usize;
+    let mut buf = vec![0u16; len + 2];
+    let copied = unsafe {
+        SendMessageW(
+            as_hwnd(raw),
+            WM_GETTEXT,
+            Some(WPARAM(buf.len())),
+            Some(LPARAM(buf.as_mut_ptr() as isize)),
+        )
+    }
+    .0
+    .max(0) as usize;
+    String::from_utf16_lossy(&buf[..copied.min(buf.len())])
 }
 
 impl Ready {
     fn text(&self, raw: isize) -> String {
-        let len = unsafe { SendMessageW(as_hwnd(raw), WM_GETTEXTLENGTH, None, None) }
-            .0
-            .max(0) as usize;
-        let mut buf = vec![0u16; len + 2];
-        let copied = unsafe {
-            SendMessageW(
-                as_hwnd(raw),
-                WM_GETTEXT,
-                Some(WPARAM(buf.len())),
-                Some(LPARAM(buf.as_mut_ptr() as isize)),
-            )
-        }
-        .0
-        .max(0) as usize;
-        String::from_utf16_lossy(&buf[..copied.min(buf.len())])
+        control_text(raw)
+    }
+
+    pub(super) fn set_text(&self, raw: isize, text: &str) {
+        let wide = to_wide(text);
+        // SAFETY: raw is this fixture's own control; wide outlives the call.
+        unsafe { SetWindowTextW(as_hwnd(raw), PCWSTR(wide.as_ptr())) }.expect("SetWindowTextW");
     }
 }
 
@@ -126,7 +233,12 @@ fn create_control(
     .map_err(|e| format!("create control failed: {e}"))
 }
 
-fn build_fixture() -> Result<Ready, String> {
+fn register_fixture_class(wc: &WNDCLASSEXW) -> u16 {
+    // SAFETY: wc references the class name and procedure for the duration of the call.
+    unsafe { RegisterClassExW(wc) }
+}
+
+fn build_fixture(with_extras: bool) -> Result<Ready, String> {
     // SAFETY: calls run on the fixture UI thread with valid strings/objects that outlive each call.
     unsafe {
         let module = GetModuleHandleW(None).map_err(|e| format!("module handle: {e}"))?;
@@ -140,8 +252,25 @@ fn build_fixture() -> Result<Ready, String> {
             lpszClassName: PCWSTR(class_name.as_ptr()),
             ..Default::default()
         };
-        if RegisterClassExW(&wc) == 0 {
+        let atom = *FIXTURE_CLASS.get_or_init(|| register_fixture_class(&wc));
+        if atom == 0 {
             return Err("RegisterClassExW failed".into());
+        }
+        let drag_class = to_wide("PRAgentDragSurface");
+        if with_extras {
+            let drag_wc = WNDCLASSEXW {
+                cbSize: size_of::<WNDCLASSEXW>() as u32,
+                lpfnWndProc: Some(drag_proc),
+                hInstance: instance,
+                hbrBackground: HBRUSH((COLOR_WINDOW.0 as isize + 1) as *mut c_void),
+                lpszClassName: PCWSTR(drag_class.as_ptr()),
+                ..Default::default()
+            };
+            if *DRAG_CLASS.get_or_init(|| register_fixture_class(&drag_wc)) == 0 {
+                return Err("RegisterClassExW for drag surface failed".into());
+            }
+            let _richedit_module =
+                LoadLibraryW(w!("Msftedit.dll")).map_err(|e| format!("load Msftedit.dll: {e}"))?;
         }
         let title = to_wide(FIXTURE_TITLE);
         let main = CreateWindowExW(
@@ -230,6 +359,29 @@ fn build_fixture() -> Result<Ready, String> {
         let secret = to_wide("hunter2");
         SetWindowTextW(password, PCWSTR(secret.as_ptr()))
             .map_err(|e| format!("set password: {e}"))?;
+        let (richedit, drag) = if with_extras {
+            let richedit = create_control(
+                w!("RICHEDIT50W"),
+                "",
+                WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | WS_BORDER.0 | ES_AUTOHSCROLL as u32),
+                [20, 320, 300, 26],
+                main,
+                107,
+                instance,
+            )?;
+            let drag = create_control(
+                PCWSTR(drag_class.as_ptr()),
+                "",
+                WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | WS_BORDER.0),
+                [340, 20, 180, 70],
+                main,
+                106,
+                instance,
+            )?;
+            (richedit.0 as isize, drag.0 as isize)
+        } else {
+            (0, 0)
+        };
         STATUS_HWND.store(status.0 as isize, Ordering::SeqCst);
         SetWindowPos(
             main,
@@ -246,36 +398,51 @@ fn build_fixture() -> Result<Ready, String> {
             edit: edit.0 as isize,
             password: password.0 as isize,
             listbox: listbox.0 as isize,
+            richedit,
+            drag,
         })
     }
 }
 
-struct Fixture {
-    ready: Ready,
+pub(super) struct Fixture {
+    pub(super) ready: Ready,
     join: Option<JoinHandle<()>>,
+    _lock: MutexGuard<'static, ()>,
 }
 
 impl Fixture {
-    fn spawn() -> Fixture {
+    pub(super) fn spawn() -> Fixture {
+        Self::spawn_mode(false)
+    }
+
+    /// 仅原生输入用例使用的扩展布局；既有桌面闭环保持原 fixture 控件不变。
+    fn spawn_with_extras() -> Fixture {
+        Self::spawn_mode(true)
+    }
+
+    fn spawn_mode(with_extras: bool) -> Fixture {
+        let lock = FIXTURE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (tx, rx) = mpsc::channel();
-        let join = thread::spawn(move || match window::with_thread_dpi(build_fixture) {
-            Ok(ready) => {
-                let _ = tx.send(Ok(ready));
-                let mut msg = MSG::default();
-                loop {
-                    // SAFETY: standard UI thread message pump.
-                    let ret = unsafe { GetMessageW(&mut msg, None, 0, 0) };
-                    if ret.0 <= 0 {
-                        break;
-                    }
-                    unsafe {
-                        let _ = TranslateMessage(&msg);
-                        DispatchMessageW(&msg);
+        let join = thread::spawn(move || {
+            match window::with_thread_dpi(|| build_fixture(with_extras)) {
+                Ok(ready) => {
+                    let _ = tx.send(Ok(ready));
+                    let mut msg = MSG::default();
+                    loop {
+                        // SAFETY: standard UI thread message pump.
+                        let ret = unsafe { GetMessageW(&mut msg, None, 0, 0) };
+                        if ret.0 <= 0 {
+                            break;
+                        }
+                        unsafe {
+                            let _ = TranslateMessage(&msg);
+                            DispatchMessageW(&msg);
+                        }
                     }
                 }
-            }
-            Err(e) => {
-                let _ = tx.send(Err(e));
+                Err(e) => {
+                    let _ = tx.send(Err(e));
+                }
             }
         });
         let ready = rx
@@ -285,6 +452,7 @@ impl Fixture {
         Fixture {
             ready,
             join: Some(join),
+            _lock: lock,
         }
     }
 }
@@ -347,6 +515,16 @@ fn center_of(hwnd_raw: isize) -> (i32, i32) {
     )
 }
 
+fn client_to_screen(hwnd_raw: isize, x: i32, y: i32) -> (i32, i32) {
+    let mut pt = POINT { x, y };
+    // SAFETY: plain coordinate query on our fixture control.
+    assert!(
+        unsafe { ClientToScreen(as_hwnd(hwnd_raw), &mut pt) }.as_bool(),
+        "ClientToScreen failed"
+    );
+    (pt.x, pt.y)
+}
+
 fn to_screenshot_point(screen: (i32, i32), meta: &Value) -> (u32, u32) {
     let b = &meta["bounds"];
     let left = b["x"].as_i64().unwrap();
@@ -364,7 +542,7 @@ fn to_screenshot_point(screen: (i32, i32), meta: &Value) -> (u32, u32) {
     (x, y)
 }
 
-fn poll_until(mut condition: impl FnMut() -> bool, timeout: Duration) -> bool {
+pub(super) fn poll_until(mut condition: impl FnMut() -> bool, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     loop {
         if condition() {
@@ -383,10 +561,41 @@ fn fixture_observe_inspect_click_type_key_scroll_and_close() {
     window::with_thread_dpi(run_fixture_checks);
 }
 
+// 仅测本地原生调用，不计入测试轮询、模型请求和人工确认时间。
+fn execute(
+    name: &str,
+    args: &Value,
+    cancel: &CancellationToken,
+) -> Result<ToolExecutionOutput, String> {
+    let started = Instant::now();
+    let output = super::execute(name, args, cancel)?;
+    eprintln!("{name}: {:.2?}", started.elapsed());
+    Ok(output)
+}
+
+/// 以与产品调用相同的 ComputerTool/ToolContext 边界执行一个桌面动作。
+fn tool_call(
+    rt: &tokio::runtime::Runtime,
+    name: &'static str,
+    observation: Option<String>,
+    args: Value,
+    cancel: &CancellationToken,
+) -> crate::error::AppResult<ToolExecutionOutput> {
+    rt.block_on(crate::tools::computer::ComputerTool { name }.execute(
+        args,
+        &ToolContext {
+            computer_observation_id: observation,
+            supports_image: true,
+            ..Default::default()
+        },
+        cancel.clone(),
+    ))
+}
+
 fn run_fixture_checks() {
     CLICKS.store(0, Ordering::SeqCst);
     STATUS_HWND.store(0, Ordering::SeqCst);
-    let fixture = Fixture::spawn();
+    let fixture = Fixture::spawn_with_extras();
     let cancel = CancellationToken::new();
 
     let listed =
@@ -395,7 +604,10 @@ fn run_fixture_checks() {
         .as_array()
         .expect("windows array")
         .iter()
-        .find(|w| w["title"].as_str() == Some(FIXTURE_TITLE))
+        .find(|w| {
+            w["title"].as_str() == Some(FIXTURE_TITLE)
+                && w["pid"].as_u64() == Some(std::process::id() as u64)
+        })
         .and_then(|w| w["window"].as_str())
         .expect("fixture window is listed")
         .to_string();
@@ -404,8 +616,24 @@ fn run_fixture_checks() {
     assert!(label.contains("PID"), "label was {label:?}");
 
     let observe_args = json!({ "window": token });
+    let first = execute("computer_observe", &observe_args, &cancel).expect("first screenshot");
+    let first_details = first.details.as_ref().expect("first observation details");
+    assert_eq!(
+        first_details["frameSettled"],
+        Value::Bool(true),
+        "static fixture should settle from consecutive frames or a quiet WGC interval"
+    );
+    let first_id = first_details["observationId"].as_str().unwrap().to_owned();
+    assert_eq!(observation_id(&token).as_deref(), Some(first_id.as_str()));
     let obs = execute("computer_observe", &observe_args, &cancel).expect("computer_observe failed");
     let meta = parse_text(&obs);
+    assert_eq!(
+        meta["frameSettled"],
+        Value::Bool(true),
+        "static fixture should settle from consecutive frames or a quiet WGC interval"
+    );
+    assert_ne!(observation_id(&token).unwrap(), first_id);
+    assert!(meta.get("observationId").is_none());
     let image_data = obs
         .content
         .iter()
@@ -447,6 +675,20 @@ fn run_fixture_checks() {
         !tree_text.contains("hunter2"),
         "UIA tree leaked a password value"
     );
+    let controls = tree["controls"]
+        .as_array()
+        .expect("semantic controls table");
+    let push_control = controls
+        .iter()
+        .find(|control| control["role"] == "button" && control["name"] == "Push")
+        .expect("semantic table contains Push");
+    assert!(push_control["path"].is_array());
+    assert!(
+        controls
+            .iter()
+            .all(|control| control.get("value").and_then(Value::as_str) != Some("hunter2")),
+        "semantic controls leaked a password value"
+    );
 
     let push_bounds = tree["nodes"]
         .as_array()
@@ -457,14 +699,44 @@ fn run_fixture_checks() {
         .expect("button bounds in UIA tree");
     let bx = push_bounds["x"].as_i64().unwrap() + push_bounds["width"].as_i64().unwrap() / 2;
     let by = push_bounds["y"].as_i64().unwrap() + push_bounds["height"].as_i64().unwrap() / 2;
-    let click_button = parse_text(
-        &execute(
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let click = |id| {
+        tool_call(
+            &rt,
             "computer_click",
-            &json!({ "window": token, "x": bx, "y": by }),
+            Some(id),
+            json!({ "window": token, "x": bx, "y": by }),
             &cancel,
         )
-        .expect("click Push"),
+        .unwrap()
+    };
+    let current_id = observation_id(&token).expect("current observation id");
+    let forged = tool_call(
+        &rt,
+        "computer_click",
+        Some(current_id.clone()),
+        json!({ "window": token, "x": bx, "y": by, "observationId": current_id.clone() }),
+        &cancel,
+    )
+    .unwrap();
+    assert!(
+        forged.is_error,
+        "a model-supplied observationId must be refused even when the host has the current frame"
     );
+    assert!(
+        format!("{:?}", forged.content).contains("observationId"),
+        "unexpected rejection: {:?}",
+        forged.content
+    );
+    assert_eq!(
+        CLICKS.load(Ordering::SeqCst),
+        0,
+        "rejected click reached fixture"
+    );
+    assert!(click(first_id.clone()).is_error, "不能按旧审批在新图上点击");
+    let click_button = parse_text(&click(observation_id(&token).unwrap()));
     eprintln!("click via {}", click_button["via"]);
     assert!(
         poll_until(|| CLICKS.load(Ordering::SeqCst) > 0, Duration::from_secs(2)),
@@ -511,6 +783,98 @@ fn run_fixture_checks() {
             Duration::from_secs(2)
         ),
         "edit text after backspace was {:?}",
+        fixture.ready.text(fixture.ready.edit)
+    );
+
+    let (iw, ih) = (
+        meta["width"].as_u64().unwrap() as u32,
+        meta["height"].as_u64().unwrap() as u32,
+    );
+    for (x, y) in [(iw, 0), (iw - 1, ih), (0, ih)] {
+        let rejected = execute(
+            "computer_click",
+            &json!({ "window": token, "x": x, "y": y }),
+            &cancel,
+        );
+        assert!(
+            rejected
+                .as_ref()
+                .err()
+                .is_some_and(|e| e.contains("outside the last observed screenshot")),
+            "out-of-bounds ({x}, {y}) was not rejected: {rejected:?}"
+        );
+    }
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+    let cancelled_out = tool_call(
+        &rt,
+        "computer_type",
+        Some(current_id.clone()),
+        json!({ "window": token, "text": "CANCELLED" }),
+        &cancelled,
+    );
+    assert!(
+        matches!(cancelled_out, Err(crate::error::AppError::Aborted)),
+        "pre-cancelled tool call must abort: {cancelled_out:?}"
+    );
+    let native_cancelled = execute(
+        "computer_type",
+        &json!({ "window": token, "text": "CANCELLED" }),
+        &cancelled,
+    );
+    assert!(
+        native_cancelled
+            .as_ref()
+            .err()
+            .is_some_and(|e| e.contains("cancelled")),
+        "native execute must refuse cancelled input: {native_cancelled:?}"
+    );
+    assert_eq!(fixture.ready.text(fixture.ready.edit), "PRAgent 123 世");
+
+    // ctrl+a 是原生 Edit 语义全选：随后输入必须替换整段文本，而不是只收到盲发按键成功。
+    let select_all = execute(
+        "computer_key",
+        &json!({ "window": token, "key": " Ctrl+A " }),
+        &cancel,
+    )
+    .expect("ctrl+a on edit");
+    let select_all = parse_text(&select_all);
+    assert_eq!(select_all["key"], "ctrl+a");
+    assert_eq!(select_all["via"], "edit-select-all");
+    assert_eq!(
+        select_all["selectedChars"].as_u64(),
+        Some("PRAgent 123 世".encode_utf16().count() as u64)
+    );
+    execute(
+        "computer_type",
+        &json!({ "window": token, "text": "X" }),
+        &cancel,
+    )
+    .expect("replace selected edit text");
+    assert!(
+        poll_until(
+            || fixture.ready.text(fixture.ready.edit) == "X",
+            Duration::from_secs(2)
+        ),
+        "ctrl+a did not select all edit text: {:?}",
+        fixture.ready.text(fixture.ready.edit)
+    );
+    // ctrl+z 撤销上一步替换，恢复原文本，验证语义撤销真实生效。
+    let undo = execute(
+        "computer_key",
+        &json!({ "window": token, "key": "ctrl+z" }),
+        &cancel,
+    )
+    .expect("ctrl+z on edit");
+    let undo = parse_text(&undo);
+    assert_eq!(undo["key"], "ctrl+z");
+    assert_eq!(undo["via"], "edit-undo");
+    assert!(
+        poll_until(
+            || fixture.ready.text(fixture.ready.edit) == "PRAgent 123 世",
+            Duration::from_secs(2)
+        ),
+        "ctrl+z did not restore edit text: {:?}",
         fixture.ready.text(fixture.ready.edit)
     );
 
@@ -567,6 +931,106 @@ fn run_fixture_checks() {
                 .is_some_and(|e| e.contains("secure text field")),
             "keys on a password field should be refused, got {keyed:?}"
         );
+        for combo in ["ctrl+a", "ctrl+z"] {
+            let denied = super::input::press_key(
+                &entry.target,
+                Some(fixture.ready.password),
+                combo,
+                &cancel,
+            );
+            assert!(
+                denied
+                    .as_ref()
+                    .err()
+                    .is_some_and(|e| e.contains("secure text field")),
+                "{combo} on a password field should be refused, got {denied:?}"
+            );
+            let unsupported =
+                super::input::press_key(&entry.target, Some(fixture.ready.listbox), combo, &cancel);
+            assert!(
+                unsupported
+                    .as_ref()
+                    .err()
+                    .is_some_and(|e| e.contains("only supported in native Edit or RichEdit")),
+                "{combo} on a non-edit control should be refused, got {unsupported:?}"
+            );
+        }
+        // RichEdit 走同一组语义消息：空字段/无可撤销拒绝、真实输入撤销与全选替换。
+        let rich_text = || {
+            fixture
+                .ready
+                .text(fixture.ready.richedit)
+                .trim_end_matches(['\r', '\n'])
+                .to_string()
+        };
+        let empty_select = super::input::press_key(
+            &entry.target,
+            Some(fixture.ready.richedit),
+            "ctrl+a",
+            &cancel,
+        );
+        assert!(
+            empty_select
+                .as_ref()
+                .err()
+                .is_some_and(|e| e.contains("edit field is empty")),
+            "empty ctrl+a on richedit should be refused, got {empty_select:?}"
+        );
+        let empty_undo = super::input::press_key(
+            &entry.target,
+            Some(fixture.ready.richedit),
+            "ctrl+z",
+            &cancel,
+        );
+        assert!(
+            empty_undo
+                .as_ref()
+                .err()
+                .is_some_and(|e| e.contains("nothing to undo")),
+            "empty ctrl+z on richedit should be refused, got {empty_undo:?}"
+        );
+        fixture.ready.set_text(fixture.ready.richedit, "abc");
+        super::input::type_text(&entry.target, Some(fixture.ready.richedit), "Z", &cancel)
+            .expect("type into richedit");
+        assert!(
+            poll_until(
+                || rich_text() != "abc" && rich_text().contains('Z'),
+                Duration::from_secs(2)
+            ),
+            "richedit did not receive typed char: {:?}",
+            fixture.ready.text(fixture.ready.richedit)
+        );
+        let undo = super::input::press_key(
+            &entry.target,
+            Some(fixture.ready.richedit),
+            "ctrl+z",
+            &cancel,
+        )
+        .expect("ctrl+z on richedit");
+        assert_eq!(undo.name, "ctrl+z");
+        assert_eq!(undo.via, Some("edit-undo"));
+        assert!(
+            poll_until(|| rich_text() == "abc", Duration::from_secs(2)),
+            "richedit undo did not restore text: {:?}",
+            fixture.ready.text(fixture.ready.richedit)
+        );
+        let select = super::input::press_key(
+            &entry.target,
+            Some(fixture.ready.richedit),
+            "ctrl+a",
+            &cancel,
+        )
+        .expect("ctrl+a on richedit");
+        assert_eq!(select.name, "ctrl+a");
+        assert_eq!(select.via, Some("edit-select-all"));
+        assert!(select.selected_chars.is_some_and(|n| n > 0));
+        super::input::type_text(&entry.target, Some(fixture.ready.richedit), "Q", &cancel)
+            .expect("replace selected richedit text");
+        assert!(
+            poll_until(|| rich_text() == "Q", Duration::from_secs(2)),
+            "richedit ctrl+a did not select all: {:?}",
+            fixture.ready.text(fixture.ready.richedit)
+        );
         Ok(())
     })
     .expect("COM scope");
@@ -591,6 +1055,278 @@ fn run_fixture_checks() {
         ),
         "listbox did not scroll"
     );
+
+    // 拖放：真实自建拖放子控件记录按下/移动/抬起；只向命中的本地子控件发消息。
+    let mut drag_rect = RECT::default();
+    // SAFETY: plain query on our fixture control.
+    unsafe { GetClientRect(as_hwnd(fixture.ready.drag), &mut drag_rect) }.expect("drag rect");
+    let drag_start_client = (drag_rect.right / 4, drag_rect.bottom / 2);
+    let drag_end_client = (drag_rect.right * 3 / 4, drag_rect.bottom / 2);
+    let (dsx, dsy) = to_screenshot_point(
+        client_to_screen(fixture.ready.drag, drag_start_client.0, drag_start_client.1),
+        &meta,
+    );
+    let (dex, dey) = to_screenshot_point(
+        client_to_screen(fixture.ready.drag, drag_end_client.0, drag_end_client.1),
+        &meta,
+    );
+    let drag_args = json!({ "window": token, "x": dsx, "y": dsy, "toX": dex, "toY": dey });
+    assert_ne!((dsx, dsy), (dex, dey));
+
+    reset_drag_log();
+    let stale_drag = tool_call(
+        &rt,
+        "computer_drag",
+        Some(first_id.clone()),
+        drag_args.clone(),
+        &cancel,
+    )
+    .unwrap();
+    assert!(
+        stale_drag.is_error
+            && format!("{:?}", stale_drag.content).contains("Missing or changed screenshot"),
+        "stale screenshot drag must be refused: {:?}",
+        stale_drag.content
+    );
+    let forged_drag = tool_call(
+        &rt,
+        "computer_drag",
+        Some(current_id.clone()),
+        json!({
+            "window": token, "x": dsx, "y": dsy, "toX": dex, "toY": dey,
+            "observationId": current_id
+        }),
+        &cancel,
+    )
+    .unwrap();
+    assert!(
+        forged_drag.is_error && format!("{:?}", forged_drag.content).contains("observationId"),
+        "model-supplied observationId drag must be refused: {:?}",
+        forged_drag.content
+    );
+    assert_eq!(drag_snapshot().down, 0, "rejected drag pressed target");
+
+    let dragged = tool_call(
+        &rt,
+        "computer_drag",
+        Some(current_id.clone()),
+        drag_args.clone(),
+        &cancel,
+    )
+    .unwrap();
+    assert!(!dragged.is_error, "drag failed: {:?}", dragged.content);
+    let drag_json = parse_text(&dragged);
+    assert_eq!(drag_json["window"], token);
+    assert_eq!(drag_json["x"], dsx);
+    assert_eq!(drag_json["y"], dsy);
+    assert_eq!(drag_json["toX"], dex);
+    assert_eq!(drag_json["toY"], dey);
+    assert_eq!(drag_json["via"], "window-message");
+    assert_eq!(drag_json["moves"], super::input::DRAG_MOVE_STEPS);
+    assert!(dragged
+        .details
+        .as_ref()
+        .and_then(|details| details["windowLabel"].as_str())
+        .is_some_and(|label| label.contains(FIXTURE_TITLE)));
+    assert!(
+        poll_until(
+            || {
+                let log = drag_snapshot();
+                log.up == 1 && !log.held
+            },
+            Duration::from_secs(2)
+        ),
+        "drag messages did not complete: {:?}",
+        drag_snapshot()
+    );
+    let log = drag_snapshot();
+    assert_eq!(log.down, 1);
+    assert_eq!(log.up, 1);
+    assert_eq!(log.moves, super::input::DRAG_MOVE_STEPS as usize);
+    assert_eq!(log.bad_moves, 0);
+    assert_eq!(
+        log.last_move, log.up_at,
+        "release point must equal last move"
+    );
+    let down_at = log.down_at.expect("down point");
+    let up_at = log.up_at.expect("up point");
+    assert!(
+        (down_at.0 - drag_start_client.0).abs() <= 3
+            && (down_at.1 - drag_start_client.1).abs() <= 3,
+        "drag down {down_at:?} did not match start {drag_start_client:?}"
+    );
+    assert!(
+        (up_at.0 - drag_end_client.0).abs() <= 3 && (up_at.1 - drag_end_client.1).abs() <= 3,
+        "drag up {up_at:?} did not match end {drag_end_client:?}"
+    );
+    assert!(down_at.0 < up_at.0);
+
+    // 拒绝：不同控件、相同起终点、越界终点、密码控件都不得发送按下消息。
+    reset_drag_log();
+    let cross_end = execute(
+        "computer_drag",
+        &json!({ "window": token, "x": dsx, "y": dsy, "toX": ex, "toY": ey }),
+        &cancel,
+    );
+    assert!(
+        cross_end
+            .as_ref()
+            .err()
+            .is_some_and(|e| e.contains("same control")),
+        "different end control drag should be refused, got {cross_end:?}"
+    );
+    let cross_start = execute(
+        "computer_drag",
+        &json!({ "window": token, "x": ex, "y": ey, "toX": dsx, "toY": dsy }),
+        &cancel,
+    );
+    assert!(
+        cross_start
+            .as_ref()
+            .err()
+            .is_some_and(|e| e.contains("same control")),
+        "different start control drag should be refused, got {cross_start:?}"
+    );
+    let same_point = execute(
+        "computer_drag",
+        &json!({ "window": token, "x": dsx, "y": dsy, "toX": dsx, "toY": dsy }),
+        &cancel,
+    );
+    assert!(
+        same_point
+            .as_ref()
+            .err()
+            .is_some_and(|e| e.contains("must differ")),
+        "zero-length drag should be refused, got {same_point:?}"
+    );
+    let beyond = execute(
+        "computer_drag",
+        &json!({ "window": token, "x": dsx, "y": dsy, "toX": iw, "toY": dey }),
+        &cancel,
+    );
+    assert!(
+        beyond
+            .as_ref()
+            .err()
+            .is_some_and(|e| e.contains("outside the last observed screenshot")),
+        "out-of-bounds drag should be refused, got {beyond:?}"
+    );
+    let (pcx, pcy) = center_of(fixture.ready.password);
+    let (psx, psy) = to_screenshot_point((pcx - 20, pcy), &meta);
+    let (pex, pey) = to_screenshot_point((pcx + 20, pcy), &meta);
+    let secure_drag = execute(
+        "computer_drag",
+        &json!({ "window": token, "x": psx, "y": psy, "toX": pex, "toY": pey }),
+        &cancel,
+    );
+    assert!(
+        secure_drag
+            .as_ref()
+            .err()
+            .is_some_and(|e| e.contains("secure text field")),
+        "password drag should be refused, got {secure_drag:?}"
+    );
+    assert_eq!(fixture.ready.text(fixture.ready.password), "hunter2");
+    assert_eq!(
+        drag_snapshot().down,
+        0,
+        "rejected drag must not press target"
+    );
+    assert_eq!(
+        drag_snapshot().up,
+        0,
+        "rejected drag must not release target"
+    );
+
+    // 中途取消：目标处理到按下后触发取消，守卫必须向最后位置补发抬起且只发一次。
+    reset_drag_log();
+    let cancel_mid = CancellationToken::new();
+    *DRAG_CANCEL.lock().unwrap_or_else(|e| e.into_inner()) = Some(cancel_mid.clone());
+    let cancelled_drag = tool_call(
+        &rt,
+        "computer_drag",
+        Some(current_id.clone()),
+        drag_args.clone(),
+        &cancel_mid,
+    );
+    *DRAG_CANCEL.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    assert!(
+        matches!(cancelled_drag, Err(crate::error::AppError::Aborted)),
+        "mid-drag cancel must abort: {cancelled_drag:?}"
+    );
+    assert!(
+        poll_until(
+            || {
+                let log = drag_snapshot();
+                log.up >= 1 && !log.held
+            },
+            Duration::from_secs(2)
+        ),
+        "cancelled drag did not release: {:?}",
+        drag_snapshot()
+    );
+    let log = drag_snapshot();
+    assert_eq!(log.down, 1, "drag must have started before cancel");
+    assert_eq!(log.up, 1, "cancelled drag must release exactly once");
+    assert!(!log.held);
+    assert_eq!(log.bad_moves, 0);
+    assert!(log.moves <= super::input::DRAG_MOVE_STEPS as usize);
+    assert_eq!(
+        log.up_at,
+        log.last_move.or(log.down_at),
+        "cancelled drag release must use the last sent point"
+    );
+
+    let before_move = observation_id(&token).expect("current observation id");
+    let text_before_move = fixture.ready.text(fixture.ready.edit);
+    let mut rect = RECT::default();
+    // SAFETY: plain query on our fixture window.
+    unsafe { GetWindowRect(as_hwnd(fixture.ready.hwnd), &mut rect) }.expect("fixture rect");
+    // SAFETY: moving our own fixture window; no global input is sent.
+    unsafe {
+        SetWindowPos(
+            as_hwnd(fixture.ready.hwnd),
+            Some(HWND_TOPMOST),
+            rect.left + 24,
+            rect.top + 24,
+            0,
+            0,
+            SWP_NOSIZE | SWP_SHOWWINDOW,
+        )
+    }
+    .expect("move fixture window");
+    assert!(super::validate_approval_frame(&token, &before_move)
+        .unwrap_err()
+        .contains("computer_observe"));
+    let moved = tool_call(
+        &rt,
+        "computer_click",
+        Some(before_move.clone()),
+        json!({ "window": token, "x": ex, "y": ey }),
+        &cancel,
+    )
+    .unwrap();
+    assert!(
+        moved.is_error,
+        "moved window must reject the old screenshot"
+    );
+    assert!(
+        format!("{:?}", moved.content).contains("moved or resized since the last observation"),
+        "unexpected move rejection: {:?}",
+        moved.content
+    );
+    reset_drag_log();
+    let moved_drag =
+        tool_call(&rt, "computer_drag", Some(before_move), drag_args, &cancel).unwrap();
+    assert!(
+        moved_drag.is_error
+            && format!("{:?}", moved_drag.content)
+                .contains("moved or resized since the last observation"),
+        "moved window must reject the old drag screenshot: {:?}",
+        moved_drag.content
+    );
+    assert_eq!(drag_snapshot().down, 0, "moved-window drag pressed target");
+    assert_eq!(fixture.ready.text(fixture.ready.edit), text_before_move);
 
     drop(fixture);
     assert!(

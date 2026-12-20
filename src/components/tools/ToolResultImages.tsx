@@ -16,7 +16,7 @@ type ImagePart = Extract<ToolResultContentPart, { type: "image" }>;
 // The cache lives only as long as the corresponding session content part.
 const cachedImages = new WeakMap<ImagePart, Promise<string>>();
 
-function loadToolImage(
+export function loadToolImage(
   part: ImagePart,
   entryId: string | undefined,
   index: number,

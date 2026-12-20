@@ -50,6 +50,10 @@ use super::{window, Target};
 
 const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 const FIRST_FRAME_WAIT: Duration = Duration::from_secs(2);
+/// 首帧后最多采样这段时间；超时仍返回最新画面并标记未静止。
+const FRAME_SETTLE_WAIT: Duration = Duration::from_millis(250);
+/// WGC 在静态窗口上不一定重复投递帧；无新帧达到此时长视为画面静止。
+const FRAME_QUIET_WAIT: Duration = Duration::from_millis(150);
 /// Long edge of the returned screenshot; model coordinates refer to this image.
 const MAX_EDGE: u32 = 1920;
 const QUALITY: f32 = 0.7;
@@ -58,6 +62,7 @@ pub(super) struct Captured {
     pub(super) width: u32,
     pub(super) height: u32,
     pub(super) jpeg: Vec<u8>,
+    pub(super) frame_settled: bool,
 }
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
@@ -176,8 +181,15 @@ impl Stream {
         Ok(Stream { pool, session })
     }
 
-    fn first_frame(&mut self, d3d: &D3d, cancel: &CancellationToken) -> Result<Bgra, String> {
-        let deadline = Instant::now() + FIRST_FRAME_WAIT;
+    fn first_frame(
+        &mut self,
+        d3d: &D3d,
+        cancel: &CancellationToken,
+    ) -> Result<(Bgra, bool), String> {
+        let first_deadline = Instant::now() + FIRST_FRAME_WAIT;
+        let mut settle_deadline = None;
+        let mut last_frame_at = None;
+        let mut previous: Option<Bgra> = None;
         loop {
             if cancel.is_cancelled() {
                 return Err("cancelled".into());
@@ -205,13 +217,41 @@ impl Stream {
                 };
                 let _ = f.Close();
                 if let Ok(img) = result {
-                    return Ok(img);
-                }
-                if content.Width > 0 && content.Height > 0 {
+                    if previous
+                        .as_ref()
+                        .is_some_and(|previous| previous.same_pixels(&img))
+                    {
+                        return if cancel.is_cancelled() {
+                            Err("cancelled".into())
+                        } else {
+                            Ok((img, true))
+                        };
+                    }
+                    let now = Instant::now();
+                    previous = Some(img);
+                    last_frame_at = Some(now);
+                    settle_deadline.get_or_insert(now + FRAME_SETTLE_WAIT);
+                } else if content.Width > 0 && content.Height > 0 {
                     result?;
                 }
             }
-            if Instant::now() >= deadline {
+            if cancel.is_cancelled() {
+                return Err("cancelled".into());
+            }
+            let now = Instant::now();
+            if last_frame_at.is_some_and(|last| frame_quiet(now.duration_since(last))) {
+                return Ok((
+                    previous.expect("a captured frame precedes the quiet window"),
+                    true,
+                ));
+            }
+            if settle_deadline.is_some_and(|deadline| now >= deadline) {
+                return Ok((
+                    previous.expect("a settle deadline follows a captured frame"),
+                    false,
+                ));
+            }
+            if previous.is_none() && Instant::now() >= first_deadline {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -257,14 +297,25 @@ pub(super) fn capture_window(
         return Err("cancelled".into());
     }
     let mut stream = Stream::open(&d3d, item)?;
-    let img = stream.first_frame(&d3d, cancel)?;
+    let (img, frame_settled) = stream.first_frame(&d3d, cancel)?;
+    if cancel.is_cancelled() {
+        return Err("cancelled".into());
+    }
     let img = fit(img, MAX_EDGE);
     let data = jpeg.encode(&img)?;
+    if cancel.is_cancelled() {
+        return Err("cancelled".into());
+    }
     Ok(Captured {
         width: img.width,
         height: img.height,
         jpeg: data,
+        frame_settled,
     })
+}
+
+fn frame_quiet(elapsed: Duration) -> bool {
+    elapsed >= FRAME_QUIET_WAIT
 }
 
 /// JPEG encoding with the Windows Imaging Component.
@@ -393,6 +444,10 @@ impl Bgra {
         })
     }
 
+    fn same_pixels(&self, other: &Self) -> bool {
+        self.width == other.width && self.height == other.height && self.data == other.data
+    }
+
     fn px(&self, x: u32, y: u32) -> &[u8] {
         let i = (y as usize * self.width as usize + x as usize) * 4;
         &self.data[i..i + 4]
@@ -465,6 +520,25 @@ fn to_bgr24(src: &Bgra) -> (u32, Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_settle_requires_matching_dimensions_and_pixels() {
+        let frame = |width, height, value| Bgra {
+            width,
+            height,
+            data: vec![value; width as usize * height as usize * 4],
+        };
+        let same = frame(2, 2, 10);
+        assert!(same.same_pixels(&frame(2, 2, 10)));
+        assert!(!same.same_pixels(&frame(2, 2, 11)));
+        assert!(!same.same_pixels(&frame(1, 4, 10)));
+    }
+
+    #[test]
+    fn frame_quiet_uses_the_short_capture_window() {
+        assert!(!frame_quiet(FRAME_QUIET_WAIT - Duration::from_millis(1)));
+        assert!(frame_quiet(FRAME_QUIET_WAIT));
+    }
 
     #[test]
     fn fit_keeps_aspect_and_bounds_the_long_edge() {

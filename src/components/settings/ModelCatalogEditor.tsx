@@ -11,6 +11,8 @@ import { api } from "@/lib/tauri";
 import { useI18n } from "@/lib/i18n";
 import { Checkbox, ToggleSwitch } from "@/components/ui/FormControls";
 import { Tooltip } from "@/components/ui/Tooltip";
+import { Select } from "@/components/ui/Select";
+import { isWindowsDesktop } from "@/lib/computerTool";
 import { ReasoningLevelsEditor } from "./ReasoningLevelsEditor";
 import { ModelImportDialog } from "./ModelImportDialog";
 import {
@@ -156,6 +158,11 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
       autoReasoningUidsRef.current.add(uid);
     }
 
+    // 更换模型或关闭图片输入后，不能沿用上一个模型的动作协议。
+    if ((patch.id !== undefined && patch.id.trim() !== current.id.trim()) ||
+        (patch.input && !patch.input.includes("image"))) {
+      effectivePatch = { ...effectivePatch, desktopProfile: undefined };
+    }
     const next = models.map((m, i) => (i === idx ? cloneWithUid(m, effectivePatch) : m));
     onChange(next);
   };
@@ -544,6 +551,28 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
                         />
                       </label>
                     </div>
+
+                    {isWindowsDesktop() && hasImage && (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0 flex-1 basis-48 text-xs text-tx-secondary">
+                          <div className="mb-1 text-tx-primary">{t("models.desktopProfile")}</div>
+                          {t("models.desktopProfileHint")}
+                        </div>
+                        <Select
+                          ariaLabel={t("models.desktopProfile")}
+                          value={m.desktopProfile === "pixels" || m.desktopProfile === "relative1000" ? m.desktopProfile : "readOnly"}
+                          onChange={(value) => updateModelAt(idx, {
+                            desktopProfile: value === "pixels" || value === "relative1000" ? value : "readOnly",
+                          })}
+                          className="pragent-input w-48 max-w-full px-3 text-xs text-tx-primary"
+                          optionClassName="pragent-settings-option"
+                        >
+                          <option value="readOnly">{t("models.desktopReadOnly")}</option>
+                          <option value="pixels">{t("models.desktopPixels")}</option>
+                          <option value="relative1000">{t("models.desktopRelative")}</option>
+                        </Select>
+                      </div>
+                    )}
 
                     {/* Optional Per-Million Cost Rates */}
                     {pricingVisible[uid] && (

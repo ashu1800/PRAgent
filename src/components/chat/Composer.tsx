@@ -44,6 +44,8 @@ import { useComposerCommands } from "@/hooks/useComposerCommands";
 import { ModelEffortSelector, type ThinkingOption } from "./ModelEffortSelector";
 import { useDraftShelf, DraftShelfError, HERO_DRAFT_SCOPE } from "@/stores/useDraftShelf";
 import { ComposerCommandMenu } from "./ComposerCommandMenu";
+import { ComputerUseStatus } from "./ComputerUseStatus";
+import { computerRunInfo } from "@/lib/computerTool";
 import { ComposerDraftShelf } from "./ComposerDraftShelf";
 import { ComposerInput } from "./ComposerInput";
 import { ComposerMetricsBar } from "./ComposerMetricsBar";
@@ -95,6 +97,19 @@ export const Composer: React.FC<ComposerProps> = ({
   const thinkingLevel = useSessionStore((s) => s.current?.thinkingLevel);
   const { model: activeModelObj, contextStats } = useSessionModelContext();
   const isRunning = useSessionStore((s) => s.isRunning);
+  const computerRun = useSessionStore(
+    useShallow((s) => {
+      const current = s.current;
+      const running = Boolean(current && s.isRunning && s.runningSessionId === current.sessionId);
+      const record = running && current ? s.runStates[current.sessionId] : undefined;
+      return computerRunInfo(
+        current,
+        record?.isRunning ? { ...record, ...record.live.getState() } : undefined,
+        running
+      );
+    })
+  );
+  const computerTaskRunning = computerRun.active;
   const liveInlineBash = useSessionLive((s) => Boolean(s.liveInlineBash), isRunning);
   const composerMarkdownEnabled = useAppStore((s) => s.experience.composerMarkdownEnabled);
   // 正文由编辑器订阅；普通续写不需要重新渲染工具栏、模型选择器和会话指标。
@@ -435,7 +450,8 @@ export const Composer: React.FC<ComposerProps> = ({
       flashNotice(message, true);
     }
   };
-  const showStopButton = isRunning && (!hasDraft || inlineBashRunning);
+  const showStopButton = isRunning && (!hasDraft || inlineBashRunning || computerTaskRunning);
+  const showSendButton = !showStopButton || (computerTaskRunning && hasDraft);
   const heroFallbackModel = !hasSession
     ? (lastProvider && lastModelId
         ? allModels.find((m) => m.provider === lastProvider && m.id === lastModelId)
@@ -706,22 +722,7 @@ export const Composer: React.FC<ComposerProps> = ({
         </div>
       )}
 
-      {showStopButton ? (
-        <Tooltip content={t("composer.stop")}>
-          <button
-            type="button"
-            onClick={() => {
-              void abortRun().catch((err) => flashNotice(String(err), true));
-            }}
-            className="pragent-stop-btn grid h-7 w-7 shrink-0 cursor-pointer place-items-center rounded-full"
-            aria-label={t("composer.stop")}
-          >
-            <span aria-hidden="true" className="pragent-stop-ring" />
-            <span aria-hidden="true" className="pragent-stop-core" />
-            <span aria-hidden="true" className="pragent-stop-glyph" />
-          </button>
-        </Tooltip>
-      ) : (
+      {showSendButton && (
         <Tooltip
           wrapperClassName="inline-flex"
           content={
@@ -751,6 +752,22 @@ export const Composer: React.FC<ComposerProps> = ({
             ) : (
               <ArrowUp className="w-[15px] h-[15px]" strokeWidth={2.2} />
             )}
+          </button>
+        </Tooltip>
+      )}
+      {showStopButton && (
+        <Tooltip content={t("composer.stop")}>
+          <button
+            type="button"
+            onClick={() => {
+              void abortRun().catch((err) => flashNotice(String(err), true));
+            }}
+            className="pragent-stop-btn grid h-7 w-7 shrink-0 cursor-pointer place-items-center rounded-full"
+            aria-label={t("composer.stop")}
+          >
+            <span aria-hidden="true" className="pragent-stop-ring" />
+            <span aria-hidden="true" className="pragent-stop-core" />
+            <span aria-hidden="true" className="pragent-stop-glyph" />
           </button>
         </Tooltip>
       )}
@@ -909,6 +926,7 @@ export const Composer: React.FC<ComposerProps> = ({
             <span aria-hidden="true" className="pragent-plan-brackets pointer-events-none" />
           )}
           {topSlot}
+          <ComputerUseStatus permissionMode={permissionMode} planMode={planMode} run={computerRun} />
           {imageRail}
           <div
             data-composer-box="true"

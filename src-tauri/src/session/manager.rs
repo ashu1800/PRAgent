@@ -922,18 +922,75 @@ impl SessionManager {
     }
 
     pub fn build_context(&self, settings: &PiSettings) -> SessionContextBuild {
-        self.build_context_inner(settings, true)
+        self.build_context_inner(settings, true, None)
+    }
+
+    /// 活动分支上最近的 Plan Mode 状态，用于进入桌面任务前的可用性检查。
+    pub(crate) fn plan_mode_active(&self) -> bool {
+        let mut current = self.active_leaf_id.as_deref();
+        for _ in 0..self.entries.len() {
+            let Some(id) = current else { break };
+            let Some(&idx) = self.index_by_id.get(id) else {
+                break;
+            };
+            let entry = &self.entries[idx];
+            if let SessionPayload::PlanModeChange { plan_mode } = &entry.payload {
+                return *plan_mode;
+            }
+            current = entry.parent_id.as_deref();
+        }
+        false
+    }
+
+    /// 旧记录缺 `ModelChange` 时先固定当前会话模型，避免桌面专用模型的助手消息被回填成聊天模型。
+    pub(crate) fn anchor_legacy_model(&mut self, provider: &str, model_id: &str) -> AppResult<()> {
+        let (provider, model_id) = (provider.trim(), model_id.trim());
+        if provider.is_empty() || model_id.is_empty() {
+            return Ok(());
+        }
+        let mut has_model_change = false;
+        let mut current = self.active_leaf_id.as_deref();
+        for _ in 0..self.entries.len() {
+            let Some(id) = current else { break };
+            let Some(&idx) = self.index_by_id.get(id) else {
+                break;
+            };
+            let entry = &self.entries[idx];
+            if matches!(entry.payload, SessionPayload::ModelChange { .. }) {
+                has_model_change = true;
+                break;
+            }
+            current = entry.parent_id.as_deref();
+        }
+        if !has_model_change {
+            self.append_payload(SessionPayload::ModelChange {
+                provider: provider.to_string(),
+                model_id: model_id.to_string(),
+                thinking_level: None,
+            })?;
+        }
+        Ok(())
     }
 
     /// 供 Agent 执行主循环使用的轻量上下文构建：跳过 UI 专用 `display_entries` 与标签映射构建。
     pub fn build_llm_context(&self, settings: &PiSettings) -> SessionContextBuild {
-        self.build_context_inner(settings, false)
+        self.build_context_inner(settings, false, None)
+    }
+
+    /// 独立任务复用活动分支的模型和权限状态，不复制主会话的历史图片、消息或摘要。
+    pub(crate) fn build_task_context(
+        &self,
+        settings: &PiSettings,
+        task: AgentMessage,
+    ) -> SessionContextBuild {
+        self.build_context_inner(settings, false, Some(task))
     }
 
     fn build_context_inner(
         &self,
         settings: &PiSettings,
         include_display_entries: bool,
+        task: Option<AgentMessage>,
     ) -> SessionContextBuild {
         let path = self.active_path_entries();
         let labels = if include_display_entries {
@@ -965,11 +1022,13 @@ impl SessionManager {
         let mut seen_model_change = false;
 
         for (idx, entry) in path.iter().enumerate() {
-            let entry_ms = chrono::DateTime::parse_from_rfc3339(&entry.timestamp)
-                .map(|dt| dt.timestamp_millis())
-                .unwrap_or(header_created_ms);
-            timeline_state.apply_payload(&entry.payload, entry_ms);
-            team_state.apply_payload(&entry.payload);
+            if task.is_none() {
+                let entry_ms = chrono::DateTime::parse_from_rfc3339(&entry.timestamp)
+                    .map(|dt| dt.timestamp_millis())
+                    .unwrap_or(header_created_ms);
+                timeline_state.apply_payload(&entry.payload, entry_ms);
+                team_state.apply_payload(&entry.payload);
+            }
             match &entry.payload {
                 SessionPayload::ModelChange {
                     provider,
@@ -1100,7 +1159,11 @@ impl SessionManager {
         let mut llm_messages = Vec::new();
         let mut post_compaction_msg_start = 0usize;
         let mut compacted_todo_reminder = None;
-        if let Some(c_idx) = last_compaction_idx {
+        if let Some(task) = task {
+            llm_messages.push(task);
+            goal_state = None;
+            latest_todo = None;
+        } else if let Some(c_idx) = last_compaction_idx {
             if let SessionPayload::Compaction {
                 summary,
                 first_kept_entry_id,
@@ -3077,6 +3140,63 @@ mod tests {
             mgr.active_leaf_id.as_deref(),
             Some(mgr.entries[1].id.as_str()),
             "leaf is the last non-Unknown entry (the regenerated duplicate), not u9"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_model_is_anchored_before_desktop_assistant_messages() {
+        let dir = std::env::temp_dir().join(format!("pragent_anchor_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut mgr = SessionManager::create_with_options(
+            &dir,
+            Some(&dir),
+            true,
+            "",
+            "",
+            ThinkingLevel::Off,
+            None,
+        )
+        .unwrap();
+        let assistant = |provider: &str, model: &str| AgentMessage::Assistant {
+            content: vec![],
+            api: ApiProtocol::OpenaiCompletions,
+            provider: provider.to_string(),
+            model: model.to_string(),
+            usage: None,
+            stop_reason: None,
+            error_message: None,
+            timestamp: 2,
+        };
+        mgr.append_payload(SessionPayload::Message {
+            message: user("legacy chat"),
+        })
+        .unwrap();
+        mgr.append_payload(SessionPayload::Message {
+            message: assistant("chat-prov", "chat-model"),
+        })
+        .unwrap();
+        let before = mgr.build_context(&PiSettings::default());
+        assert_eq!(
+            (
+                before.active_provider.as_str(),
+                before.active_model_id.as_str()
+            ),
+            ("chat-prov", "chat-model")
+        );
+        mgr.anchor_legacy_model(&before.active_provider, &before.active_model_id)
+            .unwrap();
+        mgr.append_payload(SessionPayload::Message {
+            message: assistant("desk-prov", "desk-model"),
+        })
+        .unwrap();
+        let after = mgr.build_context(&PiSettings::default());
+        assert_eq!(
+            (
+                after.active_provider.as_str(),
+                after.active_model_id.as_str()
+            ),
+            ("chat-prov", "chat-model")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

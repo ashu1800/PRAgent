@@ -430,6 +430,7 @@ mod tests {
             file_rewind: None,
             jobs: None,
             web_search: None,
+            computer_observation_id: None,
         };
         let tool = EditTool;
         let out = tool
@@ -539,6 +540,7 @@ mod tests {
             file_rewind: None,
             jobs: None,
             web_search: None,
+            computer_observation_id: None,
         };
         let out = ReadTool
             .execute(
@@ -596,6 +598,7 @@ mod tests {
             file_rewind: None,
             jobs: None,
             web_search: None,
+            computer_observation_id: None,
         };
         let out = ReadTool
             .execute(
@@ -631,6 +634,7 @@ mod tests {
             file_rewind: None,
             jobs: None,
             web_search: None,
+            computer_observation_id: None,
         };
         let out = crate::tools::bash::BashTool
             .execute(
@@ -729,6 +733,7 @@ mod tests {
             reasoning: true,
             reasoning_levels: Vec::new(),
             supports_image: true,
+            desktop_profile: Default::default(),
             context_window: 200_000,
             max_tokens: 8192,
             compaction_keep_recent_tokens: None,
@@ -771,6 +776,7 @@ mod tests {
             tools: Vec::new(),
             thinking_level: ThinkingLevel::Medium,
             thinking_budgets: ThinkingBudgets::default(),
+            desktop_task: false,
             max_tokens_override: None,
             extra_headers: HashMap::new(),
             session_id: Some("sess-1".to_string()),
@@ -1324,6 +1330,7 @@ mod tests {
             reasoning: false,
             reasoning_levels: Vec::new(),
             supports_image: true,
+            desktop_profile: Default::default(),
             context_window: 200_000,
             max_tokens: 8192,
             compaction_keep_recent_tokens: None,
@@ -1365,6 +1372,7 @@ mod tests {
             tools: tool_defs.clone(),
             thinking_level: ThinkingLevel::Off,
             thinking_budgets: ThinkingBudgets::default(),
+            desktop_task: false,
             max_tokens_override: None,
             extra_headers: HashMap::new(),
             session_id: Some("sess-cache-123".to_string()),
@@ -1720,6 +1728,7 @@ mod tests {
             tools: vec![],
             thinking_level: ThinkingLevel::Medium,
             thinking_budgets: crate::config::settings::ThinkingBudgets::default(),
+            desktop_task: false,
             max_tokens_override: None,
             extra_headers: HashMap::new(),
             session_id: None,
@@ -2355,6 +2364,7 @@ mod tests {
                 reasoning: false,
                 reasoning_levels: vec![],
                 supports_image: true,
+                desktop_profile: Default::default(),
                 context_window: 200_000,
                 max_tokens: 8192,
                 compaction_keep_recent_tokens: None,
@@ -2377,6 +2387,7 @@ mod tests {
             tools: vec![],
             thinking_level: ThinkingLevel::Off,
             thinking_budgets: ThinkingBudgets::default(),
+            desktop_task: false,
             max_tokens_override: None,
             extra_headers: HashMap::new(),
             session_id: Some("sess-1h".to_string()),
@@ -2458,6 +2469,7 @@ mod tests {
             file_rewind: None,
             jobs: None,
             web_search: None,
+            computer_observation_id: None,
         };
 
         let read_out = ReadTool

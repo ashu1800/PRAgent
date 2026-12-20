@@ -64,9 +64,10 @@ impl Target {
 }
 
 /// Geometry of the latest screenshot used as the coordinate space for
-/// `computer_click` and `computer_scroll`.
+/// `computer_click`, `computer_scroll` and `computer_drag`.
 #[derive(Clone, Debug)]
 pub(super) struct Observation {
+    id: String,
     pub(super) width: u32,
     pub(super) height: u32,
     /// `[left, top, width, height]` of the window when the screenshot was taken.
@@ -113,6 +114,25 @@ fn get_entry(window: &str) -> Result<Entry, String> {
     })
 }
 
+pub(super) fn observation_id(window: &str) -> Option<String> {
+    let reg = lock_registry();
+    Some(reg.get(window.trim())?.observation.as_ref()?.id.clone())
+}
+
+/// 使用与实际输入相同的进程身份和物理像素边界，不重新截图。
+pub(super) fn validate_approval_frame(token: &str, expected: &str) -> Result<(), String> {
+    let entry = get_entry(token)?;
+    let obs = entry
+        .observation
+        .filter(|obs| obs.id == expected)
+        .ok_or("截图已失效，请重新调用 computer_observe")?;
+    let state = window::with_thread_dpi(|| window::validate_target(&entry.target))?;
+    if state.bounds != obs.bounds {
+        return Err("窗口已移动或改变大小，请重新调用 computer_observe".into());
+    }
+    Ok(())
+}
+
 /// Trusted display label for the approval card: sanitised title and process
 /// name looked up by token, never a caller-supplied label.
 pub(super) fn window_label(window: &str) -> Option<String> {
@@ -140,7 +160,15 @@ pub(super) fn window_label(window: &str) -> Option<String> {
 fn sanitize_label(value: &str, max_chars: usize) -> String {
     let cleaned: String = value
         .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
+        .map(|c| match c {
+            '\u{061c}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}' => ' ',
+            _ if c.is_control() => ' ',
+            _ => c,
+        })
         .collect();
     let single = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
     if single.chars().count() <= max_chars {
@@ -266,12 +294,15 @@ fn observe(token: &str, cancel: &CancellationToken) -> Result<ToolExecutionOutpu
                 "window moved or resized during capture; call computer_observe again".into(),
             );
         }
+        // 相同窗口、相同尺寸的两次截图也不能共用审批。标识只进入会话元数据。
+        let id = Uuid::new_v4().to_string();
         {
             let mut reg = lock_registry();
             let current = reg
                 .get_mut(token)
                 .ok_or("window token expired; call computer_windows again")?;
             current.observation = Some(Observation {
+                id: id.clone(),
                 width: shot.width,
                 height: shot.height,
                 bounds: before.bounds,
@@ -286,7 +317,8 @@ fn observe(token: &str, cancel: &CancellationToken) -> Result<ToolExecutionOutpu
                 "x": bounds[0], "y": bounds[1], "width": bounds[2], "height": bounds[3]
             },
             "coordinateSpace": "screenshot",
-            "note": "computer_click and computer_scroll coordinates are pixels in this screenshot, top-left (0, 0). Re-observe after the window moves, resizes or changes."
+            "frameSettled": shot.frame_settled,
+            "note": "computer_click, computer_drag and computer_scroll coordinates are pixels in this screenshot, top-left (0, 0). Re-observe after the window moves, resizes or changes."
         });
         Ok(ToolExecutionOutput {
             content: vec![
@@ -299,7 +331,10 @@ fn observe(token: &str, cancel: &CancellationToken) -> Result<ToolExecutionOutpu
                 },
             ],
             is_error: false,
-            details: None,
+            details: Some(json!({
+                "observationId": id,
+                "frameSettled": shot.frame_settled
+            })),
         })
     })
 }
@@ -331,6 +366,7 @@ fn inspect(token: &str) -> Result<ToolExecutionOutput, String> {
             "x": bounds[0], "y": bounds[1], "width": bounds[2], "height": bounds[3]
         },
         "nodes": tree["nodes"],
+        "controls": tree["controls"],
         "truncated": tree["truncated"],
     });
     if let Some(note) = note {
@@ -415,6 +451,74 @@ fn scroll(
     ))
 }
 
+fn drag(
+    token: &str,
+    args: &Value,
+    cancel: &CancellationToken,
+) -> Result<ToolExecutionOutput, String> {
+    let x = require_coord(args, "x")?;
+    let y = require_coord(args, "y")?;
+    let to_x = require_coord(args, "toX")?;
+    let to_y = require_coord(args, "toY")?;
+    let entry = get_entry(token)?;
+    let obs = entry.observation.ok_or(
+        "call computer_observe before computer_drag; coordinates refer to that screenshot",
+    )?;
+    if x >= obs.width || y >= obs.height {
+        return Err(format!(
+            "drag start point ({x}, {y}) is outside the last observed screenshot ({}x{}); call computer_observe again",
+            obs.width, obs.height
+        ));
+    }
+    if to_x >= obs.width || to_y >= obs.height {
+        return Err(format!(
+            "drag end point ({to_x}, {to_y}) is outside the last observed screenshot ({}x{}); call computer_observe again",
+            obs.width, obs.height
+        ));
+    }
+    if x == to_x && y == to_y {
+        return Err(
+            "drag start and end points must differ; use computer_click for a single click".into(),
+        );
+    }
+    with_com(|| {
+        if cancel.is_cancelled() {
+            return Err("cancelled".into());
+        }
+        let state = window::validate_target(&entry.target)?;
+        if state.bounds != obs.bounds {
+            return Err("window moved or resized since the last observation; call computer_observe again before dragging".into());
+        }
+        // 与 click 一致：外层窗口负责身份/边界校验，content 目标负责命中和消息投递。
+        let result = input::drag(
+            &entry.target.content(),
+            &entry.target,
+            &obs,
+            (x, y),
+            (to_x, to_y),
+            cancel,
+        )?;
+        if let Some(hint) = result.focus_hint {
+            let mut reg = lock_registry();
+            if let Some(current) = reg.get_mut(token) {
+                current.focus_hint = Some(hint);
+            }
+        }
+        Ok(ToolExecutionOutput::text(
+            json!({
+                "window": token,
+                "x": x,
+                "y": y,
+                "toX": to_x,
+                "toY": to_y,
+                "via": result.via,
+                "moves": result.moves
+            })
+            .to_string(),
+        ))
+    })
+}
+
 fn type_text(
     token: &str,
     args: &Value,
@@ -452,10 +556,15 @@ fn press_key(
             return Err("cancelled".into());
         }
         window::validate_target(&entry.target)?;
-        let name = input::press_key(&entry.target.content(), entry.focus_hint, key, cancel)?;
-        Ok(ToolExecutionOutput::text(
-            json!({ "window": token, "key": name }).to_string(),
-        ))
+        let outcome = input::press_key(&entry.target.content(), entry.focus_hint, key, cancel)?;
+        let mut payload = json!({ "window": token, "key": outcome.name });
+        if let Some(via) = outcome.via {
+            payload["via"] = json!(via);
+        }
+        if let Some(selected) = outcome.selected_chars {
+            payload["selectedChars"] = json!(selected);
+        }
+        Ok(ToolExecutionOutput::text(payload.to_string()))
     })
 }
 
@@ -473,6 +582,7 @@ pub(super) fn execute(
         "computer_observe" => observe(&require_window(args)?, cancel),
         "computer_inspect" => inspect(&require_window(args)?),
         "computer_click" => click(&require_window(args)?, args, cancel),
+        "computer_drag" => drag(&require_window(args)?, args, cancel),
         "computer_scroll" => scroll(&require_window(args)?, args, cancel),
         "computer_type" => type_text(&require_window(args)?, args, cancel),
         "computer_key" => press_key(&require_window(args)?, args, cancel),
@@ -482,6 +592,9 @@ pub(super) fn execute(
 
 #[cfg(test)]
 mod fixture_tests;
+
+#[cfg(test)]
+mod computer_use_tests;
 
 #[cfg(test)]
 mod web_tests;
@@ -536,6 +649,7 @@ mod tests {
     fn labels_are_single_line_and_unknown_tokens_have_no_label() {
         assert_eq!(sanitize_label("  a\n\tb  c ", 40), "a b c");
         assert_eq!(sanitize_label("abcdef", 3), "abc…");
+        assert_eq!(sanitize_label("title\u{202e}exe", 40), "title exe");
         assert_eq!(window_label("not-a-registered-token"), None);
         assert_eq!(window_label(""), None);
     }
@@ -551,6 +665,25 @@ mod tests {
         assert!(require_coord(&json!({ "x": -1 }), "x").is_err());
         assert!(require_coord(&json!({ "x": 0.5 }), "x").is_err());
         assert_eq!(require_coord(&json!({ "x": 7 }), "x").unwrap(), 7);
+        assert_eq!(require_coord(&json!({ "toX": 9 }), "toX").unwrap(), 9);
+        assert!(require_coord(&json!({ "toY": -1 }), "toY").is_err());
+    }
+
+    #[test]
+    fn drag_validation_rejects_missing_coordinates_and_unknown_window() {
+        let cancel = CancellationToken::new();
+        let missing = execute(
+            "computer_drag",
+            &json!({ "window": "missing-token", "x": 0, "y": 0 }),
+            &cancel,
+        );
+        assert!(missing.is_err());
+        assert!(execute(
+            "computer_drag",
+            &json!({ "window": "missing-token", "x": 0, "y": 0, "toX": 1, "toY": 1 }),
+            &cancel
+        )
+        .is_err());
     }
 
     #[test]

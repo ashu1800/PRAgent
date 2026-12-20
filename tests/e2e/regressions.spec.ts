@@ -1,11 +1,11 @@
 import { openMainView, setTimelineDockHeight } from "./main-view-helpers";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { pickOption } from "./select-helpers";
 
 // Behaviour regressions from docs/06 §5.3, run against the browser IPC mock.
 // They guard fixes from the 2026-11-27 review so the view-layer rewrite can't silently undo them.
 
-type Probe = { calls: string[]; activeRuns: number; turnRenders?: Record<string, number> };
+type Probe = { calls: string[]; activeRuns: number; turnRenders?: Record<string, number>; approvalDecisions?: Array<{ approved: boolean; feedback?: string; observationId?: string }> };
 
 const probe = async (page: Page) => {
   // The mock bridge is installed asynchronously before the first render; wait for it instead
@@ -28,6 +28,9 @@ const scrollMetrics = (page: Page) =>
     };
   });
 const distanceFromBottom = async (page: Page) => (await scrollMetrics(page)).distanceFromBottom;
+
+const WINDOWS_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 const composer = (page: Page) => page.locator("[data-composer-input]");
 
@@ -446,6 +449,575 @@ test("desktop approval shows the target and text and only allows one action", as
   await page.getByRole("button", { name: "本次允许", exact: true }).click();
   await waitForRunsToFinish(page);
   expect(await callCount(page, "agent_resolve_tool_approval")).toBe(1);
+});
+
+const desktopApprovalCard = (page: Page) => page.locator('[data-task-reminder*="approval"]');
+
+async function previewGeometry(card: Locator) {
+  return card.evaluate((el) => {
+    const figure = el.querySelector("figure");
+    const image = figure?.querySelector("img");
+    const wrap = image?.parentElement;
+    const crosshair = figure?.querySelector<SVGElement>("svg[style]");
+    if (!figure || !image || !wrap || !crosshair) throw new Error("desktop preview is not rendered");
+    const wrapRect = wrap.getBoundingClientRect();
+    const imageRect = image.getBoundingClientRect();
+    const crossRect = crosshair.getBoundingClientRect();
+    return {
+      left: parseFloat(crosshair.style.left),
+      top: parseFloat(crosshair.style.top),
+      naturalWidth: image.naturalWidth,
+      naturalHeight: image.naturalHeight,
+      wrapWidth: wrapRect.width,
+      wrapHeight: wrapRect.height,
+      imageWidth: imageRect.width,
+      imageHeight: imageRect.height,
+      centerX: crossRect.left + crossRect.width / 2 - wrapRect.left,
+      centerY: crossRect.top + crossRect.height / 2 - wrapRect.top,
+    };
+  });
+}
+
+async function zoomGeometry(dialog: Locator) {
+  return dialog.evaluate((el) => {
+    const image = el.querySelector("img");
+    const wrap = image?.parentElement;
+    const crosshair = wrap?.querySelector<SVGElement>("svg[style]");
+    if (!image || !wrap || !crosshair) throw new Error("zoom preview is not rendered");
+    const wrapRect = wrap.getBoundingClientRect();
+    const crossRect = crosshair.getBoundingClientRect();
+    return {
+      left: parseFloat(crosshair.style.left),
+      top: parseFloat(crosshair.style.top),
+      wrapWidth: wrapRect.width,
+      wrapHeight: wrapRect.height,
+      centerX: crossRect.left + crossRect.width / 2 - wrapRect.left,
+      centerY: crossRect.top + crossRect.height / 2 - wrapRect.top,
+    };
+  });
+}
+
+async function expandDesktopProcess(page: Page) {
+  const turn = page.locator("[data-turn-id]").last();
+  const taskToggle = turn.locator(".pragent-task-toggle").first();
+  if ((await taskToggle.count()) > 0 && (await taskToggle.getAttribute("aria-expanded")) !== "true") {
+    await taskToggle.click();
+  }
+  await expect(turn.locator(".pragent-process-toggle").last()).toBeVisible();
+  for (let guard = 0; guard < 10; guard++) {
+    const collapsed = turn.locator('.pragent-process-toggle[aria-expanded="false"]').first();
+    if ((await collapsed.count()) === 0) break;
+    await collapsed.click();
+  }
+  return turn;
+}
+
+async function expandDesktopToolRow(turn: Locator, summary: string) {
+  const button = turn.locator(`button[aria-label="桌面操作"][aria-description^="${summary}"]`).first();
+  await expect(button).toBeVisible();
+  if ((await button.getAttribute("aria-expanded")) !== "true") await button.click();
+}
+
+test("confirm mode approves every desktop tool separately and previews click and scroll pixels", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+  await composer(page).fill("测试桌面点击审批");
+  await composer(page).press("Enter");
+
+  const card = desktopApprovalCard(page);
+  const approve = card.getByRole("button", { name: "本次允许", exact: true });
+
+  await expect(card).toContainText("列出可见窗口");
+  await expect(approve).toBeEnabled();
+  await expect(page.getByRole("button", { name: "本次运行允许相同操作" })).toHaveCount(0);
+  await approve.click();
+
+  await expect(card).toContainText("截取窗口画面");
+  await expect(card.getByText("测试窗口 — fixture.exe (PID 123)", { exact: true })).toBeVisible();
+  await expect(approve).toBeEnabled();
+  await approve.click();
+
+  await expect(card).toContainText("点击 (16, 12)");
+  await expect(card).toContainText("上次截图 · 80 × 48 像素");
+  await expect(card.getByRole("button", { name: "放大查看落点" })).toBeEnabled();
+  await expect(approve).toBeEnabled();
+  const clickShot = await previewGeometry(card);
+  expect(clickShot.naturalWidth).toBe(80);
+  expect(clickShot.naturalHeight).toBe(48);
+  expect(clickShot.imageWidth).toBeCloseTo(clickShot.wrapWidth, 0);
+  expect(clickShot.left).toBeCloseTo(((16 + 0.5) / 80) * 100, 3);
+  expect(clickShot.top).toBeCloseTo(((12 + 0.5) / 48) * 100, 3);
+  expect(clickShot.centerX).toBeCloseTo((clickShot.left / 100) * clickShot.wrapWidth, 1);
+  expect(clickShot.centerY).toBeCloseTo((clickShot.top / 100) * clickShot.wrapHeight, 1);
+
+  await card.getByRole("button", { name: "放大查看落点" }).click();
+  const zoom = page.getByRole("dialog", { name: "预览图片" });
+  await expect(zoom).toBeVisible();
+  await expect(zoom.getByRole("img", { name: "点击 (16, 12)" })).toBeVisible();
+  const zoomHit = await zoom.evaluate((el) => {
+    const image = el.querySelector("img")!;
+    const toolbar = el.querySelector<HTMLElement>("[data-image-preview-controls]")!;
+    const crosshair = image.parentElement?.querySelector<SVGElement>("svg[style]")!;
+    const imageRect = image.getBoundingClientRect();
+    const toolbarRect = toolbar.getBoundingClientRect();
+    const crossRect = crosshair.getBoundingClientRect();
+    const hit = document.elementFromPoint(
+      crossRect.left + crossRect.width / 2,
+      crossRect.top + crossRect.height / 2
+    );
+    const overlaps = (a: DOMRect, b: DOMRect) =>
+      a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+    return {
+      toolbarVisible: toolbarRect.width > 0 && toolbarRect.height > 0,
+      overlapsImage: overlaps(toolbarRect, imageRect),
+      overlapsCrosshair: overlaps(toolbarRect, crossRect),
+      toolbarBelowImage: toolbarRect.top >= imageRect.bottom,
+      centerHitsImage: hit === image || Boolean(hit?.closest("img")),
+      centerHitsToolbar: Boolean(hit && toolbar.contains(hit)),
+    };
+  });
+  expect(zoomHit.toolbarVisible).toBe(true);
+  expect(zoomHit.overlapsImage).toBe(false);
+  expect(zoomHit.overlapsCrosshair).toBe(false);
+  expect(zoomHit.toolbarBelowImage).toBe(true);
+  expect(zoomHit.centerHitsImage).toBe(true);
+  expect(zoomHit.centerHitsToolbar).toBe(false);
+  const zoomShot = await zoomGeometry(zoom);
+  expect(zoomShot.left).toBeCloseTo(clickShot.left, 3);
+  expect(zoomShot.top).toBeCloseTo(clickShot.top, 3);
+  expect(zoomShot.centerX).toBeCloseTo((zoomShot.left / 100) * zoomShot.wrapWidth, 1);
+  expect(zoomShot.centerY).toBeCloseTo((zoomShot.top / 100) * zoomShot.wrapHeight, 1);
+  await page.keyboard.press("Escape");
+  await expect(zoom).toBeHidden();
+
+  await card.getByRole("textbox").focus();
+  await page.keyboard.press("Control+Enter");
+  await expect(card).toContainText("在 (60, 36) 向下滚动 3 格");
+  await expect.poll(() => callCount(page, "agent_resolve_tool_approval")).toBe(3);
+  await expect(card).toContainText("上次截图 · 80 × 48 像素");
+  await expect(card.getByRole("button", { name: "放大查看落点" })).toBeEnabled();
+  await expect(approve).toBeEnabled();
+  const scrollShot = await previewGeometry(card);
+  expect(scrollShot.left).toBeCloseTo(((60 + 0.5) / 80) * 100, 3);
+  expect(scrollShot.top).toBeCloseTo(((36 + 0.5) / 48) * 100, 3);
+  expect(scrollShot.centerX).toBeCloseTo((scrollShot.left / 100) * scrollShot.wrapWidth, 1);
+  expect(scrollShot.centerY).toBeCloseTo((scrollShot.top / 100) * scrollShot.wrapHeight, 1);
+  await approve.click();
+
+  await waitForRunsToFinish(page);
+  expect(await callCount(page, "agent_resolve_tool_approval")).toBe(4);
+  await expect(page.getByText("桌面操作已完成。", { exact: true })).toBeVisible();
+  const decisions = (await probe(page)).approvalDecisions ?? [];
+  expect(decisions.map((decision) => decision.approved)).toEqual([true, true, true, true]);
+  expect(decisions[0].observationId).toBeUndefined();
+  expect(decisions[1].observationId).toBeUndefined();
+  expect(decisions[2].observationId).toBeTruthy();
+  expect(decisions[3].observationId).toBe(decisions[2].observationId);
+
+  const turn = await expandDesktopProcess(page);
+  await expandDesktopToolRow(turn, "列出可见窗口");
+  await expandDesktopToolRow(turn, "截取窗口画面");
+  await expandDesktopToolRow(turn, "点击 (16, 12)");
+  await expandDesktopToolRow(turn, "在 (60, 36) 向下滚动 3 格");
+  await expect(turn.getByText("找到 2 个可见窗口", { exact: true })).toBeVisible();
+  await expect(turn.getByText("80 × 48 px", { exact: true })).toBeVisible();
+  await expect(turn.getByRole("img", { name: "computer_observe" })).toBeVisible();
+  await expect(turn.getByText("已发送，待核实", { exact: true })).toHaveCount(2);
+  await expect(turn.getByText("后台请求已发送。应用可能忽略输入，请重新截图或读取控件确认结果。", { exact: true })).toHaveCount(2);
+});
+
+test("desktop point approval blocks its button and Ctrl+Enter when the screenshot cannot be trusted", async ({ page }) => {
+  const cases = [
+    ["测试桌面截图无图", "当前会话中没有匹配的截图，无法确认落点。"],
+    ["测试桌面截图加载失败", "截图加载失败或尺寸不符，无法确认落点。"],
+    ["测试桌面截图尺寸不符", "截图加载失败或尺寸不符，无法确认落点。"],
+    ["测试桌面截图标识错误", "当前会话中没有匹配的截图，无法确认落点。"],
+  ] as const;
+  for (const [prompt, alert] of cases) {
+    await open(page, "scenario=session&theme=dark");
+    await composer(page).fill(prompt);
+    await composer(page).press("Enter");
+    const card = desktopApprovalCard(page);
+    const approve = card.getByRole("button", { name: "本次允许", exact: true });
+    await expect(card).toContainText("列出可见窗口");
+    await approve.click();
+    await expect(card).toContainText(/截取窗口画面|点击 \(16, 12\)/);
+    if ((await card.textContent())?.includes("截取窗口画面")) await approve.click();
+    await expect(card).toContainText("点击 (16, 12)");
+    await expect(card.getByRole("alert")).toHaveText(alert);
+    await expect(approve).toBeDisabled();
+    await expect(card.getByRole("button", { name: "拒绝并要求重新截图" })).toBeVisible();
+    await expect(card.getByText("Ctrl+Enter 允许一次")).toHaveCount(0);
+    await card.getByRole("textbox").focus();
+    const resolvedBefore = await callCount(page, "agent_resolve_tool_approval");
+    const decisionsBefore = ((await probe(page)).approvalDecisions ?? []).length;
+    await page.keyboard.press("Control+Enter");
+    await page.waitForTimeout(150);
+    expect(await callCount(page, "agent_resolve_tool_approval"), prompt).toBe(resolvedBefore);
+    expect(((await probe(page)).approvalDecisions ?? []).length, prompt).toBe(decisionsBefore);
+    await expect(card, prompt).toBeVisible();
+  }
+});
+
+test("switching desktop approvals does not reuse the previous screenshot or marker", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+  await composer(page).fill("测试桌面切换审批");
+  await composer(page).press("Enter");
+  const card = desktopApprovalCard(page);
+  const approve = card.getByRole("button", { name: "本次允许", exact: true });
+  await expect(card).toContainText("列出可见窗口");
+  await approve.click();
+  await expect(card).toContainText("截取窗口画面");
+  await approve.click();
+
+  await expect(card).toContainText("点击 (16, 12)");
+  await expect(card).toContainText("上次截图 · 80 × 48 像素");
+  await expect(card.getByRole("button", { name: "放大查看落点" })).toBeEnabled();
+  await expect(approve).toBeEnabled();
+  const first = await previewGeometry(card);
+  expect(first.naturalWidth).toBe(80);
+  expect(first.left).toBeCloseTo(((16 + 0.5) / 80) * 100, 3);
+  const firstSrc = await card.locator("figure img").getAttribute("src");
+  await approve.click();
+
+  await expect(card).toContainText("截取窗口画面");
+  await approve.click();
+
+  await expect(card).toContainText("点击 (20, 10)");
+  await expect(card).toContainText("上次截图 · 48 × 64 像素");
+  await expect(card.getByRole("button", { name: "放大查看落点" })).toBeEnabled();
+  await expect(approve).toBeEnabled();
+  const second = await previewGeometry(card);
+  expect(second.naturalWidth).toBe(48);
+  expect(second.naturalHeight).toBe(64);
+  expect(second.left).toBeCloseTo(((20 + 0.5) / 48) * 100, 3);
+  expect(second.top).toBeCloseTo(((10 + 0.5) / 64) * 100, 3);
+  expect(second.centerX).toBeCloseTo((second.left / 100) * second.wrapWidth, 1);
+  expect(second.centerY).toBeCloseTo((second.top / 100) * second.wrapHeight, 1);
+  expect(await card.locator("figure img").getAttribute("src")).not.toBe(firstSrc);
+  await approve.click();
+
+  await waitForRunsToFinish(page);
+  expect(await callCount(page, "agent_resolve_tool_approval")).toBe(5);
+  const decisions = (await probe(page)).approvalDecisions ?? [];
+  expect(decisions[2].observationId).toBeTruthy();
+  expect(decisions[4].observationId).toBeTruthy();
+  expect(decisions[4].observationId).not.toBe(decisions[2].observationId);
+});
+
+test("deny and request new screenshot sends feedback only and does not retry the tool", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+  await composer(page).fill("测试桌面点击审批");
+  await composer(page).press("Enter");
+  const card = desktopApprovalCard(page);
+  const approve = card.getByRole("button", { name: "本次允许", exact: true });
+  await expect(card).toContainText("列出可见窗口");
+  await approve.click();
+  await expect(card).toContainText("截取窗口画面");
+  await approve.click();
+  await expect(card).toContainText("点击 (16, 12)");
+  await expect(card.getByRole("button", { name: "放大查看落点" })).toBeEnabled();
+  await expect(approve).toBeEnabled();
+
+  const reason = "界面已经变化，请重新截图";
+  await card.getByRole("textbox").fill(reason);
+  await card.getByRole("button", { name: "拒绝并要求重新截图" }).click();
+  await waitForRunsToFinish(page);
+
+  expect(await callCount(page, "agent_resolve_tool_approval")).toBe(3);
+  expect(await callCount(page, "agent_prompt")).toBe(1);
+  const decisions = (await probe(page)).approvalDecisions ?? [];
+  expect(decisions).toHaveLength(3);
+  expect(decisions[2].approved).toBe(false);
+  expect(decisions[2].observationId).toBeUndefined();
+  expect(decisions[2].feedback).toBe(
+    "请先重新申请截取目标窗口，根据新截图重新定位后再申请操作。\n" + reason
+  );
+  await expect(desktopApprovalCard(page)).toHaveCount(0);
+  await expect(page.getByText("桌面操作已停止。", { exact: true })).toBeVisible();
+
+  const turn = await expandDesktopProcess(page);
+  await expandDesktopToolRow(turn, "点击 (16, 12)");
+  await expect(turn.getByText("已拒绝", { exact: true })).toBeVisible();
+  await expect(turn.getByText("你已拒绝，本次操作未执行。", { exact: true })).toBeVisible();
+  await turn.getByText("原始结果", { exact: true }).click();
+  await expect(turn.getByText(/界面已经变化，请重新截图/)).toBeVisible();
+});
+
+test("desktop drag approval shows both endpoints, path and keyboard zoom, and approves with the bound screenshot", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+  await composer(page).fill("测试桌面拖放审批");
+  await composer(page).press("Enter");
+  const card = desktopApprovalCard(page);
+  const approve = card.getByRole("button", { name: "本次允许", exact: true });
+  await expect(card).toContainText("列出可见窗口");
+  await approve.click();
+  await expect(card).toContainText("截取窗口画面");
+  await approve.click();
+
+  await expect(card).toContainText("拖放 (16, 12) → (79, 2)");
+  await expect(card).toContainText("上次截图 · 80 × 48 像素");
+  await expect(card).toContainText("起点 1 (16, 12) → 终点 2 (79, 2)");
+  await expect(card).toContainText("拖放只会作用于目标窗口内从起点到终点的路径。这不是实时画面；若界面已变化，请拒绝并要求重新截图。");
+  await expect(approve).toBeEnabled();
+  const drag = await card.evaluate((el) => {
+    const wrap = el.querySelector("figure img")?.parentElement;
+    const overlay = wrap?.querySelector<HTMLElement>('[data-drag-overlay="true"]');
+    const start = overlay?.querySelector<SVGElement>('[data-drag-point="start"]');
+    const end = overlay?.querySelector<SVGElement>('[data-drag-point="end"]');
+    const path = overlay?.querySelector<SVGElement>('[data-drag-path="true"]');
+    if (!wrap || !overlay || !start || !end || !path) throw new Error("drag overlay is not rendered");
+    const wrapRect = wrap.getBoundingClientRect();
+    const center = (rect: DOMRect) => ({ x: rect.left + rect.width / 2 - wrapRect.left, y: rect.top + rect.height / 2 - wrapRect.top });
+    const overlayRect = overlay.getBoundingClientRect();
+    return {
+      startLeft: parseFloat(start.style.left), startTop: parseFloat(start.style.top),
+      endLeft: parseFloat(end.style.left), endTop: parseFloat(end.style.top),
+      startCenter: center(start.getBoundingClientRect()), endCenter: center(end.getBoundingClientRect()),
+      pathX1: path.getAttribute("x1"), pathY1: path.getAttribute("y1"),
+      pathX2: path.getAttribute("x2"), pathY2: path.getAttribute("y2"),
+      wrapWidth: wrapRect.width, wrapHeight: wrapRect.height,
+      overlayRect: { left: overlayRect.left, right: overlayRect.right, top: overlayRect.top, bottom: overlayRect.bottom },
+      badges: [...overlay.querySelectorAll("[data-drag-badge]")].map((badge) => {
+        const rect = badge.getBoundingClientRect();
+        return { text: badge.textContent, left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
+      }),
+    };
+  });
+  expect(drag.startLeft).toBeCloseTo(((16 + 0.5) / 80) * 100, 3);
+  expect(drag.startTop).toBeCloseTo(((12 + 0.5) / 48) * 100, 3);
+  expect(drag.endLeft).toBeCloseTo(((79 + 0.5) / 80) * 100, 3);
+  expect(drag.endTop).toBeCloseTo(((2 + 0.5) / 48) * 100, 3);
+  expect(drag.startCenter.x).toBeCloseTo((drag.startLeft / 100) * drag.wrapWidth, 1);
+  expect(drag.startCenter.y).toBeCloseTo((drag.startTop / 100) * drag.wrapHeight, 1);
+  expect(drag.endCenter.x).toBeCloseTo((drag.endLeft / 100) * drag.wrapWidth, 1);
+  expect(drag.endCenter.y).toBeCloseTo((drag.endTop / 100) * drag.wrapHeight, 1);
+  // CSS 会缩短小数，SVG 属性保留原值。检查单位和位置，不比较序列化格式。
+  for (const [path, point] of [
+    [drag.pathX1, drag.startLeft], [drag.pathY1, drag.startTop],
+    [drag.pathX2, drag.endLeft], [drag.pathY2, drag.endTop],
+  ] as const) {
+    expect(path).toMatch(/^\d+(?:\.\d+)?%$/);
+    expect(parseFloat(path!)).toBeCloseTo(point, 3);
+  }
+  expect(drag.badges.map((badge) => badge.text)).toEqual(["1", "2"]);
+  for (const badge of drag.badges) {
+    expect(badge.left).toBeGreaterThanOrEqual(drag.overlayRect.left - 0.5);
+    expect(badge.right).toBeLessThanOrEqual(drag.overlayRect.right + 0.5);
+    expect(badge.top).toBeGreaterThanOrEqual(drag.overlayRect.top - 0.5);
+    expect(badge.bottom).toBeLessThanOrEqual(drag.overlayRect.bottom + 0.5);
+  }
+
+  await card.getByRole("button", { name: "放大查看落点" }).focus();
+  await page.keyboard.press("Enter");
+  const zoom = page.getByRole("dialog", { name: "预览图片" });
+  await expect(zoom).toBeVisible();
+  await expect(zoom.getByRole("img", { name: "拖放 (16, 12) → (79, 2)" })).toBeVisible();
+  await expect(zoom.locator('[data-drag-overlay="true"]')).toBeVisible();
+  await expect(zoom.locator('[data-drag-point="start"]')).toHaveCount(1);
+  await expect(zoom.locator('[data-drag-point="end"]')).toHaveCount(1);
+  await expect(zoom.locator('[data-drag-path="true"]')).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await expect(zoom).toBeHidden();
+  await approve.click();
+  await waitForRunsToFinish(page);
+
+  const decisions = (await probe(page)).approvalDecisions ?? [];
+  expect(decisions.map((decision) => decision.approved)).toEqual([true, true, true]);
+  expect(decisions[0].observationId).toBeUndefined();
+  expect(decisions[1].observationId).toBeUndefined();
+  expect(decisions[2].observationId).toBeTruthy();
+  await expect(page.getByText("桌面操作已完成。", { exact: true })).toBeVisible();
+  const turn = await expandDesktopProcess(page);
+  await expandDesktopToolRow(turn, "拖放 (16, 12) → (79, 2)");
+  await expect(turn.getByText("拖放 (16, 12) → (79, 2)", { exact: true }).last()).toBeVisible();
+  await expect(turn.getByText("已发送，待核实", { exact: true })).toHaveCount(1);
+  await expect(turn.getByText("后台请求已发送。应用可能忽略输入，请重新截图或读取控件确认结果。", { exact: true })).toHaveCount(1);
+});
+
+test("desktop drag and key approvals block Ctrl+Enter and the approve button for invalid points, stale images or keys", async ({ page }) => {
+  test.setTimeout(60_000);
+  const dragCases = [
+    ["测试桌面拖放同点", "拖放的起点和终点不能相同。请拒绝并要求重新截图。", true],
+    ["测试桌面拖放越界", "落点超出截图范围或坐标无效。请重新截图定位。", true],
+    ["测试桌面拖放过期", "当前会话中没有匹配的截图，无法确认落点。", true],
+    ["测试桌面拖放无图", "当前会话中没有匹配的截图，无法确认落点。", false],
+  ] as const;
+  for (const [prompt, alert, hasObserve] of dragCases) {
+    await open(page, "scenario=session&theme=dark");
+    await composer(page).fill(prompt);
+    await composer(page).press("Enter");
+    const card = desktopApprovalCard(page);
+    const approve = card.getByRole("button", { name: "本次允许", exact: true });
+    await expect(card).toContainText("列出可见窗口");
+    await approve.click();
+    if (hasObserve) {
+      await expect(card).toContainText("截取窗口画面");
+      await approve.click();
+    }
+    await expect(card.getByRole("alert")).toHaveText(alert);
+    await expect(approve).toBeDisabled();
+    await expect(card.getByRole("button", { name: "拒绝并要求重新截图" })).toBeVisible();
+    await expect(card.getByText("Ctrl+Enter 允许一次")).toHaveCount(0);
+    await card.getByRole("textbox").focus();
+    const resolvedBefore = await callCount(page, "agent_resolve_tool_approval");
+    const decisionsBefore = ((await probe(page)).approvalDecisions ?? []).length;
+    await page.keyboard.press("Control+Enter");
+    await page.waitForTimeout(150);
+    expect(await callCount(page, "agent_resolve_tool_approval"), prompt).toBe(resolvedBefore);
+    expect(((await probe(page)).approvalDecisions ?? []).length, prompt).toBe(decisionsBefore);
+    await expect(card, prompt).toBeVisible();
+  }
+
+  await open(page, "scenario=session&theme=dark");
+  await composer(page).fill("测试桌面按键无效");
+  await composer(page).press("Enter");
+  const card = desktopApprovalCard(page);
+  const approve = card.getByRole("button", { name: "本次允许", exact: true });
+  await expect(card).toContainText("列出可见窗口");
+  await approve.click();
+  await expect(card).toContainText("发送按键 …");
+  await expect(card.getByRole("alert")).toHaveText("仅支持回车、Tab、Esc、退格、删除、单个方向键，或 Ctrl+A / Ctrl+Z（仅原生普通文本编辑控件）。");
+  await expect(approve).toBeDisabled();
+  await expect(card.getByText("Ctrl+Enter 允许一次")).toHaveCount(0);
+  await card.getByRole("textbox").focus();
+  const resolvedBefore = await callCount(page, "agent_resolve_tool_approval");
+  await page.keyboard.press("Control+Enter");
+  await page.waitForTimeout(150);
+  expect(await callCount(page, "agent_resolve_tool_approval")).toBe(resolvedBefore);
+  await expect(card).toBeVisible();
+});
+
+test("ctrl+a and ctrl+z approvals are explicit and desktop read changes show neutral hints", async ({ page }) => {
+  test.setTimeout(60_000);
+  await open(page, "scenario=session&theme=dark");
+  await composer(page).fill("测试桌面按键审批");
+  await composer(page).press("Enter");
+  const card = desktopApprovalCard(page);
+  const approve = card.getByRole("button", { name: "本次允许", exact: true });
+  const notice = "Ctrl+A / Ctrl+Z 会发送给目标窗口绑定的原生普通文本编辑控件，不是全局快捷键；后台输入发出后无法撤回。";
+  await expect(card).toContainText("列出可见窗口");
+  await approve.click();
+  await expect(card).toContainText("发送按键 Ctrl+A");
+  await expect(card).toContainText(notice);
+  await expect(approve).toBeEnabled();
+  await card.getByRole("textbox").focus();
+  await page.keyboard.press("Control+Enter");
+  await expect(card).toContainText("发送按键 Ctrl+Z");
+  await expect(card).toContainText(notice);
+  await expect(approve).toBeEnabled();
+  await approve.click();
+  await waitForRunsToFinish(page);
+  expect((await probe(page)).approvalDecisions?.map((decision) => decision.approved)).toEqual([true, true, true]);
+  const keyTurn = await expandDesktopProcess(page);
+  await expandDesktopToolRow(keyTurn, "发送按键 Ctrl+A");
+  await expandDesktopToolRow(keyTurn, "发送按键 Ctrl+Z");
+  await expect(keyTurn.getByText("发送按键 Ctrl+A", { exact: true }).last()).toBeVisible();
+  await expect(keyTurn.getByText("发送按键 Ctrl+Z", { exact: true }).last()).toBeVisible();
+  await expect(keyTurn.getByText("已发送，待核实", { exact: true })).toHaveCount(2);
+  await expect(keyTurn.getByText("后台请求已发送。应用可能忽略输入，请重新截图或读取控件确认结果。", { exact: true })).toHaveCount(2);
+
+  await open(page, "scenario=session&theme=dark");
+  await composer(page).fill("测试桌面变化提示");
+  await composer(page).press("Enter");
+  const changeCard = desktopApprovalCard(page);
+  const changeApprove = changeCard.getByRole("button", { name: "本次允许", exact: true });
+  await expect(changeCard).toContainText("列出可见窗口");
+  const windowsReminder = await changeCard.getAttribute("data-task-reminder");
+  expect(windowsReminder).toBeTruthy();
+  await changeApprove.click();
+  await expect(changeCard).not.toHaveAttribute("data-task-reminder", windowsReminder!);
+  await expect(changeCard).toContainText("截取窗口画面");
+  const firstObserveReminder = await changeCard.getAttribute("data-task-reminder");
+  expect(firstObserveReminder).toBeTruthy();
+  expect(firstObserveReminder).not.toBe(windowsReminder);
+  await changeApprove.click();
+  await expect(changeCard).not.toHaveAttribute("data-task-reminder", firstObserveReminder!);
+  await expect(changeCard).toContainText("截取窗口画面");
+  await expect(changeApprove).toBeEnabled();
+  await changeApprove.click();
+  await waitForRunsToFinish(page);
+  const changeTurn = await expandDesktopProcess(page);
+  const observeRows = changeTurn.locator('button[aria-label="桌面操作"][aria-description^="截取窗口画面"]');
+  for (const row of await observeRows.all()) {
+    if ((await row.getAttribute("aria-expanded")) !== "true") await row.click();
+  }
+  await expect(changeTurn.locator('[data-desktop-change="unchanged"]')).toHaveText("与上次同窗读取相比，界面无可见变化。");
+  await expect(changeTurn.locator('[data-desktop-change="changed"]')).toHaveText("与上次同窗读取相比，界面已变化；这不代表任务成功。");
+});
+
+test("桌面读取优先展示只读语义控件，旧记录回退到节点树", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+  await composer(page).fill("测试桌面控件表");
+  await composer(page).press("Enter");
+  const card = desktopApprovalCard(page);
+  const approve = card.getByRole("button", { name: "本次允许", exact: true });
+  await expect(card).toContainText("列出可见窗口");
+  await approve.click();
+  await expect(card).toContainText("读取窗口控件");
+  const firstRead = await card.getAttribute("data-task-reminder");
+  await approve.click();
+  await expect(card).not.toHaveAttribute("data-task-reminder", firstRead!);
+  await expect(card).toContainText("读取窗口控件");
+  await approve.click();
+  await expect(card).toBeHidden();
+  await waitForRunsToFinish(page);
+  const turn = await expandDesktopProcess(page);
+  const reads = turn.locator('button[aria-label="桌面操作"][aria-description^="读取窗口控件"]');
+  await expect(reads).toHaveCount(2);
+  for (const read of await reads.all()) {
+    if ((await read.getAttribute("aria-expanded")) !== "true") await read.click();
+  }
+  await expect(turn.getByText("读取了 2 个语义控件 · 仅返回部分结果", { exact: true })).toBeVisible();
+  await expect(turn.getByText("读取了 1 个控件", { exact: true })).toBeVisible();
+  const rows = turn.locator("ul[tabindex] > li");
+  await expect(rows).toContainText(["提交草稿", "受保护的输入框", "旧记录输入框"]);
+  await expect(rows.first()).toContainText("button · 不可用 · 0");
+  await expect(rows.nth(1)).not.toContainText("密码框名称");
+});
+
+test.describe("Windows /computer shortcut", () => {
+  // /computer 只在 Windows UA 下可提交；Linux CI 的浏览器用例需显式声明。
+  test.use({ userAgent: WINDOWS_UA });
+
+  test("full permission runs a /computer task consecutively without approval and shows real results", async ({ page }) => {
+    await open(page, "scenario=session&theme=dark");
+    await page.keyboard.press("Control+Shift+M");
+    const permMenu = page.getByRole("menu").last();
+    await expect(permMenu).toBeVisible();
+    await permMenu.getByRole("menuitemradio", { name: /完全权限/ }).click();
+    await expect(page.getByRole("button", { name: "完全权限", exact: true })).toBeVisible();
+
+    await page.evaluate(() => {
+      const holder = window as unknown as { __approvalCardSeen?: boolean };
+      holder.__approvalCardSeen = false;
+      new MutationObserver(() => {
+        if (document.querySelector('[data-task-reminder*="approval"]')) holder.__approvalCardSeen = true;
+      }).observe(document.body, { childList: true, subtree: true });
+    });
+
+    await composer(page).fill("/computer 测试桌面点击审批");
+    await composer(page).press("Enter");
+    await waitForRunsToFinish(page);
+
+    expect(await page.evaluate(() => Boolean((window as unknown as { __approvalCardSeen?: boolean }).__approvalCardSeen))).toBe(false);
+    expect(await callCount(page, "agent_resolve_tool_approval")).toBe(0);
+    expect((await probe(page)).approvalDecisions).toBeUndefined();
+    await expect(desktopApprovalCard(page)).toHaveCount(0);
+    await expect(page.getByText("/computer 测试桌面点击审批", { exact: true })).toBeVisible();
+    await expect(page.getByText("桌面操作已完成。", { exact: true })).toBeVisible();
+
+    const turn = await expandDesktopProcess(page);
+    await expandDesktopToolRow(turn, "列出可见窗口");
+    await expandDesktopToolRow(turn, "截取窗口画面");
+    await expandDesktopToolRow(turn, "点击 (16, 12)");
+    await expandDesktopToolRow(turn, "在 (60, 36) 向下滚动 3 格");
+    await expect(turn.getByText("找到 2 个可见窗口", { exact: true })).toBeVisible();
+    await expect(turn.getByText("80 × 48 px", { exact: true })).toBeVisible();
+    await expect(turn.getByText("已发送，待核实", { exact: true })).toHaveCount(2);
+    await expect(turn.getByText("后台请求已发送。应用可能忽略输入，请重新截图或读取控件确认结果。", { exact: true })).toHaveCount(2);
+    await expect(turn.getByText("点击 (16, 12)", { exact: true })).toBeVisible();
+    await expect(turn.getByText("在 (60, 36) 向下滚动 3 格", { exact: true })).toBeVisible();
+  });
 });
 
 test("edits queued text in place and safely restores the original image to the draft", async ({ page }) => {

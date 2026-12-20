@@ -25,6 +25,7 @@ interface ImagePreviewModalProps {
   image?: PreviewImageItem | null;
   gallery?: PreviewImageGallery | null;
   onClose: () => void;
+  overlay?: React.ReactNode;
 }
 
 function previewItemKey(item: PreviewImageItem | null): string {
@@ -35,7 +36,7 @@ function previewItemKey(item: PreviewImageItem | null): string {
 }
 
 /** Lightbox modal for inspecting an attached or sent image with zoom, pan & copy controls. */
-export function ImagePreviewModal({ image = null, gallery = null, onClose }: ImagePreviewModalProps) {
+export function ImagePreviewModal({ image = null, gallery = null, onClose, overlay }: ImagePreviewModalProps) {
   const { t } = useI18n();
   const backdropRef = useRef<HTMLDivElement>(null);
   const galleryCount = gallery?.items.length ?? 0;
@@ -139,6 +140,7 @@ export function ImagePreviewModal({ image = null, gallery = null, onClose }: Ima
           ? loaded.src
           : null;
   const loadFailed = failedKey === currentKey;
+  const overlayMode = Boolean(overlay);
   const resetView = () => {
     setScale(1);
     setOffset({ x: 0, y: 0 });
@@ -168,7 +170,7 @@ export function ImagePreviewModal({ image = null, gallery = null, onClose }: Ima
         role="dialog"
         aria-modal="true"
         aria-label={t("composer.previewImage")}
-        className="pragent-animate-modal relative flex max-h-full max-w-full items-center justify-center"
+        className={`pragent-animate-modal relative flex max-h-full max-w-full items-center justify-center ${overlayMode ? "flex-col" : ""}`}
         onClick={(event) => event.stopPropagation()}
       >
         <div
@@ -203,17 +205,22 @@ export function ImagePreviewModal({ image = null, gallery = null, onClose }: Ima
           }}
         >
           {srcUrl ? (
-            <img
-              src={srcUrl}
-              alt={current.name || t("composer.previewImage")}
-              title={t("imageCopy.hint")}
-              draggable={false}
-              onContextMenu={copyImageOnContextMenu}
-              style={{
-                transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})`,
-              }}
-              className="max-h-[82vh] max-w-[88vw] rounded-xl object-contain shadow-2xl transition-transform duration-100"
-            />
+            <div
+              className="relative w-fit transition-transform duration-100"
+              style={{ transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})` }}
+            >
+              <img
+                src={srcUrl}
+                alt={current.name || t("composer.previewImage")}
+                title={t("imageCopy.hint")}
+                draggable={false}
+                onContextMenu={copyImageOnContextMenu}
+                className={overlayMode
+                  ? "block max-h-[76vh] max-w-[88vw] rounded-xl object-contain shadow-2xl"
+                  : "block max-h-[82vh] max-w-[88vw] rounded-xl object-contain shadow-2xl"}
+              />
+              {overlay}
+            </div>
           ) : (
             <div
               role="status"
@@ -261,7 +268,12 @@ export function ImagePreviewModal({ image = null, gallery = null, onClose }: Ima
         </Tooltip>
 
         {/* Floating Frosted Bottom Controls */}
-        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 flex items-center gap-1 rounded-full border border-white/15 bg-black/60 px-2.5 py-1 text-xs text-white shadow-xl backdrop-blur-md">
+        <div
+          data-image-preview-controls
+          className={overlayMode
+            ? "relative z-10 mt-3 flex shrink-0 items-center gap-1 rounded-full border border-white/15 bg-black/60 px-2.5 py-1 text-xs text-white shadow-xl backdrop-blur-md"
+            : "fixed bottom-5 left-1/2 -translate-x-1/2 flex items-center gap-1 rounded-full border border-white/15 bg-black/60 px-2.5 py-1 text-xs text-white shadow-xl backdrop-blur-md"}
+        >
           <Tooltip content={t("image.zoomOut")}>
             <button
               type="button"

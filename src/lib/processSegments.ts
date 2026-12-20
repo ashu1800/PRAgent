@@ -1,3 +1,4 @@
+import { isComputerToolName } from "./computerTool.ts";
 import { isBackgroundJobNoticeEntry } from "./agentHelpers.ts";
 import type { AssistantContentPart, DisplayEntry, ToolResultDetails } from "@/types/ipc";
 
@@ -8,6 +9,7 @@ export function isToolSummaryError({ status, toolName, details }: {
   details?: ToolResultDetails;
 }): boolean {
   if (status !== "error") return false;
+  if (isComputerToolName(toolName) && details?.status === "denied") return false;
   if (toolName !== "bash" || !details) return true;
 
   const { exitCode, signal, timedOut, aborted, cancelled } = details;

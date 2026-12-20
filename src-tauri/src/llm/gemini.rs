@@ -515,7 +515,14 @@ fn build_gemini_body(req: &LlmRequest) -> Value {
         "maxOutputTokens".to_string(),
         json!(req.max_tokens_override.unwrap_or(req.model.max_tokens)),
     );
-    if req.model.reasoning && req.thinking_level != ThinkingLevel::Off {
+    if req.desktop_task {
+        // 只有声明推理能力的模型才发送桌面低延迟思考参数。
+        if req.model.reasoning {
+            if let Some(thinking) = desktop_gemini_thinking(&req.model.id) {
+                gen_config.insert("thinkingConfig".into(), thinking);
+            }
+        }
+    } else if req.model.reasoning && req.thinking_level != ThinkingLevel::Off {
         let is_gemini_3 = req.model.id.to_ascii_lowercase().contains("gemini-3");
         if is_gemini_3 {
             let level = match req.thinking_level {
@@ -570,6 +577,27 @@ fn build_gemini_body(req: &LlmRequest) -> Value {
     body
 }
 
+/// 对齐 Freefall `default_thinking` 的已知模型族规则；未知族不发送推理参数。
+fn desktop_gemini_thinking(model_id: &str) -> Option<Value> {
+    let model = model_id.trim().to_ascii_lowercase();
+    if ["live", "image", "tts", "embedding", "decision"]
+        .iter()
+        .any(|tag| model.contains(tag))
+    {
+        return None;
+    }
+    if model.contains("gemini-4") || model.contains("gemini-3.8-flash") {
+        return Some(json!({ "thinkingLevel": "low" }));
+    }
+    if model.contains("gemini-3") && model.contains("flash") {
+        return Some(json!({ "thinkingLevel": "minimal" }));
+    }
+    if (model.contains("gemini-2.") || model.contains("gemini-2-")) && model.contains("flash") {
+        return Some(json!({ "thinkingBudget": 0 }));
+    }
+    None
+}
+
 fn push_merged_gemini(out: &mut Vec<Value>, role: &str, mut parts: Vec<Value>) {
     if let Some(last) = out.last_mut() {
         if last.get("role").and_then(|r| r.as_str()) == Some(role) {
@@ -586,37 +614,75 @@ fn push_merged_gemini(out: &mut Vec<Value>, role: &str, mut parts: Vec<Value>) {
 mod gemini_tests {
     use super::*;
     use crate::config::models::ApiProtocol;
-    use crate::config::settings::{ThinkingBudgets, ThinkingLevel};
+    use crate::config::settings::ThinkingLevel;
 
     fn test_request(base_url: String, system_prompt: &str) -> LlmRequest {
-        LlmRequest {
-            model: crate::config::models::ResolvedModel {
-                id: "gemini-2.5-pro".to_string(),
-                name: "Gemini".to_string(),
-                provider: "gemini".to_string(),
-                api: ApiProtocol::GoogleGenerativeAi,
-                base_url,
-                reasoning: false,
-                reasoning_levels: Vec::new(),
-                supports_image: false,
-                context_window: 128_000,
-                max_tokens: 8192,
-                compaction_keep_recent_tokens: None,
-                headers: HashMap::new(),
-                cost: None,
-                auth_header: None,
-                compat: None,
-            },
-            api_key: Some("k".to_string()),
-            system_prompt: system_prompt.to_string(),
-            messages: Vec::new(),
-            tools: Vec::new(),
-            thinking_level: ThinkingLevel::Off,
-            thinking_budgets: ThinkingBudgets::default(),
-            max_tokens_override: None,
-            extra_headers: HashMap::new(),
-            session_id: None,
+        let mut req =
+            crate::llm::test_support::request("gemini", &base_url, "gemini-2.5-pro", false, &[]);
+        req.model.api = ApiProtocol::GoogleGenerativeAi;
+        req.api_key = Some("k".to_string());
+        req.system_prompt = system_prompt.to_string();
+        req
+    }
+
+    #[test]
+    fn desktop_gemini_uses_model_specific_thinking() {
+        let mut req = test_request(String::new(), "test");
+        req.desktop_task = true;
+        req.model.reasoning = true;
+        for (id, expected) in [
+            ("gemini-2.0-flash", json!({"thinkingBudget":0})),
+            ("gemini-2.5-flash", json!({"thinkingBudget":0})),
+            ("gemini-2-5-flash-lite", json!({"thinkingBudget":0})),
+            ("gemini-3-flash-preview", json!({"thinkingLevel":"minimal"})),
+            ("gemini-3.5-flash-lite", json!({"thinkingLevel":"minimal"})),
+            ("gemini-3.8-flash", json!({"thinkingLevel":"low"})),
+            ("gemini-4-carbon", json!({"thinkingLevel":"low"})),
+            ("models/gemini-4-hydrogen", json!({"thinkingLevel":"low"})),
+            ("gemini-4-live", Value::Null),
+            ("gemini-2.5-flash-image", Value::Null),
+            ("gemini-2.5-pro", Value::Null),
+            ("gemini-3-pro-preview", Value::Null),
+            ("custom-chat-model", Value::Null),
+        ] {
+            req.model.id = id.into();
+            assert_eq!(
+                build_gemini_body(&req)["generationConfig"]["thinkingConfig"],
+                expected,
+                "{id}"
+            );
         }
+        req.model.id = "gemini-3-flash-preview".into();
+        req.model.reasoning = true;
+        req.thinking_level = ThinkingLevel::High;
+        assert_eq!(
+            build_gemini_body(&req)["generationConfig"]["thinkingConfig"],
+            json!({"thinkingLevel":"minimal"}),
+            "desktop_task must ignore the chat thinking level"
+        );
+        req.model.reasoning = false;
+        assert_eq!(
+            build_gemini_body(&req)["generationConfig"]["thinkingConfig"],
+            Value::Null,
+            "desktop_task must not send thinking config without declared reasoning"
+        );
+    }
+
+    #[test]
+    fn normal_chat_gemini_thinking_mapping_is_unchanged() {
+        let mut req = test_request(String::new(), "test");
+        req.model.id = "gemini-3-flash-preview".into();
+        req.model.reasoning = true;
+        req.thinking_level = ThinkingLevel::Low;
+        assert_eq!(
+            build_gemini_body(&req)["generationConfig"]["thinkingConfig"],
+            json!({"thinkingLevel":"low", "includeThoughts":true})
+        );
+        req.thinking_level = ThinkingLevel::Off;
+        assert_eq!(
+            build_gemini_body(&req)["generationConfig"]["thinkingConfig"],
+            Value::Null
+        );
     }
 
     /// Minimal SSE server: answers one request with `frames` then closes.

@@ -427,9 +427,59 @@ pub struct LlmRequest {
     pub tools: Vec<ToolDefinition>,
     pub thinking_level: ThinkingLevel,
     pub thinking_budgets: ThinkingBudgets,
+    /// 仅本次桌面规划请求使用低延迟参数，不改模型配置或聊天档位。
+    pub desktop_task: bool,
     pub max_tokens_override: Option<u32>,
     pub extra_headers: HashMap<String, String>,
     pub session_id: Option<String>,
+}
+
+impl LlmRequest {
+    /// 桌面规划请求只使用模型已声明的最低延迟档位，不用 API 映射把推理调高；
+    /// 未声明档位或最低档位仍高于 low 的模型不猜测参数。普通聊天保持原档位。
+    pub(super) fn reasoning_effort(&self) -> Option<String> {
+        if self.desktop_task {
+            if !self.model.reasoning {
+                return None;
+            }
+            return lowest_desktop_reasoning_effort(&self.model.reasoning_levels);
+        }
+        self.model.resolve_reasoning_effort(self.thinking_level)
+    }
+}
+
+fn reasoning_effort_rank(name: &str) -> Option<u8> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "off" | "none" => Some(0),
+        "minimal" => Some(1),
+        "low" => Some(2),
+        "medium" => Some(3),
+        "high" => Some(4),
+        "xhigh" => Some(5),
+        "max" => Some(6),
+        _ => None,
+    }
+}
+
+/// 只接受 off/none/minimal/low 范围内的 API 值；映射到更高档位时宁可不传。
+fn lowest_desktop_reasoning_effort(
+    levels: &[crate::config::models::ReasoningLevelOption],
+) -> Option<String> {
+    const MAX_LOW_LATENCY_RANK: u8 = 2;
+    levels
+        .iter()
+        .filter_map(|option| {
+            let value = option.api_value.trim();
+            // API 值必须自身可识别且在低延迟范围内，不能借声明档位放行未知参数。
+            let api_rank = reasoning_effort_rank(value)?;
+            if api_rank > MAX_LOW_LATENCY_RANK {
+                return None;
+            }
+            let level_rank = reasoning_effort_rank(&option.level).unwrap_or(api_rank);
+            Some((api_rank, level_rank, value))
+        })
+        .min_by_key(|(api_rank, level_rank, _)| (*api_rank, *level_rank))
+        .map(|(_, _, value)| value.to_string())
 }
 
 #[derive(Debug, Clone)]
@@ -604,6 +654,124 @@ pub fn parse_retry_after_ms(headers: &reqwest::header::HeaderMap) -> Option<u64>
         let diff_ms = dt.timestamp_millis() - chrono::Utc::now().timestamp_millis();
         diff_ms.max(0) as u64
     })
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::LlmRequest;
+    use crate::config::models::{ApiProtocol, ReasoningLevelOption, ResolvedModel};
+    use crate::config::settings::{ThinkingBudgets, ThinkingLevel};
+    use std::collections::HashMap;
+
+    pub(crate) fn request(
+        provider: &str,
+        base_url: &str,
+        id: &str,
+        reasoning: bool,
+        levels: &[(&str, &str)],
+    ) -> LlmRequest {
+        LlmRequest {
+            model: ResolvedModel {
+                id: id.to_string(),
+                name: id.to_string(),
+                provider: provider.to_string(),
+                api: ApiProtocol::OpenaiCompletions,
+                base_url: base_url.to_string(),
+                reasoning,
+                reasoning_levels: levels
+                    .iter()
+                    .map(|(level, api_value)| ReasoningLevelOption {
+                        level: (*level).to_string(),
+                        api_value: (*api_value).to_string(),
+                    })
+                    .collect(),
+                supports_image: false,
+                desktop_profile: Default::default(),
+                context_window: 128_000,
+                max_tokens: 4096,
+                compaction_keep_recent_tokens: None,
+                headers: HashMap::new(),
+                cost: None,
+                auth_header: Some(false),
+                compat: None,
+            },
+            api_key: None,
+            system_prompt: String::new(),
+            messages: Vec::new(),
+            tools: Vec::new(),
+            thinking_level: ThinkingLevel::Off,
+            thinking_budgets: ThinkingBudgets::default(),
+            desktop_task: false,
+            max_tokens_override: None,
+            extra_headers: HashMap::new(),
+            session_id: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod desktop_reasoning_effort_tests {
+    use super::test_support::request;
+    use crate::config::settings::ThinkingLevel;
+
+    #[test]
+    fn desktop_takes_lowest_declared_effort_and_chat_is_unchanged() {
+        let levels = [
+            ("minimal", "minimal"),
+            ("low", "low"),
+            ("medium", "medium"),
+            ("high", "high"),
+        ];
+        let mut req = request("test", "https://example.invalid/v1", "m", true, &levels);
+        req.desktop_task = true;
+        req.thinking_level = ThinkingLevel::High;
+        assert_eq!(req.reasoning_effort().as_deref(), Some("minimal"));
+        req.desktop_task = false;
+        assert_eq!(req.reasoning_effort().as_deref(), Some("high"));
+        req.thinking_level = ThinkingLevel::Off;
+        assert_eq!(req.reasoning_effort(), None);
+    }
+
+    #[test]
+    fn desktop_skips_raised_mapping_and_unverified_models() {
+        for (levels, expected) in [
+            (vec![("low", "high"), ("high", "high")], None),
+            (vec![("minimal", "medium"), ("low", "low")], Some("low")),
+            (vec![("minimal", " "), ("low", " low ")], Some("low")),
+            (vec![("medium", "medium"), ("high", "high")], None),
+            (vec![("low", "enabled")], None),
+            (vec![("low", "auto")], None),
+        ] {
+            let mut req = request("test", "https://example.invalid/v1", "m", true, &levels);
+            req.desktop_task = true;
+            assert_eq!(req.reasoning_effort().as_deref(), expected, "{levels:?}");
+        }
+        let mut chat = request(
+            "test",
+            "https://example.invalid/v1",
+            "m",
+            true,
+            &[("low", "high")],
+        );
+        chat.thinking_level = ThinkingLevel::Low;
+        assert_eq!(chat.reasoning_effort().as_deref(), Some("high"));
+
+        let mut unknown = request("test", "https://example.invalid/v1", "m", true, &[]);
+        unknown.desktop_task = true;
+        assert_eq!(unknown.reasoning_effort(), None);
+        unknown.desktop_task = false;
+        unknown.thinking_level = ThinkingLevel::High;
+        assert_eq!(unknown.reasoning_effort().as_deref(), Some("high"));
+        let mut plain = request(
+            "test",
+            "https://example.invalid/v1",
+            "m",
+            false,
+            &[("low", "low")],
+        );
+        plain.desktop_task = true;
+        assert_eq!(plain.reasoning_effort(), None);
+    }
 }
 
 #[cfg(test)]

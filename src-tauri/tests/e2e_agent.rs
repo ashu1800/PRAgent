@@ -2923,17 +2923,33 @@ async fn e2e_stale_provider_is_not_silently_replaced() {
 
 #[cfg(windows)]
 #[tokio::test]
-async fn e2e_computer_requires_fresh_approval_even_in_full_mode() {
+async fn e2e_computer_permissions() {
+    for mode in ["full", "confirm"] {
+        check_computer_permissions(mode).await;
+    }
+}
+
+#[cfg(windows)]
+async fn check_computer_permissions(mode: &str) {
     let (base, agent_dir, workspace) = new_temp_env("computer_approval");
-    // 失效的窗口标识确保即使测试失败，也不会向真实窗口发送输入。
-    let args = json!({"window": "expired", "x": 12, "y": 34});
-    let server = MockServer::start(vec![
-        openai_chat_tool_sse(vec![("first", "computer_click", args.clone())]),
-        openai_chat_tool_sse(vec![("again", "computer_click", args.clone())]),
-        openai_chat_tool_sse(vec![("in_plan", "computer_click", args.clone())]),
-        openai_chat_text_sse("Stopped."),
-    ])
-    .await;
+    // 缺图点击必须在审批前拒绝；用无效令牌读取控件验证逐次审批，不触碰真实窗口。
+    let args = json!({"window": "expired"});
+    let mut replies = vec![openai_chat_tool_sse(vec![(
+        "missing",
+        "computer_click",
+        json!({"window": "expired", "x": 12, "y": 34}),
+    )])];
+    if mode == "confirm" {
+        for id in ["first", "again", "last"] {
+            replies.push(openai_chat_tool_sse(vec![(
+                id,
+                "computer_inspect",
+                args.clone(),
+            )]));
+        }
+    }
+    replies.push(openai_chat_text_sse("Stopped."));
+    let server = MockServer::start(replies).await;
     write_mock_provider_config(
         &agent_dir,
         "oai",
@@ -2942,8 +2958,26 @@ async fn e2e_computer_requires_fresh_approval_even_in_full_mode() {
         "m",
         128_000,
     );
-    let manager =
-        SessionManager::create_in_memory(&workspace, "oai", "m", ThinkingLevel::Off, None).unwrap();
+    // 本用例专门验证缺图点击拒绝与审批，模型必须支持视觉，避免被 text-only 前置校验抢先拒绝。
+    let paths = PiPaths::resolve_with_dir(Some(&agent_dir));
+    let mut models = load_models_config(&paths.models_path()).unwrap();
+    let model = &mut models.providers.get_mut("oai").unwrap().models[0];
+    model.input = Some(vec!["text".to_string(), "image".to_string()]);
+    model.extra.insert("desktopProfile".into(), json!("pixels"));
+    save_models_config(&paths.models_path(), &models).unwrap();
+    let mut manager =
+        SessionManager::create_in_memory(&workspace, "oai", "m", ThinkingLevel::High, None)
+            .unwrap();
+    manager
+        .append_payload(SessionPayload::Message {
+            message: AgentMessage::User {
+                content: vec![UserContentPart::Text {
+                    text: "prior-chat-marker".into(),
+                }],
+                timestamp: 1,
+            },
+        })
+        .unwrap();
     let session_id = manager.header.id.clone();
     let session = Arc::new(tokio::sync::Mutex::new(manager));
     let handle = ActiveRunHandle::new("computer-approval".into());
@@ -2962,28 +2996,37 @@ async fn e2e_computer_requires_fresh_approval_even_in_full_mode() {
         handle.run_id.clone(),
         AgentMessage::User {
             content: vec![UserContentPart::Text {
-                text: "Click the test window.".into(),
+                text: if mode == "full" {
+                    "/computer Click the test window."
+                } else {
+                    "Click the test window."
+                }
+                .into(),
             }],
             timestamp: Utc::now().timestamp_millis(),
         },
         handle.clone(),
         AgentRunOptions {
             agent_dir_override: Some(agent_dir),
-            permission_mode_override: Some("full".into()),
+            permission_mode_override: Some(mode.into()),
             ..Default::default()
         },
         EventSink::Tauri(channel),
     ));
     let mut approvals = Vec::new();
+    let mut finished = Vec::new();
     while let Some(event) = recv_ev(&mut receiver).await {
         match event {
             AgentStreamEvent::ToolApprovalRequested {
                 tool_call_id,
                 tool_name,
                 arguments,
+                observation_id,
                 ..
             } => {
-                assert_eq!(tool_name, "computer_click");
+                assert_eq!(mode, "confirm", "完全权限不应等待桌面审批");
+                assert_eq!(tool_name, "computer_inspect", "缺图点击不应触发审批");
+                assert!(observation_id.is_none());
                 assert_eq!(arguments, args);
                 let first = tool_call_id == "first";
                 if !first {
@@ -3004,7 +3047,22 @@ async fn e2e_computer_requires_fresh_approval_even_in_full_mode() {
                     })
                     .unwrap();
             }
-            AgentStreamEvent::ToolExecEnd { is_error, .. } => assert!(is_error),
+            AgentStreamEvent::ToolExecEnd {
+                is_error,
+                result,
+                tool_call_id,
+                ..
+            } => {
+                assert!(is_error);
+                if tool_call_id == "missing" {
+                    assert!(format!("{:?}", result.content).contains("computer_observe again"));
+                } else if tool_call_id == "again" {
+                    assert_eq!(result.details.unwrap()["status"], "denied");
+                } else if tool_call_id == "last" {
+                    assert!(format!("{:?}", result.content).contains("Blocked by Plan Mode"));
+                }
+                finished.push(tool_call_id);
+            }
             AgentStreamEvent::RunFinished { status, .. } => {
                 assert_eq!(status, "completed");
                 break;
@@ -3013,17 +3071,323 @@ async fn e2e_computer_requires_fresh_approval_even_in_full_mode() {
         }
     }
     task.await.unwrap();
-    assert_eq!(approvals, ["first", "again"]);
+    if mode == "confirm" {
+        assert_eq!(finished, ["missing", "first", "again", "last"]);
+    } else {
+        assert_eq!(finished, ["missing"]);
+    }
+    let stored = session.lock().await.build_llm_context(&Default::default());
+    assert_eq!(stored.thinking_level, ThinkingLevel::High);
+    assert!(format!("{:?}", stored.llm_messages).contains("prior-chat-marker"));
     let requests = server.requests.lock().await;
+    for (i, req) in requests.iter().take(4).enumerate() {
+        let messages = req["messages"].to_string();
+        if mode == "confirm" && i == 0 {
+            assert!(messages.contains("prior-chat-marker"));
+            assert_eq!(req["reasoning_effort"], "high");
+            continue;
+        }
+        assert_eq!(req["messages"].as_array().unwrap().len(), 2);
+        assert!(messages.contains("PRAgent Computer Use"));
+        assert!(messages.contains("Click the test window."));
+        assert!(!messages.contains("prior-chat-marker"));
+        assert!(!messages.contains("/computer "));
+        assert!(req.get("reasoning_effort").is_none());
+        if mode == "full" || i == 1 {
+            let tools = req["tools"].as_array().unwrap();
+            let advertised: Vec<_> = tools
+                .iter()
+                .map(|t| t["function"]["name"].as_str().unwrap())
+                .collect();
+            assert_eq!(advertised, pragent_lib::tools::COMPUTER_TOOL_NAMES);
+            assert!(advertised.contains(&"computer_drag"));
+        }
+    }
     assert!(requests[0]["tools"]
         .as_array()
         .unwrap()
         .iter()
         .any(|tool| tool["function"]["name"] == "computer_click"));
-    assert!(requests[2]["messages"]
-        .to_string()
-        .contains("Do not click again."));
-    assert!(!requests[2]["tools"].to_string().contains("computer_click"));
+    if mode == "confirm" {
+        assert_eq!(approvals, ["first", "again"]);
+        assert!(requests[3]["messages"]
+            .to_string()
+            .contains("Do not click again."));
+        assert!(!requests[3]["tools"].to_string().contains("computer_click"));
+    }
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[cfg(windows)]
+fn set_computer_use(paths: &PiPaths, provider: &str, model_id: &str) {
+    let settings = json!({"computerUse": {"modelProvider": provider, "modelId": model_id}});
+    std::fs::write(paths.global_settings_path(), settings.to_string()).unwrap();
+}
+
+#[cfg(windows)]
+fn write_computer_routes(agent_dir: &Path, chat_url: &str, desktop_url: &str, disabled: bool) {
+    let paths = PiPaths::resolve_with_dir(Some(agent_dir));
+    let models = json!({"providers": {
+        "chat": {"baseUrl": chat_url, "apiKey": "chat-key",
+            "models": [{"id": "chat-m", "input": ["text", "image"], "desktopProfile": "pixels"}]},
+        "desk": {"baseUrl": desktop_url, "apiKey": "desk-key", "disabled": disabled,
+            "models": [{"id": "desk-m", "input": ["text", "image"], "desktopProfile": "relative1000"}]}
+    }});
+    std::fs::write(paths.models_path(), models.to_string()).unwrap();
+    set_computer_use(&paths, "desk", "desk-m");
+}
+
+#[cfg(windows)]
+async fn run_route(
+    session: &Arc<tokio::sync::Mutex<SessionManager>>,
+    agent_dir: &Path,
+    text: &str,
+    run_tag: &str,
+) -> (String, Option<String>) {
+    run_route_observing(session, agent_dir, text, run_tag, "full", |_, _| {}).await
+}
+
+#[cfg(windows)]
+async fn run_route_observing(
+    session: &Arc<tokio::sync::Mutex<SessionManager>>,
+    agent_dir: &Path,
+    text: &str,
+    run_tag: &str,
+    mode: &str,
+    mut on_event: impl FnMut(&AgentStreamEvent, &ActiveRunHandle),
+) -> (String, Option<String>) {
+    let state = Arc::new(AppRuntimeState::new());
+    let session_id = session.lock().await.header.id.clone();
+    let handle = ActiveRunHandle::new(format!("computer-route-{run_tag}"));
+    state.active_runs.insert(session_id.clone(), handle.clone());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let channel = tauri::ipc::Channel::new(move |body| {
+        let event: AgentStreamEvent = body.deserialize().unwrap();
+        let _ = tx.send(event);
+        Ok(())
+    });
+    let task = tokio::spawn(start_agent_run_with_sink(
+        state,
+        Arc::clone(session),
+        session_id,
+        handle.run_id.clone(),
+        AgentMessage::User {
+            content: vec![UserContentPart::Text { text: text.into() }],
+            timestamp: Utc::now().timestamp_millis(),
+        },
+        handle.clone(),
+        AgentRunOptions {
+            agent_dir_override: Some(agent_dir.to_path_buf()),
+            permission_mode_override: Some(mode.into()),
+            ..Default::default()
+        },
+        EventSink::Tauri(channel),
+    ));
+    let mut finished = None;
+    while let Some(event) = recv_ev(&mut rx).await {
+        on_event(&event, &handle);
+        if let AgentStreamEvent::RunFinished { status, error, .. } = event {
+            finished = Some((status, error));
+            break;
+        }
+    }
+    task.await.unwrap();
+    finished.expect("RunFinished")
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn e2e_computer_use_shortcuts_obey_approval_without_model_requests() {
+    let (base, dir, workspace) = new_temp_env("desktop_shortcut");
+    let server = MockServer::start(vec![openai_chat_text_sse("unexpected request")]).await;
+    write_computer_routes(&dir, &server.base_url, &server.base_url, false);
+    for (task, cancel) in [
+        ("/computer 列出窗口", false),
+        ("/computer inspect \"PRAgent Fixture\"", true),
+    ] {
+        let session = Arc::new(tokio::sync::Mutex::new(
+            SessionManager::create_in_memory(
+                &workspace,
+                "chat",
+                "chat-m",
+                ThinkingLevel::High,
+                None,
+            )
+            .unwrap(),
+        ));
+        let mut approvals = 0;
+        let mut denied = false;
+        // 在第一步就拒绝或停止：不读取本机窗口，不允许模型接管或重试。
+        let (status, error) = run_route_observing(
+            &session,
+            &dir,
+            task,
+            "instant",
+            "confirm",
+            |event, handle| match event {
+                AgentStreamEvent::ToolApprovalRequested { tool_name, .. } => {
+                    assert_eq!(tool_name, "computer_windows");
+                    approvals += 1;
+                    if cancel {
+                        handle.cancel.cancel();
+                    } else {
+                        let pending = handle.pending_tool_approval.lock().unwrap().take().unwrap();
+                        pending
+                            .responder
+                            .send(ToolApprovalDecision {
+                                approved: false,
+                                allow_for_session: false,
+                                feedback: None,
+                            })
+                            .unwrap();
+                    }
+                }
+                AgentStreamEvent::ToolExecEnd {
+                    is_error, result, ..
+                } => {
+                    assert!(*is_error);
+                    denied = result
+                        .details
+                        .as_ref()
+                        .is_some_and(|d| d["status"] == "denied");
+                }
+                _ => {}
+            },
+        )
+        .await;
+        assert_eq!(approvals, 1, "{task}: {status} {error:?}");
+        if cancel {
+            assert_eq!(status, "aborted");
+        } else {
+            assert!(denied);
+        }
+        assert!(server.requests.lock().await.is_empty());
+    }
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn e2e_computer_use_dedicated_model_routes_and_restores_chat() {
+    let (base, dir, workspace) = new_temp_env("computer_route");
+    let args = json!({"window": "expired", "x": 12, "y": 34});
+    let chat = MockServer::start(vec![
+        openai_chat_tool_sse(vec![("probe", "computer_click", args)]),
+        openai_chat_text_sse("Back to chat."),
+    ])
+    .await;
+    let desktop = MockServer::start(vec![
+        openai_chat_text_sse("Desktop done."),
+        openai_chat_text_sse("Desktop done."),
+    ])
+    .await;
+    write_computer_routes(&dir, &chat.base_url, &desktop.base_url, false);
+    let session = Arc::new(tokio::sync::Mutex::new(
+        SessionManager::create_in_memory(&workspace, "chat", "chat-m", ThinkingLevel::Off, None)
+            .unwrap(),
+    ));
+
+    // /computer 首轮直接请求专用模型。
+    let (status, error) = run_route(&session, &dir, "/computer Do the task", "explicit").await;
+    assert_eq!(status, "completed", "{error:?}");
+    assert!(chat.requests.lock().await.is_empty());
+
+    // 普通聊天首轮由主模型识别，执行桌面工具后的下一轮转专用模型。
+    let (status, error) = run_route(&session, &dir, "Click the test window.", "takeover").await;
+    assert_eq!(status, "completed", "{error:?}");
+
+    // 同一会话再发普通聊天恢复主模型。
+    let (status, error) = run_route(&session, &dir, "Continue our chat.", "restore").await;
+    assert_eq!(status, "completed", "{error:?}");
+
+    for auth in chat.authorizations.lock().await.iter() {
+        assert_eq!(auth.as_deref(), Some("Bearer chat-key"));
+    }
+    {
+        let requests = chat.requests.lock().await;
+        assert_eq!(requests.len(), 2, "显式 /computer 不应请求聊天模型");
+        assert_eq!(requests[0]["model"], "chat-m");
+        let first = requests[0]["messages"].to_string();
+        assert!(first.contains("Click the test window."));
+        assert!(!first.contains("PRAgent Computer Use"));
+        assert_eq!(requests[1]["model"], "chat-m");
+        assert!(requests[1]["messages"]
+            .to_string()
+            .contains("Continue our chat."));
+    }
+    for auth in desktop.authorizations.lock().await.iter() {
+        assert_eq!(auth.as_deref(), Some("Bearer desk-key"));
+    }
+    {
+        let requests = desktop.requests.lock().await;
+        assert_eq!(requests.len(), 2);
+        let tasks = ["Do the task", "Click the test window."];
+        for (i, task) in tasks.iter().copied().enumerate() {
+            let req = &requests[i];
+            assert_eq!(req["model"], "desk-m");
+            let click = req["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["function"]["name"] == "computer_click")
+                .unwrap();
+            assert_eq!(
+                click["function"]["parameters"]["properties"]["x"]["maximum"],
+                1000
+            );
+            let messages = req["messages"].to_string();
+            assert!(messages.contains("0..1000"));
+            assert!(messages.contains("PRAgent Computer Use"));
+            assert!(messages.contains(task));
+            assert!(!messages.contains("/computer "));
+        }
+    }
+    let stored = session.lock().await.build_llm_context(&Default::default());
+    assert_eq!(stored.active_provider, "chat");
+    assert_eq!(stored.active_model_id, "chat-m");
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn e2e_computer_use_invalid_model_errors_without_fallback() {
+    let (base, dir, workspace) = new_temp_env("computer_route_invalid");
+    let args = json!({"window": "expired", "x": 12, "y": 34});
+    let chat = MockServer::start(vec![
+        openai_chat_tool_sse(vec![("probe", "computer_click", args)]),
+        openai_chat_text_sse("unexpected chat"),
+    ])
+    .await;
+    let desktop = MockServer::start(vec![openai_chat_text_sse("unexpected desktop")]).await;
+    write_computer_routes(&dir, &chat.base_url, &desktop.base_url, false);
+    let paths = PiPaths::resolve_with_dir(Some(&dir));
+    let session = Arc::new(tokio::sync::Mutex::new(
+        SessionManager::create_in_memory(&workspace, "chat", "chat-m", ThinkingLevel::Off, None)
+            .unwrap(),
+    ));
+
+    // 未列出的模型不能被通用任意模型兜底。
+    set_computer_use(&paths, "desk", "unlisted-m");
+    let (status, error) = run_route(&session, &dir, "/computer Do the task", "unlisted").await;
+    assert_eq!(status, "error");
+    let error = error.unwrap_or_default();
+    assert!(error.contains("desk/unlisted-m"), "{error}");
+
+    // 禁用的供应商必须报错，不能回落到会话主模型。
+    write_computer_routes(&dir, &chat.base_url, &desktop.base_url, true);
+    let (status, error) = run_route(&session, &dir, "/computer Do the task", "disabled").await;
+    assert_eq!(status, "error");
+    let error = error.unwrap_or_default();
+    assert!(error.contains("desk/desk-m"), "{error}");
+
+    // 自然语言识别到桌面工具后，失效配置同样不能回落到主模型。
+    let (status, error) = run_route(&session, &dir, "Click the test window.", "takeover").await;
+    assert_eq!(status, "error");
+    assert!(error.unwrap_or_default().contains("desk/desk-m"));
+    assert!(desktop.requests.lock().await.is_empty());
+    let requests = chat.requests.lock().await;
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["model"], "chat-m");
     let _ = std::fs::remove_dir_all(base);
 }
 
@@ -3644,6 +4008,7 @@ async fn enterprise_tools_security_atomic_and_cli_parser() {
         file_rewind: None,
         jobs: None,
         web_search: None,
+        computer_observation_id: None,
     };
 
     // grep respects .gitignore + context lines + glob
@@ -3760,6 +4125,7 @@ async fn e2e_file_tools_ergonomics_and_clean_paths() {
         file_rewind: None,
         jobs: None,
         web_search: None,
+        computer_observation_id: None,
     };
 
     // 1. Reading a directory omits `\\?\` prefix and hints `ls`/`find`.
@@ -3898,6 +4264,7 @@ async fn e2e_write_preserves_bom_crlf_and_read_rejects_negative_offset() {
         file_rewind: None,
         jobs: None,
         web_search: None,
+        computer_observation_id: None,
     };
 
     // Overwriting with LF JSON text preserves BOM and CRLF.

@@ -223,6 +223,7 @@ async fn run_text_only_summary_call(
         tools: params.tools,
         thinking_level: params.thinking_level,
         thinking_budgets: params.thinking_budgets,
+        desktop_task: false,
         max_tokens_override: params.max_tokens_override,
         extra_headers: HashMap::new(),
         session_id: params.session_id,

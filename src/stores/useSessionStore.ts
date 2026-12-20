@@ -86,7 +86,7 @@ import {
 } from "@/stores/sessionModelActions";
 import { createSessionPlanActions } from "@/stores/sessionPlanActions";
 import { createSessionGoalActions } from "@/stores/sessionGoalActions";
-import { createSessionReviewActions } from "@/stores/sessionReviewActions";
+import { createSessionReviewActions, type SessionReviewActions } from "@/stores/sessionReviewActions";
 import { useSubagentStore } from "@/stores/useSubagentStore";
 import { useTimelineUiStore } from "@/stores/useTimelineUiStore";
 import {
@@ -219,7 +219,7 @@ interface SessionStoreState {
   setPlanMode: (enabled: boolean) => Promise<boolean>;
   togglePlanMode: () => Promise<boolean>;
   resolvePlanReview: (approved: boolean, feedback?: string) => Promise<void>;
-  resolveToolApproval: (approved: boolean, allowForSession?: boolean, feedback?: string) => Promise<void>;
+  resolveToolApproval: SessionReviewActions["resolveToolApproval"];
   resolveUserQuestion: (request: PendingUserQuestion, reply: UserQuestionReply) => Promise<void>;
   runGoalAction: (
     action: "set" | "edit" | "pause" | "resume" | "complete" | "clear",

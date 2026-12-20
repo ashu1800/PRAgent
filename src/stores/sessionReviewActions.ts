@@ -17,7 +17,8 @@ interface SessionReviewApi {
     approvalId: string,
     approved: boolean,
     allowForSession: boolean,
-    feedback?: string
+    feedback?: string,
+    observationId?: string
   ) => Promise<void>;
   agentResolveUserQuestion: (
     sessionId: string,
@@ -42,7 +43,8 @@ export interface SessionReviewActions {
   resolveToolApproval: (
     approved: boolean,
     allowForSession?: boolean,
-    feedback?: string
+    feedback?: string,
+    reviewed?: { sessionId: string; approvalId: string; observationId?: string }
   ) => Promise<void>;
   resolveUserQuestion: (
     request: Pick<PendingUserQuestion, "sessionId" | "runId" | "requestId">,
@@ -77,20 +79,25 @@ export function createSessionReviewActions({
       }
     },
 
-    async resolveToolApproval(approved, allowForSession = false, feedback) {
+    async resolveToolApproval(approved, allowForSession = false, feedback, reviewed) {
       const current = getCurrent();
       if (!current) return;
       const request = getPendingToolApproval(current.sessionId);
-      if (!request) return;
+      if (!request || (reviewed && (reviewed.sessionId !== current.sessionId || reviewed.approvalId !== request.approvalId))) return;
+      if (approved && request.observationId !== reviewed?.observationId) return;
       try {
         await api.agentResolveToolApproval(
           current.sessionId,
           request.approvalId,
           approved,
           allowForSession,
-          feedback
+          feedback,
+          reviewed?.observationId
         );
-        clearPendingToolApproval(current.sessionId);
+        // 连续审批时下一条请求可能先于上一条 IPC 回执到达。
+        if (getPendingToolApproval(current.sessionId)?.approvalId === request.approvalId) {
+          clearPendingToolApproval(current.sessionId);
+        }
       } catch (error) {
         setLastError(
           current.sessionId,

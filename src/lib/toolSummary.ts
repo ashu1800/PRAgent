@@ -6,7 +6,8 @@ import {
   pickCompactToolArg,
 } from "./agentHelpers.ts";
 import { extractToolFilePath } from "./fileRowMerge.ts";
-import { computerToolAction, isComputerToolName } from "./computerTool.ts";
+import type { ToolResultDetails } from "../types/ipc";
+import { computerToolAction, isComputerInput, isComputerToolName } from "./computerTool.ts";
 
 export type ToolSummaryTranslateFn = (
   key: I18nKey,
@@ -17,6 +18,7 @@ export interface ToolCallSummaryInput {
   toolName: string;
   argumentsObj?: Record<string, unknown>;
   status?: string;
+  details?: ToolResultDetails;
 }
 
 const MAX_RUNNING_ARG_CHARS = 84;
@@ -102,7 +104,9 @@ export function summarizeCompletedCalls(
   };
   for (const c of calls) {
     if (isComputerToolName(c.toolName)) {
-      pushUnique(t("tool.verb.computer"));
+      if (c.details?.status === "denied") pushUnique(t("computer.deniedSummary"));
+      else if (c.status === "error") pushUnique(t("tool.computer"));
+      else pushUnique(t(isComputerInput(c.toolName) ? "computer.sentSummary" : "tool.verb.computer"));
       continue;
     }
     switch (c.toolName) {

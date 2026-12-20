@@ -1,3 +1,5 @@
+import { isComputerToolName } from "./computerTool.ts";
+
 export type ProcessIconKind =
   | "thinking"
   | "edit"
@@ -95,7 +97,7 @@ export function resolveToolIconKind(toolName: string): ProcessIconKind {
     case "todo_write":
       return "todo";
     default:
-      if (toolName.startsWith("computer_")) return "computer";
+      if (isComputerToolName(toolName)) return "computer";
       if (toolName.startsWith("timeline_")) return "timeline";
       return "bash";
   }

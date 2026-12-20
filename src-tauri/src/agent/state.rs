@@ -55,6 +55,7 @@ pub struct ToolApprovalDecision {
 
 pub struct PendingToolApproval {
     pub approval_id: String,
+    pub observation_id: Option<String>,
     pub responder: oneshot::Sender<ToolApprovalDecision>,
 }
 

@@ -10,8 +10,9 @@ import type { ResourcesBundle } from "@/types/ipc";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { usePluginStore } from "@/stores/usePluginStore";
 import type { I18nKey } from "@/lib/i18n";
+import { isWindowsDesktop } from "@/lib/computerTool";
 
-export type CommandGroup = "goals" | "workflow" | "sessions" | "tools" | "plugins" | "skills" | "prompts";
+export type CommandGroup = "goals" | "workflow" | "computer" | "sessions" | "tools" | "plugins" | "skills" | "prompts";
 
 export interface AutocompleteItem {
   group?: CommandGroup;
@@ -104,6 +105,7 @@ export function useComposerAutocomplete({
     : null;
   const command = commandMatch?.[1];
   const preview = command === "/goal" ? `[pause|resume|complete|clear|edit] | <${t("cmd.goalArgument")}>`
+    : command === "/computer" ? `<${t("cmd.computerArgument")}>`
     : command === "/plan" ? `<${t("cmd.planArgument")}>|off`
     : command === "/name" ? `<${t("cmd.nameArgument")}>`
     : command ? COMMAND_PREVIEWS[command] : undefined;
@@ -139,6 +141,7 @@ export function useComposerAutocomplete({
       const q = text.slice(1).toLowerCase();
       const builtins: AutocompleteItem[] = [
         { id: "cmd-goal", label: "/goal", description: t("cmd.goalDesc"), insertText: "/goal ", kind: "command", group: "goals" },
+        ...(isWindowsDesktop() ? [{ id: "cmd-computer", label: "/computer", description: t("cmd.computerDesc"), insertText: "/computer ", kind: "command" as const, group: "computer" as const }] : []),
         { id: "cmd-plan", label: "/plan", description: t("cmd.planDesc"), insertText: "/plan", kind: "command", group: "workflow" },
         { id: "cmd-timeline", label: "/timeline", description: t("cmd.timelineDesc"), insertText: "/timeline ", kind: "command", group: "workflow" },
         { id: "cmd-compact", label: "/compact", description: t("cmd.compactDesc"), insertText: "/compact ", kind: "command", group: "sessions" },

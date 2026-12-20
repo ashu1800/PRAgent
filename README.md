@@ -86,7 +86,7 @@ PRAgent 不内置模型服务。准备好服务商的 API 地址、协议和所�
 
 - **项目规则**：用 `AGENTS.md`、Skills 和提示模板约定项目做法。全局数据默认位于 `~/.pragent/`，详见[配置与数据目录](docs/12-WORKBENCH.md#配置与数据目录)。
 - **外部工具**：通过 [MCP](docs/05-MCP-SERVERS.md) 接入本地进程或 HTTP 服务，按需加载工具；用[插件 SDK](docs/11-PLUGIN-SDK.md) 扩展命令和面板。只启用可信的插件和服务。
-- **桌面与远端**：[Windows 桌面操作](docs/12-WORKBENCH.md#windows-桌面操作)和[项目 MCP 请求](docs/05-MCP-SERVERS.md#项目配置)即使在完全权限下也需逐次批准。[WSL 与 SSH 工作区](docs/12-WORKBENCH.md#远端工作区)中的 Agent 仅能读取远端项目。
+- **桌面与远端**：[PRAgent Computer Use](docs/12-WORKBENCH.md#windows-桌面操作) 支持用 `/computer 任务` 或自然语言操作 Windows 应用，完全权限下直接执行，审批确认模式下逐次批准；可在「设置 → Agent」指定全局专用桌面模型，不改变聊天模型。按[桌面自动化协议 v1](docs/14-DESKTOP-PROTOCOL.md)为视觉模型选择截图像素或 0–1000 相对坐标，未声明时模型只能列窗和读控件；单条列窗、按完整标题读控件及受限快捷指令可本地执行。原生 `Ctrl+A` / `Ctrl+Z` 和同控件拖动有明确适用范围，详见工作台指南。[项目 MCP 请求](docs/05-MCP-SERVERS.md#项目配置)仍须逐次批准。[WSL 与 SSH 工作区](docs/12-WORKBENCH.md#远端工作区)中的 Agent 仅能读取远端项目。
 
 ## 命令行
 

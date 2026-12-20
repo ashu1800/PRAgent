@@ -33,14 +33,10 @@ export interface PendingPlanReview {
   plan: string;
 }
 
-export interface PendingToolApproval {
-  approvalId: string;
-  toolCallId: string;
-  toolName: string;
-  arguments: Record<string, unknown>;
-  projectMcpUrl?: string;
-  windowLabel?: string;
-}
+export type PendingToolApproval = Omit<
+  Extract<AgentStreamEvent, { type: "toolApprovalRequested" }>,
+  "type"
+>;
 
 export type PendingUserQuestion = Omit<
   Extract<AgentStreamEvent, { type: "userQuestionRequested" }>,

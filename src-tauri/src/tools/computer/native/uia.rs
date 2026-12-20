@@ -27,6 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::WindowFromPoint;
 use super::{window, Target};
 
 const MAX_NODES: usize = 220;
+const MAX_CONTROLS: usize = MAX_NODES;
 const MAX_VISITED: usize = 3000;
 const MAX_DEPTH: usize = 32;
 const MAX_NAME_CHARS: usize = 200;
@@ -282,7 +283,57 @@ fn visit(
     out.push(Value::Object(obj));
 }
 
-/// Flattened UIA tree for one window, with bounds in `dims` units spanning `window_bounds`.
+fn flatten_controls(nodes: &[Value]) -> Vec<Value> {
+    fn visit(nodes: &[Value], path: &mut Vec<usize>, out: &mut Vec<Value>) {
+        for (index, node) in nodes.iter().enumerate() {
+            if out.len() >= MAX_CONTROLS {
+                return;
+            }
+            let Some(object) = node.as_object() else {
+                continue;
+            };
+            path.push(index);
+            let secure = object
+                .get("secure")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let mut control = Map::new();
+            control.insert("index".into(), json!(out.len()));
+            control.insert("path".into(), json!(path));
+            control.insert("secure".into(), json!(secure));
+            control.insert(
+                "enabled".into(),
+                json!(object
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true)),
+            );
+            for key in ["role", "name", "id", "bounds"] {
+                if let Some(value) = object.get(key) {
+                    control.insert(key.to_string(), value.clone());
+                }
+            }
+            if !secure {
+                if let Some(value) = object.get("value") {
+                    control.insert("value".into(), value.clone());
+                }
+            }
+            out.push(Value::Object(control));
+            if !secure {
+                if let Some(children) = object.get("children").and_then(Value::as_array) {
+                    visit(children, path, out);
+                }
+            }
+            path.pop();
+        }
+    }
+
+    let mut controls = Vec::new();
+    visit(nodes, &mut Vec::new(), &mut controls);
+    controls
+}
+
+/// Flattened UIA tree for one selected window, with bounds in `dims` units spanning `window_bounds`.
 pub(super) fn inspect(
     target: &Target,
     window_bounds: [i32; 4],
@@ -314,7 +365,11 @@ pub(super) fn inspect(
         0,
         &mut budget,
     );
-    Ok(json!({ "nodes": nodes, "truncated": budget.truncated }))
+    Ok(json!({
+        "nodes": nodes,
+        "controls": flatten_controls(&nodes),
+        "truncated": budget.truncated
+    }))
 }
 
 // 仅从已验证的窗口根向下查找。被遮挡时 ElementFromPoint 会返回别的应用。
@@ -439,13 +494,17 @@ pub(super) fn press_at(
     point: POINT,
     topmost: bool,
 ) -> Result<PressOutcome, String> {
-    let element = if topmost {
+    let (element, topmost_uia) = if topmost {
         let uia = create()?;
-        unsafe { uia.ElementFromPoint(point) }.map_err(err("element at point"))?
+        let element = unsafe { uia.ElementFromPoint(point) }.map_err(err("element at point"))?;
+        (element, Some(uia))
     } else {
-        path_at(target, point)?
-            .pop()
-            .ok_or("uia: no control at point")?
+        (
+            path_at(target, point)?
+                .pop()
+                .ok_or("uia: no control at point")?,
+            None,
+        )
     };
     let Ok(pid) = (unsafe { element.CurrentProcessId() }) else {
         return Ok(PressOutcome::NotActionable);
@@ -454,6 +513,9 @@ pub(super) fn press_at(
         return Err(
             "uia: the element at the point belongs to another process; no action was taken".into(),
         );
+    }
+    if let Some(uia) = &topmost_uia {
+        ensure_not_password_ancestors(uia, &element)?;
     }
     let is_password = unsafe { element.CurrentIsPassword() }
         .map(|b| b.as_bool())
@@ -545,18 +607,60 @@ pub(super) fn press_at(
     Ok(PressOutcome::Pressed(via))
 }
 
+/// 沿控制视图父链核对元素及其密码祖先；无法确认时按受保护处理。
+fn ensure_not_password_ancestors(
+    uia: &IUIAutomation,
+    element: &IUIAutomationElement,
+) -> Result<(), String> {
+    let walker = unsafe { uia.ControlViewWalker() }.map_err(err("tree walker"))?;
+    let mut current = element.clone();
+    for _ in 0..MAX_DEPTH {
+        if unsafe { current.CurrentIsPassword() }.map_or(true, |b| b.as_bool()) {
+            return Err("secure text fields cannot be operated by the desktop tools".into());
+        }
+        // 到达根节点时 UIA 没有父元素，遍历自然结束。
+        let Ok(parent) = (unsafe { walker.GetParentElement(&current) }) else {
+            break;
+        };
+        current = parent;
+    }
+    Ok(())
+}
+
 /// Best-effort secure-field check for one control handle inside the target.
 /// Unknown password state is treated as secure.
 pub(super) fn window_is_password(h: HWND) -> bool {
     let Ok(uia) = create() else {
-        return false;
+        return true;
     };
     let Ok(element) = (unsafe { uia.ElementFromHandle(h) }) else {
-        return false;
+        return true;
     };
     unsafe { element.CurrentIsPassword() }
         .map(|b| b.as_bool())
         .unwrap_or(true)
+}
+
+/// 向浏览器内容窗口投递后台消息前核对：命中点元素及其密码祖先都不是安全输入框。
+pub(super) fn ensure_point_not_password(
+    target: &Target,
+    point: POINT,
+    topmost: bool,
+) -> Result<(), String> {
+    if !topmost {
+        // path_at 已逐层核对密码祖先。
+        path_at(target, point)?;
+        return Ok(());
+    }
+    let uia = create()?;
+    let element = unsafe { uia.ElementFromPoint(point) }.map_err(err("element at point"))?;
+    let pid = unsafe { element.CurrentProcessId() }.map_err(err("process"))?;
+    if pid as u32 != target.pid {
+        return Err(
+            "uia: the element at the point belongs to another process; no action was taken".into(),
+        );
+    }
+    ensure_not_password_ancestors(&uia, &element)
 }
 
 /// Best-effort secure-field check for the focused element, restricted to the
@@ -599,6 +703,37 @@ mod tests {
         assert!(reads_value(50004));
         assert!(reads_value(50003));
         assert!(!reads_value(50030));
+    }
+
+    #[test]
+    fn semantic_controls_are_bounded_and_never_copy_secure_values() {
+        let nodes = vec![
+            json!({
+                "role": "field",
+                "name": "Password",
+                "secure": true,
+                "value": "must-not-appear",
+                "children": [{ "role": "text", "name": "must-not-appear" }]
+            }),
+            json!({ "role":"group", "children":[{"role":"button", "enabled":false,"name":"Submit"}] }),
+        ];
+        let controls = flatten_controls(&nodes);
+        assert_eq!(controls.len(), 3);
+        assert!(!json!(controls).to_string().contains("must-not-appear"));
+        assert_eq!(controls[0]["index"], 0);
+        assert_eq!(controls[0]["path"], json!([0]));
+        assert!(controls[0].get("value").is_none());
+        assert_eq!(controls[2]["path"], json!([1, 0]));
+        assert_eq!(controls[2]["enabled"], false);
+        assert_eq!(controls[2]["name"], "Submit");
+    }
+
+    #[test]
+    fn semantic_controls_keep_the_node_budget() {
+        let nodes = (0..MAX_CONTROLS + 5)
+            .map(|index| json!({ "role": "text", "name": format!("{index}") }))
+            .collect::<Vec<_>>();
+        assert_eq!(flatten_controls(&nodes).len(), MAX_CONTROLS);
     }
 
     #[test]

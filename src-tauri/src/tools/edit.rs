@@ -674,6 +674,7 @@ mod tests {
             file_rewind: None,
             jobs: None,
             web_search: None,
+            computer_observation_id: None,
         };
         let out = EditTool
             .execute(

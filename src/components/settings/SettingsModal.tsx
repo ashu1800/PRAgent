@@ -33,6 +33,7 @@ import { useUpdateStore } from "@/stores/useUpdateStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useI18n } from "@/lib/i18n";
+import { isWindowsDesktop } from "@/lib/computerTool";
 import { appConfirm } from "@/components/ui/AppDialog";
 import { useFocusTrap } from "@/lib/useFocusTrap";
 import { ToggleSwitch } from "@/components/ui/FormControls";
@@ -105,7 +106,7 @@ const SETTINGS_NAV_GROUPS: ReadonlyArray<{
         id: "agent",
         labelKey: "settings.nav.agent",
         keywords:
-          "agent compaction tools permission subagent shell project web search web_search web_fetch auto background 压缩 工具 权限 子代理 搜索 自动后台",
+          "agent compaction tools permission subagent shell project web search web_search web_fetch auto background computer use computerUse vision screenshot desktop 压缩 工具 权限 子代理 搜索 自动后台 桌面 电脑 视觉 截图",
       },
       {
         id: "models",
@@ -311,12 +312,14 @@ export const SettingsModal: React.FC = () => {
   }, [capturingAction, setHotkey]);
 
   const globalSettings = bundle?.globalSettings || {};
-  const compactionModelOptions = (bundle?.resolvedProviders ?? []).flatMap((provider) =>
+  const modelOptions = (bundle?.resolvedProviders ?? []).flatMap((provider) =>
     provider.models.map((model) => ({
       value: JSON.stringify([provider.id, model.id]),
       provider: provider.id,
       modelId: model.id,
       label: `${provider.name} / ${model.name}`,
+      supportsImage: model.supportsImage,
+      desktopProfile: model.desktopProfile,
     }))
   );
   const configuredCompactionProvider = globalSettings.compaction?.modelProvider ?? "";
@@ -327,11 +330,22 @@ export const SettingsModal: React.FC = () => {
   const compactionModelValue = hasConfiguredCompactionModel
     ? JSON.stringify([configuredCompactionProvider, configuredCompactionModelId])
     : "";
-  const compactionModelIsAvailable = compactionModelOptions.some(
+  const compactionModelIsAvailable = modelOptions.some(
     (option) => option.value === compactionModelValue
   );
   const compactionProviderIsAvailable = (bundle?.resolvedProviders ?? []).some(
     (provider) => provider.id === configuredCompactionProvider
+  );
+  const configuredComputerUseProvider = globalSettings.computerUse?.modelProvider ?? "";
+  const configuredComputerUseModelId = globalSettings.computerUse?.modelId ?? "";
+  const hasConfiguredComputerUseModel = Boolean(
+    configuredComputerUseProvider || configuredComputerUseModelId
+  );
+  const computerUseModelValue = hasConfiguredComputerUseModel
+    ? JSON.stringify([configuredComputerUseProvider, configuredComputerUseModelId])
+    : "";
+  const selectedComputerUseOption = modelOptions.find(
+    (option) => option.value === computerUseModelValue
   );
   const [compactionThresholdDraft, setCompactionThresholdDraft] = useState(
     String(globalSettings.compaction?.thresholdPercent ?? 90)
@@ -966,7 +980,7 @@ export const SettingsModal: React.FC = () => {
                         ariaLabel={t("settings.compactionModel")}
                         value={compactionModelValue}
                         onChange={(value) => {
-                          const selected = compactionModelOptions.find(
+                          const selected = modelOptions.find(
                             (option) => option.value === value
                           );
                           void updateGlobal({
@@ -994,13 +1008,70 @@ export const SettingsModal: React.FC = () => {
                             )}
                           </option>
                         )}
-                        {compactionModelOptions.map((option) => (
+                        {modelOptions.map((option) => (
                           <option key={option.value} value={option.value}>
                             {option.label}
                           </option>
                         ))}
                       </Select>
                     </SettingRow>
+
+                    {isWindowsDesktop() && (
+                      <SettingRow
+                        title={t("settings.computerUseModel")}
+                        status={
+                          <>
+                            <div>{t("settings.computerUseModelDesc")}</div>
+                            {selectedComputerUseOption && (
+                              <div className="mt-[2px] text-tx-secondary">
+                                {selectedComputerUseOption.supportsImage
+                                  ? t(selectedComputerUseOption.desktopProfile === "pixels" ? "models.desktopPixels"
+                                    : selectedComputerUseOption.desktopProfile === "relative1000" ? "models.desktopRelative"
+                                    : "models.desktopReadOnly")
+                                  : t("settings.computerUseModelTextOnlyHint")}
+                              </div>
+                            )}
+                          </>
+                        }
+                      >
+                        <Select
+                          ariaLabel={t("settings.computerUseModel")}
+                          value={computerUseModelValue}
+                          onChange={(value) => {
+                            const selected = modelOptions.find(
+                              (option) => option.value === value
+                            );
+                            void updateGlobal({
+                              computerUse: selected
+                                ? { modelProvider: selected.provider, modelId: selected.modelId }
+                                : undefined,
+                            });
+                          }}
+                          optionClassName="pragent-settings-option"
+                          className="pragent-input w-[256px] px-3 text-[13px] text-tx-primary disabled:opacity-60"
+                        >
+                          <option value="">{t("settings.compactionModelInherit")}</option>
+                          {hasConfiguredComputerUseModel && !selectedComputerUseOption && (
+                            <option value={computerUseModelValue}>
+                              {t("settings.computerUseModelUnavailable", {
+                                model: [configuredComputerUseProvider, configuredComputerUseModelId]
+                                  .filter(Boolean)
+                                  .join("/"),
+                              })}
+                            </option>
+                          )}
+                          {modelOptions.map((option) => (
+                            <option key={option.value} value={option.value}>
+                              {`${option.label} · ${
+                                option.supportsImage
+                                  ? t("settings.computerUseModelVision")
+                                  : t("settings.computerUseModelTextOnly")
+                              }`}
+                            </option>
+                          ))}
+                        </Select>
+                      </SettingRow>
+                    )}
 
                     <SettingRow title={t("settings.keepRecent")}>
                       <input

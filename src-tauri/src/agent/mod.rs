@@ -1,3 +1,4 @@
+pub(crate) mod desktop;
 pub mod diagnostics;
 pub mod purge;
 pub mod runner;

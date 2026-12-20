@@ -129,6 +129,16 @@ pub struct ModelsConfig {
     pub providers: HashMap<String, ProviderConfig>,
 }
 
+/// 全局模型配置中的桌面协议。模型名和供应商不能授予输入能力。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DesktopProfile {
+    #[default]
+    ReadOnly,
+    Pixels,
+    Relative1000,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResolvedModel {
@@ -141,6 +151,8 @@ pub struct ResolvedModel {
     #[serde(default)]
     pub reasoning_levels: Vec<ReasoningLevelOption>,
     pub supports_image: bool,
+    #[serde(default)]
+    pub desktop_profile: DesktopProfile,
     pub context_window: u32,
     pub max_tokens: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -373,6 +385,16 @@ fn to_resolved_model(
         .as_ref()
         .map(|v| v.iter().any(|x| x == "image"))
         .unwrap_or(false);
+    // 从扩展字段只读解析，保存模型时保留未知声明原文。
+    let desktop_profile = match def
+        .extra
+        .get("desktopProfile")
+        .and_then(serde_json::Value::as_str)
+    {
+        Some("pixels") if supports_image => DesktopProfile::Pixels,
+        Some("relative1000") if supports_image => DesktopProfile::Relative1000,
+        _ => DesktopProfile::ReadOnly,
+    };
     ResolvedModel {
         id: def.id.clone(),
         name: def.name.clone().unwrap_or_else(|| def.id.clone()),
@@ -382,6 +404,7 @@ fn to_resolved_model(
         reasoning: def.reasoning,
         reasoning_levels: def.reasoning_levels.clone(),
         supports_image,
+        desktop_profile,
         context_window: def.context_window.unwrap_or(128_000),
         max_tokens: def.max_tokens.unwrap_or(8_192),
         compaction_keep_recent_tokens: def.compaction_keep_recent_tokens,
@@ -423,6 +446,7 @@ pub fn find_resolved_model(
             reasoning: false,
             reasoning_levels: Vec::new(),
             supports_image: false,
+            desktop_profile: Default::default(),
             context_window: 128_000,
             max_tokens: 8_192,
             compaction_keep_recent_tokens: None,
@@ -535,6 +559,39 @@ pub fn resolve_compaction_model(
             "Configured compaction model is unavailable: {provider}/{model_id}"
         ))
     })
+}
+
+/// 解析可选的 Computer Use 专用模型。
+/// `Ok(None)` 表示沿用会话模型；显式选择必须命中已启用且未被子模型范围排除的 provider 模型，
+/// 不接受未列出的任意模型 ID。
+pub fn resolve_computer_use_model(
+    providers: &[ResolvedProvider],
+    settings: &crate::config::settings::PiSettings,
+) -> AppResult<Option<ResolvedModel>> {
+    let Some(config) = settings.computer_use.as_ref() else {
+        return Ok(None);
+    };
+    let (provider, model_id) = config.trimmed_route();
+    if provider.is_empty() && model_id.is_empty() {
+        return Ok(None);
+    }
+    if provider.is_empty() || model_id.is_empty() {
+        return Err(AppError::Config(
+            "Computer Use 模型配置不完整，请前往「设置 → Agent → Computer Use 模型」同时选择供应商和模型，或改为「沿用当前对话模型」。".into(),
+        ));
+    }
+    let model = providers
+        .iter()
+        .find(|p| p.id == provider)
+        .and_then(|p| p.models.iter().find(|m| m.id == model_id))
+        .filter(|_| is_model_enabled(settings.enabled_models.as_deref(), provider, model_id))
+        .cloned()
+        .ok_or_else(|| {
+            AppError::Config(format!(
+                "Computer Use 模型不可用：{provider}/{model_id}。请前往「设置 → Agent → Computer Use 模型」选择已启用的供应商和已添加的模型，或改为「沿用当前对话模型」。"
+            ))
+        })?;
+    Ok(Some(model))
 }
 
 fn to_level_options(levels: &[&str]) -> Vec<ReasoningLevelOption> {
@@ -718,6 +775,35 @@ mod tests {
     use crate::config::settings::ThinkingLevel;
 
     #[test]
+    fn desktop_profile_is_explicit_and_scoped_to_the_selected_model() {
+        use DesktopProfile::*;
+        let config: ModelsConfig = serde_json::from_value(serde_json::json!({"providers": {
+            "a": {"models": [
+                {"id":"shared", "input":["image"], "desktopProfile":"pixels"},
+                {"id":"qwen/qwen3-vl-4b", "input":["image"]},
+                {"id":"unknown", "input":["image"], "desktopProfile":"future"},
+                {"id":"text", "input":["text"], "desktopProfile":"relative1000"}
+            ]},
+            "b": {"models": [{"id":"shared", "input":["text","image"], "desktopProfile":"relative1000"}]}
+        }})).unwrap();
+        let providers = build_resolved_providers(&config);
+        let profile = |p, m| {
+            find_resolved_model(&providers, p, m)
+                .unwrap()
+                .desktop_profile
+        };
+        assert_eq!(profile("a", "shared"), Pixels);
+        assert_eq!(profile("b", "shared"), Relative1000);
+        for id in ["unknown", "unlisted", "text", "qwen/qwen3-vl-4b"] {
+            assert_eq!(profile("a", id), ReadOnly);
+        }
+        assert_eq!(
+            serde_json::to_value(config).unwrap()["providers"]["a"]["models"][2]["desktopProfile"],
+            "future"
+        );
+    }
+
+    #[test]
     fn provider_status_retry_limit_requires_enabled_policy_and_matching_status() {
         let provider: ProviderConfig = serde_json::from_value(serde_json::json!({
             "baseUrl": "https://gateway.invalid",
@@ -840,6 +926,61 @@ mod tests {
 
         custom.compaction.as_mut().unwrap().model_provider = Some("removed".into());
         assert!(resolve_compaction_model(&providers, &custom, &session_model).is_err());
+    }
+
+    #[test]
+    fn computer_use_model_inherits_unset_and_strictly_matches_listed_enabled_models() {
+        let catalog: ModelsConfig = serde_json::from_value(serde_json::json!({
+            "providers": {
+                "chat": { "baseUrl": "https://chat.invalid", "models": [{ "id": "chat-model" }] },
+                "desktop": { "baseUrl": "https://desktop.invalid", "models": [{ "id": "vision" }] },
+                "paused": { "baseUrl": "https://paused.invalid", "disabled": true, "models": [{ "id": "vision" }] }
+            }
+        }))
+        .unwrap();
+        let providers = build_resolved_providers(&catalog);
+        let route =
+            |provider: Option<&str>, model: Option<&str>| crate::config::settings::PiSettings {
+                computer_use: Some(crate::config::settings::ComputerUseSettings {
+                    model_provider: provider.map(str::to_string),
+                    model_id: model.map(str::to_string),
+                }),
+                ..Default::default()
+            };
+
+        assert!(resolve_computer_use_model(&providers, &route(None, None))
+            .unwrap()
+            .is_none());
+        assert!(
+            resolve_computer_use_model(&providers, &route(Some(" "), Some("")))
+                .unwrap()
+                .is_none()
+        );
+        assert!(resolve_computer_use_model(&providers, &route(Some("desktop"), None)).is_err());
+        assert!(resolve_computer_use_model(&providers, &route(None, Some("vision"))).is_err());
+
+        let resolved =
+            resolve_computer_use_model(&providers, &route(Some("desktop"), Some("vision")))
+                .unwrap()
+                .unwrap();
+        assert_eq!(
+            (resolved.provider.as_str(), resolved.id.as_str()),
+            ("desktop", "vision")
+        );
+        assert!(
+            resolve_computer_use_model(&providers, &route(Some("desktop"), Some("unlisted")))
+                .is_err()
+        );
+        assert!(
+            resolve_computer_use_model(&providers, &route(Some("paused"), Some("vision"))).is_err()
+        );
+        assert!(
+            resolve_computer_use_model(&providers, &route(Some("removed"), Some("vision")))
+                .is_err()
+        );
+        let mut scoped = route(Some("desktop"), Some("vision"));
+        scoped.enabled_models = Some(vec!["chat/*".into()]);
+        assert!(resolve_computer_use_model(&providers, &scoped).is_err());
     }
 
     fn reasoning_model(levels: &[(&str, &str)]) -> ResolvedModel {

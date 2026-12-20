@@ -26,6 +26,7 @@ import type {
   SessionPurgeState,
   TerminalEvent,
   TodoItem,
+  ToolResultContentPart,
   UiPreferences,
   UserQuestion,
   UserQuestionReply,
@@ -52,6 +53,7 @@ interface MockProbe {
   scenario: string;
   theme: string;
   calls: string[];
+  approvalDecisions?: Array<{ approved: boolean; feedback?: string; observationId?: string }>;
   pluginConfigChanges?: unknown[];
   copiedImage?: string;
   activeRuns: number;
@@ -108,13 +110,21 @@ function mockStagedKey(value: string): string {
   }
   return (hash >>> 0).toString(16).padStart(8, "0");
 }
-const pendingApprovals = new Map<string, () => void>();
+type MockApprovalDecision = { approved: boolean; allowForSession: boolean; feedback?: string };
+type MockApprovalOutcome = MockApprovalDecision | "aborted";
+const pendingApprovals = new Map<string, {
+  sessionId: string;
+  observationId?: string;
+  resolve: (outcome: MockApprovalOutcome) => void;
+}>();
+const abortedMockSessions = new Set<string>();
 const pendingQuestions = new Map<string, {
   runId: string;
   requestId: string;
   respond: (reply: UserQuestionReply | "aborted") => void;
 }>();
 let runSeq = 0;
+let approvalSeq = 0;
 const mockRuns = new Map<string, {
   runId: string;
   items: QueuedInput[];
@@ -152,6 +162,16 @@ function emitMockQueue(sessionId: string, run: NonNullable<ReturnType<typeof moc
   });
 }
 
+function mockDeniedResult(toolName: string, feedback?: string) {
+  const note = feedback?.trim();
+  return {
+    text: note
+      ? `User denied \`${toolName}\` execution. Feedback: ${note}`
+      : `User denied \`${toolName}\` execution.`,
+    details: toolName.startsWith("computer_") ? { status: "denied" } : undefined,
+  };
+}
+
 function queuedEntry(item: QueuedInput): DisplayEntry {
   return {
     kind: "message", id: item.id, timestamp: new Date(item.createdAt).toISOString(),
@@ -177,9 +197,11 @@ async function streamReply(
    */
   announceInitial = true,
   onAutoCompaction?: () => AgentStreamEvent,
+  permissionMode: string = "confirm",
 ) {
   const out = channelSender(ch);
   const runId = `run-${++runSeq}`;
+  abortedMockSessions.delete(sessionId);
   const startedAt = performance.now();
   // When the run starts from an already persisted user message (retry/recovered),
   // that message is the only user entry; synthetic per-run twins must not survive.
@@ -200,6 +222,23 @@ async function streamReply(
   };
   const run = { runId, items: [] as QueuedInput[], emit };
   mockRuns.set(sessionId, run);
+  const requestApproval = async (
+    id: string,
+    name: string,
+    args: Record<string, unknown>,
+    extra: { windowLabel?: string; observationId?: string } = {},
+  ): Promise<MockApprovalOutcome> => {
+    const approvalId = `approval-${++approvalSeq}`;
+    emit({
+      type: "toolApprovalRequested", approvalId, toolCallId: id, toolName: name, arguments: args,
+      windowLabel: extra.windowLabel, observationId: extra.observationId,
+    });
+    const decision = await new Promise<MockApprovalOutcome>((resolve) => {
+      pendingApprovals.set(approvalId, { sessionId, observationId: extra.observationId, resolve });
+    });
+    emit({ type: "toolApprovalResolved", approvalId, approved: decision !== "aborted" && decision.approved });
+    return decision;
+  };
   const entryId = `live-${runSeq}`;
   const toolCallId = `live-call-${runSeq}`;
   const wantsApproval = /审批|approve|bash/i.test(text);
@@ -466,6 +505,275 @@ async function streamReply(
     probe.activeRuns--;
     return;
   }
+  const computerCommand = /^\/computer(?:\s|$)/u.exec(text);
+  const desktopTask = computerCommand ? text.slice(computerCommand[0].length).trim() : text;
+  if (desktopTask.startsWith("测试桌面")) {
+    type Step = {
+      name: "computer_windows" | "computer_observe" | "computer_inspect" | "computer_click" | "computer_scroll" | "computer_type" | "computer_drag" | "computer_key";
+      args: Record<string, unknown>;
+      content: ToolResultContentPart[];
+      details?: Record<string, unknown>;
+      observationId?: string;
+    };
+    const windowToken = "mock-window";
+    const windowLabel = "测试窗口 — fixture.exe (PID 123)";
+    const observationId = `observation-${runSeq}-1`;
+    const secondObservationId = `observation-${runSeq}-2`;
+    const windowsStep: Step = {
+      name: "computer_windows",
+      args: {},
+      content: [{ type: "text", text: JSON.stringify({
+        windows: [
+          { window: windowToken, title: "测试窗口", process: "fixture.exe", pid: 123, bounds: { x: 100, y: 80, width: 640, height: 480 } },
+          { window: "mock-notes", title: "记事本 — notes.txt", process: "notepad.exe", pid: 456, bounds: { x: 700, y: 120, width: 480, height: 360 } },
+        ],
+        truncated: false,
+        omittedWindows: 0,
+        note: "window is an opaque token bound to this window and process instance; re-list if the window closes or reopens. Computer coordinates refer to pixels of the latest computer_observe screenshot. Shell/tooltip windows, hidden/minimized windows and Windows Terminal are excluded.",
+      }) }],
+    };
+    const observeStep = (id: string, width: number, height: number, data: string, desktopChange?: "changed" | "unchanged"): Step => ({
+      name: "computer_observe",
+      args: { window: windowToken },
+      content: [
+        { type: "text", text: JSON.stringify({
+          window: windowToken, width, height,
+          bounds: { x: 100, y: 80, width: 640, height: 480 },
+          coordinateSpace: "screenshot",
+          note: "computer_click, computer_drag and computer_scroll coordinates are pixels in this screenshot, top-left (0, 0). Re-observe after the window moves, resizes or changes.",
+        }) },
+        { type: "image", data, mimeType: "image/png" },
+      ],
+      details: { observationId: id, windowLabel, ...(desktopChange && { desktopChange }) },
+    });
+    const clickStep = (x: number, y: number, id?: string): Step => ({
+      name: "computer_click",
+      args: { window: windowToken, x, y },
+      content: [{ type: "text", text: JSON.stringify({ window: windowToken, x, y, via: "PostMessage" }) }],
+      details: { windowLabel },
+      observationId: id,
+    });
+    const scrollStep = (x: number, y: number, delta: number, id: string): Step => ({
+      name: "computer_scroll",
+      args: { window: windowToken, x, y, delta },
+      content: [{ type: "text", text: JSON.stringify({ window: windowToken, x, y, delta, via: "PostMessage" }) }],
+      details: { windowLabel },
+      observationId: id,
+    });
+    const dragStep = (x: number, y: number, toX: number, toY: number, id?: string): Step => ({
+      name: "computer_drag",
+      args: { window: windowToken, x, y, toX, toY },
+      content: [{ type: "text", text: JSON.stringify({ window: windowToken, x, y, toX, toY, via: "PostMessage" }) }],
+      details: { windowLabel },
+      observationId: id,
+    });
+    const keyStep = (key: string): Step => ({
+      name: "computer_key",
+      args: { window: windowToken, key },
+      content: [{ type: "text", text: JSON.stringify({ window: windowToken, key: key.toLowerCase() }) }],
+      details: { windowLabel },
+    });
+    let steps: Step[];
+    if (desktopTask === "测试桌面输入审批") {
+      steps = [{
+        name: "computer_type",
+        args: { window: windowToken, text: "保存到草稿" },
+        content: [{ type: "text", text: JSON.stringify({ window: windowToken, typedChars: 5 }) }],
+        details: { windowLabel },
+      }];
+    } else if (desktopTask === "测试桌面控件表") {
+      const inspect = (data: Record<string, unknown>): Step => ({
+        name: "computer_inspect",
+        args: { window: windowToken },
+        content: [{ type: "text", text: JSON.stringify({ window: windowToken, ...data }) }],
+        details: { windowLabel },
+      });
+      const submit = { role: "button", name: "提交草稿", enabled: false };
+      const password = { role: "field", name: "密码框名称", secure: true };
+      steps = [
+        windowsStep,
+        inspect({
+          nodes: [submit, password],
+          controls: [
+            { ...submit, index: 0, path: [0], secure: false },
+            { ...password, index: 1, path: [1], enabled: true },
+          ],
+          truncated: true,
+        }),
+        inspect({ nodes: [{ role: "field", name: "旧记录输入框" }] }),
+      ];
+    } else if (desktopTask === "测试桌面截图加载失败") {
+      steps = [windowsStep, observeStep(observationId, 80, 48, "AQID"), clickStep(16, 12, observationId)];
+    } else if (desktopTask === "测试桌面截图尺寸不符") {
+      steps = [windowsStep, observeStep(observationId, 160, 96, LANDSCAPE_PNG), clickStep(16, 12, observationId)];
+    } else if (desktopTask === "测试桌面截图无图") {
+      steps = [windowsStep, clickStep(16, 12)];
+    } else if (desktopTask === "测试桌面截图标识错误") {
+      steps = [windowsStep, observeStep(observationId, 80, 48, LANDSCAPE_PNG), clickStep(16, 12, "observation-stale")];
+    } else if (desktopTask === "测试桌面切换审批") {
+      steps = [
+        windowsStep,
+        observeStep(observationId, 80, 48, LANDSCAPE_PNG),
+        clickStep(16, 12, observationId),
+        observeStep(secondObservationId, 48, 64, PORTRAIT_PNG),
+        clickStep(20, 10, secondObservationId),
+      ];
+    } else if (desktopTask === "测试桌面拖放审批") {
+      steps = [windowsStep, observeStep(observationId, 80, 48, LANDSCAPE_PNG), dragStep(16, 12, 79, 2, observationId)];
+    } else if (desktopTask === "测试桌面拖放同点") {
+      steps = [windowsStep, observeStep(observationId, 80, 48, LANDSCAPE_PNG), dragStep(16, 12, 16, 12, observationId)];
+    } else if (desktopTask === "测试桌面拖放越界") {
+      steps = [windowsStep, observeStep(observationId, 80, 48, LANDSCAPE_PNG), dragStep(16, 12, 80, 12, observationId)];
+    } else if (desktopTask === "测试桌面拖放过期") {
+      steps = [windowsStep, observeStep(observationId, 80, 48, LANDSCAPE_PNG), dragStep(16, 12, 60, 36, "observation-stale")];
+    } else if (desktopTask === "测试桌面拖放无图") {
+      steps = [windowsStep, dragStep(16, 12, 60, 36)];
+    } else if (desktopTask === "测试桌面按键审批") {
+      steps = [windowsStep, keyStep("ctrl+a"), keyStep("ctrl+z")];
+    } else if (desktopTask === "测试桌面按键无效") {
+      steps = [windowsStep, keyStep("ctrl+x")];
+    } else if (desktopTask === "测试桌面变化提示") {
+      steps = [
+        windowsStep,
+        observeStep(observationId, 80, 48, LANDSCAPE_PNG, "unchanged"),
+        observeStep(secondObservationId, 80, 48, LANDSCAPE_PNG, "changed"),
+      ];
+    } else {
+      steps = [
+        windowsStep,
+        observeStep(observationId, 80, 48, LANDSCAPE_PNG),
+        clickStep(16, 12, observationId),
+        scrollStep(60, 36, -3, observationId),
+      ];
+    }
+
+    let clock = Date.now();
+    const stamp = () => {
+      const timestamp = clock;
+      clock += 100;
+      return { timestamp, iso: new Date(timestamp).toISOString() };
+    };
+    const recorded: DisplayEntry[] = [];
+    const started = stamp();
+    const finish = (denied: boolean) => {
+      const finalTime = stamp();
+      const finalText = denied ? "桌面操作已停止。" : "桌面操作已完成。";
+      const finalId = `${entryId}-final`;
+      emit({ type: "messageStart", entryId: finalId, role: "assistant" });
+      emit({ type: "textDelta", contentIndex: 0, delta: finalText });
+      emit({ type: "messageEnd", entryId: finalId, stopReason: "stop", api: "anthropic-messages", provider: MOCK_PROVIDER, modelId: MOCK_MODEL });
+      persist([
+        { kind: "message", id: `${entryId}-user`, timestamp: started.iso, message: { role: "user", timestamp: started.timestamp, content: [{ type: "text", text }] } },
+        ...recorded,
+        { kind: "message", id: finalId, timestamp: finalTime.iso, message: {
+          role: "assistant", content: [{ type: "text", text: finalText }], timestamp: finalTime.timestamp,
+          stopReason: "stop", api: "anthropic-messages", provider: MOCK_PROVIDER, model: MOCK_MODEL,
+        } },
+      ]);
+      mockRuns.delete(sessionId);
+      emit({ type: "runFinished", sessionId, runId, status: "completed" });
+      out.end();
+      probe.activeRuns--;
+    };
+    const finishAborted = (tool?: { callId: string; entryId: string; name: string }) => {
+      if (tool) {
+        const resultTime = stamp();
+        const abortedText = "Tool execution aborted by user.";
+        emit({
+          type: "toolExecEnd", toolCallId: tool.callId, toolName: tool.name, isError: true, durationMs: 0,
+          result: { content: [{ type: "text", text: abortedText }], details: { aborted: true } },
+        });
+        recorded.push({
+          kind: "message", id: `${tool.entryId}-r`, timestamp: resultTime.iso,
+          message: {
+            role: "toolResult", toolCallId: tool.callId, toolName: tool.name,
+            content: [{ type: "text", text: abortedText }], isError: true, details: { aborted: true }, timestamp: resultTime.timestamp,
+          },
+        });
+      }
+      persist([
+        { kind: "message", id: `${entryId}-user`, timestamp: started.iso, message: { role: "user", timestamp: started.timestamp, content: [{ type: "text", text }] } },
+        ...recorded,
+      ]);
+      mockRuns.delete(sessionId);
+      emit({ type: "runFinished", sessionId, runId, status: "aborted" });
+      out.end();
+      probe.activeRuns--;
+    };
+
+    let denied = false;
+    for (let index = 0; index < steps.length; index++) {
+      if (abortedMockSessions.has(sessionId)) {
+        finishAborted();
+        return;
+      }
+      const step = steps[index];
+      const stepCallId = `${toolCallId}-${index + 1}`;
+      const stepEntryId = index === 0 ? entryId : `${entryId}-s${index}`;
+      const callTime = stamp();
+      if (index > 0) emit({ type: "messageStart", entryId: stepEntryId, role: "assistant" });
+      emit({ type: "toolCallStart", contentIndex: 0, toolCallId: stepCallId, toolName: step.name });
+      emit({ type: "toolCallReady", toolCallId: stepCallId, toolName: step.name, arguments: step.args });
+      emit({ type: "messageEnd", entryId: stepEntryId, stopReason: "toolUse", api: "anthropic-messages", provider: MOCK_PROVIDER, modelId: MOCK_MODEL });
+      recorded.push({
+        kind: "message", id: stepEntryId, timestamp: callTime.iso,
+        message: {
+          role: "assistant", content: [{ type: "toolCall", id: stepCallId, name: step.name, arguments: step.args }],
+          timestamp: callTime.timestamp, stopReason: "toolUse", api: "anthropic-messages", provider: MOCK_PROVIDER, model: MOCK_MODEL,
+        },
+      });
+      emit({ type: "toolExecStart", toolCallId: stepCallId, toolName: step.name });
+      if (permissionMode !== "full") {
+        const point = step.name === "computer_click" || step.name === "computer_scroll" || step.name === "computer_drag";
+        const decision = await requestApproval(stepCallId, step.name, step.args, {
+          windowLabel: step.name === "computer_windows" ? undefined : windowLabel,
+          observationId: point ? step.observationId : undefined,
+        });
+        if (decision === "aborted") {
+          finishAborted({ callId: stepCallId, entryId: stepEntryId, name: step.name });
+          return;
+        }
+        if (!decision.approved) {
+          denied = true;
+          const deniedResult = mockDeniedResult(step.name, decision.feedback);
+          const resultTime = stamp();
+          emit({
+            type: "toolExecEnd", toolCallId: stepCallId, toolName: step.name, isError: true, durationMs: 0,
+            result: { content: [{ type: "text", text: deniedResult.text }], details: deniedResult.details },
+          });
+          recorded.push({
+            kind: "message", id: `${stepEntryId}-r`, timestamp: resultTime.iso,
+            message: {
+              role: "toolResult", toolCallId: stepCallId, toolName: step.name,
+              content: [{ type: "text", text: deniedResult.text }], isError: true,
+              ...(deniedResult.details && { details: deniedResult.details }), timestamp: resultTime.timestamp,
+            },
+          });
+          break;
+        }
+      }
+      await sleep(80);
+      if (abortedMockSessions.has(sessionId)) {
+        finishAborted({ callId: stepCallId, entryId: stepEntryId, name: step.name });
+        return;
+      }
+      const resultTime = stamp();
+      emit({
+        type: "toolExecEnd", toolCallId: stepCallId, toolName: step.name, isError: false, durationMs: 80,
+        result: { content: step.content, details: step.details },
+      });
+      recorded.push({
+        kind: "message", id: `${stepEntryId}-r`, timestamp: resultTime.iso,
+        message: {
+          role: "toolResult", toolCallId: stepCallId, toolName: step.name,
+          content: step.content, isError: false, ...(step.details && { details: step.details }), timestamp: resultTime.timestamp,
+        },
+      });
+      if (step.name === "computer_observe") await sleep(60);
+    }
+    finish(denied);
+    return;
+  }
   emit({ type: "thinkingStart", contentIndex: 0 });
   // Long enough to observe the live block expanded in place, then auto-collapse when done.
   // `长思考` makes the block exceed its 260px scroll cap, so nested-scroll regressions can be reproduced.
@@ -496,23 +804,47 @@ async function streamReply(
     emit({ type: "textDelta", contentIndex: 1, delta: reply.slice(i, i + 6) });
   }
 
-  const desktop = text === "测试桌面输入审批";
-  const toolName = desktop ? "computer_type" : wantsApproval ? "bash" : "read";
-  const args = desktop
-    ? { window: "mock-window", text: "保存到草稿" }
-    : wantsApproval ? { command: "pnpm test" } : { path: showImage ? "live.png" : "src/lib/format.ts" };
+  const toolName = wantsApproval ? "bash" : "read";
+  const args = wantsApproval ? { command: "pnpm test" } : { path: showImage ? "live.png" : "src/lib/format.ts" };
   emit({ type: "toolCallStart", contentIndex: 2, toolCallId, toolName });
   emit({ type: "toolCallReady", toolCallId, toolName, arguments: args });
   emit({ type: "messageEnd", entryId, stopReason: "toolUse", api: "anthropic-messages", provider: MOCK_PROVIDER, modelId: MOCK_MODEL });
 
-  if (wantsApproval) {
-    const approvalId = `approval-${runSeq}`;
-    emit({
-      type: "toolApprovalRequested", approvalId, toolCallId, toolName, arguments: args,
-      windowLabel: desktop ? "测试窗口 — fixture.exe (PID 123)" : undefined,
-    });
-    await new Promise<void>((resolve) => pendingApprovals.set(approvalId, resolve));
-    emit({ type: "toolApprovalResolved", approvalId, approved: true });
+  if (wantsApproval && permissionMode !== "full") {
+    const decision = await requestApproval(toolCallId, toolName, args);
+    if (decision === "aborted") {
+      mockRuns.delete(sessionId);
+      emit({ type: "runFinished", sessionId, runId, status: "aborted" });
+      out.end();
+      probe.activeRuns--;
+      return;
+    }
+    if (!decision.approved) {
+      const deniedResult = mockDeniedResult(toolName, decision.feedback);
+      const timestamp = Date.now();
+      const isoTime = new Date(timestamp).toISOString();
+      emit({ type: "toolExecStart", toolCallId, toolName });
+      emit({
+        type: "toolExecEnd", toolCallId, toolName, isError: true, durationMs: 0,
+        result: { content: [{ type: "text", text: deniedResult.text }], details: deniedResult.details },
+      });
+      persist([
+        { kind: "message", id: `${entryId}-user`, timestamp: isoTime, message: { role: "user", timestamp, content: [{ type: "text", text }] } },
+        { kind: "message", id: entryId, timestamp: isoTime, message: {
+          role: "assistant", content: [{ type: "text", text: reply }, { type: "toolCall", id: toolCallId, name: toolName, arguments: args }],
+          timestamp, stopReason: "toolUse", api: "anthropic-messages", provider: MOCK_PROVIDER, model: MOCK_MODEL,
+        } },
+        { kind: "message", id: `${entryId}-result`, timestamp: isoTime, message: {
+          role: "toolResult", toolCallId, toolName, content: [{ type: "text", text: deniedResult.text }], isError: true,
+          ...(deniedResult.details && { details: deniedResult.details }), timestamp,
+        } },
+      ]);
+      mockRuns.delete(sessionId);
+      emit({ type: "runFinished", sessionId, runId, status: "completed" });
+      out.end();
+      probe.activeRuns--;
+      return;
+    }
   }
 
   emit({ type: "toolExecStart", toolCallId, toolName });
@@ -1203,6 +1535,34 @@ export function installMockIpc() {
   });
 
   let mockConfig = buildConfig(theme);
+  const mockParams = new URLSearchParams(window.location.search);
+  if (mockParams.has("computerUseModels")) {
+    const mockProvider = mockConfig.resolvedProviders[0];
+    const providerConfig = mockConfig.modelsConfig.providers[mockProvider.id];
+    const baseModel = mockProvider.models[0];
+    providerConfig.models[0].input = ["text", "image"];
+    mockProvider.models.push({
+      ...baseModel,
+      id: "mock-text",
+      name: "Mock Text",
+      reasoning: false,
+      supportsImage: false,
+    });
+    providerConfig.models.push({
+      id: "mock-text",
+      name: "Mock Text",
+      reasoning: false,
+      input: ["text"],
+    });
+  }
+  if (mockParams.has("computerUseStale")) {
+    const staleRoute = { modelProvider: "mock", modelId: "removed-model" };
+    mockConfig = {
+      ...mockConfig,
+      globalSettings: { ...mockConfig.globalSettings, computerUse: staleRoute },
+      effectiveSettings: { ...mockConfig.effectiveSettings, computerUse: staleRoute },
+    };
+  }
   try {
     const raw = localStorage.getItem("pragent-mock-ui-prefs");
     const saved = raw ? (JSON.parse(raw) as Partial<UiPreferences>) : null;
@@ -1346,6 +1706,7 @@ export function installMockIpc() {
                   baseUrl: prov.baseUrl ?? prevModel?.baseUrl ?? "",
                   reasoning: m.reasoning ?? prevModel?.reasoning ?? false,
                   supportsImage: m.input ? m.input.includes("image") : (prevModel?.supportsImage ?? false),
+                  desktopProfile: m.input?.includes("image") ? m.desktopProfile : undefined,
                   contextWindow: m.contextWindow ?? prevModel?.contextWindow ?? 128_000,
                   maxTokens: m.maxTokens ?? prevModel?.maxTokens ?? 16_384,
                   headers: m.headers ?? prevModel?.headers ?? {},
@@ -2441,6 +2802,7 @@ export function installMockIpc() {
             // The optimistic bubble already shows this prompt.
             false,
             promptText === "测试自动压缩上下文" ? () => compactSession(p.sessionId, "自动压缩摘要") : undefined,
+            mockConfig.effectiveSettings.permissionMode,
           );
           return { runId: mockRuns.get(p.sessionId)?.runId, queued: false };
         }
@@ -2452,7 +2814,7 @@ export function installMockIpc() {
           const [item] = items.splice(index, 1);
           void streamReply(p.sessionId, item.text, p.onEvent as ChannelRef, (entries) => {
             appendHistory(p.sessionId, entries);
-          }, queuedEntry(item));
+          }, queuedEntry(item), true, undefined, mockConfig.effectiveSettings.permissionMode);
           return { runId: mockRuns.get(p.sessionId)?.runId, queued: false };
         }
         case "agent_retry": {
@@ -2482,7 +2844,9 @@ export function installMockIpc() {
             },
             existing,
             // The retried message is already in the transcript.
-            false
+            false,
+            undefined,
+            mockConfig.effectiveSettings.permissionMode
           );
           return { runId: mockRuns.get(p.sessionId)?.runId, queued: false };
         }
@@ -2503,10 +2867,26 @@ export function installMockIpc() {
           if (run) emitMockQueue(p.sessionId, run);
           return removed;
         }
-        case "agent_resolve_tool_approval":
-          pendingApprovals.get(p.approvalId)?.();
+        case "agent_resolve_tool_approval": {
+          const pending = pendingApprovals.get(p.approvalId);
+          if (!pending) return null;
+          if (p.approved && pending.observationId !== p.observationId) {
+            throw new Error("Desktop screenshot does not match the approval request.");
+          }
           pendingApprovals.delete(p.approvalId);
+          const decision: MockApprovalDecision = {
+            approved: Boolean(p.approved),
+            allowForSession: Boolean(p.allowForSession),
+            feedback: typeof p.feedback === "string" ? p.feedback : undefined,
+          };
+          (probe.approvalDecisions ??= []).push({
+            approved: decision.approved,
+            feedback: decision.feedback,
+            observationId: typeof p.observationId === "string" ? p.observationId : undefined,
+          });
+          pending.resolve(decision);
           return null;
+        }
         case "agent_resolve_user_question": {
           const question = pendingQuestions.get(p.sessionId);
           if (!question || question.runId !== p.runId || question.requestId !== p.requestId) {
@@ -2528,6 +2908,12 @@ export function installMockIpc() {
             }
           }
           mockInlineAborts.add(String(p.sessionId));
+          abortedMockSessions.add(String(p.sessionId));
+          for (const [approvalId, pending] of pendingApprovals) {
+            if (pending.sessionId !== String(p.sessionId)) continue;
+            pendingApprovals.delete(approvalId);
+            pending.resolve("aborted");
+          }
           pendingQuestions.get(p.sessionId)?.respond("aborted");
           pendingQuestions.delete(p.sessionId);
           return null;

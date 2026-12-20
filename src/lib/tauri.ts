@@ -206,7 +206,8 @@ export const api = {
     approvalId: string,
     approved: boolean,
     allowForSession = false,
-    feedback?: string
+    feedback?: string,
+    observationId?: string
   ): Promise<void> {
     return invoke("agent_resolve_tool_approval", {
       sessionId,
@@ -214,6 +215,7 @@ export const api = {
       approved,
       allowForSession,
       feedback,
+      observationId,
     });
   },
 

@@ -9,9 +9,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::error::{AppError, AppResult};
 use crate::llm::{
-    apply_inclusive_prompt_usage_partial, fail_unless_stream, is_retryable_stream_error,
-    sanitize_error_body, AgentMessage, AssistantContentPart, LlmProvider, LlmRequest,
-    LlmStreamEvent, StopReason, TokenUsage, ToolResultContentPart, UserContentPart,
+    apply_inclusive_prompt_usage_partial, fail_unless_stream, is_retryable_status,
+    is_retryable_stream_error, parse_retry_after_ms, sanitize_error_body, AgentMessage,
+    AssistantContentPart, LlmProvider, LlmRequest, LlmStreamEvent, StopReason, TokenUsage,
+    ToolResultContentPart, UserContentPart,
 };
 
 pub struct OpenAiChatProvider {
@@ -47,25 +48,57 @@ impl LlmProvider for OpenAiChatProvider {
             "{}/chat/completions",
             req.model.base_url.trim_end_matches('/')
         );
-        let body = build_openai_chat_body(&req);
+        let mut body = build_openai_chat_body(&req);
+        // OpenRouter 的强制推理模型会以 400 拒绝 reasoning.enabled=false；
+        // 仅在尚未产生任何输出时按 Freefall 规则重试一次最低档位。
+        let can_retry_mandatory_reasoning = req.desktop_task && is_openrouter_endpoint(&req);
+        let mut mandatory_reasoning_retried = false;
+        let response = loop {
+            if cancel.is_cancelled() {
+                return Err(AppError::Aborted);
+            }
+            let mut builder = self
+                .client
+                .post(&endpoint)
+                .header("content-type", "application/json");
+            if !api_key.is_empty() && req.model.auth_header != Some(false) {
+                builder = builder.header("authorization", format!("Bearer {api_key}"));
+            }
+            for (k, v) in &req.model.headers {
+                builder = builder.header(k, v);
+            }
+            for (k, v) in &req.extra_headers {
+                builder = builder.header(k, v);
+            }
 
-        let mut builder = self
-            .client
-            .post(&endpoint)
-            .header("content-type", "application/json");
-        if !api_key.is_empty() && req.model.auth_header != Some(false) {
-            builder = builder.header("authorization", format!("Bearer {api_key}"));
-        }
-        for (k, v) in &req.model.headers {
-            builder = builder.header(k, v);
-        }
-        for (k, v) in &req.extra_headers {
-            builder = builder.header(k, v);
-        }
-
-        let response = tokio::select! {
-            _ = cancel.cancelled() => return Err(AppError::Aborted),
-            res = builder.json(&body).send() => res.map_err(|e| AppError::Http(e.without_url()))?,
+            let response = tokio::select! {
+                _ = cancel.cancelled() => return Err(AppError::Aborted),
+                res = builder.json(&body).send() => res.map_err(|e| AppError::Http(e.without_url()))?,
+            };
+            if can_retry_mandatory_reasoning
+                && !mandatory_reasoning_retried
+                && response.status().as_u16() == 400
+                && body.pointer("/reasoning/enabled") == Some(&Value::Bool(false))
+            {
+                let retry_after = parse_retry_after_ms(response.headers());
+                let err_text = tokio::select! {
+                    _ = cancel.cancelled() => return Err(AppError::Aborted),
+                    text = response.text() => sanitize_error_body(&text.unwrap_or_default()),
+                };
+                if is_mandatory_reasoning_rejection(&req, 400, &err_text) {
+                    mandatory_reasoning_retried = true;
+                    apply_openrouter_mandatory_reasoning(&mut body, &req);
+                    continue;
+                }
+                let _ = tx.send(LlmStreamEvent::HttpError {
+                    message: format!("OpenAI-Compat HTTP 400: {err_text}"),
+                    retryable: is_retryable_status(400),
+                    retry_after_ms: retry_after,
+                    status: 400,
+                });
+                return Ok(());
+            }
+            break response;
         };
 
         let Some(response) = fail_unless_stream(&tx, "OpenAI-Compat", response).await else {
@@ -806,11 +839,18 @@ pub fn build_openai_chat_body(req: &LlmRequest) -> Value {
     let allow_reasoning_effort = compat
         .and_then(|c| c.supports_reasoning_effort)
         .unwrap_or(!is_deepseek);
-    if allow_reasoning_effort {
-        if let Some(effort) = req.model.resolve_reasoning_effort(req.thinking_level) {
-            if let Some(obj) = body.as_object_mut() {
-                obj.insert("reasoning_effort".to_string(), json!(effort));
-            }
+    if req.desktop_task && is_deepseek {
+        body["thinking"] = json!({ "type": "disabled" });
+    } else if req.desktop_task && is_ollama_endpoint(req) {
+        if allow_reasoning_effort {
+            body["reasoning_effort"] = json!("none");
+        }
+    } else if req.desktop_task && is_openrouter_endpoint(req) {
+        // 默认关闭推理；强制推理模型由 stream() 在收到 400 后按严格条件重试 low。
+        body["reasoning"] = json!({ "enabled": false });
+    } else if allow_reasoning_effort {
+        if let Some(effort) = req.reasoning_effort() {
+            body["reasoning_effort"] = json!(effort);
         }
     }
 
@@ -825,6 +865,55 @@ pub fn build_openai_chat_body(req: &LlmRequest) -> Value {
     }
 
     body
+}
+
+fn is_ollama_endpoint(req: &LlmRequest) -> bool {
+    if req.model.provider.eq_ignore_ascii_case("ollama") {
+        return true;
+    }
+    let Ok(url) = reqwest::Url::parse(req.model.base_url.trim()) else {
+        return false;
+    };
+    let host = url.host_str().unwrap_or("");
+    url.port() == Some(11434)
+        && matches!(
+            host.trim_matches(['[', ']']),
+            "localhost" | "127.0.0.1" | "::1"
+        )
+}
+
+fn is_openrouter_endpoint(req: &LlmRequest) -> bool {
+    if req.model.provider.eq_ignore_ascii_case("openrouter") {
+        return true;
+    }
+    match reqwest::Url::parse(req.model.base_url.trim()) {
+        Ok(url) => url
+            .host_str()
+            .is_some_and(|host| host.eq_ignore_ascii_case("openrouter.ai")),
+        Err(_) => false,
+    }
+}
+
+fn is_mandatory_reasoning_rejection(req: &LlmRequest, status: u16, message: &str) -> bool {
+    req.desktop_task
+        && status == 400
+        && message
+            .to_ascii_lowercase()
+            .contains("reasoning is mandatory")
+}
+
+fn apply_openrouter_mandatory_reasoning(body: &mut Value, req: &LlmRequest) {
+    const REASONING_HEADROOM: u64 = 2048;
+    body["reasoning"] = json!({ "effort": "low", "exclude": true });
+    let key = if body.get("max_completion_tokens").is_some() {
+        "max_completion_tokens"
+    } else {
+        "max_tokens"
+    };
+    if let Some(current) = body.get(key).and_then(Value::as_u64) {
+        let cap = u64::from(req.model.max_tokens).max(current);
+        body[key] = json!(current.saturating_add(REASONING_HEADROOM).min(cap));
+    }
 }
 
 #[cfg(test)]
@@ -883,6 +972,183 @@ mod tool_pos_tests {
             resolve_tool_pos(None, "", "", None, &mut last, &mut keys, &mut next),
             one
         );
+    }
+}
+
+#[cfg(test)]
+mod desktop_request_tests {
+    use super::{
+        apply_openrouter_mandatory_reasoning, build_openai_chat_body,
+        is_mandatory_reasoning_rejection,
+    };
+    use crate::config::models::OpenAiCompat;
+    use crate::config::settings::ThinkingLevel;
+    use crate::llm::test_support::request;
+    use serde_json::json;
+
+    #[test]
+    fn desktop_routes_use_supported_lowest_latency_params() {
+        let levels = [("low", "low"), ("medium", "medium"), ("high", "high")];
+
+        // DeepSeek 关闭 thinking，且不发送 reasoning_effort；普通聊天保持原判断。
+        let mut ds = request(
+            "deepseek",
+            "https://api.deepseek.com/v1",
+            "deepseek-v4.1-flash",
+            true,
+            &levels,
+        );
+        ds.desktop_task = true;
+        ds.thinking_level = ThinkingLevel::High;
+        let body = build_openai_chat_body(&ds);
+        assert_eq!(body["thinking"], json!({ "type": "disabled" }));
+        assert!(body.get("reasoning_effort").is_none());
+        ds.desktop_task = false;
+        let body = build_openai_chat_body(&ds);
+        assert!(body.get("thinking").is_none());
+        assert!(body.get("reasoning_effort").is_none());
+
+        // Ollama（provider 名或本机 11434 端口）只发受支持的 reasoning_effort=none。
+        for (provider, url) in [
+            ("ollama", "http://localhost:11434/v1"),
+            ("local", "http://127.0.0.1:11434/v1"),
+        ] {
+            let mut req = request(provider, url, "qwen3:8b", true, &levels);
+            req.desktop_task = true;
+            let body = build_openai_chat_body(&req);
+            assert_eq!(body["reasoning_effort"], json!("none"), "{url}");
+            assert!(body.get("think").is_none(), "{url}");
+            req.model.compat = Some(OpenAiCompat {
+                supports_reasoning_effort: Some(false),
+                ..Default::default()
+            });
+            assert!(
+                build_openai_chat_body(&req)
+                    .get("reasoning_effort")
+                    .is_none(),
+                "{url}"
+            );
+        }
+        for (provider, url) in [
+            ("local", "http://example.invalid:11434/v1"),
+            ("local", "http://example.invalid/localhost:11434/v1"),
+            ("local", "http://localhost:11435/v1"),
+        ] {
+            let mut remote = request(provider, url, "m", true, &levels);
+            remote.desktop_task = true;
+            assert_eq!(
+                build_openai_chat_body(&remote)["reasoning_effort"],
+                json!("low"),
+                "{url}"
+            );
+        }
+        let mut path_only = request(
+            "custom",
+            "https://example.invalid/openrouter.ai/v1",
+            "openai/gpt-5",
+            true,
+            &levels,
+        );
+        path_only.desktop_task = true;
+        let body = build_openai_chat_body(&path_only);
+        assert!(body.get("reasoning").is_none());
+        assert_eq!(body["reasoning_effort"], json!("low"));
+
+        // OpenRouter 默认关闭推理，不因模型可推理就抬到 low。
+        let mut or = request(
+            "custom",
+            "https://openrouter.ai/api/v1",
+            "openai/gpt-5",
+            true,
+            &levels,
+        );
+        or.desktop_task = true;
+        let body = build_openai_chat_body(&or);
+        assert_eq!(body["reasoning"], json!({ "enabled": false }));
+        assert!(body.get("reasoning_effort").is_none());
+        or.desktop_task = false;
+        or.thinking_level = ThinkingLevel::High;
+        let body = build_openai_chat_body(&or);
+        assert!(body.get("reasoning").is_none());
+        assert_eq!(body["reasoning_effort"], json!("high"));
+
+        // 通用 OpenAI 兼容：取最低档，兼容开关为 false 时不传，未知模型不传。
+        let mut oai = request(
+            "openai",
+            "https://api.openai.com/v1",
+            "gpt-5",
+            true,
+            &levels,
+        );
+        oai.desktop_task = true;
+        assert_eq!(
+            build_openai_chat_body(&oai)["reasoning_effort"],
+            json!("low")
+        );
+        oai.model.compat = Some(OpenAiCompat {
+            supports_reasoning_effort: Some(false),
+            ..Default::default()
+        });
+        assert!(build_openai_chat_body(&oai)
+            .get("reasoning_effort")
+            .is_none());
+        oai.model.compat = None;
+        oai.desktop_task = false;
+        oai.thinking_level = ThinkingLevel::High;
+        assert_eq!(
+            build_openai_chat_body(&oai)["reasoning_effort"],
+            json!("high")
+        );
+        let mut unknown = request("custom", "https://example.invalid/v1", "m", true, &[]);
+        unknown.desktop_task = true;
+        assert!(build_openai_chat_body(&unknown)
+            .get("reasoning_effort")
+            .is_none());
+    }
+
+    #[test]
+    fn openrouter_mandatory_retry_is_strictly_scoped() {
+        let mut req = request(
+            "openrouter",
+            "https://openrouter.ai/api/v1",
+            "google/gemini-4-carbon",
+            true,
+            &[("low", "low")],
+        );
+        req.desktop_task = true;
+        req.max_tokens_override = Some(1000);
+        assert!(is_mandatory_reasoning_rejection(
+            &req,
+            400,
+            r#"{"error":{"message":"Reasoning is mandatory"}}"#
+        ));
+        assert!(!is_mandatory_reasoning_rejection(
+            &req,
+            400,
+            "invalid tool schema"
+        ));
+        assert!(!is_mandatory_reasoning_rejection(
+            &req,
+            500,
+            "reasoning is mandatory"
+        ));
+        req.desktop_task = false;
+        assert!(!is_mandatory_reasoning_rejection(
+            &req,
+            400,
+            "reasoning is mandatory"
+        ));
+        req.desktop_task = true;
+
+        let mut body = build_openai_chat_body(&req);
+        assert_eq!(body["reasoning"], json!({ "enabled": false }));
+        assert_eq!(body["max_tokens"], json!(1000));
+        apply_openrouter_mandatory_reasoning(&mut body, &req);
+        assert_eq!(
+            body["reasoning"],
+            json!({ "effort": "low", "exclude": true })
+        );
+        assert_eq!(body["max_tokens"], json!(3048));
     }
 }
 
@@ -996,6 +1262,7 @@ mod reasoning_tests {
                 reasoning: false,
                 reasoning_levels: Vec::new(),
                 supports_image: true,
+                desktop_profile: Default::default(),
                 context_window: 128_000,
                 max_tokens: 4096,
                 compaction_keep_recent_tokens: None,
@@ -1070,6 +1337,7 @@ mod reasoning_tests {
             tools: Vec::new(),
             thinking_level: ThinkingLevel::Off,
             thinking_budgets: ThinkingBudgets::default(),
+            desktop_task: false,
             max_tokens_override: None,
             extra_headers: HashMap::new(),
             session_id: None,
