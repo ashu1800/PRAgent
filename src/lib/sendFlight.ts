@@ -55,12 +55,11 @@ interface FlightRibbon {
 
 interface ActiveFlight {
   target: HTMLElement;
-  source: FlightSourceSnapshot;
   /** Created after the two warm-up frames; before that the launch can still be retried. */
   ghost: HTMLDivElement | null;
   ribbon: FlightRibbon | null;
-  frame1: number;
-  frame2: number;
+  /** 预备帧和飞行帧串行执行，取消时只需撤销下一帧。 */
+  frame: number;
   fade: Animation | null;
   crossfadeTimer: number;
 }
@@ -73,22 +72,13 @@ let ribbonSequence = 0;
 const SVG_NS = "http://www.w3.org/2000/svg";
 const LANDING_RING_MS = 360;
 
-function rectOf(el: Element): FlightRect {
-  const rect = el.getBoundingClientRect();
-  return {
-    left: rect.left,
-    top: rect.top,
-    width: rect.width,
-    height: rect.height,
-  };
-}
-
-function appendSheen(ghost: HTMLDivElement): void {
+function appendSheen(ghost: HTMLDivElement, aurora: boolean): void {
   const sheen = document.createElement("span");
   sheen.setAttribute("aria-hidden", "true");
   sheen.setAttribute("data-send-flight-sheen", "true");
-  sheen.style.cssText =
-    "position:absolute;inset:0;overflow:hidden;border-radius:inherit;pointer-events:none;";
+  sheen.style.cssText = "position:absolute;inset:0;border-radius:inherit;pointer-events:none;";
+  // 极光由飞行卡片统一裁切，避免倾斜扫光再合成一层相同的圆角。
+  if (!aurora) sheen.style.overflow = "hidden";
   const band = document.createElement("span");
   band.style.cssText =
     "position:absolute;top:-30%;bottom:-30%;left:0;width:34%;background:linear-gradient(105deg, transparent, color-mix(in srgb, var(--ui-accent) 18%, rgba(255, 255, 255, 0.9)) 46%, transparent);opacity:0;transform:translateX(-180%) skewX(-18deg);";
@@ -105,7 +95,7 @@ function appendSheen(ghost: HTMLDivElement): void {
   );
 }
 
-function createRibbon(startX: number, startY: number, endX: number, endY: number): FlightRibbon {
+function createRibbon(startX: number, startY: number, aurora: boolean): FlightRibbon {
   const svg = document.createElementNS(SVG_NS, "svg");
   svg.setAttribute("aria-hidden", "true");
   svg.setAttribute("data-send-flight-ribbon", "true");
@@ -119,8 +109,6 @@ function createRibbon(startX: number, startY: number, endX: number, endY: number
   gradient.setAttribute("gradientUnits", "userSpaceOnUse");
   gradient.setAttribute("x1", String(startX));
   gradient.setAttribute("y1", String(startY));
-  gradient.setAttribute("x2", String(endX));
-  gradient.setAttribute("y2", String(endY));
   (
     [
       ["0", "0.08"],
@@ -130,7 +118,7 @@ function createRibbon(startX: number, startY: number, endX: number, endY: number
   ).forEach(([offset, opacity]) => {
     const stop = document.createElementNS(SVG_NS, "stop");
     stop.setAttribute("offset", offset);
-    stop.setAttribute("stop-color", "currentColor");
+    stop.setAttribute("stop-color", aurora ? "white" : "currentColor");
     stop.setAttribute("stop-opacity", opacity);
     gradient.appendChild(stop);
   });
@@ -145,12 +133,25 @@ function createRibbon(startX: number, startY: number, endX: number, endY: number
     path.setAttribute("stroke-linecap", "round");
     path.setAttribute("stroke-opacity", opacity);
     path.setAttribute("pathLength", "1");
-    path.setAttribute("stroke-dasharray", "0 2");
-    path.setAttribute("stroke-dashoffset", "0");
     return path;
   };
   const glow = makePath("currentColor", "8", "0.16");
-  const main = makePath(`url(#${gradientId})`, "1.6", "1");
+  const paint = `url(#${gradientId})`;
+  const main = makePath(aurora ? "currentColor" : paint, "1.6", "1");
+  if (aurora) {
+    // 极光用原渐变控制实色细线的透明度，避免 WebView2 首次栅格化渐变曲线时卡顿。
+    const mask = document.createElementNS(SVG_NS, "mask");
+    mask.id = `${gradientId}-mask`;
+    mask.setAttribute("maskUnits", "userSpaceOnUse");
+    mask.setAttribute("mask-type", "alpha");
+    const rect = document.createElementNS(SVG_NS, "rect");
+    rect.setAttribute("width", "100%");
+    rect.setAttribute("height", "100%");
+    rect.setAttribute("fill", paint);
+    mask.appendChild(rect);
+    defs.appendChild(mask);
+    main.setAttribute("mask", `url(#${mask.id})`);
+  }
   svg.appendChild(glow);
   svg.appendChild(main);
   document.body.appendChild(svg);
@@ -168,16 +169,14 @@ function updateRibbon(
   opacity: number
 ): void {
   const d = `M ${startX} ${startY} Q ${control.x} ${control.y} ${end.left} ${end.top}`;
-  ribbon.glow.setAttribute("d", d);
-  ribbon.main.setAttribute("d", d);
-  ribbon.gradient.setAttribute("x1", String(startX));
-  ribbon.gradient.setAttribute("y1", String(startY));
+  // 起点固定，只有终点随滚动中的气泡移动。
   ribbon.gradient.setAttribute("x2", String(end.left));
   ribbon.gradient.setAttribute("y2", String(end.top));
   const length = Math.max(0, head - tail);
   const dash = `${length.toFixed(4)} 2`;
   const offset = (-tail).toFixed(4);
   for (const path of [ribbon.glow, ribbon.main]) {
+    path.setAttribute("d", d);
     path.setAttribute("stroke-dasharray", dash);
     path.setAttribute("stroke-dashoffset", offset);
   }
@@ -209,17 +208,6 @@ function spawnLandingEffects(rect: FlightRect, targetEl: HTMLElement): void {
   );
 }
 
-function clearPendingFlightLock(untilMs = 0): void {
-  flightLockUntil = Math.max(flightLockUntil, performance.now() + untilMs);
-}
-
-function cancelScheduledFrames(flight: ActiveFlight): void {
-  if (flight.frame1) window.cancelAnimationFrame(flight.frame1);
-  if (flight.frame2) window.cancelAnimationFrame(flight.frame2);
-  flight.frame1 = 0;
-  flight.frame2 = 0;
-}
-
 /** Ends the flight, leaving the real bubble visible right where the card disappeared. */
 function finishFlight(flight: ActiveFlight, holdLock = true): void {
   if (flight.fade) flight.fade.cancel();
@@ -231,12 +219,12 @@ function finishFlight(flight: ActiveFlight, holdLock = true): void {
   flight.ghost = null;
   flight.target.style.removeProperty("opacity");
   flight.target.classList.remove("dsh-bubble-enter-grow");
-  cancelScheduledFrames(flight);
+  window.cancelAnimationFrame(flight.frame);
   if (activeFlight === flight) activeFlight = null;
   if (holdLock) {
     // Hold the scroll-slide guard until the first frame after reveal, so the growth
     // animation cannot start mid-flight and fight the landing.
-    clearPendingFlightLock(60);
+    flightLockUntil = Math.max(flightLockUntil, performance.now() + 60);
   }
 }
 
@@ -257,7 +245,7 @@ export function captureSendFlightSource(text: string): void {
     pendingFlight = null;
     return;
   }
-  const rect = rectOf(input);
+  const rect = input.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) {
     pendingFlight = null;
     return;
@@ -301,11 +289,9 @@ export function launchSendFlight(targetEl: HTMLElement | null): (() => void) | v
   pendingFlight = null;
   const flight: ActiveFlight = {
     target: targetEl,
-    source,
     ghost: null,
     ribbon: null,
-    frame1: 0,
-    frame2: 0,
+    frame: 0,
     fade: null,
     crossfadeTimer: 0,
   };
@@ -314,16 +300,14 @@ export function launchSendFlight(targetEl: HTMLElement | null): (() => void) | v
   // Hide the real bubble immediately so it cannot flash at the destination while we wait.
   targetEl.style.opacity = "0";
 
-  flight.frame1 = window.requestAnimationFrame(() => {
-    flight.frame1 = 0;
-    flight.frame2 = window.requestAnimationFrame(() => {
-      flight.frame2 = 0;
+  flight.frame = window.requestAnimationFrame(() => {
+    flight.frame = window.requestAnimationFrame(() => {
       if (activeFlight !== flight) return;
       if (!targetEl.isConnected) {
         finishFlight(flight);
         return;
       }
-      const target = rectOf(targetEl);
+      const target = targetEl.getBoundingClientRect();
       if (target.width <= 0 || target.height <= 0) {
         finishFlight(flight);
         return;
@@ -362,11 +346,12 @@ export function launchSendFlight(targetEl: HTMLElement | null): (() => void) | v
       ghost.style.willChange = "transform, opacity";
       ghost.style.contain = "layout paint style";
       ghost.style.backfaceVisibility = "hidden";
-      appendSheen(ghost);
+      const aurora = document.documentElement.dataset.palette === "aurora";
+      appendSheen(ghost, aurora);
       document.body.appendChild(ghost);
       flight.ghost = ghost;
 
-      const ribbon = createRibbon(geometry.startLeft, geometry.startTop, target.left, target.top);
+      const ribbon = createRibbon(geometry.startLeft, geometry.startTop, aurora);
       flight.ribbon = ribbon;
 
       // Drive the card and guide ribbon from rAF instead of one WAAPI keyframe run: the
@@ -392,7 +377,7 @@ export function launchSendFlight(targetEl: HTMLElement | null): (() => void) | v
         }
         const raw = Math.min(1, (now - startedAt) / SEND_FLIGHT_DURATION_MS);
         const eased = easeOutCubic(raw);
-        const live = rectOf(targetEl);
+        const live = targetEl.getBoundingClientRect();
         const control = computeSendFlightControlPoint(
           geometry.startLeft,
           geometry.startTop,
@@ -423,15 +408,13 @@ export function launchSendFlight(targetEl: HTMLElement | null): (() => void) | v
         updateRibbon(ribbon, geometry.startLeft, geometry.startTop, control, live, head, tail, ribbonOpacity);
 
         if (raw < 1) {
-          flight.frame2 = window.requestAnimationFrame(frame);
+          flight.frame = window.requestAnimationFrame(frame);
           return;
         }
-        flight.frame2 = 0;
-        const landedRect = rectOf(targetEl);
         finishFlight(flight);
-        spawnLandingEffects(landedRect, targetEl);
+        spawnLandingEffects(live, targetEl);
       };
-      flight.frame2 = window.requestAnimationFrame(frame);
+      flight.frame = window.requestAnimationFrame(frame);
 
       // Start revealing the real bubble before the card lands: the card covers it exactly,
       // so the fade is invisible, but the bubble is already painted when the card leaves.
@@ -450,10 +433,7 @@ export function launchSendFlight(targetEl: HTMLElement | null): (() => void) | v
   return () => {
     // Airborne: let it land. Scheduled: hand the capture back so a re-run can retry.
     if (activeFlight !== flight || flight.ghost) return;
-    cancelScheduledFrames(flight);
-    activeFlight = null;
+    finishFlight(flight, false);
     pendingFlight = source;
-    targetEl.style.removeProperty("opacity");
-    targetEl.classList.remove("dsh-bubble-enter-grow");
   };
 }

@@ -26,9 +26,11 @@ export const SLIDE_MAX_PX = 1200;
 const SLIDE_GAP_RESET_MS = 400;
 
 /** Duration for a growth that followed the previous one `gapMs` ago. */
-export function slideDurationMs(gapMs: number | null): number {
+export function slideDurationMs(gapMs: number | null, overlap = false): number {
   if (gapMs === null || gapMs > SLIDE_GAP_RESET_MS) return SLIDE_MAX_MS;
-  return Math.min(SLIDE_MAX_MS, Math.max(SLIDE_MIN_MS, gapMs));
+  // 连续换行时，让下一行接手仍在移动的上一行，避免每行都减速到零再起步。
+  const duration = Math.max(SLIDE_MIN_MS, gapMs);
+  return Math.min(SLIDE_MAX_MS, overlap ? duration * 2 : duration);
 }
 
 /**

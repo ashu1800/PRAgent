@@ -86,6 +86,304 @@ test("chat stays pinned to the bottom while a reply streams", async ({ page }) =
   await expect.poll(() => distanceFromBottom(page)).toBeLessThan(4);
 });
 
+for (const palettePreset of ["aurora", "dusk"]) {
+  test(`${palettePreset} keeps the editor focused through a mouse send and accepts the next draft`, async ({ page }) => {
+    await page.addInitScript((palettePreset) => {
+      localStorage.setItem("pragent-experience-prefs-v1", JSON.stringify({ palettePreset }));
+    }, palettePreset);
+    await open(page, "scenario=long&theme=dark&speed=slow");
+    await expect(page.locator("html")).toHaveAttribute("data-palette", palettePreset);
+    const editor = composer(page);
+    const send = page.getByRole("button", { name: "发送消息", exact: true });
+    const draft = "鼠标发送后继续输入";
+    await editor.fill(draft);
+    const before = await callCount(page, "agent_prompt");
+
+    // Pressing and dragging away cancels the click without changing the draft or focus.
+    await send.hover();
+    await page.mouse.down();
+    await page.mouse.move(10, 10);
+    await page.mouse.up();
+    expect(await callCount(page, "agent_prompt")).toBe(before);
+    await expect(editor).toHaveText(draft);
+    await expect(editor).toBeFocused();
+
+    await send.click();
+    await expect.poll(() => callCount(page, "agent_prompt")).toBe(before + 1);
+    await expect(editor).toBeFocused();
+    await page.keyboard.insertText("下一条草稿");
+    await expect(editor).toHaveText("下一条草稿");
+    await expect(page.locator("[data-turn-id]").last()).toContainText(draft);
+  });
+}
+
+test("aurora composer stays on one vertical pixel while thinking streams", async ({ page }) => {
+  await open(page, "scenario=long&theme=dark&speed=slow");
+  await expect(page.locator("html")).toHaveAttribute("data-palette", "aurora");
+
+  await composer(page).fill("长思考：正文输出时检查输入框位置");
+  await composer(page).press("Enter");
+  await expect.poll(async () => (await probe(page)).activeRuns).toBe(1);
+  // The slow mock can spend the entire sampling window waiting for the first packet.
+  const thinking = page.locator('[data-thinking-streaming="true"]');
+  await expect(thinking).toContainText("第 1 段推理", { timeout: 15_000 });
+  const motion = await thinking.evaluate(async (body) => {
+    const samples: Array<{ shell: number; seat: number; input: number; actions: number; bottomGap: number }> = [];
+    const start = performance.now();
+    let last = start, maxFrameMs = 0;
+    while (last - start < 3_600 || samples.length <= 120) {
+      const now = await new Promise<number>((resolve) => requestAnimationFrame(resolve));
+      if (now - start > 10_000 || !body.isConnected || !body.hasAttribute("data-thinking-streaming")) break;
+      maxFrameMs = Math.max(maxFrameMs, now - last);
+      last = now;
+      const shell = document.querySelector<HTMLElement>(".pragent-composer-shell")?.getBoundingClientRect();
+      const seat = document.querySelector<HTMLElement>(".dsw-composer-seat")?.getBoundingClientRect();
+      const input = document.querySelector<HTMLElement>("[data-composer-input]")?.getBoundingClientRect();
+      const actions = document.querySelector<HTMLElement>(".pragent-composer-actions")?.getBoundingClientRect();
+      const scroller = document.querySelector<HTMLElement>(".pragent-chat-scroll");
+      if (shell && seat && input && actions && scroller) {
+        samples.push({
+          shell: shell.top,
+          seat: seat.top,
+          input: input.top,
+          actions: actions.top,
+          bottomGap: scroller.getBoundingClientRect().bottom - seat.bottom,
+        });
+      }
+    }
+    const range = (key: keyof (typeof samples)[number]) => {
+      const values = samples.map((sample) => sample[key]);
+      return values.length ? Math.max(...values) - Math.min(...values) : Number.POSITIVE_INFINITY;
+    };
+    return {
+      count: samples.length, maxFrameMs, elapsedMs: last - start,
+      shell: range("shell"),
+      seat: range("seat"),
+      input: range("input"),
+      actions: range("actions"),
+      bottomGap: range("bottomGap"),
+    };
+  });
+
+  await test.info().attach("composer-frame-metrics", { body: JSON.stringify(motion), contentType: "application/json" });
+  expect(motion.count).toBeGreaterThan(120);
+  expect(motion.elapsedMs).toBeGreaterThanOrEqual(3_600);
+  expect(motion.shell).toBeLessThanOrEqual(0.1);
+  expect(motion.seat).toBeLessThanOrEqual(0.1);
+  expect(motion.input).toBeLessThanOrEqual(0.1);
+  expect(motion.actions).toBeLessThanOrEqual(0.1);
+  expect(motion.bottomGap).toBeLessThanOrEqual(0.1);
+  expect(await distanceFromBottom(page)).toBeLessThan(4);
+});
+
+async function startFastStream(page: Page) {
+  return page.evaluateHandle(async () => {
+    const { api } = await import("/src/lib/tauri.ts");
+    const { useSessionStore } = await import("/src/stores/useSessionStore.ts");
+    // Control only packet delivery. The live store, rendering, animations and scroll handling run normally.
+    const originalPrompt = api.agentPrompt;
+    let emit!: (event: import("../../src/types/ipc").AgentStreamEvent) => void;
+    api.agentPrompt = async (sessionId, _text, _images, _mode, onEvent) => {
+      emit = onEvent;
+      emit({ type: "runStarted", sessionId, runId: "fast-stream" });
+      emit({ type: "turnStarted", turnIndex: 0 });
+      emit({ type: "messageStart", entryId: "fast-reply", role: "assistant" });
+      emit({ type: "thinkingStart", contentIndex: 0 });
+      return { runId: "fast-stream", queued: false };
+    };
+    try {
+      await useSessionStore.getState().sendPrompt("高速换行回归", [], "normal");
+    } finally {
+      api.agentPrompt = originalPrompt;
+    }
+    return emit;
+  });
+}
+
+test("aurora fast streaming advances both thinking and prose through soft wraps", async ({ page }) => {
+  await open(page, "scenario=long&theme=dark");
+  await expect(page.locator("html")).toHaveAttribute("data-palette", "aurora");
+  const text = "快速输出时检查每一行文字，确保自动换行平稳，后续内容按原顺序显示。".repeat(48);
+  const stream = await startFastStream(page);
+  const metrics = await stream.evaluate(async (emit, text) => {
+    const measure = async (thinking: boolean) => {
+      // The thinking viewport stops growing at 260px. Measure its unclipped child instead.
+      const selector = thinking ? '[data-thinking-streaming="true"] > div' : '[data-stream-answer] .prose-dsh';
+      const result = {
+        updates: 0, wraps: 0, maxLines: 0, maxStep: 0, maxGapMs: 0, maxFrameMs: 0,
+        readyFrames: 0, idleFrames: 0, maxIdleFrames: 0, movingFrames: 0, maxMovePx: 0, inputDrift: 0,
+      };
+      const input = document.querySelector<HTMLElement>("[data-composer-input]")!;
+      const inputTop = input.getBoundingClientRect().top;
+      let lastPosition: number | undefined;
+      let sent = 0, shown = 0, height = 0, idle = 0;
+      let lastFrame = 0, lastUpdate = 0, nextPacket = 0;
+      const deadline = performance.now() + 10_000;
+      while (shown < text.length) {
+        const now = await new Promise<number>((resolve) => requestAnimationFrame(resolve));
+        if (now > deadline) throw new Error(`${selector} stopped at ${shown}/${sent}`);
+        // Only count data available before this frame. New deltas first enter the store's rAF buffer.
+        const ready = sent - shown > 16;
+        if (sent < text.length && now >= nextPacket) {
+          const delta = text.slice(sent, sent + 72);
+          emit({ type: thinking ? "thinkingDelta" : "textDelta", contentIndex: thinking ? 0 : 1, delta });
+          sent += delta.length;
+          nextPacket = now + 80;
+        }
+        const body = document.querySelector<HTMLElement>(selector);
+        if (!body?.textContent) continue;
+        const visible = body.textContent;
+        if (!text.startsWith(visible) || visible.length < shown) throw new Error(`Invalid prefix in ${selector}`);
+        if (lastFrame) result.maxFrameMs = Math.max(result.maxFrameMs, now - lastFrame);
+        lastFrame = now;
+        // Track the inner thinking scroll and the painted prose position (including its transform).
+        const rect = body.getBoundingClientRect();
+        result.inputDrift = Math.max(result.inputDrift, Math.abs(input.getBoundingClientRect().top - inputTop));
+        const position = thinking ? body.parentElement!.scrollTop : -rect.top;
+        if (lastPosition !== undefined && position - lastPosition > 0.1) {
+          result.movingFrames++;
+          result.maxMovePx = Math.max(result.maxMovePx, position - lastPosition);
+        }
+        lastPosition = position;
+        if (ready) result.readyFrames++;
+        if (visible.length === shown) {
+          if (ready) {
+            result.idleFrames++;
+            result.maxIdleFrames = Math.max(result.maxIdleFrames, ++idle);
+          } else {
+            idle = 0;
+          }
+          continue;
+        }
+        const nextHeight = rect.height;
+        if (height && nextHeight > height) {
+          const line = parseFloat(getComputedStyle(body.querySelector("p") ?? body).lineHeight);
+          result.maxLines = Math.max(result.maxLines, Math.round((nextHeight - height) / line));
+          result.wraps++;
+        }
+        idle = 0;
+        result.updates++;
+        result.maxStep = Math.max(result.maxStep, visible.length - shown);
+        if (lastUpdate) result.maxGapMs = Math.max(result.maxGapMs, now - lastUpdate);
+        lastUpdate = now;
+        height = nextHeight;
+        shown = visible.length;
+      }
+      return result;
+    };
+    const thinking = await measure(true);
+    const answer = await measure(false);
+    emit({ type: "messageEnd", entryId: "fast-reply", stopReason: "stop", api: "anthropic-messages", provider: "mock", modelId: "mock" });
+    return { thinking, answer };
+  }, text);
+
+  const details = JSON.stringify(metrics);
+  await test.info().attach("stream-frame-metrics", { body: details, contentType: "application/json" });
+  for (const result of Object.values(metrics)) {
+    expect(result.updates, details).toBeGreaterThan(40);
+    expect(result.wraps, details).toBeGreaterThan(12);
+    expect(result.movingFrames, details).toBeGreaterThan(result.wraps);
+    expect(result.inputDrift, details).toBeLessThanOrEqual(0.1);
+    expect(result.maxLines, details).toBe(1);
+    expect(result.maxStep, details).toBeLessThanOrEqual(48);
+    // Consecutive slow host frames can span one gap. Bound both isolated stalls and
+    // repeated skipped frames while text is ready, retaining wall-clock gaps in the report.
+    expect(result.maxIdleFrames, details).toBeLessThanOrEqual(2);
+    expect(result.idleFrames * 3, details).toBeLessThan(result.readyFrames);
+  }
+  await expect(page.locator("[data-turn-id]").last()).toContainText(text);
+  await expect.poll(() => distanceFromBottom(page)).toBeLessThan(4);
+});
+
+for (const palettePreset of ["aurora", "dusk"]) {
+  test(`${palettePreset} keeps its visible prefix while Markdown loads and flushes on message end`, async ({ page }) => {
+    await page.addInitScript((palettePreset) => {
+      localStorage.setItem("pragent-experience-prefs-v1", JSON.stringify({ palettePreset }));
+    }, palettePreset);
+    let resume!: () => void;
+    const ready = new Promise<void>((resolve) => { resume = resolve; });
+    await page.route("**/MarkdownRendererImpl.tsx*", async (route) => {
+      await ready;
+      await route.continue();
+    });
+    await page.goto("/?scenario=session&theme=dark", { waitUntil: "domcontentloaded" });
+    await expect(page.locator("[data-markdown-pending]").first()).toBeAttached();
+    const stream = await startFastStream(page);
+    const text = "首次加载时保持已显示的文字。".repeat(120);
+    const answer = page.locator("[data-stream-answer] .prose-dsh");
+    let prefix: string;
+    try {
+      await stream.evaluate((emit, delta) => emit({ type: "textDelta", contentIndex: 0, delta }), text);
+      await expect(answer).toHaveAttribute("data-markdown-pending", "true");
+      prefix = (await answer.textContent())!;
+      expect(prefix.length).toBeGreaterThan(0);
+      expect(prefix.length).toBeLessThan(text.length);
+    } finally {
+      resume();
+    }
+    await expect(answer).toHaveAttribute("data-streaming", "true");
+    expect((await answer.textContent())!.startsWith(prefix)).toBe(true);
+    await stream.evaluate((emit) => {
+      emit({ type: "textDelta", contentIndex: 0, delta: "最后一包😀" });
+      emit({ type: "messageEnd", entryId: "fast-reply", stopReason: "stop", api: "anthropic-messages", provider: "mock", modelId: "mock" });
+    });
+    await expect(page.locator("[data-turn-id]").last().locator(".prose-dsh")).toHaveText(text + "最后一包😀");
+  });
+}
+
+test("long streaming Markdown preserves the first paragraph and flushes a throttled code fence", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+  const stream = await startFastStream(page);
+  const live = page.locator("[data-stream-answer] .prose-dsh");
+  const intro = "段落".repeat(160);
+  const push = (delta: string) => stream.evaluate((emit, delta) => {
+    emit({ type: "textDelta", contentIndex: 0, delta });
+  }, delta);
+  await push(`${intro}\n\n第二段`);
+  await expect(live.locator("p").last()).toHaveText("第二段");
+  const second = await live.locator("p").last().elementHandle();
+  const code = "const example = 123;\n".repeat(250);
+  await push(`继续。\n\n\`\`\`js\n${code}临时结尾`);
+  await expect(live).toContainText("临时结尾");
+  expect(await second.evaluate((node) => [node.isConnected, node.textContent])).toEqual([true, "第二段继续。"]);
+  await stream.evaluate((emit) => {
+    emit({ type: "textDelta", contentIndex: 0, delta: "😀\n```\n\n完整结尾" });
+    emit({ type: "messageEnd", entryId: "fast-reply", stopReason: "stop", api: "anthropic-messages", provider: "mock", modelId: "mock" });
+  });
+  const final = page.locator("[data-turn-id]").last().locator(".prose-dsh");
+  await expect(final.locator("p")).toHaveText([intro, "第二段继续。", "完整结尾"]);
+  await expect(final).toContainText("临时结尾😀");
+});
+
+test("aurora follows fast Markdown while thinking collapses and preserves settled blocks", async ({ page }) => {
+  await open(page, "scenario=long&theme=light");
+  const stream = await startFastStream(page);
+  await stream.evaluate((emit) => {
+    emit({ type: "thinkingDelta", contentIndex: 0, delta: "跟随推理内容自动换行。".repeat(170) });
+  });
+  const thinking = page.locator('[data-thinking-streaming="true"]');
+  await expect.poll(() => thinking.evaluate((el) => el.scrollTop)).toBeGreaterThan(40);
+
+  const paragraph = "### 新的段落\n\n快速输出时逐帧检查自动换行，结束后核对**完整内容**。\n\n- 一个 `示例`\n- 检查段落。\n\n";
+  await stream.evaluate(async (emit, text) => {
+    for (let i = 0; i < text.length; i += 152) {
+      emit({ type: "textDelta", contentIndex: 1, delta: text.slice(i, i + 152) });
+      await new Promise((resolve) => setTimeout(resolve, 64));
+    }
+  }, paragraph.repeat(32) + "正文完成。");
+  const live = page.locator("[data-stream-answer] .prose-dsh");
+  await expect(live).toContainText("正文完成。");
+  await expect(live.locator("h3")).toHaveCount(32);
+  await expect.poll(() => distanceFromBottom(page)).toBeLessThan(4);
+  const blocks = await live.locator(":scope > *").allTextContents();
+  await stream.evaluate((emit) => {
+    emit({ type: "messageEnd", entryId: "fast-reply", stopReason: "stop", api: "anthropic-messages", provider: "mock", modelId: "mock" });
+  });
+  await expect(live).toHaveCount(0);
+  await expect(page.locator("[data-turn-id]").last().locator(".prose-dsh > *")).toHaveText(blocks);
+  await expect.poll(() => distanceFromBottom(page)).toBeLessThan(4);
+});
+
 test("scrolling up mid-stream is respected, and reaching the bottom re-pins", async ({ page }) => {
   await open(page, "scenario=long&theme=dark&speed=slow");
   await composer(page).fill("再检查一遍");
@@ -423,6 +721,60 @@ test("long sessions render a window, not every entry", async ({ page }) => {
   // 160 turns × 4 entries = 640 entries, above the 300-entry window.
   await expect(page.locator('[data-turn-id="lu159"]').first()).toBeAttached();
   await expect(page.locator('[data-turn-id="lu0"]')).toHaveCount(0);
+});
+
+test("aurora switches to a long session with the newest turns first and keeps the same visible tail", async ({ page }) => {
+  await open(page, "scenario=long&theme=dark");
+  await expect(page.locator("html")).toHaveAttribute("data-palette", "aurora");
+  const sidebar = page.locator("aside").first();
+  const turns = page.locator("[data-turn-id]");
+  await sidebar.getByRole("button", { name: /重构侧边栏分组/ }).click();
+  await expect(turns).toHaveCount(1);
+  await expect(turns).toContainText("重构侧边栏分组");
+
+  // Track each commit and check the actual tail position on the following animation frame.
+  const landing = await page.evaluateHandle(() => {
+    const chat = document.querySelector<HTMLElement>(".pragent-chat-scroll")!;
+    const snapshot = { counts: [] as number[], visible: [] as number[], maxGap: 0, stale: false, tail: null as Element | null };
+    const observer = new MutationObserver(() => {
+      const tail = chat.querySelector('[data-turn-id="lu159"]');
+      if (!tail) return;
+      snapshot.tail ??= tail;
+      const count = chat.querySelectorAll("[data-turn-id]").length;
+      if (snapshot.counts.at(-1) === count) return;
+      snapshot.counts.push(count);
+      snapshot.stale ||= Boolean(chat.querySelector('[data-turn-id="mock-other-2-user"]'));
+      requestAnimationFrame(() => {
+        const box = chat.getBoundingClientRect();
+        const rect = tail.getBoundingClientRect();
+        if (rect.top < box.bottom && rect.bottom > box.top) {
+          snapshot.visible.push(chat.querySelectorAll("[data-turn-id]").length);
+        }
+        snapshot.maxGap = Math.max(snapshot.maxGap, Math.abs(chat.scrollHeight - chat.scrollTop - chat.clientHeight));
+      });
+      if (count >= 75) observer.disconnect();
+    });
+    observer.observe(chat.querySelector("[data-chat-content]")!, { childList: true });
+    return snapshot;
+  });
+  await sidebar.getByRole("button", { name: /长会话压力测试/ }).first().click();
+  await expect(turns).toHaveCount(75, { timeout: 15_000 });
+  await expect.poll(() => landing.evaluate(({ visible }) => visible.at(-1))).toBe(75);
+  const result = await landing.evaluate(({ counts, visible, maxGap, stale, tail }) => ({
+    counts, visible, maxGap, stale, sameTail: tail === document.querySelector('[data-turn-id="lu159"]'),
+  }));
+  await landing.dispose();
+  expect(result).toMatchObject({ counts: [12, 24, 36, 48, 60, 72, 75], stale: false, sameTail: true });
+  expect(result.visible).toEqual(result.counts);
+  expect(result.maxGap).toBeLessThan(4);
+  await expect(turns.first()).toHaveAttribute("data-turn-id", "lu85");
+  await expect(turns.last()).toBeInViewport();
+  await expect.poll(() => distanceFromBottom(page)).toBeLessThan(4);
+
+  await page.getByRole("button", { name: "跳转到第 101 轮" }).click();
+  await expect(page.locator('[data-turn-id="lu100"]')).toBeInViewport();
+  await page.getByRole("button", { name: "回到底部" }).click();
+  await expect.poll(() => distanceFromBottom(page)).toBeLessThan(4);
 });
 
 test("one Enter burst submits exactly once", async ({ page }) => {
@@ -1035,35 +1387,34 @@ test("edits queued text in place and safely restores the original image to the d
   await files.setInputFiles({ name: "queued.png", mimeType: "image/png", buffer: png });
   await expect(page.getByAltText("queued.png", { exact: true })).toBeVisible();
   await input.fill("第一条排队文本");
-  await input.press("Enter");
+  await input.press("Alt+Enter");
   await input.fill("第二条排队文本");
-  await input.press("Enter");
-  const edit = page.getByRole("button", { name: "编辑排队消息" });
-  // The queue preview collapses to one row by default; expand it to edit both.
-  await page.getByTestId("queue-preview-toggle").click();
-  await expect(edit).toHaveCount(2);
+  await input.press("Alt+Enter");
+  const dock = page.getByTestId("queue-dock");
+  const edit = dock.getByRole("button", { name: "编辑排队消息" });
+  await expect(dock.locator(".queue-dock-count")).toHaveText("1 / 2");
+  await expect(edit).toHaveCount(1);
 
   await files.setInputFiles({ name: "draft.png", mimeType: "image/png", buffer: png });
   await expect(page.getByAltText("draft.png", { exact: true })).toBeVisible();
   await input.fill("正在写的草稿");
-  await edit.first().click();
+  await edit.click();
   const editor = page.getByRole("textbox", { name: "编辑排队消息" });
   await expect(editor).toHaveValue("第一条排队文本");
+  await expect(dock.getByRole("button", { name: "下一条排队消息" })).toBeDisabled();
   await editor.fill("第一条编辑后");
   await page.getByRole("button", { name: "保存修改", exact: true }).click();
   const restore = page.getByRole("button", { name: "取消并恢复到输入框" });
-  await expect(page.getByText(/^(第一条编辑后|第二条排队文本)$/)).toHaveText([
-    "第一条编辑后",
-    "第二条排队文本",
-  ]);
+  await expect(dock.locator(".queue-item-text")).toHaveText("第一条编辑后");
   await expect(page.getByText("1 张图片", { exact: true })).toBeVisible();
   await expect
     .poll(() => input.evaluate((el) => (el as HTMLElement).innerText))
     .toBe("正在写的草稿");
   await expect(page.getByAltText("draft.png", { exact: true })).toBeVisible();
 
-  await restore.first().click();
-  await expect(restore).toHaveCount(1);
+  await restore.click();
+  await expect(dock.locator(".queue-item-text")).toHaveText("第二条排队文本");
+  await expect(dock.locator(".queue-dock-count")).toHaveCount(0);
   await expect
     .poll(() => input.evaluate((el) => (el as HTMLElement).innerText))
     .toBe("正在写的草稿\n第一条编辑后");
@@ -3285,15 +3636,23 @@ test("send flight lifts an undistorted copy and always hands off to the real bub
       const target = Array.from(document.querySelectorAll(selector)).at(-1);
       const ghosts = document.querySelectorAll("[data-send-flight-ghost]");
       const ribbons = document.querySelectorAll('[data-send-flight-ribbon="true"]');
-      const path = ribbons[0]?.querySelectorAll("path")[1]?.getAttribute("d");
+      const [glow, line] = ribbons[0]?.querySelectorAll("path") ?? [];
+      const path = line?.getAttribute("d");
       if (!target || !ghosts[0] || !path) return null;
+      const sheen = ghosts[0].querySelector("[data-send-flight-sheen]");
+      const mask = ribbons[0].querySelector("mask");
+      const gradient = ribbons[0].querySelector("linearGradient");
       const ghostBox = ghosts[0].getBoundingClientRect();
       const bubbleBox = target.getBoundingClientRect();
       return {
         ghosts: ghosts.length,
         ribbons: ribbons.length,
-        sheen: ghosts[0].querySelectorAll("[data-send-flight-sheen]").length,
+        clip: [getComputedStyle(ghosts[0]).overflow, sheen && getComputedStyle(sheen).overflow],
         path,
+        aligned: glow.getAttribute("d") === path,
+        shaded: mask?.getAttribute("mask-type") === "alpha" &&
+          line.getAttribute("mask") === `url(#${mask.id})` &&
+          mask.querySelector("rect")?.getAttribute("fill") === `url(#${gradient?.id})`,
         widthDelta: Math.abs(ghostBox.width - bubbleBox.width),
         heightDelta: Math.abs(ghostBox.height - bubbleBox.height),
       };
@@ -3302,8 +3661,10 @@ test("send flight lifts an undistorted copy and always hands off to the real bub
     composer(page).press("Enter"),
   ]);
   const sample = await flight.jsonValue();
-  expect(sample).toMatchObject({ ghosts: 1, ribbons: 1, path: expect.stringMatching(/ Q /) });
-  expect(sample!.sheen).toBeGreaterThan(0);
+  expect(sample).toMatchObject({
+    ghosts: 1, ribbons: 1, path: expect.stringMatching(/ Q /),
+    aligned: true, shaded: true, clip: ["hidden", "visible"],
+  });
   expect(sample!.widthDelta).toBeLessThanOrEqual(1);
   expect(sample!.heightDelta).toBeLessThanOrEqual(1);
   expect(await landing.jsonValue()).toBe(1);

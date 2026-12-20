@@ -2,81 +2,9 @@ import React, { memo, useEffect, useRef } from "react";
 import { useAppStore } from "@/stores/useAppStore";
 import { isMotionReduced, watchPixelRatio } from "@/lib/motion";
 import type { PalettePreset } from "@/lib/experiencePrefs";
-import { AURORA_DARK_STOPS, AURORA_LIGHT_STOPS, AURORA_ROWS, auroraColumns } from "@/lib/backdrop/aurora";
+import { geometry, hash1, paletteStops, type Rgb } from "@/lib/backdrop/palettes";
 import { createPlayer, type BackdropPlayer, type BackdropState } from "@/lib/backdrop/playback";
 import { startAurora } from "@/lib/backdrop/startAurora";
-
-type Rgb = readonly [number, number, number];
-
-const CLAUDE_DARK_STOPS: readonly Rgb[] = [
-  [217, 119, 87], // terracotta
-  [234, 160, 104], // apricot
-  [196, 140, 96], // toasted sand
-  [172, 92, 68], // sienna
-];
-
-const CLAUDE_LIGHT_STOPS: readonly Rgb[] = [
-  [196, 94, 58], // burnt terracotta
-  [222, 138, 76], // sunlit ochre
-  [184, 116, 78], // warm clay
-  [214, 120, 88], // soft coral-clay
-];
-
-const DEEPSEEK_DARK_STOPS: readonly Rgb[] = [
-  [77, 107, 254], // deepseek blue
-  [56, 189, 248], // sky cyan
-  [45, 212, 191], // lab teal
-  [99, 102, 241], // indigo
-];
-
-const DEEPSEEK_LIGHT_STOPS: readonly Rgb[] = [
-  [45, 84, 245], // cobalt
-  [14, 165, 233], // crisp cyan
-  [20, 174, 160], // telemetry teal
-  [79, 70, 229], // electric indigo
-];
-
-const FOREST_DARK_STOPS: readonly Rgb[] = [
-  [52, 168, 124], // emerald moss
-  [110, 218, 170], // luminous mint
-  [163, 218, 118], // sunlit moss
-  [45, 152, 136], // deep jade
-];
-
-const FOREST_LIGHT_STOPS: readonly Rgb[] = [
-  [36, 138, 98], // pine sage
-  [48, 164, 122], // botanical mint
-  [122, 168, 62], // warm fern
-  [32, 128, 118], // river teal
-];
-
-const DUSK_DARK_STOPS: readonly Rgb[] = [
-  [138, 106, 230], // dusk violet
-  [178, 136, 252], // orchid
-  [104, 126, 242], // twilight indigo
-  [214, 122, 192], // dusty magenta
-];
-
-const DUSK_LIGHT_STOPS: readonly Rgb[] = [
-  [118, 82, 214], // iris
-  [154, 102, 232], // lavender orchid
-  [78, 104, 222], // twilight blue
-  [192, 92, 168], // muted plum-rose
-];
-
-const ROSE_DARK_STOPS: readonly Rgb[] = [
-  [208, 108, 136], // rose ink
-  [242, 156, 178], // blush petal
-  [234, 184, 156], // champagne gold
-  [178, 86, 124], // mauve berry
-];
-
-const ROSE_LIGHT_STOPS: readonly Rgb[] = [
-  [184, 78, 110], // crimson rose
-  [222, 118, 148], // satin blush
-  [218, 156, 116], // warm champagne
-  [166, 76, 122], // dusty mauve
-];
 
 function samplePalette(stops: readonly Rgb[], phase: number): Rgb {
   const n = stops.length;
@@ -136,12 +64,6 @@ function applyTopFadeMask(ctx: CanvasRenderingContext2D, w: number, h: number): 
   ctx.restore();
 }
 
-/** Deterministic pseudo-random in [0, 1). */
-function hash1(i: number): number {
-  const s = Math.sin(i * 127.1 + 311.7) * 43758.5453;
-  return s - Math.floor(s);
-}
-
 // 点阵每帧绘制数千个圆。按明暗分别缓存一周期的颜色，透明度单独绘制。
 const AURORA_COLOR_STEPS = 1024;
 const auroraDarkColors: string[] = [];
@@ -155,7 +77,7 @@ function drawAuroraWave(
   t: number,
   isDark: boolean
 ): void {
-  const stops = isDark ? AURORA_DARK_STOPS : AURORA_LIGHT_STOPS;
+  const stops = paletteStops("aurora", isDark);
   drawRadialWash(ctx, w, h, t, stops, isDark ? 0.28 : 0.23, [
     { x: 0.14 + Math.sin(t * 0.28) * 0.14, y: 0.78 + Math.cos(t * 0.22) * 0.1, rx: 0.36, p: 0 },
     { x: 0.48 + Math.cos(t * 0.24) * 0.16, y: 0.84 + Math.sin(t * 0.27) * 0.08, rx: 0.38, p: 0.3 },
@@ -163,8 +85,8 @@ function drawAuroraWave(
   ]);
 
   const colors = isDark ? auroraDarkColors : auroraLightColors;
-  const cols = auroraColumns(w);
-  const rows = AURORA_ROWS;
+  const cols = geometry.aurora.steps(w);
+  const rows = geometry.aurora.rows;
   const dotBaseAlpha = isDark ? 0.62 : 0.5;
   const crestSpread = h * 0.22;
 
@@ -212,7 +134,7 @@ function drawClaudeContours(
   t: number,
   isDark: boolean
 ): void {
-  const stops = isDark ? CLAUDE_DARK_STOPS : CLAUDE_LIGHT_STOPS;
+  const stops = paletteStops("claude", isDark);
   drawRadialWash(ctx, w, h, t, stops, isDark ? 0.24 : 0.18, [
     { x: 0.18 + Math.sin(t * 0.22) * 0.1, y: 0.8 + Math.cos(t * 0.19) * 0.07, rx: 0.34, p: 0.05 },
     { x: 0.56 + Math.cos(t * 0.17) * 0.12, y: 0.86 + Math.sin(t * 0.21) * 0.06, rx: 0.38, p: 0.38 },
@@ -220,8 +142,8 @@ function drawClaudeContours(
   ]);
 
   // 缓动等高线丝痕，仿手工铜版画与棉纸纹理
-  const lines = 11;
-  const steps = Math.max(48, Math.min(84, Math.round(w / 14)));
+  const lines = geometry.claude.rows;
+  const steps = geometry.claude.steps(w);
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
 
@@ -249,11 +171,11 @@ function drawClaudeContours(
   }
 
   // 缓慢漂浮的暖金纸尘微粒
-  const dustCount = 26;
+  const dustCount = geometry.claude.particles;
   for (let i = 0; i < dustCount; i += 1) {
-    const seedX = hash1(i * 3 + 1);
-    const seedY = hash1(i * 3 + 2);
-    const seedS = hash1(i * 3 + 3);
+    const seedX = hash1(i * geometry.claude.stride + 1);
+    const seedY = hash1(i * geometry.claude.stride + 2);
+    const seedS = hash1(i * geometry.claude.stride + 3);
     const x = ((seedX + t * (0.008 + seedS * 0.009) + Math.sin(t * 0.4 + i) * 0.015) % 1) * w;
     const rise = (seedY - t * (0.016 + seedS * 0.014)) % 1;
     const y = (rise < 0 ? rise + 1 : rise) * h * 0.82 + h * 0.14;
@@ -275,7 +197,7 @@ function drawDeepSeekSignal(
   t: number,
   isDark: boolean
 ): void {
-  const stops = isDark ? DEEPSEEK_DARK_STOPS : DEEPSEEK_LIGHT_STOPS;
+  const stops = paletteStops("deepseek", isDark);
   drawRadialWash(ctx, w, h, t, stops, isDark ? 0.25 : 0.19, [
     { x: 0.22 + Math.sin(t * 0.32) * 0.12, y: 0.8 + Math.cos(t * 0.25) * 0.06, rx: 0.35, p: 0 },
     { x: 0.54 + Math.cos(t * 0.28) * 0.14, y: 0.88 + Math.sin(t * 0.22) * 0.05, rx: 0.38, p: 0.28 },
@@ -318,7 +240,7 @@ function drawDeepSeekSignal(
     { amp: 0.1, freq: 3.4, speed: -0.82, yFrac: 0.66, p: 0.36, width: 1.05 },
     { amp: 0.08, freq: 1.9, speed: 0.64, yFrac: 0.78, p: 0.66, width: 0.9 },
   ];
-  const steps = Math.max(72, Math.min(128, Math.round(w / 9)));
+  const steps = geometry.deepseek.steps(w);
 
   for (let wi = 0; wi < waves.length; wi += 1) {
     const wv = waves[wi];
@@ -373,7 +295,7 @@ function drawForestCanopy(
   t: number,
   isDark: boolean
 ): void {
-  const stops = isDark ? FOREST_DARK_STOPS : FOREST_LIGHT_STOPS;
+  const stops = paletteStops("forest", isDark);
   drawRadialWash(ctx, w, h, t, stops, isDark ? 0.26 : 0.2, [
     { x: 0.16 + Math.sin(t * 0.19) * 0.12, y: 0.76 + Math.cos(t * 0.16) * 0.08, rx: 0.36, p: 0.02 },
     { x: 0.5 + Math.cos(t * 0.16) * 0.14, y: 0.86 + Math.sin(t * 0.18) * 0.07, rx: 0.4, p: 0.36 },
@@ -381,8 +303,8 @@ function drawForestCanopy(
   ]);
 
   // 柔和重叠的苔绿薄雾帷幕（仿林间晨雾起伏）
-  const veils = 4;
-  const steps = Math.max(36, Math.min(64, Math.round(w / 18)));
+  const veils = geometry.forest.rows;
+  const steps = geometry.forest.steps(w);
   for (let v = 0; v < veils; v += 1) {
     const d = v / (veils - 1);
     const baseY = h * (0.44 + d * 0.28);
@@ -429,12 +351,12 @@ function drawForestCanopy(
   }
 
   // 缓缓上升并呼吸明暗的萤火虫/花粉光点
-  const fireflies = 30;
+  const fireflies = geometry.forest.particles;
   for (let i = 0; i < fireflies; i += 1) {
-    const sx = hash1(i * 5 + 1);
-    const sy = hash1(i * 5 + 2);
-    const sp = hash1(i * 5 + 3);
-    const sr = hash1(i * 5 + 4);
+    const sx = hash1(i * geometry.forest.stride + 1);
+    const sy = hash1(i * geometry.forest.stride + 2);
+    const sp = hash1(i * geometry.forest.stride + 3);
+    const sr = hash1(i * geometry.forest.stride + 4);
     const progress = ((sy + t * (0.028 + sp * 0.026)) % 1 + 1) % 1;
     const y = h * (0.98 - progress * 0.82);
     const x = (sx + Math.sin(t * (0.55 + sp * 0.5) + i * 1.7) * 0.032) * w;
@@ -469,7 +391,7 @@ function drawDuskNebula(
   t: number,
   isDark: boolean
 ): void {
-  const stops = isDark ? DUSK_DARK_STOPS : DUSK_LIGHT_STOPS;
+  const stops = paletteStops("dusk", isDark);
   drawRadialWash(ctx, w, h, t, stops, isDark ? 0.28 : 0.2, [
     { x: 0.14 + Math.sin(t * 0.2) * 0.12, y: 0.74 + Math.cos(t * 0.18) * 0.08, rx: 0.36, p: 0.05 },
     { x: 0.52 + Math.cos(t * 0.18) * 0.16, y: 0.8 + Math.sin(t * 0.22) * 0.08, rx: 0.42, p: 0.36 },
@@ -477,13 +399,13 @@ function drawDuskNebula(
   ]);
 
   // 漂浮的星座节点
-  const starCount = 34;
+  const starCount = geometry.dusk.particles;
   const nodes: Array<{ x: number; y: number; a: number; r: number; c: Rgb }> = [];
   for (let i = 0; i < starCount; i += 1) {
-    const sx = hash1(i * 4 + 1);
-    const sy = hash1(i * 4 + 2);
-    const sp = hash1(i * 4 + 3);
-    const sr = hash1(i * 4 + 4);
+    const sx = hash1(i * geometry.dusk.stride + 1);
+    const sy = hash1(i * geometry.dusk.stride + 2);
+    const sp = hash1(i * geometry.dusk.stride + 3);
+    const sr = hash1(i * geometry.dusk.stride + 4);
     const x = (sx + Math.sin(t * (0.14 + sp * 0.12) + i * 1.9) * 0.025) * w;
     const y = h * (0.24 + sy * 0.66) + Math.cos(t * (0.18 + sp * 0.14) + i * 1.3) * h * 0.045;
     const twinkle = 0.28 + 0.72 * (0.5 + 0.5 * Math.sin(t * (0.9 + sp * 1.4) + i * 3.1));
@@ -541,7 +463,7 @@ function drawRoseSilk(
   t: number,
   isDark: boolean
 ): void {
-  const stops = isDark ? ROSE_DARK_STOPS : ROSE_LIGHT_STOPS;
+  const stops = paletteStops("rose", isDark);
   drawRadialWash(ctx, w, h, t, stops, isDark ? 0.25 : 0.19, [
     { x: 0.18 + Math.sin(t * 0.21) * 0.12, y: 0.78 + Math.cos(t * 0.19) * 0.08, rx: 0.36, p: 0 },
     { x: 0.52 + Math.cos(t * 0.2) * 0.14, y: 0.84 + Math.sin(t * 0.22) * 0.07, rx: 0.38, p: 0.32 },
@@ -549,8 +471,8 @@ function drawRoseSilk(
   ]);
 
   // 三层交叠的蔷薇缎带
-  const ribbons = 3;
-  const steps = Math.max(48, Math.min(80, Math.round(w / 15)));
+  const ribbons = geometry.rose.rows;
+  const steps = geometry.rose.steps(w);
   for (let ri = 0; ri < ribbons; ri += 1) {
     const [cr, cg, cb] = samplePalette(stops, ri * 0.3 + t * 0.05);
     const centerFrac = 0.5 + ri * 0.11;
@@ -600,12 +522,12 @@ function drawRoseSilk(
   }
 
   // 斜向轻盈飘落的柔和花瓣散景
-  const petals = 18;
+  const petals = geometry.rose.particles;
   for (let i = 0; i < petals; i += 1) {
-    const sx = hash1(i * 6 + 1);
-    const sy = hash1(i * 6 + 2);
-    const sp = hash1(i * 6 + 3);
-    const sr = hash1(i * 6 + 4);
+    const sx = hash1(i * geometry.rose.stride + 1);
+    const sy = hash1(i * geometry.rose.stride + 2);
+    const sp = hash1(i * geometry.rose.stride + 3);
+    const sr = hash1(i * geometry.rose.stride + 4);
     const drift = ((sy + t * (0.042 + sp * 0.032)) % 1 + 1) % 1;
     const x = (((sx + t * (0.018 + sp * 0.016) + Math.sin(t * 0.7 + i * 2.1) * 0.028) % 1) + 1) % 1 * w;
     const y = h * (0.12 + drift * 0.86);
@@ -667,7 +589,8 @@ export const AuroraWaveBackdrop: React.FC = memo(() => {
     const forcedColors = window.matchMedia("(forced-colors: active)");
     const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
     let canvas: HTMLCanvasElement;
-    let fallback: BackdropPlayer | undefined;
+    // 等待 Worker 或主线程 WebGL 接管时，首帧仍需跟随主题、尺寸和像素密度。
+    let preview: BackdropPlayer | undefined;
     let player: BackdropPlayer | undefined;
     let state: BackdropState;
     let inputTimer = 0;
@@ -677,14 +600,13 @@ export const AuroraWaveBackdrop: React.FC = memo(() => {
       next.dataset.auroraWave = "true";
       next.dataset.themeBackdrop = palettePreset;
       next.className = "block size-full";
-      if (next.dataset.renderer !== "canvas2d") fallback = undefined;
+      preview = undefined;
       canvas = next;
       host.replaceChildren(next);
       observer.disconnect();
       observer.observe(next);
     };
     const startCanvas = (): BackdropPlayer => {
-      if (fallback) return fallback;
       const el = document.createElement("canvas");
       const ctx = el.getContext("2d");
       el.dataset.renderer = "canvas2d";
@@ -721,19 +643,23 @@ export const AuroraWaveBackdrop: React.FC = memo(() => {
         running: !isMotionReduced(),
       };
       if (!player) {
-        player = startCanvas();
-        if (palettePreset === "aurora") {
-          // 用原有绘制器填充启动帧，不让 Worker 加载和着色器编译留下空白。
-          player.update({ ...state, running: false });
-          fallback = player;
-          player = startAurora(state, show, startCanvas);
-          return;
-        }
+        // 用当前主题的 2D 首帧覆盖 Worker 启动和着色器编译时间。
+        preview = startCanvas();
+        preview.update({ ...state, running: false });
+        player = startAurora(palettePreset, state, show, () => {
+          const canvasPlayer = preview ?? startCanvas();
+          preview = undefined;
+          return canvasPlayer;
+        });
+        return;
       }
+      preview?.update({ ...state, running: false });
       player.update(state);
     };
 
     const onInput = (event: Event) => {
+      // 离屏绘制不占用编辑器的主线程，连续输入时无需暂停背景。
+      if (canvas?.dataset.renderer === "worker-webgl2") return;
       if (!(event.target instanceof HTMLElement) || !event.target.hasAttribute("data-composer-input")) return;
       const wasTyping = Boolean(inputTimer);
       window.clearTimeout(inputTimer);

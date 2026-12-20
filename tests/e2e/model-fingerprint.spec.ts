@@ -1,46 +1,167 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+import { openMainView } from "./main-view-helpers";
 
-test("模型指纹测试锁住操作，不切换模型或发送草稿，结束后只标记被测行", async ({ page }) => {
-  await page.goto("/?scenario=session&computerUseModels&speed=slow");
+async function holdFingerprint(page: Page) {
+  const release = await page.evaluateHandle(() => {
+    const gate = Promise.withResolvers<void>();
+    window.__PRAGENT_MOCK__!.beforeFingerprintResult = gate.promise;
+    return gate.resolve;
+  });
+  return () => release.evaluate((resolve) => resolve());
+}
+
+test("指纹测试只标记被测模型，期间可调整推理、切换模型和编辑草稿", async ({ page }) => {
+  await page.goto("/?scenario=session&computerUseModels");
   await expect(page.getByRole("tab", { name: "修复 formatDuration" })).toBeVisible();
+  const release = await holdFingerprint(page);
   const composer = page.locator("[data-composer-input]");
   await composer.fill("保留这份草稿");
-  const trigger = page.getByRole("button", { name: /Mock Sonnet/ });
+  const trigger = page.locator(".pragent-model-trigger");
   await trigger.click();
   const menu = page.getByRole("menu", { name: "模型", exact: true });
-  const current = menu.getByRole("menuitemradio", { checked: true });
+  const sonnet = menu.getByRole("menuitemradio", { name: /Mock Sonnet/ });
   const other = menu.getByRole("menuitemradio", { name: /Mock Text/ });
-  const button = menu.getByRole("menuitem", { name: "测试 Mock Text 的模型指纹" });
-  const bounds = (await other.boundingBox())!;
+  const running = menu.getByRole("menuitem", { name: "正在测试模型指纹 · Mock Sonnet" });
   const callsBefore = await page.evaluate(() => window.__PRAGENT_MOCK__!.calls.length);
-  await button.click();
-  const dialog = page.getByRole("dialog", { name: "正在测试模型指纹" });
-  await expect(dialog).toHaveText(/Mock Text.*测试结果仅作参考，并不代表真实水平/);
-  await expect(dialog.getByRole("status")).toContainText("正在收集样本");
+  await menu.getByRole("menuitem", { name: "测试 Mock Sonnet 的模型指纹" }).click();
+  await expect(running).toHaveAttribute("aria-busy", "true");
+  await expect(menu.locator('[aria-busy="true"]')).toHaveCount(1);
+  await expect(page.getByRole("dialog", { name: "正在测试模型指纹" })).toHaveCount(0);
+  await expect(sonnet).toBeChecked();
+  await expect(other).toBeEnabled();
+  await expect(running).toBeDisabled();
+  await running.dispatchEvent("click");
+  await menu.getByRole("menuitem", { name: "测试 Mock Text 的模型指纹" }).dispatchEvent("click");
+  const stop = running.locator("linearGradient stop").first();
+  await expect(stop).toHaveCSS("animation-name", "pragent-fingerprint-flow");
+  await page.evaluate(() => document.documentElement.setAttribute("data-motion", "reduced"));
+  await expect(stop).toHaveCSS("animation-name", "none");
+  await expect(running.locator("svg")).toBeVisible();
+  await sonnet.hover();
+  await running.hover();
+  await expect(page.getByRole("tooltip")).toContainText("正在收集样本 · 2/3");
+  const slider = page.getByRole("slider", { name: "推理等级" });
+  await slider.press("End");
+  await expect(slider).toHaveAttribute("aria-valuetext", "XHigh");
+  await other.click();
+  await expect(trigger).toContainText("Mock Text");
+  await expect(trigger.locator(".pragent-fingerprint-live")).toHaveCount(0);
+  await expect(menu).toBeHidden();
+  await composer.click();
+  await composer.press("End");
+  await page.keyboard.insertText("，继续编辑");
+  await trigger.click();
+  await expect(other).toBeChecked();
+  await expect(running).toBeVisible();
   await page.keyboard.press("Escape");
-  await page.keyboard.press("Control+Comma");
-  await page.keyboard.press("Control+Shift+E");
-  await page.keyboard.press("2");
-  await page.keyboard.press("Enter");
-  await page.mouse.click(bounds.x + 20, bounds.y + 10);
-  await page.mouse.click(10, 10);
-  await expect(dialog).toBeVisible();
-  await expect(dialog).toHaveCount(0, { timeout: 10000 });
-  await expect(page.getByRole("dialog", { name: "设置" })).toHaveCount(0);
-  await expect(trigger).toContainText("Mock Sonnet");
-  await expect(composer).toContainText("保留这份草稿");
-  await expect(current).not.toContainText("满血");
-  await expect(other).toContainText("满血");
-  // 一行有选中标记，另一行有评级，两行的容量仍应右对齐。
+  await expect(menu).toBeHidden();
+  await composer.click();
+  await release();
+  const toast = page.locator('[data-toast-tone="success"]').filter({ hasText: "模型指纹测试完成" });
+  await expect(toast).toContainText("Mock Sonnet · 满血");
+  await expect(composer).toBeFocused();
+  await expect(composer).toContainText("保留这份草稿，继续编辑");
+  await expect(trigger).toContainText("Mock Text");
+  await trigger.click();
+  await expect(running).toHaveCount(0);
+  await expect(sonnet).toContainText("满血");
+  await expect(other).not.toContainText("满血");
   const capRight = await menu.locator(".pragent-model-cap").evaluateAll((caps) =>
     caps.map((cap) => cap.getBoundingClientRect().right)
   );
   expect(capRight[0]).toBeCloseTo(capRight[1], 0);
   const calls = await page.evaluate((offset) => window.__PRAGENT_MOCK__!.calls.slice(offset), callsBefore);
-  expect(calls.filter((c) => ["test_model_fingerprint", "agent_prompt", "agent_set_thinking", "agent_set_model", "session_create"].includes(c))).toEqual(["test_model_fingerprint"]);
-  await other.click();
-  await expect(trigger).toHaveCount(0);
-  await expect(page.locator(".pragent-model-trigger")).toContainText("Mock Text");
+  expect(calls.filter((c) => ["test_model_fingerprint", "agent_prompt", "agent_set_thinking", "agent_set_model", "session_create"].includes(c))).toEqual([
+    "test_model_fingerprint", "agent_set_thinking", "agent_set_model",
+  ]);
+  await expect(toast).toHaveCount(0, { timeout: 8000 });
+});
+
+test("指纹测试不阻止发送消息，离开对话后右上角仍提示失败原因并自动消失", async ({ page }) => {
+  await page.goto("/?scenario=session&theme=dark");
+  const trigger = page.locator(".pragent-model-trigger");
+  await trigger.click();
+  const release = await holdFingerprint(page);
+  await page.evaluate(() => { window.__PRAGENT_MOCK__!.fingerprintOutcome = "rateLimited"; });
+  await page.getByRole("menuitem", { name: "测试 Mock Sonnet 的模型指纹" }).click();
+  const composer = page.locator("[data-composer-input]");
+  // 菜单展开时，编辑器右半边有推理等级滑杆，点击左侧可见的输入区域。
+  await composer.click({ position: { x: 12, y: 12 } });
+  await expect(page.locator(".pragent-model-list")).toBeHidden();
+  await expect(trigger.locator(".pragent-fingerprint-live")).toBeVisible();
+  await composer.fill("测试时也能正常发送");
+  await composer.press("Enter");
+  await expect.poll(() => page.evaluate(() => window.__PRAGENT_MOCK__!.calls)).toContain("agent_prompt");
+  await openMainView(page, "文件");
+  await expect(page.locator("#main-tab-files")).toHaveAttribute("aria-selected", "true");
+  await release();
+  const toast = page.locator('[data-toast-tone="error"]').filter({ hasText: "模型指纹测试失败" });
+  await expect(toast).toContainText("Mock Sonnet");
+  await expect(toast).toContainText("提供商限制了请求频率");
+  const rect = (await toast.boundingBox())!;
+  expect(rect.y).toBeLessThan(150);
+  expect(rect.x + rect.width).toBeGreaterThan(page.viewportSize()!.width - 40);
+  await expect(toast).toHaveCount(0, { timeout: 8000 });
+  await openMainView(page, "对话");
+  await expect(trigger.locator(".pragent-fingerprint-live")).toHaveCount(0);
+  await trigger.click();
+  await expect(page.getByRole("menuitem", { name: "测试 Mock Sonnet 的模型指纹" })).toBeEnabled();
+});
+
+test("切换会话后指纹任务继续，同 ID 的其他提供商不会显示进度或评级", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  await expect(page.getByRole("tab", { name: "修复 formatDuration" })).toBeVisible();
+  await page.evaluate(async () => {
+    const url = performance.getEntriesByType("resource").find((entry) =>
+      new URL(entry.name).pathname === "/src/stores/useConfigStore.ts"
+    )!.name;
+    const { useConfigStore } = await import(url);
+    await useConfigStore.getState().saveModels((models: import("../../src/types/ipc").ModelsConfig) => {
+      const [source] = Object.values(models.providers);
+      models.providers.second = { ...source, name: "Second" };
+    });
+  });
+  const release = await holdFingerprint(page);
+  const trigger = page.locator(".pragent-model-trigger");
+  await trigger.click();
+  await page.getByRole("menuitem", { name: "测试 Second / Mock Sonnet 的模型指纹" }).click();
+  const otherSession = page.locator("aside").first().getByRole("button", { name: /重构侧边栏分组/ });
+  await otherSession.click();
+  await expect(otherSession).toHaveAttribute("aria-current", "page");
+  await expect(trigger.locator(".pragent-fingerprint-live")).toHaveCount(0);
+  await trigger.click();
+  const rows = page.locator(".pragent-model-row");
+  const target = rows.filter({ hasText: "Second" });
+  await expect(rows).toHaveCount(2);
+  await expect(rows.locator('[aria-busy="true"]')).toHaveCount(1);
+  await expect(target.locator(".pragent-fingerprint-live")).toBeVisible();
+  await release();
+  await expect(page.locator('[data-toast-tone="success"]')).toContainText("Second / Mock Sonnet · 满血");
+  await expect(target).toContainText("满血");
+  await expect(rows.locator(".pragent-model-grade")).toHaveCount(1);
+});
+
+test("后台指纹结果使用完成时的界面语言，忙碌时再次激活只提交一次", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  const trigger = page.locator(".pragent-model-trigger");
+  await trigger.click();
+  const release = await holdFingerprint(page);
+  const button = page.locator(".pragent-model-test").first();
+  await button.click();
+  await expect(button).toHaveAttribute("aria-busy", "true");
+  await button.press("Enter");
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".pragent-model-list")).toHaveCount(0);
+  await page.evaluate(async () => {
+    const { useAppStore } = await import("/src/stores/useAppStore.ts");
+    useAppStore.getState().setLocale("en");
+  });
+  await release();
+  const result = page.locator('[data-placement="top-right"]');
+  await expect(result).toContainText("Model fingerprint test completed");
+  await expect(result).toContainText("Mock Sonnet · Full");
+  await expect(result).toContainText("Closest match");
+  expect(await page.evaluate(() => window.__PRAGENT_MOCK__!.calls.filter((cmd) => cmd === "test_model_fingerprint"))).toHaveLength(1);
 });
 
 test("模型指纹复测覆盖评级，失败保留旧徽章，未收录只显示匹配信息", async ({ page }) => {
@@ -53,7 +174,6 @@ test("模型指纹复测覆盖评级，失败保留旧徽章，未收录只显�
   const run = async (outcome: "partial" | "degraded" | "error" | null) => {
     await page.evaluate((value) => { window.__PRAGENT_MOCK__!.fingerprintOutcome = value; }, outcome);
     await button.click();
-    await expect(page.getByRole("dialog", { name: "正在测试模型指纹" })).toHaveCount(0);
     await expect(button).toBeEnabled();
   };
   await run("partial");
@@ -74,7 +194,7 @@ test("模型指纹复测覆盖评级，失败保留旧徽章，未收录只显�
   await expect(menu).toHaveCount(0);
 });
 
-test("指纹重试期间保留成功样本进度和操作锁，重试耗尽不覆盖评级", async ({ page }) => {
+test("指纹重试进度在悬停时可见，打开设置不打断测试，重试耗尽不覆盖评级", async ({ page }) => {
   await page.goto("/?scenario=session");
   await expect(page.getByRole("tab", { name: "修复 formatDuration" })).toBeVisible();
   await page.locator(".pragent-model-trigger").click();
@@ -84,17 +204,23 @@ test("指纹重试期间保留成功样本进度和操作锁，重试耗尽不�
   await expect(page.getByRole("tooltip")).toContainText("重试可能额外消耗 API 额度");
   await button.click();
   await expect(row).toContainText("满血");
+  const release = await holdFingerprint(page);
   await page.evaluate(() => { window.__PRAGENT_MOCK__!.fingerprintOutcome = "retryExhausted"; });
   await button.click();
-  const dialog = page.getByRole("dialog", { name: "正在测试模型指纹" });
-  const status = dialog.getByRole("status");
+  await row.hover();
+  await page.getByRole("menuitem", { name: /正在测试模型指纹/ }).hover();
+  const status = page.getByRole("tooltip").getByRole("status");
+  await expect(status).toContainText("2/3");
+  await release();
   await expect(status).toHaveText(/2\/3.*样本 3 暂时失败，2 秒后重试（1\/2）/);
+  await expect(status).toHaveText(/2\/3.*正在重试样本 3（2\/2）/);
   await page.keyboard.press("Escape");
   await page.keyboard.press("Control+Comma");
-  await expect(status).toHaveText(/2\/3.*正在重试样本 3（2\/2）/);
-  await expect(dialog).toHaveCount(0);
-  await expect(page.getByRole("dialog", { name: "设置" })).toHaveCount(0);
-  await expect(page.getByText("样本重试 2 次后仍未完成，请稍后再试。")).toBeVisible();
+  const settings = page.getByRole("dialog", { name: "设置", exact: true });
+  await expect(settings).toBeVisible();
+  await expect(page.getByRole("alert").filter({ hasText: "样本重试 2 次后仍未完成" })).toBeVisible();
+  await settings.getByRole("button", { name: "关闭", exact: true }).click();
+  await page.locator(".pragent-model-trigger").click();
   await expect(row).toContainText("满血");
   await expect(button).toBeEnabled();
 });

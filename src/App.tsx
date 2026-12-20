@@ -2,7 +2,6 @@ import React, { Suspense, lazy, useEffect, useState } from "react";
 import { AlertTriangle, RotateCcw, X } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { ChatImagePreviewProvider } from "@/components/chat/ChatImage";
-import { ModelFingerprintDialog } from "@/components/chat/ModelFingerprint";
 import { LocalFileLinkContextMenu } from "@/components/chat/LocalFileLinkContextMenu";
 import { AppDialogHost } from "@/components/ui/AppDialog";
 import { ToastHost } from "@/components/ui/ToastHost";
@@ -102,7 +101,7 @@ export const App: React.FC = () => {
     let active = true;
     let dispose: (() => void) | undefined;
     void initNotificationActionListener((sessionPath) => {
-      if (active && !useConfigStore.getState().fingerprintTest) {
+      if (active) {
         void useSessionStore
           .getState()
           .openSession(sessionPath)
@@ -127,7 +126,7 @@ export const App: React.FC = () => {
     ) {
       void import("@tauri-apps/api/event").then(async ({ listen }) => {
         const u1 = await listen("tray://new-session", () => {
-          if (active && !useConfigStore.getState().fingerprintTest) {
+          if (active) {
             const cwd = useWorkspaceStore.getState().projectCwd || undefined;
             if (!cwd) return;
             void useSessionStore
@@ -412,7 +411,6 @@ export const App: React.FC = () => {
         {subagentInspectorOpen && <SubagentInspectorModal />}
         {updateModalOpen && <UpdateProgressModal />}
       </Suspense>
-      <ModelFingerprintDialog />
       <AppDialogHost />
       <ToastHost />
       <LocalFileLinkContextMenu />

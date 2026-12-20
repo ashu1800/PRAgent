@@ -7,13 +7,11 @@ export interface ToastAction {
   onClick: () => void;
 }
 
-export interface ToastItem {
+export interface ToastItem extends ToastOptions {
   id: number;
   tone: ToastTone;
   title: string;
-  message?: string;
   durationMs: number;
-  action?: ToastAction;
 }
 
 interface ToastState {
@@ -43,6 +41,7 @@ export const useToastStore = create<ToastState>((set) => ({
 }));
 
 export interface ToastOptions {
+  placement?: "top-right";
   message?: string;
   durationMs?: number;
   action?: ToastAction;
@@ -54,6 +53,7 @@ function notify(tone: ToastTone, title: string, opts?: ToastOptions): number {
     tone,
     title,
     message: opts?.message,
+    placement: opts?.placement,
     durationMs: opts?.durationMs ?? (needsAttention ? 4800 : 3200),
     action: opts?.action,
   });

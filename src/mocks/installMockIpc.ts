@@ -5,6 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { emit as emitTauriEvent } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
+import { queuedEntry } from "@/lib/chatTurns";
 import { isBuiltinPluginId, setBuiltinPluginEnabled, type PluginRuntimeStatus, type PluginUpgradeInfo } from "@/lib/plugins";
 import type { NavigationRequest, NavigationResult, PullRequestLookup, RunReport, SessionSearchFilters, TaskArtifactEdit, TaskArtifactLink, TaskArtifacts, TaskEvidence, TaskEvidenceTarget } from "@/types/ipc";
 import { appendTraceEvent, type TraceRow } from "@/lib/runTrace";
@@ -67,7 +68,8 @@ interface MockProbe {
   updateInstalledVersion?: string;
   downloadFailureVersion?: string;
   failAuthSaveOnce?: boolean;
-  fingerprintOutcome?: ModelFingerprint["grade"] | "error" | "retryExhausted";
+  beforeFingerprintResult?: Promise<void>;
+  fingerprintOutcome?: ModelFingerprint["grade"] | "error" | "retryExhausted" | "rateLimited";
   fingerprintVersion?: string;
   referenceOutcome?: "updated" | "failed";
   externalGitDiff?: GitWorkspaceDiff;
@@ -176,16 +178,6 @@ function mockDeniedResult(toolName: string, feedback?: string) {
   };
 }
 
-function queuedEntry(item: QueuedInput): DisplayEntry {
-  return {
-    kind: "message", id: item.id, timestamp: new Date(item.createdAt).toISOString(),
-    message: { role: "user", timestamp: item.createdAt, content: [
-      { type: "text", text: item.text },
-      ...item.images.map(({ data, mimeType }) => ({ type: "image" as const, data, mimeType })),
-    ] },
-  };
-}
-
 async function streamReply(
   sessionId: string,
   text: string,
@@ -247,6 +239,35 @@ async function streamReply(
   const toolCallId = `live-call-${runSeq}`;
   const wantsApproval = /审批|approve|bash/i.test(text);
   const holdAfterSteer = text === "测试插队保持过程展开";
+  // 与 runner 的消费顺序一致。一次接手全部插话，否则只取队首的一条追问。
+  const replyToQueue = async () => {
+    let turnIndex = 0;
+    while (run.items.length && !abortedMockSessions.has(sessionId)) {
+      const steering = run.items.filter((item) => item.mode === "steer");
+      const batch = steering.length ? steering : run.items.splice(0, 1);
+      if (steering.length) run.items = run.items.filter((item) => item.mode !== "steer");
+      const prompts = batch.map(queuedEntry);
+      save(prompts);
+      for (const entry of prompts) emit({ type: "userMessageAppended", entry });
+      emitMockQueue(sessionId, run);
+
+      const id = `${entryId}-reply-${++turnIndex}`;
+      emit({ type: "turnStarted", turnIndex });
+      emit({ type: "messageStart", entryId: id, role: "assistant" });
+      await sleep(holdAfterSteer ? 1_000 : 120);
+      const answer = `已收到「${batch[batch.length - 1].text.slice(0, 40)}」。`;
+      emit({ type: "textDelta", contentIndex: 0, delta: answer });
+      emit({ type: "messageEnd", entryId: id, stopReason: "stop", api: "anthropic-messages", provider: MOCK_PROVIDER, modelId: MOCK_MODEL });
+      save([{ kind: "message", id, timestamp: new Date().toISOString(), message: {
+        role: "assistant", timestamp: Date.now(), content: [{ type: "text", text: answer }],
+        stopReason: "stop", api: "anthropic-messages", provider: MOCK_PROVIDER, model: MOCK_MODEL,
+      } }]);
+    }
+    if (run.items.length) {
+      mockRecovered.set(sessionId, [...(mockRecovered.get(sessionId) ?? []), ...run.items.splice(0)]);
+      emitMockQueue(sessionId, run);
+    }
+  };
   const probe = window.__PRAGENT_MOCK__!;
   probe.activeRuns++;
 
@@ -501,8 +522,7 @@ async function streamReply(
         message: { role: "toolResult", toolCallId, toolName, content, details, isError: aborted, timestamp } },
     ]);
     emit({ type: "toolExecEnd", toolCallId, toolName, isError: aborted, durationMs: 200, result: { content, details } });
-    if (run.items.length) mockRecovered.set(sessionId, [...(mockRecovered.get(sessionId) ?? []), ...run.items.splice(0)]);
-    emitMockQueue(sessionId, run);
+    await replyToQueue();
     mockRuns.delete(sessionId);
     emit({ type: "runFinished", sessionId, runId, status: aborted ? "aborted" : "completed" });
     out.end();
@@ -817,6 +837,7 @@ async function streamReply(
   if (wantsApproval && permissionMode !== "full") {
     const decision = await requestApproval(toolCallId, toolName, args);
     if (decision === "aborted") {
+      await replyToQueue();
       mockRuns.delete(sessionId);
       emit({ type: "runFinished", sessionId, runId, status: "aborted" });
       out.end();
@@ -864,15 +885,10 @@ async function streamReply(
       : { content: [{ type: "text", text: wantsApproval ? "✔ 42 tests passed" : "export function formatDuration(ms: number) { … }" }], details: wantsApproval ? { exitCode: 0 } : { path: "src/lib/format.ts" } },
   });
   if (showImage) await sleep(2500);
-  const consumed = run.items.splice(0).map(queuedEntry);
-  for (const entry of consumed) emit({ type: "userMessageAppended", entry });
-  emitMockQueue(sessionId, run);
-  if (holdAfterSteer && consumed.some((entry) => entry.kind === "message" && entry.message.role === "user")) {
-    await sleep(1_000);
+  if (run.items.length) {
     const timestamp = Date.now();
     const isoTime = new Date(timestamp).toISOString();
-    save([
-      ...(initial ? [initial] : []),
+    persist([
       {
         kind: "message",
         id: entryId,
@@ -880,8 +896,9 @@ async function streamReply(
         message: {
           role: "assistant",
           content: [
-            { type: "thinking", thinking: "先检查插队期间的过程，再等本轮自然结束。" },
-            { type: "toolCall", id: toolCallId, name: "read", arguments: { path: "src/lib/format.ts" } },
+            { type: "thinking", thinking: thinkingPieces.join("") },
+            { type: "text", text: reply },
+            { type: "toolCall", id: toolCallId, name: toolName, arguments: args },
           ],
           timestamp,
           stopReason: "toolUse",
@@ -897,33 +914,19 @@ async function streamReply(
         message: {
           role: "toolResult",
           toolCallId,
-          toolName: "read",
+          toolName,
           content: [{ type: "text", text: "读取完成" }],
           isError: false,
           timestamp,
         },
       },
-      {
-        kind: "message",
-        id: `${entryId}-final`,
-        timestamp: isoTime,
-        message: {
-          role: "assistant",
-          content: [{ type: "text", text: "本轮自然结束。" }],
-          timestamp,
-          stopReason: "stop",
-          api: "anthropic-messages",
-          provider: MOCK_PROVIDER,
-          model: MOCK_MODEL,
-        },
-      },
-      ...consumed,
     ]);
+    await replyToQueue();
   } else {
-    persist(consumed);
+    persist([]);
   }
   mockRuns.delete(sessionId);
-  emit({ type: "runFinished", sessionId, runId, status: "completed" });
+  emit({ type: "runFinished", sessionId, runId, status: abortedMockSessions.has(sessionId) ? "aborted" : "completed" });
   out.end();
   probe.activeRuns--;
 }
@@ -1796,6 +1799,7 @@ export function installMockIpc() {
               progress.send({ completed, retries: [null, null, null] });
               await sleep(150);
             }
+            await probe.beforeFingerprintResult;
             if (grade === "retryExhausted") {
               for (const [attempt, seconds] of [[1, 2], [2, 5]]) {
                 for (const waitSeconds of [seconds, 0]) {
@@ -1806,9 +1810,9 @@ export function installMockIpc() {
               progress.end();
               throw new Error("retryExhausted");
             }
-            if (grade === "error") {
+            if (grade === "error" || grade === "rateLimited") {
               progress.end();
-              throw new Error("provider");
+              throw new Error(grade === "error" ? "provider" : grade);
             }
             progress.send({ completed: 3, retries: [null, null, null] });
             await sleep(150);

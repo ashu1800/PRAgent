@@ -998,7 +998,8 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         );
       }
     } catch (e) {
-      sessionDeltaBuffer.discard(originSessionId);
+      // 插话或追问入队失败时，正在输出的另一个请求仍需接收缓冲中的增量。
+      if (effectiveMode === "normal") sessionDeltaBuffer.discard(originSessionId);
       if (deletedSessionIds.has(originSessionId)) {
         throw e;
       }

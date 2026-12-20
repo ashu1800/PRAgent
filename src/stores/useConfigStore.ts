@@ -19,7 +19,7 @@ interface ConfigStoreState {
   fingerprintReference: FingerprintReference | null;
   checkingReference: boolean;
   checkReference: (action: "status" | "automatic" | "manual") => Promise<void>;
-  fingerprintTest: { name: string; progress: FingerprintProgress | null } | null;
+  fingerprintTest: { provider: string; modelId: string; progress: FingerprintProgress | null } | null;
   testModelFingerprint: (model: ResolvedModel) => Promise<ModelFingerprint>;
 
   refreshConfig: (cwd?: string) => Promise<ConfigBundle>;
@@ -67,13 +67,27 @@ export const useConfigStore = create<ConfigStoreState>((set, get) => ({
 
   async testModelFingerprint(model) {
     if (get().fingerprintTest) throw new Error("busy");
-    const { provider, id, name } = model;
-    set({ fingerprintTest: { name, progress: null } });
+    const { provider, id: modelId } = model;
+    const { bundle } = get();
+    let task: NonNullable<ConfigStoreState["fingerprintTest"]> = { provider, modelId, progress: null };
+    set({ fingerprintTest: task });
     try {
-      const result = await api.testModelFingerprint(provider, id, (progress) => {
-        if (get().fingerprintTest) set({ fingerprintTest: { name, progress } });
+      const result = await api.testModelFingerprint(provider, modelId, (progress) => {
+        // 迟到的通道消息不能串到下一次复测。
+        if (get().fingerprintTest !== task) return;
+        task = { ...task, progress };
+        set({ fingerprintTest: task });
       });
-      await get().refreshConfig();
+      if (bundle && get().bundle === bundle && !get().loading) {
+        const others = (bundle.modelFingerprints ?? []).filter(
+          (r) => r.provider !== provider || r.modelId !== modelId
+        );
+        set({ bundle: { ...bundle, modelFingerprints: [...others, result] } });
+      } else {
+        // 期间可能切换工作区或编辑连接，交由后端按当前配置筛选已保存的记录。
+        // 配置重载失败不改变已保存的测试结果。
+        void get().refreshConfig(effectiveConfigCwd()).catch(() => {});
+      }
       return result;
     } finally {
       set({ fingerprintTest: null });

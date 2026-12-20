@@ -51,6 +51,7 @@ import { launchSendFlight } from "@/lib/sendFlight";
 import { useI18n } from "@/lib/i18n";
 import { appPrompt } from "@/components/ui/AppDialog";
 import { appToast } from "@/lib/toast";
+import { focusComposer } from "@/lib/composerDraft";
 import { getRevisionChain } from "@/lib/revisionHistory";
 import { ImagePreviewModal, type PreviewImageData } from "@/components/ui/ImagePreviewModal";
 import { Tooltip } from "@/components/ui/Tooltip";
@@ -278,6 +279,9 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
   const isRunning = useSessionStore((s) => s.isRunning);
   const runningSessionId = useSessionStore((s) => s.runningSessionId);
   const currentSessionId = useSessionStore((s) => s.current?.sessionId);
+  const queuedSteer = useSessionStore((s) => !readOnly && entry.kind === "message" && entry.message.role === "user" &&
+    s.steeringQueue.some((item) => item.id === entry.id));
+  const [restoring, setRestoring] = useState(false);
   const thinkingDurations = useSessionStore((s) =>
     entry.kind === "message" ? s.thinkingDurationsByEntryId[entry.id] : undefined
   );
@@ -526,6 +530,22 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
     });
   };
 
+  const restoreSteer = async () => {
+    if (restoring || !queuedSteer) return;
+    setRestoring(true);
+    try {
+      const restored = await useSessionStore.getState().restoreQueued("steer", entry.id);
+      const state = useSessionStore.getState();
+      if (!restored) appToast.warning(t("queue.unavailable"));
+      else if (state.current?.sessionId === currentSessionId && !state.pendingUserQuestion &&
+        useAppStore.getState().activeMainView === "chat") focusComposer();
+    } catch {
+      appToast.error(t("queue.actionFailed"));
+    } finally {
+      setRestoring(false);
+    }
+  };
+
   const isUserMessage = message.role === "user";
   const msgClock = formatMessageClock(message.timestamp);
   const userImagesForDraft = isUserMessage
@@ -556,7 +576,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
       className={`${
         moreOpen
           ? "opacity-100"
-          : isUserMessage && showRetry
+          : isUserMessage && (showRetry || queuedSteer)
             ? "opacity-100"
             : isLatestAssistant && !isUserMessage
               ? "opacity-70 group-hover:opacity-100 group-focus-within:opacity-100"
@@ -582,6 +602,19 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
       )}
       {isUserMessage ? (
         <>
+          {queuedSteer && (
+            <Tooltip content={t("queue.cancelRestore")}>
+              <button
+                type="button"
+                aria-label={t("queue.cancelRestore")}
+                disabled={restoring}
+                onClick={() => void restoreSteer()}
+                className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <Undo2 className="size-3.5" />
+              </button>
+            </Tooltip>
+          )}
           {canMutateTurn && (
             <>
               <Tooltip content={t("msg.editReplayHint")}>

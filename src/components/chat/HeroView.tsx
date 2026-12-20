@@ -642,13 +642,12 @@ export const HeroView: React.FC<HeroViewProps> = ({
         <div className="relative z-10 mt-auto dsw-composer-seat pt-6 pb-3 px-4">
           <AuroraWaveBackdrop />
           <div className="mx-auto w-full max-w-[var(--dsh-composer-card-max-width)] space-y-2">
-            <QueueBanner />
             {worktreeUnavailable ? (
-              <GoalBanner />
+              <><GoalBanner /><QueueBanner /></>
             ) : (
               <Composer
                 variant="inline"
-                topSlot={<GoalBanner attached />}
+                topSlot={<><GoalBanner attached /><QueueBanner /></>}
                 onPickWorkspace={() => handleOpenFolder()}
               />
             )}
@@ -691,13 +690,12 @@ export const HeroView: React.FC<HeroViewProps> = ({
         </h1>
 
         {worktreeNotice}
-        <QueueBanner />
         {worktreeUnavailable ? (
-          <GoalBanner />
+          <><GoalBanner /><QueueBanner /></>
         ) : (
           <Composer
             variant="card"
-            topSlot={<GoalBanner attached />}
+            topSlot={<><GoalBanner attached /><QueueBanner /></>}
             onPickWorkspace={() => handleOpenFolder()}
             bottomTray={classicWorkspaceTray}
           />

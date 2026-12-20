@@ -1,12 +1,14 @@
-import { createAuroraGL } from "./auroraGL";
+import type { PalettePreset } from "../experiencePrefs";
+import { createBackdropGL } from "./auroraGL";
 import { createPlayer, type BackdropPlayer, type BackdropState } from "./playback";
 
+type Start = BackdropState & { canvas: OffscreenCanvas; preset: PalettePreset };
 let player: BackdropPlayer | undefined;
 
-self.onmessage = ({ data }: MessageEvent<BackdropState & { canvas?: OffscreenCanvas }>) => {
-  const { canvas, ...state } = data;
-  if (canvas) {
-    const painter = createAuroraGL(canvas);
+self.onmessage = ({ data }: MessageEvent<Start | BackdropState>) => {
+  if ("canvas" in data) {
+    const { canvas, preset, ...state } = data;
+    const painter = createBackdropGL(canvas, preset);
     if (!painter || typeof requestAnimationFrame !== "function") {
       self.postMessage("failed");
       return;
@@ -16,6 +18,6 @@ self.onmessage = ({ data }: MessageEvent<BackdropState & { canvas?: OffscreenCan
     player.update(state);
     self.postMessage("ready");
   } else {
-    player?.update(state);
+    player?.update(data);
   }
 };

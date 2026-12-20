@@ -1,12 +1,14 @@
 import React, { Suspense, lazy, memo } from "react";
+import { useSmoothStreamText } from "@/lib/useSmoothStreamText";
+import { useAppStore } from "@/stores/useAppStore";
 import type { MarkdownRendererProps } from "./MarkdownRendererImpl";
 
 const LazyMarkdownRenderer = lazy(() =>
   import("./MarkdownRendererImpl").then((module) => ({ default: module.MarkdownRenderer }))
 );
 
-export const MarkdownRenderer: React.FC<MarkdownRendererProps> = memo(
-  ({ content, streaming = false, enableLocalFileMenu = false }) => (
+function renderMarkdown(props: MarkdownRendererProps, visible = props.content, aurora = false) {
+  return (
     <Suspense
       fallback={
         <div
@@ -14,13 +16,24 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = memo(
           style={{ lineHeight: "calc(var(--dsw-font-size-base) + 10px)" }}
           data-markdown-pending
         >
-          {content}
+          {visible}
         </div>
       }
     >
-      <LazyMarkdownRenderer content={content} streaming={streaming} enableLocalFileMenu={enableLocalFileMenu} />
+      <LazyMarkdownRenderer {...props} content={visible} aurora={aurora} />
     </Suspense>
-  )
+  );
+}
+
+function StreamingMarkdown(props: MarkdownRendererProps) {
+  const aurora = useAppStore((s) => s.experience.palettePreset === "aurora");
+  // 首次加载 Markdown 时，临时文本与正式内容共用游标，避免先显示整包再退回开头。
+  const visible = useSmoothStreamText(props.content, true, aurora);
+  return renderMarkdown(props, visible, aurora);
+}
+
+export const MarkdownRenderer: React.FC<MarkdownRendererProps> = memo((props) =>
+  props.streaming ? <StreamingMarkdown {...props} /> : renderMarkdown(props)
 );
 
 MarkdownRenderer.displayName = "MarkdownRenderer";

@@ -22,7 +22,7 @@ import { useI18n } from "@/lib/i18n";
 import { appendFilesToComposer, appendNativePathsToComposer } from "@/lib/imageAttachments";
 import { appToast } from "@/lib/toast";
 import { isBackgroundJobNoticeEntry, isInternalContinuationPrompt } from "@/lib/agentHelpers";
-import { groupEntriesIntoTurns, isUserTurnBoundary, lastRetryablePromptEntry, windowTurnGroups } from "@/lib/chatTurns";
+import { groupEntriesIntoTurns, lastRetryablePromptEntry, windowTurnGroups, withSteeringTurns } from "@/lib/chatTurns";
 import { wheelTargetsNestedScroller } from "@/lib/scroll";
 import {
   adjustBottomSpacerForAutoCollapse,
@@ -79,6 +79,7 @@ import type { ToolCardProps } from "@/components/tools/ToolCard";
 
 // Keep the initial mount bounded for very long sessions; older entries are one click away.
 const MAX_RENDERED_ENTRIES = 300;
+const SESSION_SWITCH_TURNS = 12;
 const FIND_HIGHLIGHT = "pragent-conversation-match";
 const FIND_LINE_CONTEXT = 48;
 const TURN_LANDING_INSET = 20;
@@ -420,11 +421,14 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   const sessionId = useSessionStore((s) => s.current?.sessionId);
   const searchTarget = useAppStore((s) => s.sessionSearchTarget);
   const chatRevealEnabled = useAppStore((s) => s.experience.chatRevealEnabled);
+  const aurora = useAppStore((s) => s.experience.palettePreset === "aurora");
   const linearEntries = useSessionStore((s) => s.current?.linearEntries);
+  const steeringQueue = useSessionStore((s) => s.steeringQueue);
   const loadWarnings = useSessionStore((s) => s.current?.loadWarnings);
   const hasUnknownToolOutcomes = useSessionStore((s) => s.current?.hasUnknownToolOutcomes);
   const worktreeUnavailable = useSessionStore((s) => Boolean(s.current?.worktreeUnavailable));
   const hasPendingQuestion = useSessionStore((s) => Boolean(s.pendingUserQuestion));
+  const [questionQueueHost, setQuestionQueueHost] = useState<HTMLDivElement | null>(null);
   const worktreeBranch = useSessionStore((s) => s.current?.worktree?.branch);
   const createNewSession = useSessionStore((s) => s.createNewSession);
   const sessionCwd = useSessionStore((s) => s.current?.cwd);
@@ -481,9 +485,12 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   const scrollSnapshotRef = useRef<ScrollSnapshot | null>(null);
   // Top-most visible block: the pixel anchor that must not move while the user reads history.
   const scrollAnchorRef = useRef<HTMLElement | null>(null);
-  // Set while the smooth "back to bottom" animation owns the scroll position.
-  const smoothToBottomRef = useRef(false);
-  const smoothToBottomTimerRef = useRef<number | null>(null);
+  // 定时器只在平滑回底期间存在。切换会话或读者接手滚动时立即取消旧回调。
+  const smoothToBottomRef = useRef<number | undefined>(undefined);
+  const stopSmoothScroll = useCallback(() => {
+    window.clearTimeout(smoothToBottomRef.current);
+    smoothToBottomRef.current = undefined;
+  }, []);
   const suppressAutoStickUntilRef = useRef(0);
   // Streaming glide: the content is pushed back down by each pinned growth and
   // drawn back to rest on the compositor via WAAPI, so the text walks instead of jumping.
@@ -572,7 +579,9 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     };
   }, []);
   const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
-  const [showAllEntries, setShowAllEntries] = useState(false);
+  const [history, setHistory] = useState<{ sessionId?: string; limit?: number; expanded?: boolean }>({ sessionId });
+  const switching = history.sessionId !== sessionId;
+  const showAllEntries = !switching && history.expanded;
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
   const [findTerm, setFindTerm] = useState("");
@@ -635,16 +644,11 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     prevTurnCountForSpacerRef.current = null;
     resetBottomSpacer();
     stopSlide();
-    smoothToBottomRef.current = false;
-    if (smoothToBottomTimerRef.current !== null) {
-      clearTimeout(smoothToBottomTimerRef.current);
-      smoothToBottomTimerRef.current = null;
-    }
+    stopSmoothScroll();
     clearTurnJump();
     setAutoStick(true);
     setHasTailBelow(false);
     setActiveTurnId(null);
-    setShowAllEntries(false);
     setFindOpen(false);
     setFindQuery("");
     setFindTerm("");
@@ -653,14 +657,11 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     findComposingRef.current = false;
     appliedFindTermRef.current = "";
     userScrolledUpRef.current = false;
-  }, [sessionId, isHeroPhase, stopSlide, resetBottomSpacer, clearTurnJump]);
+  }, [sessionId, isHeroPhase, stopSlide, resetBottomSpacer, stopSmoothScroll, clearTurnJump]);
 
   useLayoutEffect(() => {
-    if (isRunningInSession) {
-      recentAutoRunUntilRef.current = performance.now() + 700;
-      return;
-    }
     recentAutoRunUntilRef.current = performance.now() + 700;
+    if (isRunningInSession) return;
     stopSlide();
     lastGrowthAtRef.current = null;
     smoothedGapRef.current = null;
@@ -683,9 +684,10 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     return map;
   }, [linearEntries]);
 
-  const { entries, lastAssistantIdx, turnUsageByEntryId } = useMemo(() => {
+  const { entries, lastAssistantIdx, latestUserTurnId, turnUsageByEntryId } = useMemo(() => {
     const list = (linearEntries || []).filter((e) => !isBackgroundJobNoticeEntry(e));
     let lastIdx = -1;
+    let latestUserTurnId: string | null = null;
     const usageMap: Record<string, TurnUsage> = {};
 
     let turnAssistantId: string | null = null;
@@ -721,6 +723,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
           .map((p) => p.text)
           .join("\n");
         if (!isInternalContinuationPrompt(textJoined)) {
+          if (!e.source) latestUserTurnId = e.id;
           flushTurn();
         }
       } else if (e.message.role === "assistant") {
@@ -740,7 +743,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       flushTurn();
     }
 
-    return { entries: list, lastAssistantIdx: lastIdx, turnUsageByEntryId: usageMap };
+    return { entries: list, lastAssistantIdx: lastIdx, latestUserTurnId, turnUsageByEntryId: usageMap };
   }, [linearEntries, isRunningInSession]);
 
   useEffect(() => {
@@ -749,30 +752,42 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
         cancelAnimationFrame(scrollRafRef.current);
       }
       clearTurnJump();
-      if (smoothToBottomTimerRef.current !== null) window.clearTimeout(smoothToBottomTimerRef.current);
+      stopSmoothScroll();
     };
-  }, [clearTurnJump]);
+  }, [clearTurnJump, stopSmoothScroll]);
 
   const latestAssistantId = entries[lastAssistantIdx]?.id;
-  const latestUserTurnId = useMemo(() => {
-    for (let i = entries.length - 1; i >= 0; i -= 1) {
-      const entry = entries[i];
-      if (!isUserTurnBoundary(entry)) continue;
-      return entry.id;
-    }
-    return null;
-  }, [entries]);
   // Window by whole turns (never cut a turn in half, keep turn keys stable) and
   // memoize so scroll-driven re-renders don't regroup every entry.
-  // ponytail: a single turn larger than the cap still renders whole; split it if that shows up.
-  const allTurnGroups = useMemo(() => groupEntriesIntoTurns(entries), [entries]);
+  const committedTurns = useMemo(() => groupEntriesIntoTurns(entries), [entries]);
+  // 插话出现时即贴底，但当前回复仍归最后一个已入库的轮次，直至模型接手插话。
+  const streamTurn = committedTurns[committedTurns.length - 1];
+  const allTurnGroups = useMemo(
+    () => withSteeringTurns(committedTurns, steeringQueue),
+    [committedTurns, steeringQueue]
+  );
+  // 只延后历史轮的挂载。始终读取当前会话，切换期间也不能显示上一会话的正文。
+  const pendingLimit = switching && history.sessionId ? SESSION_SWITCH_TURNS : history.limit;
+  const turnLimit = aurora && !isRunningInSession && !showAllEntries ? pendingLimit : undefined;
+  // 尚未接手的插话不占历史窗口，避免把仍在输出的轮次挤出视图。
+  const entryLimit = MAX_RENDERED_ENTRIES + (allTurnGroups.length - committedTurns.length);
   const { visible: visibleTurnGroups, hiddenEntryCount } = useMemo(
     () =>
       showAllEntries
         ? { visible: allTurnGroups, hiddenEntryCount: 0 }
-        : windowTurnGroups(allTurnGroups, MAX_RENDERED_ENTRIES),
-    [allTurnGroups, showAllEntries]
+        : windowTurnGroups(allTurnGroups, entryLimit, turnLimit),
+    [allTurnGroups, showAllEntries, entryLimit, turnLimit]
   );
+  // 切走或主动展开时取消补齐。达到正常窗口后解除轮数限制，后续新消息沿用条目上限。
+  useEffect(() => {
+    if (!switching && !history.limit) return;
+    if (!turnLimit || !hiddenEntryCount || visibleTurnGroups.length < turnLimit) {
+      setHistory({ sessionId });
+      return;
+    }
+    const frame = requestAnimationFrame(() => setHistory({ sessionId, limit: turnLimit + SESSION_SWITCH_TURNS }));
+    return () => cancelAnimationFrame(frame);
+  }, [sessionId, switching, history.limit, turnLimit, hiddenEntryCount, visibleTurnGroups.length]);
   const groupToolCalls = useAppStore((s) => s.groupToolCalls);
 
   const releaseAutoStick = useCallback(() => {
@@ -801,7 +816,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     // tick must not drop auto-stick and flash the "jump to bottom" button.
     if (e.deltaY >= 0) return;
     // The wheel interrupts the smooth "back to bottom" animation.
-    smoothToBottomRef.current = false;
+    stopSmoothScroll();
     releaseAutoStick();
   };
 
@@ -813,7 +828,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     if (!onScrollbar && e.button !== 1) return;
     // Grabbing the scrollbar or middle-click autoscrolling ends the glide immediately
     // so content never slides beneath the pointer (D95).
-    smoothToBottomRef.current = false;
+    stopSmoothScroll();
     stopSlide();
   };
 
@@ -829,7 +844,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     if (!upward) return;
     const el = e.currentTarget;
     if (el.scrollHeight <= el.clientHeight) return;
-    smoothToBottomRef.current = false;
+    stopSmoothScroll();
     releaseAutoStick();
   };
 
@@ -884,7 +899,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       const rawGap = lastGrowthAtRef.current === null ? null : now - lastGrowthAtRef.current;
       lastGrowthAtRef.current = now;
       smoothedGapRef.current = smoothGrowthGapMs(smoothedGapRef.current, rawGap);
-      const duration = slideDurationMs(smoothedGapRef.current);
+      const duration = slideDurationMs(smoothedGapRef.current, aurora);
       const from = nextSlideFrom(carried, movedPx);
       if (from <= 0.5) return;
       const anim = content.animate(
@@ -894,17 +909,19 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
         ],
         {
           duration,
-          // Equivalent to cubic ease-out `1 - (1 - t)^3` used by `slideOffsetAt`.
-          easing: "cubic-bezier(0.215, 0.61, 0.355, 1)",
+          // 极光的横坐标随时间线性推进，位移与 slideOffsetAt 的三次曲线一致。
+          easing: aurora ? "cubic-bezier(.33333,1,.66667,1)" : "cubic-bezier(0.215, 0.61, 0.355, 1)",
         }
       );
+      // 从测量剩余位移的这一帧开始，避免每次重启动画都多停一帧。
+      if (aurora && document.timeline.currentTime !== null) anim.startTime = document.timeline.currentTime;
       const state = { anim, from, duration };
       anim.onfinish = () => {
         if (slideAnimRef.current === state) slideAnimRef.current = null;
       };
       slideAnimRef.current = state;
     },
-    [currentSlideOffset, stopSlide]
+    [aurora, currentSlideOffset, stopSlide]
   );
 
   /**
@@ -916,7 +933,8 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   const captureScrollSnapshot = useCallback((): ScrollSnapshot | null => {
     const el = scrollRef.current;
     if (!el) return null;
-    if (autoStickRef.current) {
+    // 已滚到页首时直接以顶部为锚，避免离屏历史轮展开到实际高度后把读者带离页首。
+    if (autoStickRef.current || (aurora && el.scrollTop === 0)) {
       return {
         scrollTop: el.scrollTop,
         scrollHeight: el.scrollHeight,
@@ -940,7 +958,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       clientHeight: el.clientHeight,
       anchorTop,
     };
-  }, [currentSlideOffset]);
+  }, [aurora, currentSlideOffset]);
 
   const reclaimIdleBottomSpacer = useCallback(
     (el: HTMLDivElement, movedDown: boolean): boolean => {
@@ -1001,14 +1019,8 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
         }
       };
 
-      if (smoothToBottomRef.current) {
-        const pending = captureScrollSnapshot();
-        if (pending) scrollSnapshotRef.current = pending;
-        syncContentHeight();
-        return;
-      }
-      // A deliberate jump (smooth scroll / turn anchor) owns the position; do not fight it.
-      if (performance.now() < suppressAutoStickUntilRef.current) {
+      // A deliberate jump or smooth scroll owns the position until it settles.
+      if (smoothToBottomRef.current || performance.now() < suppressAutoStickUntilRef.current) {
         const pending = captureScrollSnapshot();
         if (pending) scrollSnapshotRef.current = pending;
         syncContentHeight();
@@ -1260,6 +1272,17 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   }, [isRunningInSession, reclaimIdleBottomSpacer]);
 
   const handleScroll = () => {
+    // 极光正文逐帧换行时，思考块收起造成的滚动上限可能在下一帧前又增高。
+    // 只在浏览器已将贴底位置向上夹紧时立即校正，避免误判为读者上滚。
+    const scroller = scrollRef.current;
+    if (
+      aurora && scroller && autoStickRef.current && isCollapseBusy() &&
+      scroller.scrollTop < lastScrollTopRef.current - 1 &&
+      scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop < 1.5
+    ) {
+      reconcileScroll();
+      return;
+    }
     if (scrollRafRef.current !== null) return;
     scrollRafRef.current = requestAnimationFrame(() => {
       scrollRafRef.current = null;
@@ -1306,11 +1329,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       }
 
       if (smoothToBottomRef.current && distance < 4) {
-        smoothToBottomRef.current = false;
-        if (smoothToBottomTimerRef.current !== null) {
-          clearTimeout(smoothToBottomTimerRef.current);
-          smoothToBottomTimerRef.current = null;
-        }
+        stopSmoothScroll();
         // Landed early: the position now decides whether the hint belongs on screen.
         syncScrollIndicators(el);
       }
@@ -1356,8 +1375,11 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
           break;
         }
       }
-      const anchor = pickReadingAnchor(contentRef.current, containerTop);
-      if (anchor) scrollAnchorRef.current = anchor;
+      // 跳转发出的 scroll 可能早于离屏轮次展开，不要拿占位高度重选阅读锚点。
+      if (!aurora || !wasProgrammatic) {
+        const anchor = pickReadingAnchor(contentRef.current, containerTop);
+        if (anchor) scrollAnchorRef.current = anchor;
+      }
       // The reader scrolled: their position is the new baseline for the next layout pass.
       if (!wasProgrammatic && !shrankToClamp) {
         scrollSnapshotRef.current = captureScrollSnapshot();
@@ -1393,11 +1415,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     if (isNewUserPromptTurn) {
       resetBottomSpacer();
       suppressAutoStickUntilRef.current = 0;
-      smoothToBottomRef.current = false;
-      if (smoothToBottomTimerRef.current !== null) {
-        clearTimeout(smoothToBottomTimerRef.current);
-        smoothToBottomTimerRef.current = null;
-      }
+      stopSmoothScroll();
       answerHoldRef.current = null;
       autoStickRef.current = true;
       userScrolledUpRef.current = false;
@@ -1419,6 +1437,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     visibleTurnGroups,
     reconcileScroll,
     resetBottomSpacer,
+    stopSmoothScroll,
   ]);
 
   // 轮次切换在上方同步校正；子树内容变化只在尺寸真正改变时校正。
@@ -1498,21 +1517,15 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       resetBottomSpacer();
     }
     setAutoStick(true);
+    stopSmoothScroll();
     const target = el.scrollHeight - el.clientHeight;
     if (Math.abs(target - el.scrollTop) < 4 || isMotionReduced()) {
-      smoothToBottomRef.current = false;
       reconcileScroll("bottom");
       return;
     }
-    smoothToBottomRef.current = true;
-    if (smoothToBottomTimerRef.current !== null) {
-      clearTimeout(smoothToBottomTimerRef.current);
-    }
     el.scrollTo({ top: target, behavior: "smooth" });
-    smoothToBottomTimerRef.current = window.setTimeout(() => {
-      smoothToBottomTimerRef.current = null;
-      if (!smoothToBottomRef.current) return;
-      smoothToBottomRef.current = false;
+    smoothToBottomRef.current = window.setTimeout(() => {
+      smoothToBottomRef.current = undefined;
       if (autoStickRef.current) reconcileScroll("bottom");
       // The animation is over: from here the hint follows the position again.
       syncScrollIndicators(el);
@@ -1547,7 +1560,8 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       if (Math.abs(offset) >= 1) el.scrollTo({ top: el.scrollTop + offset, behavior: "instant" });
       landedTop = el.scrollTop;
       writtenScrollTopRef.current = landedTop;
-      scrollAnchorRef.current = pickReadingAnchor(contentRef.current, box.top) ?? target;
+      // 离屏历史的实际高度可能在跳转保护期结束后才就绪，仍以用户选中的轮次为锚。
+      scrollAnchorRef.current = aurora ? target : pickReadingAnchor(contentRef.current, box.top) ?? target;
       scrollSnapshotRef.current = captureScrollSnapshot();
       syncScrollIndicators(el);
     };
@@ -1558,16 +1572,12 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       jumpRafRef.current = null;
       align();
     });
-  }, [captureScrollSnapshot, syncScrollIndicators]);
+  }, [aurora, captureScrollSnapshot, syncScrollIndicators]);
 
   // 避免流式输出或查找框输入导致导航重建整段历史的刻度。
   const handleJumpTurn = useCallback((entryId: string, query?: string) => {
     clearTurnJump();
-    smoothToBottomRef.current = false;
-    if (smoothToBottomTimerRef.current !== null) {
-      window.clearTimeout(smoothToBottomTimerRef.current);
-      smoothToBottomTimerRef.current = null;
-    }
+    stopSmoothScroll();
     suppressAutoStickUntilRef.current = performance.now() + 800;
     releaseAutoStick();
     const jump = { entryId, query };
@@ -1576,9 +1586,9 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       scrollTurnIntoView(target, jump);
     } else if (!showAllEntries) {
       pendingJumpRef.current = jump;
-      setShowAllEntries(true);
+      setHistory({ sessionId, expanded: true });
     }
-  }, [clearTurnJump, scrollTurnIntoView, showAllEntries, releaseAutoStick]);
+  }, [clearTurnJump, scrollTurnIntoView, showAllEntries, sessionId, releaseAutoStick, stopSmoothScroll]);
 
   // 打开查找时才整理文本；输入每个字符不再重复扫描、拼接同一批消息。
   const findIndex = useMemo(() => findOpen
@@ -1867,33 +1877,32 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
             <div className="mb-3 flex justify-center">
               <button
                 type="button"
-                onClick={() => setShowAllEntries(true)}
+                onClick={() => setHistory({ sessionId, expanded: true })}
                 className="rounded-full border-[0.5px] border-bd-strong bg-surface px-3 py-1 text-[11px] text-tx-muted hover:text-tx-primary"
               >
                 {t("chat.showEarlier", { count: hiddenEntryCount })}
               </button>
             </div>
           )}
-          {visibleTurnGroups.map((turn, turnIndex) => {
-            const isLast = turnIndex === visibleTurnGroups.length - 1;
+          {!streamTurn && <StreamingTurnSection hideThinking={hideThinking} />}
+          {visibleTurnGroups.map((turn) => {
+            const isCurrent = turn === streamTurn;
             return (
               <ChatTurn
                 key={turn.id}
                 entries={turn.entries}
                 toolResultMap={toolResultMap}
                 usageByEntryId={turnUsageByEntryId}
-                latestAssistantId={isLast ? latestAssistantId : undefined}
-                running={isRunningInSession && isLast}
-                isLatestTurn={isLast}
+                latestAssistantId={isCurrent ? latestAssistantId : undefined}
+                running={isRunningInSession && isCurrent}
+                isLatestTurn={isCurrent}
                 // 主动展开末轮时立即固定阅读位置，慢帧下动画可能晚于点击保护期才启动。
-                onExpandProcess={isLast ? releaseAutoStick : undefined}
-                onMergeChange={isLast && isRunningInSession && groupToolCalls ? reconcileScroll : undefined}
+                onExpandProcess={isCurrent ? releaseAutoStick : undefined}
+                onMergeChange={isCurrent && isRunningInSession && groupToolCalls ? reconcileScroll : undefined}
                 hideThinking={hideThinking}
               />
             );
           })}
-
-          {visibleTurnGroups.length === 0 && <StreamingTurnSection hideThinking={hideThinking} />}
 
           <ChatStatusBanners />
           </div>
@@ -1930,7 +1939,8 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
               />
               <TodoDock />
             </div>
-            <QueueBanner />
+            {worktreeUnavailable && <QueueBanner />}
+            {hasPendingQuestion && !worktreeUnavailable && <div ref={setQuestionQueueHost} className="empty:hidden" />}
             {/* Keep the Composer mounted while a question is pending: steering/follow-up
                 queueing and its recovery rely on the composer being usable mid-run. It stays
                 visually hidden so a collapsed question bar never exposes it behind the card. */}
@@ -1938,7 +1948,15 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
               {worktreeUnavailable ? (
                 <GoalBanner />
               ) : (
-                <Composer variant="inline" topSlot={<GoalBanner attached />} />
+                <Composer
+                  variant="inline"
+                  topSlot={
+                    <>
+                      <GoalBanner attached />
+                      <QueueBanner host={hasPendingQuestion ? questionQueueHost : null} />
+                    </>
+                  }
+                />
               )}
             </div>
             <div className="relative z-10 empty:hidden">

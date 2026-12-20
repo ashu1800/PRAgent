@@ -1,5 +1,17 @@
 import { expect, test, type Page } from "@playwright/test";
+import { PALETTE_PRESETS, type PalettePreset } from "../../src/lib/experiencePrefs";
 import { openMainView } from "./main-view-helpers";
+
+const selectPreset = (page: Page, preset: PalettePreset) => page.addInitScript((palettePreset) => {
+  localStorage.setItem("pragent-experience-prefs-v1", JSON.stringify({ palettePreset }));
+}, preset);
+
+const disableMainWebGL = () => {
+  const getContext = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, kind: string, ...args: unknown[]) {
+    return kind === "webgl2" ? null : getContext.call(this, kind, ...args);
+  } as typeof getContext;
+};
 
 // 离屏画布不能再次 getContext；只在测试中复制像素，不影响应用的动画时钟。
 const backdropStats = () => {
@@ -24,8 +36,10 @@ const openWorkerBackdrop = async (page: Page) => {
   return page.workers().find((worker) => worker.url().includes("aurora.worker"))!;
 };
 
-for (const theme of ["light", "dark"]) {
-  test(`the ${theme} aurora keeps its 2D appearance when the worker takes over`, async ({ page }) => {
+const appearances = PALETTE_PRESETS.flatMap((preset) => ["light", "dark"].map((theme) => ({ preset, theme })));
+for (const { preset, theme } of appearances) {
+  test(`the ${theme} ${preset} keeps its 2D appearance when the worker takes over`, async ({ page }) => {
+    await selectPreset(page, preset);
     // 两种绘制器暂停在相同起始相位。先保留 2D 启动画布，再放行 Worker。
     await page.emulateMedia({ reducedMotion: "reduce" });
     let resume!: () => void;
@@ -37,6 +51,7 @@ for (const theme of ["light", "dark"]) {
     await page.goto(`/?scenario=session&theme=${theme}`, { waitUntil: "domcontentloaded" });
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     const canvas = page.locator("[data-aurora-wave]");
+    await expect(canvas).toHaveAttribute("data-theme-backdrop", preset);
     await expect(canvas).toHaveAttribute("data-renderer", "canvas2d");
     const reference = await canvas.elementHandle();
     resume();
@@ -52,29 +67,136 @@ for (const theme of ["light", "dark"]) {
       const next = ctx.getImageData(0, 0, width, height).data;
       const prev = original.getContext("2d")!.getImageData(0, 0, width, height).data;
       const bg = document.documentElement.dataset.theme === "dark" ? 18 : 245;
-      let error = 0, top = 0;
+      let error = 0, squared = 0, top = 0;
       // 透明处的 RGB 没有意义，比较叠在同一底色上的实际颜色。
       for (let i = 0; i < next.length; i += 4) {
         if (i < width * 4) top = Math.max(top, next[i + 3]);
         for (let c = i; c < i + 3; c++) {
-          error += Math.abs((next[c] - bg) * next[i + 3] - (prev[c] - bg) * prev[i + 3]) / 255;
+          const delta = ((next[c] - bg) * next[i + 3] - (prev[c] - bg) * prev[i + 3]) / 255;
+          error += Math.abs(delta);
+          squared += delta * delta;
         }
       }
-      return { mean: error / (width * height * 3), top };
+      const channels = width * height * 3;
+      return { mean: error / channels, rms: Math.sqrt(squared / channels), top };
     }, reference);
     expect(diff.top).toBeLessThanOrEqual(1);
     expect(diff.mean).toBeLessThan(2);
+    // 放大局部偏差，避免细线、星点等元素缺失却被整屏均值掩盖。
+    expect(diff.rms).toBeLessThan(3);
   });
 }
+
+test("the visible 2D preview tracks theme and pixel density while the worker loads", async ({ page }) => {
+  await selectPreset(page, "forest");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  let resume!: () => void;
+  const ready = new Promise<void>((resolve) => { resume = resolve; });
+  await page.route("**/aurora.worker.ts*", async (route) => {
+    await ready;
+    await route.continue();
+  });
+  const canvas = page.locator("[data-aurora-wave]");
+  try {
+    await page.goto("/?scenario=session&theme=light", { waitUntil: "domcontentloaded" });
+    await expect(canvas).toHaveAttribute("data-renderer", "canvas2d");
+    const stats = await canvas.evaluate(async (el: HTMLCanvasElement) => {
+      const { useAppStore } = await import("/src/stores/useAppStore.ts");
+      const ctx = el.getContext("2d")!;
+      const pixels = () => ctx.getImageData(0, Math.floor(el.height * 0.8), el.width, 1).data;
+      const light = pixels();
+      useAppStore.getState().setTheme("dark");
+      const dark = pixels();
+      const originalWidth = el.width;
+      Object.defineProperty(window, "devicePixelRatio", { value: 1.5, configurable: true });
+      window.dispatchEvent(new Event("resize"));
+      return { originalWidth, width: el.width, changed: dark.some((value, i) => value !== light[i]) };
+    });
+    expect(stats.changed).toBe(true);
+    expect(stats.width).toBe(Math.round(stats.originalWidth * 1.5));
+    await expect(canvas).toHaveAttribute("data-renderer", "canvas2d");
+  } finally {
+    resume();
+  }
+  await expect(canvas).toHaveAttribute("data-renderer", "worker-webgl2");
+  await expect.poll(async () => (await page.evaluate(backdropStats)).lit).toBeGreaterThan(0);
+  const { width, cssWidth } = await page.evaluate(backdropStats);
+  expect(width).toBe(Math.round(cssWidth * 1.5));
+});
+
+test("all WebGL2 scenes reveal new detail, animate continuously and redraw the same phase", async ({ page }) => {
+  // 固定时刻在独立离屏画布读像素，不受页面动画、Worker 调度或显示器刷新率影响。
+  await page.route("**/backdrop-test", (route) => route.fulfill({ contentType: "text/html", body: "<!doctype html>" }));
+  await page.goto("/backdrop-test");
+  for (const preset of PALETTE_PRESETS) {
+    await test.step(preset, async () => {
+      const results = await page.evaluate(async (preset) => {
+        const { createBackdropGL } = await import("/src/lib/backdrop/auroraGL.ts");
+        const { BACKDROP_START_SECONDS } = await import("/src/lib/backdrop/playback.ts");
+        const canvas = new OffscreenCanvas(1, 1);
+        const painter = createBackdropGL(canvas, preset);
+        if (!painter) throw new Error(`Failed to initialize ${preset} WebGL2`);
+        const gl = canvas.getContext("webgl2")!;
+        const sample = (time: number) => {
+          painter.draw(time);
+          const { width, height } = canvas;
+          const pixels = new Uint8Array(width * height * 4);
+          gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+          return pixels;
+        };
+        try {
+          return [false, true].map((dark) => {
+            painter.configure({ width: 640, height: 180, dpr: 1.25, dark, running: false });
+            const first = sample(BACKDROP_START_SECONDS);
+            const frame = sample(4.2);
+            const next = sample(4.2 + 1 / 60);
+            const later = sample(6.1);
+            const repeat = sample(4.2);
+            let top = 0, revealed = 0, step = 0, movement = 0;
+            // 用透明度检查覆盖范围和帧间变化，不绑定特定显卡的颜色舍入。
+            const pixels = canvas.width * canvas.height;
+            for (let i = 3; i < frame.length; i += 4) {
+              if (i >= frame.length - canvas.width * 4) top = Math.max(top, frame[i], later[i]);
+              if (frame[i] - first[i] > 12) revealed++;
+              step += Math.abs(next[i] - frame[i]);
+              movement += Math.abs(later[i] - frame[i]);
+            }
+            return {
+              dark, top, revealed: revealed / pixels, step: step / pixels, movement: movement / pixels,
+              repeatable: frame.every((value, i) => Math.abs(value - repeat[i]) <= 1), error: gl.getError(),
+            };
+          });
+        } finally {
+          painter.dispose();
+        }
+      }, preset);
+      for (const { dark, top, revealed, step, movement, repeatable, error } of results) {
+        const label = `${preset} ${dark ? "dark" : "light"}`;
+        expect(error, label).toBe(0);
+        expect(top, label).toBeLessThanOrEqual(1);
+        // 排除只有少数粒子变化、停在 2D 首帧或每帧重新随机化的情况。
+        expect(revealed, label).toBeGreaterThan(0.25);
+        expect(movement, label).toBeGreaterThan(3);
+        expect(step, label).toBeGreaterThan(0);
+        expect(step, label).toBeLessThan(movement / 5);
+        expect(repeatable, label).toBe(true);
+      }
+    });
+  }
+});
 
 test("switching light and dark while streaming keeps the worker and loads matching aurora effects", async ({ page }) => {
   const worker = await openWorkerBackdrop(page);
   const editor = page.locator("[data-composer-input]");
   await editor.fill("长思考：切换明暗主题");
   await editor.press("Enter");
-  await expect(page.locator(".pragent-composer-beam")).toBeVisible();
+  const beam = page.locator(".pragent-composer-beam");
+  await expect(beam).toBeVisible();
+  await expect(beam).toHaveCSS("mask-clip", "content-box, border-box");
+  await expect(beam).toHaveCSS("mask-composite", /^exclude/);
+  await expect(beam).toHaveCSS("mask-image", /^url\(.+\), url\(/);
   for (const theme of ["dark", "light"] as const) {
-    const sources = await page.evaluate(async (theme) => {
+    const { sources, alpha } = await page.evaluate(async (theme) => {
       const { useAppStore } = await import("/src/stores/useAppStore.ts");
       useAppStore.getState().setTheme(theme);
       const image = async (selector: string, pseudo?: string) => {
@@ -82,14 +204,24 @@ test("switching light and dark while streaming keeps the worker and loads matchi
         const asset = new Image();
         asset.src = background.slice(5, -2); // url("…")
         await asset.decode();
-        return new URL(asset.src).pathname;
+        return asset;
       };
-      return Promise.all([
+      const assets = await Promise.all([
         image(".pragent-composer-beam", "::after"),
         image(".pragent-stop-btn", "::before"),
         image(".pragent-running-orb-ring"),
       ]);
+      // 透明角不能在重新导出时丢失，也不能侵入光环的可见边缘。
+      const ring = assets[2];
+      const ctx = document.createElement("canvas").getContext("2d")!;
+      ctx.drawImage(ring, 0, 0);
+      const row = ctx.getImageData(0, 0, ring.width, 1).data;
+      return {
+        sources: assets.map((asset) => new URL(asset.src).pathname),
+        alpha: [row[3], row[(ring.width / 2) * 4 + 3]],
+      };
     }, theme);
+    expect(alpha).toEqual([0, 255]);
     expect(sources).toEqual([`/aurora/beam-${theme}.webp`, `/aurora/ring-${theme}.webp`, `/aurora/ring-${theme}.webp`]);
   }
   expect(page.workers()).toContain(worker);
@@ -124,43 +256,60 @@ test("dynamic backdrop stays painted while resizing and redraws after it settles
   await expect.poll(async () => (await page.evaluate(backdropStats)).width).toBe(760 * 1.5);
 });
 
-test("switching presets releases the aurora worker and preserves the five 2D backdrops", async ({ page }) => {
-  const worker = await openWorkerBackdrop(page);
+test("switching presets releases each worker and animates every WebGL2 backdrop", async ({ page }) => {
+  let worker = await openWorkerBackdrop(page);
   const canvas = page.locator("[data-aurora-wave]");
-  let closed = false;
-  worker.on("close", () => { closed = true; });
-  for (const preset of ["claude", "deepseek", "forest", "dusk", "rose", "aurora"] as const) {
+  const shell = page.locator(".pragent-composer-shell").first();
+  for (const preset of [...PALETTE_PRESETS.slice(1), PALETTE_PRESETS[0]]) {
+    let closed = false;
+    worker.on("close", () => { closed = true; });
     await page.evaluate(async (palettePreset) => {
       const { useAppStore } = await import("/src/stores/useAppStore.ts");
       useAppStore.getState().setExperiencePrefs({ palettePreset });
     }, preset);
     await expect(canvas).toHaveAttribute("data-theme-backdrop", preset);
-    await expect(canvas).toHaveAttribute("data-renderer", preset === "aurora" ? "worker-webgl2" : "canvas2d");
+    await expect(canvas).toHaveAttribute("data-renderer", "worker-webgl2");
+    await expect.poll(() => closed).toBe(true);
+    const active = page.workers().filter((candidate) => candidate.url().includes("aurora.worker"));
+    expect(active).toHaveLength(1);
+    worker = active[0];
+    const draws = await worker.evaluateHandle(() => {
+      const gl = WebGL2RenderingContext.prototype;
+      const draw = gl.drawArraysInstanced;
+      let frames = 0;
+      gl.drawArraysInstanced = function (...args) { frames++; draw.apply(this, args); };
+      return () => frames;
+    });
+    await expect.poll(() => draws.evaluate((read) => read())).toBeGreaterThan(1);
+    await shell.hover();
+    const glow = await shell.evaluate((el) => getComputedStyle(el, "::after").backgroundImage);
+    expect(glow).toMatch(/^radial-gradient\(/);
+    expect(glow.includes("in srgb")).toBe(preset === "aurora");
     await expect.poll(async () => (await page.evaluate(backdropStats)).lit).toBeGreaterThan(0);
   }
-  await expect.poll(() => closed).toBe(true);
 });
 
-test("the chat backdrop pauses for typing but keeps drawing when the visible window loses focus", async ({ page }) => {
+test("the aurora worker keeps drawing during typing and while the visible window loses focus", async ({ page }) => {
   const worker = await openWorkerBackdrop(page);
   const editor = page.locator("[data-composer-input]");
   await editor.focus();
   const draws = await worker.evaluateHandle(() => {
     const gl = WebGL2RenderingContext.prototype;
     const draw = gl.drawArraysInstanced;
+    const drawArrays = gl.drawArrays;
     let count = 0;
     gl.drawArraysInstanced = function (...args) { count++; draw.apply(this, args); };
+    gl.drawArrays = function (...args) { count++; drawArrays.apply(this, args); };
     return () => count;
   });
   const count = () => draws.evaluate((read) => read());
   await expect.poll(count).toBeGreaterThan(0);
   await editor.pressSequentially("typ");
-  const held = await count();
-  await editor.pressSequentially("ing", { delay: 15 });
-  expect(await count()).toBe(held);
+  const before = await count();
+  await editor.pressSequentially("ing", { delay: 60 });
+  expect(await count()).toBeGreaterThan(before);
   await expect(editor).toHaveText("typing");
   expect((await page.evaluate(backdropStats)).lit).toBeGreaterThan(0);
-  await expect.poll(count).toBeGreaterThan(held);
 
   await page.evaluate(() => { document.documentElement.dataset.windowBlur = "true"; });
   await expect.poll(count).toBeGreaterThan(await count() + 1);
@@ -184,6 +333,12 @@ test("the chat backdrop pauses for typing but keeps drawing when the visible win
   const reduced = await count();
   await page.waitForTimeout(160);
   expect(await count()).toBe(reduced);
+  // 动画已暂停，切换配色只需一帧，光晕和点阵一起提交，无需再画整屏蒙版。
+  await page.evaluate(async () => {
+    const { useAppStore } = await import("/src/stores/useAppStore.ts");
+    useAppStore.getState().setTheme("light");
+  });
+  await expect.poll(count).toBe(reduced + 1);
   expect((await page.evaluate(backdropStats)).lit).toBeGreaterThan(0);
   await page.emulateMedia({ forcedColors: "active" });
   await expect(page.locator("[data-aurora-wave]")).toBeHidden();
@@ -225,14 +380,33 @@ test("the aurora worker draws during a busy UI frame and recovers from GPU conte
   expect((await page.evaluate(backdropStats)).lit).toBeGreaterThan(0);
 });
 
+test("a blocked worker uses the selected preset on main WebGL2 and recovers to 2D", async ({ page }) => {
+  await selectPreset(page, "dusk");
+  await page.route("**/aurora.worker.ts*", (route) => route.abort());
+  await page.goto("/?scenario=session&theme=light");
+  const canvas = page.locator('[data-theme-backdrop="dusk"]');
+  await expect(canvas).toHaveAttribute("data-renderer", "webgl2");
+  // 主线程 WebGL 在合成后会清空绘图缓冲区，在实际绘制的同一帧读取一行。
+  const lit = await canvas.evaluate((el: HTMLCanvasElement) => new Promise<boolean>((resolve) => {
+    const gl = el.getContext("webgl2")!;
+    const draw = gl.drawArraysInstanced;
+    gl.drawArraysInstanced = function (...args) {
+      draw.apply(this, args);
+      gl.drawArraysInstanced = draw;
+      const row = new Uint8Array(el.width * 4);
+      gl.readPixels(0, Math.floor(el.height * 0.2), el.width, 1, gl.RGBA, gl.UNSIGNED_BYTE, row);
+      resolve(row.some((alpha, i) => i % 4 === 3 && alpha > 8));
+    };
+  }));
+  expect(lit).toBe(true);
+  await canvas.evaluate((el: HTMLCanvasElement) => el.getContext("webgl2")!.getExtension("WEBGL_lose_context")!.loseContext());
+  await expect(canvas).toHaveAttribute("data-renderer", "canvas2d");
+  expect((await page.evaluate(backdropStats)).lit).toBeGreaterThan(0);
+});
+
 test("a blocked worker and unavailable WebGL leave a working 2D backdrop", async ({ page }) => {
   await page.route("**/aurora.worker.ts*", (route) => route.abort());
-  await page.addInitScript(() => {
-    const getContext = HTMLCanvasElement.prototype.getContext;
-    HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, kind: string, ...args: unknown[]) {
-      return kind === "webgl2" ? null : getContext.call(this, kind, ...args);
-    } as typeof getContext;
-  });
+  await page.addInitScript(disableMainWebGL);
   const failed = page.waitForEvent("requestfailed", (request) => request.url().includes("aurora.worker"));
   await page.goto("/?scenario=session");
   await failed;
@@ -249,18 +423,29 @@ test("a blocked worker and unavailable WebGL leave a working 2D backdrop", async
     };
     return () => count;
   });
-  await expect.poll(() => draws.evaluate((read) => read())).toBeGreaterThan(1);
+  const count = () => draws.evaluate((read) => read());
+  await expect.poll(count).toBeGreaterThan(1);
+  const editor = page.locator("[data-composer-input]");
+  await editor.pressSequentially("typ");
+  const held = await count();
+  await editor.pressSequentially("ing", { delay: 15 });
+  expect(await count()).toBe(held);
   expect((await page.evaluate(backdropStats)).lit).toBeGreaterThan(0);
+  await expect.poll(count).toBeGreaterThan(held);
 });
 
 for (const scenario of ["empty", "session"]) {
   test(`${scenario} canvas follows display density without a viewport resize and rests behind Files`, async ({ page }) => {
     const home = scenario === "empty";
     const selector = home ? ".ui-hero-aura + canvas" : "[data-aurora-wave]";
-    // 继续覆盖首页涟漪和其余五套主题的同步 Canvas 2D 路径。
-    await page.addInitScript(() => {
-      localStorage.setItem("pragent-experience-prefs-v1", JSON.stringify({ palettePreset: "forest" }));
-    });
+    // 这里断言同帧同步重绘，显式走 2D 回退。离屏画布的异步缩放另有覆盖。
+    await selectPreset(page, "forest");
+    if (!home) {
+      await page.addInitScript(disableMainWebGL);
+      await page.addInitScript(() => {
+        Object.defineProperty(HTMLCanvasElement.prototype, "transferControlToOffscreen", { value: undefined });
+      });
+    }
     await page.goto(`/?scenario=${scenario}`);
     const canvas = page.locator(selector);
     await expect(canvas).toBeVisible();

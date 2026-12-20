@@ -591,17 +591,18 @@ pub async fn complete_text_once(
         system_prompt,
         prompt_text,
         max_tokens,
-        false,
         cancel,
     )
     .await
-    .map_err(|failure| failure.error)
+    .map_err(|failure| failure.error)?
+    .into_text(false)
 }
 
 // 单次请求保留供应商的重试提示，是否重发由调用方决定。
 #[derive(Debug)]
 pub(crate) struct TextRequestError {
     pub error: AppError,
+    pub status: Option<u16>,
     pub retryable: bool,
     pub retry_after_ms: Option<u64>,
 }
@@ -615,13 +616,20 @@ impl From<AppError> for TextRequestError {
         };
         Self {
             error,
+            status: None,
             retryable,
             retry_after_ms: None,
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+// 保留正常结束和达到输出上限时的原文，由调用方按用途判断内容是否可用。
+pub(crate) struct TextResponse {
+    pub text: String,
+    pub truncated: bool,
+    usage: Option<TokenUsage>,
+}
+
 pub(crate) async fn complete_text_attempt(
     provider: &dyn LlmProvider,
     model: &ResolvedModel,
@@ -629,9 +637,8 @@ pub(crate) async fn complete_text_attempt(
     system_prompt: &str,
     prompt_text: String,
     max_tokens: u32,
-    allow_length_truncation: bool,
     cancel: CancellationToken,
-) -> Result<(String, Option<TokenUsage>), TextRequestError> {
+) -> Result<TextResponse, TextRequestError> {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let req = LlmRequest {
         model: model.clone(),
@@ -653,7 +660,6 @@ pub(crate) async fn complete_text_attempt(
     provider.stream(req, tx, cancel).await?;
 
     let mut output = String::new();
-    let mut stop_reason = None;
     let mut usage = None;
     while let Some(ev) = rx.recv().await {
         match ev {
@@ -664,6 +670,7 @@ pub(crate) async fn complete_text_attempt(
                 retry_after_ms,
             } => {
                 return Err(TextRequestError {
+                    status: None,
                     retryable: retryable || is_transport_failure_message(&message),
                     error: AppError::Llm(message),
                     retry_after_ms,
@@ -673,58 +680,61 @@ pub(crate) async fn complete_text_attempt(
                 message,
                 retryable,
                 retry_after_ms,
-                ..
+                status,
             } => {
                 return Err(TextRequestError {
                     error: AppError::Llm(message),
+                    status: Some(status),
                     retryable,
                     retry_after_ms,
                 });
             }
             LlmStreamEvent::Usage(current_usage) => usage = Some(current_usage),
-            LlmStreamEvent::Done {
-                stop_reason: reason,
-            } => {
-                stop_reason = Some(reason);
-                break;
-            }
+            LlmStreamEvent::Done { stop_reason } => match stop_reason {
+                StopReason::Aborted => return Err(AppError::Aborted.into()),
+                StopReason::Error => {
+                    return Err(AppError::Llm(
+                        "Summarizer ended without a successful completion".to_string(),
+                    )
+                    .into());
+                }
+                StopReason::Stop | StopReason::ToolUse | StopReason::Length => {
+                    return Ok(TextResponse {
+                        text: output,
+                        truncated: stop_reason == StopReason::Length,
+                        usage,
+                    });
+                }
+            },
             _ => {}
         }
     }
-    if stop_reason.is_none() {
-        return Err(AppError::Llm("Summarizer stream ended before completion".to_string()).into());
-    }
-    match stop_reason {
-        Some(StopReason::Stop | StopReason::ToolUse) => {}
-        Some(StopReason::Length) => {
-            if allow_length_truncation && output.trim().chars().count() >= 80 {
-                // Keep complete lines generated before the token limit instead of discarding the
-                // whole compaction pass and forcing retry loops.
-                if let Some(last_nl) = output.rfind('\n') {
-                    let prefix = output[..last_nl].trim_end();
-                    if prefix.chars().count() >= 80 {
-                        return Ok((prefix.to_string(), usage));
-                    }
-                }
-                return Ok((output.trim_end().to_string(), usage));
+    Err(AppError::Llm("Summarizer stream ended before completion".to_string()).into())
+}
+
+impl TextResponse {
+    fn into_text(self, allow_length_truncation: bool) -> AppResult<(String, Option<TokenUsage>)> {
+        let output = self.text;
+        if self.truncated {
+            if !allow_length_truncation || output.trim().chars().count() < 80 {
+                return Err(AppError::Llm(
+                    "Summarizer output was truncated at the token limit".to_string(),
+                ));
             }
-            return Err(AppError::Llm(
-                "Summarizer output was truncated at the token limit".to_string(),
-            )
-            .into());
+            // Keep complete lines generated before the token limit when possible.
+            if let Some((prefix, _)) = output.rsplit_once('\n') {
+                let prefix = prefix.trim_end();
+                if prefix.chars().count() >= 80 {
+                    return Ok((prefix.to_string(), self.usage));
+                }
+            }
+            return Ok((output.trim_end().to_string(), self.usage));
         }
-        Some(StopReason::Aborted) => return Err(AppError::Aborted.into()),
-        Some(StopReason::Error) | None => {
-            return Err(AppError::Llm(
-                "Summarizer ended without a successful completion".to_string(),
-            )
-            .into());
+        if output.trim().is_empty() {
+            return Err(AppError::Llm("Summarizer returned empty text".to_string()));
         }
+        Ok((output, self.usage))
     }
-    if output.trim().is_empty() {
-        return Err(AppError::Llm("Summarizer returned empty text".to_string()).into());
-    }
-    Ok((output, usage))
 }
 
 // 给统一摘要留出余量，输入预分块与请求使用同一输出预算。
@@ -1138,11 +1148,11 @@ async fn call_summarizer_with_usage(
         "You are a precise technical summarizer for a coding agent.",
         prompt_text,
         max_tokens.min(model.max_tokens).max(1),
-        true,
         cancel,
     )
     .await
-    .map_err(|failure| failure.error)?;
+    .map_err(|failure| failure.error)?
+    .into_text(true)?;
     if let Some(accumulator) = usage_accumulator {
         record_usage(&accumulator, usage);
     }

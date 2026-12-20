@@ -22,7 +22,7 @@ import type { PalettePreset } from "@/lib/experiencePrefs";
 import { safeCopyText } from "@/lib/clipboard";
 import { toImageDataUrl } from "@/lib/imageData";
 import { ChatImage } from "./ChatImage";
-import { splitStreamingMarkdownBlocks } from "@/lib/markdownBlocks";
+import { splitStreamingMarkdownBlocks, type StreamingMarkdownSplit } from "@/lib/markdownBlocks";
 import { remarkGithubAlerts, type GithubAlertKind } from "@/lib/markdownAlerts";
 import { remarkMarkdownFileLinks } from "@/lib/markdownFileLinks";
 import { openLocalFileHref, openLocalFileInBrowserHref } from "@/lib/openLocalFileLink";
@@ -39,8 +39,6 @@ import { appToast } from "@/lib/toast";
 import { useAppStore } from "@/stores/useAppStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { translate, useI18n } from "@/lib/i18n";
-
-import { useSmoothStreamText } from "@/lib/useSmoothStreamText";
 
 function extractPlainText(node: React.ReactNode): string {
   if (typeof node === "string" || typeof node === "number") return String(node);
@@ -67,25 +65,19 @@ export interface MarkdownRendererProps {
   enableLocalFileMenu?: boolean;
 }
 
-/**
- * VSync-aligned frame throttle: avoids mid-frame `setTimeout` AST rebuilds while
- * capping expensive Markdown re-parses during rapid streaming bursts.
- */
-function useThrottledText(value: string, delayMs: number): string {
-  const [text, setText] = useState(value);
+function useThrottledBlocks(value: StreamingMarkdownSplit, delayMs: number): StreamingMarkdownSplit {
+  const [blocks, setBlocks] = useState(value);
   const lastUpdatedRef = useRef<number>(0);
   const latestValueRef = useRef(value);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  latestValueRef.current = value;
-
   useEffect(() => {
+    latestValueRef.current = value;
     if (delayMs <= 0) {
       if (timerRef.current !== null) {
         clearTimeout(timerRef.current);
         timerRef.current = null;
       }
       lastUpdatedRef.current = 0;
-      setText(value);
       return;
     }
     const now = typeof performance !== "undefined" ? performance.now() : Date.now();
@@ -96,7 +88,7 @@ function useThrottledText(value: string, delayMs: number): string {
         timerRef.current = null;
       }
       lastUpdatedRef.current = now;
-      setText(value);
+      setBlocks(value);
       return;
     }
     if (timerRef.current === null) {
@@ -104,7 +96,7 @@ function useThrottledText(value: string, delayMs: number): string {
       timerRef.current = setTimeout(() => {
         timerRef.current = null;
         lastUpdatedRef.current = typeof performance !== "undefined" ? performance.now() : Date.now();
-        setText(latestValueRef.current);
+        setBlocks(latestValueRef.current);
       }, Math.max(0, Math.ceil(delayMs - elapsed)));
     }
   }, [value, delayMs]);
@@ -118,7 +110,7 @@ function useThrottledText(value: string, delayMs: number): string {
     };
   }, []);
 
-  return delayMs <= 0 ? value : text;
+  return delayMs <= 0 || lastUpdatedRef.current === 0 ? value : blocks;
 }
 
 const ALERT_STYLES: Record<
@@ -377,10 +369,11 @@ const MARKDOWN_COMPONENTS: Components = {
           },
 };
 
-const SettledMarkdownChunk: React.FC<{ content: string }> = memo(({ content }) => {
+const MarkdownChunk: React.FC<{ content: string; streaming?: boolean }> = memo(({ content, streaming = false }) => {
+  if (!content) return null;
   const hasMath = MATH_HINT_RE.test(content);
   return (
-    <StreamingContext.Provider value={false}>
+    <StreamingContext.Provider value={streaming}>
       <ReactMarkdown
         remarkPlugins={hasMath ? MATH_REMARK_PLUGINS : BASE_REMARK_PLUGINS}
         rehypePlugins={hasMath ? MATH_REHYPE_PLUGINS : EMPTY_REHYPE_PLUGINS}
@@ -392,66 +385,46 @@ const SettledMarkdownChunk: React.FC<{ content: string }> = memo(({ content }) =
     </StreamingContext.Provider>
   );
 });
-SettledMarkdownChunk.displayName = "SettledMarkdownChunk";
+MarkdownChunk.displayName = "MarkdownChunk";
 
-export const MarkdownRenderer: React.FC<MarkdownRendererProps> = memo(({ content, streaming = false, enableLocalFileMenu = false }) => {
-  const pacedContent = useSmoothStreamText(content, streaming);
+export const MarkdownRenderer: React.FC<MarkdownRendererProps & { aurora: boolean }> = memo(({
+  content, streaming = false, aurora, enableLocalFileMenu = false,
+}) => {
   const mathCheckedLenRef = useRef(0);
-  // Tail-adaptive throttle: a long unsplit tail (ordered list, single paragraph, ref-links doc)
-  // costs ~3ms per 1k chars to re-parse, so trade refresh rate for headroom instead of
-  // dropping frames. 45ms unchanged up to 4k chars, then ramps to 120ms by ~20k.
-  const throttleMs = streaming
-    ? Math.min(120, Math.round((45 + Math.max(0, pacedContent.length - 4000) / 230) / 15) * 15)
+  const blocks = useMemo(
+    () => streaming
+      ? splitStreamingMarkdownBlocks(content, aurora ? 320 : undefined)
+      : { settled: [], tail: content },
+    [content, streaming, aurora]
+  );
+  // 极光短尾随帧刷新。长表格、代码围栏等无法切分时才限制解析频率。
+  const cost = aurora ? blocks.tail.length : content.length;
+  const throttleMs = streaming && (!aurora || cost > 4000)
+    ? Math.min(120, Math.round((45 + Math.max(0, cost - 4000) / 230) / 15) * 15)
     : 0;
-  const renderedContent = useThrottledText(pacedContent, throttleMs);
+  const { settled, tail } = useThrottledBlocks(blocks, throttleMs);
   useEffect(() => {
     if (katexCssPromise) return;
     // 仅扫描新增尾部切片（保留 16 字符重叠），避免流式无公式回复每帧从头全量跑正则。
     const start =
-      renderedContent.length >= mathCheckedLenRef.current
+      content.length >= mathCheckedLenRef.current
         ? Math.max(0, mathCheckedLenRef.current - 16)
         : 0;
-    ensureKatexCss(renderedContent.slice(start));
-    mathCheckedLenRef.current = renderedContent.length;
-  }, [renderedContent]);
-  const { settled, tail } = useMemo(
-    () =>
-      streaming
-        ? splitStreamingMarkdownBlocks(renderedContent)
-        : { settled: [] as string[], tail: renderedContent },
-    [renderedContent, streaming]
-  );
-
-  // Smooth pacing re-renders every animation frame; only re-parse Markdown for the
-  // mutable tail when streaming, leaving completed prefix blocks memoized.
-  const tailTree = useMemo(() => {
-    if (!tail) return null;
-    const hasMath = MATH_HINT_RE.test(tail);
-    return (
-      <ReactMarkdown
-        remarkPlugins={hasMath ? MATH_REMARK_PLUGINS : BASE_REMARK_PLUGINS}
-        rehypePlugins={hasMath ? MATH_REHYPE_PLUGINS : EMPTY_REHYPE_PLUGINS}
-        components={MARKDOWN_COMPONENTS}
-        urlTransform={markdownUrlTransform}
-      >
-        {tail}
-      </ReactMarkdown>
-    );
-  }, [tail]);
+    ensureKatexCss(content.slice(start));
+    mathCheckedLenRef.current = content.length;
+  }, [content]);
+  // 尾段转为稳定段时保留同一组件，已显示的文字无需重新渐显。
 
   return (
     <LocalFileMenuContext.Provider value={enableLocalFileMenu}>
-      <StreamingContext.Provider value={streaming}>
-        <div
-          data-streaming={streaming ? "true" : undefined}
-          className="prose-dsh text-tx-primary text-[length:var(--dsw-font-size-base)] leading-[calc(var(--dsw-font-size-base)+9px)] break-words [&>ul+ul]:!mt-0"
-        >
-          {settled.map((chunk, idx) => (
-            <SettledMarkdownChunk key={idx} content={chunk} />
-          ))}
-          {tailTree}
-        </div>
-      </StreamingContext.Provider>
+      <div
+        data-streaming={streaming ? "true" : undefined}
+        className="prose-dsh text-tx-primary text-[length:var(--dsw-font-size-base)] leading-[calc(var(--dsw-font-size-base)+9px)] break-words [&>ul+ul]:!mt-0"
+      >
+        {[...settled, tail].map((chunk, idx) => (
+          <MarkdownChunk key={idx} content={chunk} streaming={streaming && idx === settled.length} />
+        ))}
+      </div>
     </LocalFileMenuContext.Provider>
   );
 });

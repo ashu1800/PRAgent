@@ -148,6 +148,12 @@ html[data-window="tray-menu"] #root {
   text-wrap: pretty;
 }
 
+/* 流式追加时，避免为了平衡段尾反复改排已经显示的行。 */
+[data-palette="aurora"] .prose-dsh[data-streaming="true"] :is(p, h1, h2, h3, h4) {
+  text-wrap: wrap;
+  text-wrap: stable;
+}
+
 .prose-dsh :is(blockquote, li) > :first-child { margin-top: 0; }
 .prose-dsh :is(blockquote, li) > :last-child { margin-bottom: 0; }
 .prose-dsh :is(h1, h2, h3, h4) { text-wrap: balance; }
@@ -1035,7 +1041,7 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
 
 .pragent-composer-shell[data-composer-glow="true"]::after {
   background: radial-gradient(
-    190px circle at var(--composer-glow-x) var(--composer-glow-y),
+    190px circle at var(--composer-glow-x) var(--composer-glow-y) var(--composer-glow-interpolation,),
     var(--composer-blade-core) 0%,
     color-mix(in srgb, var(--composer-glow-secondary) 48%, transparent) 44%,
     transparent 75%
@@ -1091,6 +1097,13 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
   animation: pragent-composer-beam-orbit 2.8s linear infinite;
 }
 
+/* 极光只替换两层实色遮罩的图源，保留 content-box 与外框的差集。
+   避免 WebView2 首次发送时为圆角遮罩栅格化两层渐变。 */
+[data-palette="aurora"] .pragent-composer-beam {
+  --beam-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Crect width='100%25' height='100%25'/%3E%3C/svg%3E");
+  mask-image: var(--beam-mask), var(--beam-mask);
+}
+
 /* 极光沿用原色标预绘的光带和光环，避免首次发送时同时栅格化多层圆锥渐变。
    形状、速度和相位仍由原蒙版和旋转动画控制。 */
 [data-palette="aurora"] .pragent-composer-beam::after {
@@ -1106,6 +1119,8 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
 }
 
 [data-palette="aurora"] .pragent-composer-shell[data-composer-glow="true"] {
+  /* 发送时聚焦高光切回径向渐变再淡出，显式使用 sRGB 减少 WebView2 首次栅格化的停顿。 */
+  --composer-glow-interpolation: in srgb;
   --composer-glow-secondary: #c4b5fd;
 }
 
@@ -3866,198 +3881,98 @@ a.pragent-file-chip code.pragent-file-chip > svg {
   .pragent-goal-row > div { justify-self: end; }
 }
 
-/* Queue dock (QueueBanner): palette-tinted pending input cards. */
+/* 与目标栏共用输入框外框和主题底色，翻页时仅转动内容和附件。 */
 .queue-dock {
   container: queue / inline-size;
   max-height: clamp(108px, 100dvh - var(--title-tabs-extra, 0px) - 324px, 232px);
+  min-width: 0;
   scroll-padding-block: 6px;
-  position: relative;
-  isolation: isolate;
   overflow-y: auto;
-  border: 1px solid color-mix(in srgb, var(--ui-accent) 20%, var(--ui-border-subtle));
+  border: 1px solid var(--ui-border-subtle);
   border-radius: var(--ui-radius-composer);
-  background:
-    radial-gradient(120% 160% at 0% 0%, color-mix(in srgb, var(--ui-accent) 11%, transparent), transparent 52%),
-    linear-gradient(180deg, color-mix(in srgb, var(--ui-accent) 4%, var(--ui-bg-surface)), var(--ui-bg-surface));
-  box-shadow:
-    inset 0 1px 0 color-mix(in srgb, #ffffff 5%, transparent),
-    0 12px 30px -26px color-mix(in srgb, var(--ui-accent) 70%, transparent);
+  background: var(--ui-bg-composer);
+  margin-bottom: 8px;
 }
 
-.queue-dock::before {
-  content: "";
-  position: absolute;
-  inset: 0 12% auto;
-  height: 1px;
-  background: linear-gradient(
-    90deg,
-    transparent,
-    color-mix(in srgb, var(--ui-accent) 78%, transparent),
-    transparent
-  );
-  pointer-events: none;
-}
-
-.queue-dock-head {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 4px 8px 4px 11px;
-  min-height: 30px;
-  font-size: max(11.5px, 0.75rem);
-  font-weight: 600;
-  letter-spacing: 0.025em;
-  color: var(--ui-text-secondary);
-}
-
-.queue-dock-pulse {
-  position: relative;
-  width: 6px;
-  height: 6px;
-  flex-shrink: 0;
-  border-radius: 999px;
-  background: var(--ui-accent);
-  box-shadow: 0 0 9px color-mix(in srgb, var(--ui-accent) 70%, transparent);
-}
-
-.queue-dock-pulse::after {
-  content: "";
-  position: absolute;
-  inset: -3px;
+.pragent-composer-shell > .queue-dock {
+  margin-bottom: 0;
+  background: var(--card-goal-strip-bg, transparent);
+  border: 0;
+  border-bottom: 1px solid var(--ui-border-divider);
   border-radius: inherit;
-  border: 1px solid color-mix(in srgb, var(--ui-accent) 55%, transparent);
-  animation: queue-dock-pulse 2400ms ease-out infinite;
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
 }
 
-.queue-dock-count {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 18px;
-  height: 16px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: var(--ui-accent-subtle);
-  color: var(--ui-accent-ink);
-  font-size: 10px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-accent) 22%, transparent);
-}
-
-.queue-dock-toggle {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  margin-left: auto;
-  flex-shrink: 0;
-  border-radius: 6px;
-  color: var(--ui-text-secondary);
-}
-
-.queue-dock-toggle:hover:not(:disabled) {
-  color: var(--ui-accent);
-  background: var(--ui-accent-subtle);
-}
-
-.queue-dock-toggle:disabled {
-  opacity: 0.4;
-}
-
-.queue-dock-body {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 6px;
-}
-
-.queue-dock-head + .queue-dock-body {
-  padding-top: 2px;
-}
-
-.queue-item {
-  --queue-accent: var(--ui-accent);
-  --queue-ink: color-mix(in srgb, var(--ui-accent-ink) 72%, var(--ui-text-primary));
-  position: relative;
-  overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--queue-accent) 16%, var(--ui-border-subtle));
-  border-radius: calc(var(--ui-radius-composer) - 4px);
-  background: linear-gradient(
-    105deg,
-    color-mix(in srgb, var(--queue-accent) 9%, var(--ui-bg-elevated)) 0%,
-    color-mix(in srgb, var(--queue-accent) 2%, var(--ui-bg-surface)) 52%,
-    var(--ui-bg-surface) 100%
-  );
-  transition: border-color var(--ui-dur-snap), box-shadow var(--ui-dur-snap);
-  animation: queue-item-in 200ms var(--ui-ease-out);
-}
-
-.queue-item[data-mode="followUp"] {
-  --queue-accent: var(--ui-warning);
-  --queue-ink: color-mix(in srgb, var(--ui-warning) 82%, var(--ui-text-primary));
-}
-
-.queue-item::before {
-  content: "";
-  position: absolute;
-  inset: 5px auto 5px 0;
-  width: 2px;
-  border-radius: 2px;
-  background: linear-gradient(180deg, transparent, var(--queue-accent), transparent);
-  opacity: 0.75;
-  pointer-events: none;
-}
-
-.queue-item:is(:hover, :focus-within) {
-  border-color: color-mix(in srgb, var(--queue-accent) 34%, var(--ui-border-subtle));
-  box-shadow: 0 8px 20px -18px color-mix(in srgb, var(--queue-accent) 80%, transparent);
-}
+.pragent-goal-strip + .queue-dock { border-radius: 0; }
 
 .queue-item-row {
-  position: relative;
-  z-index: 1;
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 6px 4px 9px;
+  padding: 4px 14px;
+  color: var(--ui-text-secondary);
   font-size: max(12px, 0.8rem);
   line-height: 1.5;
 }
 
-.queue-item-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  flex-shrink: 0;
-  border-radius: 7px;
-  color: var(--queue-ink);
-  background: color-mix(in srgb, var(--queue-accent) 10%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--queue-accent) 20%, transparent);
-}
-
 .queue-mode-label {
   flex-shrink: 0;
-  padding: 1px 5px;
-  border-radius: 5px;
-  color: var(--queue-ink);
-  background: color-mix(in srgb, var(--queue-accent) 8%, transparent);
-  font-size: max(11px, 0.7rem);
-  font-weight: 600;
-  line-height: 15px;
-  letter-spacing: 0.02em;
+  font-weight: 500;
   white-space: nowrap;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--queue-accent) 16%, transparent);
+  color: var(--ui-text-primary);
 }
 
-.queue-item-text {
+.queue-pager {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  margin-inline: -3px 0;
+  font-size: max(11px, 0.73rem);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--ui-text-secondary);
+}
+
+.queue-calendar {
+  position: relative;
   min-width: 0;
-  flex: 1 1 auto;
+  flex: 1;
   overflow: hidden;
-  color: var(--ui-text-primary);
+  height: 26px;
+  line-height: 26px;
+}
+.queue-page {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 100%;
+}
+.queue-item-text {
+  flex: 1;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.queue-item-text:empty { display: none; }
+.queue-leaving { position: absolute; inset: 0; pointer-events: none; }
+.queue-calendar[data-flip] { perspective: 420px; }
+.queue-calendar[data-flip="next"] { --flip: 1; }
+.queue-calendar[data-flip="previous"] { --flip: -1; }
+.queue-calendar[data-flip] .queue-page {
+  animation: queue-page-in 260ms cubic-bezier(.2,.72,.22,1) both;
+}
+.queue-calendar[data-flip] .queue-leaving {
+  animation: queue-page-out 160ms ease-in both;
+}
+@keyframes queue-page-in {
+  0%, 24% { transform: translateY(calc(var(--flip) * 54%)) rotateX(calc(var(--flip) * -88deg)); opacity: 0; }
+  65% { opacity: 1; }
+  100% { transform: none; }
+}
+@keyframes queue-page-out {
+  from { transform: none; opacity: 1; }
+  to { transform: translateY(calc(var(--flip) * -54%)) rotateX(calc(var(--flip) * 88deg)); opacity: 0; }
 }
 
 .queue-image-chip {
@@ -4080,18 +3995,10 @@ a.pragent-file-chip code.pragent-file-chip > svg {
   color: var(--ui-text-secondary);
 }
 
-.queue-action[data-action="send"] {
-  color: var(--queue-ink);
-}
-
+.queue-action[data-action="send"] { color: var(--ui-accent-ink); }
 .queue-action:hover:not(:disabled) {
-  color: var(--queue-ink);
-  background: color-mix(in srgb, var(--queue-accent) 12%, transparent);
-}
-
-.queue-action[data-action="danger"]:hover:not(:disabled) {
-  color: var(--ui-danger);
-  background: var(--ui-danger-bg);
+  color: var(--ui-accent-ink);
+  background: var(--ui-accent-subtle);
 }
 
 .queue-action:disabled {
@@ -4142,8 +4049,9 @@ a.pragent-file-chip code.pragent-file-chip > svg {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  padding: 2px 1px 0;
+  padding: 6px 10px;
 }
+.queue-recovered .queue-item-row { padding-inline: 4px; }
 
 .queue-section-title {
   display: flex;
@@ -4174,11 +4082,12 @@ a.pragent-file-chip code.pragent-file-chip > svg {
 
 .queue-error {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 4px 8px;
 }
-.queue-error p { flex: 1; }
+.queue-error p { flex: 1 1 12rem; }
 
 .queue-error button {
   flex-shrink: 0;
@@ -4192,16 +4101,18 @@ a.pragent-file-chip code.pragent-file-chip > svg {
   color: var(--ui-danger);
 }
 
-/* 窄栏只让带图和恢复消息分行，普通排队消息的三个操作始终并排。 */
-@container queue (max-width: 560px) {
-  .queue-item-row { gap: 4px; }
-  .queue-item-row:has(.queue-item-images, .queue-send-recovered) {
-    flex-wrap: wrap;
-    .queue-item-text { flex-basis: calc(100% - 104px); }
-  }
-  .queue-item-images { flex: 1 0 56px; flex-wrap: wrap; gap: 2px; }
-  .queue-item-row button:first-of-type { margin-left: auto; }
+/* 多图和窄屏仍保持翻页高度稳定，恢复区要给手动发送留出空间。 */
+@container queue (max-width: 550px) {
+  .queue-item-row { gap: 3px; padding-inline: 8px; }
+  .queue-item-images img { display: none; }
+  .queue-recovered .queue-item-row { flex-wrap: wrap; }
+  .queue-recovered .queue-calendar { flex-basis: calc(100% - 106px); }
+  .queue-send-recovered { margin-left: auto; }
   .queue-edit-form { padding-inline: 8px; }
+}
+@container queue (max-width: 400px) {
+  .queue-item-row:has(.queue-pager) .queue-mode-label { display: none; }
+  .queue-item-row:has(.queue-pager) > svg { display: none; }
 }
 
 /* 短窗先显示可操作的第一条消息，说明仍可在列表末尾阅读。 */
@@ -4219,25 +4130,11 @@ a.pragent-file-chip code.pragent-file-chip > svg {
   .dsw-composer-seat:has(.queue-dock, .pragent-goal-error) { position: relative; }
 }
 
-@keyframes queue-dock-pulse {
-  0% { transform: scale(0.75); opacity: 0.7; }
-  70%, 100% { transform: scale(2.1); opacity: 0; }
-}
-
-@keyframes queue-item-in {
-  from { opacity: 0; transform: translateY(4px) scale(0.995); }
-  to { opacity: 1; transform: translateY(0) scale(1); }
-}
-
-[data-motion="reduced"] .queue-item,
 [data-motion="reduced"] :is(.queue-dock, [data-goal-attached], .pragent-run-notice) button {
   transition: none !important;
 }
-
-[data-motion="reduced"] .queue-item,
-[data-motion="reduced"] .queue-dock-pulse::after {
-  animation: none !important;
-}
+[data-motion="reduced"] .queue-calendar .queue-page { animation: none; }
+[data-motion="reduced"] .queue-leaving { display: none; }
 
 @keyframes pragent-fade-in {
   from { opacity: 0; }
@@ -6069,11 +5966,13 @@ input:focus-visible + :is(.pragent-checkbox-box, .pragent-switch-track) {
   max-height: calc(100dvh - var(--toast-top) - 12px);
   pointer-events: none;
 }
-/* 文件操作集中在上沿；通知避开路径、目录开关和复制按钮。 */
+/* 文件操作通知沿用右下角位置，指定右上角的通知单独排在顶部。 */
 body:has(#main-tab-files[aria-selected="true"]) .pragent-toast-stack {
-  top: auto;
   bottom: 16px;
+  & > [data-placement="top-right"] { order: -1; }
+  & > :nth-child(1 of :not([inert], [data-placement="top-right"])) { margin-top: auto; }
 }
+.pragent-toast-card[inert] { position: absolute; visibility: hidden; }
 .pragent-toast-card {
   --toast-color: var(--ui-accent-ink);
   position: relative;
@@ -7606,7 +7505,37 @@ button.pragent-hero-card:active {
 .pragent-model-row:not([data-selected]):has(.pragent-model-select:hover) {
   background: var(--card-option-hover, var(--ui-bg-hover));
 }
-.pragent-model-test:is(:hover, :focus-visible) {
+.pragent-model-test[aria-disabled="true"] { cursor: default; }
+.pragent-model-test[aria-disabled="true"]:not([aria-busy]) { opacity: 0.48; }
+.pragent-model-test[aria-busy="true"] {
+  background: linear-gradient(130deg, #00bcdc1a, #8865ff1f, #eb489d15);
+}
+.pragent-fingerprint-live {
+  --fp-cyan: #008eac;
+  --fp-blue: #2461eb;
+  --fp-violet: #8434df;
+  --fp-pink: #d62583;
+}
+[data-theme="dark"] .pragent-fingerprint-live {
+  --fp-cyan: #48e4ef;
+  --fp-blue: #6ca9ff;
+  --fp-violet: #c393ff;
+  --fp-pink: #ff83c5;
+}
+@keyframes pragent-fingerprint-flow {
+  0%, 100% { stop-color: var(--fp-cyan); }
+  25% { stop-color: var(--fp-blue); }
+  50% { stop-color: var(--fp-violet); }
+  75% { stop-color: var(--fp-pink); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .pragent-fingerprint-live stop { animation: pragent-fingerprint-flow 2.4s linear infinite; }
+  .pragent-fingerprint-live stop:nth-child(2) { animation-delay: -0.6s; }
+  .pragent-fingerprint-live stop:nth-child(3) { animation-delay: -1.2s; }
+  .pragent-fingerprint-live stop:nth-child(4) { animation-delay: -1.8s; }
+}
+[data-motion="reduced"] .pragent-fingerprint-live stop { animation: none; }
+.pragent-model-test:not([aria-disabled="true"]):is(:hover, :focus-visible) {
   color: var(--ui-accent-ink);
   background: color-mix(in srgb, var(--ui-accent) 12%, transparent);
 }
@@ -8056,6 +7985,13 @@ button.pragent-hero-card:active {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
+[data-palette="aurora"] .pragent-chat-scroll > .dsw-composer-seat {
+  /* 留出一个像素的吸附余量，避免正文增长时 sticky 在底部边界来回取整。 */
+  bottom: 1px;
+  padding-bottom: calc(0.875rem - 1px);
+  box-shadow: 0 1px 0 0 var(--ui-bg-canvas);
+}
+
 .pragent-chat-scroll .pragent-draft-shelf {
   background-color: var(--ui-bg-popover);
 }
@@ -8807,6 +8743,7 @@ html[data-composer-resizing="true"] *::after {
 
 /* 1. 极光磨砂 (aurora)：专属棱镜彩虹卡片 + 流动竖条 + 彩虹光环运行球 */
 [data-palette="aurora"] {
+  /* 两张圆环图只在裁切圆外保留透明角，避免 WebView2 首次绘制不透明圆角贴图时卡顿。 */
   --aurora-ring: url("/aurora/ring-light.webp") center / 100% 100% no-repeat;
   --aurora-beam: url("/aurora/beam-light.webp");
   --pragent-prism-1: #ea7835;

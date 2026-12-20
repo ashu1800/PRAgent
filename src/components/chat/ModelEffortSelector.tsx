@@ -4,7 +4,7 @@ import { formatContextTokens } from "@/lib/contextStats";
 import { useI18n } from "@/lib/i18n";
 import { ProviderIcon } from "@/components/ui/ProviderIcon";
 import { Tooltip } from "@/components/ui/Tooltip";
-import { ModelFingerprintBadge, ModelFingerprintButton } from "./ModelFingerprint";
+import { ModelFingerprintBadge, ModelFingerprintButton, TestingFingerprint } from "./ModelFingerprint";
 import { useConfigStore } from "@/stores/useConfigStore";
 import type { ResolvedModel, ThinkingLevel } from "@/types/ipc";
 
@@ -47,8 +47,10 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
   onError,
 }) => {
   const { t } = useI18n();
-  const testing = useConfigStore((s) => s.fingerprintTest !== null);
   const fingerprints = useConfigStore((s) => s.bundle?.modelFingerprints);
+  const testingSelected = useConfigStore(({ fingerprintTest }) =>
+    fingerprintTest !== null && fingerprintTest.provider === selected?.provider && fingerprintTest.modelId === selected.id
+  );
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -60,6 +62,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
   } | null>(null);
   const closeTimerRef = useRef<number | null>(null);
   const openedByHoverRef = useRef(false);
+  const hoverPendingRef = useRef(false);
 
   const [open, setOpen] = useState(false);
   const [effortMode, setEffortMode] = useState(false);
@@ -96,7 +99,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
     clearCloseTimer();
     closeTimerRef.current = window.setTimeout(() => {
       closeTimerRef.current = null;
-      if (dragStateRef.current || useConfigStore.getState().fingerprintTest) return;
+      if (dragStateRef.current) return;
       close();
     }, 120);
   }, [clearCloseTimer, close]);
@@ -135,14 +138,14 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
   const displayIdx = dragIdx ?? currentThinkingIdx;
   const activeThinking = thinkingOptions[displayIdx] ?? thinkingOptions[0];
   const hasEffortSlider = Boolean(selected?.reasoning && thinkingOptions.length > 1);
-  const busy = pendingSelection !== null || testing;
+  const busy = pendingSelection !== null;
 
   const select = useCallback(async (
     action: () => Promise<void>,
     shouldClose: boolean,
     selection: ThinkingLevel | "model" = "model",
   ) => {
-    if (selectionPending.current || dragStateRef.current || testing) return;
+    if (selectionPending.current || dragStateRef.current) return;
     // 禁用当前按钮会让焦点落到页面主体；提交前归还，避免保存完成后抢走新焦点。
     if (shouldClose && rootRef.current?.querySelector(":focus-visible")) {
       triggerRef.current?.focus({ preventScroll: true });
@@ -158,7 +161,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
       selectionPending.current = false;
       setPendingSelection(null);
     }
-  }, [close, onError, testing]);
+  }, [close, onError]);
 
   const commitThinkingIndex = useCallback(
     (idx: number, shouldClose = false) => {
@@ -171,7 +174,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
 
   // Outside click / Escape dismissal without a blocking full-screen backdrop
   useEffect(() => {
-    if (!open || testing) return;
+    if (!open) return;
     const onMouseDown = (event: MouseEvent) => {
       if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
         close();
@@ -191,7 +194,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
       document.removeEventListener("mousedown", onMouseDown);
       document.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [open, testing, close]);
+  }, [open, close]);
 
   const openRef = useRef(open);
   openRef.current = open;
@@ -332,19 +335,23 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
       ref={rootRef}
       className="relative flex min-w-0 max-w-[clamp(204px,43cqw,280px)] @max-[540px]:static"
       onMouseEnter={() => {
-        if (suppressed) return;
         clearCloseTimer();
-        if (!open) {
-          openedByHoverRef.current = true;
-          setEffortMode(false);
-          setOpen(true);
-        }
+        hoverPendingRef.current = !suppressed && !open;
+      }}
+      onMouseMove={() => {
+        // 提问卡收起时，输入框会移动到静止的鼠标下。等鼠标真正移入后再预览一次。
+        if (!hoverPendingRef.current) return;
+        hoverPendingRef.current = false;
+        if (suppressed || open) return;
+        openedByHoverRef.current = true;
+        setEffortMode(false);
+        setOpen(true);
       }}
       onMouseLeave={() => {
-        if (open && openedByHoverRef.current && !testing) scheduleClose();
+        if (open && openedByHoverRef.current) scheduleClose();
       }}
       onBlur={(event) => {
-        if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget) && !testing) close();
+        if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) close();
       }}
     >
       <Tooltip content={hasEffortSlider ? "Ctrl+Shift+I / Ctrl+Shift+E" : "Ctrl+Shift+I"} disabled={open}>
@@ -376,8 +383,11 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
           aria-haspopup="menu"
           aria-keyshortcuts="Control+Shift+I"
           aria-expanded={open}
+          aria-description={testingSelected ? t("fingerprint.title") : undefined}
         >
-          {selected && <ProviderIcon model={selected} size={14} />}
+          {selected && (testingSelected && !open
+            ? <TestingFingerprint size={14} />
+            : <ProviderIcon model={selected} size={14} />)}
           <span
             className={`min-w-0 max-w-[172px] truncate font-medium ${
               selected || unlistedModelId ? "text-tx-primary" : "text-tx-secondary"
@@ -482,7 +492,6 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                       name={hasMultipleProviders ? `${providerName} / ${model.name}` : model.name}
                       result={result}
                       disabled={busy}
-                      onStart={clearCloseTimer}
                     />
                   </div>
                 );

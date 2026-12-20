@@ -1,128 +1,49 @@
-import { useEffect, useRef, useState } from "react";
-import { advanceSmoothCursor } from "./streamSmoothing";
+import { useLayoutEffect, useRef, useState } from "react";
+import { advanceSmoothCursor, snapSurrogateBoundary } from "./streamSmoothing";
 
-function snapSurrogateBoundary(str: string, len: number): number {
-  const clamped = Math.max(0, Math.min(str.length, len));
-  if (clamped > 0 && clamped < str.length) {
-    const code = str.charCodeAt(clamped - 1);
-    if (code >= 0xd800 && code <= 0xdbff) {
-      return clamped + 1;
-    }
-  }
-  return clamped;
-}
-
-/**
- * Smoothly paces incoming streaming text at display refresh cadence while `active` is true.
- * Immediately returns the full `target` string once streaming finishes.
- */
-export function useSmoothStreamText(target: string, active: boolean, initialChars = 4): string {
-  const [displayedLen, setDisplayedLen] = useState<number>(() =>
+/** Pace only live text. Completed messages always show the full source immediately. */
+export function useSmoothStreamText(target: string, active: boolean, paceBursts: boolean, initialChars = 4): string {
+  const [displayedLen, setDisplayedLen] = useState(() =>
     active ? snapSurrogateBoundary(target, initialChars) : target.length
   );
+  const cursor = useRef({
+    target, paceBursts, len: displayedLen, carry: 0, receivedAt: 0, frame: null as number | null,
+  }).current;
 
-  const targetRef = useRef(target);
-  const activeRef = useRef(active);
-  const prevTargetRef = useRef(target);
-  const displayedLenRef = useRef(displayedLen);
-  const carryRef = useRef(0);
-  const rafRef = useRef<number | null>(null);
-  const lastFrameRef = useRef<number>(0);
-  const lastChunkAtRef = useRef(0);
-
-  targetRef.current = target;
-  activeRef.current = active;
-
-  // Reset cursor cleanly if the target string restarted or shrunk. The state must be
-  // reset in the same render (React's "adjust state during render" pattern): resetting
-  // only the ref let the first frame of a new segment slice with the old length,
-  // flashing a chunk of text before snapping back.
-  let renderLen = displayedLen;
-  if (
-    target.length < prevTargetRef.current.length ||
-    (prevTargetRef.current.length > 0 &&
-      target.length > 0 &&
-      !target.startsWith(prevTargetRef.current))
-  ) {
-    const resetLen = active ? 0 : target.length;
-    displayedLenRef.current = resetLen;
-    carryRef.current = 0;
-    renderLen = resetLen;
-    if (displayedLen !== resetLen) setDisplayedLen(resetLen);
-  }
-  prevTargetRef.current = target;
-
-  useEffect(() => {
-    if (!active) {
-      if (rafRef.current !== null) {
-        cancelAnimationFrame(rafRef.current);
-        rafRef.current = null;
-      }
-      displayedLenRef.current = target.length;
-      carryRef.current = 0;
-      setDisplayedLen(target.length);
-      return;
+  useLayoutEffect(() => {
+    // 只把已经提交的增量交给动画。新段落在绘制前清零，不能沿用上一段的长度。
+    if (!active || !target.startsWith(cursor.target)) {
+      cursor.len = active ? 0 : target.length;
+      cursor.carry = 0;
+      setDisplayedLen(cursor.len);
     }
+    cursor.target = target;
+    cursor.paceBursts = paceBursts;
+    if (!active || cursor.len >= target.length) return;
 
-    if (displayedLenRef.current > target.length) {
-      displayedLenRef.current = 0;
-      carryRef.current = 0;
-      setDisplayedLen(0);
-    }
-
-    if (displayedLenRef.current >= target.length) {
-      return;
-    }
-
-    lastChunkAtRef.current = performance.now();
-    if (rafRef.current !== null) {
-      return;
-    }
-
-    lastFrameRef.current = lastChunkAtRef.current;
-
+    // 到包时更新时间，不取消正在等待的帧。高频增量也只保留一个回调。
+    cursor.receivedAt = performance.now();
+    if (cursor.frame !== null) return;
+    let lastFrame = cursor.receivedAt;
     const tick = (now: number) => {
-      if (!activeRef.current) {
-        rafRef.current = null;
-        return;
-      }
-      const curTarget = targetRef.current;
-      const dtMs = now - lastFrameRef.current;
-      lastFrameRef.current = now;
-
       const { nextLen, nextCarry } = advanceSmoothCursor(
-        displayedLenRef.current,
-        curTarget,
-        dtMs,
-        carryRef.current,
-        now - lastChunkAtRef.current
+        cursor.len, cursor.target, now - lastFrame, cursor.carry, now - cursor.receivedAt, cursor.paceBursts
       );
-      carryRef.current = nextCarry;
-
-      if (nextLen !== displayedLenRef.current) {
-        displayedLenRef.current = nextLen;
+      lastFrame = now;
+      cursor.carry = nextCarry;
+      if (nextLen !== cursor.len) {
+        cursor.len = nextLen;
         setDisplayedLen(nextLen);
       }
-
-      if (nextLen < curTarget.length) {
-        rafRef.current = requestAnimationFrame(tick);
-      } else {
-        rafRef.current = null;
-      }
+      cursor.frame = nextLen < cursor.target.length ? requestAnimationFrame(tick) : null;
     };
+    cursor.frame = requestAnimationFrame(tick);
+  }, [target, active, paceBursts, cursor]);
 
-    rafRef.current = requestAnimationFrame(tick);
-  }, [target, active]);
+  useLayoutEffect(() => () => {
+    if (cursor.frame !== null) cancelAnimationFrame(cursor.frame);
+    cursor.frame = null;
+  }, [active, cursor]);
 
-  useEffect(() => {
-    return () => {
-      if (rafRef.current !== null) {
-        cancelAnimationFrame(rafRef.current);
-        rafRef.current = null;
-      }
-    };
-  }, []);
-
-  if (!active) return target;
-  return target.slice(0, renderLen);
+  return active ? target.slice(0, displayedLen) : target;
 }

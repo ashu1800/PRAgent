@@ -175,6 +175,28 @@ test("toast notification displays on /reload and /compact and dismisses cleanly"
   await expect(toast).toBeHidden();
 });
 
+test("a background result cannot restart its countdown after a burst of notifications", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  await expect(page.locator("[data-turn-id]").first()).toBeVisible();
+  await page.clock.install();
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 2000));
+  const result = page.getByText("指纹结果", { exact: true });
+  await page.evaluate(async () => {
+    const { appToast } = await import("/src/lib/toast.ts");
+    appToast.success("指纹结果", { durationMs: 5000, placement: "top-right" });
+  });
+  await expect(result).toBeVisible();
+  await page.clock.runFor(4200);
+  await page.evaluate(async () => {
+    const { appToast } = await import("/src/lib/toast.ts");
+    for (const n of [1, 2, 3]) appToast.info(`文件操作 ${n}`, { durationMs: 1200 });
+  });
+  await expect(page.locator('[data-toast-tone="info"]')).toHaveCount(3);
+  await page.clock.runFor(1400);
+  await expect(page.locator('[data-toast-tone="info"]')).toHaveCount(0);
+  await expect(result).toHaveCount(0);
+});
+
 test("toast countdown pauses for both mouse and keyboard and resumes only the time left", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/?scenario=session");
@@ -353,8 +375,9 @@ test("thinking preview collapse leaves bottom spacer to keep existing prose stea
         const step = () => {
           const inner = document.querySelector<HTMLElement>(".dsh-thinking-scroll");
           const block = inner?.closest(".dsh-collapse") as HTMLElement | null;
-          const prevTurn = document.querySelector('[data-turn-id="lu159"] .prose-dsh p');
-          let el = prevTurn as HTMLElement | null;
+          // The same prose is visible in the lazy fallback before Markdown creates its <p>.
+          const prevTurn = document.querySelector<HTMLElement>('[data-turn-id="lu159"] .prose-dsh');
+          let el = prevTurn;
           while (el && getComputedStyle(el).overflowY !== "auto") el = el.parentElement;
           // Once the transition has had time to settle, measure independently of the block:
           // the collapsed content unmounts after 160ms and would otherwise hide this branch.
@@ -393,6 +416,7 @@ test("thinking preview collapse leaves bottom spacer to keep existing prose stea
       })
   );
   expect(collapse).not.toBeNull();
+  await test.info().attach("collapse-position", { body: JSON.stringify(collapse), contentType: "application/json" });
   expect(collapse!.spacerHeight, JSON.stringify(collapse)).toBeGreaterThan(40);
   expect(
     Math.abs(collapse!.topAfter - collapse!.topBefore),
@@ -553,7 +577,8 @@ test("新增模型按 ID 匹配图片与推理档位，手动选择只锁定对�
 test("multi-step MCP tool calls merge live streaming step into one single row and deduplicate summary", async ({
   page,
 }) => {
-  await page.goto("/?scenario=long");
+  // Stretch the mock's two short-lived states, leaving text pacing and transitions at real speed.
+  await page.goto("/?scenario=long&speed=slow");
   const composer = page.locator("[data-composer-input]");
   await expect(composer).toBeVisible();
   await expect(page.locator(".prose-dsh p").last()).toBeVisible();
@@ -564,6 +589,7 @@ test("multi-step MCP tool calls merge live streaming step into one single row an
   const driftPromise = page.evaluate(() =>
     new Promise<{
       baseLayoutTop: number | null;
+      previewUpdates: number;
       maxLayoutDrift: number;
       maxTransformSpike: number;
       maxAnalyzingButtonsWhileThinking: number;
@@ -572,7 +598,7 @@ test("multi-step MCP tool calls merge live streaming step into one single row an
     }>((resolve) => {
       const prevTurn = Array.from(document.querySelectorAll<HTMLElement>(".prose-dsh p")).at(-1) ?? null;
       const content = document.querySelector<HTMLElement>('[data-bottom-spacer="true"]')?.previousElementSibling as HTMLElement | null;
-      let sawThinking = false;
+      const previewLengths = new Set<number>();
       let baseLayoutTop: number | null = null;
       let maxLayoutDrift = 0;
       let maxTransformSpike = 0;
@@ -583,7 +609,7 @@ test("multi-step MCP tool calls merge live streaming step into one single row an
       const tick = () => {
         const thinkingEl = document.querySelector(".dsh-thinking-scroll");
         if (thinkingEl) {
-          sawThinking = true;
+          previewLengths.add(thinkingEl.textContent?.length ?? 0);
           const buttons = Array.from(document.querySelectorAll("button"));
           const analyzingBtns = buttons.filter((btn) => btn.textContent?.includes("正在分析请求"));
           maxAnalyzingButtonsWhileThinking = Math.max(
@@ -602,7 +628,7 @@ test("multi-step MCP tool calls merge live streaming step into one single row an
             buttons.filter((btn) => /^\s*已执行 ssh/.test(btn.textContent ?? "")).length
           );
         }
-        if (sawThinking && prevTurn) {
+        if (previewLengths.size && prevTurn) {
           const matrix = content ? getComputedStyle(content).transform : "none";
           const slideY = matrix && matrix !== "none" ? new DOMMatrixReadOnly(matrix).m42 : 0;
           const layoutTop = prevTurn.getBoundingClientRect().top - slideY;
@@ -613,9 +639,11 @@ test("multi-step MCP tool calls merge live streaming step into one single row an
             maxTransformSpike = Math.max(maxTransformSpike, slideY);
           }
         }
-        if ((sawThinking && document.body.innerText.includes("服务进程正常运行中。")) || performance.now() - start > 15_000) {
+        if ((previewLengths.size && !thinkingEl && !window.__PRAGENT_MOCK__?.activeRuns &&
+            document.body.innerText.includes("服务进程正常运行中。")) || performance.now() - start > 20_000) {
           resolve({
             baseLayoutTop,
+            previewUpdates: previewLengths.size,
             maxLayoutDrift,
             maxTransformSpike,
             maxAnalyzingButtonsWhileThinking,
@@ -636,21 +664,22 @@ test("multi-step MCP tool calls merge live streaming step into one single row an
   const activeSummary = page.getByRole("button", {
     name: /正在执行 ssh · execute_command · ps -eo pid,etime,cmd \| grep docker/,
   });
-  // 第四步仅执行 650ms。长会话中两次独立的角色查询可能跨过结束帧，
-  // 在同一次 DOM 读取中核对唯一的可见标题和它唯一的活动图标。
+  // 在同一帧核对唯一的可见标题和它唯一的活动图标。
   await expect.poll(() => activeSummary.evaluateAll((buttons) => {
     const visible = (el: Element) => el.checkVisibility() && el.clientWidth > 0 && el.clientHeight > 0;
     return buttons.map((button) => ({
       title: visible(button),
       icons: Array.from(button.querySelectorAll('[data-process-icon="bash"][data-process-icon-active="true"]'), visible),
     }));
-  }), { intervals: [100] }).toEqual([{ title: true, icons: [true] }]);
+  }), { intervals: [100], timeout: 12_000 }).toEqual([{ title: true, icons: [true] }]);
   await expect(page.getByText("已执行 mcp__ssh__execute_command")).toHaveCount(0);
   await expect(page.getByRole("button", { name: /已执行 ssh · execute_command/ })).toHaveCount(0);
 
-  await expect(page.getByText("服务进程正常运行中。")).toBeVisible();
+  await expect(page.getByText("服务进程正常运行中。")).toBeVisible({ timeout: 12_000 });
   const drift = await driftPromise;
+  await test.info().attach("process-preview-position", { body: JSON.stringify(drift), contentType: "application/json" });
   expect(drift.baseLayoutTop).not.toBeNull();
+  expect(drift.previewUpdates).toBeGreaterThan(1);
   expect(drift.maxAnalyzingButtonsWhileThinking).toBe(1);
   expect(drift.maxSeparateExecButtonsWhileThinking).toBe(0);
   expect(drift.sawThinkingIconDuringThinking).toBe(true);

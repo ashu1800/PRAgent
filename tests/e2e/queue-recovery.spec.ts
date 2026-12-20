@@ -1,4 +1,13 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+import { LANDSCAPE_PNG } from "../../src/mocks/fixtures";
+
+function holdReply(page: Page) {
+  return page.evaluateHandle(() => {
+    const gate = Promise.withResolvers<void>();
+    window.__PRAGENT_MOCK__!.beforeReply = gate.promise;
+    return gate.resolve;
+  });
+}
 
 test("saved queue stays in its session and sends only the selected item", async ({ page }) => {
   await page.goto("/?scenario=session&queue=sample");
@@ -40,34 +49,176 @@ test("saved queue stays in its session and sends only the selected item", async 
   expect(await page.evaluate(() => window.__PRAGENT_MOCK__?.calls.filter((cmd) => cmd === "agent_send_recovered").length)).toBe(1);
 });
 
-test("collapses extra queued prompts and toggles the full preview", async ({ page }) => {
+test("browses queued messages in the composer without reordering them or delaying steering", async ({ page }) => {
+  await page.goto("/?scenario=session&goal=stalled");
+  const composer = page.locator("[data-composer-input]");
+  await expect(composer).toBeVisible();
+  const release = await holdReply(page);
+  await composer.fill("先处理当前任务");
+  await composer.press("Enter");
+  await expect.poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.activeRuns)).toBe(1);
+
+  const dock = page.locator(".pragent-composer-shell").getByTestId("queue-dock");
+  const count = dock.locator(".queue-dock-count");
+  const current = dock.locator(".queue-page:not([aria-hidden])");
+  const bubbles = page.locator("[data-user-bubble]").filter({ hasText: /插话优先|第.条排队/ });
+  for (const [index, text] of ["第一条排队", "第二条排队", "第三条排队"].entries()) {
+    await composer.fill(text);
+    await composer.press("Alt+Enter");
+    await expect(current).toHaveText("第一条排队");
+    if (!index) await expect(count).toHaveCount(0);
+    else await expect(count).toHaveText(`1 / ${index + 1}`);
+  }
+  await expect(bubbles).toHaveCount(0);
+  await composer.fill("插话优先");
+  await composer.press("Enter");
+  await expect(bubbles).toHaveText(["插话优先"]);
+  await expect(dock).not.toContainText("插话优先");
+  await expect(count).toHaveText("1 / 3");
+  await expect(dock.locator(".queue-item")).toHaveCount(1);
+  const geometry = await dock.evaluate((row) => {
+    const shell = row.closest(".pragent-composer-shell")!;
+    const goal = shell.querySelector("[data-goal-bar]")!.getBoundingClientRect();
+    const input = shell.querySelector("[data-composer-box]")!.getBoundingClientRect();
+    const rect = row.getBoundingClientRect();
+    return [Math.abs(rect.width - goal.width), Math.abs(rect.top - goal.bottom), Math.abs(input.top - rect.bottom)];
+  });
+  expect(Math.max(...geometry)).toBeLessThanOrEqual(1);
+
+  await current.hover();
+  const scrollTop = () => page.locator(".pragent-chat-scroll").evaluate((el) => el.scrollTop);
+  const before = await scrollTop();
+  const flips = await dock.evaluateHandle((row) => {
+    document.documentElement.dataset.motion = "full";
+    const seen: string[] = [];
+    row.addEventListener("animationstart", (event) => {
+      if ((event as AnimationEvent).animationName === "queue-page-in") {
+        seen.push(row.querySelector("[data-flip]")!.getAttribute("data-flip")!);
+      }
+    });
+    return seen;
+  });
+  await page.mouse.wheel(0, 100);
+  await expect(current).toHaveText("第二条排队");
+  await expect(dock.locator(".queue-leaving")).toHaveCount(0);
+  await page.mouse.wheel(0, -100);
+  await expect(current).toHaveText("第一条排队");
+  await expect(dock.locator(".queue-leaving")).toHaveCount(0);
+  expect(await flips.jsonValue()).toEqual(["next", "previous"]);
+  expect(await scrollTop()).toBe(before);
+
+  await page.evaluate(() => { document.documentElement.dataset.motion = "reduced"; });
+  await dock.getByRole("button", { name: "下一条排队消息" }).click();
+  await expect(current).toHaveText("第二条排队");
+  await expect(current).toHaveCSS("animation-name", "none");
+  await dock.getByRole("button", { name: "编辑排队消息" }).press("ArrowDown");
+  await expect(count).toHaveText("3 / 3");
+  await expect(current).toHaveText("第三条排队");
+  await expect(dock.getByRole("button", { name: "下一条排队消息" })).toBeDisabled();
+  await release.evaluate((resolve) => resolve());
+  await expect.poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.activeRuns)).toBe(0);
+  await expect(dock).toHaveCount(0);
+  await expect(bubbles).toHaveText(["插话优先", "第一条排队", "第二条排队", "第三条排队"]);
+  await expect(page.locator("[data-turn-id]").filter({ hasText: "插话优先" })).toContainText("已收到「插话优先」");
+  expect(await page.evaluate(() => window.__PRAGENT_MOCK__!.calls)).not.toContain("agent_abort");
+});
+
+test("a consumed queue edit can be appended to the current draft without resending", async ({ page }) => {
   await page.goto("/?scenario=session");
   const composer = page.locator("[data-composer-input]");
-  await composer.fill("测试问答");
-  await page.getByRole("button", { name: "发送消息", exact: true }).click();
-  await expect(page.getByRole("form", { name: /Agent 提问/ })).toBeVisible();
-
+  await expect(composer).toBeVisible();
+  const release = await holdReply(page);
+  await composer.fill("处理当前任务");
+  await composer.press("Enter");
+  await expect.poll(() => page.evaluate(() => window.__PRAGENT_MOCK__!.activeRuns)).toBe(1);
+  await composer.fill("原排队内容");
+  await composer.press("Alt+Enter");
   const dock = page.getByTestId("queue-dock");
-  await composer.fill("第一条排队");
+  await expect(dock).toContainText("原排队内容");
+  await composer.fill("先前的草稿");
+  await dock.getByRole("button", { name: "编辑排队消息" }).click();
+  await dock.getByRole("textbox").fill("还没保存的改动");
+  await release.evaluate((resolve) => resolve());
+  await expect.poll(() => page.evaluate(() => window.__PRAGENT_MOCK__!.activeRuns)).toBe(0);
+  await expect(dock.getByRole("alert")).toContainText("已离开队列");
+  const restore = dock.getByRole("button", { name: "将修改追加到草稿" });
+  await expect(restore).toBeVisible();
+  await restore.click();
+  await expect(dock).toHaveCount(0);
+  await expect(composer).toBeFocused();
+  await expect.poll(() => composer.innerText()).toBe("先前的草稿\n\n还没保存的改动");
+  await expect(page.locator("[data-user-bubble]").filter({ hasText: "原排队内容" })).toHaveCount(1);
+  await expect(page.locator("[data-user-bubble]").filter({ hasText: "还没保存的改动" })).toHaveCount(0);
+});
+
+test("retracting a pending steer restores its text and image without stopping the reply", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  const composer = page.locator("[data-composer-input]");
+  await expect(composer).toBeVisible();
+  const release = await holdReply(page);
+  await composer.fill("等待插话");
+  await composer.press("Enter");
+  await expect.poll(() => page.evaluate(() => window.__PRAGENT_MOCK__!.activeRuns)).toBe(1);
+  await page.evaluate(async (data) => {
+    const { useSessionStore } = await import("/src/stores/useSessionStore.ts");
+    useSessionStore.getState().setComposerImages([{ data, mimeType: "image/png", name: "note.png" }]);
+  }, LANDSCAPE_PNG);
+  const preview = page.locator(".pragent-attachment-preview img");
+  await expect(preview).toBeVisible();
+  await composer.fill("附图插话");
+  await composer.press("Enter");
+  const turn = page.locator("[data-turn-id]").filter({ hasText: "附图插话" });
+  await expect(preview).toHaveCount(0);
+  await composer.fill("现有草稿");
+  await turn.getByRole("button", { name: "取消并恢复到输入框" }).click();
+  await expect(turn).toHaveCount(0);
+  await expect(composer).toBeFocused();
+  await expect.poll(() => composer.innerText()).toBe("现有草稿\n附图插话");
+  await expect(preview).toHaveAttribute("src", `data:image/png;base64,${LANDSCAPE_PNG}`);
+  expect(await page.evaluate(() => window.__PRAGENT_MOCK__!.activeRuns)).toBe(1);
+  await release.evaluate((resolve) => resolve());
+  await expect.poll(() => page.evaluate(() => window.__PRAGENT_MOCK__!.activeRuns)).toBe(0);
+  await expect(turn).toHaveCount(0);
+  expect(await page.evaluate(() => window.__PRAGENT_MOCK__!.calls)).not.toContain("agent_abort");
+});
+
+test("a question closing keeps edits to a queued follow-up recoverable", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  const composer = page.locator("[data-composer-input]");
+  await composer.fill("测试问答 多选");
+  await composer.press("Enter");
+  const question = page.getByRole("form", { name: /Agent 提问/ });
+  await question.getByRole("checkbox", { name: /保持兼容/ }).check();
+  await composer.fill("待回答后再做");
   await composer.press("Alt+Enter");
-  await expect(dock.getByText("第一条排队", { exact: true })).toBeVisible();
-  await expect(dock.getByTestId("queue-preview-toggle")).toHaveCount(0);
+  const dock = page.getByTestId("queue-dock");
+  await dock.getByRole("button", { name: "编辑排队消息" }).click();
+  await dock.getByRole("textbox").fill("提问期间的修改");
+  await question.getByRole("button", { name: "提交回答" }).click();
+  await expect(question).toHaveCount(0);
+  await expect(dock.getByRole("button", { name: "将修改追加到草稿" })).toBeVisible();
+  await dock.getByRole("button", { name: "将修改追加到草稿" }).click();
+  await expect(composer).toHaveText("提问期间的修改");
+});
 
-  await composer.fill("第二条排队");
+test("returning from a question keeps the queued reply visible without opening the model menu", async ({ page }) => {
+  // 这个窗口中，提问卡收起后模型按钮刚好位于原来的提交按钮下方。
+  await page.setViewportSize({ width: 1347, height: 932 });
+  await page.goto("/?scenario=session");
+  const composer = page.locator("[data-composer-input]");
+  await composer.fill("测试问答 多选");
+  await composer.press("Enter");
+  const question = page.getByRole("form", { name: /Agent 提问/ });
+  await question.getByRole("checkbox", { name: /保持兼容/ }).check();
+  await composer.fill("待回答后接着做");
   await composer.press("Alt+Enter");
-  await expect(dock.locator(".queue-dock-count")).toHaveText("2");
-  await expect(dock.getByText("第一条排队", { exact: true })).toBeVisible();
-  await expect(dock.getByText("第二条排队", { exact: true })).toHaveCount(0);
-
-  const toggle = dock.getByTestId("queue-preview-toggle");
-  await expect(toggle).toHaveAttribute("aria-expanded", "false");
-  await toggle.click();
-  await expect(dock.getByText("第二条排队", { exact: true })).toBeVisible();
-  await expect(toggle).toHaveAttribute("aria-expanded", "true");
-
-  await toggle.click();
-  await expect(dock.getByText("第二条排队", { exact: true })).toHaveCount(0);
-  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByTestId("queue-dock")).toContainText("待回答后接着做");
+  await question.getByRole("button", { name: "提交回答" }).click();
+  await expect(question).toHaveCount(0);
+  const reply = page.locator("[data-turn-id]").filter({ hasText: "待回答后接着做" });
+  await expect(reply).toContainText("已收到「待回答后接着做」");
+  await expect(page.getByTestId("queue-dock")).toHaveCount(0);
+  await expect(page.locator(".pragent-model-trigger")).toHaveAttribute("aria-expanded", "false");
 });
 
 test("interrupts the current run and immediately sends only the selected queued message", async ({ page }) => {
@@ -83,11 +234,11 @@ test("interrupts the current run and immediately sends only the selected queued 
   await page.getByRole("button", { name: "发送消息", exact: true }).click();
   await expect(question).toBeVisible();
   await composer.fill(first);
-  await composer.press("Enter");
+  await composer.press("Alt+Enter");
   await expect(dock.getByText(first, { exact: true })).toBeVisible();
   await composer.fill(selected);
   await composer.press("Alt+Enter");
-  await dock.getByTestId("queue-preview-toggle").click();
+  await dock.getByRole("button", { name: "下一条排队消息" }).click();
   await composer.fill("独立草稿");
 
   const row = dock.locator(".queue-item").filter({ hasText: selected });
@@ -115,10 +266,14 @@ test("steering input does not finish or collapse the current process until the r
   await composer.press("Enter");
   const insertedMessage = page.locator("[data-user-bubble]").filter({ hasText: "插队消息内容" });
   await expect(insertedMessage).toBeVisible();
+  await expect(page.getByTestId("queue-dock")).toHaveCount(0);
+  const bubble = await insertedMessage.elementHandle();
 
   const originalTurn = page.locator("[data-turn-id]").filter({ hasText: "测试插队保持过程展开" });
   const process = originalTurn.locator(".pragent-task-toggle");
   await expect(process).toHaveAttribute("aria-expanded", "true");
+  expect(await bubble.evaluate((node) => node.isConnected)).toBe(true);
+  await expect(insertedMessage).toHaveCount(1);
   await expect.poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.activeRuns)).toBe(1);
 
   await expect.poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.activeRuns)).toBe(0);
@@ -136,10 +291,9 @@ test("next-input collapses an expanded finished process when the next turn is se
   const composer = page.locator("[data-composer-input]");
   await composer.fill("测试命令标题");
   await composer.press("Enter");
-  await expect.poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.activeRuns)).toBe(1);
-  await expect.poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.activeRuns)).toBe(0);
-
+  // 短任务可能在首次轮询前完成，等首轮的最终回复和过程都已挂载。
   const firstTurn = page.locator("[data-turn-id]").filter({ hasText: "测试命令标题" });
+  await expect(firstTurn).toContainText("已找到代理相关定义。");
   const process = firstTurn.locator(".pragent-task-toggle");
   await expect(process).toBeVisible();
   if ((await process.getAttribute("aria-expanded")) !== "true") await process.click();
@@ -181,8 +335,10 @@ test("stopping an active run keeps both queue modes without adding conversation 
   await composer.fill("中断前追问");
   await composer.press("Alt+Enter");
   const dock = page.getByTestId("queue-dock");
-  await dock.getByTestId("queue-preview-toggle").click();
-  await expect(page.getByText("中断前追问", { exact: true })).toBeVisible();
+  await expect(dock.getByText("中断前追问", { exact: true })).toBeVisible();
+  await expect(dock).not.toContainText("中断前插队");
+  const steering = page.locator("[data-user-bubble]").filter({ hasText: "中断前插队" });
+  await expect(steering).toBeVisible();
   // Both the pending question card and the composer expose a stop control now.
   await page
     .getByRole("form", { name: /Agent 提问/ })
@@ -190,6 +346,7 @@ test("stopping an active run keeps both queue modes without adding conversation 
     .click();
   const queue = page.getByRole("region", { name: "未发送的消息" });
   await expect(queue.getByText("中断前插队", { exact: true })).toBeVisible();
+  await expect(steering).toHaveCount(0);
   await expect(queue.getByText("中断前追问", { exact: true })).toBeVisible();
   await expect(page.getByText("中断前追问", { exact: true })).toHaveCount(1);
 });

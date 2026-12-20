@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use lmfpd::{generate_challenges, Decision, Output};
+use lmfpd::{generate_challenges, parse_numbers, Decision, Output};
 use serde::Serialize;
 use tauri::ipc::Channel;
 use tokio::time::Instant;
@@ -40,45 +40,89 @@ pub enum FingerprintError {
     Config,
     Reference,
     Provider,
+    Auth,
+    Quota,
+    RateLimited,
     RetryExhausted,
     Sample,
+    OutputLimit,
+    NotModel,
+    Analysis,
     Timeout,
     Save,
 }
 
 fn retry_delay(failure: &TextRequestError, retries: usize) -> Result<Duration, FingerprintError> {
-    if !failure.retryable {
-        return Err(FingerprintError::Provider);
+    if matches!(failure.status, Some(401 | 403))
+        || matches!(failure.error, AppError::AuthMissing(_))
+    {
+        return Err(FingerprintError::Auth);
     }
     // 部分网关也用 429 返回余额不足，不能当作临时限流重复计费。
     if let AppError::Llm(message) = &failure.error {
         let text = message.to_ascii_lowercase().replace('_', " ");
+        if [
+            "insufficient quota",
+            "exceeded your current quota",
+            "insufficient balance",
+            "insufficient credits",
+            "credit balance is too low",
+            "billing hard limit",
+            "余额不足",
+            "额度不足",
+        ]
+        .iter()
+        .any(|marker| text.contains(marker))
+        {
+            return Err(FingerprintError::Quota);
+        }
+        if text.contains("invalid api key") {
+            return Err(FingerprintError::Auth);
+        }
         if is_context_overflow_error(message)
-            || [
-                "insufficient quota",
-                "exceeded your current quota",
-                "insufficient balance",
-                "insufficient credits",
-                "credit balance is too low",
-                "billing hard limit",
-                "invalid api key",
-                "model not found",
-                "余额不足",
-                "额度不足",
-                "模型不存在",
-            ]
-            .iter()
-            .any(|marker| text.contains(marker))
+            || text.contains("model not found")
+            || text.contains("模型不存在")
         {
             return Err(FingerprintError::Provider);
         }
     }
+    if !failure.retryable {
+        return Err(FingerprintError::Provider);
+    }
     let default = RETRY_DELAYS_MS
         .get(retries)
-        .ok_or(FingerprintError::RetryExhausted)?;
+        .ok_or(if failure.status == Some(429) {
+            FingerprintError::RateLimited
+        } else {
+            FingerprintError::RetryExhausted
+        })?;
     Ok(Duration::from_millis(
         failure.retry_after_ms.unwrap_or(*default),
     ))
+}
+
+fn validate_sample(
+    mut text: String,
+    truncated: bool,
+    expected_count: u64,
+) -> Result<Output, FingerprintError> {
+    if truncated {
+        // 末尾数字可能只生成了一部分，不让它参与比对。
+        text.truncate(text.trim_end_matches(|c: char| c.is_ascii_digit()).len());
+    }
+    // 对齐 lmfpd 0.4 的 minimum_numbers。比对前就找出需要补采的那一份。
+    let minimum = 80.max((expected_count as f64 * 0.55).ceil() as usize);
+    if parse_numbers(&text).len() < minimum {
+        return Err(if truncated {
+            FingerprintError::OutputLimit
+        } else {
+            FingerprintError::Sample
+        });
+    }
+    Ok(Output {
+        text,
+        expected_count,
+    })
 }
 
 async fn collect_samples(
@@ -88,7 +132,7 @@ async fn collect_samples(
     on_progress: &Channel<FingerprintProgress>,
     deadline: Instant,
 ) -> Result<Vec<Output>, FingerprintError> {
-    let challenges = generate_challenges(SAMPLES).map_err(|_| FingerprintError::Sample)?;
+    let challenges = generate_challenges(SAMPLES).map_err(|_| FingerprintError::Analysis)?;
     let cancel = CancellationToken::new();
     let _guard = cancel.clone().drop_guard();
     let cancel = &cancel;
@@ -102,33 +146,45 @@ async fn collect_samples(
         }
         let _ = on_progress.send(*state);
     };
-    // 每个题目独立重发，不拼接中断的文本，也不重发其他已完成的题目。
+    // 首轮并发。遇到 429 的样本在退避后独占本轮请求槽，避免在同一并发限制下反复碰撞。
+    let slots = &tokio::sync::Semaphore::new(SAMPLES);
     futures::future::try_join_all(challenges.into_iter().enumerate().map(
         |(index, challenge)| async move {
             let mut attempt = 0;
+            let mut permits = 1;
             loop {
-                let failure = match complete_text_attempt(
+                let slot = slots.acquire_many(permits).await.unwrap();
+                let reply = complete_text_attempt(
                     provider,
                     model,
                     api_key.map(str::to_owned),
                     "",
                     challenge.prompt.clone(),
                     model.max_tokens.min(4096),
-                    false,
                     cancel.clone(),
                 )
-                .await
-                {
-                    Ok((text, _)) => {
-                        report(index, None);
-                        return Ok(Output {
-                            text,
-                            expected_count: challenge.expected_count,
-                        });
+                .await;
+                drop(slot);
+                let delay = match reply {
+                    Ok(reply) => {
+                        match validate_sample(reply.text, reply.truncated, challenge.expected_count)
+                        {
+                            Ok(sample) => {
+                                report(index, None);
+                                return Ok(sample);
+                            }
+                            Err(reason) => {
+                                Duration::from_millis(*RETRY_DELAYS_MS.get(attempt).ok_or(reason)?)
+                            }
+                        }
                     }
-                    Err(failure) => failure,
+                    Err(failure) => {
+                        if failure.status == Some(429) {
+                            permits = SAMPLES as u32;
+                        }
+                        retry_delay(&failure, attempt)?
+                    }
                 };
-                let delay = retry_delay(&failure, attempt)?;
                 if delay >= deadline.saturating_duration_since(Instant::now()) {
                     return Err(FingerprintError::Timeout);
                 }
@@ -192,12 +248,16 @@ pub async fn test_model_fingerprint(
         .await?;
         let analysis = tokio::task::spawn_blocking(move || detector.analyze(&outputs, false))
             .await
-            .map_err(|_| FingerprintError::Sample)?
-            .map_err(|_| FingerprintError::Sample)?;
-        if analysis.decision != Decision::Scored {
-            return Err(FingerprintError::Sample);
+            .map_err(|_| FingerprintError::Analysis)?
+            .map_err(|_| FingerprintError::Analysis)?;
+        match analysis.decision {
+            Decision::Scored if !analysis.results.is_empty() => {
+                Ok(fingerprints::summarize(&model, &analysis.results, version))
+            }
+            Decision::Scored => Err(FingerprintError::Analysis),
+            Decision::NotModel => Err(FingerprintError::NotModel),
+            Decision::Partial | Decision::Unscorable => Err(FingerprintError::Sample),
         }
-        Ok(fingerprints::summarize(&model, &analysis.results, version))
     })
     .await
     .map_err(|_| FingerprintError::Timeout)??;
@@ -215,7 +275,7 @@ mod tests {
     #[derive(Default)]
     struct SampleProvider {
         prompts: Mutex<Vec<String>>,
-        failures: Vec<LlmStreamEvent>,
+        replies: Vec<(String, LlmStreamEvent)>,
     }
 
     #[async_trait::async_trait]
@@ -238,31 +298,29 @@ mod tests {
             };
             let mut prompts = self.prompts.lock().unwrap();
             prompts.push(text.clone());
-            // 前两份正常，第三份按脚本中断，随后恢复。
-            if let Some(error) = prompts
+            // 前两份正常，第三份按脚本回复；脚本耗尽后恢复。
+            let (delta, end) = prompts
                 .len()
                 .checked_sub(SAMPLES)
-                .and_then(|i| self.failures.get(i))
-            {
-                tx.send(LlmStreamEvent::TextDelta {
-                    content_index: 0,
-                    delta: "partial".into(),
-                })
-                .unwrap();
-                tx.send(error.clone()).unwrap();
-                return Ok(());
-            }
+                .and_then(|i| self.replies.get(i))
+                .cloned()
+                .unwrap_or_else(|| (sample_text(), done(StopReason::Stop)));
             tx.send(LlmStreamEvent::TextDelta {
                 content_index: 0,
-                delta: "sample".into(),
+                delta,
             })
             .unwrap();
-            tx.send(LlmStreamEvent::Done {
-                stop_reason: StopReason::Stop,
-            })
-            .unwrap();
+            tx.send(end).unwrap();
             Ok(())
         }
+    }
+
+    fn sample_text() -> String {
+        "45, 81, 7, 322, ".repeat(83)
+    }
+
+    fn done(stop_reason: StopReason) -> LlmStreamEvent {
+        LlmStreamEvent::Done { stop_reason }
     }
 
     fn target() -> ResolvedModel {
@@ -276,11 +334,14 @@ mod tests {
     #[tokio::test]
     async fn retries_only_the_interrupted_sample() {
         let provider = SampleProvider {
-            failures: vec![LlmStreamEvent::Error {
-                message: "stream ended unexpectedly".into(),
-                retryable: true,
-                retry_after_ms: Some(1),
-            }],
+            replies: vec![(
+                "partial".into(),
+                LlmStreamEvent::Error {
+                    message: "stream ended unexpectedly".into(),
+                    retryable: true,
+                    retry_after_ms: Some(1),
+                },
+            )],
             ..Default::default()
         };
         let samples = collect_samples(
@@ -296,7 +357,122 @@ mod tests {
         assert_eq!(prompts.len(), 4);
         assert_eq!(prompts[2], prompts[3]);
         assert_eq!(samples.len(), SAMPLES);
-        assert!(samples.iter().all(|s| s.text == "sample"));
+        assert!(samples.iter().all(|s| s.text == sample_text()));
+    }
+
+    #[tokio::test]
+    async fn short_and_empty_replies_retry_only_the_missing_sample() {
+        let provider = SampleProvider {
+            replies: vec![
+                ("1, 2, 3".into(), done(StopReason::Stop)),
+                (String::new(), done(StopReason::Stop)),
+            ],
+            ..Default::default()
+        };
+        let samples = collect_samples(
+            &provider,
+            &target(),
+            None,
+            &Channel::new(|_| Ok(())),
+            Instant::now() + TEST_TIMEOUT,
+        )
+        .await
+        .unwrap();
+        let prompts = provider.prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 5);
+        assert!(prompts[2..].iter().all(|p| p == &prompts[2]));
+        assert!(samples.iter().all(|s| s.text == sample_text()));
+    }
+
+    #[tokio::test]
+    async fn usable_numbers_survive_the_output_token_limit() {
+        let provider = SampleProvider {
+            replies: vec![(sample_text(), done(StopReason::Length))],
+            ..Default::default()
+        };
+        let samples = collect_samples(
+            &provider,
+            &target(),
+            None,
+            &Channel::new(|_| Ok(())),
+            Instant::now() + TEST_TIMEOUT,
+        )
+        .await
+        .unwrap();
+        assert_eq!(provider.prompts.lock().unwrap().len(), SAMPLES);
+        assert_eq!(samples[2].text, sample_text());
+    }
+
+    #[test]
+    fn validates_only_complete_numbers_in_one_sequence() {
+        // 301 × 55% 向上取整为 166。末尾截断的数字和说明文字后的数字不应凑足门槛。
+        let short = "123, ".repeat(165);
+        assert!(validate_sample(format!("{short}2"), false, 301).is_ok());
+        assert_eq!(
+            validate_sample(format!("{short}2"), true, 301).unwrap_err(),
+            FingerprintError::OutputLimit
+        );
+        assert_eq!(
+            validate_sample(format!("{short}999, total 165"), false, 301).unwrap_err(),
+            FingerprintError::Sample
+        );
+        assert_eq!(
+            validate_sample(String::new(), false, 301).unwrap_err(),
+            FingerprintError::Sample
+        );
+    }
+
+    #[tokio::test]
+    async fn rate_limited_samples_wait_for_the_inflight_request() {
+        #[derive(Default)]
+        struct SerialProvider {
+            active: tokio::sync::Mutex<()>,
+            limited: std::sync::atomic::AtomicUsize,
+        }
+        use std::sync::atomic::Ordering;
+
+        #[async_trait::async_trait]
+        impl LlmProvider for SerialProvider {
+            async fn stream(
+                &self,
+                _request: LlmRequest,
+                tx: tokio::sync::mpsc::UnboundedSender<LlmStreamEvent>,
+                _cancel: CancellationToken,
+            ) -> crate::error::AppResult<()> {
+                let Ok(_guard) = self.active.try_lock() else {
+                    self.limited.fetch_add(1, Ordering::Relaxed);
+                    tx.send(LlmStreamEvent::HttpError {
+                        status: 429,
+                        message: "rate limited".into(),
+                        retryable: true,
+                        retry_after_ms: Some(1),
+                    })
+                    .unwrap();
+                    return Ok(());
+                };
+                tokio::time::sleep(Duration::from_millis(25)).await;
+                tx.send(LlmStreamEvent::TextDelta {
+                    content_index: 0,
+                    delta: sample_text(),
+                })
+                .unwrap();
+                tx.send(done(StopReason::Stop)).unwrap();
+                Ok(())
+            }
+        }
+
+        let provider = SerialProvider::default();
+        let samples = collect_samples(
+            &provider,
+            &target(),
+            None,
+            &Channel::new(|_| Ok(())),
+            Instant::now() + TEST_TIMEOUT,
+        )
+        .await
+        .unwrap();
+        assert_eq!(provider.limited.load(Ordering::Relaxed), 2);
+        assert_eq!(samples.len(), SAMPLES);
     }
 
     #[tokio::test]
@@ -310,6 +486,11 @@ mod tests {
         for (failures, expected, calls) in [
             (
                 vec![http(429, "rate limited", 1); 3],
+                FingerprintError::RateLimited,
+                5,
+            ),
+            (
+                vec![http(503, "unavailable", 1); 3],
                 FingerprintError::RetryExhausted,
                 5,
             ),
@@ -320,17 +501,22 @@ mod tests {
             ),
             (
                 vec![http(429, "insufficient_quota", 0)],
-                FingerprintError::Provider,
+                FingerprintError::Quota,
                 3,
             ),
             (
                 vec![http(401, "unauthorized", 0)],
+                FingerprintError::Auth,
+                3,
+            ),
+            (
+                vec![http(400, "bad request", 0)],
                 FingerprintError::Provider,
                 3,
             ),
         ] {
             let provider = SampleProvider {
-                failures,
+                replies: failures.into_iter().map(|e| (String::new(), e)).collect(),
                 ..Default::default()
             };
             let result = collect_samples(
@@ -364,6 +550,6 @@ mod tests {
         assert_eq!(samples.len(), 3);
         assert!(samples
             .iter()
-            .all(|s| s.text == "sample" && (292..=332).contains(&s.expected_count)));
+            .all(|s| s.text == sample_text() && (292..=332).contains(&s.expected_count)));
     }
 }

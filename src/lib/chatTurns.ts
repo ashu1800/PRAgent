@@ -1,6 +1,6 @@
 import { isInternalContinuationPrompt, normalizeWorkspacePathKey } from "./agentHelpers.ts";
 import { splitAttachedFiles } from "./userMessageLayout.ts";
-import type { DiffHunk, DisplayEntry } from "@/types/ipc";
+import type { DiffHunk, DisplayEntry, QueuedInput } from "@/types/ipc";
 
 export interface TurnGroup {
   id: string;
@@ -146,14 +146,15 @@ export function lastRetryablePromptEntry(
   return null;
 }
 
-/** Keep the newest whole turns until at least `maxEntries` entries are shown. */
+/** Keep whole turns from the tail. A session switch can cap the first render by turn count too. */
 export function windowTurnGroups(
   groups: TurnGroup[],
-  maxEntries: number
+  maxEntries: number,
+  maxTurns = groups.length
 ): { visible: TurnGroup[]; hiddenEntryCount: number } {
   let shown = 0;
   let start = groups.length;
-  while (start > 0 && shown < maxEntries) {
+  while (start > 0 && shown < maxEntries && groups.length - start < maxTurns) {
     start -= 1;
     shown += groups[start].entries.length;
   }
@@ -162,20 +163,45 @@ export function windowTurnGroups(
   return { visible: start === 0 ? groups : groups.slice(start), hiddenEntryCount: total - shown };
 }
 
+export function queuedEntry(item: QueuedInput): DisplayEntry {
+  return {
+    kind: "message",
+    id: item.id,
+    timestamp: new Date(item.createdAt).toISOString(),
+    message: {
+      role: "user",
+      timestamp: item.createdAt,
+      content: [
+        { type: "text", text: item.text },
+        ...item.images.map(({ data, mimeType }) => ({ type: "image" as const, data, mimeType })),
+      ],
+    },
+  };
+}
+
+// 插话先显示在流式回复后方。后端落盘沿用队列 ID，正式条目可能先于队列刷新到达。
+export function withSteeringTurns(turns: TurnGroup[], steering: readonly QueuedInput[]): TurnGroup[] {
+  if (!steering.length) return turns;
+  const shown = new Set(turns.map((turn) => turn.id));
+  const pending: TurnGroup[] = [];
+  for (const item of steering) {
+    if (item.mode !== "steer" || shown.has(item.id) || isInternalContinuationPrompt(item.text)) continue;
+    shown.add(item.id);
+    pending.push({ id: item.id, entries: [queuedEntry(item)] });
+  }
+  return pending.length ? turns.concat(pending) : turns;
+}
+
 export function groupEntriesIntoTurns(entries: DisplayEntry[]): TurnGroup[] {
   const groups: TurnGroup[] = [];
-  let current: DisplayEntry[] = [];
-  const flush = () => {
-    if (current.length === 0) return;
-    const userEntry = current.find((entry) => isUserTurnBoundary(entry));
-    groups.push({ id: userEntry?.id ?? current[0].id, entries: current });
-    current = [];
-  };
+  let current: TurnGroup | undefined;
   for (const entry of entries) {
-    if (isUserTurnBoundary(entry) && current.length > 0) flush();
-    current.push(entry);
+    if (!current || isUserTurnBoundary(entry)) {
+      current = { id: entry.id, entries: [] };
+      groups.push(current);
+    }
+    current.entries.push(entry);
   }
-  flush();
   return groups;
 }
 

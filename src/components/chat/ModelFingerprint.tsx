@@ -1,9 +1,10 @@
-import { useLayoutEffect, useRef } from "react";
-import { Fingerprint, LoaderCircle } from "lucide-react";
-import { useI18n, type I18nKey } from "@/lib/i18n";
+import { useId } from "react";
+import { Fingerprint } from "lucide-react";
+import { translate, useI18n, type I18nKey } from "@/lib/i18n";
+import { useAppStore } from "@/stores/useAppStore";
 import { appToast } from "@/lib/toast";
 import { useConfigStore } from "@/stores/useConfigStore";
-import type { ModelFingerprint, ResolvedModel } from "@/types/ipc";
+import type { FingerprintProgress, ModelFingerprint, ResolvedModel } from "@/types/ipc";
 import { Tooltip } from "@/components/ui/Tooltip";
 
 const errorKeys: Record<string, I18nKey> = {
@@ -11,6 +12,12 @@ const errorKeys: Record<string, I18nKey> = {
   config: "fingerprint.error.config",
   reference: "fingerprint.error.reference",
   provider: "fingerprint.error.provider",
+  auth: "fingerprint.error.auth",
+  quota: "fingerprint.error.quota",
+  rateLimited: "fingerprint.error.rateLimited",
+  outputLimit: "fingerprint.error.outputLimit",
+  notModel: "fingerprint.error.notModel",
+  analysis: "fingerprint.error.analysis",
   retryExhausted: "fingerprint.error.retryExhausted",
   sample: "fingerprint.error.sample",
   timeout: "fingerprint.error.timeout",
@@ -60,27 +67,71 @@ export function ModelFingerprintBadge({ result, disabled }: { result: ModelFinge
   );
 }
 
-export function ModelFingerprintButton({ model, name, result, disabled, onStart }: {
+export function TestingFingerprint({ size = 20 }: { size?: number }) {
+  const gradient = useId();
+  return (
+    <Fingerprint size={size} strokeWidth={2.3} stroke={`url(#${gradient})`} aria-hidden="true" className="pragent-fingerprint-live shrink-0">
+      <defs>
+        <linearGradient id={gradient} gradientUnits="userSpaceOnUse" x1="3" y1="5" x2="21" y2="19">
+          <stop offset="0" stopColor="var(--fp-cyan)" />
+          <stop offset="0.33" stopColor="var(--fp-blue)" />
+          <stop offset="0.67" stopColor="var(--fp-violet)" />
+          <stop offset="1" stopColor="var(--fp-pink)" />
+        </linearGradient>
+      </defs>
+    </Fingerprint>
+  );
+}
+
+function TestProgress({ progress }: { progress: FingerprintProgress | null }) {
+  const { t } = useI18n();
+  return (
+    <div role="status" className="space-y-1 tabular-nums">
+      <p>{!progress ? t("fingerprint.loading") : progress.completed === 3
+        ? t("fingerprint.analyzing") : t("fingerprint.collecting", { count: progress.completed })}</p>
+      {progress?.retries.map((retry, index) => retry && (
+        <p key={index} className="text-warning">
+          {t(retry.waitSeconds ? "fingerprint.retryWait" : "fingerprint.retrying", {
+            sample: index + 1, attempt: retry.attempt, seconds: retry.waitSeconds,
+          })}
+        </p>
+      ))}
+    </div>
+  );
+}
+
+export function ModelFingerprintButton({ model, name, result, disabled }: {
   model: ResolvedModel;
   name: string;
   result?: ModelFingerprint;
   disabled: boolean;
-  onStart: () => void;
 }) {
   const { t } = useI18n();
-  const action = t("fingerprint.test", { model: name });
+  const task = useConfigStore(({ fingerprintTest }) => {
+    if (!fingerprintTest) return null;
+    return fingerprintTest.provider === model.provider && fingerprintTest.modelId === model.id
+      ? fingerprintTest : "busy";
+  });
+  const current = task !== null && task !== "busy";
+  const action = current ? `${t("fingerprint.title")} · ${name}` : t("fingerprint.test", { model: name });
 
   const test = async () => {
-    onStart();
+    if (task) return;
+    // 菜单可能已卸载，按任务完成时的界面语言生成整条通知。
+    const resultText: typeof t = (key, vars) => translate(useAppStore.getState().locale, key, vars);
     try {
       const report = await useConfigStore.getState().testModelFingerprint(model);
-      const { summary, closest, stats } = describe(report, t);
-      appToast.info(`${name} · ${report.badgeVersion ?? summary}`, {
-        message: [closest, stats].filter(Boolean).join(" · "), durationMs: 6000,
+      const { summary, closest, stats } = describe(report, resultText);
+      appToast.success(resultText("fingerprint.completed"), {
+        message: [`${name} · ${report.badgeVersion ?? summary}`, closest, stats].filter(Boolean).join("\n"),
+        placement: "top-right", durationMs: 5000,
       });
     } catch (err) {
       const key = errorKeys[err instanceof Error ? err.message : String(err)];
-      appToast.error(t("fingerprint.failed"), { message: key && t(key) });
+      appToast.error(resultText("fingerprint.failed"), {
+        message: `${name}\n${resultText(key ?? "fingerprint.error.unknown")}`,
+        placement: "top-right", durationMs: 5000,
+      });
     }
   };
 
@@ -88,75 +139,26 @@ export function ModelFingerprintButton({ model, name, result, disabled, onStart 
     <Tooltip disabled={disabled} content={
       <div className="space-y-1">
         <p className="font-medium">{action}</p>
-        {result && <FingerprintDetails result={result} />}
-        <p className="text-tx-secondary">{t("fingerprint.cost")}</p>
+        {current ? <TestProgress progress={task.progress} /> : (
+          <>
+            {result && <FingerprintDetails result={result} />}
+            <p className="text-tx-secondary">{t(task ? "fingerprint.error.busy" : "fingerprint.cost")}</p>
+          </>
+        )}
       </div>
     }>
       <button
         type="button"
         role="menuitem"
         aria-label={action}
+        aria-busy={current ? true : undefined}
+        aria-disabled={task ? true : undefined}
         disabled={disabled}
         onClick={() => void test()}
         className="pragent-model-test inline-flex size-[32px] cursor-pointer items-center justify-center justify-self-center rounded-lg text-tx-secondary transition-colors focus-visible:outline-2 focus-visible:outline-accent"
       >
-        <Fingerprint size={16} aria-hidden="true" />
+        {current ? <TestingFingerprint /> : <Fingerprint size={16} aria-hidden="true" />}
       </button>
     </Tooltip>
-  );
-}
-
-export function ModelFingerprintDialog() {
-  const { t } = useI18n();
-  const test = useConfigStore((s) => s.fingerprintTest);
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  const active = test !== null;
-
-  useLayoutEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    // showModal 将其余界面设为 inert；窗口快捷键和 Escape 仍需在捕获阶段拦截。
-    const block = (event: Event) => {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-    };
-    const events = ["keydown", "keyup", "mousedown", "contextmenu", "wheel"];
-    for (const event of events) window.addEventListener(event, block, { capture: true, passive: false });
-    dialog.showModal();
-    return () => {
-      for (const event of events) window.removeEventListener(event, block, true);
-      dialog.close();
-    };
-  }, [active]);
-
-  if (!test) return null;
-  const { progress } = test;
-  return (
-    <dialog
-      ref={dialogRef}
-      aria-modal="true"
-      aria-labelledby="fingerprint-title"
-      aria-describedby="fingerprint-tip"
-      onCancel={(event) => event.preventDefault()}
-      className="m-auto w-[min(360px,90vw)] cursor-wait rounded-2xl border border-bd-strong bg-elevated p-5 text-tx-primary shadow-xl backdrop:bg-black/40"
-    >
-      <div className="flex items-center gap-2.5">
-        <LoaderCircle size={18} className="shrink-0 text-accent motion-safe:animate-spin" aria-hidden="true" />
-        <h2 id="fingerprint-title" className="text-sm font-semibold">{t("fingerprint.title")}</h2>
-      </div>
-      <p className="mt-3 truncate text-[13px] font-medium">{test.name}</p>
-      <div role="status" className="mt-1 space-y-1 text-xs text-tx-secondary tabular-nums">
-        <p>{!progress ? t("fingerprint.loading") : progress.completed === 3
-          ? t("fingerprint.analyzing") : t("fingerprint.collecting", { count: progress.completed })}</p>
-        {progress?.retries.map((retry, index) => retry && (
-          <p key={index} className="text-warning">
-            {t(retry.waitSeconds ? "fingerprint.retryWait" : "fingerprint.retrying", {
-              sample: index + 1, attempt: retry.attempt, seconds: retry.waitSeconds,
-            })}
-          </p>
-        ))}
-      </div>
-      <p id="fingerprint-tip" className="mt-4 border-t border-bd-subtle pt-3 text-xs text-tx-secondary">{t("fingerprint.tip")}</p>
-    </dialog>
   );
 }

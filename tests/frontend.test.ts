@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { createPlayer } from "../src/lib/backdrop/playback.ts";
 import {
   bashCommandTitle,
   compactDiffFileLabels,
@@ -37,8 +38,10 @@ import {
   groupEntriesIntoTurns,
   lastRetryablePromptEntry,
   mergePendingEntries,
+  queuedEntry,
   summarizeTurnDiff,
   windowTurnGroups,
+  withSteeringTurns,
 } from "../src/lib/chatTurns.ts";
 import {
   countMergedStreamProcessPrefix,
@@ -689,6 +692,77 @@ describe("session draft lifecycle", () => {
       draftsBySession: drafts,
       draft: { text: "", images: [] },
     });
+  });
+});
+
+describe("WebGL2 backdrop playback", () => {
+  function clock() {
+    const saved = {
+      requestAnimationFrame: globalThis.requestAnimationFrame,
+      cancelAnimationFrame: globalThis.cancelAnimationFrame,
+    };
+    let pending: FrameRequestCallback | undefined;
+    globalThis.requestAnimationFrame = (cb) => { pending = cb; return 1; };
+    globalThis.cancelAnimationFrame = () => { pending = undefined; };
+    const times: number[] = [];
+    const player = createPlayer({ configure() {}, draw(seconds) { times.push(seconds); } }, 60);
+    const update = (running: boolean) => player.update({ width: 900, height: 250, dpr: 1.25, dark: true, running });
+    return {
+      times, update,
+      tick: (now: number) => pending?.(now),
+      close() {
+        player.dispose();
+        for (const [name, fn] of Object.entries(saved)) {
+          if (fn === undefined) Reflect.deleteProperty(globalThis, name);
+          else Reflect.set(globalThis, name, fn);
+        }
+      },
+    };
+  }
+
+  it("keeps a three-refresh cadence on a jittery 180 Hz display and skips paused time", (t) => {
+    let now = 60.1;
+    t.mock.method(performance, "now", () => now);
+    const c = clock();
+    t.after(c.close);
+    c.update(true);
+    for (const stamp of [70.1, 75.7, 81.7, 86.7, 92.3, 97.9, 103.4, 109.7, 114.5, 120.1, 125.6, 131.2]) {
+      c.tick(stamp);
+    }
+    assert.deepEqual(c.times.map((s) => Math.round((s - 1.6) * 1000)), [0, 22, 38, 54, 71]);
+    c.update(false);
+    c.tick(800);
+    now = 1040;
+    c.update(true);
+    c.tick(1057);
+    assert.equal(c.times.length, 6);
+    assert.ok(Math.abs(c.times[5] - c.times[4] - 0.017) < 1e-6);
+    c.tick(1101.4); // Worker 中途漏了 33 ms 的刷新回调。
+    c.tick(1106.9);
+    assert.equal(c.times.length, 7);
+    c.tick(1118.1);
+    assert.equal(c.times.length, 8);
+    c.tick(1145.9);
+    c.tick(1151.4);
+    assert.equal(c.times.length, 9);
+  });
+
+  it("retains the 60 FPS target on fractional refresh ratios without catch-up draws", (t) => {
+    t.mock.method(performance, "now", () => 0);
+    for (const hz of [60, 90, 120, 144, 165, 180]) {
+      const c = clock();
+      try {
+        c.update(true);
+        for (let i = 1; i <= hz * 2; i++) c.tick(i * 1000 / hz);
+        assert.ok(Math.abs(c.times.length - 121) <= 1, `${hz} Hz`);
+        const before = c.times.length;
+        c.tick(2600);
+        assert.equal(c.times.length, before + 1);
+        assert.ok(Math.abs(c.times.at(-1)! - 4.2) < 1e-6);
+      } finally {
+        c.close();
+      }
+    }
   });
 });
 
@@ -2900,6 +2974,17 @@ describe("windowTurnGroups", () => {
     assert.deepEqual(r.visible.map((x) => x.id), ["b", "c"]);
     assert.equal(r.hiddenEntryCount, 5);
   });
+  it("limits the first view by whole turns and restores the normal history window", () => {
+    const groups = Array.from({ length: 160 }, (_, i) => g(`lu${i}`, 4));
+    const first = windowTurnGroups(groups, 300, 12);
+    const full = windowTurnGroups(groups, 300);
+    assert.deepEqual(first.visible, groups.slice(-12));
+    assert.equal(first.hiddenEntryCount, 592);
+    assert.equal(full.visible.length, 75);
+    assert.equal(full.hiddenEntryCount, 340);
+    assert.equal(full.visible[63], first.visible[0]);
+    assert.deepEqual(windowTurnGroups(groups, 6, 12), windowTurnGroups(groups, 6));
+  });
   it("returns everything (same array) when under the cap", () => {
     const groups = [g("a", 2), g("b", 2)];
     const r = windowTurnGroups(groups, 300);
@@ -3114,6 +3199,26 @@ describe("wait signal", () => {
 });
 
 describe("chatTurns", () => {
+  it("shows steering immediately after the active turn and promotes it once by queue ID", () => {
+    const first = { id: "s1", mode: "steer" as const, text: "同一段话", createdAt: 42, images: [{ data: "AQ==", mimeType: "image/png" }] };
+    const second = { ...first, id: "s2" };
+    const pending = [first, second, { ...first, id: "q1", mode: "followUp" as const }];
+    const current = queuedEntry({ ...first, id: "original" });
+    const turns = groupEntriesIntoTurns([current]);
+    const shown = withSteeringTurns(turns, pending);
+    assert.deepEqual(shown.map((turn) => turn.id), ["original", "s1", "s2"]);
+    assert.equal(shown[0], turns[0]);
+    assert.equal(turns.length, 1);
+    const preview = shown[1].entries[0];
+    assert.ok(preview.kind === "message" && preview.message.role === "user");
+    assert.deepEqual(preview.message.content[1], { type: "image", data: "AQ==", mimeType: "image/png" });
+    const saved = groupEntriesIntoTurns([current, queuedEntry({ ...first, text: "已入库" })]);
+    const promoted = withSteeringTurns(saved, pending);
+    assert.equal(promoted[1], saved[1]);
+    assert.deepEqual(promoted.map((turn) => turn.id), ["original", "s1", "s2"]);
+    assert.equal(withSteeringTurns(saved, [first]), saved);
+    assert.equal(withSteeringTurns(turns, []), turns);
+  });
   it("groups each user prompt and its following entries into one task", () => {
     const user = (id: string, text: string) =>
       ({
@@ -3736,6 +3841,39 @@ describe("streamSmoothing", () => {
     assert.ok(smallTail.nextLen === 200 || smallTail.nextCarry > 0);
   });
 
+  it("spreads rapid bursts across frames and respects line and surrogate boundaries", () => {
+    const target = "高速输出😀".repeat(400);
+    for (const dt of [6, 16, 33, 90]) {
+      const step = advanceSmoothCursor(0, target, dt, 0, 0, true);
+      assert.ok(step.nextLen > 0 && step.nextLen <= 40);
+      assert.doesNotMatch(target.slice(0, step.nextLen), /[\uD800-\uDBFF]$/);
+    }
+    const lines = "首行\n下一行\n".repeat(30);
+    assert.equal(advanceSmoothCursor(0, lines, 48, 0, 92, true).nextLen, 3);
+    const emoji = "文".repeat(23) + "😀" + "字".repeat(200);
+    assert.equal(advanceSmoothCursor(0, emoji, 48, 0, 0, true).nextLen, 25);
+    // The default pacing remains available to the other palettes.
+    assert.equal(advanceSmoothCursor(0, target, 16, 0).nextLen, 640);
+  });
+
+  it("drains a normal burst in 200 ms and never dumps a large backlog at the deadline", () => {
+    for (const size of [192, 2400]) {
+      const target = "字".repeat(size);
+      let len = 0;
+      let carry = 0;
+      for (let elapsed = 16; elapsed <= 768 && len < size; elapsed += 16) {
+        const step = advanceSmoothCursor(len, target, 16, carry, elapsed, true);
+        const delta = step.nextLen - len;
+        assert.ok(delta > 0 && delta <= (elapsed <= 208 ? 40 : 120));
+        if (size - len <= 320) assert.ok(delta <= 44);
+        len = step.nextLen;
+        carry = step.nextCarry;
+        if (elapsed === 208 && size === 192) assert.equal(len, size);
+      }
+      assert.equal(len, size);
+    }
+  });
+
   it("catches up within 200 ms of the last burst without skipping the paced frames", () => {
     const target = "连续输出😀".repeat(400);
     for (const dt of [8, 16, 32, 48]) {
@@ -3788,6 +3926,17 @@ describe("markdownBlocks", () => {
 
     const refDoc = `${p1}\n\n[link][id]\n\n[id]: https://example.com`;
     assert.deepEqual(splitStreamingMarkdownBlocks(refDoc), { settled: [], tail: refDoc });
+  });
+
+  it("keeps small streamed chunks at safe paragraph boundaries", () => {
+    const prefix = "段落".repeat(160) + "\n\n";
+    const doc = prefix + "正文".repeat(180);
+    assert.deepEqual(splitStreamingMarkdownBlocks(doc), { settled: [], tail: doc });
+    assert.deepEqual(splitStreamingMarkdownBlocks(prefix + "正", 320), { settled: [prefix], tail: "正" });
+    assert.deepEqual(splitStreamingMarkdownBlocks(doc, 320), { settled: [prefix], tail: doc.slice(prefix.length) });
+    for (const source of ["```ts\n" + doc, "$$\n" + doc, doc + "\n\n[id]: https://example.com"]) {
+      assert.deepEqual(splitStreamingMarkdownBlocks(source, 320), { settled: [], tail: source });
+    }
   });
 
   it("cuts a loose bullet list between items so the tail stays bounded while streaming", () => {
@@ -4984,6 +5133,16 @@ describe("streamSlide and collapse busy guards", () => {
     assert.ok(slower !== null && slower > 70 && slower < 170);
     // Long pause resets cadence.
     assert.equal(smoothGrowthGapMs(70, 500), null);
+  });
+
+  it("carries a fraction of the previous line into the next without extending a long pause", () => {
+    const duration = slideDurationMs(80, true);
+    const carried = slideOffsetAt(24, 80, duration);
+    assert.equal(carried, 3);
+    assert.equal(nextSlideFrom(carried, 24), 27);
+    assert.equal(slideDurationMs(20, true), 2 * SLIDE_MIN_MS);
+    assert.equal(slideDurationMs(210, true), SLIDE_MAX_MS);
+    assert.equal(slideDurationMs(80), 80);
   });
 
   it("stands down when collapse animation or user layout intent is active", () => {

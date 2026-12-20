@@ -7,12 +7,13 @@ const icons = { info: Info, success: CheckCircle2, warning: AlertTriangle, error
 
 const ToastCard: React.FC<{
   item: ToastItem;
+  visible: boolean;
   onDismiss: (id: number) => void;
-}> = ({ item, onDismiss }) => {
+}> = ({ item, visible, onDismiss }) => {
   const { t } = useI18n();
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
-  const paused = hovered || focused;
+  const paused = visible && (hovered || focused);
   const remaining = useRef(item.durationMs);
   const Icon = icons[item.tone];
 
@@ -27,10 +28,20 @@ const ToastCard: React.FC<{
     };
   }, [item.durationMs, item.id, onDismiss, paused]);
 
+  // 被后续通知挤出时保持挂载，计时和进度条都继续，避免再次出现时从头倒计时。
+  useEffect(() => {
+    if (!visible) {
+      setHovered(false);
+      setFocused(false);
+    }
+  }, [visible]);
+
   return (
     <div
+      inert={!visible}
       role={item.tone === "error" ? "alert" : "status"}
       data-toast-tone={item.tone}
+      data-placement={item.placement}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
       onFocus={() => setFocused(true)}
@@ -81,12 +92,10 @@ const ToastCard: React.FC<{
 export const ToastHost: React.FC = () => {
   const items = useToastStore((s) => s.items);
   const dismiss = useToastStore((s) => s.dismiss);
-  const visibleItems = items.slice(-3);
-
   return (
     <div aria-live="polite" className="pragent-toast-stack">
-      {visibleItems.map((item) => (
-        <ToastCard key={item.id} item={item} onDismiss={dismiss} />
+      {items.map((item, index) => (
+        <ToastCard key={item.id} item={item} visible={index >= items.length - 3} onDismiss={dismiss} />
       ))}
     </div>
   );

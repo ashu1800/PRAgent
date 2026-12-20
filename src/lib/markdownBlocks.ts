@@ -3,8 +3,7 @@ export interface StreamingMarkdownSplit {
   tail: string;
 }
 
-const MIN_SPLIT_CHARS = 1500;
-const TARGET_CHUNK_CHARS = 1200;
+const DEFAULT_CHUNK_CHARS = 1200;
 const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})([^`]*)$/;
 const MATH_FENCE_RE = /^\s*\$\$\s*$/;
 const REF_DEF_RE = /^ {0,3}\[[^\]]+\]:/m;
@@ -20,8 +19,12 @@ const BULLET_ITEM_RE = /^[-*+]\s/;
  * Splits a long streaming Markdown document at safe top-level block boundaries so previously
  * completed sections can be memoized without reparsing the entire prefix on every delta.
  */
-export function splitStreamingMarkdownBlocks(markdown: string): StreamingMarkdownSplit {
-  if (markdown.length < MIN_SPLIT_CHARS || REF_DEF_RE.test(markdown)) {
+export function splitStreamingMarkdownBlocks(
+  markdown: string,
+  chunkChars = DEFAULT_CHUNK_CHARS
+): StreamingMarkdownSplit {
+  // 新段首字出现即可切分，避免等待数百字后重挂载已显示的尾段。
+  if (markdown.length <= chunkChars || REF_DEF_RE.test(markdown)) {
     return { settled: [], tail: markdown };
   }
 
@@ -54,7 +57,7 @@ export function splitStreamingMarkdownBlocks(markdown: string): StreamingMarkdow
       const bulletToBullet =
         BULLET_ITEM_RE.test(lastNonBlankLine) && BULLET_ITEM_RE.test(line);
       const safeCut = (!prevUnsafe && !nextUnsafe) || bulletToBullet;
-      if (safeCut && pendingBlankCut - lastCut >= TARGET_CHUNK_CHARS) {
+      if (safeCut && pendingBlankCut - lastCut >= chunkChars) {
         settled.push(markdown.slice(lastCut, pendingBlankCut));
         lastCut = pendingBlankCut;
       }

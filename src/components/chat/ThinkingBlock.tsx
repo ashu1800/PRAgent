@@ -141,8 +141,13 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
     const lastScrollTopRef = useRef(0);
 
     const { t, locale } = useI18n();
-    // 合并预览按首包实际行数占位，后续增量仍平滑显示。
-    const renderedThinking = useSmoothStreamText(thinking, isStreaming, holdExpanded ? thinking.length : undefined);
+    const aurora = palettePreset === "aurora";
+    // 合并工具步骤时，按首个非空包的实际行高占位，文字仍从短前缀开始逐帧显示。
+    const [preview, setPreview] = useState<{ length: number; height: number }>();
+    const previewChars = aurora && holdExpanded && isStreaming && !preview ? thinking.length : 0;
+    const renderedThinking = useSmoothStreamText(
+      thinking, isStreaming, aurora, holdExpanded && !aurora ? thinking.length : undefined
+    );
     const useSteppedWindow = reasoningStepped && !isMotionReduced();
 
     const setManualPaused = (paused: boolean) => {
@@ -151,21 +156,16 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
     };
 
     useLayoutEffect(() => {
-      if (isStreaming && !wasStreaming.current) {
-        setManualPaused(false);
-        programmaticScrollTopRef.current = null;
-        lastScrollTopRef.current = 0;
-        setScrolledFromTop(false);
-        setExpanded(true);
-      } else if (!isStreaming && wasStreaming.current) {
-        setManualPaused(false);
-        programmaticScrollTopRef.current = null;
-        lastScrollTopRef.current = 0;
-        setScrolledFromTop(false);
-        setExpanded(false);
-      }
+      const el = scrollRef.current;
+      if (previewChars && el) setPreview({ length: previewChars, height: el.offsetHeight });
+      if (wasStreaming.current === isStreaming) return;
       wasStreaming.current = isStreaming;
-    }, [isStreaming]);
+      setManualPaused(false);
+      programmaticScrollTopRef.current = null;
+      lastScrollTopRef.current = 0;
+      setScrolledFromTop(false);
+      setExpanded(isStreaming);
+    }, [isStreaming, previewChars]);
 
     const effectiveExpanded = expanded || holdExpanded;
 
@@ -205,9 +205,10 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
           if (gap > 0) scrollTo(target);
           return;
         }
-        const dt = Math.min(64, Math.max(8, now - lastTs));
+        const dt = Math.min(64, Math.max(aurora ? 1 : 8, now - lastTs));
         lastTs = now;
-        const step = Math.max(2, gap * (1 - Math.exp(-dt / 80)));
+        // 高刷屏上每帧至少滚 2px 会提前耗尽这一行的距离，下一行到来前会停住。
+        const step = Math.max(aurora ? 1 : 2, gap * (1 - Math.exp(-dt / 80)));
         scrollTo(Math.min(target, top + step));
         frame = requestAnimationFrame(stepFrame);
       };
@@ -231,7 +232,7 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
         observer.disconnect();
         cancelAnimationFrame(frame);
       };
-    }, [isStreaming, expanded, manualScrollMode, useSteppedWindow]);
+    }, [isStreaming, expanded, manualScrollMode, useSteppedWindow, aurora]);
 
     const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
       if (!isStreaming) return;
@@ -276,7 +277,7 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
 
     if (!thinking.trim() && !isStreaming) return null;
 
-    const visibleText = isStreaming ? renderedThinking : thinking;
+    const visibleText = previewChars ? thinking : renderedThinking;
     const displayedCount = visibleText.length;
     const liveElapsedMs = isStreaming
       ? startedAt !== undefined
@@ -373,6 +374,7 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
               data-scrolled-top={scrolledFromTop ? "true" : "false"}
               data-capped={inProcessColumn ? "true" : undefined}
               data-thinking-streaming={isStreaming ? "true" : undefined}
+              style={preview && displayedCount < preview.length ? { minHeight: preview.height } : undefined}
               className={`dsh-thinking-scroll max-h-[260px] overflow-y-auto border-l-2 px-3 py-2 ${
                 inProcessColumn || suppressHeader ? "ml-1" : "ml-[22px]"
               } ${suppressHeader ? "" : "mt-1"} leading-[1.75] whitespace-pre-wrap [overflow-wrap:anywhere] [overflow-anchor:none]`}

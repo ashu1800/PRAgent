@@ -1,22 +1,25 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowUp, ChevronDown, ChevronUp, CornerDownRight, FastForward, Pencil, X } from "lucide-react";
+import { createPortal } from "react-dom";
 import { useSessionStore } from "@/stores/useSessionStore";
+import { appendComposerReference } from "@/lib/composerDraft";
 import { stripAttachedFilesXml } from "@/lib/agentHelpers";
 import { useI18n } from "@/lib/i18n";
 import { toImageDataUrl } from "@/lib/imageData";
+import { isMotionReduced } from "@/lib/motion";
 import type { QueuedInput } from "@/types/ipc";
 
-type QueueType = "steer" | "followUp";
-type QueueEdit = { mode: QueueType; id: string; text: string };
+type QueueEdit = { id: string; original: string; text: string };
+type QueueBannerProps = { host?: HTMLElement | null };
+type QueuePage = { id: string; from?: string; direction?: "next" | "previous" };
 const EMPTY_QUEUE: QueuedInput[] = [];
 
-export function QueueBanner() {
+export function QueueBanner({ host }: QueueBannerProps) {
   const sessionId = useSessionStore((s) => s.current?.sessionId);
-  return sessionId ? <SessionQueue key={sessionId} /> : null;
+  return sessionId ? <SessionQueue key={sessionId} host={host} /> : null;
 }
 
-function SessionQueue() {
-  const steeringQueue = useSessionStore((s) => s.steeringQueue);
+function SessionQueue({ host }: QueueBannerProps) {
   const followUpQueue = useSessionStore((s) => s.followUpQueue);
   const recovered = useSessionStore((s) => s.current?.recoveredInputs ?? EMPTY_QUEUE);
   const isRunning = useSessionStore((s) => s.isRunning);
@@ -28,25 +31,51 @@ function SessionQueue() {
   const [edit, setEdit] = useState<QueueEdit | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [expanded, setExpanded] = useState(false);
-  const editStillQueued = edit && ((edit.mode === "steer" ? steeringQueue : followUpQueue).some((item) => item.id === edit.id) || recovered.some((item) => item.id === edit.id));
+  const [page, setPage] = useState<QueuePage | null>(null);
+  const rowRef = useRef<HTMLDivElement>(null);
+  const count = followUpQueue.length;
+  const index = Math.max(0, followUpQueue.findIndex((item) => item.id === page?.id));
+  const current = followUpQueue[index];
+  const previous = page?.from && current?.id === page.id
+    ? followUpQueue.find((item) => item.id === page.from)
+    : undefined;
+  const editStillQueued = edit && (current?.id === edit.id || recovered.some((item) => item.id === edit.id));
+  const lostEdit = edit && !editStillQueued && !pending ? edit : null;
+  const locked = pending || edit !== null;
 
-  const queuedCount = steeringQueue.length + followUpQueue.length;
-  const queuedEntries = [
-    ...steeringQueue.map((item) => ({ item, mode: "steer" as const })),
-    ...followUpQueue.map((item) => ({ item, mode: "followUp" as const })),
-  ];
-  const canCollapse = queuedCount > 1;
-  const editingQueued = edit !== null && queuedEntries.some(({ item }) => item.id === edit.id);
-  const showAll = !canCollapse || expanded || editingQueued;
-  const visibleEntries = showAll ? queuedEntries : queuedEntries.slice(0, 1);
+  // 只改变正在预览的 ID。队首被消费时，仍显示用户选中的那一条。
+  const turnPage = useCallback((step: number) => {
+    const target = followUpQueue[index + step];
+    if (locked || !target || !current) return;
+    setPage({
+      id: target.id,
+      from: isMotionReduced() ? undefined : current.id,
+      direction: step > 0 ? "next" : "previous",
+    });
+  }, [current, followUpQueue, index, locked]);
 
-  // 队列清空或只剩一条时恢复默认收起，下一次积压仍会自动折叠。
   useEffect(() => {
-    if (queuedCount <= 1) setExpanded(false);
-  }, [queuedCount]);
+    const row = rowRef.current;
+    if (!row || count < 2 || locked) return;
+    let total = 0;
+    let last = 0;
+    const wheel = (event: WheelEvent) => {
+      if (event.ctrlKey || event.shiftKey || !event.deltaY || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
+      // 原生非被动监听阻止外层对话跟着滚动，也避免向上翻页解除贴底。
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.timeStamp - last > 150 || total * event.deltaY < 0) total = 0;
+      last = event.timeStamp;
+      total += event.deltaY;
+      if (event.deltaMode === WheelEvent.DOM_DELTA_PIXEL && Math.abs(total) < 32) return;
+      turnPage(Math.sign(total));
+      total = 0;
+    };
+    row.addEventListener("wheel", wheel, { passive: false });
+    return () => row.removeEventListener("wheel", wheel);
+  }, [count, host, locked, turnPage]);
 
-  if (!steeringQueue.length && !followUpQueue.length && !recovered.length && !edit && !error) return null;
+  if (!current && !recovered.length && !edit && !error) return null;
 
   async function submit(action: () => Promise<boolean>, closeEdit = false) {
     if (pending) return;
@@ -65,40 +94,90 @@ function SessionQueue() {
     }
   }
 
-  function renderItem(item: QueuedInput, mode: QueueType, isRecovered = false) {
+  function renderPage(item: QueuedInput, text: string, leaving = false) {
+    return (
+      <div
+        key={item.id}
+        className={leaving ? "queue-page queue-leaving" : "queue-page"}
+        aria-hidden={leaving || undefined}
+      >
+        <span className="queue-item-text" title={text}>{text}</span>
+        {item.images.length > 0 && (
+          <span className="queue-item-images inline-flex items-center gap-1 shrink-0">
+            {item.images.slice(0, 3).map((image, index) => (
+              <img
+                key={index}
+                src={toImageDataUrl(image)}
+                alt=""
+                className="h-4 w-4 rounded object-cover border border-bd-subtle"
+              />
+            ))}
+            <span className="queue-image-chip">{t("queue.images", { count: item.images.length })}</span>
+          </span>
+        )}
+      </div>
+    );
+  }
+
+  function renderItem(item: QueuedInput, isRecovered = false) {
+    const { mode } = item;
     const isSteering = mode === "steer";
     const Icon = isSteering ? FastForward : CornerDownRight;
     const text = stripAttachedFilesXml(item.text);
     const editing = edit?.id === item.id;
     const editIsEmpty = !edit?.text.trim() && !item.images.length && text === item.text.trim();
+    const pageable = !isRecovered && count > 1;
+    const outgoing = !isRecovered && previous;
     return (
-      <div
-        key={item.id}
-        data-mode={mode}
-        className="queue-item"
-      >
-        <div className="queue-item-row">
-          <span className="queue-item-icon" aria-hidden="true">
-            <Icon className="size-3.5" strokeWidth={2.2} />
-          </span>
-          <span className="queue-mode-label">
-            {t(isSteering ? "queue.steer" : "queue.followUp")}
-          </span>
-          <span className="queue-item-text" title={text}>{text}</span>
-          {item.images.length > 0 && (
-            <span className="queue-item-images inline-flex items-center gap-1 shrink-0">
-              {item.images.slice(0, 3).map((im, idx) => (
-                <img
-                  key={idx}
-                  src={toImageDataUrl(im)}
-                  alt=""
-                  aria-hidden="true"
-                  className="h-4 w-4 rounded object-cover border border-bd-subtle"
-                />
-              ))}
-              <span className="queue-image-chip">{t("queue.images", { count: item.images.length })}</span>
-            </span>
+      <div key={isRecovered ? item.id : "live"} data-mode={mode} className="queue-item">
+        <div
+          className="queue-item-row"
+          ref={isRecovered ? undefined : rowRef}
+          role="group"
+          aria-label={t(isRecovered ? "queue.recovered" : "queue.pending")}
+          onKeyDown={(event) => {
+            if (!pageable || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
+            event.preventDefault();
+            event.stopPropagation();
+            turnPage(event.key === "ArrowUp" ? -1 : 1);
+          }}
+        >
+          <Icon aria-hidden="true" className="size-3.5 shrink-0 text-accent-ink" strokeWidth={1.8} />
+          <span className="queue-mode-label">{t(isSteering ? "queue.steer" : "queue.followUp")}</span>
+          {pageable && (
+            <div className="queue-pager" title={t("queue.wheel")}>
+              <button
+                type="button"
+                className="queue-action"
+                aria-label={t("queue.previous")}
+                disabled={locked || index === 0}
+                onClick={() => turnPage(-1)}
+              >
+                <ChevronUp className="size-3.5" />
+              </button>
+              <span className="queue-dock-count">{index + 1} / {count}</span>
+              <button
+                type="button"
+                className="queue-action"
+                aria-label={t("queue.next")}
+                disabled={locked || index === count - 1}
+                onClick={() => turnPage(1)}
+              >
+                <ChevronDown className="size-3.5" />
+              </button>
+            </div>
           )}
+          <div
+            className="queue-calendar"
+            data-flip={outgoing ? page?.direction : undefined}
+            aria-live={pageable ? "polite" : undefined}
+            onAnimationEnd={(event) => {
+              if (outgoing && event.animationName === "queue-page-in") setPage({ id: item.id });
+            }}
+          >
+            {outgoing && renderPage(outgoing, stripAttachedFilesXml(outgoing.text), true)}
+            {renderPage(item, text)}
+          </div>
           {isRecovered && (
             <button
               type="button"
@@ -126,7 +205,7 @@ function SessionQueue() {
             type="button"
             onClick={() => {
               setError(null);
-              setEdit({ mode, id: item.id, text });
+              setEdit({ id: item.id, original: text, text });
             }}
             disabled={pending || edit !== null}
             className="queue-action"
@@ -201,52 +280,43 @@ function SessionQueue() {
     );
   }
 
-  return (
-    <div className="queue-dock mb-2 overscroll-contain" data-testid="queue-dock">
-      {queuedCount > 0 && (
-        <div className="queue-dock-head">
-          <span className="queue-dock-pulse" aria-hidden="true" />
-          <span>{t("queue.pending")}</span>
-          <span className="queue-dock-count">{queuedCount}</span>
-          {canCollapse && (
+  const dock = (
+    <div className="queue-dock overscroll-contain" data-testid="queue-dock">
+      {current && renderItem(current)}
+      {recovered.length > 0 && (
+        <section aria-label={t("queue.recovered")} className="queue-recovered">
+          <p className="queue-section-title">{t("queue.recovered")}</p>
+          <p className="queue-section-help">{t("queue.recoveredHelp")}</p>
+          <div className="space-y-1.5">
+            {recovered.map((item) => renderItem(item, true))}
+          </div>
+        </section>
+      )}
+      {(error || lostEdit) && (
+        <div className="queue-error">
+          <p role="alert">{error ?? t("queue.unavailable")}</p>
+          {lostEdit && lostEdit.text.trim() && lostEdit.text !== lostEdit.original && (
             <button
               type="button"
-              className="queue-dock-toggle"
-              data-testid="queue-preview-toggle"
-              aria-expanded={showAll}
-              aria-label={t(showAll ? "queue.collapsePreview" : "queue.expandPreview")}
-              title={t(showAll ? "queue.collapsePreview" : "queue.expandPreview")}
-              disabled={editingQueued}
-              onClick={() => setExpanded((value) => !value)}
+              onClick={() => {
+                appendComposerReference(lostEdit.text);
+                setEdit(null);
+                setError(null);
+              }}
             >
-              {showAll ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
+              {t("queue.keepEdit")}
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => { setError(null); if (!editStillQueued) setEdit(null); }}
+          >
+            {t("chat.dismiss")}
+          </button>
         </div>
       )}
-      <div className="queue-dock-body">
-        {visibleEntries.map(({ item, mode }) => renderItem(item, mode))}
-        {recovered.length > 0 && (
-          <section aria-label={t("queue.recovered")} className="queue-recovered">
-            <p className="queue-section-title">{t("queue.recovered")}</p>
-            <p className="queue-section-help">{t("queue.recoveredHelp")}</p>
-            <div className="space-y-1.5">
-              {recovered.map((item) => renderItem(item, item.mode, true))}
-            </div>
-          </section>
-        )}
-        {(error || (edit && !editStillQueued && !pending)) && (
-          <div className="queue-error">
-            <p role="alert">{error ?? t("queue.unavailable")}</p>
-            <button
-              type="button"
-              onClick={() => { setError(null); if (!editStillQueued) setEdit(null); }}
-            >
-              {t("chat.dismiss")}
-            </button>
-          </div>
-        )}
-      </div>
     </div>
   );
+  // 提问卡暂时盖住输入框时只挪动显示位置，保留页码、编辑内容和提交状态。
+  return host ? createPortal(dock, host) : dock;
 }

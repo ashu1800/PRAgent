@@ -68,7 +68,7 @@ function isUserEntry(entry: DisplayEntry): boolean {
   );
 }
 
-function isAssistantEntry(entry: DisplayEntry): entry is Extract<DisplayEntry, { kind: "message" }> {
+function isAssistantEntry(entry: DisplayEntry): entry is Extract<DisplayEntry, { kind: "message" }> & { message: { role: "assistant" } } {
   return entry.kind === "message" && entry.message.role === "assistant";
 }
 
@@ -88,15 +88,12 @@ function hasToolCall(entry: DisplayEntry): boolean {
   );
 }
 
-function pickFinalAnswer(entries: DisplayEntry[]): DisplayEntry | null {
-  const assistants = entries.filter(isAssistantEntry);
-  return (
-    [...assistants]
-      .reverse()
-      .find((entry) => hasText(entry) && !hasToolCall(entry)) ??
-    assistants[assistants.length - 1] ??
-    null
-  );
+function pickFinalAnswer(assistants: DisplayEntry[]): DisplayEntry | null {
+  for (let i = assistants.length - 1; i >= 0; i--) {
+    const entry = assistants[i];
+    if (hasText(entry) && !hasToolCall(entry)) return entry;
+  }
+  return assistants[assistants.length - 1] ?? null;
 }
 
 const TaskTurnInner: React.FC<TaskTurnProps> = ({
@@ -112,7 +109,8 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
   liveThinkingStartedAt,
 }) => {
   const { t } = useI18n();
-  const hasAssistant = entries.some(isAssistantEntry);
+  const turnAssistants = useMemo(() => entries.filter(isAssistantEntry), [entries]);
+  const hasAssistant = turnAssistants.length > 0;
   const showRetry = isLatestTurn && !hasAssistant && !running;
   const completed = hasAssistant && !running;
   const [open, setOpen] = useState(!completed);
@@ -179,14 +177,9 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
   );
 
   const userEntries = entries.filter(isUserEntry);
-  const turnAssistants = useMemo(() => entries.filter(isAssistantEntry), [entries]);
   const lastAssistantEntry = turnAssistants[turnAssistants.length - 1];
-  const isAbortedTurn =
-    completed &&
-    lastAssistantEntry?.kind === "message" &&
-    lastAssistantEntry.message.role === "assistant" &&
-    lastAssistantEntry.message.stopReason === "aborted";
-  const finalEntry = completed ? pickFinalAnswer(entries) : null;
+  const isAbortedTurn = completed && lastAssistantEntry.message.stopReason === "aborted";
+  const finalEntry = completed ? pickFinalAnswer(turnAssistants) : null;
 
   const turnFullUsage = useMemo<TurnUsageSummary | null>(() => {
     let input = 0;
@@ -195,7 +188,6 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
     let output = 0;
     let model = "";
     for (const assistant of turnAssistants) {
-      if (assistant.kind !== "message" || assistant.message.role !== "assistant") continue;
       if (assistant.message.model) model = assistant.message.model;
       const u = assistant.message.usage;
       if (!u) continue;
@@ -327,9 +319,9 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
     </div>
   );
 
-  const rewindTurnId = entries.find(isUserTurnBoundary)?.id;
+  const rewindTurnId = primaryUserBoundary?.id;
   const turnId = rewindTurnId ?? userEntries[0]?.id ?? entries[0]?.id;
-  if (typeof window !== "undefined" && turnId && window.__PRAGENT_MOCK__) {
+  if (import.meta.env.VITE_MOCK_IPC === "1" && turnId && window.__PRAGENT_MOCK__) {
     const counts = (window.__PRAGENT_MOCK__.turnRenders ??= {});
     counts[turnId] = (counts[turnId] ?? 0) + 1;
   }

@@ -691,7 +691,7 @@ export function useComposerCommands({
       }
       historyIdxRef.current = -1;
       draftBeforeHistoryRef.current = "";
-      if (useAppStore.getState().experience.sendFlightEnabled) {
+      if (!isRunning && useAppStore.getState().experience.sendFlightEnabled) {
         captureSendFlightSource(outgoing);
       }
       // Consume the submitted draft before the first IPC await. The composer may belong

@@ -167,6 +167,7 @@ export const Composer: React.FC<ComposerProps> = ({
   const [hoverDismissTick, setHoverDismissTick] = useState(0);
 
   const editorRef = useRef<HTMLDivElement>(null);
+  const composingRef = useRef(false);
   const composerRootRef = useRef<HTMLDivElement>(null);
   const composerShellRef = useRef<HTMLDivElement>(null);
   const commandMenuRef = useRef<HTMLDivElement>(null);
@@ -736,6 +737,12 @@ export const Composer: React.FC<ComposerProps> = ({
           <button
             type="button"
             disabled={!cwd || !hasDraft}
+            onMouseDown={(e) => {
+              // 发送按钮会被停止按钮替换。保留编辑焦点，输入法仍在组词时让浏览器先完成上屏。
+              if (e.button === 0 && !composingRef.current && document.activeElement === editorRef.current) {
+                e.preventDefault();
+              }
+            }}
             onClick={(e) => {
               e.stopPropagation();
               void handleSubmit();
@@ -930,6 +937,8 @@ export const Composer: React.FC<ComposerProps> = ({
           {imageRail}
           <div
             data-composer-box="true"
+            onCompositionStart={() => { composingRef.current = true; }}
+            onCompositionEnd={() => { composingRef.current = false; }}
             className={`relative flex items-start gap-2 pl-4 ${
               isInline ? "pt-3 pb-2" : "pt-4 pb-3"
             } ${showEditorTools ? "pr-2.5" : "pr-4"}`}
