@@ -9,12 +9,15 @@ import { filterScopedModels } from "@/lib/agentHelpers";
 import { TitleBar } from "./TitleBar";
 import { LeftSidebar } from "./LeftSidebar";
 import { MainViewHost } from "./MainViewHost";
+import { useCanvasScene } from "./useCanvasScene";
 import { useCanvasOutline } from "./useCanvasOutline";
-import { SessionSettingsDialog } from "@/components/settings/SessionSettingsDialog";
 import { ChatView } from "@/components/chat/ChatView";
 import { useBackgroundJobCallbacks } from "@/hooks/useBackgroundJobCallbacks";
 import { useFullscreenHotkey } from "@/hooks/useFullscreenHotkey";
 
+const SessionSettingsDialog = lazy(() =>
+  import("@/components/settings/SessionSettingsDialog").then((m) => ({ default: m.SessionSettingsDialog }))
+);
 const RemoteWorkspaceDialog = lazy(() => import("@/components/workbench/RemoteWorkspaceDialog"));
 
 function matchesHotkey(e: KeyboardEvent, combo: string): boolean {
@@ -48,9 +51,10 @@ export const AppShell: React.FC = () => {
   // conversation is on screen (the run updates its own session and unread badge).
   useBackgroundJobCallbacks();
   useFullscreenHotkey();
+  const sessionSettingsOpen = useAppStore((s) => s.sessionSettingsOpen);
   const mobileDrawerOpen = useAppStore((s) => s.mobileDrawerOpen);
   const setMobileDrawerOpen = useAppStore((s) => s.setMobileDrawerOpen);
-  const activeMainView = useAppStore((s) => s.activeMainView);
+  const requestedView = useAppStore((s) => s.activeMainView);
   const setCurrentSessionId = useAppStore((s) => s.setCurrentSessionId);
   const setTreeModalOpen = useAppStore((s) => s.setTreeModalOpen);
   const openSettings = useAppStore((s) => s.openSettings);
@@ -293,7 +297,7 @@ export const AppShell: React.FC = () => {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [hotkeys, setTreeModalOpen, openSettings]);
 
-  const isHeroPhase = isEmptySession;
+  const { view: activeMainView, home: isHeroPhase } = useCanvasScene(requestedView, isEmptySession);
 
   return (
     <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-sidebar text-tx-primary">
@@ -302,7 +306,7 @@ export const AppShell: React.FC = () => {
       </svg>
       {/* Frameless Custom Titlebar (40px) */}
       <TitleBar />
-      <SessionSettingsDialog />
+      {sessionSettingsOpen && <Suspense fallback={null}><SessionSettingsDialog /></Suspense>}
       {remoteWorkspace && (
         <Suspense fallback={null}>
           <RemoteWorkspaceDialog

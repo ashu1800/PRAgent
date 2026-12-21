@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { MenuPortal, MenuSurface } from "@/components/ui/MenuSurface";
 import { Check, ChevronDown } from "lucide-react";
 import { computeAnchoredMenuStyle } from "@/lib/floatingMenu";
 
@@ -378,10 +378,10 @@ export const Select: React.FC<SelectProps> = ({
           />
         </span>
       </button>
-      {open &&
-        position &&
-        createPortal(
-          <div
+      <MenuPortal>
+        {open && position && (
+          <MenuSurface
+            above={position.bottom !== undefined}
             ref={menuRef}
             id={listboxId}
             role="listbox"
@@ -396,7 +396,7 @@ export const Select: React.FC<SelectProps> = ({
               maxWidth: position.maxWidth,
             }}
             data-side={position.bottom !== undefined ? "above" : "below"}
-            className="pragent-select-menu pragent-animate-popover fixed z-[115] overflow-y-auto overscroll-contain p-1 dsw-shadow-popover"
+            className="pragent-select-menu fixed z-[115] overflow-y-auto overscroll-contain p-1 dsw-shadow-popover"
           >
             {entries.map((entry, index) =>
               entry.kind === "option" ? (
@@ -410,9 +410,9 @@ export const Select: React.FC<SelectProps> = ({
                 </div>
               )
             )}
-          </div>,
-          document.body
+          </MenuSurface>
         )}
+      </MenuPortal>
     </>
   );
 };

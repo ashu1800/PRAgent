@@ -107,7 +107,19 @@ test("browses queued messages in the composer without reordering them or delayin
   expect(await flips.jsonValue()).toEqual(["next", "previous"]);
   expect(await scrollTop()).toBe(before);
 
+  // 快速反向时两个页面都从上一帧继续，翻到边界仍可用方向键返回。
+  const next = dock.getByRole("button", { name: "下一条排队消息" });
+  await next.focus();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await expect(current).toHaveText("第三条排队");
+  await expect(next).toBeDisabled();
+  await expect(next).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("ArrowUp");
+  await expect(current).toHaveText("第一条排队");
   await page.evaluate(() => { document.documentElement.dataset.motion = "reduced"; });
+  await expect(dock.locator(".queue-leaving")).toHaveCount(0);
   await dock.getByRole("button", { name: "下一条排队消息" }).click();
   await expect(current).toHaveText("第二条排队");
   await expect(current).toHaveCSS("animation-name", "none");

@@ -44,7 +44,8 @@ import {
 } from "@/lib/streamSlide";
 import { isCollapseBusy, isUserLayoutIntent } from "@/lib/layoutIntent";
 import { isMotionReduced } from "@/lib/motion";
-import { isSendFlightLocked } from "@/lib/sendFlight";
+import { useReducedEffects } from "@/lib/useMotionEnabled";
+import { cancelSendFlight, isSendFlightLocked } from "@/lib/sendFlight";
 import { useChatReveal } from "@/lib/useChatReveal";
 import type { AssistantContentPart, DisplayEntry } from "@/types/ipc";
 import type { SessionLiveState } from "@/stores/sessionRunState";
@@ -420,7 +421,8 @@ const UPWARD_SCROLL_KEYS = new Set(["ArrowUp", "PageUp", "Home"]);
 export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   const sessionId = useSessionStore((s) => s.current?.sessionId);
   const searchTarget = useAppStore((s) => s.sessionSearchTarget);
-  const chatRevealEnabled = useAppStore((s) => s.experience.chatRevealEnabled);
+  const reducedEffects = useReducedEffects();
+  const chatRevealEnabled = useAppStore((s) => s.activeMainView === "chat" && s.experience.chatRevealEnabled);
   const aurora = useAppStore((s) => s.experience.palettePreset === "aurora");
   const linearEntries = useSessionStore((s) => s.current?.linearEntries);
   const steeringQueue = useSessionStore((s) => s.steeringQueue);
@@ -460,7 +462,8 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   const chatRootRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  useChatReveal(contentRef, chatRevealEnabled, isRunningInSession);
+  // 首页转场期间运行已开始，正文容器要等画布切换后才挂载。
+  useChatReveal(contentRef, chatRevealEnabled && !reducedEffects, isRunningInSession && !isHeroPhase);
   const spacerRef = useRef<HTMLDivElement>(null);
   const bottomSpacerPxRef = useRef(0);
   const lastContentHeightRef = useRef<number | null>(null);
@@ -617,6 +620,22 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     slideAnimRef.current = null;
     slide.anim.cancel();
   }, []);
+
+  useLayoutEffect(() => {
+    const finishMotion = () => {
+      if (!reducedEffects && !document.hidden) return;
+      cancelSendFlight();
+      stopSlide();
+      const el = scrollRef.current;
+      if (el && smoothToBottomRef.current !== undefined && autoStickRef.current) {
+        el.scrollTo({ top: el.scrollHeight, behavior: "instant" });
+      }
+      stopSmoothScroll();
+    };
+    finishMotion();
+    document.addEventListener("visibilitychange", finishMotion);
+    return () => document.removeEventListener("visibilitychange", finishMotion);
+  }, [reducedEffects, stopSlide, stopSmoothScroll]);
 
   const resetBottomSpacer = useCallback(() => {
     bottomSpacerPxRef.current = 0;

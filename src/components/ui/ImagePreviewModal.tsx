@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { transitionView } from "@/lib/viewTransition";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ChevronLeft, ChevronRight, Copy, RotateCcw, X, ZoomIn, ZoomOut } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
@@ -36,7 +37,7 @@ function previewItemKey(item: PreviewImageItem | null): string {
 }
 
 /** Lightbox modal for inspecting an attached or sent image with zoom, pan & copy controls. */
-export function ImagePreviewModal({ image = null, gallery = null, onClose, overlay }: ImagePreviewModalProps) {
+export function ImagePreviewModal({ image = null, gallery = null, onClose: dismiss, overlay }: ImagePreviewModalProps) {
   const { t } = useI18n();
   const backdropRef = useRef<HTMLDivElement>(null);
   const galleryCount = gallery?.items.length ?? 0;
@@ -50,17 +51,33 @@ export function ImagePreviewModal({ image = null, gallery = null, onClose, overl
       : null
     : image;
   const hasImage = Boolean(current);
-  const currentKey = previewItemKey(current);
+  const currentKey = `${galleryIndex}:${previewItemKey(current)}`;
   const onGalleryIndexChange = gallery?.onIndexChange;
   const dialogRef = useFocusTrap<HTMLDivElement>(hasImage);
   const overlayPressRef = useRef(false);
+  const thumbnail = useRef<HTMLImageElement | null>(null);
+  useLayoutEffect(() => {
+    if (hasImage) thumbnail.current = document.querySelector<HTMLImageElement>("img[data-shared-image]");
+    return () => { thumbnail.current = null; };
+  }, [hasImage]);
+  const onClose = useCallback(() => {
+    const source = thumbnail.current;
+    const image = backdropRef.current?.querySelector<HTMLImageElement>(".pragent-lightbox-frame img");
+    // 翻页或流式行被替换后，不要把另一张图缩回原缩略图。
+    if (source?.isConnected && image?.src === source.src && source.getClientRects().length) {
+      transitionView("image", dismiss, source);
+    } else {
+      dismiss();
+    }
+  }, [dismiss]);
   const [scale, setScale] = useState(1);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [loaded, setLoaded] = useState<{ key: string; src: string } | null>(null);
   const [failedKey, setFailedKey] = useState<string | null>(null);
-  const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
+  const dragRef = useRef<{ pointerId: number; startX: number; startY: number; origX: number; origY: number } | null>(null);
 
   useLayoutEffect(() => {
+    dragRef.current = null;
     setScale(1);
     setOffset({ x: 0, y: 0 });
   }, [currentKey]);
@@ -170,16 +187,17 @@ export function ImagePreviewModal({ image = null, gallery = null, onClose, overl
         role="dialog"
         aria-modal="true"
         aria-label={t("composer.previewImage")}
-        className={`pragent-animate-modal relative flex max-h-full max-w-full items-center justify-center ${overlayMode ? "flex-col" : ""}`}
+        className={`relative flex max-h-full max-w-full items-center justify-center ${overlayMode ? "flex-col" : ""}`}
         onClick={(event) => event.stopPropagation()}
       >
         <div
           className={`pragent-lightbox-frame overflow-hidden rounded-xl ${scale > 1 ? "cursor-grab active:cursor-grabbing" : ""}`}
           onPointerDown={(event) => {
-            if (scale <= 1 || event.button !== 0) return;
+            if (scale <= 1 || event.button !== 0 || !event.isPrimary) return;
             event.preventDefault();
             event.currentTarget.setPointerCapture?.(event.pointerId);
             dragRef.current = {
+              pointerId: event.pointerId,
               startX: event.clientX,
               startY: event.clientY,
               origX: offset.x,
@@ -187,17 +205,14 @@ export function ImagePreviewModal({ image = null, gallery = null, onClose, overl
             };
           }}
           onPointerMove={(event) => {
-            if (!dragRef.current) return;
+            if (dragRef.current?.pointerId !== event.pointerId) return;
             setOffset({
               x: dragRef.current.origX + (event.clientX - dragRef.current.startX),
               y: dragRef.current.origY + (event.clientY - dragRef.current.startY),
             });
           }}
-          onPointerUp={() => {
-            dragRef.current = null;
-          }}
-          onPointerCancel={() => {
-            dragRef.current = null;
+          onLostPointerCapture={(event) => {
+            if (dragRef.current?.pointerId === event.pointerId) dragRef.current = null;
           }}
           onDoubleClick={() => {
             if (scale !== 1) resetView();
@@ -206,7 +221,7 @@ export function ImagePreviewModal({ image = null, gallery = null, onClose, overl
         >
           {srcUrl ? (
             <div
-              className="relative w-fit transition-transform duration-100"
+              className="pragent-lightbox-image relative w-fit"
               style={{ transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})` }}
             >
               <img

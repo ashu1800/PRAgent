@@ -75,6 +75,7 @@ import {
   installCurrentSessionTaskAttention,
   runTaskAttentionItems,
 } from "../src/stores/sessionTaskAttention.ts";
+import { durations } from "../src/lib/motionTokens.ts";
 import { advanceSmoothCursor } from "../src/lib/streamSmoothing.ts";
 import {
   shouldShowSidebarSessionFold,
@@ -3827,6 +3828,44 @@ describe("contract checks", () => {
         }
       }
     }
+  });
+});
+
+describe("motion timing", () => {
+  it("keeps CSS, message flight and streaming glide durations in sync", () => {
+    const css = fs.readFileSync(new URL("../src/styles/tokens.css", import.meta.url), "utf8");
+    for (const [name, value] of Object.entries({
+      fast: durations.press, snap: durations.fast, base: durations.standard,
+      layout: durations.layout, panel: durations.panel, page: durations.page,
+    })) assert.ok(css.includes(`--ui-dur-${name}: ${value}ms;`));
+    assert.equal(SLIDE_MAX_MS, durations.layout);
+    assert.equal(SEND_FLIGHT_DURATION_MS, durations.page);
+  });
+
+  it("keeps streamed glyphs intact and converges across refresh rates and a delayed frame", () => {
+    const text = "流式阅读😀".repeat(32);
+    for (const hz of [60, 90, 120, 144, 165, 240]) {
+      for (const paced of [false, true]) {
+        let elapsed = 0;
+        let visible = 0;
+        let carry = 0;
+        while (visible < text.length && elapsed < 400) {
+          const dt = 1000 / hz;
+          elapsed += dt;
+          const step = advanceSmoothCursor(visible, text, dt, carry, elapsed, paced);
+          assert.ok(step.nextLen >= visible && step.nextLen <= text.length);
+          assert.ok(!text.slice(0, step.nextLen).endsWith("😀".charAt(0)));
+          visible = step.nextLen;
+          carry = step.nextCarry;
+        }
+        assert.equal(visible, text.length);
+        assert.ok(elapsed <= 200 + 2 * (1000 / hz), `${hz}Hz, paced=${paced}, took ${elapsed}ms`);
+      }
+      const early = slideOffsetAt(90, 1000 / hz, durations.layout);
+      assert.ok(early > 0 && early < 90);
+      assert.equal(slideOffsetAt(90, durations.layout, durations.layout), 0);
+    }
+    assert.equal(advanceSmoothCursor(0, text, 1200, 0, 1200).nextLen, text.length);
   });
 });
 

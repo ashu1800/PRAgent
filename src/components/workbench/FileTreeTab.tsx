@@ -66,7 +66,7 @@ function filterTreeNodes(
   return out;
 }
 
-export const FileTreeTab: React.FC = () => {
+export const FileTreeTab: React.FC<{ visible: boolean }> = ({ visible }) => {
   const cwd = useWorkspaceStore((s) => s.cwd);
   const tree = useWorkspaceStore((s) => s.tree);
   const dirChildrenCache = useWorkspaceStore((s) => s.dirChildrenCache);
@@ -85,7 +85,6 @@ export const FileTreeTab: React.FC = () => {
   const resolvedTheme = useAppStore((s) => s.resolvedTheme);
   const palettePreset = useAppStore((s) => s.experience.palettePreset);
   const setActiveMainView = useAppStore((s) => s.setActiveMainView);
-  const visible = useAppStore((s) => s.activeMainView === "files");
 
   const [highlightState, setHighlightState] = useState<{ key: string; content: string; html: string } | null>(null);
   const [renderMarkdown, setRenderMarkdown] = useState(true);
@@ -142,13 +141,16 @@ export const FileTreeTab: React.FC = () => {
   }, [visible]);
 
   useEffect(() => {
-    if (!highlightInput || highlightHtml) return;
-    let cancelled = false;
-    highlightCodeHtml(highlightInput, lang, resolvedTheme, palettePreset).then((html) => {
-      if (!cancelled && html) setHighlightState({ key: highlightKey, content: highlightInput, html });
+    if (!highlightInput || highlightHtml || !visible) return;
+    const controller = new AbortController();
+    highlightCodeHtml(highlightInput, lang, resolvedTheme, palettePreset, "preview", {
+      signal: controller.signal,
+      priority: "visible",
+    }).then((html) => {
+      if (!controller.signal.aborted && html) setHighlightState({ key: highlightKey, content: highlightInput, html });
     });
-    return () => { cancelled = true; };
-  }, [highlightInput, highlightHtml, highlightKey, lang, resolvedTheme, palettePreset]);
+    return () => controller.abort();
+  }, [highlightInput, highlightHtml, highlightKey, lang, resolvedTheme, palettePreset, visible]);
 
   useLayoutEffect(() => {
     const view = previewRef.current;

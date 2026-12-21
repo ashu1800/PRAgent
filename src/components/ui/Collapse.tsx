@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { markCollapseBusy } from "@/lib/layoutIntent";
-import { isMotionReduced } from "@/lib/motion";
+import { useReducedEffects } from "@/lib/useMotionEnabled";
+import { durations } from "@/lib/motionTokens";
 
 interface CollapseProps {
   open: boolean;
@@ -30,12 +31,12 @@ interface CollapseProps {
  */
 export const Collapse: React.FC<CollapseProps> = ({
   open,
-  durationMs = 160,
+  durationMs = durations.standard,
   className,
   onExited,
   children,
 }) => {
-  const effectiveDuration = isMotionReduced() ? 0 : Math.max(0, durationMs);
+  const effectiveDuration = useReducedEffects() ? 0 : Math.max(0, durationMs);
   const [mounted, setMounted] = useState(open);
   const [renderedOpen, setRenderedOpen] = useState(open);
   const containerRef = useRef<HTMLDivElement>(null);

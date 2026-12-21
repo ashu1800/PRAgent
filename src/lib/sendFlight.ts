@@ -68,9 +68,10 @@ let pendingFlight: FlightSourceSnapshot | null = null;
 let activeFlight: ActiveFlight | null = null;
 let flightLockUntil = 0;
 let ribbonSequence = 0;
+let cancelLanding: (() => void) | undefined;
 
 const SVG_NS = "http://www.w3.org/2000/svg";
-const LANDING_RING_MS = 360;
+const LANDING_RING_MS = SEND_FLIGHT_DURATION_MS;
 
 function appendSheen(ghost: HTMLDivElement, aurora: boolean): void {
   const sheen = document.createElement("span");
@@ -198,14 +199,23 @@ function spawnLandingEffects(rect: FlightRect, targetEl: HTMLElement): void {
     ],
     { duration: LANDING_RING_MS, easing: "cubic-bezier(0.22, 0.61, 0.36, 1)" }
   );
-  const removeRing = () => ring.remove();
-  ringAnimation.addEventListener("finish", removeRing);
-  ringAnimation.addEventListener("cancel", removeRing);
-  window.setTimeout(removeRing, LANDING_RING_MS + 80);
-  targetEl.animate(
+  const settle = targetEl.animate(
     [{ transform: "scale(1.012)" }, { transform: "scale(1)" }],
     { duration: Math.min(260, LANDING_RING_MS), easing: "cubic-bezier(0.22, 0.61, 0.36, 1)" }
   );
+  const removeRing = () => {
+    window.clearTimeout(timer);
+    ringAnimation.onfinish = null;
+    ringAnimation.oncancel = null;
+    ringAnimation.cancel();
+    settle.cancel();
+    ring.remove();
+    if (cancelLanding === removeRing) cancelLanding = undefined;
+  };
+  const timer = window.setTimeout(removeRing, LANDING_RING_MS + 80);
+  ringAnimation.onfinish = removeRing;
+  ringAnimation.oncancel = removeRing;
+  cancelLanding = removeRing;
 }
 
 /** Ends the flight, leaving the real bubble visible right where the card disappeared. */
@@ -228,13 +238,17 @@ function finishFlight(flight: ActiveFlight, holdLock = true): void {
   }
 }
 
-export function captureSendFlightSource(text: string): void {
-  if (typeof document === "undefined" || isMotionReduced() || !text.trim()) {
-    pendingFlight = null;
-    return;
-  }
-  // A new send supersedes any card still in the air; snap it home instead of stacking.
+/** 减弱动效、隐藏窗口和连续发送时，立即交回真实气泡。 */
+export function cancelSendFlight(): void {
+  pendingFlight = null;
   if (activeFlight) finishFlight(activeFlight, false);
+  cancelLanding?.();
+  flightLockUntil = 0;
+}
+
+export function captureSendFlightSource(text: string): void {
+  cancelSendFlight();
+  if (typeof document === "undefined" || document.hidden || isMotionReduced() || !text.trim()) return;
 
   // Prefer the text area: the composer chrome (toolbar, attachments) is not part of the
   // message, so lifting it would put the card somewhere the user never typed.

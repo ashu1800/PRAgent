@@ -1,4 +1,5 @@
-import React, { memo, useEffect, useRef, useState } from "react";
+import React, { memo } from "react";
+import { useValueSwap } from "@/lib/useValueSwap";
 import {
   AlertCircle,
   Atom,
@@ -81,25 +82,9 @@ interface ProcessActionIconProps {
  */
 export const ProcessActionIcon: React.FC<ProcessActionIconProps> = memo(
   ({ kind, active = false, className = "" }) => {
-    const prevKindRef = useRef(kind);
-    const [swap, setSwap] = useState<{ oldKind: ProcessIconKind | null; gen: number }>({
-      oldKind: null,
-      gen: 0,
-    });
-
-    useEffect(() => {
-      if (kind === prevKindRef.current) return;
-      const oldKind = prevKindRef.current;
-      prevKindRef.current = kind;
-      setSwap((s) => ({ oldKind, gen: s.gen + 1 }));
-      const timer = window.setTimeout(() => {
-        setSwap((s) => ({ ...s, oldKind: null }));
-      }, 220);
-      return () => window.clearTimeout(timer);
-    }, [kind]);
-
+    const { previous, gen } = useValueSwap(kind);
     const CurrIcon = ICON_COMPONENTS[kind];
-    const OldIcon = swap.oldKind ? ICON_COMPONENTS[swap.oldKind] : null;
+    const OldIcon = previous ? ICON_COMPONENTS[previous] : null;
     const isThinkingActive = active && kind === "thinking";
 
     return (
@@ -114,15 +99,15 @@ export const ProcessActionIcon: React.FC<ProcessActionIconProps> = memo(
         )}
         {OldIcon && (
           <span
-            key={`out-${swap.gen}`}
+            key={`out-${gen}`}
             className="dsh-process-icon-out pointer-events-none absolute inset-0 flex items-center justify-center"
           >
             <OldIcon className="h-3.5 w-3.5" strokeWidth={1.6} />
           </span>
         )}
         <span
-          key={`in-${swap.gen}`}
-          className={`flex items-center justify-center ${swap.gen > 0 ? "dsh-process-icon-in" : ""}`}
+          key={`in-${gen}`}
+          className={`flex items-center justify-center ${gen > 0 ? "dsh-process-icon-in" : ""}`}
         >
           <CurrIcon
             className={`h-3.5 w-3.5 ${liveMotionClass(kind, active)}`}

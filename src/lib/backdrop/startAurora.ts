@@ -28,7 +28,7 @@ export function startAurora(
       const canvas = document.createElement("canvas");
       const painter = createBackdropGL(canvas, preset);
       if (!painter) return startCanvas();
-      const main = createPlayer(painter, 60);
+      const main = createPlayer(painter, 60, { adaptive: true });
       player = {
         update: main.update,
         dispose() {

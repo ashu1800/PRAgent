@@ -1,0 +1,42 @@
+/* 主题与画布仅捕获旧画面。给新画布命名会让浏览器把首次按下发给它的父层。 */
+:root[data-view-transition]::view-transition { pointer-events: none; }
+:root[data-view-transition]:not([data-view-transition="theme"][data-view-capture]) {
+  view-transition-name: none;
+}
+:root[data-view-capture]:is([data-view-transition="main"], [data-view-transition="home"]) .pragent-main-canvas {
+  view-transition-name: pragent-canvas;
+}
+:root[data-view-transition="theme"]::view-transition-group(root) {
+  animation-duration: var(--ui-dur-layout);
+  animation-timing-function: var(--ui-ease-out);
+}
+:root::view-transition-group(pragent-image) {
+  animation-duration: var(--ui-dur-page);
+  animation-timing-function: var(--ui-ease-out);
+}
+:root::view-transition-group(pragent-canvas) {
+  animation-duration: var(--ui-dur-panel);
+}
+:root::view-transition-old(pragent-canvas) {
+  animation: canvas-leave var(--ui-dur-panel) var(--ui-ease-out) both;
+}
+@keyframes canvas-leave { to { opacity: 0; } }
+
+/* 打开、关闭共用同一对图像。任一时刻只有一个节点持有名称。 */
+:root[data-view-transition="image"]:not(:has(.pragent-lightbox-backdrop)) img[data-shared-image],
+:root[data-view-transition="image"] .pragent-lightbox-frame img {
+  view-transition-name: pragent-image;
+}
+:root::view-transition-image-pair(pragent-image) {
+  overflow: hidden;
+  border-radius: var(--ui-radius-dialog);
+}
+:root::view-transition-old(pragent-image),
+:root::view-transition-new(pragent-image) {
+  height: 100%;
+  object-fit: contain;
+}
+
+/* 缩放平滑过渡，平移始终跟随指针。释放时别让图片继续追赶拖动位置。 */
+.pragent-lightbox-image { transition: transform var(--ui-dur-snap) var(--ui-ease-out); }
+.pragent-lightbox-frame:active > .pragent-lightbox-image { transition: none; }

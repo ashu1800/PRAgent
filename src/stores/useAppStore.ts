@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { transitionView } from "@/lib/viewTransition";
 import { api } from "@/lib/tauri";
 import { normalizeWorkspaceOrderList, normalizeWorkspacePathKey } from "@/lib/agentHelpers";
 import { THINKING_LEVELS } from "@/lib/modelPresets";
@@ -421,10 +422,16 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   })(),
 
   setExperiencePrefs(patch) {
-    const next = { ...get().experience, ...patch };
-    applyDomExperiencePrefs(next);
+    const previous = get().experience;
+    const next = { ...previous, ...patch };
     saveExperiencePrefs(next);
     set({ experience: next });
+    // 只让外观等待快照，连续选择、写入偏好和其他设置始终以最新值为准。
+    if (previous.palettePreset !== next.palettePreset) {
+      transitionView("theme", () => applyDomExperiencePrefs({ ...get().experience, palettePreset: next.palettePreset }));
+    } else {
+      applyDomExperiencePrefs(next);
+    }
   },
 
   hydrateFromPrefs(prefs) {
@@ -489,8 +496,12 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   },
 
   setTheme(theme) {
-    const resolved = applyDomTheme(theme, get().fontSize);
-    set({ theme, resolvedTheme: resolved });
+    if (theme === get().theme) return;
+    writeStorageItem("pragent-theme", theme);
+    set({ theme, resolvedTheme: theme });
+    if (typeof document !== "undefined") {
+      transitionView("theme", () => document.documentElement.setAttribute("data-theme", theme));
+    }
     get().persistPrefs();
   },
 

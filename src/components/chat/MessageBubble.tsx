@@ -1,3 +1,4 @@
+import { openSharedImage } from "@/lib/viewTransition";
 import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Bookmark,
@@ -1290,7 +1291,7 @@ const UserImageGallery: React.FC<{
         <Tooltip key={im.sourceIndex} content={previewLabel}>
           <button
             type="button"
-            onClick={() => onPreview(previewImages, idx)}
+            onClick={(event) => openSharedImage(event.currentTarget, () => onPreview(previewImages, idx))}
             onContextMenu={copyImageOnContextMenu}
             aria-label={previewLabel}
             className="group/img relative block w-fit max-w-full overflow-hidden rounded-xl border-[0.5px] border-bd-strong/85 bg-surface/50 shadow-[0_2px_8px_rgba(0,0,0,0.07)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_2px_10px_rgba(0,0,0,0.3)] cursor-zoom-in transition-[border-color,box-shadow] hover:border-accent/60"

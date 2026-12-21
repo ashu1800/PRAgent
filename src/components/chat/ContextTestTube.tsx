@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useId, useRef } from "react";
 import { formatContextTokens } from "@/lib/contextStats";
-import { isMotionReduced } from "@/lib/motion";
+import { useReducedEffects } from "@/lib/useMotionEnabled";
 
 interface ContextTestTubeProps {
   /** Context usage ratio clamped to [0, 1]. */
@@ -170,17 +170,10 @@ export const ContextTestTube: React.FC<ContextTestTubeProps> = ({
     }
   }, []);
 
+  const reduced = useReducedEffects();
   const ensureLoop = useCallback(() => {
     const p = physicsRef.current;
     if (p.rafId || fillHeightRef.current <= 0) return;
-    if (isMotionReduced()) {
-      p.tilt = 0;
-      p.tiltVel = 0;
-      p.ripple = 0;
-      applyFrame();
-      return;
-    }
-
     p.lastFrame = performance.now();
     const step = (now: number) => {
       const dt = Math.min(0.032, Math.max(0.001, (now - p.lastFrame) / 1000));
@@ -214,21 +207,25 @@ export const ContextTestTube: React.FC<ContextTestTubeProps> = ({
 
   const excite = useCallback(
     (tiltImpulse: number, rippleBoost: number) => {
-      if (fillHeightRef.current <= 0 || isMotionReduced()) return;
+      if (fillHeightRef.current <= 0 || reduced) return;
       const p = physicsRef.current;
       p.tiltVel = Math.max(-72, Math.min(72, p.tiltVel + tiltImpulse));
       p.ripple = Math.min(1.25, Math.max(p.ripple, rippleBoost));
       ensureLoop();
     },
-    [ensureLoop]
+    [ensureLoop, reduced]
   );
 
   useEffect(() => {
-    applyFrame();
-    if (fillHeight > 0 && !isMotionReduced()) {
+    if (reduced || fillHeight <= 0) {
+      const p = physicsRef.current;
+      if (p.rafId) window.cancelAnimationFrame(p.rafId);
+      p.rafId = p.tilt = p.tiltVel = p.ripple = 0;
+    } else {
       excite(14, 0.4);
     }
-  }, [applyFrame, excite, fillHeight, surfaceY]);
+    applyFrame();
+  }, [applyFrame, excite, fillHeight, surfaceY, reduced]);
 
   useEffect(() => {
     const p = physicsRef.current;

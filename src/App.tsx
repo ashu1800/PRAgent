@@ -53,6 +53,16 @@ const CommandPalette = lazy(() =>
   }))
 );
 
+// 关闭后只保留本次退场。重新打开时复用原层，避免重复挂载和焦点跳动。
+function SettingsHost() {
+  const open = useAppStore((s) => s.settingsOpen);
+  const [mounted, setMounted] = useState(open);
+  if (open && !mounted) setMounted(true);
+  return mounted ? <SettingsModal onClosed={() => {
+    if (!useAppStore.getState().settingsOpen) setMounted(false);
+  }} /> : null;
+}
+
 const GIT_DIFF_REFRESH_INTERVAL_MS = 2_000;
 
 // Cache initial CLI startup flags across React StrictMode remounts & retries
@@ -77,7 +87,6 @@ export const App: React.FC = () => {
   const createNewSession = useSessionStore((s) => s.createNewSession);
   const setCwd = useWorkspaceStore((s) => s.setCwd);
   const hasDevelopmentPlugins = usePluginStore((s) => s.plugins.some((plugin) => plugin.developmentPath));
-  const settingsOpen = useAppStore((s) => s.settingsOpen);
   const shortcutsOpen = useAppStore((s) => s.shortcutsOpen);
   const commandPaletteOpen = useAppStore((s) => s.commandPaletteOpen);
   const treeModalOpen = useAppStore((s) => s.treeModalOpen);
@@ -403,7 +412,7 @@ export const App: React.FC = () => {
       <AppShell />
       {/* Closed modals return null anyway; gating here is what keeps their chunks unloaded. */}
       <Suspense fallback={null}>
-        {settingsOpen && <SettingsModal />}
+        <SettingsHost />
         {shortcutsOpen && <ShortcutCheatsheetModal />}
         {commandPaletteOpen && <CommandPalette />}
         {treeModalOpen && <SessionTreeModal />}

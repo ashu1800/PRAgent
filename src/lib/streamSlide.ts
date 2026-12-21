@@ -1,3 +1,5 @@
+import { durations } from "./motionTokens.ts";
+
 /**
  * Motion maths for the streaming "slide" (borrowed from dsh-claude-style D95).
  *
@@ -17,7 +19,7 @@
  */
 
 /** Longest glide, in ms: the arrival is over before the next piece normally lands. */
-export const SLIDE_MAX_MS = 240;
+export const SLIDE_MAX_MS = durations.layout;
 /** Shortest glide, in ms: below this the motion reads as a jump. */
 export const SLIDE_MIN_MS = 60;
 /** Longest stretch a single glide carries, in px. */

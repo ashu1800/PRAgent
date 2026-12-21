@@ -6,7 +6,8 @@ import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
 import { appConfirm } from "@/components/ui/AppDialog";
 import { ToggleSwitch } from "@/components/ui/FormControls";
-import { isMotionReduced } from "@/lib/motion";
+import { useReducedEffects } from "@/lib/useMotionEnabled";
+import { durations } from "@/lib/motionTokens";
 import { ProviderIcon } from "@/components/ui/ProviderIcon";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { AddProviderDialog } from "./AddProviderDialog";
@@ -44,6 +45,7 @@ export function ModelsSettings() {
   const [actionError, setActionError] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const pendingFlipRef = useRef<{ tops: Map<string, number>; toggledId: string } | null>(null);
+  const reduced = useReducedEffects();
   const runningFlipAnimationsRef = useRef<Map<string, Animation>>(new Map());
   const editing = dialog?.kind === "edit" ? providers.find((provider) => provider.id === dialog.id) : undefined;
   const closeDialog = () => setDialog(null);
@@ -64,9 +66,9 @@ export function ModelsSettings() {
 
   useLayoutEffect(() => {
     const pending = pendingFlipRef.current;
-    if (!pending) return;
     pendingFlipRef.current = null;
-    if (isMotionReduced()) return;
+    if (reduced) return clearProviderFlipAnimations();
+    if (!pending) return;
 
     listRef.current?.querySelectorAll<HTMLElement>("[data-provider-card]").forEach((el) => {
       const id = el.dataset.providerCard;
@@ -78,9 +80,11 @@ export function ModelsSettings() {
       el.style.zIndex = id === pending.toggledId ? "2" : "1";
       const animation = el.animate(
         [{ transform: `translateY(${delta}px)` }, { transform: "translateY(0)" }],
-        { duration: 280, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+        { duration: durations.layout, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
       );
       const cleanup = () => {
+        const current = runningFlipAnimationsRef.current.get(id);
+        if (current && current !== animation) return;
         el.style.zIndex = "";
         runningFlipAnimationsRef.current.delete(id);
       };
@@ -174,8 +178,9 @@ export function ModelsSettings() {
             onDelete={() => handleDeleteProvider(provider)}
             onToggleEnabled={async (enabled) => {
               setActionError(null);
+              // 反向排序前先读当前视觉位置，取消旧动画后再测新布局。
+              pendingFlipRef.current = reduced ? null : { tops: captureProviderTops(), toggledId: provider.id };
               clearProviderFlipAnimations();
-              pendingFlipRef.current = { tops: captureProviderTops(), toggledId: provider.id };
               try {
                 await updateProvider(provider.id, { disabled: !enabled });
               } catch (err) {

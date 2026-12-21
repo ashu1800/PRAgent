@@ -357,6 +357,7 @@ test("thinking preview collapse leaves bottom spacer to keep existing prose stea
       new Promise<{
         topBefore: number;
         topAfter: number;
+        maxDrift: number;
         spacerHeight: number;
         scrollTop: number;
         scrollHeight: number;
@@ -364,6 +365,7 @@ test("thinking preview collapse leaves bottom spacer to keep existing prose stea
         let sawFullCap = false;
         let topBefore: number | null = null;
         let closedAt: number | null = null;
+        let maxDrift = 0;
         const deadline = performance.now() + 50_000;
         const measureTop = (node: HTMLElement) => {
           const content = document.querySelector<HTMLElement>('[data-bottom-spacer="true"]')
@@ -379,17 +381,31 @@ test("thinking preview collapse leaves bottom spacer to keep existing prose stea
           const prevTurn = document.querySelector<HTMLElement>('[data-turn-id="lu159"] .prose-dsh');
           let el = prevTurn;
           while (el && getComputedStyle(el).overflowY !== "auto") el = el.parentElement;
-          // Once the transition has had time to settle, measure independently of the block:
-          // the collapsed content unmounts after 160ms and would otherwise hide this branch.
-          if (closedAt !== null && performance.now() - closedAt >= 220 && prevTurn && el) {
-            const spacer = document.querySelector<HTMLElement>('[data-bottom-spacer="true"]');
-            resolve({
-              topBefore: topBefore ?? measureTop(prevTurn),
-              topAfter: measureTop(prevTurn),
-              spacerHeight: spacer ? Math.round(spacer.getBoundingClientRect().height) : 0,
-              scrollTop: el.scrollTop,
-              scrollHeight: el.scrollHeight,
+          // 先由应用的 ResizeObserver 补回折叠高度。rAF 内强制读布局会读到浏览器
+          // 临时夹紧的 scrollTop，它可能在本帧绘制前就恢复。逐帧核对校正后的位置。
+          if (closedAt !== null && topBefore !== null && prevTurn && el) {
+            const scroller = el;
+            const baseline = topBefore;
+            const lastFrame = performance.now() - closedAt >= 220;
+            const observer = new ResizeObserver(() => {
+              observer.disconnect();
+              const topAfter = measureTop(prevTurn);
+              maxDrift = Math.max(maxDrift, Math.abs(topAfter - baseline));
+              if (!lastFrame) {
+                requestAnimationFrame(step);
+                return;
+              }
+              const spacer = document.querySelector<HTMLElement>('[data-bottom-spacer="true"]');
+              resolve({
+                topBefore: baseline,
+                topAfter,
+                maxDrift,
+                spacerHeight: spacer ? Math.round(spacer.getBoundingClientRect().height) : 0,
+                scrollTop: scroller.scrollTop,
+                scrollHeight: scroller.scrollHeight,
+              });
             });
+            observer.observe(prevTurn);
             return;
           }
           if (inner && block && prevTurn && el) {
@@ -418,10 +434,7 @@ test("thinking preview collapse leaves bottom spacer to keep existing prose stea
   expect(collapse).not.toBeNull();
   await test.info().attach("collapse-position", { body: JSON.stringify(collapse), contentType: "application/json" });
   expect(collapse!.spacerHeight, JSON.stringify(collapse)).toBeGreaterThan(40);
-  expect(
-    Math.abs(collapse!.topAfter - collapse!.topBefore),
-    JSON.stringify(collapse)
-  ).toBeLessThanOrEqual(3);
+  expect(collapse!.maxDrift, JSON.stringify(collapse)).toBeLessThanOrEqual(3);
 
   // Wait for the run to finish; the idle path then reclaims the temporary spacer.
   await expect.poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.activeRuns), { timeout: 60_000 }).toBe(0);

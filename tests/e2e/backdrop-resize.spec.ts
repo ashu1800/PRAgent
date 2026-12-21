@@ -36,6 +36,23 @@ const openWorkerBackdrop = async (page: Page) => {
   return page.workers().find((worker) => worker.url().includes("aurora.worker"))!;
 };
 
+// 测试专用合成帧时钟：只替换 Worker 收到的 rAF 时间戳，真实绘制照常进行。
+const workerFrameClock = `
+(() => {
+  const realRaf = self.requestAnimationFrame.bind(self);
+  const state = { stepMs: null, clock: 0 };
+  self.__backdropFrameClock = state;
+  self.requestAnimationFrame = (callback) => realRaf((timestamp) => {
+    if (state.stepMs === null) {
+      callback(timestamp);
+      return;
+    }
+    state.clock = state.clock === 0 ? timestamp : state.clock + state.stepMs;
+    callback(state.clock);
+  });
+})();
+`;
+
 const appearances = PALETTE_PRESETS.flatMap((preset) => ["light", "dark"].map((theme) => ({ preset, theme })));
 for (const { preset, theme } of appearances) {
   test(`the ${theme} ${preset} keeps its 2D appearance when the worker takes over`, async ({ page }) => {
@@ -196,9 +213,13 @@ test("switching light and dark while streaming keeps the worker and loads matchi
   await expect(beam).toHaveCSS("mask-composite", /^exclude/);
   await expect(beam).toHaveCSS("mask-image", /^url\(.+\), url\(/);
   for (const theme of ["dark", "light"] as const) {
-    const { sources, alpha } = await page.evaluate(async (theme) => {
+    await page.evaluate(async (theme) => {
       const { useAppStore } = await import("/src/stores/useAppStore.ts");
       useAppStore.getState().setTheme(theme);
+    }, theme);
+    // 浏览器在取得旧快照后才切换 DOM 主题。样式一提交就读取素材，不等淡入结束。
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    const { sources, alpha } = await page.evaluate(async () => {
       const image = async (selector: string, pseudo?: string) => {
         const background = getComputedStyle(document.querySelector(selector)!, pseudo).backgroundImage;
         const asset = new Image();
@@ -220,7 +241,7 @@ test("switching light and dark while streaming keeps the worker and loads matchi
         sources: assets.map((asset) => new URL(asset.src).pathname),
         alpha: [row[3], row[(ring.width / 2) * 4 + 3]],
       };
-    }, theme);
+    });
     expect(alpha).toEqual([0, 255]);
     expect(sources).toEqual([`/aurora/beam-${theme}.webp`, `/aurora/ring-${theme}.webp`, `/aurora/ring-${theme}.webp`]);
   }
@@ -254,6 +275,46 @@ test("dynamic backdrop stays painted while resizing and redraws after it settles
     ...page.viewportSize()!, deviceScaleFactor: 2, mobile: false,
   });
   await expect.poll(async () => (await page.evaluate(backdropStats)).width).toBe(760 * 1.5);
+});
+
+test("the aurora worker lowers resolution on sustained slow frames and steps back up without restarting", async ({ page }) => {
+  await page.route("**/aurora.worker.ts*", async (route) => {
+    const response = await route.fetch();
+    const body = await response.text();
+    await route.fulfill({ response, body: `${body}\n${workerFrameClock}` });
+  });
+  await page.goto("/?scenario=long&theme=dark");
+  const canvas = page.locator("[data-aurora-wave]");
+  await expect(canvas).toHaveAttribute("data-renderer", "worker-webgl2");
+  await expect.poll(async () => (await page.evaluate(backdropStats)).lit).toBeGreaterThan(0);
+  const worker = page.workers().find((candidate) => candidate.url().includes("aurora.worker"))!;
+  let closed = false;
+  worker.on("close", () => { closed = true; });
+  const initial = await page.evaluate(backdropStats);
+  // 与 worker 降档后的最终分辨率一致：0.5 倍像素比。
+  const lowestWidth = await canvas.evaluate((el: HTMLCanvasElement) => {
+    const width = Math.max(1, Math.round(el.getBoundingClientRect().width));
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    return Math.round(width * dpr * 0.5);
+  });
+  const setFrameStep = (stepMs: number) => worker.evaluate((value) => {
+    (self as unknown as { __backdropFrameClock: { stepMs: number | null } }).__backdropFrameClock.stepMs = value;
+  }, stepMs);
+
+  // 80 ms 的合成帧间隔低于 60 FPS 与 30 FPS 两档目标，逐档降到最低分辨率。
+  await setFrameStep(80);
+  await expect.poll(async () => (await page.evaluate(backdropStats)).width, { timeout: 10_000 }).toBe(lowestWidth);
+  expect(lowestWidth).toBeLessThan(initial.width);
+  expect((await page.evaluate(backdropStats)).lit).toBeGreaterThan(0);
+  expect(closed).toBe(false);
+  expect(page.workers()).toContain(worker);
+
+  // 恢复 60 Hz 帧间隔后逐档升回原分辨率，期间画布持续绘制且 Worker 未重启。
+  await setFrameStep(1000 / 60);
+  await expect.poll(async () => (await page.evaluate(backdropStats)).width, { timeout: 30_000 }).toBe(initial.width);
+  expect((await page.evaluate(backdropStats)).lit).toBeGreaterThan(0);
+  expect(closed).toBe(false);
+  expect(page.workers()).toContain(worker);
 });
 
 test("switching presets releases each worker and animates every WebGL2 backdrop", async ({ page }) => {

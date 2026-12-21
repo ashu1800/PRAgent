@@ -34,6 +34,7 @@ import { UserFileReferenceText } from "@/components/ui/UserFileReference";
 import { openLocalFileHref } from "@/lib/openLocalFileLink";
 import { appToast } from "@/lib/toast";
 import { useI18n, fileManagerLabelKey } from "@/lib/i18n";
+import { useSidebarWidth } from "./useSidebarWidth";
 import { MainViewTabs } from "./MainViewTabs";
 
 export const TitleBar: React.FC = () => {
@@ -80,6 +81,7 @@ export const TitleBar: React.FC = () => {
   const titleButtonRef = useRef<HTMLButtonElement>(null);
   const openInRef = useRef<HTMLButtonElement>(null);
   const titleMenuRef = useRef<HTMLDivElement>(null);
+  const { ref: controlsRef } = useSidebarWidth<HTMLDivElement>(sidebarCollapsed);
 
   const sessions = useSessionStore((s) => s.sessions);
   const archivedSessionIds = useAppStore((s) => s.archivedSessionIds);
@@ -227,6 +229,7 @@ export const TitleBar: React.FC = () => {
 
   const handleOpenSessionPath = async (target: "explorer" | "vscode") => {
     const targetPath = sessionCwd || cwd;
+    titleButtonRef.current?.focus({ preventScroll: true });
     closeTitleMenu();
     if (!targetPath) return;
     try {
@@ -276,6 +279,7 @@ export const TitleBar: React.FC = () => {
     >
       {/* 侧栏拉宽时也要给会话标题、拖动区和窗口按钮留出空间。 */}
       <div
+        ref={controlsRef}
         className={`pragent-title-controls flex h-full shrink-0 items-center gap-0.5 bg-sidebar pl-3 pr-2 ${
           sidebarCollapsed ? "" : "md:w-[var(--ui-sidebar-w)] md:max-w-[calc(100%_-_528px)]"
         }`}

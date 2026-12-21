@@ -75,6 +75,8 @@ function splitTextNode(
   text: string,
   initialDepth: number
 ): { nodes: MdastNode[] | null; endDepth: number } {
+  // 大段无路径正文只需维护括号深度，避免在长单词的每个字符处尝试匹配路径。
+  if (!text.includes(".md")) return { nodes: null, endDepth: countParensDelta(text, initialDepth) };
   BARE_MD_PATH_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
   let cursor = 0;

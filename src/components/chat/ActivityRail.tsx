@@ -5,6 +5,7 @@ import { Tooltip } from "@/components/ui/Tooltip";
 import { useBashJobs } from "@/hooks/useBashJobs";
 import { bashCommandTitle } from "@/lib/agentHelpers";
 import { useI18n } from "@/lib/i18n";
+import { useReducedEffects } from "@/lib/useMotionEnabled";
 import { useAppStore } from "@/stores/useAppStore";
 import { useSessionLive } from "@/stores/useSessionStore";
 import { useSubagentStore } from "@/stores/useSubagentStore";
@@ -162,19 +163,22 @@ export const ActivityRail = memo(function ActivityRail({ sessionId, running }: {
   const hasItems = visible && items.length > 0;
   const itemKey = items.map((item) => item.id).join("\u001f");
 
+  const reduced = useReducedEffects();
   useLayoutEffect(() => {
-    const reduced = document.documentElement.getAttribute("data-motion") === "reduced";
     const clearTimers = () => {
       for (const timer of ghostTimersRef.current.values()) window.clearTimeout(timer);
       ghostTimersRef.current.clear();
     };
-    if (!visible) {
-      prevLayoutRef.current = null;
-      layoutReadyRef.current = false;
+    if (!visible || reduced) {
       clearTimers();
       for (const animation of animationsRef.current.values()) animation.cancel();
       animationsRef.current.clear();
+      for (const button of buttonRefs.current.values()) delete button.dataset.activityMotion;
       setGhosts((prev) => (prev.length ? [] : prev));
+    }
+    if (!visible) {
+      prevLayoutRef.current = null;
+      layoutReadyRef.current = false;
       return;
     }
 
@@ -212,16 +216,13 @@ export const ActivityRail = memo(function ActivityRail({ sessionId, running }: {
       return;
     }
 
-    if (reduced) {
-      clearTimers();
-      setGhosts((prev) => (prev.length ? [] : prev));
-    } else if (removedItems.length || addedItems.some((item) => ghosts.some((ghost) => ghost.item.id === item.id))) {
+    if (!reduced && (removedItems.length || addedItems.some((item) => ghosts.some((ghost) => ghost.item.id === item.id)))) {
       for (const item of removedItems) {
         for (const suffix of [":move", ":enter", ":badge", ":dot"]) {
           animationsRef.current.get(`${item.id}${suffix}`)?.cancel();
         }
       }
-      if (!reduced && removedItems.length) {
+      if (removedItems.length) {
         const nextGhosts = removedItems.map((item) => ({
           key: ++ghostSeqRef.current,
           item,
@@ -397,7 +398,7 @@ export const ActivityRail = memo(function ActivityRail({ sessionId, running }: {
     }
 
     animateAddedItems(addedItems);
-  }, [itemKey, visible]);
+  }, [itemKey, visible, reduced]);
 
   useEffect(() => {
     return () => {

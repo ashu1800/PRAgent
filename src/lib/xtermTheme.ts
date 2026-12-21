@@ -37,3 +37,18 @@ export function readXtermThemeFromCss(): ITheme {
   }
   return theme;
 }
+
+/** 主题偏好先保存，原生转场取得旧快照后 CSS 变量才生效。只订阅实际提交的配色。 */
+export function watchXtermTheme(update: () => void) {
+  const root = document.documentElement;
+  const key = () => `${root.dataset.theme}:${root.dataset.palette}`;
+  let applied = key();
+  const observer = new MutationObserver(() => {
+    const next = key();
+    if (next === applied) return;
+    applied = next;
+    update();
+  });
+  observer.observe(root, { attributeFilter: ["data-theme", "data-palette"] });
+  return () => observer.disconnect();
+}

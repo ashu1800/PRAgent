@@ -1,3 +1,5 @@
+import { durations } from "./motionTokens.ts";
+
 /**
  * Pure geometry for the composer-to-bubble send flight.
  *
@@ -26,11 +28,11 @@ export interface SendFlightPoint {
 }
 
 /** Short enough to feel instant, long enough to read as a deliberate glide. */
-export const SEND_FLIGHT_DURATION_MS = 360;
+export const SEND_FLIGHT_DURATION_MS = durations.page;
 /** How long the destination bubble takes to fade in under the flying card. */
 export const SEND_FLIGHT_CROSSFADE_MS = 170;
 /** The card is opaque almost immediately; the fade only softens its first frame. */
-export const SEND_FLIGHT_FADE_IN_MS = 120;
+export const SEND_FLIGHT_FADE_IN_MS = durations.fast;
 /** Where the copy stops following the pointer and starts settling into the slot. */
 export const SEND_FLIGHT_CROSSFADE_AT = 0.4;
 

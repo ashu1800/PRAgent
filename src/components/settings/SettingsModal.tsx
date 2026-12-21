@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   Github,
@@ -55,6 +55,10 @@ import { ExperienceSettingsSection, PalettePresetGrid, TypographySettings } from
 import { SettingsGroup } from "./SettingsGroup";
 import { SettingsPageHeader } from "./SettingsPageHeader";
 import type { PiSettings, ShellOption, ThinkingLevel } from "@/types/ipc";
+import * as m from "motion/react-m";
+import { useMotionEnabled } from "@/lib/useMotionEnabled";
+import { exitTransition, modalVariants, shadeTransition, springs } from "@/lib/motionTokens";
+import "./settings-motion.css";
 
 const PROJECT_HOME_URL = "https://github.com/ashu1800/PRAgent";
 
@@ -193,8 +197,16 @@ const SettingRow: React.FC<{
   );
 };
 
-export const SettingsModal: React.FC = () => {
+const SETTINGS_BACKDROP_VARIANTS = {
+  hidden: { backgroundColor: "rgba(0, 0, 0, 0)" },
+  enter: { backgroundColor: "rgba(0, 0, 0, 0.4)" },
+  exit: { backgroundColor: "rgba(0, 0, 0, 0)" },
+};
+
+export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed }) => {
   const open = useAppStore((s) => s.settingsOpen);
+  const motionEnabled = useMotionEnabled();
+  const exitPending = !open && motionEnabled && Boolean(onClosed);
   const section = useAppStore((s) => s.settingsSection);
   const openSettings = useAppStore((s) => s.openSettings);
   const closeSettings = useAppStore((s) => s.closeSettings);
@@ -274,6 +286,9 @@ export const SettingsModal: React.FC = () => {
   const setSettingsCloseGuard = useAppStore((s) => s.setSettingsCloseGuard);
   const dialogRef = useFocusTrap<HTMLDivElement>(open);
   const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const onClosedRef = useRef(onClosed);
+  onClosedRef.current = onClosed;
+  const closedNotifiedRef = useRef(false);
 
   // Let the store's closeSettings/openSettings ask before discarding unsaved panel edits.
   useEffect(() => {
@@ -293,7 +308,7 @@ export const SettingsModal: React.FC = () => {
   // `window`, and a React synthetic stopPropagation cannot reach it, so Esc would otherwise both
   // cancel the recording and close the whole settings dialog.
   useEffect(() => {
-    if (!capturingAction) return;
+    if (!open || !capturingAction) return;
     const onKeyDown = (e: KeyboardEvent) => {
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -309,7 +324,7 @@ export const SettingsModal: React.FC = () => {
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [capturingAction, setHotkey]);
+  }, [open, capturingAction, setHotkey]);
 
   const globalSettings = bundle?.globalSettings || {};
   const modelOptions = (bundle?.resolvedProviders ?? []).flatMap((provider) =>
@@ -376,26 +391,32 @@ export const SettingsModal: React.FC = () => {
   );
 
   useEffect(() => {
+    if (!open) return;
     setCompactionThresholdDraft(String(globalSettings.compaction?.thresholdPercent ?? 90));
   }, [open, globalSettings.compaction?.thresholdPercent]);
 
   useEffect(() => {
+    if (!open) return;
     setKeepRecentDraft(String(globalSettings.compaction?.keepRecentTokens ?? 20000));
   }, [open, globalSettings.compaction?.keepRecentTokens]);
 
   useEffect(() => {
+    if (!open) return;
     setMaxGoalRoundsDraft(String(globalSettings.defaultMaxGoalRounds ?? 256));
   }, [open, globalSettings.defaultMaxGoalRounds]);
 
   useEffect(() => {
+    if (!open) return;
     setSubagentMaxDepthDraft(String(globalSettings.subagent?.maxDepth ?? 1));
   }, [open, globalSettings.subagent?.maxDepth]);
 
   useEffect(() => {
+    if (!open) return;
     setSubagentMaxActiveDraft(String(globalSettings.subagent?.maxActiveSubagents ?? 8));
   }, [open, globalSettings.subagent?.maxActiveSubagents]);
 
   useEffect(() => {
+    if (!open) return;
     setShellPathDraft(globalSettings.shellPath || "");
   }, [open, globalSettings.shellPath]);
 
@@ -429,15 +450,33 @@ export const SettingsModal: React.FC = () => {
   }, [globalSettings.shellPath, availableShells, shellPresetIds]);
 
   useEffect(() => {
-    if (!open) {
-      setCapturingAction(null);
-      setSaveError(null);
-      setNavSearch("");
-      customShellSelectedRef.current = false;
-      setCustomShellMode(false);
-      setWebSearchDirty(false);
+    if (open || exitPending) return;
+    setCapturingAction(null);
+    setSaveError(null);
+    setNavSearch("");
+    customShellSelectedRef.current = false;
+    setCustomShellMode(false);
+    setWebSearchDirty(false);
+  }, [open, exitPending]);
+
+  // 父级在退场结束后卸载本组件；未启用动效或未提供回调时立即完成。
+  useEffect(() => {
+    if (open) {
+      closedNotifiedRef.current = false;
+      return;
     }
-  }, [open]);
+    if (exitPending || closedNotifiedRef.current) return;
+    closedNotifiedRef.current = true;
+    onClosedRef.current?.();
+  }, [open, exitPending]);
+
+  const finishClose = useCallback(() => {
+    if (useAppStore.getState().settingsOpen || closedNotifiedRef.current) return;
+    const notify = onClosedRef.current;
+    if (!notify) return;
+    closedNotifiedRef.current = true;
+    notify();
+  }, []);
 
   useEffect(() => {
     if (!open || section !== "agent") return;
@@ -498,7 +537,7 @@ export const SettingsModal: React.FC = () => {
   );
   const shellPageHeader = section === "general" || section === "agent";
 
-  if (!open) return null;
+  if (!open && !exitPending) return null;
 
   const updateGlobal = (patch: Partial<PiSettings>) => {
     const run = writeQueueRef.current.then(async () => {
@@ -519,26 +558,40 @@ export const SettingsModal: React.FC = () => {
   const segmentedWrap = "dsw-settings-segmented";
 
   return (
-    <div
-      className="pragent-animate-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-[3px] p-[8px] min-[720px]:p-[16px]"
+    <m.div
+      initial={motionEnabled ? "hidden" : false}
+      animate={motionEnabled ? (open ? "enter" : "exit") : "enter"}
+      variants={SETTINGS_BACKDROP_VARIANTS}
+      transition={open ? shadeTransition : exitTransition}
+      inert={!open || undefined}
+      aria-hidden={!open || undefined}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-[3px] p-[8px] min-[720px]:p-[16px]"
       onMouseDown={(e) => {
+        if (!open) return;
         overlayPressRef.current = e.target === e.currentTarget;
       }}
       onClick={(e) => {
         const startedOnBackdrop = overlayPressRef.current;
         overlayPressRef.current = false;
-        if (e.target === e.currentTarget && startedOnBackdrop) {
+        if (open && e.target === e.currentTarget && startedOnBackdrop) {
           closeSettings();
         }
       }}
     >
-      <div
+      <m.div
         ref={dialogRef}
         role="dialog"
-        aria-modal="true"
+        aria-modal={open || undefined}
         aria-label={t("settings.title")}
+        initial={motionEnabled ? "hidden" : false}
+        animate={motionEnabled ? (open ? "enter" : "exit") : "enter"}
+        variants={modalVariants}
+        transition={open ? springs.natural : exitTransition}
+        onAnimationComplete={(definition) => {
+          if (definition === "exit") finishClose();
+        }}
         onClick={(e) => e.stopPropagation()}
-        className="pragent-settings-dialog pragent-animate-modal relative flex h-full max-h-[920px] w-full max-w-[1080px] flex-col overflow-hidden rounded-[var(--ui-radius-dialog)] border border-bd-strong bg-canvas dsw-shadow-popover min-[720px]:flex-row"
+        className="pragent-settings-dialog relative flex h-full max-h-[920px] w-full max-w-[1080px] flex-col overflow-hidden rounded-[var(--ui-radius-dialog)] border border-bd-strong bg-canvas dsw-shadow-popover min-[720px]:flex-row"
       >
         {/* Left Navigation Sidebar */}
         <aside className="pragent-settings-side flex min-h-0 shrink-0 select-none flex-col bg-sidebar">
@@ -573,7 +626,10 @@ export const SettingsModal: React.FC = () => {
             )}
           </div>
 
-          <nav className="pragent-settings-index flex min-h-0 flex-1 flex-col gap-[20px] overflow-y-auto overscroll-contain">
+          <m.nav
+            layoutScroll={motionEnabled}
+            className="pragent-settings-index flex min-h-0 flex-1 flex-col gap-[20px] overflow-y-auto overscroll-contain"
+          >
             {filteredNavGroups.map((group) => (
               <div className="shrink-0" key={group.groupKey}>
                 <div className="mb-[4px] px-[10px] text-[12px] font-medium leading-[18px] text-tx-secondary">
@@ -591,8 +647,18 @@ export const SettingsModal: React.FC = () => {
                         onClick={() => openSettings(id)}
                         aria-current={active ? "page" : undefined}
                         data-active={active || undefined}
-                        className="dsw-settings-nav-item gap-[10px] cursor-pointer"
+                        data-nav-indicator={active || undefined}
+                        className="dsw-settings-nav-item pragent-settings-nav-item gap-[10px] cursor-pointer"
                       >
+                        {active && (
+                          <m.span
+                            key={motionEnabled ? "animated" : "static"}
+                            aria-hidden="true"
+                            layoutId={motionEnabled ? "pragent-settings-nav-indicator" : undefined}
+                            transition={springs.precise}
+                            className="pragent-settings-nav-indicator"
+                          />
+                        )}
                         <NavIcon
                           aria-hidden="true"
                           className={`size-[16px] shrink-0 ${active ? "text-accent-ink" : "text-tx-secondary"}`}
@@ -605,7 +671,7 @@ export const SettingsModal: React.FC = () => {
                 </div>
               </div>
             ))}
-          </nav>
+          </m.nav>
 
           <div className="pragent-settings-version shrink-0 rounded-[12px] border border-bd-subtle bg-canvas/65 p-[6px]">
             <button
@@ -678,7 +744,13 @@ export const SettingsModal: React.FC = () => {
             <X className="size-[17px]" strokeWidth={1.5} />
           </button>
 
-          <div key={section} className="pragent-settings-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain text-[13px]">
+          <m.div
+            key={section}
+            initial={motionEnabled ? { y: 8 } : false}
+            animate={{ y: 0 }}
+            transition={motionEnabled ? springs.natural : undefined}
+            className="pragent-settings-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain text-[13px]"
+          >
             {saveError && (
               <div className="mb-5 flex items-center justify-between gap-2 rounded-[var(--ui-radius-card)] bg-danger-bg px-3 py-2 text-xs text-danger">
                 <span className="break-words">{saveError}</span>
@@ -1538,9 +1610,9 @@ export const SettingsModal: React.FC = () => {
                 <ArchivedSessionsSettings />
               </div>
             )}
-          </div>
+          </m.div>
         </div>
-      </div>
-    </div>
+      </m.div>
+    </m.div>
   );
 };

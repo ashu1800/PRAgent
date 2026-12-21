@@ -7,6 +7,7 @@ import {
   Copy,
   MessageSquarePlus,
 } from "lucide-react";
+import { useShallow } from "zustand/react/shallow";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { safeCopyText } from "@/lib/clipboard";
 import { api } from "@/lib/tauri";
@@ -32,9 +33,51 @@ import { BUILTIN_TIMELINE_PLUGIN_ID, pluginApi, TIMELINE_TOOL_TAB_ID } from "@/l
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
 import { bashCommandTitle, formatCompactToolName, formatToolDuration, pickCompactToolArg } from "@/lib/agentHelpers";
-import { markUserLayoutIntent } from "@/lib/layoutIntent";
+import { markCollapseBusy, markUserLayoutIntent } from "@/lib/layoutIntent";
+import { AnimatePresence, useIsPresent } from "motion/react";
+import * as m from "motion/react-m";
+import { durations } from "@/lib/motionTokens";
+import { useMotionEnabled } from "@/lib/useMotionEnabled";
 import { computerToolAction, isComputerInput, isComputerToolName } from "@/lib/computerTool";
 import { ComputerToolResult } from "./ComputerToolResult";
+
+const MAX_RENDERED_OUTPUT_CHARS = 50_000;
+
+// 多段日志也只拼接显示上限加一个字符，以便判断是否需要显示截断提示。
+function previewOutput(parts?: ToolResultContentPart[], limit = MAX_RENDERED_OUTPUT_CHARS) {
+  let text = "";
+  let first = true;
+  for (const part of parts ?? []) {
+    if (part.type !== "text") continue;
+    if (!first) text += "\n";
+    first = false;
+    text += part.text.slice(0, limit + 1 - text.length);
+    if (text.length > limit) break;
+  }
+  return text;
+}
+
+// 只在用户展开后建立动效节点。退场期间使用上一次渲染的内容，避免重新处理大日志。
+function ToolDetails({ children }: { children: React.ReactNode }) {
+  const enabled = useMotionEnabled();
+  const present = useIsPresent();
+  return (
+    <m.div
+      inert={!present}
+      aria-hidden={!present || undefined}
+      className="min-w-0 overflow-hidden"
+      initial={enabled ? { height: 0, opacity: 0 } : false}
+      animate={{ height: "auto", opacity: 1 }}
+      exit={enabled ? { height: 0, opacity: 0 } : undefined}
+      transition={enabled ? {
+        height: { duration: durations.standard / 1000, ease: [0.22, 0.61, 0.36, 1] },
+        opacity: { duration: durations.fast / 1000 },
+      } : { duration: 0 }}
+    >
+      {children}
+    </m.div>
+  );
+}
 
 /** Both task-writing tools return the same `details.timeline` receipt payload. */
 export const isTimelineTaskTool = (name: string): boolean =>
@@ -153,11 +196,13 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
 
   const openFilePreview = useWorkspaceStore((s) => s.openFilePreview);
   const setActiveMainView = useAppStore((s) => s.setActiveMainView);
-  const currentSessionId = useSessionStore((s) => s.current?.sessionId);
   const childId = typeof details?.childId === "string" ? details.childId : undefined;
-  const subagentTree = useSubagentStore((s) =>
-    childId && currentSessionId ? s.subagentTrees[currentSessionId] : undefined
-  );
+  const currentSessionId = useSessionStore((s) => childId ? s.current?.sessionId : undefined);
+  const childLiveInfo = useSubagentStore(useShallow((s) => {
+    if (!childId || !currentSessionId) return undefined;
+    const child = s.subagentTrees[currentSessionId]?.subagents.find((item) => item.childId === childId);
+    return child && { status: child.status, rootSessionId: child.rootSessionId };
+  }));
   const openSubagentInspector = useSubagentStore((s) => s.openSubagentInspector);
   const openTimelineTask = (treeId: string) => {
     setActiveMainView(TIMELINE_TOOL_TAB_ID);
@@ -200,10 +245,11 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
 
   const handleOpenFullLog = (fullPath: string) => {
     const curCwd = useWorkspaceStore.getState().cwd;
-    const normFull = normalizeWorkspacePathKey(fullPath);
-    const normCwd = curCwd ? normalizeWorkspacePathKey(curCwd) : "";
-    if (curCwd && normCwd && normFull.startsWith(`${normCwd}/`)) {
-      const rel = fullPath.replace(/\\/g, "/").slice(curCwd.replace(/\\/g, "/").replace(/\/+$/, "").length).replace(/^\/+/, "");
+    // Windows 路径键使用反斜杠。只用规范化结果比较目录边界，打开时保留文件名大小写。
+    const normFull = normalizeWorkspacePathKey(fullPath).replace(/\\/g, "/");
+    const normCwd = normalizeWorkspacePathKey(curCwd ?? "").replace(/\\/g, "/");
+    if (curCwd && (normCwd || curCwd === "/") && normFull.startsWith(`${normCwd}/`)) {
+      const rel = fullPath.trim().replace(/\\/g, "/").slice(normCwd.length + 1);
       void openFilePreview(rel).then((result) => {
         if (result === "file") setActiveMainView("files");
       });
@@ -226,9 +272,6 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
     ? argumentsObj.question
     : undefined;
   const questionResult = toolName === "ask_user" ? details?.userQuestion : undefined;
-  const childLiveInfo = childId
-    ? subagentTree?.subagents.find((s) => s.childId === childId)
-    : undefined;
 
   const toolIconKind = resolveToolIconKind(toolName);
 
@@ -525,18 +568,12 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
     ? Math.max(pathArg.lastIndexOf("/"), pathArg.lastIndexOf("\\")) + 1
     : 0;
 
-  const MAX_RENDERED_OUTPUT_CHARS = 50_000;
-  // 折叠状态下跳过 potentially 数 MB 的文本过滤与拼接。
+  // 折叠或渲染差异时不拼接原始日志。结构化的桌面结果仍需解析完整内容。
+  const showDiff = (toolName === "edit" || toolName === "write") && Boolean(details?.hunks?.length);
   const rawResultText = useMemo(() => {
-    if (!expanded) return "";
-    return (
-      liveOutput ||
-      (resultContent || [])
-        .filter((p): p is { type: "text"; text: string } => p.type === "text")
-        .map((p) => p.text)
-        .join("\n")
-    );
-  }, [expanded, liveOutput, resultContent]);
+    if (!expanded || isMergedFile || showDiff) return "";
+    return liveOutput || previewOutput(resultContent, isComputer ? Infinity : MAX_RENDERED_OUTPUT_CHARS);
+  }, [expanded, isMergedFile, showDiff, liveOutput, resultContent, isComputer]);
   // Keep the DOM node bounded; the store already caps live output at 2 MB and the full log is
   // reachable via details.fullOutputPath. Re-rendering multi-MB text every 250 ms is the issue.
   const outputTruncated = rawResultText.length > MAX_RENDERED_OUTPUT_CHARS;
@@ -575,6 +612,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
           aria-description={summaryText}
           onClick={() => {
             markUserLayoutIntent();
+            markCollapseBusy(durations.standard + 32);
             setExpanded((v) => !v);
           }}
           className={`absolute inset-0 rounded-lg cursor-pointer ${pathArg ? "@max-[288px]/tool:bottom-[29px]" : ""}`}
@@ -740,233 +778,227 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
         </div>
       </div>
 
-      {expanded && (
-        <div className={`pragent-tool-detail mb-2 min-w-0 overflow-hidden ${
-          processColumn ? "mt-0" : "mt-1 ml-[22px]"
-        }`}>
-          {questionResult ? (
-            <div className="space-y-2 px-4 py-3 text-sm text-tx-primary">
-              <p className="whitespace-pre-wrap break-words font-medium">{questionTitle}</p>
-              {questionResult.status === "cancelled" ? (
-                <p className="text-tx-secondary">{t("question.cancelled")}</p>
-              ) : (
-                <div className="space-y-1 whitespace-pre-wrap break-words text-tx-secondary">
-                  {(questionResult.optionLabels ?? (questionResult.optionLabel ? [questionResult.optionLabel] : [])).map(
-                    (label, index) => <p key={`${label}-${index}`}>{label}</p>
-                  )}
-                  {questionResult.text && <p>{questionResult.text}</p>}
-                </div>
-              )}
-            </div>
-          ) : toolName === TODO_WRITE_TOOL_NAME && !isError ? (
-            <div className="bg-canvas p-3" data-todo-tool-card="true">
-              {details?.todoList?.todos?.length ? (
-                <TodoChecklist todos={details.todoList.todos} />
-              ) : (
-                <div className="text-[12px] text-tx-muted">
-                  {t(details?.todoList ? "tool.todoListEmpty" : "tool.noOutput")}
-                </div>
-              )}
-            </div>
-          ) : isTimelineTaskTool(toolName) && details?.timeline && !isError ? (
-            <div className="p-2 bg-canvas">
-              <TaskReceiptCard receipt={details.timeline} onOpenTask={openTimelineTask} />
-            </div>
-          ) : toolName === "web_search" && details?.webSearch && !isError ? (
-            <div className="divide-y-[0.5px] divide-bd-subtle bg-canvas text-[12px]">
-              <div className="flex items-center justify-between gap-2 px-4 py-2 text-[11px] text-tx-muted">
-                <span>
-                  {t("tool.webSearch.meta", {
-                    engine: details.webSearch.engine,
-                    count: details.webSearch.results.length,
-                  })}
-                  {details.webSearch.fallbackFrom
-                    ? ` · ${t("settings.webSearchFallbackTag", { from: details.webSearch.fallbackFrom })}`
-                    : ""}
-                </span>
+      <AnimatePresence initial={false}>
+        {expanded && <ToolDetails>
+          <div className={`pragent-tool-detail mb-2 min-w-0 overflow-hidden ${
+            processColumn ? "mt-0" : "mt-1 ml-[22px]"
+          }`}>
+            {questionResult ? (
+              <div className="space-y-2 px-4 py-3 text-sm text-tx-primary">
+                <p className="whitespace-pre-wrap break-words font-medium">{questionTitle}</p>
+                {questionResult.status === "cancelled" ? (
+                  <p className="text-tx-secondary">{t("question.cancelled")}</p>
+                ) : (
+                  <div className="space-y-1 whitespace-pre-wrap break-words text-tx-secondary">
+                    {(questionResult.optionLabels ?? (questionResult.optionLabel ? [questionResult.optionLabel] : [])).map(
+                      (label, index) => <p key={`${label}-${index}`}>{label}</p>
+                    )}
+                    {questionResult.text && <p>{questionResult.text}</p>}
+                  </div>
+                )}
               </div>
-              {details.webSearch.results.length === 0 ? (
-                <div className="px-4 py-3 text-tx-muted">{t("tool.noOutput")}</div>
-              ) : (
-                <div className="divide-y-[0.5px] divide-bd-subtle max-h-[260px] overflow-y-auto">
-                  {details.webSearch.results.map((item, idx) => {
-                    const safeUrl = /^https?:\/\//i.test(item.url) ? item.url : null;
-                    return (
-                      <div key={`${item.url}-${idx}`} className="px-4 py-2.5 space-y-0.5 hover:bg-hover/60">
-                        {safeUrl ? (
+            ) : toolName === TODO_WRITE_TOOL_NAME && !isError ? (
+              <div className="bg-canvas p-3" data-todo-tool-card="true">
+                {details?.todoList?.todos?.length ? (
+                  <TodoChecklist todos={details.todoList.todos} />
+                ) : (
+                  <div className="text-[12px] text-tx-muted">
+                    {t(details?.todoList ? "tool.todoListEmpty" : "tool.noOutput")}
+                  </div>
+                )}
+              </div>
+            ) : isTimelineTaskTool(toolName) && details?.timeline && !isError ? (
+              <div className="p-2 bg-canvas">
+                <TaskReceiptCard receipt={details.timeline} onOpenTask={openTimelineTask} />
+              </div>
+            ) : toolName === "web_search" && details?.webSearch && !isError ? (
+              <div className="divide-y-[0.5px] divide-bd-subtle bg-canvas text-[12px]">
+                <div className="flex items-center justify-between gap-2 px-4 py-2 text-[11px] text-tx-muted">
+                  <span>
+                    {t("tool.webSearch.meta", {
+                      engine: details.webSearch.engine,
+                      count: details.webSearch.results.length,
+                    })}
+                    {details.webSearch.fallbackFrom
+                      ? ` · ${t("settings.webSearchFallbackTag", { from: details.webSearch.fallbackFrom })}`
+                      : ""}
+                  </span>
+                </div>
+                {details.webSearch.results.length === 0 ? (
+                  <div className="px-4 py-3 text-tx-muted">{t("tool.noOutput")}</div>
+                ) : (
+                  <div className="divide-y-[0.5px] divide-bd-subtle max-h-[260px] overflow-y-auto">
+                    {details.webSearch.results.map((item, idx) => {
+                      const safeUrl = /^https?:\/\//i.test(item.url) ? item.url : null;
+                      return (
+                        <div key={`${item.url}-${idx}`} className="px-4 py-2.5 space-y-0.5 hover:bg-hover/60">
+                          {safeUrl ? (
+                            <button
+                              type="button"
+                              onClick={() => void openUrl(safeUrl).catch(() => {})}
+                              className="inline-flex max-w-full items-center gap-1.5 text-left text-[12.5px] font-medium text-accent hover:underline cursor-pointer"
+                            >
+                              <span className="truncate">{item.title}</span>
+                              <ExternalLink className="h-3 w-3 shrink-0" />
+                            </button>
+                          ) : (
+                            <div className="truncate text-[12.5px] font-medium text-tx-primary">
+                              {item.title}
+                            </div>
+                          )}
+                          <div className="truncate font-mono text-[10.5px] text-tx-muted">
+                            {item.url}
+                            {item.publishedAt ? ` · ${item.publishedAt}` : ""}
+                          </div>
+                          {item.snippet && (
+                            <p className="text-[11.5px] leading-relaxed text-tx-secondary line-clamp-2">
+                              {item.snippet}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ) : isMergedFile ? (
+              <div className="divide-y-[0.5px] divide-bd-strong">
+                {mergedFileCalls!.map((fc, idx) => {
+                  const hunks = fc.toolName === "edit" || fc.toolName === "write" ? fc.details?.hunks : undefined;
+                  const fcOutput = hunks?.length ? "" : fc.liveOutput || previewOutput(fc.resultContent);
+                  return (
+                    <div key={fc.toolCallId} className="text-[12px]">
+                      <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-surface text-[12px] text-tx-secondary font-mono">
+                        <span>
+                          #{idx + 1} · {fc.toolName}
+                          {fc.details?.shownLines ? ` (${fc.details.shownLines})` : ""}
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <FlipDiffDigits
+                            added={fc.details?.addedLines}
+                            removed={fc.details?.removedLines}
+                          />
+                          {fc.durationMs !== undefined && (
+                            <span className="tabular-nums">{formatToolDuration(fc.durationMs)}</span>
+                          )}
+                        </div>
+                      </div>
+                      {hunks?.length ? (
+                        <DiffView hunks={hunks} />
+                      ) : fcOutput ? (
+                        <pre tabIndex={0} className="pragent-tool-io px-4 py-2.5 max-h-[180px] overflow-y-auto font-mono leading-relaxed text-tx-secondary whitespace-pre-wrap [overflow-wrap:anywhere]">
+                          {fcOutput.length > MAX_RENDERED_OUTPUT_CHARS
+                            ? `${fcOutput.slice(0, MAX_RENDERED_OUTPUT_CHARS)}\n…`
+                            : fcOutput}
+                        </pre>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : showDiff && details?.hunks ? (
+              <DiffView hunks={details.hunks} />
+            ) : renderOutput(
+              <div className="pragent-tool-io divide-y divide-bd-subtle font-mono text-tx-primary">
+                {!isComputer && (cmdArg || bashJobArg) && (
+                  <div className="pragent-tool-band pragent-tool-command">
+                    <span className="pragent-tool-io-label">IN</span>
+                    <span tabIndex={0} className="pragent-tool-stream whitespace-pre-wrap font-medium">
+                      {cmdArg ?? `job:${bashJobArg}`}
+                    </span>
+                    {cmdArg && (
+                      <div className="pragent-tool-actions">
+                        <Tooltip content={t("tool.copyCommand")}>
                           <button
                             type="button"
-                            onClick={() => void openUrl(safeUrl).catch(() => {})}
-                            className="inline-flex max-w-full items-center gap-1.5 text-left text-[12.5px] font-medium text-accent hover:underline cursor-pointer"
+                            onClick={() => handleCopyField("cmd", cmdArg)}
+                            aria-label={t("tool.copyCommand")}
                           >
-                            <span className="truncate">{item.title}</span>
-                            <ExternalLink className="h-3 w-3 shrink-0" />
+                            {copiedField === "cmd" ? (
+                              <Check className="h-3 w-3 text-success" />
+                            ) : (
+                              <Copy className="h-3 w-3" />
+                            )}
                           </button>
-                        ) : (
-                          <div className="truncate text-[12.5px] font-medium text-tx-primary">
-                            {item.title}
-                          </div>
-                        )}
-                        <div className="truncate font-mono text-[10.5px] text-tx-muted">
-                          {item.url}
-                          {item.publishedAt ? ` · ${item.publishedAt}` : ""}
-                        </div>
-                        {item.snippet && (
-                          <p className="text-[11.5px] leading-relaxed text-tx-secondary line-clamp-2">
-                            {item.snippet}
-                          </p>
-                        )}
+                        </Tooltip>
+                        <Tooltip content={t("tool.runInTerminal")}>
+                          <button
+                            type="button"
+                            onClick={() => handleSendToTerminal(cmdArg)}
+                            aria-label={t("tool.runInTerminal")}
+                          >
+                            <Terminal className="h-3 w-3" />
+                          </button>
+                        </Tooltip>
                       </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          ) : isMergedFile ? (
-            <div className="divide-y-[0.5px] divide-bd-strong">
-              {mergedFileCalls!.map((fc, idx) => {
-                const fcOutput =
-                  fc.liveOutput ||
-                  fc.resultContent
-                    ?.filter((p) => p.type === "text")
-                    .map((p) => p.text)
-                    .join("\n");
-                return (
-                  <div key={fc.toolCallId} className="text-[12px]">
-                    <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-surface text-[12px] text-tx-secondary font-mono">
-                      <span>
-                        #{idx + 1} · {fc.toolName}
-                        {fc.details?.shownLines ? ` (${fc.details.shownLines})` : ""}
-                      </span>
-                      <div className="flex items-center gap-2">
-                        <FlipDiffDigits
-                          added={fc.details?.addedLines}
-                          removed={fc.details?.removedLines}
-                        />
-                        {fc.durationMs !== undefined && (
-                          <span className="tabular-nums">{formatToolDuration(fc.durationMs)}</span>
-                        )}
-                      </div>
-                    </div>
-                    {(fc.toolName === "edit" || fc.toolName === "write") &&
-                    fc.details?.hunks &&
-                    fc.details.hunks.length > 0 ? (
-                      <DiffView hunks={fc.details.hunks} />
-                    ) : fcOutput ? (
-                      <pre tabIndex={0} className="pragent-tool-io px-4 py-2.5 max-h-[180px] overflow-y-auto font-mono leading-relaxed text-tx-secondary whitespace-pre-wrap [overflow-wrap:anywhere]">
-                        {fcOutput.length > MAX_RENDERED_OUTPUT_CHARS
-                          ? `${fcOutput.slice(0, MAX_RENDERED_OUTPUT_CHARS)}\n…`
-                          : fcOutput}
-                      </pre>
-                    ) : null}
+                    )}
                   </div>
-                );
-              })}
-            </div>
-          ) : (toolName === "edit" || toolName === "write") &&
-          details?.hunks &&
-          details.hunks.length > 0 ? (
-            <DiffView hunks={details.hunks} />
-          ) : renderOutput(
-            <div className="pragent-tool-io divide-y divide-bd-subtle font-mono text-tx-primary">
-              {!isComputer && (cmdArg || bashJobArg) && (
-                <div className="pragent-tool-band pragent-tool-command">
-                  <span className="pragent-tool-io-label">IN</span>
-                  <span tabIndex={0} className="pragent-tool-stream whitespace-pre-wrap font-medium">
-                    {cmdArg ?? `job:${bashJobArg}`}
-                  </span>
-                  {cmdArg && (
+                )}
+                {toolName === "exit_plan_mode" && typeof argumentsObj?.plan === "string" && (
+                  <div className="pragent-tool-band">
+                    <span className="pragent-tool-io-label" data-tone="plan">PLAN</span>
+                    <pre tabIndex={0} className="pragent-tool-stream whitespace-pre-wrap">
+                      {argumentsObj.plan}
+                    </pre>
+                  </div>
+                )}
+                <div className="pragent-tool-band">
+                  <span className="pragent-tool-io-label" data-tone={isError && !stopLabel ? "error" : undefined}>OUT</span>
+                  {resultText && (
                     <div className="pragent-tool-actions">
-                      <Tooltip content={t("tool.copyCommand")}>
+                      <Tooltip content={t("tool.quoteOutput")}>
                         <button
                           type="button"
-                          onClick={() => handleCopyField("cmd", cmdArg)}
-                          aria-label={t("tool.copyCommand")}
+                          onClick={() => handleQuoteOutput(resultText)}
+                          aria-label={t("tool.quoteOutput")}
                         >
-                          {copiedField === "cmd" ? (
+                          <MessageSquarePlus className="h-3 w-3" />
+                        </button>
+                      </Tooltip>
+                      <Tooltip content={t("tool.copyOutput")}>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyField("out", resultText)}
+                          aria-label={t("tool.copyOutput")}
+                        >
+                          {copiedField === "out" ? (
                             <Check className="h-3 w-3 text-success" />
                           ) : (
                             <Copy className="h-3 w-3" />
                           )}
                         </button>
                       </Tooltip>
-                      <Tooltip content={t("tool.runInTerminal")}>
+                    </div>
+                  )}
+                  <div tabIndex={0} className="pragent-tool-stream">
+                    <pre className="whitespace-pre-wrap">
+                      {resultText || (isRunning ? t("tool.running") : t("tool.noOutput"))}
+                    </pre>
+                    {outputTruncated && (
+                      <div className="mt-2 pt-1.5 border-t border-bd-subtle text-[12px] leading-[18px] text-tx-secondary">
+                        {t("tool.outputTruncated", { limit: MAX_RENDERED_OUTPUT_CHARS.toLocaleString() })}
+                      </div>
+                    )}
+                    {details?.fullOutputPath && (
+                      <div className="mt-2 pt-1.5 border-t border-bd-subtle text-[12px] leading-[18px] text-tx-secondary">
                         <button
                           type="button"
-                          onClick={() => handleSendToTerminal(cmdArg)}
-                          aria-label={t("tool.runInTerminal")}
+                          onClick={() => handleOpenFullLog(details.fullOutputPath!)}
+                          className="flex max-w-full items-start gap-1 text-left text-accent-ink hover:underline cursor-pointer"
+                          title={details.fullOutputPath}
                         >
-                          <Terminal className="h-3 w-3" />
+                          <ExternalLink className="mt-[3px] size-[12px] shrink-0" />
+                          <span className="min-w-0">{t("tool.openFullLog")}: {details.fullOutputPath}</span>
                         </button>
-                      </Tooltip>
-                    </div>
-                  )}
-                </div>
-              )}
-              {toolName === "exit_plan_mode" && typeof argumentsObj?.plan === "string" && (
-                <div className="pragent-tool-band">
-                  <span className="pragent-tool-io-label" data-tone="plan">PLAN</span>
-                  <pre tabIndex={0} className="pragent-tool-stream whitespace-pre-wrap">
-                    {argumentsObj.plan}
-                  </pre>
-                </div>
-              )}
-              <div className="pragent-tool-band">
-                <span className="pragent-tool-io-label" data-tone={isError && !stopLabel ? "error" : undefined}>OUT</span>
-                {resultText && (
-                  <div className="pragent-tool-actions">
-                    <Tooltip content={t("tool.quoteOutput")}>
-                      <button
-                        type="button"
-                        onClick={() => handleQuoteOutput(resultText)}
-                        aria-label={t("tool.quoteOutput")}
-                      >
-                        <MessageSquarePlus className="h-3 w-3" />
-                      </button>
-                    </Tooltip>
-                    <Tooltip content={t("tool.copyOutput")}>
-                      <button
-                        type="button"
-                        onClick={() => handleCopyField("out", resultText)}
-                        aria-label={t("tool.copyOutput")}
-                      >
-                        {copiedField === "out" ? (
-                          <Check className="h-3 w-3 text-success" />
-                        ) : (
-                          <Copy className="h-3 w-3" />
-                        )}
-                      </button>
-                    </Tooltip>
+                      </div>
+                    )}
                   </div>
-                )}
-                <div tabIndex={0} className="pragent-tool-stream">
-                  <pre className="whitespace-pre-wrap">
-                    {resultText || (isRunning ? t("tool.running") : t("tool.noOutput"))}
-                  </pre>
-                  {outputTruncated && (
-                    <div className="mt-2 pt-1.5 border-t border-bd-subtle text-[12px] leading-[18px] text-tx-secondary">
-                      {t("tool.outputTruncated", { limit: MAX_RENDERED_OUTPUT_CHARS.toLocaleString() })}
-                    </div>
-                  )}
-                  {details?.fullOutputPath && (
-                    <div className="mt-2 pt-1.5 border-t border-bd-subtle text-[12px] leading-[18px] text-tx-secondary">
-                      <button
-                        type="button"
-                        onClick={() => handleOpenFullLog(details.fullOutputPath!)}
-                        className="flex max-w-full items-start gap-1 text-left text-accent-ink hover:underline cursor-pointer"
-                        title={details.fullOutputPath}
-                      >
-                        <ExternalLink className="mt-[3px] size-[12px] shrink-0" />
-                        <span className="min-w-0">{t("tool.openFullLog")}: {details.fullOutputPath}</span>
-                      </button>
-                    </div>
-                  )}
                 </div>
               </div>
-            </div>
-          )}
-        </div>
-      )}
+            )}
+          </div>
+        </ToolDetails>}
+      </AnimatePresence>
     </div>
   );
 });

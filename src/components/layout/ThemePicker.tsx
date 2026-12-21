@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { MenuPortal, MenuSurface } from "@/components/ui/MenuSurface";
 import { Check, Moon, Palette, Sun } from "lucide-react";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { PALETTE_PRESETS, type PalettePreset } from "@/lib/experiencePrefs";
@@ -140,60 +140,62 @@ export function ThemePicker() {
           <Palette className="size-4" strokeWidth={1.5} aria-hidden="true" />
         </button>
       </Tooltip>
-      {position && createPortal(
-        <div
-          ref={panelRef}
-          data-side={position.bottom === undefined ? "below" : "above"}
-          style={position}
-          className="pragent-theme-picker pragent-animate-popover fixed z-[55] flex flex-col overflow-hidden rounded-[var(--ui-radius-popover)] border border-bd-strong bg-elevated text-tx-primary dsw-shadow-popover"
-        >
-          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-bd-divider px-3.5 py-2.5">
-            <h2 id={titleId} className="text-sm leading-5 font-semibold">{title}</h2>
-            <span id={previewModeId} className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-bd-subtle bg-surface px-2 py-0.5 text-xs text-tx-secondary">
-              <ModeIcon className="size-3" strokeWidth={1.6} aria-hidden="true" />
-              {t("settings.theme.preview", { mode: t(`settings.theme.${theme}`) })}
-            </span>
-          </div>
-          <div
-            id={menuId}
-            role="menu"
-            aria-labelledby={titleId}
-            aria-describedby={previewModeId}
-            onKeyDown={(event) => handleMenuKeyDown(event, triggerRef.current!, close)}
-            className="min-h-0 space-y-0.5 overflow-y-auto overscroll-contain px-1.5 py-1.5"
+      <MenuPortal>
+        {position && (
+          <MenuSurface
+            above={position.bottom !== undefined}
+            ref={panelRef}
+            data-side={position.bottom === undefined ? "below" : "above"}
+            style={position}
+            className="pragent-theme-picker fixed z-[55] flex flex-col overflow-hidden rounded-[var(--ui-radius-popover)] border border-bd-strong bg-elevated text-tx-primary dsw-shadow-popover"
           >
-            {PALETTE_PRESETS.map((preset) => (
-              <button
-                key={preset}
-                type="button"
-                role="menuitemradio"
-                aria-checked={current === preset}
-                aria-labelledby={`${menuId}-${preset}-name`}
-                aria-describedby={`${menuId}-${preset}-detail`}
-                tabIndex={-1}
-                onClick={() => {
-                  close();
-                  triggerRef.current?.focus({ preventScroll: true });
-                  if (preset !== current) setExperiencePrefs({ palettePreset: preset });
-                }}
-                className="flex min-h-16 w-full cursor-pointer items-center gap-3 rounded-[var(--ui-radius-pill)] border border-transparent p-1.5 text-left transition-colors hover:bg-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-ink aria-checked:border-accent-border aria-checked:bg-accent-subtle"
-              >
-                <ThemePreview preset={preset} theme={theme} />
-                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <span id={`${menuId}-${preset}-name`} className="text-[13px] leading-[18px] font-semibold">{t(`settings.experience.preset.${preset}`)}</span>
-                  <span id={`${menuId}-${preset}-detail`} className="text-xs leading-4 text-tx-secondary">{t(`settings.experience.preset.${preset}.detail`)}</span>
-                </span>
-                {current === preset && (
-                  <span className="mr-1 grid size-5 shrink-0 place-items-center rounded-full bg-accent-subtle text-accent-ink" aria-hidden="true">
-                    <Check className="size-3.5" strokeWidth={2.2} />
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-bd-divider px-3.5 py-2.5">
+              <h2 id={titleId} className="text-sm leading-5 font-semibold">{title}</h2>
+              <span id={previewModeId} className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-bd-subtle bg-surface px-2 py-0.5 text-xs text-tx-secondary">
+                <ModeIcon className="size-3" strokeWidth={1.6} aria-hidden="true" />
+                {t("settings.theme.preview", { mode: t(`settings.theme.${theme}`) })}
+              </span>
+            </div>
+            <div
+              id={menuId}
+              role="menu"
+              aria-labelledby={titleId}
+              aria-describedby={previewModeId}
+              onKeyDown={(event) => handleMenuKeyDown(event, triggerRef.current!, close)}
+              className="min-h-0 space-y-0.5 overflow-y-auto overscroll-contain px-1.5 py-1.5"
+            >
+              {PALETTE_PRESETS.map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={current === preset}
+                  aria-labelledby={`${menuId}-${preset}-name`}
+                  aria-describedby={`${menuId}-${preset}-detail`}
+                  tabIndex={-1}
+                  onClick={() => {
+                    close();
+                    triggerRef.current?.focus({ preventScroll: true });
+                    if (preset !== current) setExperiencePrefs({ palettePreset: preset });
+                  }}
+                  className="flex min-h-16 w-full cursor-pointer items-center gap-3 rounded-[var(--ui-radius-pill)] border border-transparent p-1.5 text-left transition-colors hover:bg-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-ink aria-checked:border-accent-border aria-checked:bg-accent-subtle"
+                >
+                  <ThemePreview preset={preset} theme={theme} />
+                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span id={`${menuId}-${preset}-name`} className="text-[13px] leading-[18px] font-semibold">{t(`settings.experience.preset.${preset}`)}</span>
+                    <span id={`${menuId}-${preset}-detail`} className="text-xs leading-4 text-tx-secondary">{t(`settings.experience.preset.${preset}.detail`)}</span>
                   </span>
-                )}
-              </button>
-            ))}
-          </div>
-        </div>,
-        document.body
-      )}
+                  {current === preset && (
+                    <span className="mr-1 grid size-5 shrink-0 place-items-center rounded-full bg-accent-subtle text-accent-ink" aria-hidden="true">
+                      <Check className="size-3.5" strokeWidth={2.2} />
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
+          </MenuSurface>
+        )}
+      </MenuPortal>
     </>
   );
 }

@@ -1,3 +1,4 @@
+import { openSharedImage } from "@/lib/viewTransition";
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { ImageOff } from "lucide-react";
 import { ImagePreviewModal, type PreviewImageItem } from "@/components/ui/ImagePreviewModal";
@@ -96,8 +97,10 @@ export function ChatImage({ source, alt, title, thumbnail, onOpen }: ChatImagePr
       onClick={(event) => {
         event.preventDefault();
         event.stopPropagation();
-        if (onOpen) onOpen();
-        else openPreview?.({ src, name: alt });
+        openSharedImage(event.currentTarget, () => {
+          if (onOpen) onOpen();
+          else openPreview?.({ src, name: alt });
+        });
       }}
       onContextMenu={copyImageOnContextMenu}
     >

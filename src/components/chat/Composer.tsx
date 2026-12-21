@@ -1,3 +1,4 @@
+import { openSharedImage } from "@/lib/viewTransition";
 import React, { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
@@ -616,7 +617,7 @@ export const Composer: React.FC<ComposerProps> = ({
               type="button"
               onClick={(event) => {
                 event.stopPropagation();
-                setPreviewGallery({ images, index: idx });
+                openSharedImage(event.currentTarget, () => setPreviewGallery({ images, index: idx }));
               }}
               aria-label={t("composer.previewImage")}
               className={`pragent-attachment-preview flex cursor-zoom-in flex-col overflow-hidden ${isInline ? "w-[88px]" : "w-[76px]"}`}

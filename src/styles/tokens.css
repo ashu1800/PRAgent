@@ -26,35 +26,39 @@
   /* Main content / workbench panels floating on the app backdrop. */
   --ui-radius-canvas: 12px;
 
-  --ui-dur-fast: 60ms;
+  /* 与 lib/motionTokens.ts 的毫秒值同步。 */
+  --ui-dur-fast: 80ms;
   --ui-dur-snap: 120ms;
-  --ui-dur-base: 200ms;
-  --ui-dur-slow: 450ms;
+  --ui-dur-base: 180ms;
+  --ui-dur-layout: 240ms;
+  --ui-dur-panel: 300ms;
+  --ui-dur-page: 360ms;
+  --ui-dur-slow: var(--ui-dur-page);
   --ui-ease-out: cubic-bezier(0.165, 0.84, 0.44, 1);
   --ui-ease-snap: cubic-bezier(0.32, 0.72, 0, 1);
   --ui-ease-overshoot: cubic-bezier(0.34, 1.3, 0.64, 1);
 
   /* dsh-claude-style motion tokens (D9) */
-  --dsh-claude-duration-instant: 80ms;
-  --dsh-claude-duration-feedback: 120ms;
-  --dsh-claude-duration-reveal: 120ms;
-  --dsh-claude-duration-stream-fade: 240ms;
-  --dsh-claude-duration-enter: 320ms;
-  --dsh-claude-duration-surface: 150ms;
-  --dsh-claude-duration-exit: 120ms;
-  --dsh-claude-duration-hint-delay: 80ms;
+  --dsh-claude-duration-instant: var(--ui-dur-fast);
+  --dsh-claude-duration-feedback: var(--ui-dur-snap);
+  --dsh-claude-duration-reveal: var(--ui-dur-snap);
+  --dsh-claude-duration-stream-fade: var(--ui-dur-layout);
+  --dsh-claude-duration-enter: var(--ui-dur-panel);
+  --dsh-claude-duration-surface: var(--ui-dur-base);
+  --dsh-claude-duration-exit: var(--ui-dur-snap);
+  --dsh-claude-duration-hint-delay: var(--ui-dur-fast);
   --dsh-claude-duration-hint-exit: 50ms;
-  --dsh-claude-duration-open: 250ms;
-  --dsh-claude-duration-swap: 150ms;
+  --dsh-claude-duration-open: var(--ui-dur-layout);
+  --dsh-claude-duration-swap: var(--ui-dur-base);
   --dsh-claude-duration-swap-gap: 50ms;
   --dsh-claude-duration-roll: 160ms;
-  --dsh-claude-duration-move: 200ms;
+  --dsh-claude-duration-move: var(--ui-dur-base);
   --dsh-claude-duration-count: 220ms;
-  --dsh-claude-duration-slide: 240ms;
-  --dsh-claude-duration-fade: 300ms;
+  --dsh-claude-duration-slide: var(--ui-dur-layout);
+  --dsh-claude-duration-fade: var(--ui-dur-panel);
   --dsh-claude-duration-bounce: 350ms;
-  --dsh-claude-duration-tab-underline: 280ms;
-  --dsh-claude-duration-flight: 400ms;
+  --dsh-claude-duration-tab-underline: var(--ui-dur-layout);
+  --dsh-claude-duration-flight: var(--ui-dur-page);
   --dsh-claude-duration-step: 500ms;
   --dsh-claude-duration-pop: 500ms;
   --dsh-claude-duration-rise: 500ms;

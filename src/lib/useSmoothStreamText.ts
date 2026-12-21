@@ -1,8 +1,11 @@
 import { useLayoutEffect, useRef, useState } from "react";
+import { useReducedEffects } from "./useMotionEnabled";
 import { advanceSmoothCursor, snapSurrogateBoundary } from "./streamSmoothing";
 
 /** Pace only live text. Completed messages always show the full source immediately. */
-export function useSmoothStreamText(target: string, active: boolean, paceBursts: boolean, initialChars = 4): string {
+export function useSmoothStreamText(target: string, streaming: boolean, paceBursts: boolean, initialChars = 4): string {
+  const reduced = useReducedEffects();
+  const active = streaming && !reduced;
   const [displayedLen, setDisplayedLen] = useState(() =>
     active ? snapSurrogateBoundary(target, initialChars) : target.length
   );

@@ -2,6 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import "./styles/global.css";
 import App from "./App";
+import { MotionProvider } from "@/components/ui/MotionProvider";
 import { TrayMenuWindow } from "@/components/tray/TrayMenuWindow";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 
@@ -19,7 +20,7 @@ async function bootstrap() {
   ReactDOM.createRoot(document.getElementById("root")!).render(
     <React.StrictMode>
       <ErrorBoundary>
-        {isTrayMenu ? <TrayMenuWindow /> : <App />}
+        {isTrayMenu ? <TrayMenuWindow /> : <MotionProvider><App /></MotionProvider>}
       </ErrorBoundary>
     </React.StrictMode>
   );

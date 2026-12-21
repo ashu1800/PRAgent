@@ -1,0 +1,26 @@
+/* 设置导航：选中底片由 Motion 共享布局元素负责，按钮自身不再重复绘制高亮。 */
+.pragent-settings-nav-item {
+  position: relative;
+  isolation: isolate;
+}
+
+.pragent-settings-nav-indicator {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: var(--pragent-finish) var(--ui-bg-elevated);
+  box-shadow: inset 2.5px 0 0 var(--pragent-prism-core), 0 1px 3px rgb(0 0 0 / 5%);
+}
+
+.pragent-settings-nav-item[data-active="true"][data-nav-indicator="true"],
+.pragent-settings-nav-item[data-active="true"][data-nav-indicator="true"]:hover {
+  background: transparent;
+  box-shadow: none;
+}
+
+.pragent-settings-nav-item[data-nav-indicator="true"] > :not(.pragent-settings-nav-indicator) {
+  position: relative;
+  z-index: 1;
+}

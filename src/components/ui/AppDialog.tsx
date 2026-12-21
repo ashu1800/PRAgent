@@ -2,8 +2,10 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import { AlertTriangle, X } from "lucide-react";
 import { create } from "zustand";
 import { useI18n } from "@/lib/i18n";
-import { isMotionReduced } from "@/lib/motion";
 import { useFocusTrap } from "@/lib/useFocusTrap";
+import * as m from "motion/react-m";
+import { useMotionEnabled } from "@/lib/useMotionEnabled";
+import { exitTransition, modalVariants, shadeTransition, springs } from "@/lib/motionTokens";
 
 type DialogRequest =
   | {
@@ -53,6 +55,19 @@ const useAppDialogStore = create<AppDialogState>((set) => ({
 }));
 
 let nextDialogId = 1;
+
+const DIALOG_BACKDROP_VARIANTS = {
+  hidden: { backgroundColor: "rgba(0, 0, 0, 0)" },
+  enter: { backgroundColor: "rgba(0, 0, 0, 0.35)" },
+  compact: { backgroundColor: "rgba(0, 0, 0, 0)" },
+  exit: { backgroundColor: "rgba(0, 0, 0, 0)" },
+};
+
+const DIALOG_POPOVER_VARIANTS = {
+  hidden: { y: 5, scale: 0.96 },
+  enter: { opacity: 1, y: 0, scale: 1 },
+  exit: { opacity: 0, y: 4, scale: 0.97 },
+};
 
 // 让确认按钮而非卡片中心对齐触发点，用布局尺寸避开入场动画的影响。
 function positionConfirm(card: HTMLElement, confirm: HTMLButtonElement, anchor: DOMRect) {
@@ -128,7 +143,8 @@ export function appAlert(options: {
 export const AppDialogHost: React.FC = () => {
   const pending = useAppDialogStore((s) => s.queue[0] ?? null);
   const [leaving, setLeaving] = useState<DialogRequest | null>(null);
-  const active = pending ?? leaving;
+  const motionEnabled = useMotionEnabled();
+  const active = pending ?? (motionEnabled ? leaving : null);
   const shift = useAppDialogStore((s) => s.shift);
   const { t } = useI18n();
   const [draft, setDraft] = useState("");
@@ -139,7 +155,6 @@ export const AppDialogHost: React.FC = () => {
   const cancelBtnRef = useRef<HTMLButtonElement>(null);
   const settledIdRef = useRef<number | null>(null);
   const overlayPressRef = useRef(false);
-  const overlayRef = useRef<HTMLDivElement>(null);
   const anchor = active?.kind === "confirm" ? active.anchorRect : undefined;
   const destructive = active?.kind === "confirm" && active.destructive;
 
@@ -165,27 +180,26 @@ export const AppDialogHost: React.FC = () => {
   }, [active, anchor, dialogRef]);
 
   // 只保留不可交互的退场画面。业务、焦点和后续请求都不等待动画。
-  useLayoutEffect(() => {
+  useEffect(() => {
     if (!leaving) return;
-    if (pending) {
-      setLeaving(null);
-      return;
-    }
-    const fade = overlayRef.current!.animate({ opacity: 0 }, { duration: 120, easing: "ease-in", fill: "forwards" });
-    fade.onfinish = () => setLeaving(null);
-    return () => fade.cancel();
-  }, [leaving, pending]);
+    if (pending || !motionEnabled) setLeaving(null);
+  }, [leaving, pending, motionEnabled]);
+
+  const finishExit = useCallback(() => {
+    if (useAppDialogStore.getState().queue.length > 0) return;
+    setLeaving((current) => (current ? null : current));
+  }, []);
 
   const settle = useCallback((accepted: boolean) => {
     if (!pending || settledIdRef.current === pending.id) return;
     if (accepted && pending.kind === "prompt" && pending.required && !draft.trim()) return;
     settledIdRef.current = pending.id;
-    if (!isMotionReduced() && useAppDialogStore.getState().queue.length === 1) setLeaving(pending);
+    if (motionEnabled && useAppDialogStore.getState().queue.length === 1) setLeaving(pending);
     shift();
     if (pending.kind === "confirm") pending.resolve(accepted);
     else if (pending.kind === "prompt") pending.resolve(accepted ? draft : null);
     else pending.resolve();
-  }, [pending, draft, shift]);
+  }, [pending, draft, shift, motionEnabled]);
   const dismiss = () => settle(false);
   const accept = () => settle(true);
 
@@ -235,14 +249,17 @@ export const AppDialogHost: React.FC = () => {
     </button>
   );
   return (
-    <div
-      ref={overlayRef}
+    <m.div
       inert={!pending}
       aria-hidden={!pending || undefined}
+      initial={compact ? false : motionEnabled ? "hidden" : false}
+      animate={compact ? "compact" : motionEnabled ? (pending ? "enter" : "exit") : "enter"}
+      variants={DIALOG_BACKDROP_VARIANTS}
+      transition={pending ? shadeTransition : exitTransition}
       className={`fixed inset-0 z-[110] ${
         compact
           ? ""
-          : "pragent-animate-backdrop flex items-center justify-center bg-black/35 p-4 backdrop-blur-[2px]"
+          : "flex items-center justify-center bg-black/35 p-4 backdrop-blur-[2px]"
       }`}
       onMouseDown={(e) => {
         overlayPressRef.current = e.target === e.currentTarget;
@@ -255,7 +272,7 @@ export const AppDialogHost: React.FC = () => {
         }
       }}
     >
-      <div
+      <m.div
         ref={dialogRef}
         role={active.kind === "prompt" ? "dialog" : "alertdialog"}
         aria-modal={pending ? true : undefined}
@@ -264,7 +281,20 @@ export const AppDialogHost: React.FC = () => {
         onClick={(e) => e.stopPropagation()}
         data-compact={compact || undefined}
         data-destructive={destructive || undefined}
-        className={`pragent-dialog-card dsw-shadow-popover ${compact ? "pragent-animate-popover" : "pragent-animate-modal"}`}
+        initial={motionEnabled ? "hidden" : false}
+        animate={motionEnabled ? (pending ? "enter" : "exit") : "enter"}
+        variants={compact ? DIALOG_POPOVER_VARIANTS : modalVariants}
+        transition={
+          pending
+            ? compact
+              ? springs.snappy
+              : springs.natural
+            : exitTransition
+        }
+        onAnimationComplete={(definition) => {
+          if (definition === "exit") finishExit();
+        }}
+        className="pragent-dialog-card dsw-shadow-popover"
       >
         <div className="pragent-dialog-header">
           <h2 id="app-dialog-title" className="flex min-w-0 items-center gap-2 font-semibold text-tx-primary">
@@ -327,7 +357,7 @@ export const AppDialogHost: React.FC = () => {
           </button>
           {compact && cancelButton}
         </div>
-      </div>
-    </div>
+      </m.div>
+    </m.div>
   );
 };

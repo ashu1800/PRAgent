@@ -7,7 +7,7 @@ import "@xterm/xterm/css/xterm.css";
 import { api } from "@/lib/tauri";
 import { useI18n } from "@/lib/i18n";
 import { useAppStore } from "@/stores/useAppStore";
-import { readXtermThemeFromCss } from "@/lib/xtermTheme";
+import { readXtermThemeFromCss, watchXtermTheme } from "@/lib/xtermTheme";
 
 function readRemoteXtermTheme() {
   return readXtermThemeFromCss();
@@ -20,8 +20,6 @@ export default function RemoteTerminal({ connectionId, mode }: { connectionId: s
   const fitRef = useRef<FitAddon | null>(null);
   const ptyIdRef = useRef<string | undefined>(undefined);
   const exitedRef = useRef(false);
-  const resolvedTheme = useAppStore((s) => s.resolvedTheme);
-  const palettePreset = useAppStore((s) => s.experience.palettePreset);
   const preferLocalAnthropicFonts = useAppStore((s) => s.preferLocalAnthropicFonts);
   const fontFamilyMono = useAppStore((s) => s.fontFamilyMono);
   const [status, setStatus] = useState<"connecting" | "online" | "closed">("connecting");
@@ -107,11 +105,9 @@ export default function RemoteTerminal({ connectionId, mode }: { connectionId: s
     };
   }, [connectionId]);
 
-  useEffect(() => {
-    if (termRef.current) {
-      termRef.current.options.theme = readRemoteXtermTheme();
-    }
-  }, [resolvedTheme, palettePreset]);
+  useEffect(() => watchXtermTheme(() => {
+    if (termRef.current) termRef.current.options.theme = readRemoteXtermTheme();
+  }), []);
 
   useEffect(() => {
     const el = host.current;

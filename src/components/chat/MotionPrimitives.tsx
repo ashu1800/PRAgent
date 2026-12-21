@@ -1,4 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
+import { durations } from "@/lib/motionTokens";
+import { useValueSwap } from "@/lib/useValueSwap";
 
 /**
  * Rolling counter / summary text that slides changed digit characters vertically
@@ -8,31 +10,14 @@ export const RollingSummaryText: React.FC<{
   text: string;
   className?: string;
 }> = ({ text, className = "" }) => {
-  const prevTextRef = useRef(text);
-  const [animState, setAnimState] = useState<{
-    prev: string;
-    curr: string;
-    gen: number;
-  }>({ prev: text, curr: text, gen: 0 });
-
-  useEffect(() => {
-    if (text === prevTextRef.current) return;
-    const prev = prevTextRef.current;
-    prevTextRef.current = text;
-    setAnimState((s) => ({ prev, curr: text, gen: s.gen + 1 }));
-    const timer = window.setTimeout(() => {
-      setAnimState((s) => (s.curr === text ? { prev: text, curr: text, gen: s.gen } : s));
-    }, 200);
-    return () => window.clearTimeout(timer);
-  }, [text]);
-
-  if (animState.prev === animState.curr) {
+  const { previous, gen } = useValueSwap(text, durations.standard);
+  if (previous === null) {
     return <span className={`whitespace-nowrap ${className}`}>{text}</span>;
   }
 
   // Diff common prefix and common suffix so digits roll cleanly without shifting surrounding words.
-  const a = animState.prev;
-  const b = animState.curr;
+  const a = previous;
+  const b = text;
   let prefix = 0;
   const minLen = Math.min(a.length, b.length);
   while (prefix < minLen && a[prefix] === b[prefix]) {
@@ -60,7 +45,7 @@ export const RollingSummaryText: React.FC<{
     <span className={`whitespace-nowrap ${className}`}>
       {head}
       <span
-        key={animState.gen}
+        key={gen}
         className="relative inline-flex items-baseline overflow-hidden align-baseline"
       >
         {oldMid ? (
@@ -87,21 +72,8 @@ export const FlipNumber: React.FC<{
   className?: string;
 }> = ({ prefix, value, className = "" }) => {
   const formatted = `${prefix}${value}`;
-  const prevRef = useRef(formatted);
-  const [prevFormatted, setPrevFormatted] = useState(formatted);
-  const [gen, setGen] = useState(0);
-
-  useEffect(() => {
-    if (formatted === prevRef.current) return;
-    setPrevFormatted(prevRef.current);
-    prevRef.current = formatted;
-    setGen((g) => g + 1);
-    const timer = window.setTimeout(() => {
-      setPrevFormatted(formatted);
-    }, 200);
-    return () => window.clearTimeout(timer);
-  }, [formatted]);
-
+  const { previous, gen } = useValueSwap(formatted, durations.standard);
+  const prevFormatted = previous ?? formatted;
   const chars = formatted.split("");
   const prevChars = prevFormatted.split("");
   const offset = chars.length - prevChars.length;
@@ -150,43 +122,27 @@ export const FlipDiffDigits: React.FC<{
 };
 
 /**
- * Soft blur + nudge vertical swap for changing verb/status labels (`150ms`).
+ * Soft blur + nudge vertical swap for changing verb/status labels.
  */
 export const SwappingText: React.FC<{
   text: string;
   className?: string;
 }> = ({ text, className = "" }) => {
-  const prevRef = useRef(text);
-  const [transition, setTransition] = useState<{ oldText: string | null; gen: number }>({
-    oldText: null,
-    gen: 0,
-  });
-
-  useEffect(() => {
-    if (text === prevRef.current) return;
-    const oldText = prevRef.current;
-    prevRef.current = text;
-    setTransition((s) => ({ oldText, gen: s.gen + 1 }));
-    const timer = window.setTimeout(() => {
-      setTransition((s) => ({ ...s, oldText: null }));
-    }, 180);
-    return () => window.clearTimeout(timer);
-  }, [text]);
-
+  const { previous, gen } = useValueSwap(text, durations.standard);
   return (
     <span className={`relative inline-flex items-center ${className}`}>
-      {transition.oldText !== null && (
+      {previous !== null && (
         <span
-          key={`out-${transition.gen}`}
+          key={`out-${gen}`}
           aria-hidden="true"
           className="dsh-swap-out pointer-events-none absolute inset-0 inline-flex items-center whitespace-nowrap"
         >
-          {transition.oldText}
+          {previous}
         </span>
       )}
       <span
-        key={`in-${transition.gen}`}
-        className={transition.gen > 0 ? "dsh-swap-in inline-flex items-center" : "inline-flex items-center"}
+        key={`in-${gen}`}
+        className={gen > 0 ? "dsh-swap-in inline-flex items-center" : "inline-flex items-center"}
       >
         {text}
       </span>

@@ -355,6 +355,50 @@ test("long streaming Markdown preserves the first paragraph and flushes a thrott
   await expect(final).toContainText("临时结尾😀");
 });
 
+test("streamed Markdown row patches preserve the reading position, committed DOM and final text", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+  const stream = await startFastStream(page);
+  const live = page.locator("[data-stream-answer] .prose-dsh");
+  const rows = live.locator("tbody tr");
+  const push = (delta: string) => stream.evaluate((emit, delta) => {
+    emit({ type: "textDelta", contentIndex: 0, delta });
+  }, delta);
+  const metrics = await page.evaluateHandle(async () => {
+    const { observeContentPerformance } = await import("/src/lib/content/performance.ts");
+    const samples: Record<string, number[]> = {};
+    const stop = observeContentPerformance((phase: string, time: number) => (samples[phase] ??= []).push(time));
+    return { samples, stop };
+  });
+  await push("| 序号 | 内容 |\n| --- | --- |\n" + Array.from({ length: 90 }, (_, i) => `| ${i} | 第 ${i} 行 |\n`).join(""));
+  await expect(rows).toHaveCount(90);
+  await expect(rows.last()).toContainText("第 89 行");
+  const first = await rows.first().elementHandle();
+  await expect.poll(() => distanceFromBottom(page)).toBeLessThan(4);
+  await rows.nth(85).hover();
+  await page.mouse.wheel(0, -900);
+  await expect.poll(() => distanceFromBottom(page)).toBeGreaterThan(600);
+  const before = await scrollMetrics(page);
+  await push("| 90 | 后续");
+  await expect(rows.last()).toContainText("后续");
+  await push("内容 |\n| 91 | 已完成 |\n");
+  await expect(rows).toHaveCount(92);
+  await expect(rows.last()).toContainText("已完成");
+  expect(await first.evaluate((row) => row.isConnected)).toBe(true);
+  expect(Math.abs((await scrollMetrics(page)).scrollTop - before.scrollTop)).toBeLessThanOrEqual(3);
+  const data = await metrics.evaluate(({ samples, stop }) => { stop(); return samples; });
+  await test.info().attach("content-timing", { body: JSON.stringify(data), contentType: "application/json" });
+  expect(data.patch?.length ?? 0).toBeGreaterThan(0);
+  expect(data.fallback).toBeUndefined();
+  await stream.evaluate((emit) => {
+    emit({ type: "textDelta", contentIndex: 0, delta: "\n最后一包😀" });
+    emit({ type: "messageEnd", entryId: "fast-reply", stopReason: "stop", api: "anthropic-messages", provider: "mock", modelId: "mock" });
+  });
+  const final = page.locator("[data-turn-id]").last().locator(".prose-dsh");
+  await expect(final.locator("tbody tr")).toHaveCount(92);
+  await expect(final.locator("tbody tr").nth(90)).toContainText("后续内容");
+  await expect(final.locator("p")).toHaveText("最后一包😀");
+});
+
 test("aurora follows fast Markdown while thinking collapses and preserves settled blocks", async ({ page }) => {
   await open(page, "scenario=long&theme=light");
   const stream = await startFastStream(page);
@@ -713,6 +757,32 @@ test.describe("tool and code reading", () => {
     await diff.getByRole("button", { name: "展开全部" }).click();
     await expect(rows).toHaveCount(805);
     await expect(rows.last()).toContainText("// 804");
+  });
+
+  test("tool details limit large logs, reverse on Enter and open Windows workspace paths", async ({ page }) => {
+    await page.evaluate(async () => {
+      const { useSessionStore } = await import("/src/stores/useSessionStore.ts");
+      const current = structuredClone(useSessionStore.getState().current);
+      const result = current.linearEntries.find((entry) => entry.id === "r3").message;
+      result.details.fullOutputPath = "e:\\DEMO\\pragent-sample\\src\\lib\\format.ts";
+      result.content = [{ type: "text", text: "日志开头" }, { type: "text", text: "x".repeat(100_000) }];
+      useSessionStore.setState({ current });
+    });
+    const turn = page.locator("[data-turn-id]").last();
+    await turn.locator(".pragent-task-toggle").click();
+    await turn.getByRole("button", { name: /已编辑，/ }).click();
+    const toggle = turn.getByRole("button", { name: "命令", exact: true });
+    const output = turn.locator(".pragent-tool-stream pre").filter({ hasText: "日志开头" });
+    await expect(output).toHaveCount(0);
+    await toggle.press("Enter");
+    await expect(output).toBeVisible();
+    expect(await output.evaluate((node) => node.textContent?.length)).toBe(50_000);
+    await toggle.press("Enter");
+    await expect(toggle).toBeFocused();
+    await toggle.press("Enter");
+    await expect(output).toHaveCount(1);
+    await turn.getByRole("button", { name: /打开完整日志/ }).click();
+    await expect(page.getByTestId("files-preview-pane")).toContainText("formatDuration");
   });
 });
 
@@ -1702,6 +1772,7 @@ test("session archive confirmation keeps its primary action near the trigger", a
   await archive.click();
   await confirm.click();
   await expect(row).toHaveCount(0);
+  await expect(sidebar.locator("[data-session-row] button:focus")).toHaveCount(1);
 });
 
 test("session card actions hide after mouse leaves and remain keyboard accessible", async ({ page }) => {
@@ -3340,8 +3411,23 @@ test("reasoning slider keeps the snapped tier while a single save is pending", a
 
   await save.waitForCapture();
   await expect(slider).toHaveAttribute("aria-valuetext", "High");
-  const snapped = (await thumb.boundingBox())!;
-  expect(Math.abs(snapped.x + snapped.width / 2 - stopX)).toBeLessThanOrEqual(1);
+  // 提交值必须立即锁定。松手后允许滑块从指针位置吸附，但不能回弹到旧档位或等保存完成。
+  const offsets = await thumb.evaluate(async (el) => {
+    const stop = el.closest(".pragent-effort-rail")!.querySelectorAll(".pragent-effort-stop")[Number(
+      el.parentElement!.querySelector('[role="slider"]')!.getAttribute("aria-valuenow")
+    )];
+    const positions: number[] = [];
+    const start = performance.now();
+    do {
+      const target = stop.getBoundingClientRect();
+      const box = el.getBoundingClientRect();
+      positions.push(target.x + target.width / 2 - (box.x + box.width / 2));
+      await new Promise(requestAnimationFrame);
+    } while (performance.now() - start < 400);
+    return positions;
+  });
+  expect(Math.max(...offsets.map(Math.abs))).toBeLessThanOrEqual(11);
+  expect(Math.abs(offsets.at(-1)!)).toBeLessThanOrEqual(1);
   await expect(trigger).toContainText("High");
   await save.release();
   await expect(slider).toHaveAttribute("aria-valuetext", "High");
@@ -4001,4 +4087,55 @@ test("open in app shows a hover submenu of installed IDEs and launches the selec
   expect(callsAfter).toContain("workspace_open_in_ide");
   expect(callsAfter).not.toContain("workspace_open_dir");
   await expect(page.locator('[role="menu"]:visible')).toHaveCount(0);
+});
+
+test("live reveal clears on reduced motion and only highlights newly arrived text on resume", async ({ page }) => {
+  await open(page, "scenario=session");
+  const stream = await startFastStream(page);
+  const live = page.locator("[data-stream-answer] .prose-dsh").last();
+  const push = (delta: string) => stream.evaluate((emit, delta) => {
+    emit({ type: "textDelta", contentIndex: 0, delta });
+  }, delta);
+  const motion = (mode: "reduced" | "system") => page.evaluate(async (mode) => {
+    const { useAppStore } = await import("/src/stores/useAppStore.ts");
+    useAppStore.getState().setMotionMode(mode);
+  }, mode);
+  const highlighted = () => page.evaluate(() => Array.from(CSS.highlights.keys()).some((name) => name.startsWith("dsh-reveal-")));
+  await push("原有段落");
+  await expect(live).toHaveText("原有段落");
+  await push("逐步显示".repeat(24));
+  await expect.poll(highlighted, { intervals: [16, 32, 50] }).toBe(true);
+  await motion("reduced");
+  await expect.poll(highlighted).toBe(false);
+  await push("即时显示😀");
+  await expect(live).toContainText("即时显示😀");
+  await motion("system");
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  expect(await highlighted()).toBe(false);
+  await push("仅新文字");
+  await expect.poll(highlighted, { intervals: [16, 32, 50] }).toBe(true);
+  await stream.evaluate((emit) => {
+    emit({ type: "messageEnd", entryId: "fast-reply", stopReason: "stop", api: "anthropic-messages", provider: "mock", modelId: "mock" });
+  });
+  await expect(page.locator("[data-turn-id]").last()).toContainText("即时显示😀仅新文字");
+  await expect.poll(highlighted).toBe(false);
+});
+
+test("settling a long streamed code fence keeps its DOM while the next paragraph starts", async ({ page }) => {
+  // 一包补完代码、闭合围栏并开始新段落，不能在最终解析回包前拆掉已显示的代码块。
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await open(page, "scenario=session&theme=dark");
+  const stream = await startFastStream(page);
+  const push = (delta: string) => stream.evaluate((emit, delta) => {
+    emit({ type: "textDelta", contentIndex: 0, delta });
+  }, delta);
+  const live = page.locator("[data-stream-answer] .prose-dsh");
+  const code = live.locator(".md-code-block");
+  await push("```ts\n" + "const example = 123;\n".repeat(220) + "// 末行");
+  await expect(code).toContainText("末行");
+  const original = await code.elementHandle();
+  await push("补齐\n```\n\n下一段");
+  await expect(live.locator("p")).toHaveText("下一段");
+  await expect(code.locator(".shiki")).toContainText("末行补齐");
+  expect(await original.evaluate((node) => node.isConnected)).toBe(true);
 });

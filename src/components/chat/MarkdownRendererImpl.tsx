@@ -1,8 +1,11 @@
 import React, { memo, useEffect, useMemo, useRef, useState } from "react";
-import ReactMarkdown, { defaultUrlTransform, type Components, type UrlTransform } from "react-markdown";
-import remarkGfm from "remark-gfm";
-import remarkMath from "remark-math";
-import rehypeKatex from "rehype-katex";
+import type { Components } from "react-markdown";
+import type { Element as HastElement, Root } from "hast";
+import { createMarkdownDocument, shouldParseInWorker, type MarkdownSnapshot } from "@/lib/content/document";
+import { MATH_HINT_RE, parseMarkdown } from "@/lib/content/markdown";
+import { measureContent } from "@/lib/content/performance";
+import { inlineImage, renderMarkdownNode } from "@/lib/content/render";
+import { trackContentPriority } from "@/lib/content/visibility";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   AlertTriangle,
@@ -22,9 +25,8 @@ import type { PalettePreset } from "@/lib/experiencePrefs";
 import { safeCopyText } from "@/lib/clipboard";
 import { toImageDataUrl } from "@/lib/imageData";
 import { ChatImage } from "./ChatImage";
-import { splitStreamingMarkdownBlocks, type StreamingMarkdownSplit } from "@/lib/markdownBlocks";
-import { remarkGithubAlerts, type GithubAlertKind } from "@/lib/markdownAlerts";
-import { remarkMarkdownFileLinks } from "@/lib/markdownFileLinks";
+import { createMarkdownSplitter, type StreamingMarkdownSplit } from "@/lib/markdownBlocks";
+import type { GithubAlertKind } from "@/lib/markdownAlerts";
 import { openLocalFileHref, openLocalFileInBrowserHref } from "@/lib/openLocalFileLink";
 import { api } from "@/lib/tauri";
 import {
@@ -160,17 +162,9 @@ const ALERT_STYLES: Record<
   },
 };
 
-// Hoisted so element types stay referentially stable: inline objects made
-// react-markdown remount every CodeBlock (and re-run Shiki) on each render.
-const BASE_REMARK_PLUGINS = [remarkGfm, remarkGithubAlerts, remarkMarkdownFileLinks];
-const MATH_REMARK_PLUGINS = [remarkGfm, remarkGithubAlerts, remarkMarkdownFileLinks, remarkMath];
-const EMPTY_REHYPE_PLUGINS: never[] = [];
-const MATH_REHYPE_PLUGINS = [rehypeKatex];
-
 // KaTeX ships ~19 KB of rules + 20 @font-face entries; only messages with math need it.
 // Load once, lazily, on the first chunk that actually contains a math delimiter.
 // ponytail: substring sniff; upgrade = let rehype-katex report whether it emitted anything.
-const MATH_HINT_RE = /\$\$|\\\(|\\\[|\\\begin\{/;
 let katexCssPromise: Promise<void> | null = null;
 function ensureKatexCss(markdown: string): void {
   if (katexCssPromise || !MATH_HINT_RE.test(markdown)) return;
@@ -181,21 +175,6 @@ function ensureKatexCss(markdown: string): void {
     }
   );
 }
-const inlineImage = /^(?:data:image\/(?:png|jpe?g|gif|webp|svg\+xml)[;,]|blob:|asset:|https:\/\/asset\.localhost\/)/i;
-const markdownUrlTransform: UrlTransform = (url, key, node) => {
-  if (key === "src" && node.tagName === "img" &&
-      (inlineImage.test(url) || /^(?:file:\/\/|[a-z]:(?:[\\/]|%5C))/i.test(url))) {
-    return url;
-  }
-  if (key === "href" && isLocalFileHref(url)) {
-    const path = parseFileHrefPath(url);
-    if (/^file:\/\//i.test(url) || !path.includes(":") || /^[a-z]:[\\/]/i.test(path)) {
-      return url;
-    }
-  }
-  return defaultUrlTransform(url);
-};
-
 function MarkdownImage({ src = "", alt = "", title }: React.ComponentProps<"img">) {
   const cwd = useWorkspaceStore((s) => s.cwd);
   const source = useMemo(() => {
@@ -369,19 +348,85 @@ const MARKDOWN_COMPONENTS: Components = {
           },
 };
 
-const MarkdownChunk: React.FC<{ content: string; streaming?: boolean }> = memo(({ content, streaming = false }) => {
-  if (!content) return null;
-  const hasMath = MATH_HINT_RE.test(content);
+// 顶层表格把行作为 React 的独立工作单元。追加补丁保留旧 tr 的对象身份，
+// 让 React 跳过整行的链接校验、JSX 映射和子组件渲染。
+const MarkdownNode = memo(({ node }: { node: HastElement }) => {
+  if (node.tagName !== "table") return renderMarkdownNode(node, MARKDOWN_COMPONENTS);
   return (
-    <StreamingContext.Provider value={streaming}>
-      <ReactMarkdown
-        remarkPlugins={hasMath ? MATH_REMARK_PLUGINS : BASE_REMARK_PLUGINS}
-        rehypePlugins={hasMath ? MATH_REHYPE_PLUGINS : EMPTY_REHYPE_PLUGINS}
-        components={MARKDOWN_COMPONENTS}
-        urlTransform={markdownUrlTransform}
-      >
-        {content}
-      </ReactMarkdown>
+    <TableScrollFrame>
+      {node.children.map((section) => {
+        if (section.type !== "element" || (section.tagName !== "thead" && section.tagName !== "tbody")) return null;
+        const Section = section.tagName;
+        return (
+          <Section key={Section}>
+            {section.children.map((row, index) => row.type === "element" && (
+              <MarkdownNode key={index} node={row} />
+            ))}
+          </Section>
+        );
+      })}
+    </TableScrollFrame>
+  );
+});
+MarkdownNode.displayName = "MarkdownNode";
+
+const MarkdownTree = memo(({ tree }: { tree: Root }) => (
+  <>{tree.children.map((node, index) => {
+    if (node.type === "element") return <MarkdownNode key={index} node={node} />;
+    return node.type === "text" ? node.value : null;
+  })}</>
+));
+MarkdownTree.displayName = "MarkdownTree";
+
+interface ChunkProps {
+  content: string;
+  streaming: boolean;
+  container: React.RefObject<HTMLDivElement | null>;
+}
+
+const MarkdownChunk = memo(({ content, streaming, container }: ChunkProps) => {
+  const [received, setReceived] = useState<MarkdownSnapshot | null>();
+  const background = received !== null && shouldParseInWorker(content, MATH_HINT_RE.test(content));
+  const task = useRef<ReturnType<typeof createMarkdownDocument> | null>(null);
+  const priority = useRef<ReturnType<typeof trackContentPriority> | null>(null);
+  const committed = useRef<MarkdownSnapshot | undefined>(undefined);
+  const local = useMemo(() => {
+    if (!content || background) return;
+    return { source: content, tree: measureContent("parse", () => parseMarkdown(content)) };
+  }, [content, background]);
+
+  useEffect(() => { ensureKatexCss(content); }, [content]);
+  useEffect(() => {
+    if (!background) return;
+    const watch = trackContentPriority(container.current, streaming ? "visible" : "normal");
+    const job = createMarkdownDocument((snapshot) => {
+      React.startTransition(() => setReceived(snapshot));
+    });
+    task.current = job;
+    priority.current = watch;
+    return () => {
+      job.dispose();
+      watch.release();
+      task.current = priority.current = null;
+    };
+  }, [background, container, streaming]);
+  useEffect(() => {
+    task.current?.update({ source: content, streaming, priority: priority.current?.read });
+  }, [content, streaming, background]);
+
+  // 切到后台时保留上一帧已经排好版的前缀。新消息和全文替换立即显示自己的纯文本。
+  const snapshot = local ?? (received && (received.source === content || (streaming && content.startsWith(received.source)))
+    ? received : undefined);
+  // 只保留流式前缀。段落刚结算、最终解析还没返回时也要沿用它，避免替换 DOM 或高亮半截代码。
+  useEffect(() => {
+    if (snapshot) committed.current = streaming ? snapshot : undefined;
+  }, [snapshot, streaming]);
+  if (!content) return null;
+  const previous = committed.current;
+  const tree = snapshot?.tree ?? (previous && content.startsWith(previous.source) ? previous.tree : undefined);
+  return (
+    <StreamingContext.Provider value={streaming || !snapshot}>
+      {tree ? <MarkdownTree tree={tree} /> : <span className="whitespace-pre-wrap" data-markdown-pending>{content}</span>}
     </StreamingContext.Provider>
   );
 });
@@ -390,12 +435,13 @@ MarkdownChunk.displayName = "MarkdownChunk";
 export const MarkdownRenderer: React.FC<MarkdownRendererProps & { aurora: boolean }> = memo(({
   content, streaming = false, aurora, enableLocalFileMenu = false,
 }) => {
-  const mathCheckedLenRef = useRef(0);
+  const container = useRef<HTMLDivElement>(null);
+  const splitter = useMemo(() => streaming ? createMarkdownSplitter(aurora ? 320 : undefined) : null, [streaming, aurora]);
   const blocks = useMemo(
-    () => streaming
-      ? splitStreamingMarkdownBlocks(content, aurora ? 320 : undefined)
+    () => splitter
+      ? measureContent("split", () => splitter.update(content))
       : { settled: [], tail: content },
-    [content, streaming, aurora]
+    [content, splitter]
   );
   // 极光短尾随帧刷新。长表格、代码围栏等无法切分时才限制解析频率。
   const cost = aurora ? blocks.tail.length : content.length;
@@ -403,26 +449,17 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps & { aurora: boolea
     ? Math.min(120, Math.round((45 + Math.max(0, cost - 4000) / 230) / 15) * 15)
     : 0;
   const { settled, tail } = useThrottledBlocks(blocks, throttleMs);
-  useEffect(() => {
-    if (katexCssPromise) return;
-    // 仅扫描新增尾部切片（保留 16 字符重叠），避免流式无公式回复每帧从头全量跑正则。
-    const start =
-      content.length >= mathCheckedLenRef.current
-        ? Math.max(0, mathCheckedLenRef.current - 16)
-        : 0;
-    ensureKatexCss(content.slice(start));
-    mathCheckedLenRef.current = content.length;
-  }, [content]);
   // 尾段转为稳定段时保留同一组件，已显示的文字无需重新渐显。
 
   return (
     <LocalFileMenuContext.Provider value={enableLocalFileMenu}>
       <div
+        ref={container}
         data-streaming={streaming ? "true" : undefined}
         className="prose-dsh text-tx-primary text-[length:var(--dsw-font-size-base)] leading-[calc(var(--dsw-font-size-base)+9px)] break-words [&>ul+ul]:!mt-0"
       >
         {[...settled, tail].map((chunk, idx) => (
-          <MarkdownChunk key={idx} content={chunk} streaming={streaming && idx === settled.length} />
+          <MarkdownChunk key={idx} container={container} content={chunk} streaming={streaming && idx === settled.length} />
         ))}
       </div>
     </LocalFileMenuContext.Provider>
@@ -584,10 +621,10 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = memo(({ lang, code }
   });
   const copyTimerRef = useRef<number | null>(null);
   const hasMountedRef = useRef(false);
+  const blockRef = useRef<HTMLDivElement>(null);
   const { t } = useI18n();
 
   useEffect(() => {
-    let cancelled = false;
     // While streaming, code changes every frame: show plain text and skip Shiki
     // (no flicker, no cache filled with partial snapshots). Highlight once settled.
     if (streaming || code.length > 40_000) {
@@ -610,31 +647,23 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = memo(({ lang, code }
       return;
     }
 
+    const controller = new AbortController();
+    const watch = trackContentPriority(blockRef.current, "normal");
     const runHighlight = () => {
-      highlightCodeHtml(code, lang, resolvedTheme, palettePreset, "chat")
-        .then((out) => {
-          if (!cancelled) {
-            setHighlighted(
-              out ? { code, lang, theme: resolvedTheme, palette: palettePreset, html: out } : null
-            );
-          }
-        })
-        .catch(() => {
-          if (!cancelled) setHighlighted(null);
-        });
+      highlightCodeHtml(code, lang, resolvedTheme, palettePreset, "chat", {
+        signal: controller.signal, priority: watch.read,
+      }).then((out) => {
+        if (!controller.signal.aborted) {
+          setHighlighted(out ? { code, lang, theme: resolvedTheme, palette: palettePreset, html: out } : null);
+        }
+      });
     };
-
-    if (!hasMountedRef.current || !highlighted) {
-      hasMountedRef.current = true;
-      runHighlight();
-      return () => {
-        cancelled = true;
-      };
-    }
-
-    const timer = window.setTimeout(runHighlight, 120);
+    const timer = hasMountedRef.current && highlighted ? window.setTimeout(runHighlight, 120) : undefined;
+    hasMountedRef.current = true;
+    if (timer === undefined) runHighlight();
     return () => {
-      cancelled = true;
+      controller.abort();
+      watch.release();
       window.clearTimeout(timer);
     };
   }, [code, lang, resolvedTheme, palettePreset, streaming]);
@@ -680,7 +709,7 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = memo(({ lang, code }
       : null;
 
   return (
-    <div className="md-code-block @container/code my-4 min-w-0 overflow-hidden rounded-[var(--ui-radius-card)] border-[0.5px] border-bd-subtle bg-code">
+    <div ref={blockRef} className="md-code-block @container/code my-4 min-w-0 overflow-hidden rounded-[var(--ui-radius-card)] border-[0.5px] border-bd-subtle bg-code">
       <div className="pragent-code-header flex items-center justify-between gap-2 border-b border-bd-subtle/80 bg-elevated/75 text-[12px] text-tx-secondary">
         <div className="flex min-w-0 items-center gap-[7px]">
           <span aria-hidden="true" className="pragent-code-dot h-1.5 w-1.5 rounded-full bg-accent/70 shrink-0" />

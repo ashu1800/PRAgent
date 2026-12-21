@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import * as m from "motion/react-m";
 import {
   Compass, FileDiff, FolderTree, ListTree, MessageSquareText, Plus, Puzzle, Terminal, X,
 } from "lucide-react";
@@ -14,6 +15,8 @@ import {
   pluginToolTabLabel,
 } from "@/lib/plugins";
 import { stripUserFileReferences } from "@/lib/userMessageLayout";
+import { useMotionEnabled } from "@/lib/useMotionEnabled";
+import { springs } from "@/lib/motionTokens";
 import { usePluginStore } from "@/stores/usePluginStore";
 import { DEFAULT_HOTKEYS, MAIN_VIEWS, useAppStore, type MainView, type ToolMainView } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
@@ -64,7 +67,8 @@ export function MainViewTabs({ title, renaming, children }: MainViewTabsProps) {
   const planMode = useSessionStore((s) => s.current?.planMode ?? s.draftPlanMode);
   const toolsRef = useRef<HTMLDivElement>(null);
   const press = useRef({ start: 0, moved: false });
-  const [drag, setDrag] = useState<{ from: number; to: number; offset: number } | null>(null);
+  const motionEnabled = useMotionEnabled();
+  const [drag, setDrag] = useState<{ from: number; to: number; offset: number; step: number } | null>(null);
 
   const pluginTabs = useMemo(() => listPluginToolTabs(plugins), [plugins]);
   const pluginTabById = useMemo(() => new Map(pluginTabs.map((tab) => [tab.id, tab])), [pluginTabs]);
@@ -151,7 +155,7 @@ export function MainViewTabs({ title, renaming, children }: MainViewTabsProps) {
       const step = key === "ArrowRight" ? 1 : -1;
       const index = key === "Home" ? 0 : key === "End" ? tabs.length : views.indexOf(view) + step;
       if (event.shiftKey) {
-        const target = views[index];
+        const target = key === "Home" ? tabs[0] : views[index];
         if (view !== "chat" && target && target !== "chat" && target !== view) moveToolTab(view as ToolMainView, target as ToolMainView);
       } else {
         const target = views[(index + views.length) % views.length];
@@ -175,25 +179,29 @@ export function MainViewTabs({ title, renaming, children }: MainViewTabsProps) {
   });
 
   // 只移动工具标签的视觉位置，松手时才提交排序；取消拖动不改变顺序。
-  const dragTab = (event: PointerEvent<HTMLButtonElement>, from: number) => {
-    if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+  const dragPosition = (event: PointerEvent<HTMLButtonElement>, from: number) => {
+    if (!event.currentTarget.hasPointerCapture(event.pointerId)) return null;
     const strip = toolsRef.current!;
-    const bounds = strip.getBoundingClientRect();
-    if (event.clientX < bounds.left + 12) strip.scrollLeft -= 16;
-    if (event.clientX > bounds.right - 12) strip.scrollLeft += 16;
+    if (event.type === "pointermove") {
+      const bounds = strip.getBoundingClientRect();
+      if (event.clientX < bounds.left + 12) strip.scrollLeft -= 16;
+      if (event.clientX > bounds.right - 12) strip.scrollLeft += 16;
+    }
     const delta = event.clientX + strip.scrollLeft - press.current.start;
-    if (!press.current.moved && Math.abs(delta) < 5) return;
+    if (!press.current.moved && Math.abs(delta) < 5) return null;
     press.current.moved = true;
     const width = event.currentTarget.parentElement!.getBoundingClientRect().width;
     const offset = Math.max(-from * width, Math.min((tabs.length - 1 - from) * width, delta));
-    setDrag({ from, to: from + Math.round(offset / width), offset });
+    return { from, to: from + Math.round(offset / width), offset, step: width };
   };
 
-  const shift = (index: number) => {
-    if (!drag) return;
-    if (index === drag.from) return `translateX(${drag.offset}px)`;
-    if (drag.from < index && index <= drag.to) return "translateX(-100%)";
-    if (drag.to <= index && index < drag.from) return "translateX(100%)";
+  // 非拖动标签由 Motion 弹簧补位，拖动标签的位移为 0 时长以保证跟手。
+  const shiftX = (index: number) => {
+    if (!drag) return 0;
+    if (index === drag.from) return drag.offset;
+    if (drag.from < index && index <= drag.to) return -drag.step;
+    if (drag.to <= index && index < drag.from) return drag.step;
+    return 0;
   };
 
   return (
@@ -237,20 +245,26 @@ export function MainViewTabs({ title, renaming, children }: MainViewTabsProps) {
               const Icon = iconFor(view);
               const label = labelFor(view);
               const closeLabel = t("mainView.closeTab", { view: label });
+              const x = shiftX(index);
+              const dragging = drag?.from === index;
               return (
-                <div
+                <m.div
                   key={view}
+                  layout={motionEnabled ? "position" : false}
+                  initial={false}
+                  animate={motionEnabled ? { x } : undefined}
+                  transition={dragging ? { duration: 0 } : springs.snappy}
+                  style={motionEnabled || x === 0 ? undefined : { transform: `translateX(${x}px)` }}
                   className="pragent-main-tab @container/tab w-[136px] min-w-[96px]"
                   data-active={active === view || undefined}
-                  data-dragging={drag?.from === index || undefined}
-                  style={{ transform: shift(index) }}
+                  data-dragging={dragging || undefined}
                 >
                   <Tooltip content={label} side="bottom" disabled={!!drag}>
                     <button
                       type="button"
                       {...tabProps(view)}
                       aria-label={label}
-                      aria-keyshortcuts="Delete Shift+ArrowLeft Shift+ArrowRight"
+                      aria-keyshortcuts="Delete Shift+ArrowLeft Shift+ArrowRight Shift+Home Shift+End"
                       className="touch-none"
                       onClick={(event) => { if (!event.detail || !press.current.moved) setView(view); }}
                       onPointerDown={(event) => {
@@ -258,9 +272,14 @@ export function MainViewTabs({ title, renaming, children }: MainViewTabsProps) {
                         press.current = { start: event.clientX + toolsRef.current!.scrollLeft, moved: false };
                         event.currentTarget.setPointerCapture(event.pointerId);
                       }}
-                      onPointerMove={(event) => dragTab(event, index)}
-                      onPointerUp={() => {
-                        if (drag && drag.from !== drag.to) moveToolTab(view, tabs[drag.to]);
+                      onPointerMove={(event) => {
+                        const position = dragPosition(event, index);
+                        if (position) setDrag(position);
+                      }}
+                      onPointerUp={(event) => {
+                        // 快速松手时上一帧拖动预览可能还没提交，以实际释放点为准。
+                        const position = dragPosition(event, index);
+                        if (position && index !== position.to) moveToolTab(view, tabs[position.to]);
                         setDrag(null);
                       }}
                       onLostPointerCapture={() => setDrag(null)}
@@ -275,7 +294,7 @@ export function MainViewTabs({ title, renaming, children }: MainViewTabsProps) {
                       <X className="size-3.5" aria-hidden="true" />
                     </button>
                   </Tooltip>
-                </div>
+                </m.div>
               );
             })}
           </div>
@@ -321,7 +340,7 @@ function AddTabButton({ options }: { options: ToolTabOption[] }) {
       setHighlighted(options[(next + options.length) % options.length].id);
     } else if (open && (key === "Home" || key === "End")) {
       setHighlighted(options[key === "Home" ? 0 : options.length - 1].id);
-    } else if (open && (key === "Enter" || key === " ")) {
+    } else if (open && event.target !== triggerRef.current && (key === "Enter" || key === " ")) {
       if (highlighted) choose(highlighted);
     } else if (open && key === "Escape") {
       setHighlighted(null);

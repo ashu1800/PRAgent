@@ -1,8 +1,4 @@
 import React, { lazy, Suspense, useEffect, useState } from "react";
-import { FileTreeTab } from "@/components/workbench/FileTreeTab";
-import { PlanPaneTab } from "@/components/workbench/PlanPaneTab";
-import { ChangesDiffTab } from "@/components/workbench/ChangesDiffTab";
-import { PluginsTab } from "@/components/plugins/PluginsTab";
 import { PluginUiPanel } from "@/components/plugins/PluginUiPanel";
 import { listPluginToolTabs, pluginToolTabLabel } from "@/lib/plugins";
 import { MAIN_VIEWS, type MainView } from "@/stores/useAppStore";
@@ -11,6 +7,18 @@ import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
 
+const FileTreeTab = lazy(() =>
+  import("@/components/workbench/FileTreeTab").then((module) => ({ default: module.FileTreeTab }))
+);
+const PlanPaneTab = lazy(() =>
+  import("@/components/workbench/PlanPaneTab").then((module) => ({ default: module.PlanPaneTab }))
+);
+const ChangesDiffTab = lazy(() =>
+  import("@/components/workbench/ChangesDiffTab").then((module) => ({ default: module.ChangesDiffTab }))
+);
+const PluginsTab = lazy(() =>
+  import("@/components/plugins/PluginsTab").then((module) => ({ default: module.PluginsTab }))
+);
 const TerminalTab = lazy(() =>
   import("@/components/workbench/TerminalTab").then((module) => ({ default: module.TerminalTab }))
 );
@@ -50,17 +58,13 @@ export const MainViewHost: React.FC<{ activeView: MainView }> = ({ activeView })
             className="@container absolute inset-0 min-w-0 overflow-hidden bg-canvas"
           >
             {mounted && (
-              <>
-                {view === "files" && <FileTreeTab />}
+              <Suspense fallback={<div role="status" className="pragent-wb-state pragent-wb-loading h-full">{t("common.loading")}</div>}>
+                {view === "files" && <FileTreeTab visible={visible} />}
                 {view === "changes" && <ChangesDiffTab />}
-                {view === "terminal" && (
-                  <Suspense fallback={<div role="status" className="pragent-wb-state pragent-wb-loading h-full">{t("common.loading")}</div>}>
-                    <TerminalTab visible={visible} />
-                  </Suspense>
-                )}
+                {view === "terminal" && <TerminalTab visible={visible} />}
                 {view === "plan" && <PlanPaneTab />}
                 {view === "plugins" && <PluginsTab />}
-              </>
+              </Suspense>
             )}
           </section>
         );

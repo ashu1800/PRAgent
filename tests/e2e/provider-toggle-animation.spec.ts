@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { durations } from "../../src/lib/motionTokens";
 
 type FlipCall = { transform: string; duration?: number; easing?: string };
 
@@ -18,7 +19,7 @@ test("provider cards animate to their new positions when toggling enabled", asyn
       keyframes: Keyframe[] | PropertyIndexedKeyframes | null,
       options?: number | KeyframeAnimationOptions,
     ) {
-      if (Array.isArray(keyframes)) {
+      if (this.hasAttribute("data-provider-card") && Array.isArray(keyframes)) {
         const first = keyframes[0] as Keyframe | undefined;
         if (typeof first?.transform === "string" && first.transform.includes("translateY")) {
           calls.push({
@@ -28,7 +29,10 @@ test("provider cards animate to their new positions when toggling enabled", asyn
           });
         }
       }
-      return originalAnimate.call(this, keyframes, options);
+      const animation = originalAnimate.call(this, keyframes, options);
+      // 暂停这一帧，确保测试能区分主动取消与自然结束。
+      if (this.hasAttribute("data-provider-card")) animation.pause();
+      return animation;
     };
   });
 
@@ -52,6 +56,14 @@ test("provider cards animate to their new positions when toggling enabled", asyn
   await expect.poll(() => page.evaluate(() => window.__providerFlipCalls?.length ?? 0)).toBeGreaterThan(0);
   const calls = await page.evaluate(() => window.__providerFlipCalls ?? []);
   expect(calls.every((call) => call.transform.startsWith("translateY("))).toBe(true);
-  expect(calls.every((call) => call.duration === 280)).toBe(true);
+  expect(calls.every((call) => call.duration === durations.layout)).toBe(true);
   expect(calls.every((call) => call.easing === "cubic-bezier(0.22, 1, 0.36, 1)")).toBe(true);
+  const moving = () => cards.evaluateAll((nodes) => nodes.filter((el) => el.getAnimations().length).length);
+  expect(await moving()).toBeGreaterThan(0);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect.poll(moving).toBe(0);
+  await expect.poll(() => cards.evaluateAll((nodes) => nodes.every((el) => !el.style.zIndex))).toBe(true);
+  await settings.getByRole("switch", { name: "启用 Alpha Provider", exact: true }).click();
+  await expect(cards.first()).toHaveAttribute("data-provider-card", "alpha-provider");
+  expect(await page.evaluate(() => window.__providerFlipCalls?.length)).toBe(calls.length);
 });

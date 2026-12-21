@@ -3,8 +3,10 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { readFileSync } from "node:fs";
 import path from "path";
+import { createRequire } from "node:module";
 
 const host = process.env.TAURI_DEV_HOST;
+const resolveModule = createRequire(import.meta.url).resolve;
 
 /**
  * KaTeX's CSS lists woff2/woff/ttf for every @font-face. Vite emits all three (~800 KB of
@@ -42,9 +44,14 @@ export default defineConfig(async () => ({
   plugins: [react(), tailwindcss(), trimKatexFontFormats()],
   // Build-time version so the updater UI never carries a hand-maintained fallback.
   define: { __APP_VERSION__: JSON.stringify(pkg.version) },
+  // 内容 Worker 需要分离解析器、语法包和 WASM 的动态导入。
+  worker: { format: "es" },
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "src"),
+      // Vite 开发预构建会共用依赖，统一选取与 Worker 相同的无 DOM 入口。
+      "decode-named-character-reference": resolveModule("decode-named-character-reference"),
+      "hast-util-from-html-isomorphic": resolveModule("hast-util-from-html-isomorphic"),
     },
   },
   clearScreen: false,
@@ -65,6 +72,8 @@ export default defineConfig(async () => ({
           // standalone lazy chunk (a shared name would get it preloaded with whatever else
           // lands there).
           if (id.includes("material-file-icons")) return;
+          // 让 Rollup 分开首屏的 m / LazyMotion 与动态导入的 domMax。
+          if (/[/\\](?:motion|framer-motion|motion-dom|motion-utils)[/\\]/.test(id)) return;
           if (SHIKI_SHARED_HAST.test(id)) return "vendor-hast";
           if (MARKDOWN_FAMILY.test(id)) return "vendor-markdown";
           // Language/theme grammar files and the oniguruma wasm: return undefined so Rollup

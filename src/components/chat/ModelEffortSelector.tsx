@@ -6,6 +6,9 @@ import { ProviderIcon } from "@/components/ui/ProviderIcon";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { ModelFingerprintBadge, ModelFingerprintButton, TestingFingerprint } from "./ModelFingerprint";
 import { useConfigStore } from "@/stores/useConfigStore";
+import { durations, exitTransition, springs } from "@/lib/motionTokens";
+import { useMotionEnabled } from "@/lib/useMotionEnabled";
+import * as m from "motion/react-m";
 import type { ResolvedModel, ThinkingLevel } from "@/types/ipc";
 
 export interface ThinkingOption {
@@ -30,6 +33,13 @@ interface ModelEffortSelectorProps {
 }
 
 const THUMB_RADIUS = 7;
+const THUMB_CLASS =
+  "pragent-effort-thumb absolute top-1/2 size-[14px] -translate-1/2 rounded-full border";
+const POPOVER_VARIANTS = {
+  hidden: { scale: 0.97, y: 8 },
+  enter: { opacity: 1, scale: 1, y: 0 },
+  exit: { opacity: 0, scale: 0.96, y: 6 },
+};
 
 export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
   models,
@@ -47,6 +57,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
   onError,
 }) => {
   const { t } = useI18n();
+  const motionEnabled = useMotionEnabled();
   const fingerprints = useConfigStore((s) => s.bundle?.modelFingerprints);
   const testingSelected = useConfigStore(({ fingerprintTest }) =>
     fingerprintTest !== null && fingerprintTest.provider === selected?.provider && fingerprintTest.modelId === selected.id
@@ -65,8 +76,10 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
   const hoverPendingRef = useRef(false);
 
   const [open, setOpen] = useState(false);
+  const [popoverMounted, setPopoverMounted] = useState(false);
   const [effortMode, setEffortMode] = useState(false);
   const [dragIdx, setDragIdx] = useState<number | null>(null);
+  const [releaseSnap, setReleaseSnap] = useState<{ from: string; to: string } | null>(null);
   const selectionPending = useRef(false);
   const [pendingSelection, setPendingSelection] = useState<ThinkingLevel | "model" | null>(null);
   const onOpenChangeRef = useRef(onOpenChange);
@@ -91,8 +104,12 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
     clearCloseTimer();
     clearDrag();
     openedByHoverRef.current = false;
+    if (rootRef.current?.contains(document.activeElement)) {
+      triggerRef.current?.focus({ preventScroll: true });
+    }
     setOpen(false);
     setEffortMode(false);
+    setReleaseSnap(null);
   }, [clearCloseTimer, clearDrag]);
 
   const scheduleClose = useCallback(() => {
@@ -101,10 +118,17 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
       closeTimerRef.current = null;
       if (dragStateRef.current) return;
       close();
-    }, 120);
+    }, durations.fast);
   }, [clearCloseTimer, close]);
 
   useEffect(() => clearCloseTimer, [clearCloseTimer]);
+
+  // 关闭后保留一帧退场画面；重新打开时直接复用，不打断新状态。
+  if (open && !popoverMounted) setPopoverMounted(true);
+  const showPopover = open || (motionEnabled && popoverMounted);
+  useEffect(() => {
+    if (!open && !motionEnabled && popoverMounted) setPopoverMounted(false);
+  }, [open, motionEnabled, popoverMounted]);
 
   // 悬停预览不抢输入焦点，键盘从入口打开时则落在当前模型上。
   useLayoutEffect(() => {
@@ -147,8 +171,9 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
   ) => {
     if (selectionPending.current || dragStateRef.current) return;
     // 禁用当前按钮会让焦点落到页面主体；提交前归还，避免保存完成后抢走新焦点。
-    if (shouldClose && rootRef.current?.querySelector(":focus-visible")) {
-      triggerRef.current?.focus({ preventScroll: true });
+    if (rootRef.current?.querySelector(":focus-visible")) {
+      const nextFocus = shouldClose ? triggerRef.current : railRef.current?.querySelector<HTMLElement>('[role="slider"]');
+      nextFocus?.focus({ preventScroll: true });
     }
     selectionPending.current = true;
     setPendingSelection(selection);
@@ -181,7 +206,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !event.isComposing && event.keyCode !== 229) {
+      if (event.key === "Escape" && !event.isComposing && event.keyCode !== 229 && !document.body.hasAttribute("data-modal-open")) {
         event.preventDefault();
         event.stopPropagation();
         if (rootRef.current?.contains(document.activeElement)) triggerRef.current?.focus();
@@ -205,13 +230,14 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
     const onGlobalKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       const targetEl = event.target as HTMLElement | null;
-      if (targetEl?.closest(".xterm")) return;
+      if (targetEl?.closest(".xterm") || document.body.hasAttribute("data-modal-open")) return;
 
       const mod = event.ctrlKey || event.metaKey;
       const keyLower = event.key.toLowerCase();
 
       if (mod && event.shiftKey && !event.altKey && keyLower === "i") {
         event.preventDefault();
+        if (event.repeat) return;
         if (openRef.current) {
           close();
         } else {
@@ -225,6 +251,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
       if (mod && event.shiftKey && !event.altKey && keyLower === "e") {
         if (!selected?.reasoning || thinkingOptions.length <= 1) return;
         event.preventDefault();
+        if (event.repeat) return;
         if (openRef.current && effortModeRef.current) {
           close();
         } else {
@@ -254,7 +281,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
         event.preventDefault();
         const delta = key === "ArrowRight" || key === "ArrowUp" ? 1 : -1;
         const next = key === "Home" ? 0 : key === "End" ? thinkingOptions.length - 1 : currentThinkingIdx + delta;
-        effort?.querySelector<HTMLElement>('[role="slider"]')?.focus();
+        railRef.current?.querySelector<HTMLElement>('[role="slider"]')?.focus({ preventScroll: true });
         if (next !== currentThinkingIdx) commitThinkingIndex(next);
         return;
       }
@@ -304,11 +331,14 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
 
   const lastThinkingIdx = thinkingOptions.length - 1;
   const progress = lastThinkingIdx > 0 ? currentThinkingIdx / lastThinkingIdx : 1;
-  const thumbCenter = `var(--effort-drag-center, ${progress * 100}%)`;
+  const targetCenter = `${progress * 100}%`;
   const isOff = activeThinking?.value === "off";
-
+  // 拖动时指针直接控制预览变量。松手后 Motion 从实际落点驱动吸附，
+  // 滑块和填充读取同一个中心值，只有跨档才需要 React 更新文本。
+  const snapped = motionEnabled ? `var(--effort-snap-center, ${targetCenter})` : targetCenter;
+  const thumbCenter = `var(--effort-drag-center, ${snapped})`;
+  const center = releaseSnap?.to === targetCenter ? [releaseSnap.from, releaseSnap.to] : targetCenter;
   const previewProgress = (track: HTMLDivElement, position: number) => {
-    // 连续位置交给轨道样式，只有跨档时才更新 React 里的档位预览。
     track.style.setProperty("--effort-drag-center", `${position * 100}%`);
     setDragIdx(Math.round(position * lastThinkingIdx));
   };
@@ -321,6 +351,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
     const offset = event.clientX - (left + progress * width);
     const grabOffset = Math.abs(offset) <= THUMB_RADIUS ? offset : 0;
     const progressAt = (clientX: number) => Math.min(1, Math.max(0, (clientX - left - grabOffset) / width));
+    setReleaseSnap(null);
     dragStateRef.current = { pointerId: event.pointerId, track, progressAt };
     track.setPointerCapture(event.pointerId);
     previewProgress(track, progressAt(event.clientX));
@@ -410,16 +441,25 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
         </button>
       </Tooltip>
 
-      {open && (
-        <div
+      {showPopover && (
+        <m.div
           onClick={(e) => e.stopPropagation()}
           onFocus={() => {
             clearCloseTimer();
             openedByHoverRef.current = false;
           }}
-          className={`pragent-model-popover @container absolute bottom-full right-0 z-40 mb-2 flex max-h-[min(72dvh,460px)] max-w-[100cqw] flex-col overflow-hidden rounded-2xl border border-bd-strong bg-elevated p-2 text-xs dsw-shadow-popover ${
+          inert={!open}
+          aria-hidden={!open || undefined}
+          initial={motionEnabled ? "hidden" : false}
+          animate={motionEnabled ? (open ? "enter" : "exit") : "enter"}
+          variants={POPOVER_VARIANTS}
+          transition={open ? springs.snappy : exitTransition}
+          onAnimationComplete={(definition) => {
+            if (definition === "exit" && !openRef.current) setPopoverMounted(false);
+          }}
+          className={`pragent-model-popover @container absolute bottom-full right-0 z-40 mb-2 flex max-h-[min(72dvh,460px)] max-w-[100cqw] flex-col overflow-hidden rounded-2xl border border-bd-strong bg-elevated p-2 text-xs dsw-shadow-popover origin-bottom-right ${
             hasMultipleProviders ? "w-[424px]" : "w-[396px]"
-          }`}
+          }${open ? "" : " pointer-events-none"}`}
         >
           <div className="flex shrink-0 items-center justify-between gap-2 px-[10px] pt-1 pb-2">
             <span className="pragent-model-heading text-[12px] font-semibold text-tx-secondary">
@@ -476,7 +516,14 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                           {model.name}
                         </span>
                         {isSelectedModel && (
-                          <Check className="pragent-model-check shrink-0" size={15} strokeWidth={2.4} aria-hidden="true" />
+                          <m.span
+                            className="pragent-model-check inline-flex shrink-0"
+                            initial={motionEnabled ? { scale: 0.4, opacity: 0, rotate: -24 } : false}
+                            animate={{ scale: 1, opacity: 1, rotate: 0 }}
+                            transition={springs.precise}
+                          >
+                            <Check className="shrink-0" size={15} strokeWidth={2.4} aria-hidden="true" />
+                          </m.span>
                         )}
                       </span>
                       <span className="pragent-model-meta flex min-w-0 items-baseline gap-1 text-[11.5px] leading-4 text-tx-secondary">
@@ -526,7 +573,11 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                 onPointerUp={(event) => {
                   const drag = dragStateRef.current;
                   if (drag?.pointerId !== event.pointerId) return;
-                  const idx = Math.round(drag.progressAt(event.clientX) * lastThinkingIdx);
+                  const position = drag.progressAt(event.clientX);
+                  const idx = Math.round(position * lastThinkingIdx);
+                  if (motionEnabled && lastThinkingIdx > 0) {
+                    setReleaseSnap({ from: `${position * 100}%`, to: `${(idx / lastThinkingIdx) * 100}%` });
+                  }
                   clearDrag();
                   commitThinkingIndex(idx);
                 }}
@@ -534,15 +585,16 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                 onLostPointerCapture={cancelPointerDrag}
                 className="relative mt-1 h-[44px] touch-pan-y select-none"
               >
-                <div
+                <m.div
                   ref={railRef}
+                  initial={false}
+                  animate={{ "--effort-snap-center": center }}
+                  transition={motionEnabled ? springs.precise : { duration: 0 }}
+                  onAnimationComplete={() => setReleaseSnap(null)}
                   className="pragent-effort-rail pointer-events-none absolute top-[14px] -translate-y-1/2"
                   style={{ insetInline: `${50 / thinkingOptions.length}%` }}
                 >
-                  <div
-                    className="pragent-effort-rail-fill h-full"
-                    style={{ width: isOff ? "0px" : thumbCenter }}
-                  />
+                  <div className="pragent-effort-rail-fill h-full" style={{ width: isOff ? "0px" : thumbCenter }} />
                   {/* 滑杆和逐档按钮平级，刻度与下方等宽的点击区共用中心线。 */}
                   <div
                     role="slider"
@@ -562,12 +614,8 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                       />
                     ))}
                   </div>
-                  <div
-                    data-off={isOff || undefined}
-                    className="pragent-effort-thumb absolute top-1/2 size-[14px] -translate-1/2 rounded-full border"
-                    style={{ left: thumbCenter }}
-                  />
-                </div>
+                  <div data-off={isOff || undefined} className={THUMB_CLASS} style={{ left: thumbCenter }} />
+                </m.div>
                 <div
                   role="menu"
                   aria-label={t("composer.reasoningLevel")}
@@ -596,7 +644,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
               </div>
             </div>
           )}
-        </div>
+        </m.div>
       )}
     </div>
   );

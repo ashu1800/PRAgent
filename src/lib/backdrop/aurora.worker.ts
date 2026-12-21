@@ -14,7 +14,7 @@ self.onmessage = ({ data }: MessageEvent<Start | BackdropState>) => {
       return;
     }
     canvas.addEventListener("webglcontextlost", () => self.postMessage("failed"));
-    player = createPlayer(painter, 60);
+    player = createPlayer(painter, 60, { adaptive: true });
     player.update(state);
     self.postMessage("ready");
   } else {

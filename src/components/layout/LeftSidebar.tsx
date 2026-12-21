@@ -1,5 +1,7 @@
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import * as m from "motion/react-m";
+import { AnimatePresence, useIsPresent } from "motion/react";
 import { projectRunState } from "@/stores/sessionRunState";
 import { computeAnchoredMenuStyle, handleMenuKeyDown, openMenuOnArrow, type AnchoredMenuStyle } from "@/lib/floatingMenu";
 import {
@@ -27,7 +29,7 @@ import {
   Import as ImportIcon,
   Terminal,
 } from "lucide-react";
-import { useAppStore } from "@/stores/useAppStore";
+import { SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useUpdateStore } from "@/stores/useUpdateStore";
@@ -58,6 +60,10 @@ import { Select } from "@/components/ui/Select";
 import { UserFileReferenceText } from "@/components/ui/UserFileReference";
 import { stripUserFileReferences } from "@/lib/userMessageLayout";
 import type { InstalledIde, SessionSearchFilters, SessionSearchHit, SessionSearchResult, SessionSummary } from "@/types/ipc";
+import { useMotionEnabled } from "@/lib/useMotionEnabled";
+import { exitTransition, springs } from "@/lib/motionTokens";
+import { useSidebarWidth } from "./useSidebarWidth";
+import "./layoutMotion.css";
 import { ThemePicker } from "./ThemePicker";
 
 interface LeftSidebarProps {
@@ -281,7 +287,7 @@ interface SessionRowProps {
   onTogglePin: (sessionId: string, nextPinned: boolean) => void;
   onRename: (sessionId: string, sessionPath: string, name: string) => void;
   onOpenInIde: (cwd: string, ideId: string) => void;
-  onArchive: (sessionId: string, anchorRect: DOMRect) => void;
+  onArchive: (sessionId: string, trigger: HTMLButtonElement) => void;
 }
 
 // 仅向打开菜单的行传递定位信息，避免其他会话随之重绘。
@@ -307,6 +313,7 @@ const SessionRow: React.FC<SessionRowProps> = memo(
     onArchive,
   }) => {
     const { t } = useI18n();
+    const isPresent = useIsPresent();
     const menuOpen = Boolean(menu);
     const appMenuButtonRef = useRef<HTMLButtonElement>(null);
     const appSubmenuRef = useRef<HTMLDivElement>(null);
@@ -424,7 +431,12 @@ const SessionRow: React.FC<SessionRowProps> = memo(
         data-session-row={sessionPath}
         data-active={isActive ? "true" : undefined}
         data-running={isRunningBadge ? "true" : undefined}
+        data-exiting={!isPresent || undefined}
+        inert={!isPresent}
+        aria-hidden={!isPresent || undefined}
         className={`pragent-session-row group relative flex h-[34px] items-center rounded-[var(--ui-radius)] border border-transparent pl-[14px] pr-[4px] text-[13.5px] transition-[background-color,border-color,color,box-shadow] ${
+          !isPresent ? "pointer-events-none" : ""
+        } ${
           isActive
             ? "text-tx-primary font-medium"
             : "text-tx-secondary hover:bg-hover hover:text-tx-primary"
@@ -459,7 +471,7 @@ const SessionRow: React.FC<SessionRowProps> = memo(
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              onArchive(sessionId, e.currentTarget.getBoundingClientRect());
+              onArchive(sessionId, e.currentTarget);
             }}
             className="pragent-sidebar-action absolute right-[28px]"
             aria-label={t("sidebar.archiveSession")}
@@ -481,7 +493,7 @@ const SessionRow: React.FC<SessionRowProps> = memo(
           </button>
         </Tooltip>
 
-        {menu && createPortal(
+        {menu && isPresent && createPortal(
           <>
             <div
               data-sidebar-menu="true"
@@ -502,7 +514,10 @@ const SessionRow: React.FC<SessionRowProps> = memo(
                 type="button"
                 role="menuitem"
                 autoFocus
-                onClick={() => onTogglePin(sessionId, !isPinned)}
+                onClick={() => {
+                  menu.trigger.focus({ preventScroll: true });
+                  onTogglePin(sessionId, !isPinned);
+                }}
               >
                 {isPinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
                 <span>{isPinned ? t("sidebar.unpinSession") : t("sidebar.pinSession")}</span>
@@ -575,6 +590,7 @@ const SessionRow: React.FC<SessionRowProps> = memo(
                       role="menuitem"
                       onClick={(e) => {
                         e.stopPropagation();
+                        menu.trigger.focus({ preventScroll: true });
                         setAppSubmenuOpen(false);
                         onOpenInIde(cwd, ide.id);
                       }}
@@ -593,6 +609,56 @@ const SessionRow: React.FC<SessionRowProps> = memo(
   }
 );
 SessionRow.displayName = "SessionRow";
+
+const SESSION_ROW_LAYOUT_LIMIT = 10;
+const WORKSPACE_LAYOUT_LIMIT = 20;
+
+/**
+ * 会话行的 Motion 布局槽：进入/退场由 AnimatePresence(mode="popLayout") 驱动，
+ * 退场时 PopChild 将其脱离文档流，其余行立刻由 layout="position" 补位。
+ */
+const SessionRowSlot = React.forwardRef<
+  HTMLDivElement,
+  { animateRows: boolean; children: React.ReactNode }
+>(function SessionRowSlot({ animateRows, children }, ref) {
+  const isPresent = useIsPresent();
+  const slotRef = useRef<HTMLDivElement>(null);
+  const setSlotRef = React.useCallback(
+    (node: HTMLDivElement | null) => {
+      slotRef.current = node;
+      if (typeof ref === "function") ref(node);
+      else if (ref) ref.current = node;
+    },
+    [ref]
+  );
+  // 布局补位进行时只临时允许父级展示位移中的行，结束后恢复折叠所需的裁切。
+  const markLayoutMotion = (active: boolean) => {
+    if (active) slotRef.current?.setAttribute("data-motion-active", "true");
+    else slotRef.current?.removeAttribute("data-motion-active");
+  };
+  // 只在挂载时就已启用动效的新行上做入场；功能包加载前已存在的行不重放。
+  const allowEnter = useRef(animateRows).current;
+  return (
+    <m.div
+      ref={setSlotRef}
+      className="pragent-session-slot"
+      layout={animateRows && isPresent ? "position" : false}
+      initial={allowEnter && animateRows ? { opacity: 0, y: -6 } : false}
+      animate={animateRows ? { opacity: 1, y: 0 } : undefined}
+      exit={
+        animateRows
+          ? { opacity: 0, y: -4, transition: exitTransition }
+          : undefined
+      }
+      transition={springs.natural}
+      onLayoutAnimationStart={() => markLayoutMotion(true)}
+      onLayoutAnimationComplete={() => markLayoutMotion(false)}
+    >
+      {children}
+    </m.div>
+  );
+});
+SessionRowSlot.displayName = "SessionRowSlot";
 
 export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   forceExpanded = false,
@@ -619,20 +685,16 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const { t } = useI18n();
 
   const collapsed = forceExpanded ? false : sidebarCollapsed;
+  const motionEnabled = useMotionEnabled();
   const supportsWsl = /Windows/i.test(navigator.userAgent);
   const [addWorkspaceMenuOpen, setAddWorkspaceMenuOpen] = useState(false);
   const addWorkspaceMenuRef = useRef<HTMLDivElement>(null);
   const addWorkspaceButtonRef = useRef<HTMLButtonElement>(null);
-  const [collapseAnimating, setCollapseAnimating] = useState(false);
-  const prevCollapsedRef = useRef(collapsed);
-  useEffect(() => {
-    if (prevCollapsedRef.current !== collapsed) {
-      prevCollapsedRef.current = collapsed;
-      setAddWorkspaceMenuOpen(false);
-      setCollapseAnimating(true);
-      const timer = window.setTimeout(() => setCollapseAnimating(false), 200);
-      return () => window.clearTimeout(timer);
-    }
+  const surfaceRef = useRef<HTMLDivElement>(null);
+  const { ref: asideRef, animating: animatingCollapse } = useSidebarWidth<HTMLElement>(collapsed, surfaceRef);
+  const settledCollapsed = collapsed && !animatingCollapse;
+  useLayoutEffect(() => {
+    if (collapsed) setAddWorkspaceMenuOpen(false);
   }, [collapsed]);
 
   const sessions = useSessionStore((s) => s.sessions);
@@ -705,6 +767,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const wsDragCleanupRef = useRef<(() => void) | null>(null);
   const suppressWsClickRef = useRef(false);
   const wsGroupRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const sidebarScrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const id = window.setInterval(() => {
@@ -773,7 +836,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     document.body.style.userSelect = "none";
 
     const applyDomWidth = (width: number) => {
-      const clamped = Math.max(216, Math.min(420, Math.round(width)));
+      const clamped = Math.max(SIDEBAR_WIDTH_MIN, Math.min(SIDEBAR_WIDTH_MAX, Math.round(width)));
       latestWidth = clamped;
       document.documentElement.style.setProperty("--ui-sidebar-w", `${clamped}px`);
     };
@@ -781,7 +844,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     const onMove = (pe: PointerEvent) => {
       if (!draggingRef.current) return;
       const target = startWidth + (pe.clientX - startX);
-      latestWidth = Math.max(216, Math.min(420, Math.round(target)));
+      latestWidth = Math.max(SIDEBAR_WIDTH_MIN, Math.min(SIDEBAR_WIDTH_MAX, Math.round(target)));
       if (rafId === null) {
         rafId = requestAnimationFrame(() => {
           rafId = null;
@@ -980,6 +1043,22 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     activeRunSessionIds,
   ]);
 
+  // 工作区过多时保留落点指示线，避免滚动区之外的元素也逐个测量。
+  const previewGroups = !searchQuery.trim() && workspaceGroups.length <= WORKSPACE_LAYOUT_LIMIT;
+  const animateGroups = motionEnabled && !collapsed && previewGroups;
+  // 拖动中按预览顺序渲染，Motion 布局动画负责顺滑补位；落点仍由起拖几何决定。
+  const displayedWorkspaceGroups = useMemo(() => {
+    if (!animateGroups || !dragWsKey || !dropTarget) return workspaceGroups;
+    const keys = workspaceGroups.map((group) => group.wsKey);
+    if (!keys.includes(dragWsKey) || !keys.includes(dropTarget.wsKey)) return workspaceGroups;
+    const previewKeys = reorderWorkspaceOrder(keys, [], dragWsKey, dropTarget.wsKey, dropTarget.edge);
+    const byKey = new Map(workspaceGroups.map((group) => [group.wsKey, group]));
+    return previewKeys.flatMap((key) => {
+      const group = byKey.get(key);
+      return group ? [group] : [];
+    });
+  }, [animateGroups, dragWsKey, dropTarget, workspaceGroups]);
+
   // Seed newly discovered workspaces into persisted `workspaceOrder` so their positions
   // stay fixed even as new workspaces are opened later; new ones go to the top.
   useEffect(() => {
@@ -1006,17 +1085,21 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       const baseOrder = workspaceOrder;
       let active = false;
       let latestTarget: WorkspaceDropTarget | null = null;
+      let baseRects: Array<{ wsKey: string; top: number; bottom: number }> = [];
+      let baseScrollTop = 0;
       let prevUserSelect = "";
       let prevCursor = "";
 
       const updateTarget = (clientY: number) => {
-        const rects = visibleKeys.flatMap((key) => {
-          const el = wsGroupRefs.current.get(key);
-          if (!el) return [];
-          const rect = el.getBoundingClientRect();
-          return rect.height > 0 ? [{ wsKey: key, top: rect.top, bottom: rect.bottom }] : [];
-        });
-        const next = resolveWorkspaceDropTarget(clientY, rects, sourceWsKey);
+        if (baseRects.length === 0) {
+          latestTarget = null;
+          setDropTarget((prev) => (prev === null ? prev : null));
+          return;
+        }
+        // 预览补位只改变视觉顺序，碰撞检测固定使用起拖时的布局几何与滚动偏移，
+        // 避免被 Motion 的位移反馈干扰。
+        const scrollDelta = (sidebarScrollRef.current?.scrollTop ?? 0) - baseScrollTop;
+        const next = resolveWorkspaceDropTarget(clientY + scrollDelta, baseRects, sourceWsKey);
         latestTarget = next;
         setDropTarget((prev) =>
           prev?.wsKey === next?.wsKey && prev?.edge === next?.edge ? prev : next
@@ -1027,6 +1110,13 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         if (!active) {
           if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 5) return;
           active = true;
+          baseScrollTop = sidebarScrollRef.current?.scrollTop ?? 0;
+          baseRects = visibleKeys.flatMap((key) => {
+            const el = wsGroupRefs.current.get(key);
+            if (!el) return [];
+            const rect = el.getBoundingClientRect();
+            return rect.height > 0 ? [{ wsKey: key, top: rect.top, bottom: rect.bottom }] : [];
+          });
           suppressWsClickRef.current = true;
           prevUserSelect = document.body.style.userSelect;
           prevCursor = document.body.style.cursor;
@@ -1176,6 +1266,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   };
 
   const handleRevealWorkspace = async (wsPath: string) => {
+    rowMenu?.trigger.focus({ preventScroll: true });
     setRowMenu(null);
     if (!wsPath || wsPath === "__default__") return;
     try {
@@ -1237,7 +1328,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   );
 
   const handleArchiveSession = useCallback(
-    async (sessionId: string, anchorRect: DOMRect) => {
+    async (sessionId: string, trigger: HTMLButtonElement) => {
       setRowMenu(null);
       if (useSessionStore.getState().runStates[sessionId]?.isRunning) {
         void appAlert({
@@ -1250,9 +1341,19 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         title: t("sidebar.archiveSession"),
         message: t("sidebar.archiveConfirm"),
         confirmLabel: t("sidebar.archiveConfirmAction"),
-        anchorRect,
+        anchorRect: trigger.getBoundingClientRect(),
       });
       if (!confirmed) return;
+      // 确认框已交还焦点，而归档行即将退出。优先留在相邻的会话上。
+      const sidebar = trigger.closest("aside");
+      const row = trigger.closest("[data-session-row]");
+      if (sidebar && row && (row.contains(document.activeElement) || document.activeElement === document.body)) {
+        const rows = Array.from(sidebar.querySelectorAll("[data-session-row]")).filter((el) => !el.closest("[inert]"));
+        const index = rows.indexOf(row);
+        const adjacent = rows[index + 1] ?? rows[index - 1];
+        const next = adjacent?.querySelector("button") ?? sidebar.querySelector<HTMLButtonElement>('[data-testid="sidebar-top-actions"] button');
+        next?.focus({ preventScroll: true });
+      }
       archiveSession(sessionId);
       if (currentSessionId === sessionId) {
         useSessionStore.setState({
@@ -1304,16 +1405,18 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
   return (
     <aside
+      ref={asideRef}
+      inert={collapsed}
       aria-hidden={collapsed || undefined}
       style={{
         width: collapsed ? 0 : forceExpanded ? 288 : "var(--ui-sidebar-w)",
       }}
       className={`relative flex h-full shrink-0 flex-col bg-sidebar select-none ${
-        collapseAnimating ? "transition-[width,opacity] duration-150 ease-[var(--ui-ease-snap)]" : ""
+        animatingCollapse ? "pragent-sidebar-resizing overflow-hidden" : ""
       } ${
         collapsed
-          ? "pointer-events-none invisible overflow-hidden px-0 pt-0 pb-0 opacity-0"
-          : "px-2.5 pt-2 pb-2 opacity-100 dsw-shadow-sidebar"
+          ? `pointer-events-none overflow-hidden ${settledCollapsed ? "invisible" : ""}`
+          : "dsw-shadow-sidebar"
       }`}
     >
       {!forceExpanded && !collapsed && (
@@ -1322,9 +1425,25 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
             role="separator"
             aria-orientation="vertical"
             aria-label={t("sidebar.resizeTip")}
+            tabIndex={0}
+            aria-valuenow={sidebarWidth}
+            aria-valuemin={SIDEBAR_WIDTH_MIN}
+            aria-valuemax={SIDEBAR_WIDTH_MAX}
             onPointerDown={onResizePointerDown}
+            onKeyDown={(event) => {
+              if (event.ctrlKey || event.metaKey || event.altKey) return;
+              const step = event.shiftKey ? 1 : 8;
+              const next = event.key === "ArrowLeft" ? sidebarWidth - step
+                : event.key === "ArrowRight" ? sidebarWidth + step
+                : event.key === "Home" ? SIDEBAR_WIDTH_MIN
+                : event.key === "End" ? SIDEBAR_WIDTH_MAX : null;
+              if (next === null) return;
+              event.preventDefault();
+              setSidebarWidth(next);
+              persistPrefs();
+            }}
             onDoubleClick={() => {
-              setSidebarWidth(288);
+              setSidebarWidth(SIDEBAR_WIDTH_DEFAULT);
               persistPrefs();
             }}
             className="absolute -right-1 top-0 bottom-0 w-2 cursor-col-resize z-20 group touch-none"
@@ -1334,6 +1453,13 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         </Tooltip>
       )}
 
+      {/* 内容保持固定宽度，收放时由外层裁切，避免文字和行在宽度动画中反复重排。 */}
+      <div
+        ref={surfaceRef}
+        data-collapsed={collapsed ? "true" : undefined}
+        style={{ width: forceExpanded ? 288 : "var(--ui-sidebar-w)" }}
+        className="pragent-sidebar-surface flex h-full min-h-0 min-w-0 flex-col px-2.5 pt-2 pb-2"
+      >
       {/* 新建会话保留主题表面的纹理，焦点轮廓不参与布局。 */}
       <div data-testid="sidebar-top-actions" className="pb-3 shrink-0">
         <button
@@ -1549,7 +1675,12 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       )}
 
       {/* Project Groups + Session Rows */}
-      <div data-testid="sidebar-scroll-area" onScroll={rowMenu ? closeRowMenu : undefined} className="no-scrollbar flex-1 overflow-y-auto pb-2">
+      <div
+        ref={sidebarScrollRef}
+        data-testid="sidebar-scroll-area"
+        onScroll={rowMenu ? closeRowMenu : undefined}
+        className="no-scrollbar flex-1 overflow-y-auto pb-2"
+      >
         {searchOpen && messageSearch !== null && (
           <section aria-label={t("sidebar.searchMessages")} className="mb-2 border-b border-bd-subtle pb-2">
             <div className="pragent-search-feedback" role="status">
@@ -1589,7 +1720,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
             </div>
           )
         ) : (
-          workspaceGroups.map((group) => {
+          displayedWorkspaceGroups.map((group) => {
             const activeWsRaw = cwd;
             const isActiveWs = Boolean(activeWsRaw) && group.wsKey === normWs(activeWsRaw);
             const hasSearch = searchQuery.trim().length > 0;
@@ -1608,8 +1739,49 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               expanded: sessionsExpanded,
               searching: hasSearch,
             });
+            // 搜索结果和展开的历史直接渲染会话行，批量收起时不创建或测量退场副本。
+            // 是否使用布局槽不依赖异步加载状态，加载完成不会重建已聚焦的行。
+            const preview = previewGroups && !sessionsExpanded && sessionSlice.visible.length <= SESSION_ROW_LAYOUT_LIMIT;
+            const rowsAnimate = animateGroups && !dragWsKey && !isCollapsed && preview;
+            const rows = sessionSlice.visible.map((s) => {
+              const isActiveSess = Boolean(
+                currentSessionId &&
+                  (s.sessionId === currentSessionId ||
+                    (currentSessionPath && normWs(s.sessionPath) === normWs(currentSessionPath)))
+              );
+              const unread = unreadCounts[s.sessionId] ?? 0;
+              const effectiveName = s.name || (isActiveSess ? currentSessionName : "") || "";
+              const rowLabel =
+                effectiveName || (isActiveSess ? activeFallbackTitle : "") || s.previewText;
+              const row = (
+                <SessionRow
+                  key={s.sessionPath}
+                  sessionId={s.sessionId}
+                  sessionPath={s.sessionPath}
+                  cwd={s.cwd}
+                  isolated={Boolean(s.projectCwd)}
+                  name={effectiveName}
+                  label={rowLabel}
+                  isActive={isActiveSess}
+                  isPinned={pinnedSet.has(s.sessionId)}
+                  unread={unread}
+                  relTime={formatRelativeTime(s.updatedAt, t)}
+                  menu={rowMenu?.kind === "session" && rowMenu.key === s.sessionPath ? rowMenu : null}
+                  onOpen={handleOpenSession}
+                  onToggleMenu={toggleRowMenu}
+                  onCloseMenu={closeRowMenu}
+                  onTogglePin={handleTogglePin}
+                  onRename={handleRenameFromMenu}
+                  onOpenInIde={handleOpenInIde}
+                  onArchive={handleArchiveSession}
+                />
+              );
+              return preview ? (
+                <SessionRowSlot key={s.sessionPath} animateRows={rowsAnimate}>{row}</SessionRowSlot>
+              ) : row;
+            });
             return (
-              <div
+              <m.div
                 key={group.wsKey}
                 ref={(el) => {
                   if (el) {
@@ -1618,6 +1790,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                     wsGroupRefs.current.delete(group.wsKey);
                   }
                 }}
+                layout={animateGroups ? "position" : false}
+                transition={springs.natural}
                 data-workspace-group={group.wsKey}
                 className={`relative mt-0.5 first:mt-0 transition-opacity ${
                   isDraggingThis ? "opacity-50" : ""
@@ -1774,41 +1948,12 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                     inert={isCollapsed}
                   >
                     <div className="pragent-sidebar-collapse-inner">
-                      <div className="pragent-sidebar-branch ml-[14px] border-l border-bd-divider pl-[6px] mt-[2px] mb-[6px] space-y-[2px]">
-                        {sessionSlice.visible.map((s) => {
-                          const isActiveSess = Boolean(
-                            currentSessionId &&
-                              (s.sessionId === currentSessionId ||
-                                (currentSessionPath && normWs(s.sessionPath) === normWs(currentSessionPath)))
-                          );
-                          const unread = unreadCounts[s.sessionId] ?? 0;
-                          const effectiveName = s.name || (isActiveSess ? currentSessionName : "") || "";
-                          const rowLabel =
-                            effectiveName || (isActiveSess ? activeFallbackTitle : "") || s.previewText;
-                          return (
-                            <SessionRow
-                              key={s.sessionPath}
-                              sessionId={s.sessionId}
-                              sessionPath={s.sessionPath}
-                              cwd={s.cwd}
-                              isolated={Boolean(s.projectCwd)}
-                              name={effectiveName}
-                              label={rowLabel}
-                              isActive={isActiveSess}
-                              isPinned={pinnedSet.has(s.sessionId)}
-                              unread={unread}
-                              relTime={formatRelativeTime(s.updatedAt, t)}
-                              menu={rowMenu?.kind === "session" && rowMenu.key === s.sessionPath ? rowMenu : null}
-                              onOpen={handleOpenSession}
-                              onToggleMenu={toggleRowMenu}
-                              onCloseMenu={closeRowMenu}
-                              onTogglePin={handleTogglePin}
-                              onRename={handleRenameFromMenu}
-                              onOpenInIde={handleOpenInIde}
-                              onArchive={handleArchiveSession}
-                            />
-                          );
-                        })}
+                      <div className="pragent-sidebar-branch relative ml-[14px] border-l border-bd-divider pl-[6px] mt-[2px] mb-[6px] space-y-[2px]">
+                        {preview ? (
+                          <AnimatePresence mode={rowsAnimate ? "popLayout" : "sync"} initial={false}>
+                            {rows}
+                          </AnimatePresence>
+                        ) : rows}
                         {!hasSearch && shouldShowSidebarSessionFold(sessionSlice, sessionsExpanded) && (
                           <button
                             type="button"
@@ -1847,7 +1992,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                     className="pointer-events-none absolute -bottom-1.5 left-2 right-2 h-[2px] rounded-full bg-accent"
                   />
                 )}
-              </div>
+              </m.div>
             );
           })
         )}
@@ -1938,6 +2083,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
             </button>
           </Tooltip>
         </div>
+      </div>
       </div>
     </aside>
   );

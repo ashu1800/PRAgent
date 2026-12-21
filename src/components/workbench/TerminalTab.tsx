@@ -20,7 +20,7 @@ import { useTerminalStore } from "@/stores/useTerminalStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useAppStore } from "@/stores/useAppStore";
 import { useI18n } from "@/lib/i18n";
-import { readXtermThemeFromCss } from "@/lib/xtermTheme";
+import { readXtermThemeFromCss, watchXtermTheme } from "@/lib/xtermTheme";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { appendComposerReference } from "@/lib/composerDraft";
 import { appToast } from "@/lib/toast";
@@ -43,11 +43,8 @@ interface TerminalTabProps {
 
 export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
   const cwd = useWorkspaceStore((s) => s.cwd);
-  const resolvedTheme = useAppStore((s) => s.resolvedTheme);
-  const palettePreset = useAppStore((s) => s.experience.palettePreset);
   const preferLocalAnthropicFonts = useAppStore((s) => s.preferLocalAnthropicFonts);
   const fontFamilyMono = useAppStore((s) => s.fontFamilyMono);
-  const themeKey = `${resolvedTheme}:${palettePreset}`;
   const fontKey = `${preferLocalAnthropicFonts}:${fontFamilyMono}`;
   const { t } = useI18n();
   const allTabs = useTerminalStore((s) => s.tabs);
@@ -514,7 +511,6 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
             key={tab.id}
             terminalId={tab.id}
             active={visible && tab.id === activeTabId}
-            themeKey={themeKey}
             fontKey={fontKey}
             fontSize={termFontSize}
           />
@@ -527,10 +523,9 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
 const XtermPane: React.FC<{
   terminalId: string;
   active: boolean;
-  themeKey: string;
   fontKey: string;
   fontSize: number;
-}> = ({ terminalId, active, themeKey, fontKey, fontSize }) => {
+}> = ({ terminalId, active, fontKey, fontSize }) => {
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -611,12 +606,9 @@ const XtermPane: React.FC<{
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [terminalId]);
 
-  // `themeKey` is only the trigger: data-theme/data-palette have already flipped, so tokens are current.
-  useEffect(() => {
-    if (termRef.current) {
-      termRef.current.options.theme = readXtermTheme();
-    }
-  }, [themeKey]);
+  useEffect(() => watchXtermTheme(() => {
+    if (termRef.current) termRef.current.options.theme = readXtermTheme();
+  }), []);
 
   useEffect(() => {
     const el = hostRef.current;

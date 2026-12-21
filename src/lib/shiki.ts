@@ -1,85 +1,6 @@
-import { createHighlighterCore, type HighlighterCore } from "shiki/core";
-import { createOnigurumaEngine } from "shiki/engine/oniguruma";
-import type { PalettePreset } from "./experiencePrefs";
-
-// `shiki/core` + explicit theme/lang imports: the root `shiki` entry is `bundle-full`, which
-// emits all 70 themes as chunks and inlines the 466 KB oniguruma wasm as base64.
-// Here only the two themes we use are emitted, and the wasm loads on first highlight.
-const getEngine = (() => {
-  let engine: ReturnType<typeof createOnigurumaEngine> | null = null;
-  return () => {
-    if (!engine) engine = createOnigurumaEngine(import("shiki/wasm"));
-    return engine;
-  };
-})();
-
-let highlighterPromise: Promise<HighlighterCore> | null = null;
-
-// 对常用语法使用静态可解析的模块路径，避免打包后留下浏览器无法解析的裸导入。
-const preloadLanguages = () => [
-  import("shiki/langs/typescript.mjs"),
-  import("shiki/langs/tsx.mjs"),
-  import("shiki/langs/javascript.mjs"),
-  import("shiki/langs/json.mjs"),
-  import("shiki/langs/bash.mjs"),
-  import("shiki/langs/markdown.mjs"),
-];
-
-// `createHighlighterCore` has no bundled-language table, so on-demand loads must map a
-// name to its chunk explicitly. Covers every language `inferLangFromPath` can produce plus
-// the common fenced-block languages; anything else falls back to plain text.
-// ponytail: explicit ~30-language allowlist; upgrade = `import.meta.glob` over shiki/langs.
-const ON_DEMAND_LANGS: Record<string, () => Promise<{ default: unknown }>> = {
-  jsx: () => import("shiki/langs/jsx.mjs"),
-  rust: () => import("shiki/langs/rust.mjs"),
-  rs: () => import("shiki/langs/rust.mjs"),
-  css: () => import("shiki/langs/css.mjs"),
-  html: () => import("shiki/langs/html.mjs"),
-  powershell: () => import("shiki/langs/powershell.mjs"),
-  ps1: () => import("shiki/langs/powershell.mjs"),
-  python: () => import("shiki/langs/python.mjs"),
-  py: () => import("shiki/langs/python.mjs"),
-  toml: () => import("shiki/langs/toml.mjs"),
-  yaml: () => import("shiki/langs/yaml.mjs"),
-  yml: () => import("shiki/langs/yaml.mjs"),
-  sql: () => import("shiki/langs/sql.mjs"),
-  diff: () => import("shiki/langs/diff.mjs"),
-  patch: () => import("shiki/langs/diff.mjs"),
-  go: () => import("shiki/langs/go.mjs"),
-  golang: () => import("shiki/langs/go.mjs"),
-  java: () => import("shiki/langs/java.mjs"),
-  cpp: () => import("shiki/langs/cpp.mjs"),
-  c: () => import("shiki/langs/c.mjs"),
-  csharp: () => import("shiki/langs/csharp.mjs"),
-  cs: () => import("shiki/langs/csharp.mjs"),
-  "c#": () => import("shiki/langs/csharp.mjs"),
-  ruby: () => import("shiki/langs/ruby.mjs"),
-  rb: () => import("shiki/langs/ruby.mjs"),
-  php: () => import("shiki/langs/php.mjs"),
-  swift: () => import("shiki/langs/swift.mjs"),
-  kotlin: () => import("shiki/langs/kotlin.mjs"),
-  kt: () => import("shiki/langs/kotlin.mjs"),
-  scala: () => import("shiki/langs/scala.mjs"),
-  vue: () => import("shiki/langs/vue.mjs"),
-  svelte: () => import("shiki/langs/svelte.mjs"),
-  vuehtml: () => import("shiki/langs/vue.mjs"),
-  dockerfile: () => import("shiki/langs/docker.mjs"),
-  docker: () => import("shiki/langs/docker.mjs"),
-  ini: () => import("shiki/langs/ini.mjs"),
-  lua: () => import("shiki/langs/lua.mjs"),
-  perl: () => import("shiki/langs/perl.mjs"),
-  shellscript: () => import("shiki/langs/shellscript.mjs"),
-  shell: () => import("shiki/langs/bash.mjs"),
-  sh: () => import("shiki/langs/bash.mjs"),
-  zsh: () => import("shiki/langs/bash.mjs"),
-  make: () => import("shiki/langs/make.mjs"),
-  cmake: () => import("shiki/langs/cmake.mjs"),
-  graphql: () => import("shiki/langs/graphql.mjs"),
-  gql: () => import("shiki/langs/graphql.mjs"),
-  nginx: () => import("shiki/langs/nginx.mjs"),
-  latex: () => import("shiki/langs/latex.mjs"),
-  tex: () => import("shiki/langs/latex.mjs"),
-};
+import type { PalettePreset } from "./experiencePrefs.ts";
+import { requestHighlight } from "./content/client.ts";
+import type { HighlightInput, TaskOptions, TaskPriority } from "./content/protocol.ts";
 
 const MAX_HIGHLIGHT_CACHE = 120;
 const MAX_HIGHLIGHT_CACHE_BYTES = 4 * 1024 * 1024;
@@ -94,67 +15,6 @@ const PALETTE_SHIKI_THEMES: Record<PalettePreset, { light: string; dark: string 
   dusk: { light: "catppuccin-latte", dark: "catppuccin-mocha" },
   rose: { light: "rose-pine-dawn", dark: "rose-pine-moon" },
 };
-
-const THEME_LOADERS: Record<string, () => Promise<{ default: unknown }>> = {
-  vesper: () => import("shiki/themes/vesper.mjs"),
-  "github-light-default": () => import("shiki/themes/github-light-default.mjs"),
-  "tokyo-night": () => import("shiki/themes/tokyo-night.mjs"),
-  "gruvbox-light-soft": () => import("shiki/themes/gruvbox-light-soft.mjs"),
-  "gruvbox-dark-soft": () => import("shiki/themes/gruvbox-dark-soft.mjs"),
-  "everforest-light": () => import("shiki/themes/everforest-light.mjs"),
-  "everforest-dark": () => import("shiki/themes/everforest-dark.mjs"),
-  "catppuccin-latte": () => import("shiki/themes/catppuccin-latte.mjs"),
-  "catppuccin-mocha": () => import("shiki/themes/catppuccin-mocha.mjs"),
-  "rose-pine-dawn": () => import("shiki/themes/rose-pine-dawn.mjs"),
-  "rose-pine-moon": () => import("shiki/themes/rose-pine-moon.mjs"),
-};
-
-const SHIKI_COLOR_REPLACEMENTS: Record<string, Record<string, string>> = {
-  "github-light-default": { "#6e7781": "#57606a" },
-  "tokyo-night": { "#51597d": "#8b95b7" },
-  "catppuccin-latte": { "#7c7f93": "#656779", "#fe640b": "#b44b0b", "#1e66f5": "#1858d7" },
-  vesper: { "#8b8b8b94": "#9a9a9a" },
-};
-
-// 聊天使用应用的代码底色而非 Shiki 原生背景。只校正这块底色上的低对比语法色。
-const CHAT_COLOR_REPLACEMENTS: Record<string, Record<string, string>> = {
-  "catppuccin-latte": {
-    "#40a02b": "#307820", "#e64553": "#bd3944", "#179299": "#12757a", "#209fb5": "#177484",
-    "#ea76cb": "#9a4e86", "#df8e1d": "#935e13", "#04a5e5": "#03709c", "#dd7878": "#9d5555",
-    "#7287fd": "#5363b9", "#6c6f85": "#66687d", "#dc8a78": "#915b4f",
-  },
-  "everforest-light": {
-    "#f85552": "#ba403e", "#f57d26": "#a45419", "#dfa000": "#8a6300", "#8da101": "#637101",
-    "#35a77c": "#267758", "#3a94c5": "#2c7096", "#df69ba": "#a14c86", "#939f91": "#646c63",
-  },
-  "rose-pine-dawn": {
-    "#9893a5": "#6a6774", "#d7827e": "#945a57", "#56949f": "#417079", "#907aa9": "#736287",
-    "#b4637a": "#995468", "#797593": "#6a6781", "#ea9d34": "#8f6020",
-  },
-  "rose-pine-moon": { "#6e6a86": "#938fa9", "#3e8fb0": "#4d98b6" },
-};
-
-// 文件预览还会在定位行上叠加选区底色，单独保留一档明暗余量。
-const PREVIEW_COLOR_REPLACEMENTS: Record<string, Record<string, string>> = {
-  "github-light-default": { "#8250df": "#6e41c4" },
-  "catppuccin-latte": {
-    "#40a02b": "#286d1e", "#e64553": "#b03140", "#179299": "#106b70", "#209fb5": "#156879",
-    "#ea76cb": "#91447e", "#df8e1d": "#865413", "#04a5e5": "#03638f", "#dd7878": "#924f4f",
-    "#7287fd": "#4957ac", "#6c6f85": "#585b72", "#dc8a78": "#845147", "#fe640b": "#a04107",
-    "#1e66f5": "#154ccc", "#7c7f93": "#5b5e74",
-  },
-  "everforest-light": {
-    "#f85552": "#a63636", "#f57d26": "#944818", "#dfa000": "#785600", "#8da101": "#586503",
-    "#35a77c": "#226b50", "#3a94c5": "#26658a", "#df69ba": "#943d79", "#939f91": "#565e54",
-  },
-  "rose-pine-dawn": {
-    "#9893a5": "#5e5b6a", "#d7827e": "#874e4c", "#56949f": "#36636d", "#907aa9": "#675477",
-    "#b4637a": "#8d3f5a", "#797593": "#5e5a74", "#ea9d34": "#7f5319",
-  },
-  "rose-pine-moon": { "#6e6a86": "#a6a1bb", "#3e8fb0": "#60acca" },
-};
-
-const inFlightThemes = new Map<string, Promise<void>>();
 
 export function resolveShikiThemeName(
   themeMode: "light" | "dark",
@@ -185,34 +45,26 @@ function evictOldestHighlight() {
   highlightCacheBytes = Math.max(0, highlightCacheBytes - entry.bytes);
 }
 
-function getHighlighter(): Promise<HighlighterCore> {
-  if (!highlighterPromise) {
-    highlighterPromise = createHighlighterCore({
-      themes: [],
-      langs: preloadLanguages(),
-      engine: getEngine(),
-    }).catch((err) => {
-      highlighterPromise = null;
-      throw err;
-    });
-  }
-  return highlighterPromise;
+function cachedHighlightHtml(cacheKey: string): string | undefined {
+  const cached = highlightCache.get(cacheKey);
+  if (cached === undefined) return undefined;
+  // Refresh LRU order without reallocating the HTML payload.
+  highlightCache.delete(cacheKey);
+  highlightCache.set(cacheKey, cached);
+  return cached.html;
 }
 
-async function ensureThemeLoaded(hl: HighlighterCore, themeName: string): Promise<void> {
-  if (hl.getLoadedThemes().includes(themeName)) return;
-  let pending = inFlightThemes.get(themeName);
-  if (!pending) {
-    const loader = THEME_LOADERS[themeName];
-    if (!loader) throw new Error(`Unknown Shiki theme: ${themeName}`);
-    pending = loader()
-      .then((mod) => hl.loadTheme(mod.default as never))
-      .finally(() => {
-        inFlightThemes.delete(themeName);
-      });
-    inFlightThemes.set(themeName, pending);
+function storeHighlight(cacheKey: string, html: string) {
+  const entryBytes = html.length * 2;
+  if (entryBytes > MAX_HIGHLIGHT_CACHE_BYTES) return;
+  while (
+    highlightCache.size >= MAX_HIGHLIGHT_CACHE ||
+    (highlightCache.size > 0 && highlightCacheBytes + entryBytes > MAX_HIGHLIGHT_CACHE_BYTES)
+  ) {
+    evictOldestHighlight();
   }
-  await pending;
+  highlightCache.set(cacheKey, { html, bytes: entryBytes });
+  highlightCacheBytes += entryBytes;
 }
 
 export function inferLangFromPath(path: string): string {
@@ -276,41 +128,83 @@ export function inferLangFromPath(path: string): string {
   return map[ext] || "text";
 }
 
-// `codeToHtml` is synchronous CPU work (10-15 ms per 60-line block). Multiple CodeBlocks
-// settle in the same macro-task and would run back-to-back without yielding; a message
-// with 10 blocks blocked the main thread for 120 ms. Serialize them with a yield between
-// jobs so the browser can paint in between.
-type HighlightJob = () => void;
-let jobQueue: HighlightJob[] = [];
-let drainScheduled = false;
+type HighlightWaiter = {
+  resolve: (html: string | null) => void;
+  cleanup: () => void;
+  priority: TaskOptions["priority"];
+};
 
-function scheduleDrain() {
-  if (drainScheduled) return;
-  drainScheduled = true;
-  const runNext = () => {
-    const job = jobQueue.shift();
-    if (!job) {
-      drainScheduled = false;
-      return;
-    }
-    job();
-    const idle = typeof requestIdleCallback === "function" ? requestIdleCallback : (cb: () => void) => setTimeout(cb, 0);
-    idle(runNext);
-  };
-  setTimeout(runNext, 0);
+type ActiveHighlight = {
+  controller: AbortController;
+  waiters: Set<HighlightWaiter>;
+};
+
+// 相同代码、语言、主题、显示位置只发一次。最后一个订阅者退出后再撤销共享任务。
+const activeHighlights = new Map<string, ActiveHighlight>();
+
+let mainFallbackTail: Promise<unknown> = Promise.resolve();
+
+function scheduleIdle(cb: () => void) {
+  if (typeof requestIdleCallback === "function") requestIdleCallback(() => cb(), { timeout: 350 });
+  else setTimeout(cb, 0);
 }
 
-function enqueueHighlight<T>(work: () => T): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    jobQueue.push(() => {
-      try {
-        resolve(work());
-      } catch (err) {
-        reject(err);
-      }
+// 降级时一次只执行一个同步高亮，任务间让出主线程。
+function queueMainFallback<T>(work: () => Promise<T>): Promise<T> {
+  const run = async () => {
+    await new Promise<void>((resolve) => scheduleIdle(resolve));
+    return work();
+  };
+  const result = mainFallbackTail.then(run, run);
+  mainFallbackTail = result.catch(() => undefined);
+  return result;
+}
+
+async function runHighlightRequest(
+  code: string,
+  lang: string,
+  themeName: string,
+  surface: "preview" | "chat",
+  cacheKey: string,
+  entry: ActiveHighlight
+): Promise<void> {
+  const input: HighlightInput = { code, lang, themeName, surface };
+  let html: string | null = null;
+  try {
+    html = await requestHighlight(input, {
+      signal: entry.controller.signal,
+      priority: () => {
+        let best: TaskPriority = "background";
+        for (const { priority } of entry.waiters) {
+          const level = typeof priority === "function" ? priority() : priority ?? "normal";
+          if (level === "visible") return level;
+          if (level === "normal") best = level;
+        }
+        return best;
+      },
     });
-    scheduleDrain();
-  });
+  } catch {
+    if (entry.controller.signal.aborted) return;
+    try {
+      // Worker 不可用或计算失败时，退回主线程动态加载高亮模块。
+      html = await queueMainFallback(async () => {
+        if (entry.controller.signal.aborted) return null;
+        const { computeHighlight } = await import("./content/highlight.ts");
+        if (entry.controller.signal.aborted) return null;
+        return computeHighlight(input);
+      });
+    } catch {
+      html = null;
+    }
+  }
+  if (entry.controller.signal.aborted) return;
+  if (html !== null) storeHighlight(cacheKey, html);
+  if (activeHighlights.get(cacheKey) === entry) activeHighlights.delete(cacheKey);
+  for (const waiter of entry.waiters) {
+    waiter.cleanup();
+    waiter.resolve(html);
+  }
+  entry.waiters.clear();
 }
 
 export function peekHighlightedHtml(
@@ -325,73 +219,49 @@ export function peekHighlightedHtml(
     return null;
   }
   const shikiTheme = resolveShikiThemeName(themeMode, palettePreset);
-  const cacheKey = `${surface}:${shikiTheme}:${normalized}:${hashCodeKey(code)}`;
-  const cached = highlightCache.get(cacheKey);
-  if (cached !== undefined) {
-    highlightCache.delete(cacheKey);
-    highlightCache.set(cacheKey, cached);
-    return cached.html;
-  }
-  return null;
+  return cachedHighlightHtml(`${surface}:${shikiTheme}:${normalized}:${hashCodeKey(code)}`) ?? null;
 }
 
-export async function highlightCodeHtml(
+export function highlightCodeHtml(
   code: string,
   lang: string,
   themeMode: "light" | "dark",
   palettePreset: PalettePreset = "aurora",
-  surface: "preview" | "chat" = "preview"
+  surface: "preview" | "chat" = "preview",
+  options?: TaskOptions
 ): Promise<string | null> {
+  const signal = options?.signal;
+  if (signal?.aborted) return Promise.resolve(null);
   const normalized = lang.toLowerCase();
   if (!normalized || normalized === "text" || normalized === "plain") {
-    return null;
+    return Promise.resolve(null);
   }
   const shikiTheme = resolveShikiThemeName(themeMode, palettePreset);
   const cacheKey = `${surface}:${shikiTheme}:${normalized}:${hashCodeKey(code)}`;
-  const cached = highlightCache.get(cacheKey);
-  if (cached !== undefined) {
-    // Refresh LRU order without reallocating the HTML payload.
-    highlightCache.delete(cacheKey);
-    highlightCache.set(cacheKey, cached);
-    return cached.html;
-  }
-  try {
-    const hl = await getHighlighter();
-    await ensureThemeLoaded(hl, shikiTheme);
-    const loaded = hl.getLoadedLanguages();
-    if (!loaded.includes(normalized)) {
-      const loader = ON_DEMAND_LANGS[normalized];
-      if (!loader) return null;
-      try {
-        const mod = await loader();
-        await hl.loadLanguage(mod.default as never);
-      } catch {
-        return null;
-      }
+  const cached = cachedHighlightHtml(cacheKey);
+  if (cached !== undefined) return Promise.resolve(cached);
+
+  return new Promise((resolve) => {
+    const existing = activeHighlights.get(cacheKey);
+    const entry: ActiveHighlight = existing ?? { controller: new AbortController(), waiters: new Set() };
+    if (!existing) {
+      activeHighlights.set(cacheKey, entry);
+      void runHighlightRequest(code, normalized, shikiTheme, surface, cacheKey, entry);
     }
-    const html = await enqueueHighlight(() =>
-      hl.codeToHtml(code, {
-        lang: normalized,
-        theme: shikiTheme,
-        // 文件预览由外层滚动区接收焦点，避免 Tab 在同一块源码停两遍。
-        tabindex: surface === "preview" ? false : 0,
-        colorReplacements: {
-          ...SHIKI_COLOR_REPLACEMENTS[shikiTheme],
-          ...(surface === "chat" ? CHAT_COLOR_REPLACEMENTS : PREVIEW_COLOR_REPLACEMENTS)[shikiTheme],
-        },
-      })
-    );
-    const entryBytes = html.length * 2;
-    while (
-      highlightCache.size >= MAX_HIGHLIGHT_CACHE ||
-      (highlightCache.size > 0 && highlightCacheBytes + entryBytes > MAX_HIGHLIGHT_CACHE_BYTES)
-    ) {
-      evictOldestHighlight();
+    const waiter: HighlightWaiter = { resolve, cleanup: () => {}, priority: options?.priority };
+    if (signal) {
+      const onAbort = () => {
+        if (!entry.waiters.delete(waiter)) return;
+        waiter.cleanup();
+        resolve(null);
+        if (entry.waiters.size === 0) {
+          if (activeHighlights.get(cacheKey) === entry) activeHighlights.delete(cacheKey);
+          entry.controller.abort();
+        }
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      waiter.cleanup = () => signal.removeEventListener("abort", onAbort);
     }
-    highlightCache.set(cacheKey, { html, bytes: entryBytes });
-    highlightCacheBytes += entryBytes;
-    return html;
-  } catch {
-    return null;
-  }
+    entry.waiters.add(waiter);
+  });
 }

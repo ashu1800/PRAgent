@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "./tokens.css";
+@import "./viewTransitions.css";
 
 /* `dark:` follows the in-app theme, not the OS media query (Tailwind v4 default). */
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
@@ -2868,6 +2869,9 @@ pre.pragent-tool-stream { max-height: 12lh; }
   --ui-dur-fast: 0ms;
   --ui-dur-snap: 0ms;
   --ui-dur-base: 0ms;
+  --ui-dur-layout: 0ms;
+  --ui-dur-panel: 0ms;
+  --ui-dur-page: 0ms;
   --ui-dur-slow: 0ms;
   --dsh-claude-duration-instant: 0.01ms;
   --dsh-claude-duration-feedback: 0.01ms;
@@ -2921,8 +2925,7 @@ pre.pragent-tool-stream { max-height: 12lh; }
 [data-motion="reduced"] .pragent-animate-backdrop,
 [data-motion="reduced"] .pragent-animate-modal,
 [data-motion="reduced"] .pragent-animate-popover,
-[data-motion="reduced"] .pragent-animate-drawer,
-[data-motion="reduced"] .pragent-animate-toast {
+[data-motion="reduced"] .pragent-animate-drawer {
   animation: none !important;
 }
 
@@ -3960,19 +3963,29 @@ a.pragent-file-chip code.pragent-file-chip > svg {
 .queue-calendar[data-flip="next"] { --flip: 1; }
 .queue-calendar[data-flip="previous"] { --flip: -1; }
 .queue-calendar[data-flip] .queue-page {
-  animation: queue-page-in 260ms cubic-bezier(.2,.72,.22,1) both;
+  animation: queue-page-in var(--ui-dur-layout) cubic-bezier(.2,.72,.22,1) both;
 }
 .queue-calendar[data-flip] .queue-leaving {
-  animation: queue-page-out 160ms ease-in both;
+  animation: queue-page-out var(--ui-dur-base) ease-in both;
 }
+/* 连续翻页：中断或反向切换时从当前视觉状态接管，首次翻页沿用默认关键帧。 */
 @keyframes queue-page-in {
-  0%, 24% { transform: translateY(calc(var(--flip) * 54%)) rotateX(calc(var(--flip) * -88deg)); opacity: 0; }
+  0%, 24% {
+    transform: var(--queue-enter-transform, translateY(calc(var(--flip) * 54%)) rotateX(calc(var(--flip) * -88deg)));
+    opacity: var(--queue-enter-opacity, 0);
+  }
   65% { opacity: 1; }
   100% { transform: none; }
 }
 @keyframes queue-page-out {
-  from { transform: none; opacity: 1; }
-  to { transform: translateY(calc(var(--flip) * -54%)) rotateX(calc(var(--flip) * 88deg)); opacity: 0; }
+  from {
+    transform: var(--queue-leave-transform, none);
+    opacity: var(--queue-leave-opacity, 1);
+  }
+  to {
+    transform: translateY(calc(var(--flip) * -54%)) rotateX(calc(var(--flip) * 88deg));
+    opacity: 0;
+  }
 }
 
 .queue-image-chip {
@@ -3996,12 +4009,13 @@ a.pragent-file-chip code.pragent-file-chip > svg {
 }
 
 .queue-action[data-action="send"] { color: var(--ui-accent-ink); }
-.queue-action:hover:not(:disabled) {
+.queue-action:hover:not(:disabled, [aria-disabled="true"]) {
   color: var(--ui-accent-ink);
   background: var(--ui-accent-subtle);
 }
 
-.queue-action:disabled {
+.queue-action:is(:disabled, [aria-disabled="true"]) {
+  cursor: default;
   opacity: 0.35;
 }
 
@@ -4163,11 +4177,6 @@ a.pragent-file-chip code.pragent-file-chip > svg {
   to { opacity: 1; transform: translateX(0); }
 }
 
-@keyframes pragent-toast-in {
-  from { opacity: 0; transform: translateY(-5px); }
-  to { opacity: 1; transform: none; }
-}
-
 .pragent-animate-backdrop {
   animation: pragent-backdrop-in var(--ui-dur-snap) var(--ui-ease-out);
 }
@@ -4182,10 +4191,6 @@ a.pragent-file-chip code.pragent-file-chip > svg {
 
 .pragent-animate-drawer {
   animation: pragent-drawer-in var(--ui-dur-base) var(--ui-ease-out);
-}
-
-.pragent-animate-toast {
-  animation: pragent-toast-in var(--ui-dur-base) var(--ui-ease-out);
 }
 
 @keyframes pragent-toast-countdown {
@@ -5972,7 +5977,8 @@ body:has(#main-tab-files[aria-selected="true"]) .pragent-toast-stack {
   & > [data-placement="top-right"] { order: -1; }
   & > :nth-child(1 of :not([inert], [data-placement="top-right"])) { margin-top: auto; }
 }
-.pragent-toast-card[inert] { position: absolute; visibility: hidden; }
+.pragent-toast-card[inert]:not([data-exiting]) { position: absolute; visibility: hidden; }
+.pragent-toast-card[data-exiting] { pointer-events: none; }
 .pragent-toast-card {
   --toast-color: var(--ui-accent-ink);
   position: relative;

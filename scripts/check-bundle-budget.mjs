@@ -29,6 +29,19 @@ let totalGzip = 0;
 let totalRaw = 0;
 const failures = [];
 
+// 即使 gzip 仍有余量，也不能把完整的布局功能或非首屏面板静态打回入口。
+const assets = fs.readdirSync(path.join(distDir, "assets"));
+const lazyChunks = [
+  "content.worker", "MarkdownRendererImpl", "vendor-shiki",
+  "motionFeatures", "FileTreeTab", "ChangesDiffTab", "PlanPaneTab", "PluginsTab", "TerminalTab", "SettingsModal",
+];
+for (const name of lazyChunks) {
+  const chunk = assets.find((file) => file.startsWith(`${name}-`) && file.endsWith(".js"));
+  if (!chunk || assetRefs.has(`/assets/${chunk}`)) {
+    failures.push(`expected a separate lazy chunk for ${name}`);
+  }
+}
+
 for (const ref of [...assetRefs].sort()) {
   const filePath = path.join(distDir, ref.replace(/^\//, ""));
   if (!fs.existsSync(filePath)) {

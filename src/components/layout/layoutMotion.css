@@ -1,0 +1,15 @@
+/* 侧栏收起/展开的宽度与内容淡出由 JS 用 WAAPI 同步驱动（时长/缓动取自 motionTokens 与 --ui-ease-snap）。 */
+.pragent-sidebar-surface[data-collapsed="true"] {
+  opacity: 0;
+  transform: translate3d(-8px, 0, 0);
+}
+
+/* 行级退场副本（PopChild 的 data-motion-pop-id）或布局补位进行时，临时放开裁切；
+   平时仍由全局 overflow: hidden 负责工作区折叠与展开的揭示动画。 */
+.pragent-sidebar-collapse[data-open="true"]:has(
+    .pragent-session-slot[data-motion-active],
+    .pragent-session-slot[data-motion-pop-id]
+  )
+  > .pragent-sidebar-collapse-inner {
+  overflow: visible;
+}

@@ -1,8 +1,9 @@
-import { useEffect, useRef } from "react";
-import { isMotionReduced } from "./motion";
+import { useEffect } from "react";
+import { durations } from "./motionTokens";
 
 const STEP_COUNT = 8;
-const REVEAL_DURATION_MS = 240;
+const REVEAL_DURATION_MS = durations.layout;
+const STREAMING = '[data-streaming="true"]';
 
 /**
  * Progressive character-level fade reveal over `[data-streaming="true"]` containers
@@ -14,13 +15,10 @@ export function useChatReveal(
   enabled: boolean,
   active: boolean
 ): void {
-  const revealedTextLenRef = useRef<WeakMap<Text, number>>(new WeakMap());
-
   useEffect(() => {
     if (
       !enabled ||
       !active ||
-      isMotionReduced() ||
       typeof CSS === "undefined" ||
       !("highlights" in CSS) ||
       typeof Highlight === "undefined" ||
@@ -42,25 +40,19 @@ export function useChatReveal(
       }
     };
 
-    const collectNewText = () => {
-      const streamingRoots = root.querySelectorAll<HTMLElement>('[data-streaming="true"]');
-      const now = performance.now();
-      streamingRoots.forEach((el) => {
-        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-        let n = walker.nextNode();
-        while (n) {
-          const textNode = n as Text;
-          const len = textNode.nodeValue?.length ?? 0;
-          const prev = revealedTextLenRef.current.get(textNode) ?? 0;
-          if (len > prev) {
-            activeSegments.push({ node: textNode, start: prev, end: len, bornAt: now });
-            revealedTextLenRef.current.set(textNode, len);
-          } else if (len < prev) {
-            revealedTextLenRef.current.set(textNode, len);
-          }
-          n = walker.nextNode();
+    const lengths = new WeakMap<Text, number>();
+    const visit = (node: Node, bornAt?: number) => {
+      const collect = (text: Text) => {
+        const previous = lengths.get(text) ?? 0;
+        if (text.length === previous) return;
+        lengths.set(text, text.length);
+        if (bornAt !== undefined && text.length > previous) {
+          activeSegments.push({ node: text, start: previous, end: text.length, bornAt });
         }
-      });
+      };
+      if (node instanceof Text) return collect(node);
+      const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+      for (let text = walker.nextNode(); text; text = walker.nextNode()) collect(text as Text);
     };
 
     const frame = (now: number) => {
@@ -110,23 +102,49 @@ export function useChatReveal(
       }
     };
 
-    const observer = new MutationObserver(() => {
-      collectNewText();
-      if (activeSegments.length > 0 && !rafId) {
-        rafId = window.requestAnimationFrame(frame);
+    // 高频增量只看变更节点。相邻的历史消息、工具卡和思考区不参与逐字遍历。
+    const observer = new MutationObserver((records) => {
+      const now = performance.now();
+      for (const record of records) {
+        if (record.type === "characterData") {
+          if (record.target.parentElement?.closest(STREAMING)) visit(record.target, now);
+          continue;
+        }
+        if (record.type === "attributes") {
+          if ((record.target as Element).matches(STREAMING)) visit(record.target, now);
+          continue;
+        }
+        if (!record.addedNodes.length) continue;
+        const streaming = (record.target as Element).closest(STREAMING);
+        for (const node of record.addedNodes) {
+          if (streaming) visit(node, now);
+          else if (node instanceof Element) {
+            if (node.matches(STREAMING)) visit(node, now);
+            else node.querySelectorAll(STREAMING).forEach((el) => visit(el, now));
+          }
+        }
       }
+      if (activeSegments.length > 0 && !rafId) rafId = window.requestAnimationFrame(frame);
     });
 
-    collectNewText();
-    if (activeSegments.length > 0 && !rafId) {
-      rafId = window.requestAnimationFrame(frame);
-    }
-    observer.observe(root, { childList: true, characterData: true, subtree: true });
-
-    return () => {
+    const stop = () => {
       observer.disconnect();
       if (rafId) window.cancelAnimationFrame(rafId);
+      rafId = 0;
+      activeSegments.length = 0;
       cleanupHighlights();
+    };
+    const syncVisibility = () => {
+      if (document.hidden) return stop();
+      // 恢复窗口或重启动效时，已读文字直接保留，只渐显之后收到的增量。
+      root.querySelectorAll(STREAMING).forEach((el) => visit(el));
+      observer.observe(root, { childList: true, characterData: true, subtree: true, attributeFilter: ["data-streaming"] });
+    };
+    syncVisibility();
+    document.addEventListener("visibilitychange", syncVisibility);
+    return () => {
+      document.removeEventListener("visibilitychange", syncVisibility);
+      stop();
     };
   }, [containerRef, enabled, active]);
 }

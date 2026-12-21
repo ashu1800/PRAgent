@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { ArrowUp, ChevronDown, ChevronUp, CornerDownRight, FastForward, Pencil, X } from "lucide-react";
 import { createPortal } from "react-dom";
 import { useSessionStore } from "@/stores/useSessionStore";
@@ -7,12 +7,27 @@ import { stripAttachedFilesXml } from "@/lib/agentHelpers";
 import { useI18n } from "@/lib/i18n";
 import { toImageDataUrl } from "@/lib/imageData";
 import { isMotionReduced } from "@/lib/motion";
+import { useReducedEffects } from "@/lib/useMotionEnabled";
 import type { QueuedInput } from "@/types/ipc";
 
 type QueueEdit = { id: string; original: string; text: string };
 type QueueBannerProps = { host?: HTMLElement | null };
-type QueuePage = { id: string; from?: string; direction?: "next" | "previous" };
+type QueuePage = {
+  id: string;
+  from?: string;
+  direction?: "next" | "previous";
+  entering?: CSSProperties;
+  leaving?: CSSProperties;
+};
 const EMPTY_QUEUE: QueuedInput[] = [];
+
+function pageStart(element: HTMLElement, phase: "enter" | "leave"): CSSProperties {
+  const { transform, opacity } = getComputedStyle(element);
+  return {
+    [`--queue-${phase}-transform`]: transform,
+    [`--queue-${phase}-opacity`]: opacity,
+  } as CSSProperties;
+}
 
 export function QueueBanner({ host }: QueueBannerProps) {
   const sessionId = useSessionStore((s) => s.current?.sessionId);
@@ -33,6 +48,14 @@ function SessionQueue({ host }: QueueBannerProps) {
   const [error, setError] = useState<string | null>(null);
   const [page, setPage] = useState<QueuePage | null>(null);
   const rowRef = useRef<HTMLDivElement>(null);
+  const editTrigger = useRef<HTMLButtonElement | null>(null);
+  useLayoutEffect(() => {
+    if (edit || pending || !editTrigger.current) return;
+    // 编辑区消失后归还焦点。等待保存时用户已切换目标则不再抢回。
+    if (document.activeElement === document.body) editTrigger.current.focus({ preventScroll: true });
+    editTrigger.current = null;
+  }, [edit, pending]);
+  const reduced = useReducedEffects();
   const count = followUpQueue.length;
   const index = Math.max(0, followUpQueue.findIndex((item) => item.id === page?.id));
   const current = followUpQueue[index];
@@ -47,12 +70,26 @@ function SessionQueue({ host }: QueueBannerProps) {
   const turnPage = useCallback((step: number) => {
     const target = followUpQueue[index + step];
     if (locked || !target || !current) return;
-    setPage({
-      id: target.id,
-      from: isMotionReduced() ? undefined : current.id,
-      direction: step > 0 ? "next" : "previous",
-    });
+    const direction = step > 0 ? "next" : "previous";
+    if (isMotionReduced()) {
+      setPage({ id: target.id });
+      return;
+    }
+    const next: QueuePage = { id: target.id, from: current.id, direction };
+    // 首次切页直接用 CSS 起点。只有当前动画还未结束才读取两个页面的实时位置。
+    if (rowRef.current?.querySelector(".queue-leaving")) {
+      rowRef.current.querySelectorAll<HTMLElement>("[data-queue-page]").forEach((element) => {
+        if (element.dataset.queuePage === current.id) next.leaving = pageStart(element, "leave");
+        if (element.dataset.queuePage === target.id) next.entering = pageStart(element, "enter");
+      });
+    }
+    setPage(next);
   }, [current, followUpQueue, index, locked]);
+
+  // 动画中途切到减弱动效时，取消事件不会完成，主动清掉离场页。
+  useEffect(() => {
+    if (reduced && page?.from) setPage({ id: page.id });
+  }, [reduced, page]);
 
   useEffect(() => {
     const row = rowRef.current;
@@ -94,12 +131,14 @@ function SessionQueue({ host }: QueueBannerProps) {
     }
   }
 
-  function renderPage(item: QueuedInput, text: string, leaving = false) {
+  function renderPage(item: QueuedInput, text: string, leaving = false, style?: CSSProperties) {
     return (
       <div
         key={item.id}
+        data-queue-page={item.id}
         className={leaving ? "queue-page queue-leaving" : "queue-page"}
         aria-hidden={leaving || undefined}
+        style={style}
       >
         <span className="queue-item-text" title={text}>{text}</span>
         {item.images.length > 0 && (
@@ -150,7 +189,8 @@ function SessionQueue({ host }: QueueBannerProps) {
                 type="button"
                 className="queue-action"
                 aria-label={t("queue.previous")}
-                disabled={locked || index === 0}
+                disabled={locked}
+                aria-disabled={index === 0 || undefined}
                 onClick={() => turnPage(-1)}
               >
                 <ChevronUp className="size-3.5" />
@@ -160,7 +200,8 @@ function SessionQueue({ host }: QueueBannerProps) {
                 type="button"
                 className="queue-action"
                 aria-label={t("queue.next")}
-                disabled={locked || index === count - 1}
+                disabled={locked}
+                aria-disabled={index === count - 1 || undefined}
                 onClick={() => turnPage(1)}
               >
                 <ChevronDown className="size-3.5" />
@@ -172,11 +213,27 @@ function SessionQueue({ host }: QueueBannerProps) {
             data-flip={outgoing ? page?.direction : undefined}
             aria-live={pageable ? "polite" : undefined}
             onAnimationEnd={(event) => {
-              if (outgoing && event.animationName === "queue-page-in") setPage({ id: item.id });
+              if (
+                outgoing &&
+                event.animationName === "queue-page-in" &&
+                !(event.target as Element).classList.contains("queue-leaving")
+              ) {
+                setPage({ id: item.id });
+              }
             }}
           >
-            {outgoing && renderPage(outgoing, stripAttachedFilesXml(outgoing.text), true)}
-            {renderPage(item, text)}
+            {outgoing && renderPage(
+              outgoing,
+              stripAttachedFilesXml(outgoing.text),
+              true,
+              page?.leaving,
+            )}
+            {renderPage(
+              item,
+              text,
+              false,
+              outgoing ? page?.entering : undefined,
+            )}
           </div>
           {isRecovered && (
             <button
@@ -203,7 +260,8 @@ function SessionQueue({ host }: QueueBannerProps) {
           )}
           <button
             type="button"
-            onClick={() => {
+            onClick={(event) => {
+              editTrigger.current = event.currentTarget;
               setError(null);
               setEdit({ id: item.id, original: text, text });
             }}
