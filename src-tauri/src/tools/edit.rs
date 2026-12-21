@@ -24,13 +24,10 @@ struct EditSpec<'a> {
     start_line: Option<usize>,
 }
 
-fn parse_start_line(args: &serde_json::Value, replace_all: bool) -> Result<Option<usize>, String> {
-    let Some(value) = args.get("startLine") else {
+fn parse_start_line(args: &serde_json::Value) -> Result<Option<usize>, String> {
+    let Some(value) = args.get("startLine").filter(|v| !v.is_null()) else {
         return Ok(None);
     };
-    if replace_all {
-        return Err("`startLine` cannot be combined with `replaceAll: true`.".into());
-    }
     value
         .as_u64()
         .and_then(|line| usize::try_from(line).ok())
@@ -81,8 +78,8 @@ fn parse_edit_specs(args: &serde_json::Value) -> Result<Vec<EditSpec<'_>>, Strin
             }
             let replace_all =
                 parse_replace_all(item).map_err(|msg| format!("Edit #{step} failed: {msg}"))?;
-            let start_line = parse_start_line(item, replace_all)
-                .map_err(|msg| format!("Edit #{step} failed: {msg}"))?;
+            let start_line =
+                parse_start_line(item).map_err(|msg| format!("Edit #{step} failed: {msg}"))?;
             specs.push(EditSpec {
                 old_text,
                 new_text,
@@ -109,7 +106,7 @@ fn parse_edit_specs(args: &serde_json::Value) -> Result<Vec<EditSpec<'_>>, Strin
         old_text,
         new_text,
         replace_all,
-        start_line: parse_start_line(args, replace_all)?,
+        start_line: parse_start_line(args)?,
     }])
 }
 
@@ -128,16 +125,11 @@ fn locate_matches(
     old_lf: &str,
     spec: &EditSpec<'_>,
 ) -> Result<Vec<(usize, usize)>, String> {
+    let hint = spec
+        .start_line
+        .and_then(|line| line_offset(content_lf, line));
     if let Some(line) = spec.start_line {
-        let line_start = if line == 1 {
-            Some(0)
-        } else {
-            content_lf
-                .match_indices('\n')
-                .nth(line - 2)
-                .map(|(i, _)| i + 1)
-        };
-        if let Some(start) = line_start {
+        if let Some(start) = hint {
             let tail = &content_lf[start..];
             let line_len = tail.find('\n').map_or(tail.len(), |i| i + 1);
             let mut matches = tail
@@ -172,32 +164,58 @@ fn locate_matches(
     if count == 1 {
         return Ok(matches);
     }
-    if let Some(line) = spec.start_line {
-        if count == 0 {
-            return Err(format!("No exact match starts on line {line} in {raw_path}, and the text has no unique exact match elsewhere. Read the current file and update `oldText`/`startLine`."));
-        }
-        return Err(format_location_diagnostic(content_lf, &matches, count, format!(
-            "No exact match starts on requested line {line} in {raw_path}; the text occurs {count} times"
-        )));
-    }
     if count > 1 {
+        if let Some(line) = spec.start_line {
+            return Err(format_location_diagnostic(content_lf, &matches, count, format!(
+                "No exact match starts on requested line {line} in {raw_path}; the text occurs {count} times"
+            )));
+        }
         let line_list = format_match_line_numbers(content_lf, &matches, count);
         return Err(format!(
             "Found {count} occurrences of the text in {raw_path} (at {line_list}). Include more surrounding text, set `startLine` to select a line, or set `replaceAll: true` to edit every occurrence."
         ));
     }
 
-    let (fuzzy, count) = sample_matches(find_fuzzy_line_matches(content_lf, old_lf));
-    if count == 0 {
-        return Err(build_not_found_diagnostic(raw_path, content_lf, old_lf));
+    // A location hint must not disable whole-line matching. Prefer the stricter
+    // tier across the entire file. Never rank ambiguous hits by distance.
+    for allow_indent in [false, true] {
+        let mut hinted = None;
+        let candidates =
+            find_fuzzy_line_matches(content_lf, old_lf, allow_indent).inspect(|&hit| {
+                if Some(hit.0) == hint {
+                    hinted = Some(hit);
+                }
+            });
+        let (sample, count) = sample_matches(candidates);
+        if let Some(hit) = hinted {
+            return Ok(vec![hit]);
+        }
+        match count {
+            0 => continue,
+            1 => return Ok(sample),
+            _ => {
+                let lines = format_match_line_numbers(content_lf, &sample, count);
+                return Err(format!("Found {count} fuzzy occurrences in {raw_path} (at {lines}). Include more context or specify the current `startLine`."));
+            }
+        }
     }
-    if count > 1 {
-        let line_list = format_match_line_numbers(content_lf, &fuzzy, count);
-        return Err(format!(
-            "Found {count} fuzzy occurrences of the text in {raw_path} (at {line_list}). Read the exact text and use `startLine`, include more surrounding text, or set `replaceAll: true` to edit every occurrence."
-        ));
+    let diagnostic = build_not_found_diagnostic(raw_path, content_lf, old_lf);
+    if let Some(line) = spec.start_line {
+        return Err(format!("No match starts on line {line} and there is no unique exact match elsewhere. {diagnostic}"));
     }
-    Ok(fuzzy)
+    Err(diagnostic)
+}
+
+fn line_offset(text: &str, line: usize) -> Option<usize> {
+    match line {
+        0 => None,
+        1 => Some(0),
+        _ => text.match_indices('\n').nth(line - 2).map(|(i, _)| i + 1),
+    }
+}
+
+pub(crate) fn valid_edit_arguments(args: &serde_json::Value) -> bool {
+    parse_edit_specs(args).is_ok()
 }
 
 #[async_trait]
@@ -205,7 +223,7 @@ impl AgentTool for EditTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "edit".to_string(),
-            description: "Edit a file with exact text replacements. Always pass an `edits` array, even for one change; omit `<line>| ` prefixes from `read` output. Each item requires `oldText` and `newText`. Prefer a distinctive, sufficiently long `oldText`; use `startLine` only as a preferred 1-based hint because earlier edits may shift line numbers. If the requested line misses, the tool falls back only when the exact text has one unique match in the current file; ambiguous matches are never guessed. In a batch, each step sees earlier steps' changes; any failure leaves the entire file unchanged. Preserves UTF-8 BOM and CRLF/LF line endings. Input and result must be UTF-8 text up to 10 MiB. Prefer `edit` over `write` for modifying parts of an existing file.".to_string(),
+            description: "Edit UTF-8 text up to 10 MiB. Pass `edits` even for one change. Copy raw text without `read` line prefixes. Exact matches take priority. A single edit can also match complete lines with trailing whitespace, typographic punctuation or a uniform indent difference. Use `startLine` to select a line among repeats. A missed hint requires a unique match. Edits run in order against the current text and commit together. Preserves UTF-8 BOM and CRLF/LF endings.".to_string(),
             parameters: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -220,8 +238,8 @@ impl AgentTool for EditTool {
                             "properties": {
                                 "oldText": { "type": "string", "description": "Exact text to find and replace (without line-number prefixes)" },
                                 "newText": { "type": "string", "description": "Replacement text" },
-                                "startLine": { "type": "integer", "minimum": 1, "description": "Preferred match line; the tool falls back only to a unique exact match elsewhere. In a batch, earlier edits may shift lines. Never used to guess between multiple matches." },
-                                "replaceAll": { "type": "boolean", "description": "Replace all occurrences of oldText (default: false)" }
+                                "startLine": { "type": "integer", "minimum": 1, "description": "For one edit, preferred 1-based match line with safe fallback to one unique match elsewhere. With replaceAll=true, only matches on or after this line are replaced. In a batch, earlier edits may shift lines." },
+                                "replaceAll": { "type": "boolean", "description": "Replace every occurrence, starting at startLine if given (default false). Omit startLine for the whole file." }
                             },
                             "required": ["oldText", "newText"]
                         }
@@ -375,9 +393,26 @@ pub(super) fn normalize_lf(text: &str) -> Cow<'_, str> {
     }
 }
 
+#[derive(Debug)]
 enum StepError {
     Location(String),
     TooLarge,
+}
+
+/// `match_indices` skips matches that start inside the previous match. Check
+/// only the overlapping window, keeping the total search linear in file size.
+fn overlaps_exact_match(text: &str, start: usize, needle: &str, same_line_only: bool) -> bool {
+    let first_len = needle.chars().next().map_or(0, char::len_utf8);
+    let width = if same_line_only {
+        needle.find('\n').map_or(needle.len(), |i| i + 1)
+    } else {
+        needle.len()
+    };
+    if width <= first_len {
+        return false;
+    }
+    let stop = text.floor_char_boundary(start + needle.len() + width - 1);
+    text[start + first_len..stop].contains(needle)
 }
 
 fn apply_step(
@@ -388,28 +423,44 @@ fn apply_step(
 ) -> Result<(String, usize), StepError> {
     let text = normalize_lf(raw);
     let old = normalize_lf(spec.old_text);
-    let new = normalize_lf(spec.new_text);
-    let mut exact = text
+    let mut new = normalize_lf(spec.new_text);
+    let identical = old == new;
+    // Scope the search once. An earlier exact match must not suppress a valid
+    // whole-line match in the requested section or trigger a per-hit rescan.
+    let scope = if spec.replace_all {
+        line_offset(&text, spec.start_line.unwrap_or(1)).unwrap_or(text.len())
+    } else {
+        0
+    };
+    let region = &text[scope..];
+    let mut exact = region
         .match_indices(old.as_ref())
-        .map(|(start, m)| (start, start + m.len()))
+        .map(|(start, m)| (scope + start, scope + start + m.len()))
         .peekable();
     let mut located;
     let mut fuzzy;
-    // replaceAll 逐个消费精确或模糊命中，不建立整份文件的匹配索引。
+    let mut selected_line = false;
     let matches: &mut dyn Iterator<Item = (usize, usize)> = if !spec.replace_all {
-        located = locate_matches(path, &text, &old, spec)
-            .map_err(StepError::Location)?
-            .into_iter();
+        let hits = locate_matches(path, &text, &old, spec).map_err(StepError::Location)?;
+        let (start, end) = hits[0];
+        selected_line = spec.start_line.is_some_and(|line| {
+            line_offset(&text, line)
+                .is_some_and(|from| from <= start && !text[from..start].contains('\n'))
+        });
+        let matched = &text[start..end];
+        if !identical && matched != old {
+            if let Some(adjusted) = reindent_replacement(matched, &old, &new, max_body)? {
+                new = Cow::Owned(adjusted);
+            }
+        }
+        located = hits.into_iter();
         &mut located
     } else if exact.peek().is_some() {
         &mut exact
     } else {
-        fuzzy = find_fuzzy_line_matches(&text, &old).peekable();
-        if fuzzy.peek().is_none() {
-            return Err(StepError::Location(build_not_found_diagnostic(
-                path, &text, &old,
-            )));
-        }
+        // A bulk replacement never infers a new indentation level.
+        fuzzy = find_fuzzy_line_matches(region, &old, false)
+            .map(|(start, end)| (scope + start, scope + end));
         &mut fuzzy
     };
     // 按升序消费 CRLF 即可还原原文位置，无需为每个字节分配一个 usize。
@@ -421,7 +472,6 @@ fn apply_step(
         }
         pos + delta
     };
-    let identical = old == new;
     let multiline = new.contains('\n');
     let use_crlf = multiline && detect_crlf(raw);
     let mut crlf_text = None;
@@ -429,6 +479,11 @@ fn apply_step(
     let mut cursor = 0;
     let mut count = 0;
     for (start, end) in matches {
+        if &text[start..end] == old.as_ref()
+            && overlaps_exact_match(&text, start, &old, selected_line)
+        {
+            return Err(StepError::Location("Overlapping exact matches. Include more surrounding text or specify `startLine` to select a single line.".into()));
+        }
         let start = raw_offset(start);
         let end = raw_offset(end);
         if start < cursor {
@@ -450,6 +505,16 @@ fn apply_step(
         next.push_str(insert);
         cursor = end;
         count += 1;
+    }
+    if count == 0 {
+        if let Some(line) = spec.start_line.filter(|_| spec.replace_all) {
+            return Err(StepError::Location(format!(
+                "No occurrence of the text in {path} starts on or after line {line}. Read the current file and adjust `startLine` or `oldText`."
+            )));
+        }
+        return Err(StepError::Location(build_not_found_diagnostic(
+            path, &text, &old,
+        )));
     }
     if next.len() + (raw.len() - cursor) > max_body {
         return Err(StepError::TooLarge);
@@ -490,52 +555,116 @@ fn insert_uses_crlf(raw: &str, raw_start: usize, raw_end: usize, is_crlf: bool) 
     is_crlf
 }
 
-fn fuzzy_line_eq(left: &str, right: &str) -> bool {
-    let (left, right) = (left.trim_end(), right.trim_end());
-    let normalize = |ch| match ch {
-        '‘' | '’' => '\'',
-        '“' | '”' => '"',
-        '–' | '—' => '-',
+fn matching_char(ch: char) -> char {
+    match ch {
+        '\u{2010}'..='\u{2015}' | '\u{2212}' => '-',
+        '\u{2018}'..='\u{201b}' => '\'',
+        '\u{201c}'..='\u{201f}' => '"',
+        '\u{00a0}' | '\u{2000}'..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}' => ' ',
         _ => ch,
+    }
+}
+
+fn fuzzy_line_eq(left: &str, right: &str, allow_indent: bool) -> bool {
+    let (left, right) = if allow_indent {
+        (left.trim(), right.trim())
+    } else {
+        (left.trim_end(), right.trim_end())
     };
     left == right
         || ((!left.is_ascii() || !right.is_ascii())
-            && left.chars().map(normalize).eq(right.chars().map(normalize)))
+            && left
+                .chars()
+                .map(matching_char)
+                .eq(right.chars().map(matching_char)))
 }
 
 fn find_fuzzy_line_matches<'a>(
     content: &'a str,
     needle: &'a str,
+    allow_indent: bool,
 ) -> impl Iterator<Item = (usize, usize)> + 'a {
-    let mut pattern = needle.split('\n');
-    let first = pattern.next().unwrap();
+    let mut lines = content.split_inclusive('\n');
     let mut start = 0;
-    let mut lines = content.split('\n');
     let blank = needle.trim().is_empty();
     std::iter::from_fn(move || {
         if blank {
             return None;
         }
-        while let Some(line) = lines.next() {
+        while let Some(first) = lines.next() {
             let from = start;
-            start += line.len() + 1;
-            if !fuzzy_line_eq(line, first) {
-                continue;
-            }
-            let mut rest = lines.clone();
-            let mut end = from + line.len();
-            if pattern.clone().all(|expected| {
-                let Some(line) = rest.next() else {
+            start += first.len();
+            let mut candidate = std::iter::once(first).chain(lines.clone());
+            let mut end = from;
+            if needle.split_inclusive('\n').all(|expected| {
+                let Some(actual) = candidate.next() else {
                     return false;
                 };
-                end += line.len() + 1;
-                fuzzy_line_eq(line, expected)
+                // A final newline consumes exactly one delimiter and no bytes of
+                // the following line. An unterminated last line cannot supply it.
+                if expected.ends_with('\n') && !actual.ends_with('\n') {
+                    return false;
+                }
+                end +=
+                    actual.len() - usize::from(!expected.ends_with('\n') && actual.ends_with('\n'));
+                fuzzy_line_eq(actual, expected, allow_indent)
             }) {
                 return Some((from, end));
             }
         }
         None
     })
+}
+
+/// Only a common margin may change. Different nesting, or a replacement that
+/// cannot be shifted by the same margin, needs an exact edit from a fresh read.
+fn reindent_replacement(
+    matched: &str,
+    old: &str,
+    new: &str,
+    max_body: usize,
+) -> Result<Option<String>, StepError> {
+    fn indent(line: &str) -> &str {
+        &line[..line.len() - line.trim_start_matches([' ', '\t']).len()]
+    }
+    let mismatch = || {
+        StepError::Location("Inconsistent indentation. Copy `oldText` and its exact indentation from `read` and retry.".into())
+    };
+    let mut margin = None;
+    for (actual, expected) in matched.lines().zip(old.lines()) {
+        if expected.trim().is_empty() {
+            continue;
+        }
+        let (a, b) = (indent(actual), indent(expected));
+        let delta = if let Some(prefix) = a.strip_suffix(b) {
+            ("", prefix)
+        } else {
+            (b.strip_suffix(a).ok_or_else(mismatch)?, "")
+        };
+        if *margin.get_or_insert(delta) != delta {
+            return Err(mismatch());
+        }
+    }
+    let Some((remove, add)) = margin else {
+        return Ok(None);
+    };
+    if remove == add {
+        return Ok(None);
+    }
+    let mut result = String::new();
+    for line in new.split_inclusive('\n') {
+        let (prefix, body) = if line.trim().is_empty() {
+            ("", line)
+        } else {
+            (add, line.strip_prefix(remove).ok_or_else(mismatch)?)
+        };
+        if result.len() + prefix.len() + body.len() > max_body {
+            return Err(StepError::TooLarge);
+        }
+        result.push_str(prefix);
+        result.push_str(body);
+    }
+    Ok(Some(result))
 }
 
 fn format_match_line_numbers(content_lf: &str, matches: &[(usize, usize)], count: usize) -> String {
@@ -615,14 +744,14 @@ fn build_not_found_diagnostic(raw_path: &str, content_lf: &str, old_lf: &str) ->
                 .collect::<Vec<_>>()
                 .join("\n");
             return format!(
-                "Could not find the exact text in {raw_path} (whitespace/newlines must match). Closest match around line {}:\n```text\n{snippet}\n```",
+                "Could not find the exact text in {raw_path}. Closest matching line is {}. Copy the current block without line prefixes:\n```text\n{snippet}\n```",
                 hit_idx + 1
             );
         }
     }
 
     format!(
-        "Could not find the exact text in {raw_path}. The oldText must match exactly including whitespace and newlines."
+        "Could not find the exact text in {raw_path}. Read the current block and copy its indentation, punctuation and line breaks into `oldText`."
     )
 }
 
@@ -737,6 +866,80 @@ mod tests {
     }
 
     #[test]
+    fn replace_all_with_start_line_limits_matches_to_the_requested_section() {
+        let args = json!({
+            "oldText": "target",
+            "newText": "updated",
+            "startLine": 3,
+            "replaceAll": true
+        });
+        let spec = &parse_edit_specs(&args).unwrap()[0];
+        let (output, count) =
+            apply_step("f", "target\nkeep\ntarget\ntarget\n", spec, 1024).unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(output, "target\nkeep\nupdated\nupdated\n");
+    }
+
+    #[test]
+    fn fuzzy_match_accepts_indentation_and_unicode_punctuation() {
+        let args = json!({ "oldText": "fn main() – test", "newText": "fn main() - changed" });
+        let spec = &parse_edit_specs(&args).unwrap()[0];
+        let (output, count) = apply_step("f", "    fn main() — test\n", spec, 1024).unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(output, "    fn main() - changed\n");
+    }
+    #[test]
+    fn single_edit_rebases_only_a_uniform_margin_and_respects_line_boundaries() {
+        let mut spec = EditSpec {
+            old_text: "if ready:\n    work()\n",
+            new_text: "if ready:\n    run()\n    done()\n",
+            start_line: Some(12),
+            replace_all: false,
+        };
+        let input = "pre\r\n    if ready:  \r\n        work()\r\nnext\n";
+        assert_eq!(
+            apply_step("f", input, &spec, 1024).unwrap().0,
+            "pre\r\n    if ready:\r\n        run()\r\n        done()\r\nnext\n"
+        );
+        for bad in [
+            "    if ready:  \n    work()\n",
+            "    if ready:\n        work()",
+            "    if ready:\n        work( )\n",
+        ] {
+            assert!(apply_step("f", bad, &spec, 1024).is_err());
+        }
+        assert!(apply_step("f", &input.repeat(2), &spec, 1024).is_err());
+        spec.start_line = Some(2);
+        let (text, count) = apply_step("f", &input.repeat(2), &spec, 1024).unwrap();
+        assert_eq!(count, 1);
+        assert!(text.ends_with(input));
+        spec.replace_all = true;
+        assert!(apply_step("f", input, &spec, 1024).is_err());
+    }
+
+    #[test]
+    fn scoped_replace_all_selects_before_matching_and_errors_if_out_of_range() {
+        let mut spec = EditSpec {
+            old_text: "'old'\n",
+            new_text: "new\n",
+            start_line: Some(2),
+            replace_all: true,
+        };
+        let input = "'old'\r\n‘old’  \r\nnext\n";
+        assert_eq!(
+            apply_step("f", input, &spec, 1024).unwrap(),
+            ("'old'\r\nnew\r\nnext\n".into(), 1)
+        );
+        for offset in [3, usize::MAX] {
+            spec.start_line = Some(offset);
+            assert!(matches!(
+                apply_step("f", input, &spec, 1024),
+                Err(StepError::Location(_))
+            ));
+        }
+    }
+
+    #[test]
     fn repetitive_matches_bound_diagnostics_but_replace_every_occurrence() {
         for (line, needle) in [("x", "x"), ("‘x’  ", "'x'")] {
             let input = format!("{line}\r\n").repeat(10_000);
@@ -788,6 +991,49 @@ mod tests {
             std::fs::read_to_string(&file).unwrap(),
             "\u{feff}丙\r\n丙\n"
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn exact_overlaps_are_ambiguous_and_never_partially_commit() {
+        let dir = std::env::temp_dir().join(format!("pragent-overlap-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+        let path = dir.join("file");
+        let original = "\u{feff}heading\r\nababa\r\n中文中中中\n甲\n甲\n甲\n";
+        std::fs::write(&path, original).unwrap();
+        for (needle, hint) in [
+            ("aba", None),
+            ("aba", Some(2)),
+            ("中中", None),
+            ("甲\n甲", None),
+        ] {
+            for all in [false, true] {
+                let args = json!({"path":"file", "edits":[
+                    {"oldText":"heading", "newText":"updated"},
+                    {"oldText":needle, "newText":"replacement", "replaceAll":all, "startLine":hint}
+                ]});
+                let result = EditTool
+                    .execute(args, &ctx, CancellationToken::new())
+                    .await
+                    .unwrap();
+                assert!(result.is_error, "{needle:?}, replaceAll={all}");
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+            }
+        }
+        let spec = EditSpec {
+            old_text: "甲\n甲",
+            new_text: "乙",
+            start_line: Some(4),
+            replace_all: false,
+        };
+        assert!(apply_step("file", original, &spec, 1024)
+            .unwrap()
+            .0
+            .ends_with("乙\n甲\n"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -905,7 +1151,7 @@ mod tests {
         assert!(parse_edit_specs(
             &json!({"oldText": "foo", "newText": "bar", "startLine": 2, "replaceAll": true})
         )
-        .is_err());
+        .is_ok());
     }
 
     #[tokio::test]

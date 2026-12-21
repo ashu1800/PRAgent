@@ -431,33 +431,129 @@ async fn background_job_can_be_killed() {
 }
 
 #[tokio::test]
-async fn rejects_command_and_job_id_together() {
+async fn polling_never_runs_an_accompanying_command() {
     let ctx = ctx();
-    let out = BashTool
+    let started = BashTool
         .execute(
-            json!({ "command": "echo hi", "job_id": "bash-1" }),
+            json!({ "command": "printf real-output", "run_in_background": true }),
             &ctx,
             CancellationToken::new(),
         )
         .await
         .unwrap();
-    assert!(out.is_error);
-    assert!(text_of(&out).contains("not both"));
+    let details = started.details.unwrap();
+    let id = details["jobId"].as_str().unwrap();
+    for command in ["true", "echo wrong > unexpected.txt"] {
+        let out = BashTool
+            .execute(
+                json!({ "command": command, "job_id": id, "wait_secs": 10 }),
+                &ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{}", text_of(&out));
+        assert!(text_of(&out).contains("real-output"));
+        assert!(text_of(&out).contains("command was ignored"));
+        let details = out.details.unwrap();
+        assert_eq!(details["jobId"], id);
+        let log = details["fullOutputPath"].as_str().unwrap();
+        assert_eq!(std::fs::read_to_string(log).unwrap(), "real-output");
+    }
+    assert!(!ctx.cwd.join("unexpected.txt").exists());
+}
+
+#[tokio::test]
+async fn invalid_or_stale_job_queries_cannot_start_a_command() {
+    let ctx = ctx();
+    for mut args in [
+        json!({ "job_id": "bash-1" }),
+        json!({ "job_id": "bash-0123456789abcdef0123456789abcdef" }),
+        json!({ "job_id": "bash-invalid" }),
+        json!({ "job_id": "  ", "wait_secs": 1 }),
+        json!({ "job_id": "", "kill": true }),
+        json!({ "job_id": 123 }),
+        json!({ "wait_secs": 10 }),
+        json!({ "kill": true }),
+    ] {
+        args["command"] = json!("echo wrong > unexpected.txt");
+        let out = BashTool
+            .execute(args.clone(), &ctx, CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(out.is_error, "{args}");
+        assert!(!ctx.cwd.join("unexpected.txt").exists(), "{args}");
+    }
 }
 
 #[tokio::test]
 async fn ignores_empty_job_id_when_command_is_provided() {
     let ctx = ctx();
-    let out = BashTool
+    for args in [
+        json!({ "command": "echo ok-empty-job-id", "job_id": "  " }),
+        json!({ "command": "echo ok-empty-job-id", "job_id": "", "wait_secs": 0, "kill": false }),
+    ] {
+        let out = BashTool
+            .execute(args, &ctx, CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{}", text_of(&out));
+        assert!(text_of(&out).contains("ok-empty-job-id"));
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn git_bash_preserves_long_scripts_quoting_and_environment_isolation() {
+    let ctx = ToolContext {
+        shell_path_override: Some("git-bash".into()),
+        ..ctx()
+    };
+    let script = r#"test -z "${PRAGENT_BASH_SCRIPT+x}" || exit 16
+bash -c 'test -z "${PRAGENT_BASH_SCRIPT+x}"' || exit 17
+cat <<'END' > actual.txt
+中文\\path\file "quoted" $(touch unexpected.txt)
+END
+printf '%s\n' 'a\\b' '$(touch unexpected.txt)' >> actual.txt
+exit 7"#;
+    for (padding, background) in [(0, false), (40_000, false), (40_000, true)] {
+        let command = format!("#{}\n{script}", "z".repeat(padding));
+        let mut out = BashTool
+            .execute(
+                json!({"command": command, "run_in_background":background}),
+                &ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        if background {
+            let details = out.details.unwrap();
+            out = BashTool
+                .execute(
+                    json!({"job_id":details["jobId"], "wait_secs":10}),
+                    &ctx,
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+        }
+        assert!(out.is_error);
+        assert_eq!(out.details.unwrap()["exitCode"], 7);
+        let actual = std::fs::read_to_string(ctx.cwd.join("actual.txt")).unwrap();
+        assert_eq!(actual.replace("\r\n", "\n"), "中文\\\\path\\file \"quoted\" $(touch unexpected.txt)\na\\\\b\n$(touch unexpected.txt)\n");
+        assert!(!ctx.cwd.join("unexpected.txt").exists());
+        std::fs::remove_file(ctx.cwd.join("actual.txt")).unwrap();
+    }
+    let syntax_error = BashTool
         .execute(
-            json!({ "command": posix("echo ok-empty-job-id"), "job_id": "  " }),
+            json!({"command":"echo wrong > unexpected.txt\nif then"}),
             &ctx,
             CancellationToken::new(),
         )
         .await
         .unwrap();
-    assert!(!out.is_error, "{}", text_of(&out));
-    assert!(text_of(&out).contains("ok-empty-job-id"));
+    assert!(syntax_error.is_error);
+    assert!(!ctx.cwd.join("unexpected.txt").exists());
 }
 
 #[tokio::test]
@@ -796,7 +892,9 @@ async fn auto_background_promotes_slow_command_and_wakes_inbox_on_completion() {
         "auto-promoted command blocked too long: {:?}",
         started_at.elapsed()
     );
+    assert!(!text_of(&out).contains("Full log:"));
     let details = out.details.unwrap();
+    assert!(details["fullOutputPath"].is_null());
     assert_eq!(details["autoPromoted"], json!(true));
     assert_eq!(details["background"], json!(true));
     let job_id = details["jobId"].as_str().unwrap().to_string();

@@ -107,6 +107,7 @@ pub(crate) fn slim_display_entries(entries: &mut [DisplayEntry]) {
 
 pub struct SessionContextBuild {
     pub llm_messages: Vec<AgentMessage>,
+    pub(crate) result_history: crate::context::History,
     pub display_entries: Vec<DisplayEntry>,
     pub active_provider: String,
     pub active_model_id: String,
@@ -1159,6 +1160,9 @@ impl SessionManager {
         let mut llm_messages = Vec::new();
         let mut post_compaction_msg_start = 0usize;
         let mut compacted_todo_reminder = None;
+        let mut result_history = crate::context::History::default();
+        let track_results = self.persist && task.is_none();
+        let mut compacted_end = 0;
         if let Some(task) = task {
             llm_messages.push(task);
             goal_state = None;
@@ -1181,6 +1185,7 @@ impl SessionManager {
                 // would drop that result as an orphan, so move the boundary back to the
                 // call and keep the pair together.
                 kept_start = rewind_boundary_for_tool_pair(&path, c_idx, kept_start);
+                compacted_end = kept_start.min(c_idx);
                 let mut kept = Vec::new();
                 for entry in path.iter().take(c_idx).skip(kept_start) {
                     push_entry_to_llm(&mut kept, entry);
@@ -1223,8 +1228,18 @@ impl SessionManager {
         let estimated_tokens =
             estimate_messages_tokens_from(&llm_messages, post_compaction_msg_start);
 
+        if track_results {
+            for entry in &path[..compacted_end] {
+                result_history.record(&entry.payload);
+            }
+            result_history.mark_boundary();
+            for entry in &path[compacted_end..] {
+                result_history.record(&entry.payload);
+            }
+        }
         SessionContextBuild {
             llm_messages,
+            result_history,
             display_entries,
             active_provider,
             active_model_id,

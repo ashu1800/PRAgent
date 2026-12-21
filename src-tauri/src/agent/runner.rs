@@ -43,6 +43,7 @@ use crate::config::settings::{
     PiSettings,
 };
 use crate::config::ui_prefs::load_ui_prefs;
+use crate::context::{self, SmartContext};
 use crate::error::{AppError, AppResult};
 use crate::llm::registry::ProviderRegistry;
 use crate::llm::{
@@ -1167,12 +1168,33 @@ async fn execute_mcp_tool(
     cancel: CancellationToken,
 ) -> ToolExecutionOutput {
     match manager.execute_advertised_tool(tool, args, cancel).await {
-        Ok(output) => truncate_mcp_tool_output(output),
+        Ok(output) => output,
         Err(error) => error_tool_output(format!(
             "MCP tool `{}` failed: {error}",
             tool.definition.name
         )),
     }
+}
+
+/// Index before applying the existing MCP display limit. Index failures leave
+/// the normal reply intact. Neither the UI nor the session gets an unbounded MCP reply.
+async fn finalize_tool_output(
+    smart: Option<&SmartContext>,
+    name: &str,
+    args: &serde_json::Value,
+    mut output: ToolExecutionOutput,
+) -> ToolExecutionOutput {
+    let snapshot = match smart {
+        Some(smart) => smart.capture(name, args, &output).await,
+        None => None,
+    };
+    if name.starts_with("mcp__") {
+        output = truncate_mcp_tool_output(output);
+    }
+    if let Some(snapshot) = snapshot {
+        snapshot.attach(&mut output);
+    }
+    output
 }
 
 /// Caps each text part of an MCP tool result to the built-in tool limit so a huge
@@ -1661,6 +1683,28 @@ async fn run_loop(
         if read_only || context_build.plan_mode {
             turn_tools.retain(|tool| tool.name != "code_navigate");
         }
+        let context_settings = settings.smart_context.unwrap_or_default();
+        // A scoped tool list must explicitly opt in to lookup. Do not create
+        // sidecar files in ephemeral, remote, desktop or restricted sessions.
+        let context_store = if persist_session
+            && allow_special_tools
+            && perm_mode == "full"
+            && !context_build.plan_mode
+            && context_settings.mode != crate::config::settings::SmartContextMode::Off
+            && options
+                .tools_override
+                .as_ref()
+                .or(settings.default_tools.as_ref())
+                .is_none_or(|names| {
+                    names
+                        .iter()
+                        .any(|n| n.trim().eq_ignore_ascii_case(context::SEARCH_TOOL))
+                }) {
+            let mgr = session_arc.lock().await;
+            Some(context_settings.result_store(&paths.agent_dir, &mgr))
+        } else {
+            None
+        };
         // 使用用户指定的工具范围，避免禁用网页搜索时生成的列表影响桌面工具。
         let desktop_enabled =
             cfg!(windows) && interactive_desktop && !read_only && !context_build.plan_mode;
@@ -1909,6 +1953,7 @@ async fn run_loop(
 
         let (
             mut assistant_msg,
+            smart_context,
             mcp_search_advertised,
             advertised_mcp,
             advertised_resources,
@@ -1972,6 +2017,25 @@ async fn run_loop(
                 );
             }
 
+            // Only tools advertised in this exact request may supply searchable
+            // results, including MCP tools loaded through deferred discovery.
+            let smart_context = if let Some(store) = &context_store {
+                let smart = SmartContext::prepare(
+                    store.clone(),
+                    context_settings,
+                    &context_build,
+                    |name| request_tools.iter().any(|tool| tool.name == name),
+                )
+                .await;
+                if smart.has_results() {
+                    smart.project(&mut context_build);
+                    request_tools.push(context::definition());
+                }
+                Some(smart)
+            } else {
+                None
+            };
+
             // 工具结果入库后、准备下一次响应前检查一次。仅统计实际发出的工具。
             let (system, tools) = estimate_prompt_and_tools(&system_prompt, &request_tools);
             prompt_overhead = system.saturating_add(tools);
@@ -1998,6 +2062,8 @@ async fn run_loop(
                     RunnerCompactionOutcome::Compacted(updated) => {
                         compaction_attempted = true;
                         context_build = *updated;
+                        attempt = 0;
+                        continue;
                     }
                     RunnerCompactionOutcome::NotPrepared => {}
                     RunnerCompactionOutcome::Skipped => compaction_attempted = true,
@@ -2289,6 +2355,7 @@ async fn run_loop(
                 StreamCollectOutcome::Success(msg) => {
                     break (
                         msg,
+                        smart_context,
                         mcp_search,
                         advertised_mcp,
                         advertised_resources,
@@ -2391,6 +2458,17 @@ async fn run_loop(
                         tokio::select! {
                             _ = handle.cancel.cancelled() => return Ok(true),
                             _ = tokio::time::sleep(std::time::Duration::from_millis(delay_ms)) => {}
+                        }
+                        if smart_context
+                            .as_ref()
+                            .is_some_and(SmartContext::has_results)
+                        {
+                            // The cache may be cleared or MCP access revoked during backoff.
+                            // Start from the original messages, including the summary only once.
+                            context_build = session_arc.lock().await.build_llm_context(&settings);
+                            if todo_enabled {
+                                context_build.restore_compacted_todos();
+                            }
                         }
                         continue;
                     }
@@ -3015,13 +3093,11 @@ async fn run_loop(
                         Ok(o) => o,
                         Err(e) => error_tool_output(format!("Tool execution failed: {e}")),
                     };
-                    completed_batch.push((
-                        tc_id,
-                        tc_name,
-                        &tool_calls[tc_idx + offset].2,
-                        duration_ms,
-                        tool_out,
-                    ));
+                    let args = &tool_calls[tc_idx + offset].2;
+                    let tool_out =
+                        finalize_tool_output(smart_context.as_ref(), &tc_name, args, tool_out)
+                            .await;
+                    completed_batch.push((tc_id, tc_name, args, duration_ms, tool_out));
                 }
 
                 let batch_had_error = completed_batch
@@ -3176,6 +3252,16 @@ async fn run_loop(
                 Ok(error_tool_output(format!(
                     "Malformed JSON arguments for tool `{tc_name}`: {parse_err}. Re-emit valid JSON matching the tool parameters schema."
                 )))
+            } else if tc_name == context::SEARCH_TOOL {
+                match smart_context.as_ref().filter(|s| s.has_results()) {
+                    Some(smart) if !plan_mode_active(session_arc).await => tokio::select! {
+                        _ = handle.cancel.cancelled() => Err(AppError::Aborted),
+                        output = smart.search(tc_args) => Ok(output),
+                    },
+                    _ => Ok(error_tool_output(
+                        "No saved tool results are available in this request.".into(),
+                    )),
+                }
             } else if tc_name == discovery::SEARCH_TOOL {
                 let result = if mcp_search_advertised && !plan_mode_active(session_arc).await {
                     let global = mcp_manager.and_then(|manager| manager.load_configuration().ok());
@@ -3504,7 +3590,7 @@ async fn run_loop(
             drop(ctx);
 
             let duration_ms = started.elapsed().as_millis() as u64;
-            let mut tool_out = match exec_res {
+            let tool_out = match exec_res {
                 Ok(o) => o,
                 Err(AppError::Aborted) => {
                     fwd_handle.abort();
@@ -3528,6 +3614,8 @@ async fn run_loop(
             } else {
                 let _ = fwd_handle.await;
             }
+            let mut tool_out =
+                finalize_tool_output(smart_context.as_ref(), tc_name, tc_args, tool_out).await;
             intercept_repeated_tool_failure(&mut last_failed_call, tc_name, tc_args, &mut tool_out);
             if desktop_active && is_computer {
                 desktop_calls += 1;
@@ -4904,53 +4992,7 @@ fn deterministic_validation_failure(tool_name: &str, args: &serde_json::Value) -
                 || !is_nonempty_str(args.get("path"))
         }
         "edit" => {
-            // Mirrors edit's pure argument parsing, including legacy single-edit calls.
-            if !is_nonempty_str(args.get("path")) {
-                return true;
-            }
-            let valid_start_line = |value: Option<&serde_json::Value>| {
-                value.is_none_or(|line| line.as_u64().is_some_and(|line| line > 0))
-            };
-            let valid_edit = |item: &serde_json::Value| {
-                let old = item.get("oldText");
-                let new = item.get("newText");
-                let replace_all_arg = item.get("replaceAll").or_else(|| item.get("replace_all"));
-                let replace_all = replace_all_arg
-                    .and_then(|value| value.as_bool())
-                    .unwrap_or(false);
-                old.is_some_and(|value| {
-                    value.is_string() && !value.as_str().unwrap_or_default().is_empty()
-                }) && new.is_some_and(|value| value.is_string())
-                    && valid_start_line(item.get("startLine"))
-                    && replace_all_arg.is_none_or(|value| value.is_null() || value.is_boolean())
-                    && !(replace_all && item.get("startLine").is_some())
-            };
-            let top_old = args.get("oldText");
-            let top_new = args.get("newText");
-            match args.get("edits") {
-                Some(edits) => {
-                    top_old.is_some()
-                        || top_new.is_some()
-                        || args.get("startLine").is_some()
-                        || edits
-                            .as_array()
-                            .is_none_or(|items| items.is_empty() || !items.iter().all(valid_edit))
-                }
-                None => {
-                    let replace_all_arg =
-                        args.get("replaceAll").or_else(|| args.get("replace_all"));
-                    let replace_all = replace_all_arg
-                        .and_then(|value| value.as_bool())
-                        .unwrap_or(false);
-                    !top_old.is_some_and(|value| {
-                        value.is_string() && !value.as_str().unwrap_or_default().is_empty()
-                    }) || !top_new.is_some_and(|value| value.is_string())
-                        || !valid_start_line(args.get("startLine"))
-                        || replace_all_arg
-                            .is_some_and(|value| !value.is_null() && !value.is_boolean())
-                        || (replace_all && args.get("startLine").is_some())
-                }
-            }
+            !is_nonempty_str(args.get("path")) || !crate::tools::edit::valid_edit_arguments(args)
         }
         "grep" => {
             // Deterministic on missing/non-string/empty-string pattern (whitespace-only
@@ -4961,7 +5003,11 @@ fn deterministic_validation_failure(tool_name: &str, args: &serde_json::Value) -
             if !pattern.is_string() || pattern.as_str().unwrap_or_default().is_empty() {
                 return true;
             }
-            if int_val("limit").is_some_and(|n| n < 1) {
+            if args
+                .get("glob")
+                .is_some_and(|v| !v.is_null() && !v.is_string())
+                || int_val("limit").is_some_and(|n| n < 1)
+            {
                 return true;
             }
             if let Some(mode) = args.get("mode").and_then(|v| v.as_str()).map(str::trim) {
@@ -4979,71 +5025,13 @@ fn deterministic_validation_failure(tool_name: &str, args: &serde_json::Value) -
             // Bad `limit` types are silently defaulted and never fail deterministically.
             !is_nonempty_str(args.get("pattern"))
         }
-        "bash" => {
-            if ["description", "command", "cwd", "job_id"]
-                .iter()
-                .any(|key| {
-                    args.get(*key)
-                        .is_some_and(|v| !v.is_null() && !v.is_string())
-                })
-                || ["run_in_background", "notify_on_complete", "kill"]
-                    .iter()
-                    .any(|key| {
-                        args.get(*key)
-                            .is_some_and(|v| !v.is_null() && !v.is_boolean())
-                    })
-                || [
-                    ("timeout", 1, 86400),
-                    ("max_line_chars", 100, 20_000),
-                    ("wait_secs", 0, 3600),
-                ]
-                .iter()
-                .any(|(key, min, max)| {
-                    args.get(*key)
-                        .filter(|v| !v.is_null())
-                        .is_some_and(|v| v.as_u64().is_none_or(|n| n < *min || n > *max))
-                })
-            {
-                return true;
-            }
-            let job = args
-                .get("job_id")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let command = args
-                .get("command")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            if job.is_some() && command.is_some() {
-                // Mutually exclusive arguments are rejected before any side effect.
-                return true;
-            }
-            if let Some(job) = job {
-                // Well-formed job ids fail on session state (unknown job), not deterministically.
-                return !is_valid_background_job_id(job);
-            }
-            if command.is_none() {
-                // Missing required parameter: command.
-                return true;
-            }
-            false
-        }
+        "bash" => crate::tools::bash::parse_request(args).is_err(),
         // ls has no required parameters and silently defaults bad optional values;
         // every ls failure depends on filesystem state.
         // read clamps a positive limit above its cap; find/ls and web/MCP failures
         // depend on external state and are deliberately absent.
         _ => false,
     }
-}
-
-/// Reuse the bash tool's own job-id grammar without importing from `tools::bash`.
-fn is_valid_background_job_id(raw: &str) -> bool {
-    raw.strip_prefix("bash-").is_some_and(|rest| {
-        (rest.len() == 32 && rest.bytes().all(|byte| byte.is_ascii_hexdigit()))
-            || ((1..=27).contains(&rest.len()) && rest.bytes().all(|byte| byte.is_ascii_digit()))
-    })
 }
 
 /// Called BEFORE dispatching a tool call. When the same (tool, args) pair already failed
@@ -6079,7 +6067,7 @@ mod tests {
             (
                 "edit",
                 serde_json::json!({ "path": "a", "edits": [{ "oldText": "o", "newText": "n", "startLine": 2, "replaceAll": true }] }),
-                true,
+                false,
             ),
             (
                 "edit",
@@ -6110,9 +6098,19 @@ mod tests {
             (
                 "bash",
                 serde_json::json!({ "command": "ls", "job_id": "bash-1" }),
-                true,
+                false,
             ),
             ("bash", serde_json::json!({ "job_id": "bash-nope" }), true),
+            (
+                "bash",
+                serde_json::json!({ "job_id": "bash-nope", "command":"true" }),
+                true,
+            ),
+            (
+                "bash",
+                serde_json::json!({ "kill":true, "command":"true" }),
+                true,
+            ),
             ("bash", serde_json::json!({ "command": "ls" }), false),
             (
                 "bash",

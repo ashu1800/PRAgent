@@ -713,6 +713,7 @@ fn is_reserved_tool_name(name: &str) -> bool {
             | "web_search"
             | "web_fetch"
             | "record_verification"
+            | "context_search"
             | "ask_user"
             | "exit_plan_mode"
             | "get_goal"

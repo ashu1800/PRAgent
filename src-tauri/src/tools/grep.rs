@@ -3,7 +3,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 
 use async_trait::async_trait;
-use globset::{Glob, GlobSet, GlobSetBuilder};
+use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use ignore::WalkBuilder;
 use regex::{Regex, RegexBuilder};
 use serde_json::json;
@@ -16,6 +16,7 @@ use crate::tools::{
     ToolExecutionOutput, MAX_TOOL_BYTES, MAX_TOOL_LINES,
 };
 
+const MAX_GREP_FILES: usize = 20_000;
 const DEFAULT_GREP_LIMIT: usize = 100;
 const MAX_GREP_LINE_CHARS: usize = 500;
 
@@ -32,7 +33,7 @@ impl AgentTool for GrepTool {
                 "properties": {
                     "pattern": { "type": "string", "description": "Search pattern (regex by default, or literal string when literal=true)" },
                     "path": { "type": "string", "description": "Directory or file to search (defaults to workspace root)" },
-                    "glob": { "type": "string", "description": "Filter files by glob or comma-separated globs. Basenames without `/` (e.g. '*.ts,*.tsx') match recursively across subdirectories; patterns with `/` (e.g. 'src/**/*.rs') match relative paths." },
+                    "glob": { "type": "string", "description": "Filter files with comma-separated globs or brace alternatives such as *.{ts,tsx},*.rs. Basenames match at any depth. Paths with / are relative to the search directory or workspace. Use ** for nested directories." },
                     "mode": { "type": "string", "enum": ["content", "files", "count"], "description": "Output mode: 'content' (matching lines, default), 'files' (matching file paths only), or 'count' (match count per file)" },
                     "ignoreCase": { "type": "boolean", "description": "Case-insensitive search (default: false)" },
                     "literal": { "type": "boolean", "description": "Treat pattern as literal string instead of regex (default: false)" },
@@ -69,7 +70,15 @@ impl AgentTool for GrepTool {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(".");
-        let glob_raw = args.get("glob").and_then(|v| v.as_str()).map(str::trim);
+        let glob_raw = match args.get("glob") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::String(g)) => Some(g.trim()),
+            _ => {
+                return Ok(err_output(
+                    "Invalid glob. Supply a string such as `*.rs,*.ts`.",
+                ))
+            }
+        };
         let mode = match args
             .get("mode")
             .and_then(|v| v.as_str())
@@ -122,7 +131,9 @@ impl AgentTool for GrepTool {
             .build()
         {
             Ok(re) => re,
-            Err(e) => return Ok(err_output(&format!("Invalid regex pattern: {e}"))),
+            Err(e) => return Ok(err_output(&format!(
+                "Invalid regex pattern: {e}\nUse `literal: true` to search for this exact string. Rust regex does not support look-around or backreferences."
+            ))),
         };
 
         let glob_filter = match glob_raw {
@@ -169,23 +180,17 @@ impl AgentTool for GrepTool {
             Err(msg) => return Ok(err_output(&msg)),
         };
 
-        if outcome.lines.is_empty() {
-            return Ok(ToolExecutionOutput {
-                content: vec![ToolResultContentPart::Text {
-                    text: "No matches found.".to_string(),
-                }],
-                is_error: false,
-                details: Some(json!({
-                    "matchCount": 0,
-                    "fileCount": 0,
-                    "matchLimitReached": false,
-                    "truncated": false
-                })),
-            });
-        }
-
-        let mut text = outcome.lines.join("\n");
+        let mut text = if outcome.lines.is_empty() {
+            "No matches found.".to_string()
+        } else {
+            outcome.lines.join("\n")
+        };
         let mut notices = Vec::new();
+        if outcome.file_limit_reached {
+            notices.push(format!(
+                "[Stopped after {MAX_GREP_FILES} files. Results are incomplete. Narrow `path` or `glob`.]"
+            ));
+        }
         if outcome.match_limit_reached {
             let unit = match mode {
                 GrepMode::Files => "matching files",
@@ -219,7 +224,8 @@ impl AgentTool for GrepTool {
                 "matchCount": outcome.match_count,
                 "fileCount": outcome.file_count,
                 "matchLimitReached": outcome.match_limit_reached,
-                "truncated": outcome.byte_truncated || outcome.match_limit_reached
+                "fileLimitReached": outcome.file_limit_reached,
+                "truncated": outcome.byte_truncated || outcome.match_limit_reached || outcome.file_limit_reached
             })),
         })
     }
@@ -237,32 +243,56 @@ struct GrepOutcome {
     match_count: usize,
     file_count: usize,
     match_limit_reached: bool,
+    file_limit_reached: bool,
     byte_truncated: bool,
     lines_truncated: bool,
 }
 
+// Only top-level commas separate filters. Keep the contents of alternatives
+// and character classes intact for globset, including Windows path separators.
+fn split_glob_tokens(raw: &str) -> impl Iterator<Item = &str> {
+    let mut depth = 0usize;
+    let mut in_class = false;
+    raw.split(move |ch| {
+        match ch {
+            ']' => in_class = false,
+            _ if in_class => (),
+            '[' => in_class = true,
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            ',' => return depth == 0,
+            _ => (),
+        }
+        false
+    })
+    .map(str::trim)
+    .filter(|s| !s.is_empty())
+}
+
 fn compile_glob_filter(raw: &str) -> Result<GlobSet, String> {
     let mut builder = GlobSetBuilder::new();
-    for raw_token in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-        let replaced = raw_token.replace('\\', "/");
-        let token = replaced.trim_start_matches("./");
-        if token.is_empty() {
-            continue;
-        }
-        let pattern = if !token.contains('/') && !token.contains("**") {
+    for raw_token in split_glob_tokens(raw) {
+        let normalized = raw_token.replace('\\', "/");
+        let token = normalized.trim_start_matches("./");
+        let pattern = if !token.contains('/') {
             format!("**/{token}")
         } else {
-            token.to_string()
+            token.trim_start_matches('/').to_string()
         };
-        let glob = Glob::new(&pattern).map_err(|e| format!("Invalid glob '{raw_token}': {e}"))?;
-        builder.add(glob);
-        if let Ok(direct) = Glob::new(token) {
-            builder.add(direct);
+        if pattern.is_empty() {
+            return Err("Invalid glob. Supply a file pattern such as `*.rs`.".into());
         }
+        let glob = GlobBuilder::new(&pattern).literal_separator(true).build()
+            .map_err(|e| format!("Invalid glob '{raw_token}': {e}. Check braces and brackets or use separate patterns such as `*.ts,*.tsx`."))?;
+        builder.add(glob);
     }
-    builder
+    let set = builder
         .build()
-        .map_err(|e| format!("Failed to compile glob filter: {e}"))
+        .map_err(|e| format!("Failed to compile glob filter: {e}"))?;
+    if set.is_empty() {
+        return Err("Invalid glob. Supply at least one file pattern.".into());
+    }
+    Ok(set)
 }
 
 struct FileSearchHit {
@@ -559,7 +589,7 @@ fn run_grep_blocking(
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
 
-    const MAX_GREP_FILES: usize = 20_000;
+    let scanned_files = AtomicUsize::new(0);
     let mut file_hits: Vec<FileSearchHit> = if target.is_file() {
         let rel = display_rel_path(cwd, target, target);
         let mut line_buf = Vec::with_capacity(1024);
@@ -577,7 +607,6 @@ fn run_grep_blocking(
         .collect()
     } else {
         let collected: Mutex<Vec<FileSearchHit>> = Mutex::new(Vec::new());
-        let scanned_files = AtomicUsize::new(0);
         let approx_hits = AtomicUsize::new(0);
         let early_cap = match_limit.saturating_mul(4).max(match_limit);
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 8));
@@ -641,15 +670,15 @@ fn run_grep_blocking(
                     {
                         return WalkState::Continue;
                     }
-                    if scanned_files.fetch_add(1, Ordering::Relaxed) >= MAX_GREP_FILES {
-                        return WalkState::Quit;
-                    }
                     let rel = display_rel_path(cwd, target, entry.path());
                     if let Some(filter) = glob_filter {
-                        let name = entry.file_name().to_string_lossy();
-                        if !filter.is_match(rel.as_str()) && !filter.is_match(name.as_ref()) {
+                        let relative = entry.path().strip_prefix(target).unwrap_or(entry.path());
+                        if !filter.is_match(relative) && !filter.is_match(&rel) {
                             return WalkState::Continue;
                         }
+                    }
+                    if scanned_files.fetch_add(1, Ordering::Relaxed) >= MAX_GREP_FILES {
+                        return WalkState::Quit;
                     }
                     if let Some(hit) = search_single_file(
                         rel,
@@ -776,6 +805,7 @@ fn run_grep_blocking(
         match_count,
         file_count,
         match_limit_reached,
+        file_limit_reached: scanned_files.load(Ordering::Relaxed) > MAX_GREP_FILES,
         byte_truncated,
         lines_truncated,
     })
@@ -896,6 +926,88 @@ mod tests {
             cwd: dir.to_path_buf(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn glob_tokens_keep_commas_inside_brace_alternation() {
+        assert_eq!(
+            split_glob_tokens("*.{rs,ts},src/**/*.md").collect::<Vec<_>>(),
+            vec!["*.{rs,ts}".to_string(), "src/**/*.md".to_string()]
+        );
+        let filter = compile_glob_filter("*.{rs,ts}").unwrap();
+        assert!(filter.is_match("main.rs"));
+        assert!(filter.is_match("main.ts"));
+        assert!(!filter.is_match("main.py"));
+    }
+
+    #[test]
+    fn glob_rejects_malformed_filters_and_keeps_class_commas() {
+        for pattern in ["*.{rs,ts", "file[", ", ,"] {
+            assert!(compile_glob_filter(pattern).is_err());
+        }
+        let filter = compile_glob_filter("[a,b].rs,*.md").unwrap();
+        assert!(filter.is_match("folder/,.rs"));
+        assert!(filter.is_match("readme.md"));
+        assert!(!filter.is_match("other.rs"));
+    }
+
+    #[tokio::test]
+    async fn brace_globs_filter_files_relative_to_search_dir_and_respect_gitignore() {
+        let ws = WsDir::new("brace");
+        let ctx = ctx_for(&ws.0);
+        std::fs::create_dir_all(ws.0.join("pkg/src/nested")).unwrap();
+        std::fs::write(ws.0.join("pkg/.gitignore"), "ignored.ts\n").unwrap();
+        for name in [
+            "src/a.ts",
+            "src/b.tsx",
+            "src/ignored.ts",
+            "src/c.js",
+            "src/nested/d.ts",
+            "README.md",
+            "root.ts",
+        ] {
+            std::fs::write(ws.0.join("pkg").join(name), "needle").unwrap();
+        }
+        for glob in [
+            "./src/*.{ts,tsx},*.md",
+            r"src\*.{ts,tsx},*.md",
+            "pkg/src/*.{ts,tsx},*.md",
+        ] {
+            let text = grep_text(
+                json!({"path":"pkg", "pattern":"needle", "glob":glob, "mode":"files"}),
+                &ctx,
+            )
+            .await;
+            assert_eq!(text, "pkg/README.md\npkg/src/a.ts\npkg/src/b.tsx", "{glob}");
+        }
+        let text = grep_text(
+            json!({"path":"pkg", "pattern":"needle", "glob":"src/**/*.{ts,tsx}", "mode":"files"}),
+            &ctx,
+        )
+        .await;
+        assert!(text.contains("pkg/src/nested/d.ts"));
+        assert!(!text.contains("root.ts"));
+    }
+
+    #[tokio::test]
+    async fn regex_errors_never_silently_change_the_search() {
+        let ws = WsDir::new("invalid-regex");
+        let ctx = ctx_for(&ws.0);
+        std::fs::write(ws.0.join("f"), "call(\n").unwrap();
+        for pattern in ["call(", "(?=call)"] {
+            let out = GrepTool
+                .execute(json!({"pattern":pattern}), &ctx, CancellationToken::new())
+                .await
+                .unwrap();
+            assert!(out.is_error);
+            assert!(
+                matches!(&out.content[0], ToolResultContentPart::Text {text} if text.contains("literal: true"))
+            );
+        }
+        assert_eq!(
+            grep_text(json!({"pattern":"call(","literal":true}), &ctx).await,
+            "f:1: call("
+        );
     }
 
     async fn grep_text(args: serde_json::Value, ctx: &ToolContext) -> String {

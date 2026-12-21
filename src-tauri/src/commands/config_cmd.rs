@@ -34,6 +34,15 @@ pub async fn config_get_startup_options(
 }
 
 #[tauri::command]
+pub async fn smart_context_clear() -> AppResult<usize> {
+    let root = PiPaths::resolve().agent_dir;
+    tokio::task::spawn_blocking(move || crate::context::store::Store::clear(&root))
+        .await
+        .map_err(|err| AppError::Internal(err.to_string()))?
+        .map_err(|err| AppError::Session(err.to_string()))
+}
+
+#[tauri::command]
 pub async fn config_save_settings(
     mut settings: serde_json::Map<String, serde_json::Value>,
     scope: String,
@@ -68,6 +77,7 @@ pub async fn config_save_settings(
     settings.default_tools = None;
     settings.subagent = None;
     settings.computer_use = None;
+    settings.smart_context = None;
     settings.web_search = None;
     settings.default_max_goal_rounds = None;
     settings.project_doc_max_bytes = None;

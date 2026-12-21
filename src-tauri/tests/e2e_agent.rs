@@ -100,7 +100,16 @@ async fn start_discovery_mcp() -> (String, Arc<tokio::sync::Mutex<Vec<String>>>)
                     "tools/call" => {
                         let name = request["params"]["name"].as_str().unwrap();
                         recorded_calls.lock().await.push(name.to_string());
-                        json!({"content": [{"type": "text", "text": "mock notes"}]})
+                        let text = if request["params"]["arguments"]["keyword"] == "large-output" {
+                            format!(
+                                "{}mcp_saved_marker\n{}",
+                                "record\n".repeat(9000),
+                                "end\n".repeat(500)
+                            )
+                        } else {
+                            "mock notes".to_owned()
+                        };
+                        json!({"content": [{"type": "text", "text": text}]})
                     }
                     "resources/list" => {
                         recorded_calls.lock().await.push("resources/list".into());
@@ -7528,5 +7537,227 @@ async fn e2e_upstream_stream_failure_after_output_does_not_retry_line_sinks() {
         assert_eq!(request_srv.requests.lock().await.len(), 1);
     }
 
+    let _ = std::fs::remove_dir_all(base);
+}
+
+// The same two real grep calls exercise the parallel path under different scopes.
+#[tokio::test]
+async fn e2e_native_smart_context_compacts_parallel_grep_and_serial_mcp() {
+    check_smart_context(true, true, AgentRunOptions::default()).await;
+}
+
+#[tokio::test]
+async fn e2e_native_smart_context_is_off_for_non_persisted_sessions() {
+    check_smart_context(false, false, AgentRunOptions::default()).await;
+}
+
+#[tokio::test]
+async fn e2e_native_smart_context_respects_permission_and_tool_scope() {
+    for options in [
+        AgentRunOptions {
+            permission_mode_override: Some("readonly".into()),
+            ..Default::default()
+        },
+        AgentRunOptions {
+            tools_override: Some(vec!["grep".into()]),
+            ..Default::default()
+        },
+    ] {
+        check_smart_context(true, false, options).await;
+    }
+}
+
+async fn check_smart_context(persist: bool, enabled: bool, mut options: AgentRunOptions) {
+    let (base, agent_dir, ws) = new_temp_env("smart_context");
+    for tag in ["alpha", "beta"] {
+        let mut data = String::new();
+        for i in 0..96 {
+            let marker = if i == 48 { "MIDDLE" } else { "row" };
+            data.push_str(&format!(
+                "{tag}_{marker}_{i} needle {}\n",
+                "padding-".repeat(38)
+            ));
+        }
+        std::fs::write(ws.join(format!("{tag}.log")), data).unwrap();
+    }
+    let mut calls = vec![
+        (
+            "alpha",
+            "grep",
+            json!({"pattern":"needle", "path":"alpha.log"}),
+        ),
+        (
+            "beta",
+            "grep",
+            json!({"pattern":"needle", "path":"beta.log"}),
+        ),
+    ];
+    if enabled {
+        let (url, _) = start_discovery_mcp().await;
+        let cfg = agent_dir.join("mcp.json");
+        std::fs::write(
+            &cfg,
+            json!({"mcpServers":{"notes":{"url":url}}}).to_string(),
+        )
+        .unwrap();
+        options.mcp_manager = Some(Arc::new(McpManager::new(cfg)));
+        calls.push((
+            "notes",
+            "mcp__notes__search_notes",
+            json!({"keyword":"large-output"}),
+        ));
+    }
+    let mut responses = vec![openai_chat_tool_sse(calls)];
+    if enabled {
+        responses.push(openai_chat_tool_sse(vec![
+            (
+                "lookup",
+                "context_search",
+                json!({"query":"alpha_MIDDLE_48"}),
+            ),
+            (
+                "lookup_mcp",
+                "context_search",
+                json!({"query":"mcp_saved_marker","literal":true}),
+            ),
+        ]));
+    }
+    responses.push(openai_chat_text_sse("Done."));
+    let server = MockServer::start(responses).await;
+    write_mock_provider_config(
+        &agent_dir,
+        "oai",
+        &server.base_url,
+        ApiProtocol::OpenaiCompletions,
+        "m",
+        128_000,
+    );
+    let session = SessionManager::create_with_options(
+        &ws,
+        Some(&base),
+        persist,
+        "oai",
+        "m",
+        ThinkingLevel::Off,
+        None,
+    )
+    .unwrap();
+    let path = session.file_path.clone();
+    let id = session.header.id.clone();
+    let state = Arc::new(AppRuntimeState::new());
+    let session = Arc::new(tokio::sync::Mutex::new(session));
+    state.sessions.insert(id.clone(), session.clone());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let run = tokio::spawn(start_agent_run_with_sink(
+        state,
+        session,
+        id,
+        "smart".into(),
+        AgentMessage::User {
+            content: vec![UserContentPart::Text {
+                text: "Inspect the logs".into(),
+            }],
+            timestamp: Utc::now().timestamp_millis(),
+        },
+        ActiveRunHandle::new("smart".into()),
+        AgentRunOptions {
+            agent_dir_override: Some(agent_dir.clone()),
+            ..options
+        },
+        EventSink::Channel(tx),
+    ));
+    let mut visible = std::collections::HashMap::new();
+    loop {
+        match recv_ev(&mut rx).await.expect("RunFinished") {
+            AgentStreamEvent::ToolExecEnd {
+                tool_call_id,
+                result,
+                is_error,
+                ..
+            } => {
+                assert!(!is_error, "{tool_call_id}: {result:?}");
+                visible.insert(tool_call_id, serde_json::to_value(result).unwrap());
+            }
+            AgentStreamEvent::RunFinished { status, error, .. } => {
+                assert_eq!(status, "completed", "{error:?}");
+                break;
+            }
+            _ => {}
+        }
+    }
+    run.await.unwrap();
+    let requests = server.requests.lock().await;
+    assert_eq!(requests.len(), if enabled { 3 } else { 2 });
+    for (i, request) in requests.iter().enumerate() {
+        let offers_search = request["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["function"]["name"] == "context_search");
+        assert_eq!(offers_search, enabled && i > 0);
+    }
+    let tool_text = |index: usize, call: &str| {
+        requests[index]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["role"] == "tool" && m["tool_call_id"] == call)
+            .unwrap()["content"]
+            .as_str()
+            .unwrap()
+    };
+    for name in ["alpha", "beta"] {
+        let ui = &visible[name];
+        let raw = ui["content"][0]["text"].as_str().unwrap();
+        let marker = format!("{name}_MIDDLE_48");
+        assert!(raw.len() > 20 * 1024 && raw.contains(&marker));
+        assert_eq!(ui["details"]["matchCount"], 96);
+        let preview = tool_text(1, name);
+        if enabled {
+            let id = ui["details"]["smartContext"]["id"].as_str().unwrap();
+            assert!(
+                preview.len() <= 4096 && preview.contains("context_search") && preview.contains(id)
+            );
+            assert!(!preview.contains(&marker));
+            assert_eq!(tool_text(2, name), preview);
+        } else {
+            assert!(ui["details"]["smartContext"].is_null());
+            assert_eq!(preview, raw);
+        }
+    }
+    if enabled {
+        let lookup = tool_text(2, "lookup");
+        assert!(lookup.contains("alpha_MIDDLE_48"));
+        assert_eq!(visible["lookup"]["details"]["searchBytes"], lookup.len());
+        // The model and UI must keep the existing MCP limit. The index is
+        // built before truncation, so a later lookup can still read the tail.
+        let notes = &visible["notes"];
+        let raw = notes["content"][0]["text"].as_str().unwrap();
+        assert!(raw.contains("truncated") && !raw.contains("mcp_saved_marker"));
+        assert!(
+            notes["details"]["smartContext"]["indexedBytes"]
+                .as_u64()
+                .unwrap()
+                > raw.len() as u64
+        );
+        assert!(tool_text(1, "notes").len() <= 4096);
+        assert!(tool_text(2, "lookup_mcp").contains("mcp_saved_marker"));
+        let mut checked = 0;
+        for line in std::fs::read_to_string(path).unwrap().lines() {
+            let entry: Value = serde_json::from_str(line).unwrap();
+            let msg = &entry["message"];
+            if let Some(call) = msg["toolCallId"].as_str() {
+                assert_eq!(msg["content"], visible[call]["content"]);
+                assert_eq!(
+                    msg["details"]["smartContext"],
+                    visible[call]["details"]["smartContext"]
+                );
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 5);
+    } else {
+        assert!(!agent_dir.join("context").exists());
+    }
     let _ = std::fs::remove_dir_all(base);
 }

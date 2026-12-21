@@ -454,9 +454,11 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliArgs, String> {
                     .filter(|s| !s.is_empty())
                     .collect();
                 for name in &list {
-                    if !ALL_BUILTIN_TOOL_NAMES.contains(&name.as_str()) {
+                    if name != crate::context::SEARCH_TOOL
+                        && !ALL_BUILTIN_TOOL_NAMES.contains(&name.as_str())
+                    {
                         return Err(format!(
-                            "Unknown tool '{name}' in --tools. Available: {}",
+                            "Unknown tool '{name}' in --tools. Available: {}, context_search",
                             ALL_BUILTIN_TOOL_NAMES.join(", ")
                         ));
                     }
@@ -579,7 +581,7 @@ MODEL & EXECUTION OPTIONS:
   --model <pattern>          Model ID or provider/model (supports optional :thinking suffix)
   --thinking <level>         Thinking level: off, minimal, low, medium, high, xhigh, max
   --api-key <key>            Override API key for this run
-  --tools <list>             Comma-separated built-in tools (read,write,edit,bash,grep,find,ls)
+  --tools <list>             Comma-separated built-in tools (e.g. read,bash,grep,context_search)
   --no-tools                 Disable all filesystem and bash tools
   --system-prompt <str|file> Replace default base system prompt (string or file path)
   --append-system-prompt <s|f> Append instructions to system prompt (string or file path)

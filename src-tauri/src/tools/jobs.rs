@@ -438,7 +438,7 @@ fn mark_journal_finished(
     }
 }
 
-fn safe_log_path(raw: &str) -> Option<PathBuf> {
+pub(crate) fn safe_log_path(raw: &str) -> Option<PathBuf> {
     let path = PathBuf::from(raw);
     let metadata = std::fs::symlink_metadata(&path).ok()?;
     if metadata.file_type().is_symlink() {
@@ -836,12 +836,15 @@ impl BackgroundJob {
             error: completion.error.clone(),
             output_tail,
             output_truncated,
-            full_log_path: self
-                .full_log_path
-                .as_ref()
-                .filter(|p| p.is_file())
-                .map(|p| format_display_path(p)),
+            full_log_path: self.available_log_path(),
         }
+    }
+
+    pub(super) fn available_log_path(&self) -> Option<String> {
+        self.full_log_path
+            .as_ref()
+            .filter(|p| p.is_file())
+            .map(|p| format_display_path(p))
     }
 
     fn summary_with(&self, completion: Option<&JobCompletion>) -> JobSummary {

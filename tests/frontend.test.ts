@@ -57,7 +57,7 @@ import {
   diffLineCounts,
   getLiveFileStats,
 } from "../src/lib/liveFileStats.ts";
-import { applyContextUsage, describeRingArc, formatContextTokens, getContextBreakdown, withModelContextWindow } from "../src/lib/contextStats.ts";
+import { applyContextUsage, describeRingArc, formatByteSize, formatContextTokens, getContextBreakdown, withModelContextWindow } from "../src/lib/contextStats.ts";
 import { defaultReasoningLevelsForModel, inferModelCapabilities } from "../src/lib/modelCapabilities.ts";
 import {
   availableReasoningLevels,
@@ -191,7 +191,7 @@ import {
   DEFAULT_TIMELINE_UI,
   type TimelineUiStoreState,
 } from "../src/stores/timelineUiActions.ts";
-import type { GoalState, SubagentTreeSnapshot, ThinkingLevel } from "../src/types/ipc.ts";
+import type { DisplayEntry, GoalState, SubagentTreeSnapshot, ThinkingLevel, ToolResultDetails } from "../src/types/ipc.ts";
 import { filterDesktopChangedRegions } from "../src/types/ipc.ts";
 import {
   applySessionWorkspaceEvent,
@@ -3420,6 +3420,14 @@ describe("contextStats", () => {
     assert.equal(formatContextTokens(1_200_000_000), "1.2B");
   });
 
+  it("formats byte sizes in B, KiB, and MiB", () => {
+    assert.equal(formatByteSize(512), "512 B");
+    assert.equal(formatByteSize(2048), "2.0 KiB");
+    assert.equal(formatByteSize(20 * 1024), "20 KiB");
+    assert.equal(formatByteSize(4 * 1024 * 1024), "4.0 MiB");
+    assert.equal(formatByteSize(500 * 1024 * 1024), "500 MiB");
+  });
+
   it("uses the selected model window without changing session usage", () => {
     const snapshot = { estimatedTokens: 5_700, contextWindow: 500_000, usageRatio: 0.0114,
       compactionCount: 1, systemPromptTokens: 2_600, toolsTokens: 3_100, messagesTokens: 0 };
@@ -4873,6 +4881,26 @@ describe("modelPricing", () => {
     ] as any;
     const m = summarizeComposerMetrics(entries, undefined);
     assert.equal(m.turns, 2);
+  });
+
+  it("counts saved results and successful lookups, including a net increase", () => {
+    const result = (toolName: string, details: ToolResultDetails, isError = false): DisplayEntry => ({
+      kind: "message", id: toolName, timestamp: "2026-12-01T00:00:01Z",
+      message: { role: "toolResult", toolCallId: toolName, toolName, content: [], isError, details, timestamp: 1 },
+    });
+    const entries = [
+      result("bash", { smartContext: { id: "r_1", originalBytes: 20000, previewBytes: 4000, indexedBytes: 60000 } }),
+      result("grep", { smartContext: { id: "r_2", originalBytes: 10000, previewBytes: 2000, indexedBytes: 10000 } }),
+      result("read", { smartContext: { id: "r_3", originalBytes: NaN, previewBytes: -1, indexedBytes: 1000 } }),
+      result("context_search", { searchBytes: 5000 }),
+      result("context_search", { searchBytes: 9999 }, true),
+    ];
+    const metrics = summarizeComposerMetrics(entries, undefined);
+    assert.equal(metrics.scProcessedBytes, 30000);
+    assert.equal(metrics.scNetReductionBytes, 19000);
+    assert.equal(metrics.scLookups, 1);
+    const full = result("bash", { smartContext: { id: "r_4", originalBytes: 20000, previewBytes: 20000, indexedBytes: 20000 } });
+    assert.equal(summarizeComposerMetrics([full, ...entries.slice(3)], undefined).scNetReductionBytes, -5000);
   });
 });
 

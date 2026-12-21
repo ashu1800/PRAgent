@@ -51,6 +51,7 @@ import { UsageSettings } from "./UsageSettings";
 import { ArchivedSessionsSettings } from "./ArchivedSessionsSettings";
 import { ProjectMcpSettings } from "./ProjectMcpSettings";
 import { WebSearchSettings } from "./WebSearchSettings";
+import { SmartContextSettings } from "./SmartContextSettings";
 import { ExperienceSettingsSection, PalettePresetGrid, TypographySettings } from "./ExperienceSettingsSection";
 import { SettingsGroup } from "./SettingsGroup";
 import { SettingsPageHeader } from "./SettingsPageHeader";
@@ -110,7 +111,7 @@ const SETTINGS_NAV_GROUPS: ReadonlyArray<{
         id: "agent",
         labelKey: "settings.nav.agent",
         keywords:
-          "agent compaction tools subagent shell project web search web_search web_fetch auto background computer use computerUse vision screenshot desktop 压缩 工具 子代理 搜索 自动后台 桌面 电脑 视觉 截图",
+          "agent compaction tools subagent shell project web search web_search web_fetch auto background computer use computerUse vision screenshot desktop smart context smartContext context_search cache economy full off bash grep read mcp 压缩 工具 子代理 搜索 自动后台 桌面 电脑 视觉 截图 智能上下文 上下文管理 缓存 清理缓存 经济 完整 关闭",
       },
       {
         id: "models",
@@ -384,6 +385,7 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
   const overlayPressRef = useRef(false);
   const setSettingsDirty = useAppStore((s) => s.setSettingsDirty);
   const [webSearchDirty, setWebSearchDirty] = useState(false);
+  const [smartContextDirty, setSmartContextDirty] = useState(false);
 
   const shellPresetIds = useMemo(
     () => new Set(availableShells.map((s) => s.id.toLowerCase())),
@@ -488,7 +490,7 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
       subagentMaxDepthDraft.trim() !== String(globalSettings.subagent?.maxDepth ?? 1) ||
       subagentMaxActiveDraft.trim() !== String(globalSettings.subagent?.maxActiveSubagents ?? 8) ||
       shellPathDraft.trim() !== (globalSettings.shellPath || "").trim();
-    setSettingsDirty(agentDraftsDirty || webSearchDirty);
+    setSettingsDirty(agentDraftsDirty || webSearchDirty || smartContextDirty);
     return () => setSettingsDirty(false);
   }, [
     open,
@@ -506,6 +508,7 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
     globalSettings.subagent?.maxActiveSubagents,
     globalSettings.shellPath,
     webSearchDirty,
+    smartContextDirty,
     setSettingsDirty,
   ]);
 
@@ -1267,6 +1270,7 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                 </SettingsGroup>
 
                 <WebSearchSettings saving={saving} updateGlobal={updateGlobal} onDirtyChange={setWebSearchDirty} />
+                <SmartContextSettings saving={saving} updateGlobal={updateGlobal} onDirtyChange={setSmartContextDirty} />
                 <section className="pragent-settings-panel">
                   <SettingRow asLabel title={t("settings.bashAutoBackground")}>
                     <Select

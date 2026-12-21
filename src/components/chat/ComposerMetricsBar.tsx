@@ -3,7 +3,7 @@ import { useConfigStore } from "@/stores/useConfigStore";
 import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { formatCacheHitRate } from "@/lib/agentHelpers";
-import { describeRingArc, formatContextTokens, getContextBreakdown } from "@/lib/contextStats";
+import { describeRingArc, formatByteSize, formatContextTokens, getContextBreakdown } from "@/lib/contextStats";
 import { useI18n } from "@/lib/i18n";
 import { summarizeComposerMetrics } from "@/lib/sessionMetrics";
 import { ContextTestTube } from "./ContextTestTube";
@@ -600,6 +600,34 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
                     </span>
                   </div>
                 </div>
+                {metrics.scProcessedBytes > 0 && (
+                  <div className="mt-2 border-t border-bd-divider pt-2 text-[12px] text-tx-secondary">
+                    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                      <span className="font-medium text-tx-primary">{t("stats.composer.smartContext")}</span>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                        <span className="flex items-baseline gap-1">
+                          {t("stats.composer.scProcessed")}
+                          <span className="font-mono tabular-nums text-tx-primary/85">
+                            {formatByteSize(metrics.scProcessedBytes)}
+                          </span>
+                        </span>
+                        <span className="flex items-baseline gap-1">
+                          {t(metrics.scNetReductionBytes < 0 ? "stats.composer.scNetIncrease" : "stats.composer.scNetReduction")}
+                          <span className="font-mono tabular-nums text-tx-primary/85">
+                            {formatByteSize(Math.abs(metrics.scNetReductionBytes))}
+                          </span>
+                        </span>
+                        <span className="flex items-baseline gap-1">
+                          {t("stats.composer.scLookups")}
+                          <span className="font-mono tabular-nums text-tx-primary/85">
+                            {metrics.scLookups}
+                          </span>
+                        </span>
+                      </div>
+                    </div>
+                    <div className="mt-1 text-[11px] text-tx-secondary">{t("stats.composer.scDisclaimer")}</div>
+                  </div>
+                )}
               </div>
             </div>
           </div>

@@ -414,15 +414,21 @@ async function streamReply(
     probe.activeRuns--;
     return;
   }
-  if (text === "测试命令标题") {
+  if (text === "测试命令标题" || text === "测试智能上下文") {
     const cmdArgs = { description: "查找代理工具/池", command: "rg -n proxy src/" };
     emit({ type: "toolCallStart", contentIndex: 0, toolCallId, toolName: "bash" });
     emit({ type: "toolCallReady", toolCallId, toolName: "bash", arguments: cmdArgs });
     emit({ type: "messageEnd", entryId, stopReason: "toolUse", api: "anthropic-messages", provider: MOCK_PROVIDER, modelId: MOCK_MODEL });
     emit({ type: "toolExecStart", toolCallId, toolName: "bash" });
     await sleep(350);
-    const outText = "src/proxy.ts:1:proxyPool";
-    const details = { exitCode: 0 };
+    const sample = "src/proxy.ts:1:proxyPool";
+    const outText = text === "测试智能上下文" ? `${sample}\n${"test log\n".repeat(2400)}` : sample;
+    const details = {
+      exitCode: 0,
+      smartContext: text === "测试智能上下文"
+        ? { id: "r_mock_log", originalBytes: outText.length, previewBytes: 4096, indexedBytes: outText.length }
+        : undefined,
+    };
     const timestamp = Date.now();
     const isoTime = new Date(timestamp).toISOString();
     persist([
@@ -1876,6 +1882,8 @@ export function installMockIpc() {
               maxTokens: 64_000,
             },
           ];
+        case "smart_context_clear":
+          return 5;
         case "config_test_web_search": {
           const eng = String(p.engine || "auto");
           if (p.apiKey === "bad-key") {

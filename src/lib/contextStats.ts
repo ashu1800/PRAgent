@@ -1,4 +1,4 @@
-import type { ContextStats, TokenUsage } from "@/types/ipc";
+import type { ContextStats, TokenUsage, ToolResultDetails } from "@/types/ipc";
 
 export interface ContextBreakdown {
   systemPromptTokens: number;
@@ -16,6 +16,30 @@ export function formatContextTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1).replace(/\.0$/, "")}K`;
   return String(Math.max(0, Math.round(n)));
+}
+
+/** Ignore incomplete or malformed metadata in imported history. */
+export function smartContextSnapshot(details?: ToolResultDetails) {
+  const snapshot = details?.smartContext;
+  if (!snapshot || typeof snapshot.id !== "string" || !/^[A-Za-z0-9_-]{1,80}$/.test(snapshot.id)) return;
+  const { originalBytes, previewBytes, indexedBytes } = snapshot;
+  if ([originalBytes, previewBytes, indexedBytes].every((n) => Number.isSafeInteger(n) && n >= 0)) {
+    return snapshot;
+  }
+}
+
+/** Formats a byte count as B / KiB / MiB (1024-based), matching the smart-context settings copy. */
+export function formatByteSize(bytes: number): string {
+  const n = Number.isFinite(bytes) ? Math.max(0, bytes) : 0;
+  if (n >= 1024 * 1024) {
+    const mib = n / (1024 * 1024);
+    return `${mib >= 10 ? mib.toFixed(0) : mib.toFixed(1)} MiB`;
+  }
+  if (n >= 1024) {
+    const kib = n / 1024;
+    return `${kib >= 10 ? kib.toFixed(0) : kib.toFixed(1)} KiB`;
+  }
+  return `${Math.round(n)} B`;
 }
 
 export function withModelContextWindow(stats: ContextStats, contextWindow?: number): ContextStats {

@@ -525,6 +525,11 @@ export const api = {
     return invoke("config_test_web_search", opts);
   },
 
+  /** Manually clears the smart-context cache; resolves to the number of cached results removed. Does not affect the current session's visible transcript. */
+  smartContextClear(): Promise<number> {
+    return invoke("smart_context_clear");
+  },
+
   systemDoctor(cwd?: string): Promise<DoctorReport> {
     return invoke("system_doctor", { cwd });
   },

@@ -273,6 +273,37 @@ impl WebSearchSettings {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum SmartContextMode {
+    #[default]
+    Auto,
+    Economy,
+    Full,
+    Off,
+}
+
+/// A user policy for local result storage. Project settings cannot opt in or change it.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SmartContextSettings {
+    pub mode: SmartContextMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bash: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grep: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub web_fetch: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_cache_mb: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retention_days: Option<u32>,
+}
+
 pub const DEFAULT_PROJECT_DOC_MAX_BYTES: usize = 32 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -306,6 +337,8 @@ pub struct PiSettings {
     pub bash_auto_background_secs: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compaction: Option<CompactionSettings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub smart_context: Option<SmartContextSettings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub computer_use: Option<ComputerUseSettings>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -528,7 +561,7 @@ pub fn merge_settings(global: &PiSettings, project: Option<&PiSettings>) -> PiSe
     }
     // Security invariant: even trusted project settings must NOT override
     // `default_tools`, `shell_path`, `subagent` delegation limits,
-    // `computer_use`, the goal round cap (`default_max_goal_rounds`), or custom instruction discovery caps
+    // `computer_use`, `smart_context`, the goal round cap (`default_max_goal_rounds`), or custom instruction discovery caps
     // (`project_doc_max_bytes`, `project_doc_fallback_filenames`, `enable_codex_global_guidance`).
     // Those policies remain governed by global user settings and explicit CLI/runtime flags.
     // `schema`, `timeline`, and `unknown_fields` are likewise taken from global only: `timeline`

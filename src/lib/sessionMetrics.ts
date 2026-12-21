@@ -1,5 +1,6 @@
 import type { DisplayEntry, ModelCost, ResolvedProvider } from "../types/ipc.ts";
 import { computeCacheHitRatePct } from "./agentHelpers.ts";
+import { smartContextSnapshot } from "./contextStats.ts";
 import { isUserTurnBoundary } from "./chatTurns.ts";
 import {
   calculateTokenCostUsd,
@@ -38,6 +39,12 @@ export interface ComposerSessionMetrics extends SessionPanelMetrics {
   recent20StreamTokPerSec: number;
   latestThinkingPct: number;
   latestContentPct: number;
+  /** 本分支工具结果智能上下文累计处理字节数（缩减前的原始字节）。 */
+  scProcessedBytes: number;
+  /** 扣除 context_search 回查恢复字节后的净减少字节数，避免重复计算。 */
+  scNetReductionBytes: number;
+  /** 成功的 context_search 回查次数。 */
+  scLookups: number;
 }
 
 function calcTokPerSec(output: number, durationMs: number | undefined): number {
@@ -119,6 +126,11 @@ export function summarizeComposerMetrics(
   let totalCostUsd = 0;
   let latestCachePct = 0;
 
+  let scProcessedBytes = 0;
+  let scReductionBytes = 0;
+  let scRecoveredBytes = 0;
+  let scLookups = 0;
+
   let latestTurnSteps = 0;
   let latestTurnDurationMs = 0;
   let latestTurnCostUsd = 0;
@@ -152,7 +164,21 @@ export function summarizeComposerMetrics(
       }
       continue;
     }
-    if (entry.message.role === "toolResult") continue;
+    if (entry.message.role === "toolResult") {
+      const details = entry.message.details;
+      if (entry.message.isError) continue;
+      const snapshot = smartContextSnapshot(details);
+      if (snapshot) {
+        scProcessedBytes += snapshot.originalBytes;
+        scReductionBytes += Math.max(0, snapshot.originalBytes - snapshot.previewBytes);
+      }
+      const bytes = details?.searchBytes;
+      if (entry.message.toolName === "context_search" && bytes !== undefined && Number.isSafeInteger(bytes) && bytes >= 0) {
+        scLookups += 1;
+        scRecoveredBytes += bytes;
+      }
+      continue;
+    }
     if (entry.message.role !== "assistant") continue;
 
     // 一次模型请求落一条 assistant 记录；工具结果只是该次请求的执行产物，不算一步。
@@ -252,6 +278,9 @@ export function summarizeComposerMetrics(
     recent20StreamTokPerSec: calcTokPerSec(recentSpeedOutput, recentSpeedMs),
     latestThinkingPct,
     latestContentPct,
+    scProcessedBytes,
+    scNetReductionBytes: scReductionBytes - scRecoveredBytes,
+    scLookups,
   };
 }
 

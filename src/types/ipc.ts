@@ -81,6 +81,22 @@ export interface WebSearchSettings {
   proxyUrl?: string;
 }
 
+export type SmartContextMode = "auto" | "economy" | "full" | "off";
+
+/** Global policy for local snapshots and previews in model requests. */
+export interface SmartContextSettings {
+  mode?: SmartContextMode;
+  bash?: boolean;
+  grep?: boolean;
+  webFetch?: boolean;
+  mcp?: boolean;
+  read?: boolean;
+  /** Cache capacity in MiB; 16..4096, default 500. */
+  maxCacheMb?: number;
+  /** Cache retention in days; 1..90, default 7. */
+  retentionDays?: number;
+}
+
 export interface WebSearchTestReport {
   ok: boolean;
   usedEngine?: string;
@@ -416,6 +432,7 @@ export interface PiSettings {
   subagent?: SubagentSettings;
   timeline?: TimelineSettings;
   webSearch?: WebSearchSettings;
+  smartContext?: SmartContextSettings;
   defaultMaxGoalRounds?: number;
   projectDocMaxBytes?: number;
   projectDocFallbackFilenames?: string[];
@@ -960,6 +977,16 @@ export interface ToolResultDetails {
     nextOffset?: number;
     truncated: boolean;
   };
+  /** Snapshot metadata. Full mode keeps the original content in model requests. */
+  smartContext?: {
+    id: string;
+    originalBytes: number;
+    previewBytes: number;
+    indexedBytes: number;
+    preview?: string | null;
+  };
+  /** Present on a successful `context_search` lookup: bytes of indexed content brought back into context. */
+  searchBytes?: number;
 }
 
 /** 过滤 4×4 网格外的非法变化格，仅保留 0..3 的整数坐标并按输入顺序去重。 */

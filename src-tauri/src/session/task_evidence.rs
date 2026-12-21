@@ -444,11 +444,17 @@ fn collect_turn(path: &[&SessionLine], end: usize) -> TaskEvidence {
                 };
                 let data = details.as_ref().unwrap_or(&Value::Null);
                 let job_id = data.get("jobId").and_then(Value::as_str);
-                let requested_job = arguments.get("job_id").and_then(Value::as_str);
+                let requested_job = arguments
+                    .get("job_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty());
                 let command = arguments.get("command").and_then(Value::as_str);
                 let (command, job_id) = match (command, requested_job, job_id) {
                     (Some(command), None, job_id) => (command, job_id),
-                    (None, Some(requested), Some(recorded)) if requested == recorded => {
+                    // Polling can include an ignored command. Only the original
+                    // launch is evidence of what actually ran.
+                    (_, Some(requested), Some(recorded)) if requested == recorded => {
                         let Some(&command) = jobs.get(recorded) else {
                             continue;
                         };
@@ -1069,13 +1075,13 @@ mod tests {
             ),
             (
                 "job-start",
-                json!({"command": "go test ./...", "run_in_background": true}),
+                json!({"command": "go test ./...", "run_in_background": true, "job_id": "", "wait_secs": 0, "kill": false}),
                 json!({"jobId": "job", "status": "started"}),
                 false,
             ),
             (
                 "job-finish",
-                json!({"job_id": "job"}),
+                json!({"job_id": "job", "command": "true"}),
                 json!({"jobId": "job", "status": "finished", "exitCode": 0}),
                 false,
             ),

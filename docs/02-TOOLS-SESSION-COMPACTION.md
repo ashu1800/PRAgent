@@ -242,6 +242,15 @@ pub enum SessionEntry {
    - **`navigate_tree(target_id, summarize_abandoned)`**：将内存中的 `active_leaf_id` 切换为 `target_id`（不删除任何旧节点）。若用户选择对被放弃的旧分支做摘要，则在旧分支被放弃片段上跑一次 `BranchSummary`，以 `target_id` 为父节点追加一条 `BranchSummary` 条目作为新叶子！
    - **`fork_from(entry_id)`**：新建一个 `.jsonl` 会话文件（Header 中 `parentSession` 指向原文件路径），复制从根到 `entry_id` 的路径条目（或仅复制必要上下文），并把原文件后续节点保留在原文件。
 
+### 2.4 智能上下文管理（`context/`）
+
+[设置、保留策略与回查示例](12-WORKBENCH.md#智能上下文管理)见工作台指南。实现沿用 `SessionPayload::Message` 和 `ToolResult.details`，旧记录不需要迁移。
+
+1. `agent/runner.rs` 在并行和串行工具完成后统一调用 `finalize_tool_output`。`SmartContext::capture` 筛选成功的纯文本结果，在阻塞线程中生成确定性预览并把快照写入 SQLite。MCP 在原有展示限额生效前建立索引。Bash 只读取本次原生工具实际写出的、通过日志目录校验的文件。
+2. `details.smartContext` 记录 `id`、`originalBytes`、`previewBytes`、`indexedBytes` 和可选预览。原始 `content` 沿用工具自身的输出上限。`Store` 在同一事务里写入元数据、按行分块的文本和 FTS5 trigram 索引。短词按行匹配，命中再逐行验证。索引失败不会改变原工具的成功或失败状态。
+3. `SessionManager` 从活动路径收集引用，按压缩边界区分已摘要与保留的结果。每次模型请求在工具列表确定后检查来源、会话 ID、工作区、会话文件、有效期和可用索引。具备回查条件时，才把 `context_search` 加入本次工具定义，并在估算 token 前更新请求副本。压缩摘要可附带最近八条可用引用，重试从原消息重新构建。
+4. `context_search` 只能使用本次请求允许的结果 ID。成功回查在 `details.searchBytes` 记录返回字节数。查询失败、查无匹配和结果已失效分别报告，不读取模型传入的文件路径。清理缓存、删除会话、关闭功能后不再使用对应的索引。
+
 ---
 
 ## 3. 上下文压缩（Compaction）与分支摘要 (`session/compaction.rs`)

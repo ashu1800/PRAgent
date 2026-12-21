@@ -1061,20 +1061,21 @@ pub fn resolve_tool_path(cwd: &Path, raw_path: &str) -> PathBuf {
     let stripped = trimmed.strip_prefix('@').unwrap_or(trimmed);
     #[cfg(windows)]
     let stripped_cow: std::borrow::Cow<'_, str> = {
-        let bytes = stripped.as_bytes();
-        // Translate Git Bash / MSYS2 drive paths like `/e/PRAgent/src` to `E:/PRAgent/src`.
+        // MSYS uses /c/... and WSL uses /mnt/c/.... Only a single ASCII
+        // letter followed by a path separator (or end of input) is a drive.
+        let drive_path = stripped
+            .strip_prefix("/mnt")
+            .filter(|p| p.starts_with('/'))
+            .unwrap_or(stripped);
+        let bytes = drive_path.as_bytes();
         let translated = if bytes.len() >= 2
             && bytes[0] == b'/'
             && bytes[1].is_ascii_alphabetic()
             && (bytes.len() == 2 || bytes[2] == b'/')
         {
             let drive = (bytes[1] as char).to_ascii_uppercase();
-            let rest = &stripped[2..];
-            if rest.is_empty() {
-                std::borrow::Cow::Owned(format!("{drive}:/"))
-            } else {
-                std::borrow::Cow::Owned(format!("{drive}:{rest}"))
-            }
+            let rest = drive_path.get(3..).unwrap_or("");
+            std::borrow::Cow::Owned(format!("{drive}:/{rest}"))
         } else {
             std::borrow::Cow::Borrowed(stripped)
         };
@@ -1155,6 +1156,72 @@ pub fn resolve_workspace_read_path(ctx: &ToolContext, raw_path: &str) -> AppResu
             Err(orig_err)
         }
     }
+}
+
+/// Read-only input conveniences. Writes and permission decisions use the exact
+/// spelling. Every candidate goes through the normal workspace boundary.
+fn resolve_read_input(ctx: &ToolContext, raw: &str) -> AppResult<(PathBuf, Option<String>)> {
+    let input = raw.strip_prefix('@').unwrap_or(raw);
+    if input.starts_with("file://") {
+        let path = url::Url::parse(input)
+            .ok()
+            .filter(|u| u.host_str().is_none() && u.query().is_none() && u.fragment().is_none())
+            .and_then(|u| u.to_file_path().ok())
+            .ok_or_else(|| {
+                AppError::InvalidArg(
+                    "Use a local file URL without a query or fragment, or pass a filesystem path."
+                        .into(),
+                )
+            })?;
+        let spelling = path
+            .to_str()
+            .ok_or_else(|| AppError::InvalidArg("Use a UTF-8 file path.".into()))?;
+        return Ok((
+            resolve_workspace_read_path(ctx, spelling)?,
+            Some(spelling.to_owned()),
+        ));
+    }
+    let original = match resolve_workspace_read_path(ctx, raw) {
+        Ok(path) => return Ok((path, None)),
+        Err(e @ AppError::NotFound(_)) => e,
+        Err(e) => return Err(e),
+    };
+    // Only retry genuine absence. A dangling link or an inaccessible file at
+    // the requested name must never redirect the read to a different file.
+    let missing = |name: &str| {
+        std::fs::symlink_metadata(resolve_tool_path(&ctx.cwd, name))
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    };
+    if !missing(raw) {
+        return Err(original);
+    }
+    let plain = raw.replace(['\u{00a0}', '\u{202f}', '\u{205f}', '\u{3000}'], " ");
+    let mut variants = Vec::new();
+    for spelling in [raw, plain.as_str()] {
+        for alternative in [
+            spelling.to_owned(),
+            spelling.replace('\'', "’"),
+            spelling.replace('’', "'"),
+        ] {
+            if alternative != raw && !variants.contains(&alternative) {
+                variants.push(alternative);
+            }
+        }
+    }
+    let mut found = None;
+    for name in variants {
+        if missing(&name) {
+            continue;
+        }
+        let path = resolve_workspace_read_path(ctx, &name)?;
+        if found.is_some() {
+            return Err(AppError::InvalidArg(
+                "Multiple similar filenames exist. Use `ls` and copy the exact path.".into(),
+            ));
+        }
+        found = Some((path, Some(name)));
+    }
+    found.ok_or(original)
 }
 
 /// Resolves a write/edit target path (even if not created yet). In `full` permission mode
@@ -1557,6 +1624,51 @@ mod strict_workspace_read_tests {
             .unwrap();
         assert!(edit.is_error && write.is_error);
         assert_eq!(std::fs::read(path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn read_spelling_fallback_prefers_exact_paths_and_obeys_scope() {
+        let fixture = Fixture::new();
+        let ctx = ToolContext {
+            cwd: fixture.workspace(),
+            strict_workspace_reads: true,
+            allow_outside_workspace: true,
+            ..Default::default()
+        };
+        let copied = "report\u{00a0}name.txt";
+        let actual = ctx.cwd.join("report name.txt");
+        std::fs::write(&actual, "plain").unwrap();
+        let (resolved, name) = resolve_read_input(&ctx, copied).unwrap();
+        assert_eq!(resolved, std::fs::canonicalize(&actual).unwrap());
+        assert_eq!(name.as_deref(), Some("report name.txt"));
+        std::fs::write(ctx.cwd.join(copied), "original").unwrap();
+        let (resolved, name) = resolve_read_input(&ctx, copied).unwrap();
+        assert_eq!(std::fs::read_to_string(resolved).unwrap(), "original");
+        assert!(name.is_none());
+        let url = url::Url::from_file_path(&actual).unwrap();
+        assert_eq!(
+            resolve_read_input(&ctx, url.as_str()).unwrap().0,
+            std::fs::canonicalize(actual).unwrap()
+        );
+        let external = url::Url::from_file_path(fixture.outside()).unwrap();
+        assert!(resolve_read_input(&ctx, external.as_str()).is_err());
+        assert!(resolve_read_input(&ctx, "file://server/share/inside.txt").is_err());
+        std::fs::write(fixture.root.join("friend’s.txt"), "outside").unwrap();
+        assert!(matches!(
+            resolve_read_input(&ctx, "../friend's.txt"),
+            Err(AppError::InvalidArg(_))
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_recognizes_wsl_drive_paths() {
+        let cwd = Path::new("D:/work");
+        for raw in ["/mnt/c/Users/测试/a", "/c/Users/测试/a"] {
+            assert_eq!(resolve_tool_path(cwd, raw), Path::new("C:/Users/测试/a"));
+        }
+        assert_eq!(resolve_tool_path(cwd, "/mnt/e"), Path::new("E:/"));
+        assert_ne!(resolve_tool_path(cwd, "/mnt/etc/f"), Path::new("E:/tc/f"));
     }
 
     #[test]

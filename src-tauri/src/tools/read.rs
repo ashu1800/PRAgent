@@ -158,7 +158,7 @@ pub fn normalize_image_for_llm(bytes: &[u8], mime_type: &str) -> NormalizedImage
 use crate::error::{AppError, AppResult};
 use crate::llm::{ToolDefinition, ToolResultContentPart};
 use crate::tools::{
-    format_display_path, resolve_workspace_read_path, AgentTool, ToolContext, ToolExecutionOutput,
+    format_display_path, resolve_read_input, AgentTool, ToolContext, ToolExecutionOutput,
     MAX_TOOL_BYTES, MAX_TOOL_LINES,
 };
 
@@ -177,8 +177,8 @@ impl AgentTool for ReadTool {
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Path to the file to read (relative to workspace root, or absolute)" },
-                    "offset": { "type": "integer", "minimum": 1, "description": "Line number to start reading from (1-indexed)" },
+                    "path": { "type": "string", "description": "Path relative to the workspace, absolute path, or local file:// URL" },
+                    "offset": { "type": "integer", "minimum": 1, "description": "First line to read (1-indexed). Use the next offset returned by the previous page and stop at EOF." },
                     "limit": { "type": "integer", "minimum": 1, "description": "Maximum number of lines to read (up to 2000)" }
                 },
                 "required": ["path"]
@@ -259,15 +259,45 @@ fn read_file(
     offset: usize,
     limit: usize,
 ) -> AppResult<ToolExecutionOutput> {
-    let resolved = match resolve_workspace_read_path(ctx, raw_path) {
+    let (resolved, spelling) = match resolve_read_input(ctx, raw_path) {
         Ok(p) => p,
+        Err(e @ AppError::NotFound(_)) => {
+            return Ok(err_output(&format!(
+                "{e}\nUse `ls` or `find` to check the exact path. For generated files, confirm the producing command finished and the file still exists."
+            )))
+        }
         Err(e) => return Ok(err_output(&e.to_string())),
     };
-    let meta = std::fs::metadata(&resolved)?;
-    if !meta.is_file() {
-        return Ok(super::non_file_error(&resolved, &meta));
+    let mut result = read_resolved(
+        ctx,
+        &resolved,
+        spelling.as_deref().unwrap_or(raw_path),
+        offset,
+        limit,
+    )?;
+    if let Some(name) = spelling {
+        if let Some(ToolResultContentPart::Text { text }) = result.content.first_mut() {
+            text.push_str(&format!("\n\n[Resolved file path: {name:?}]"));
+        }
+        if let Some(details) = &mut result.details {
+            details["requestedPath"] = json!(raw_path);
+        }
     }
-    let mime = image_mime_for_path(&resolved);
+    Ok(result)
+}
+
+fn read_resolved(
+    ctx: &ToolContext,
+    resolved: &std::path::Path,
+    raw_path: &str,
+    offset: usize,
+    limit: usize,
+) -> AppResult<ToolExecutionOutput> {
+    let meta = std::fs::metadata(resolved)?;
+    if !meta.is_file() {
+        return Ok(super::non_file_error(resolved, &meta));
+    }
+    let mime = image_mime_for_path(resolved);
     let max_bytes = if mime.is_some() {
         MAX_READ_IMAGE_RAW_BYTES
     } else {
@@ -288,7 +318,7 @@ fn read_file(
     }
     // 日志在读取期间可能继续增长，实际读取量也必须受限。
     let mut bytes = Vec::with_capacity(meta.len() as usize + 1);
-    std::fs::File::open(&resolved)?
+    std::fs::File::open(resolved)?
         .take(max_bytes + 1)
         .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > max_bytes {
@@ -337,40 +367,37 @@ fn read_file(
         else {
             return Ok(err_output(&format!(
                     "Cannot read {} as text: it looks like a binary file. Use `bash` to inspect the raw bytes.",
-                    format_display_path(&resolved)
+                    format_display_path(resolved)
                 )));
         };
         decoded = value;
         (decoded.text.as_str(), decoded.encoding, decoded.had_errors)
     };
 
-    if text.is_empty() {
-        if offset > 1 {
-            return Ok(err_output(&format!(
-                "Offset {offset} is beyond end of file (0 lines total)."
-            )));
-        }
+    let total_lines =
+        text.matches('\n').count() + usize::from(!text.is_empty() && !text.ends_with('\n'));
+    if offset > total_lines {
+        // The last valid page reports EOF. An explicitly requested nonexistent
+        // line is still an error, with a usable offset for the final page.
+        let past_end = offset > total_lines.max(1);
+        let last_page = total_lines.saturating_sub(limit) + 1;
+        let message = if total_lines == 0 && past_end {
+            format!("Offset {offset} is beyond end of file (empty file, 0 lines). No page is available.")
+        } else if past_end {
+            format!("Offset {offset} is beyond end of file ({total_lines} lines total). Use offset={last_page} and limit={limit} for the last page.")
+        } else {
+            "(empty file — 0 lines, EOF)".to_string()
+        };
         return Ok(ToolExecutionOutput {
-            content: vec![ToolResultContentPart::Text {
-                text: "(empty file — 0 bytes)".to_string(),
-            }],
-            is_error: false,
+            content: vec![ToolResultContentPart::Text { text: message }],
+            is_error: past_end,
             details: Some(json!({
-                "path": raw_path,
-                "encoding": encoding,
-                "truncated": false,
-                "totalLines": 0,
-                "shownLines": "0-0"
+                "path": raw_path, "encoding": encoding, "encodingLossy": lossy,
+                "truncated": false, "totalLines": total_lines, "shownLines": "0-0",
+                "eof": true, "nextOffset": null,
+                "suggestedOffset": (past_end && total_lines > 0).then_some(last_page)
             })),
         });
-    }
-
-    let total_lines = text.matches('\n').count() + usize::from(!text.ends_with('\n'));
-
-    if offset > total_lines {
-        return Ok(err_output(&format!(
-            "Offset {offset} is beyond end of file ({total_lines} lines total)."
-        )));
     }
 
     let start_idx = offset - 1;
@@ -419,6 +446,8 @@ fn read_file(
             "[Showing lines {offset}-{end_line} of {total_lines}. Use offset={} to continue.]",
             end_line + 1
         ));
+    } else if offset > 1 || total_lines == limit {
+        meta_notes.push(format!("[End of file at line {total_lines}.]"));
     }
     if lines_folded {
         meta_notes.push(format!(
@@ -449,6 +478,8 @@ fn read_file(
             "truncated": truncated,
             "linesFolded": lines_folded,
             "totalLines": total_lines,
+            "eof": !truncated,
+            "nextOffset": truncated.then_some(end_line + 1),
             "shownLines": format!("{offset}-{end_line}")
         })),
     })
@@ -472,6 +503,92 @@ fn err_output(msg: &str) -> ToolExecutionOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn pagination_distinguishes_eof_from_a_stale_offset() {
+        let dir = std::env::temp_dir().join(format!("pragent-eof-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+        for contents in ["a\nb\nc", "a\r\nb\r\nc\r\n"] {
+            std::fs::write(dir.join("page"), contents).unwrap();
+            for (offset, next, shown, error) in [
+                (1, Some(3), "1-2", false),
+                (3, None, "3-3", false),
+                (4, None, "0-0", true),
+                (100, None, "0-0", true),
+            ] {
+                let out = ReadTool
+                    .execute(
+                        json!({"path":"page", "offset":offset, "limit":2}),
+                        &ctx,
+                        CancellationToken::new(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(out.is_error, error);
+                let details = out.details.unwrap();
+                assert_eq!(details["totalLines"], 3);
+                assert_eq!(details["shownLines"], shown);
+                assert_eq!(details["nextOffset"], json!(next));
+                assert_eq!(details["eof"], next.is_none());
+                if offset == 3 {
+                    assert!(
+                        matches!(&out.content[0], ToolResultContentPart::Text {text} if text.contains("End of file at line 3"))
+                    );
+                }
+                if error {
+                    assert_eq!(details["suggestedOffset"], 2);
+                    assert!(
+                        matches!(&out.content[0], ToolResultContentPart::Text {text} if text.contains("offset=2"))
+                    );
+                }
+            }
+        }
+        std::fs::write(dir.join("page"), "").unwrap();
+        assert!(!read_file(&ctx, "page", 1, 100).unwrap().is_error);
+        assert!(read_file(&ctx, "page", 2, 100).unwrap().is_error);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn read_reports_the_resolved_spelling_and_rejects_ambiguity() {
+        let dir = std::env::temp_dir().join(format!("pragent-copy-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+        let exact = "it's here.txt";
+        let copied = "it’s\u{202f}here.txt";
+        std::fs::write(dir.join(exact), "hello").unwrap();
+        let url = url::Url::from_file_path(dir.join(exact)).unwrap();
+        for path in [copied, url.as_str()] {
+            let out = ReadTool
+                .execute(json!({"path":path}), &ctx, CancellationToken::new())
+                .await
+                .unwrap();
+            assert!(!out.is_error, "{:?}", out.content);
+            assert!(
+                matches!(&out.content[0], ToolResultContentPart::Text {text} if text.contains("1| hello") && text.contains(exact))
+            );
+            assert_eq!(out.details.unwrap()["requestedPath"], path);
+        }
+        std::fs::write(dir.join("it’s here.txt"), "other").unwrap();
+        let out = read_file(&ctx, copied, 1, 2).unwrap();
+        assert!(out.is_error);
+        assert!(
+            matches!(&out.content[0], ToolResultContentPart::Text {text} if text.contains("Multiple similar"))
+        );
+        let missing = read_file(&ctx, "expired.png", 1, 2).unwrap();
+        assert!(missing.is_error);
+        assert!(
+            matches!(&missing.content[0], ToolResultContentPart::Text {text} if text.contains("find"))
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[tokio::test]
     async fn dense_page_counts_empty_lines_and_only_reports_visible_folds() {

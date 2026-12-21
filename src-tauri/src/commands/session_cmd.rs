@@ -1004,6 +1004,22 @@ pub async fn session_delete(
             tracing::warn!("Could not remove local file-undo records: {err}");
         }
     }
+    // The transcript is already deleted. A busy or damaged secondary index
+    // must not make the UI report that the original session still exists.
+    if !keys.is_empty() {
+        let root = paths.agent_dir;
+        if let Err(err) = tokio::task::spawn_blocking(move || {
+            for id in keys {
+                if let Err(err) = crate::context::store::Store::remove_session(&root, &id) {
+                    tracing::warn!("Could not remove saved tool results: {err}");
+                }
+            }
+        })
+        .await
+        {
+            tracing::warn!("Result cleanup interrupted: {err}");
+        }
+    }
     Ok(())
 }
 

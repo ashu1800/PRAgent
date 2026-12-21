@@ -30,7 +30,7 @@ const PERMISSION_SCOPES = {
 const BUILTIN_IDS = new Set(["pragent.timeline", "pragent.progress-rules"]);
 const RESERVED_TOOLS = new Set([
   "read", "write", "edit", "bash", "grep", "code_navigate", "find", "ls", "web_search", "web_fetch",
-  "record_verification", "ask_user", "exit_plan_mode", "get_goal", "create_goal", "update_goal",
+  "record_verification", "context_search", "ask_user", "exit_plan_mode", "get_goal", "create_goal", "update_goal",
   "subagent", "subagent_fork", "list_subagent_models", "list_agents", "send_message", "wait_agent",
   "interrupt_agent", "team_task_create", "team_task_list", "team_task_get", "team_task_update"
 ]);

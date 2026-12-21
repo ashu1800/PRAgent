@@ -2,6 +2,7 @@ pub mod agent;
 pub mod cli;
 pub mod commands;
 pub mod config;
+mod context;
 pub mod error;
 pub mod llm;
 pub mod mcp;
@@ -185,6 +186,7 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             commands::config_cmd::config_get_state,
             commands::config_cmd::config_get_startup_options,
             commands::config_cmd::config_save_settings,
+            commands::config_cmd::smart_context_clear,
             commands::config_cmd::config_save_models,
             commands::config_cmd::config_save_auth_key,
             commands::config_cmd::auth_logout,

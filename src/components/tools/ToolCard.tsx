@@ -6,6 +6,7 @@ import {
   ExternalLink,
   Copy,
   MessageSquarePlus,
+  Search,
 } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -13,6 +14,7 @@ import { safeCopyText } from "@/lib/clipboard";
 import { api } from "@/lib/tauri";
 import { appToast } from "@/lib/toast";
 import { appendComposerReference } from "@/lib/composerDraft";
+import { formatByteSize, smartContextSnapshot } from "@/lib/contextStats";
 import { useTerminalStore } from "@/stores/useTerminalStore";
 import { normalizeWorkspacePathKey, toRelativeDisplayPath } from "@/lib/agentHelpers";
 import { extractToolFilePath, normalizeFileToolOp } from "@/lib/fileRowMerge";
@@ -191,6 +193,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
     : durationMs;
   const isRunning = effectiveRunning;
   const isError = effectiveError;
+  const snapshot = isError ? undefined : smartContextSnapshot(details);
   const stopLabel = isMergedFile ? null : toolStopLabel({ status, details, missingResult, toolName });
   const isComputer = isComputerToolName(toolName);
   const pending = useSessionStore((s) => isComputer && isRunning && s.pendingToolApproval?.toolCallId === toolCallId);
@@ -228,6 +231,10 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
 
   const handleQuoteOutput = (value: string) => {
     appendComposerReference(`\`\`\`text\n${value}\n\`\`\``);
+  };
+
+  const handleLookupSmartContext = (id: string) => {
+    appendComposerReference(t("tool.smartContext.lookupPrompt", { id }));
   };
 
   const handleSendToTerminal = (command: string) => {
@@ -998,6 +1005,26 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
                         >
                           <ExternalLink className="mt-[3px] size-[12px] shrink-0" />
                           <span className="min-w-0">{t("tool.openFullLog")}: {details.fullOutputPath}</span>
+                        </button>
+                      </div>
+                    )}
+                    {snapshot && (
+                      <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-bd-subtle pt-1.5 text-[12px] leading-[18px] text-tx-secondary">
+                        <span>
+                          {snapshot.previewBytes < snapshot.originalBytes
+                            ? t("tool.smartContext.shrunk", {
+                                original: formatByteSize(snapshot.originalBytes),
+                                preview: formatByteSize(snapshot.previewBytes),
+                              })
+                            : t("tool.smartContext.indexed", { size: formatByteSize(snapshot.indexedBytes) })}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleLookupSmartContext(snapshot.id)}
+                          className="inline-flex items-center gap-1 text-accent-ink hover:underline cursor-pointer"
+                        >
+                          <Search className="size-3" aria-hidden="true" />
+                          {t("tool.smartContext.lookup")}
                         </button>
                       </div>
                     )}

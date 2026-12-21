@@ -477,6 +477,79 @@ fn where_resolve(exe: &str) -> Option<String> {
         .map(ToString::to_string)
 }
 
+pub(crate) enum BashRequest<'a> {
+    Command(&'a str),
+    Job(&'a str),
+}
+
+// Share dispatch validation with the repeated-failure tracker.
+pub(crate) fn parse_request(args: &serde_json::Value) -> Result<BashRequest<'_>, String> {
+    for key in ["description", "command", "cwd", "job_id"] {
+        if args
+            .get(key)
+            .is_some_and(|value| !value.is_null() && !value.is_string())
+        {
+            return Err(format!("Invalid parameter `{key}`: expected a string."));
+        }
+    }
+    for key in ["run_in_background", "notify_on_complete", "kill"] {
+        if args
+            .get(key)
+            .is_some_and(|value| !value.is_null() && !value.is_boolean())
+        {
+            return Err(format!("Invalid parameter `{key}`: expected a boolean."));
+        }
+    }
+    for (key, min, max) in [
+        ("timeout", 1, 86400),
+        ("max_line_chars", 100, MAX_LINE_CHARS_LIMIT as u64),
+        ("wait_secs", 0, 3600),
+    ] {
+        if let Some(value) = args.get(key).filter(|value| !value.is_null()) {
+            if value.as_u64().is_none_or(|n| n < min || n > max) {
+                let message = if key == "timeout" {
+                    "Invalid parameter `timeout`: expected an integer number of seconds between 1 and 86400 (default 300); do not use milliseconds or fractions.".to_string()
+                } else {
+                    format!(
+                        "Invalid parameter `{key}`: expected an integer between {min} and {max}."
+                    )
+                };
+                return Err(message);
+            }
+        }
+    }
+
+    // Older clients send an empty id, wait_secs=0 and kill=false on ordinary
+    // launches. Treat those defaults as omitted. A nonempty id, even invalid
+    // or expired, must never fall through to process creation.
+    if let Some(id) = args
+        .get("job_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        if !is_valid_job_id(id) {
+            return Err("Invalid `job_id`. Use the ID returned when starting the job, or omit `job_id` to run a new command.".into());
+        }
+        return Ok(BashRequest::Job(id));
+    }
+    if args.get("kill").and_then(|v| v.as_bool()) == Some(true)
+        || args
+            .get("wait_secs")
+            .and_then(|v| v.as_u64())
+            .is_some_and(|n| n > 0)
+    {
+        return Err("Supply `job_id` to wait for or stop a job.".into());
+    }
+    args.get("command")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(BashRequest::Command)
+        .ok_or_else(|| {
+            "Missing required parameter: command (or `job_id` to poll a background job).".into()
+        })
+}
+
 #[async_trait]
 impl AgentTool for BashTool {
     fn definition(&self) -> ToolDefinition {
@@ -487,25 +560,19 @@ impl AgentTool for BashTool {
                 "type": "object",
                 "properties": {
                     "description": { "type": "string", "description": "Short, human-readable title/summary of what this command does (e.g., \"Check git status\", \"Run unit tests\"). Displayed in the UI instead of the raw command until the details are expanded." },
-                    "command": { "type": "string", "minLength": 1, "pattern": "\\S", "description": "Non-empty shell command to execute. Omit `job_id` when passing `command`." },
+                    "command": { "type": "string", "minLength": 1, "pattern": "\\S", "description": "Non-empty shell command to execute. Omit `job_id` when starting a command." },
                     "timeout": { "type": "integer", "minimum": 1, "maximum": 86400, "description": "Optional timeout as a whole number of seconds from 1 to 86400 (default 300); do not use milliseconds or fractions. Applies to both foreground commands and background jobs." },
                     "cwd": { "type": "string", "description": "Optional working directory for this command (absolute, or relative to the workspace root). Defaults to the workspace root." },
                     "max_line_chars": { "type": "integer", "minimum": 100, "maximum": 20000, "description": "Fold any output line longer than this many characters (default 2000). The middle of the line is replaced with an ellipsis marker." },
                     "run_in_background": { "type": "boolean", "description": "Start the command detached from the call's lifetime and return its `job_id` immediately without blocking. Use this (not `&`/`nohup`) for servers, watchers, and long builds. By default the completion wakes you with a fresh turn so you can react to the result." },
                     "notify_on_complete": { "type": "boolean", "description": "Only with `run_in_background`: whether to be called back when the job finishes (default true). Set false for servers/watchers that run until you stop them, so a later shutdown does not wake the conversation." },
-                    "job_id": { "type": "string", "minLength": 1, "pattern": "\\S", "description": "Non-empty background job ID to inspect/stop (omit completely unless querying an existing job; do not pass alongside `command`)." },
+                    "job_id": { "type": "string", "minLength": 1, "pattern": "\\S", "description": "Background job ID to inspect or stop. Omit `command` when polling. Any accompanying command is ignored." },
                     "kill": { "type": "boolean", "description": "With `job_id`: terminate a running background job (and its entire process tree) and return its final status and output tail. Idempotent if the job has already finished." },
                     "wait_secs": { "type": "integer", "minimum": 0, "maximum": 3600, "description": "With `job_id` (and without `kill`): wait up to this many seconds for the job to finish before returning its current status and output tail. 0 (default) returns immediately." }
                 },
-                "oneOf": [
-                    {
-                        "required": ["command"],
-                        "not": { "required": ["job_id"] }
-                    },
-                    {
-                        "required": ["job_id"],
-                        "not": { "required": ["command"] }
-                    }
+                "anyOf": [
+                    { "required": ["command"] },
+                    { "required": ["job_id"] }
                 ]
             }),
         }
@@ -517,81 +584,31 @@ impl AgentTool for BashTool {
         ctx: &ToolContext,
         cancel: CancellationToken,
     ) -> AppResult<ToolExecutionOutput> {
-        for key in ["description", "command", "cwd", "job_id"] {
-            if args
-                .get(key)
-                .is_some_and(|value| !value.is_null() && !value.is_string())
-            {
-                return Ok(bash_err(&format!(
-                    "Invalid parameter `{key}`: expected a string."
-                )));
-            }
-        }
-        for key in ["run_in_background", "notify_on_complete", "kill"] {
-            if args
-                .get(key)
-                .is_some_and(|value| !value.is_null() && !value.is_boolean())
-            {
-                return Ok(bash_err(&format!(
-                    "Invalid parameter `{key}`: expected a boolean."
-                )));
-            }
-        }
-        for (key, min, max) in [
-            ("timeout", 1, 86400),
-            ("max_line_chars", 100, MAX_LINE_CHARS_LIMIT as u64),
-            ("wait_secs", 0, 3600),
-        ] {
-            if let Some(value) = args.get(key).filter(|value| !value.is_null()) {
-                if value.as_u64().is_none_or(|n| n < min || n > max) {
-                    let message = if key == "timeout" {
-                        "Invalid parameter `timeout`: expected an integer number of seconds between 1 and 86400 (default 300); do not use milliseconds or fractions.".to_string()
-                    } else {
-                        format!("Invalid parameter `{key}`: expected an integer between {min} and {max}.")
-                    };
-                    return Ok(bash_err(&message));
+        let command_str = match parse_request(&args) {
+            Err(message) => return Ok(bash_err(&message)),
+            Ok(BashRequest::Command(command)) => command,
+            Ok(BashRequest::Job(raw_job)) => {
+                let kill = args.get("kill").and_then(|v| v.as_bool()).unwrap_or(false);
+                let wait_secs = args.get("wait_secs").and_then(|v| v.as_u64()).unwrap_or(0);
+                let Some(job) = ctx.jobs.as_ref().and_then(|scope| scope.find(raw_job)) else {
+                    return Ok(bash_err(
+                        "Unknown background job in this session or current process.",
+                    ));
+                };
+                let mut result = handle_job_query(&job, kill, wait_secs, cancel).await?;
+                if args
+                    .get("command")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|s| !s.trim().is_empty())
+                {
+                    if let Some(ToolResultContentPart::Text { text }) = result.content.first_mut() {
+                        text.push_str(
+                            "\n[Handled `job_id` only. The accompanying command was ignored.]",
+                        );
+                    }
                 }
+                return Ok(result);
             }
-        }
-
-        let raw_job = args
-            .get("job_id")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let command_str = args
-            .get("command")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-
-        // ---- background job management -----------------------------------
-        if let Some(raw_job) = raw_job {
-            if command_str.is_some() {
-                return Ok(bash_err(&format!(
-                    "Pass either `job_id` or `command`, not both (received non-empty `job_id`={raw_job:?} alongside `command`)."
-                )));
-            }
-            if !is_valid_job_id(raw_job) {
-                return Ok(bash_err(
-                    "Invalid `job_id` (use the ID returned when starting the job).",
-                ));
-            }
-            let kill = args.get("kill").and_then(|v| v.as_bool()).unwrap_or(false);
-            let wait_secs = args.get("wait_secs").and_then(|v| v.as_u64()).unwrap_or(0);
-            let Some(job) = ctx.jobs.as_ref().and_then(|scope| scope.find(raw_job)) else {
-                return Ok(bash_err(
-                    "Unknown background job in this session or current process.",
-                ));
-            };
-            return handle_job_query(&job, kill, wait_secs, cancel).await;
-        }
-
-        // ---- foreground / new job -----------------------------------------
-        let Some(command_str) = command_str else {
-            return Ok(bash_err(
-                "Missing required parameter: command (or `job_id` to poll a background job).",
-            ));
         };
         let timeout_secs = args
             .get("timeout")
@@ -639,15 +656,13 @@ impl AgentTool for BashTool {
         };
 
         let shell = detect_shell(ctx.shell_path_override.as_deref());
-        let (program, argv) = build_shell_invocation(&shell, command_str);
+        let mut cmd = build_shell_invocation(&shell, command_str);
 
         // PowerShell/Posix merge stderr into stdout with `2>&1` so one pipe keeps
         // ordering. `cmd.exe` redirection only binds to the last command in a
         // compound line, so it would drop earlier stderr; capture its real stderr
         // pipe instead and let the multiplexed reader merge both streams.
-        let mut cmd = Command::new(&program);
-        cmd.current_dir(&cwd).args(&argv);
-        sanitize_child_env(&mut cmd);
+        cmd.current_dir(&cwd);
         cmd.kill_on_drop(true)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -894,12 +909,17 @@ impl AgentTool for BashTool {
                             decode_shell_tail(&guard, 4096, false).replace("\r\n", "\n")
                         };
                         let cwd_display = format_display_path(&cwd);
-                        let log_display = format_display_path(&full_log_path);
+                        // Short commands have no spill file at promotion time.
+                        let log_display = full_log_path
+                            .is_file()
+                            .then(|| format_display_path(&full_log_path));
                         let mut text = format!(
                             "Command exceeded {auto_bg_secs}s foreground threshold and continues as background job {job_id} in {cwd_display} (overall timeout: {timeout_secs}s).\n\
-                            You do NOT need to poll this job: continue other independent work or end your turn, and PRAgent will automatically wake you with its exit code and final output when it completes.\n\
-                            Full log: {log_display}"
+                            You do NOT need to poll this job: continue other independent work or end your turn, and PRAgent will automatically wake you with its exit code and final output when it completes."
                         );
+                        if let Some(path) = &log_display {
+                            text.push_str(&format!("\nFull log: {path}"));
+                        }
                         if !preview_raw.trim().is_empty() {
                             text.push_str("\n\nOutput so far:\n");
                             text.push_str(preview_raw.trim_end());
@@ -1067,7 +1087,9 @@ where
     }))
 }
 
-fn build_shell_invocation(shell: &ResolvedShell, command_str: &str) -> (String, Vec<String>) {
+fn build_shell_invocation(shell: &ResolvedShell, command_str: &str) -> Command {
+    let mut cmd = Command::new(&shell.program);
+    sanitize_child_env(&mut cmd);
     match shell.flavor {
         ShellFlavor::PowerShell => {
             // `2>&1` inside PowerShell merges native stderr into the success
@@ -1076,32 +1098,36 @@ fn build_shell_invocation(shell: &ResolvedShell, command_str: &str) -> (String, 
             let wrapped = format!(
                 "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; & {{\n{command_str}\n}} 2>&1"
             );
-            (
-                shell.program.clone(),
-                vec![
-                    "-NoProfile".to_string(),
-                    "-NonInteractive".to_string(),
-                    "-Command".to_string(),
-                    wrapped,
-                ],
-            )
+            cmd.args(["-NoProfile", "-NonInteractive", "-Command", &wrapped]);
         }
-        ShellFlavor::Cmd => (
-            shell.program.clone(),
-            vec![
-                "/d".to_string(),
-                "/s".to_string(),
-                "/c".to_string(),
-                // Keep the user command byte-for-byte: appending `2>&1` changes
-                // compound-line redirection and can alter quoting/exit semantics.
-                command_str.to_string(),
-            ],
-        ),
-        ShellFlavor::Posix => (
-            shell.program.clone(),
-            vec!["-c".to_string(), format!("{{\n{command_str}\n}} 2>&1")],
-        ),
+        ShellFlavor::Cmd => {
+            // Appending `2>&1` here changes compound commands and exit semantics.
+            cmd.args(["/d", "/s", "/c", command_str]);
+        }
+        #[cfg(windows)]
+        ShellFlavor::Posix
+            if shell.display_name == "Git Bash"
+                || shell
+                    .program
+                    .replace('\\', "/")
+                    .to_ascii_lowercase()
+                    .ends_with("/bin/bash.exe") =>
+        {
+            // Git Bash reparses Windows argv quoting, particularly consecutive
+            // backslashes. Pass only a fixed bootstrap via -c. Quoted expansion
+            // feeds the original script to Bash once and unsets the transport
+            // variable before the user script runs or spawns any children.
+            cmd.env("PRAGENT_BASH_SCRIPT", command_str);
+            cmd.args([
+                "-c",
+                "eval \"unset PRAGENT_BASH_SCRIPT\n{\n${PRAGENT_BASH_SCRIPT:?Missing Bash script}\n}\" 2>&1",
+            ]);
+        }
+        ShellFlavor::Posix => {
+            cmd.arg("-c").arg(format!("{{\n{command_str}\n}} 2>&1"));
+        }
     }
+    cmd
 }
 
 struct RunOutcome {
@@ -1276,8 +1302,15 @@ async fn handle_job_query(
     };
     let mut text = format!("[job {}] status={status_label} elapsed={elapsed_ms}ms exit_code={exit_display}{stop_note}\n$ {}\n\n{}", job.id, job.command,
         if snapshot.output.trim().is_empty() { "(no output)" } else { &snapshot.output });
+    let log_path = job.available_log_path();
     if snapshot.output_truncated {
-        text.push_str("\n\n[Only recent output is retained.]");
+        if let Some(path) = &log_path {
+            text.push_str(&format!(
+                "\n\n[Only recent output is shown. Full log: {path}]"
+            ));
+        } else {
+            text.push_str("\n\n[Only recent output is retained.]");
+        }
     }
     if let Some(error) = snapshot.error {
         text.push_str(&format!("\n\n{error}"));
@@ -1291,6 +1324,8 @@ async fn handle_job_query(
             ),
         details: Some(json!({
             "jobId": job.id,
+            "truncated": snapshot.output_truncated,
+            "fullOutputPath": log_path,
             "status": status_label,
             "exitCode": exit_code,
             "signal": signal,
@@ -1681,7 +1716,7 @@ fn decode_win32_codepage(bytes: &[u8], codepage: u32) -> Option<String> {
 
 /// Decodes shell output bytes to UTF-8 while recovering Windows OEM/ACP (e.g. CP936 GBK)
 /// lines emitted by native Windows utilities such as `cmd` or unconfigured PowerShell.
-pub(super) fn decode_shell_output(bytes: &[u8]) -> String {
+pub(crate) fn decode_shell_output(bytes: &[u8]) -> String {
     if let Ok(s) = std::str::from_utf8(bytes) {
         return s.to_string();
     }
@@ -2145,9 +2180,23 @@ mod tests {
             display_name: "Command Prompt (cmd.exe)".to_string(),
         };
         let command = "echo out & echo err 1>&2 & exit /b 7";
-        let (_, argv) = build_shell_invocation(&shell, command);
-        assert_eq!(argv.last().map(String::as_str), Some(command));
-        assert!(!argv.iter().any(|arg| arg.contains("2>&1")));
+        let cmd = build_shell_invocation(&shell, command);
+        let argv = cmd.as_std().get_args().collect::<Vec<_>>();
+        assert_eq!(argv, ["/d", "/s", "/c", command]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wsl_launcher_keeps_argv_instead_of_relying_on_windows_env_imports() {
+        let shell = detect_shell(Some(r"C:\Windows\System32\bash.exe"));
+        let command = build_shell_invocation(&shell, "printf hello");
+        let mut args = command.as_std().get_args();
+        assert_eq!(args.next().unwrap(), "-c");
+        assert!(args
+            .next()
+            .unwrap()
+            .to_string_lossy()
+            .contains("printf hello"));
     }
 
     #[cfg(windows)]
@@ -2195,10 +2244,10 @@ mod tests {
     fn bash_definition_requires_one_execution_mode() {
         let schema = BashTool.definition().parameters;
         assert_eq!(
-            schema["oneOf"],
+            schema["anyOf"],
             json!([
-                { "required": ["command"], "not": { "required": ["job_id"] } },
-                { "required": ["job_id"], "not": { "required": ["command"] } }
+                { "required": ["command"] },
+                { "required": ["job_id"] }
             ])
         );
         assert_eq!(schema["properties"]["command"]["pattern"], "\\S");
