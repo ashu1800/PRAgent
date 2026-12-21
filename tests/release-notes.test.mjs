@@ -11,8 +11,7 @@ import {
   splitClauses,
 } from "../scripts/releaseNotes.mjs";
 import {
-  MACOS_RELEASE_PLATFORMS,
-  MACOS_TAG_MARKER,
+  windowsWaitState,
   NO_PUBLISH_TAG_MARKER,
   RELEASE_CHECKSUM_ASSET,
   REQUIRED_RELEASE_PLATFORMS,
@@ -195,6 +194,13 @@ describe("GitHub actual Latest guardrails", () => {
     );
   });
 
+  it("rejects a prerelease even if a stale Latest lookup reports its tag", () => {
+    assert.throws(() => assertPublishedAsLatest({
+      tag: "v0.4.56", latestTag: "v0.4.56",
+      release: { isDraft: false, isPrerelease: true, tagName: "v0.4.56" },
+    }), /still a prerelease/);
+  });
+
   it("fails when the promoted release is still Draft or is not actual Latest", () => {
     assert.throws(
       () =>
@@ -298,17 +304,9 @@ describe("release workflow coordination", () => {
     const normal = buildReleaseTagMessage({ tag: "v0.4.56", notes: "修复拖拽失效" });
     assert.equal(normal, "修复拖拽失效");
     assert.equal(isNoPublishTagMessage(normal), false);
-
-    const withMacos = buildReleaseTagMessage({
-      tag: "v0.4.56",
-      notes: "修复拖拽失效",
-      macos: true,
-    });
-    assert.ok(withMacos.includes(MACOS_TAG_MARKER));
-    assert.equal(isNoPublishTagMessage(withMacos), false);
   });
 
-  it("passes the publish and macOS intents to workflow_dispatch", () => {
+  it("passes the publish intent to workflow_dispatch", () => {
     assert.deepEqual(buildReleaseDispatchArgs("main", "v0.4.56", { publish: true }), [
       "workflow",
       "run",
@@ -323,23 +321,17 @@ describe("release workflow coordination", () => {
     assert.ok(
       buildReleaseDispatchArgs("main", "v0.4.56", { publish: false }).includes("publish=false")
     );
-    assert.deepEqual(buildReleaseDispatchArgs("main", "v0.4.56", { publish: true, macos: true }), [
-      "workflow",
-      "run",
-      "release.yml",
-      "--ref",
-      "main",
-      "-f",
-      "tag=v0.4.56",
-      "-f",
-      "publish=true",
-      "-f",
-      "macos=true",
-    ]);
-    assert.equal(
-      buildReleaseDispatchArgs("main", "v0.4.56", { publish: true }).includes("macos=true"),
-      false
-    );
+  });
+
+  it("returns early only after Windows succeeds and surfaces failures", () => {
+    const state = (conclusion, status = "in_progress") => windowsWaitState({
+      status, jobs: [{ name: "Build & Publish (windows-x86_64)", conclusion }],
+    });
+    assert.equal(state(null), "waiting");
+    assert.equal(state("failure"), "failed");
+    assert.equal(state("success"), "ready");
+    assert.equal(state("success", "completed"), "finished");
+    assert.equal(windowsWaitState({ jobs: [{ name: "Build & Publish (linux-x86_64)", conclusion: "success" }] }), "waiting");
   });
 
   it("fails wait mode when the workflow run cannot be located", () => {
@@ -355,8 +347,9 @@ describe("release workflow coordination", () => {
     assert.equal(opts.verifyTag, "v0.4.56");
     assert.equal(opts.verifyPublishedTag, "v0.4.57");
     assert.equal(opts.noPublish, true);
-    assert.equal(opts.macos, true);
-    assert.equal(parseReleaseArgs([]).macos, false);
+    assert.deepEqual(parseReleaseArgs(["--macos"]), parseReleaseArgs([]));
+    assert.equal(parseReleaseArgs([]).waitAll, false);
+    assert.equal(parseReleaseArgs(["--wait-all"]).waitAll, true);
   });
 
   it("parses checksum generation and verification directories", () => {
@@ -387,21 +380,16 @@ describe("release workflow coordination", () => {
     assert.match(workflow, /--verify-assets/);
   });
 
-  it("builds and verifies macOS only when explicitly opted in", () => {
-    const workflow = fs.readFileSync(
-      new URL("../.github/workflows/release.yml", import.meta.url),
-      "utf8"
-    );
-    assert.match(
-      workflow,
-      /macos:\s*\n\s*description:[^\n]+\n\s*type:\s*boolean\s*\n\s*required:\s*false\s*\n\s*default:\s*false/
-    );
-    assert.match(workflow, /pragent-release:macos=true/);
-    assert.match(workflow, /macos:\s*\$\{\{ steps\.guard\.outputs\.macos \}\}/);
-    assert.ok(workflow.includes("fromJson(needs.decide-build.outputs.matrix)"));
-    assert.ok(workflow.includes('const macos = process.env.RELEASE_MACOS === "true"'));
-    assert.ok(workflow.includes('--release-state "$RELEASE_TAG" --macos'));
-    assert.ok(workflow.includes('--verify-assets "$RELEASE_TAG" --macos'));
+  it("publishes each verified target before finalizing the shared manifest", () => {
+    const workflow = fs.readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
+    const matrix = workflow.slice(workflow.indexOf("  publish-tauri:"), workflow.indexOf("  checksums:"));
+    assert.ok(matrix.includes("fromJson(needs.decide-build.outputs.matrix)"));
+    assert.ok(matrix.includes("fail-fast: false"));
+    assert.ok(matrix.includes("includeUpdaterJson: false"));
+    assert.ok(matrix.includes('platform-release.mjs ship "$PLATFORM_KEY"'));
+    assert.ok(matrix.includes('Build & Publish (${{ matrix.key }})'));
+    assert.ok(workflow.includes("--prerelease=false --draft=false"));
+    assert.deepEqual(requiredReleasePlatforms(), ["windows-x86_64", "linux-x86_64", "darwin-aarch64", "darwin-x86_64"]);
   });
 
   it("builds directly from the tagged source without a GitHub CI release gate", () => {
@@ -434,15 +422,8 @@ describe("release workflow coordination", () => {
       "utf8"
     );
     assert.match(workflow, /checksums:[\s\S]*?name:\s*Generate & Upload SHA-256 Checksums/);
-    assert.match(workflow, /gh release download "\$RELEASE_TAG"/);
-    assert.match(workflow, /--write-checksums "\$ASSET_DIR"/);
-    assert.match(workflow, /--verify-checksums "\$ASSET_DIR"/);
-    assert.match(
-      workflow,
-      /gh release upload "\$RELEASE_TAG" "\$ASSET_DIR\/SHA256SUMS\.txt"[^\n]*--clobber/
-    );
     assert.match(workflow, /needs\.checksums\.result == 'success'/);
-    const checksumAt = workflow.indexOf("--write-checksums");
+    const checksumAt = workflow.indexOf("platform-release.mjs finalize");
     const verifyAssetsAt = workflow.indexOf("--verify-assets");
     assert.ok(checksumAt > 0, "release workflow should write SHA256SUMS.txt");
     assert.ok(verifyAssetsAt > checksumAt, "checksum upload must happen before --verify-assets");
@@ -458,7 +439,7 @@ describe("release workflow coordination", () => {
       /concurrency:\s*\n\s*group:\s*release-pipeline\s*\n\s*cancel-in-progress:\s*false/
     );
     assert.doesNotMatch(workflow, /max-parallel:\s*1/);
-    assert.match(workflow, /--release-state/);
+    assert.ok(workflow.includes("platform-release.mjs prepare"));
     assert.match(workflow, /needs\.decide-build\.outputs\.build != 'true' \|\| needs\.publish-tauri\.result == 'success'/);
   });
 
@@ -580,39 +561,15 @@ describe("release state classification", () => {
     assert.equal(classifyReleaseState({ tag, releaseExists: false }), "missing");
   });
 
-  it("reports complete for Windows/Linux and requires macOS only when enabled", () => {
-    assert.equal(
-      classifyReleaseState({
-        tag,
-        releaseExists: true,
-        assetNames: baseAssets,
-        updaterManifest: baseManifest(),
-        checksumManifest: checksumManifestFor(baseAssets),
-      }),
-      "complete"
-    );
-    assert.equal(
-      classifyReleaseState({
-        tag,
-        releaseExists: true,
-        assetNames: baseAssets,
-        updaterManifest: baseManifest(),
-        checksumManifest: checksumManifestFor(baseAssets),
-        macos: true,
-      }),
-      "incomplete"
-    );
-    assert.equal(
-      classifyReleaseState({
-        tag,
-        releaseExists: true,
-        assetNames: assets,
-        updaterManifest: manifest(),
-        checksumManifest: checksumManifestFor(assets),
-        macos: true,
-      }),
-      "complete"
-    );
+  it("requires all four platforms to report a complete release", () => {
+    assert.equal(classifyReleaseState({
+      tag, releaseExists: true, assetNames: baseAssets, updaterManifest: baseManifest(),
+      checksumManifest: checksumManifestFor(baseAssets),
+    }), "incomplete");
+    assert.equal(classifyReleaseState({
+      tag, releaseExists: true, assetNames: assets, updaterManifest: manifest(),
+      checksumManifest: checksumManifestFor(assets),
+    }), "complete");
   });
 
   it("reports incomplete for missing assets, updater manifest or checksum manifest", () => {
@@ -671,7 +628,7 @@ describe("release body formatting", () => {
   it("strips the macOS opt-in marker", () => {
     const body = formatReleaseBody({
       tag: "v0.4.56",
-      tagContents: `修复拖拽失效\n\n${MACOS_TAG_MARKER}`,
+      tagContents: "修复拖拽失效\n\n<!-- pragent-release:macos=true -->",
     });
     assert.equal(body, "修复拖拽失效");
   });
@@ -781,10 +738,19 @@ describe("CI workflow guardrails", () => {
     assert.match(ci, /draft-persistence\.spec\.ts/);
   });
 
-  it("declares the MIT license and documents the full local verification gate", () => {
-    const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  it("ships the same personal non-commercial license for PRAgent and its SDK", () => {
+    const read = file => fs.readFileSync(new URL(`../${file}`, import.meta.url), "utf8").replaceAll("\r\n", "\n");
+    const license = read("LICENSE");
+    assert.match(license, /个人非商业使用许可协议/);
+    assert.equal(read("packages/extension-sdk/LICENSE"), license);
+    for (const file of ["package.json", "packages/extension-sdk/package.json"]) {
+      assert.equal(JSON.parse(read(file)).license, "SEE LICENSE IN LICENSE");
+    }
+    assert.equal(JSON.parse(read("src-tauri/tauri.conf.json")).bundle.licenseFile, "../LICENSE");
+  });
+
+  it("documents the full local verification gate", () => {
     const readme = fs.readFileSync(new URL("../README.md", import.meta.url), "utf8");
-    assert.equal(pkg.license, "MIT");
     assert.match(readme, /pnpm test:coverage/);
     assert.match(readme, /pnpm test:bundle/);
     assert.match(readme, /pnpm test:e2e/);
@@ -837,34 +803,15 @@ describe("release asset verification", () => {
     return base;
   };
 
-  it("accepts latest.json plus the default Windows/Linux platform assets", () => {
+  it("requires all four desktop targets and a complete checksum manifest", () => {
     const result = validateReleaseAssetSet({
-      tag,
-      assetNames: baseAssetNames,
-      updaterManifest: baseManifest(),
-      checksumManifest: checksumManifestFor(baseAssetNames),
+      tag, assetNames, updaterManifest: manifest(), checksumManifest: checksumManifestFor(assetNames),
     });
     assert.equal(result.version, "0.4.56");
     assert.deepEqual(result.platforms, [...REQUIRED_RELEASE_PLATFORMS]);
-    assert.equal(result.assets.length, 2);
-    assert.equal(result.checksums.length, baseAssetNames.length - 1);
-    assert.ok(result.checksums.includes("latest.json"));
-  });
-
-  it("requires macOS (aarch64 + x86_64) assets only when opted in", () => {
-    const result = validateReleaseAssetSet({
-      tag,
-      assetNames,
-      updaterManifest: manifest(),
-      checksumManifest: checksumManifestFor(assetNames),
-      macos: true,
-    });
-    assert.deepEqual(result.platforms, requiredReleasePlatforms({ macos: true }));
-    assert.deepEqual(
-      [...result.platforms].sort(),
-      [...REQUIRED_RELEASE_PLATFORMS, ...MACOS_RELEASE_PLATFORMS].sort()
-    );
     assert.equal(result.assets.length, 4);
+    assert.equal(result.checksums.length, assetNames.length - 1);
+    assert.ok(result.checksums.includes("latest.json"));
     assert.throws(
       () =>
         validateReleaseAssetSet({
@@ -872,7 +819,6 @@ describe("release asset verification", () => {
           assetNames: baseAssetNames,
           updaterManifest: baseManifest(),
           checksumManifest: checksumManifestFor(baseAssetNames),
-          macos: true,
         }),
       /missing platform entries: darwin-aarch64, darwin-x86_64/
     );
@@ -914,15 +860,7 @@ describe("release asset verification", () => {
       updaterManifest: realManifest,
       checksumManifest: checksumManifestFor(realNames),
     });
-    assert.equal(result.assets.length, 2);
-    const withMacos = validateReleaseAssetSet({
-      tag,
-      assetNames: realNames,
-      updaterManifest: realManifest,
-      checksumManifest: checksumManifestFor(realNames),
-      macos: true,
-    });
-    assert.equal(withMacos.assets.length, 4);
+    assert.equal(result.assets.length, 4);
   });
 
   it("ignores additional installers and signature assets", () => {
@@ -939,7 +877,6 @@ describe("release asset verification", () => {
       assetNames: withExtras,
       updaterManifest: manifest(),
       checksumManifest: checksumManifestFor(withExtras),
-      macos: true,
     });
     assert.equal(result.assets.length, 4);
   });
@@ -1065,7 +1002,6 @@ describe("release asset verification", () => {
           assetNames,
           updaterManifest: duplicated,
           checksumManifest: checksumManifestFor(assetNames),
-          macos: true,
         }),
       /reuses asset "PRAgent_0\.4\.56_aarch64\.app\.tar\.gz" already used by darwin-aarch64/
     );

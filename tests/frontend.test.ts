@@ -4904,7 +4904,7 @@ describe("release script helpers", () => {
       noPush: true,
       noWait: true,
       noPublish: true,
-      macos: false,
+      waitAll: false,
       promoteTag: "",
       verifyTag: "",
       force: false,

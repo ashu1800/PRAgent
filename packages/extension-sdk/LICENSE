@@ -1,21 +1,40 @@
-MIT License
+PRAgent 个人非商业使用许可协议 1.0
 
 Copyright (c) 2026 ashu1800
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+一、适用范围
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+本协议适用于随附本协议发布的 PRAgent、插件 SDK 及相关文档（以下统称“本软件”），
+包括源代码和编译产物。第三方代码、依赖、字体及其他另有许可的内容仍适用各自的许可。
+本协议不改变此前已按其他许可证授予的权利。
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+二、个人非商业使用
+
+ashu1800 授予自然人一项免费、非独占、不可转授权的许可，允许其仅为个人非商业目的
+下载、安装、运行、复制、研究和修改本软件，例如个人学习、实验和非营利的个人项目。
+
+个人可出于非商业目的免费分享本软件或修改版（包括公开的源码分支）。分享时须保留
+版权声明、附上本协议全文，并明确标注所作修改。接收者对本软件的使用同样受本协议
+约束。分享者无权代表 ashu1800 授予商业使用许可。
+
+三、商业使用及其他授权
+
+任何商业使用均须事先取得 ashu1800 本人明确的书面授权，并遵守授权约定的范围和条件。
+无论使用者是个人还是组织，无论是否对本软件本身收费，此要求均适用于原版和修改版。
+商业使用包括但不限于以下情形：
+
+- 用于企业内部研发、办公或生产经营；
+- 用于有偿接单、咨询、客户项目交付或其他营利活动；
+- 销售、出租本软件，或将其集成到商业产品、付费插件、托管服务或其他商业服务中。
+
+本协议未授予组织使用权。组织即使仅用于非商业目的，也须事先取得 ashu1800 本人的
+书面授权。其他未明确授予的权利均由权利人保留，适用法律另有强制性规定的除外。
+
+可通过 https://github.com/ashu1800/PRAgent/issues 联系 ashu1800 申请授权。
+提交申请、未收到回复或获得第三方同意均不构成授权。
+
+四、免责声明
+
+本软件按现状提供。在适用法律允许的最大范围内，作者及版权人不提供任何明示或默示的
+担保，包括适销性、特定用途适用性和不侵权担保，也不对因使用或无法使用本软件而产生的
+损失承担责任。

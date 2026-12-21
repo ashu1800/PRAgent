@@ -52,7 +52,7 @@ function checkProject(template, ts = false) {
 try {
   const [pack] = JSON.parse(npm(sdk, "pack", "--json", "--pack-destination", dir));
   assert.equal(pack.id, `${pkg.name}@${pkg.version}`);
-  assert.equal(pkg.license, "MIT");
+  assert.equal(pkg.license, "SEE LICENSE IN LICENSE");
   assert.equal(pkg.publishConfig.access, "public");
   assert.deepEqual(pack.files.map(f => f.path).sort(), ["package.json", ...pkg.files].sort());
   console.log(`${pack.id}：${pack.files.length} 个文件，${pack.size} 字节`);

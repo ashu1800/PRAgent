@@ -2,6 +2,8 @@
 
 PRAgent 本地插件 SDK，支持宿主 `apiVersion: 1`。包使用 ESM，附 TypeScript 声明，要求 Node.js ≥20，**没有运行时依赖**。升级已有插件请先看[迁移指南](./MIGRATING.md)和[变更日志](./CHANGELOG.md)。
 
+本 SDK 采用 [PRAgent 个人非商业使用许可协议](./LICENSE)。仅限个人非商业用途免费使用。开发付费插件、为客户有偿开发或企业内部使用等商业用途，须事先取得 [ashu1800](https://github.com/ashu1800) 本人的明确书面授权。组织的非商业使用也须另行授权。可通过 [GitHub Issues](https://github.com/ashu1800/PRAgent/issues) 申请授权。
+
 | 入口 | 用途 |
 | --- | --- |
 | `@pragent/extension-sdk` | `runExtension`、`runService`、`PluginError`、`HostCallError`、`RPC_ERROR_CODES`、`LIMITS`、`PLUGIN_API_VERSION` 和三个固定文件名常量 |

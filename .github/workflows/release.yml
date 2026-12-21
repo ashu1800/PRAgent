@@ -12,15 +12,10 @@ on:
         description: "Release tag (e.g. v0.2.0)"
         required: false
       publish:
-        description: "Promote the Draft Release to Latest after all builds pass"
+        description: "Publish each verified platform and promote the complete release to Latest"
         type: boolean
         required: false
         default: true
-      macos:
-        description: "Also build and publish macOS (aarch64 + x86_64); Windows and Linux are always built"
-        type: boolean
-        required: false
-        default: false
 
 permissions:
   contents: write
@@ -44,7 +39,6 @@ jobs:
     outputs:
       should_run: ${{ steps.guard.outputs.should_run }}
       publish: ${{ steps.guard.outputs.publish }}
-      macos: ${{ steps.guard.outputs.macos }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -75,7 +69,6 @@ jobs:
           RELEASE_REF: ${{ github.ref }}
           EVENT_NAME: ${{ github.event_name }}
           DISPATCH_PUBLISH: ${{ inputs.publish }}
-          DISPATCH_MACOS: ${{ inputs.macos }}
         shell: bash
         run: |
           # `--no-publish` is carried by an annotated-tag marker. The marker is
@@ -84,13 +77,6 @@ jobs:
           PUBLISH="true"
           if [ "$EVENT_NAME" != "push" ] && [ "$DISPATCH_PUBLISH" = "false" ]; then
             PUBLISH="false"
-          fi
-
-          # macOS is opt-in: workflow_dispatch may enable it, and a tag created
-          # with `--macos` carries the marker for the tag-push fallback path.
-          MACOS="false"
-          if [ "$EVENT_NAME" != "push" ] && [ "$DISPATCH_MACOS" = "true" ]; then
-            MACOS="true"
           fi
 
           # A manual run may select an existing tag as its ref while leaving
@@ -102,12 +88,8 @@ jobs:
             if printf '%s\n' "$TAG_CONTENTS" | grep -qF 'pragent-release:publish=false'; then
               PUBLISH="false"
             fi
-            if printf '%s\n' "$TAG_CONTENTS" | grep -qF 'pragent-release:macos=true'; then
-              MACOS="true"
-            fi
           fi
           echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
-          echo "macos=$MACOS" >> "$GITHUB_OUTPUT"
 
           if [ "$EVENT_NAME" != "push" ]; then
             echo "should_run=true" >> "$GITHUB_OUTPUT"
@@ -168,60 +150,31 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       build: ${{ steps.state.outputs.build }}
-      state: ${{ steps.state.outputs.state }}
-      matrix: ${{ steps.matrix.outputs.value }}
+      finalize: ${{ steps.state.outputs.finalize }}
+      matrix: ${{ steps.state.outputs.matrix }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Inspect existing release assets
+      - name: Prepare release and select missing targets
         id: state
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
-          RELEASE_MACOS: ${{ needs.verify-signing-key.outputs.macos }}
+          PUBLISH: ${{ needs.verify-signing-key.outputs.publish }}
         shell: bash
         run: |
-          if [ "$RELEASE_MACOS" = "true" ]; then
-            STATE="$(node scripts/release.mjs --release-state "$RELEASE_TAG" --macos)"
-          else
-            STATE="$(node scripts/release.mjs --release-state "$RELEASE_TAG")"
-          fi
-          echo "state=$STATE" >> "$GITHUB_OUTPUT"
-          if [ "$STATE" = "complete" ]; then
-            echo "build=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "build=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Resolve build matrix
-        id: matrix
-        env:
-          RELEASE_MACOS: ${{ needs.verify-signing-key.outputs.macos }}
-        shell: bash
-        run: |
-          MATRIX="$(node -e '
-            const macos = process.env.RELEASE_MACOS === "true";
-            const include = [
-              { platform: "windows-latest", args: "", target: "" },
-              ...(macos
-                ? [
-                    { platform: "macos-latest", args: "--target aarch64-apple-darwin", target: "aarch64-apple-darwin" },
-                    { platform: "macos-latest", args: "--target x86_64-apple-darwin", target: "x86_64-apple-darwin" },
-                  ]
-                : []),
-              { platform: "ubuntu-latest", args: "", target: "" },
-            ];
-            process.stdout.write(JSON.stringify({ include }));
-          ')"
-          echo "value=$MATRIX" >> "$GITHUB_OUTPUT"
+          node scripts/release.mjs --format-release-notes "$RELEASE_TAG" > "$RUNNER_TEMP/notes.md"
+          node scripts/platform-release.mjs prepare "$RUNNER_TEMP/notes.md"
 
   publish-tauri:
     needs: [verify-signing-key, decide-build]
     if: needs.verify-signing-key.outputs.should_run == 'true' && needs.decide-build.outputs.build == 'true'
-    name: Build & Publish (${{ matrix.platform }})
+    name: Build & Publish (${{ matrix.key }})
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.decide-build.outputs.matrix) }}
@@ -280,31 +233,26 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Extract release notes from tag or commit
-        id: release_notes
-        env:
-          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
-        shell: bash
-        run: |
-          DELIMITER="$(node -p 'require("node:crypto").randomUUID()')"
-          {
-            echo "body<<$DELIMITER"
-            node scripts/release.mjs --format-release-notes "$RELEASE_TAG"
-            echo "$DELIMITER"
-          } >> "$GITHUB_OUTPUT"
-
+      # Matrix jobs publish only their own verified platform. The complete
+      # latest.json is assembled once, after all four uploads succeed.
       - uses: tauri-apps/tauri-action@v0
+        id: bundle
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
-          tagName: ${{ inputs.tag || github.ref_name }}
-          releaseName: "PRAgent ${{ inputs.tag || github.ref_name }}"
-          releaseBody: ${{ steps.release_notes.outputs.body }}
-          releaseDraft: true
-          prerelease: false
+          includeUpdaterJson: false
           args: ${{ matrix.args }}
+
+      - name: Verify signatures and upload this platform
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          PUBLISH: ${{ needs.verify-signing-key.outputs.publish }}
+          ARTIFACT_PATHS: ${{ steps.bundle.outputs.artifactPaths }}
+          PLATFORM_KEY: ${{ matrix.key }}
+        shell: bash
+        run: node scripts/platform-release.mjs ship "$PLATFORM_KEY"
 
   checksums:
     name: Generate & Upload SHA-256 Checksums
@@ -313,6 +261,7 @@ jobs:
       !cancelled() &&
       needs.verify-signing-key.outputs.should_run == 'true' &&
       needs.decide-build.result == 'success' &&
+      needs.decide-build.outputs.finalize == 'true' &&
       (needs.decide-build.outputs.build != 'true' || needs.publish-tauri.result == 'success')
     runs-on: ubuntu-latest
     steps:
@@ -324,19 +273,12 @@ jobs:
         with:
           node-version: 24
 
-      - name: Download assets, generate, verify and upload SHA256SUMS.txt
+      - name: Merge verified manifests and generate SHA256SUMS.txt
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
-        shell: bash
-        run: |
-          ASSET_DIR="$RUNNER_TEMP/release-assets"
-          rm -rf "$ASSET_DIR"
-          mkdir -p "$ASSET_DIR"
-          gh release download "$RELEASE_TAG" --repo "${{ github.repository }}" --dir "$ASSET_DIR"
-          node scripts/release.mjs --write-checksums "$ASSET_DIR"
-          node scripts/release.mjs --verify-checksums "$ASSET_DIR"
-          gh release upload "$RELEASE_TAG" "$ASSET_DIR/SHA256SUMS.txt" --repo "${{ github.repository }}" --clobber
+          PUBLISH: ${{ needs.verify-signing-key.outputs.publish }}
+        run: node scripts/platform-release.mjs finalize
 
   publish-release:
     needs: [verify-signing-key, decide-build, publish-tauri, checksums]
@@ -345,9 +287,10 @@ jobs:
       needs.verify-signing-key.outputs.should_run == 'true' &&
       needs.verify-signing-key.outputs.publish == 'true' &&
       needs.decide-build.result == 'success' &&
+      needs.decide-build.outputs.finalize == 'true' &&
       needs.checksums.result == 'success' &&
       (needs.decide-build.outputs.build != 'true' || needs.publish-tauri.result == 'success')
-    name: Verify Assets & Publish Draft Release as Latest
+    name: Verify Assets & Promote Complete Release to Latest
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -362,22 +305,16 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
-          RELEASE_MACOS: ${{ needs.verify-signing-key.outputs.macos }}
-        run: |
-          if [ "$RELEASE_MACOS" = "true" ]; then
-            node scripts/release.mjs --verify-assets "$RELEASE_TAG" --macos
-          else
-            node scripts/release.mjs --verify-assets "$RELEASE_TAG"
-          fi
+        run: node scripts/release.mjs --verify-assets "$RELEASE_TAG"
 
-      - name: Promote draft release to Latest
+      - name: Promote complete release to Latest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           gh release edit "$RELEASE_TAG" \
             --repo "${{ github.repository }}" \
-            --draft=false \
+            --prerelease=false --draft=false \
             --latest
 
       - name: Verify promoted release is published and actual Latest

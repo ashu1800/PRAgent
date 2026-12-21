@@ -3,6 +3,7 @@ name = "pragent"
 version = "1.0.13"
 description = "Pi-compatible native coding agent with DSH-inspired workbench UI"
 authors = ["PRAgent"]
+license-file = "../LICENSE"
 edition = "2021"
 default-run = "pragent"
 

@@ -8,7 +8,7 @@
 
 让 Agent 改代码、跑测试。你可以先审方案，再逐轮核对文件差异和命令结果。
 
-[**下载桌面版**](https://github.com/ashu1800/PRAgent/releases/latest) · [快速开始](#快速开始) · [使用指南](docs/12-WORKBENCH.md) · [CLI](#命令行) · [源码构建](#源码构建)
+[**下载桌面版**](https://github.com/ashu1800/PRAgent/releases/latest) · [快速开始](#快速开始) · [使用指南](docs/12-WORKBENCH.md) · [CLI](#命令行) · [源码构建](#源码构建) · [个人免费，商用需授权](#许可与致谢)
 
 </div>
 
@@ -26,10 +26,12 @@
 | 系统 | 选择的文件 |
 | --- | --- |
 | Windows x64 | `.exe` 安装程序或 `.msi` |
-| Linux x86_64 | `.AppImage` 或 `.deb` |
-| macOS | 仅部分版本提供 `.dmg`。Apple 芯片选 `aarch64`，Intel 选 `x64` 或 `x86_64`。 |
+| Linux x86_64 | `.AppImage`、`.deb` 或 `.rpm` |
+| macOS | Apple 芯片选 `aarch64.dmg`，Intel 选 `x64.dmg`。部分旧版本没有 macOS 安装包。 |
 
 安装包可对照同一版本的 `SHA256SUMS.txt` 校验。没有适用的安装包？可以[从源码运行](#源码构建)。
+
+**自动更新按平台开放。** 各平台的更新包通过签名和完整性校验后，客户端即可在下一次检查时收到更新。此时 GitHub 上的对应版本可能仍标为预发布。所有平台就绪后，该版本才会成为 Latest。旧客户端首次升级仍需等待完整版本。
 
 ### 2. 连接模型
 
@@ -160,4 +162,8 @@ node scripts/cli-rpc-smoke.mjs
 
 ## 许可与致谢
 
-PRAgent 采用 [MIT 许可证](LICENSE)。会话与项目资源沿用 [Pi](https://github.com/earendil-works/pi) 的部分格式，工作台设计参考 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。Windows 桌面操作后端改编自 Freefall 的 Rust 客户端，详见[第三方声明](src-tauri/third-party/Freefall-NOTICE.md)与[原始许可](src-tauri/third-party/freefall-LICENSE)。
+PRAgent 和插件 SDK 采用 [PRAgent 个人非商业使用许可协议](LICENSE)。个人可为非商业目的免费使用、修改和分享，分享时须保留版权声明、附上完整协议并标明修改。
+
+**商业使用须事先取得 [ashu1800](https://github.com/ashu1800) 本人的明确书面授权**，包括公司内部使用、个人有偿接单和集成到商业产品或服务中。组织用于非商业目的也须另行授权。可通过 [GitHub Issues](https://github.com/ashu1800/PRAgent/issues) 联系作者申请授权，请勿公开敏感信息。
+
+第三方组件仍适用各自的许可证。会话与项目资源沿用 [Pi](https://github.com/earendil-works/pi) 的部分格式，工作台设计参考 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。Windows 桌面操作后端改编自 Freefall 的 Rust 客户端，详见[第三方声明](src-tauri/third-party/Freefall-NOTICE.md)与[原始许可](src-tauri/third-party/freefall-LICENSE)。
