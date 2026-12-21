@@ -8,6 +8,7 @@ import { TIMELINE_TOOL_TAB_ID } from "@/lib/plugins";
 import { useBashJobsStore } from "@/stores/useBashJobsStore";
 import { disposeBashJobPoller } from "@/hooks/useBashJobs";
 import { normalizeWorkspacePathKey, stripAttachedFilesXml } from "@/lib/agentHelpers";
+import { toolModifiedPaths } from "@/lib/liveFileStats";
 import { mergePendingEntries } from "@/lib/chatTurns";
 import { appendTraceEvent } from "@/lib/runTrace";
 import { notifySessionAttention } from "@/lib/notifications";
@@ -1558,9 +1559,7 @@ function handleStreamEvent(
     case "toolExecEnd": {
       const fileChangingTool =
         ev.toolName === "bash" ||
-        (!ev.isError &&
-          (ev.toolName === "write" || ev.toolName === "edit") &&
-          Boolean(ev.result.details?.path));
+        toolModifiedPaths(ev.toolName, ev.isError, ev.result.details).length > 0;
       if (fileChangingTool) {
         const activeWs = useWorkspaceStore.getState().cwd;
         if (normalizeWorkspacePathKey(originCwd) === normalizeWorkspacePathKey(activeWs)) {
@@ -1822,11 +1821,9 @@ function handleStreamEvent(
 function extractModifiedFiles(entries: DisplayEntry[]): string[] {
   const files = new Set<string>();
   for (const e of entries) {
-    if (e.kind === "message" && e.message.role === "toolResult") {
-      if (!e.message.isError && (e.message.toolName === "write" || e.message.toolName === "edit")) {
-        const p = e.message.details?.path;
-        if (p) files.add(p);
-      }
+    if (e.kind !== "message" || e.message.role !== "toolResult") continue;
+    for (const path of toolModifiedPaths(e.message.toolName, e.message.isError, e.message.details)) {
+      files.add(path);
     }
   }
   return Array.from(files);

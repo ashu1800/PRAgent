@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::file_rewind::{ReceiptObservation, ReceiptReader};
+use super::file_rewind::{edit_details, ReceiptObservation, ReceiptReader};
 use super::schema::{SessionHeader, SessionLine, SessionPayload};
 use super::team::TeamTaskStatus;
 use crate::llm::{AgentMessage, AssistantContentPart, ToolResultContentPart};
@@ -191,12 +191,50 @@ pub enum CommandOutcome {
     NotRecorded,
 }
 
+impl CommandOutcome {
+    pub(crate) fn from_exit(exit_code: Option<i32>, incomplete: bool, is_error: bool) -> Self {
+        match (incomplete, exit_code, is_error) {
+            (false, Some(0), false) => Self::Succeeded,
+            (false, Some(code), _) if code != 0 => Self::Failed,
+            _ => Self::NotRecorded,
+        }
+    }
+}
+
+pub(crate) fn shell_result(data: &Value) -> (Option<i32>, bool) {
+    let code = data["exitCode"]
+        .as_i64()
+        .and_then(|n| i32::try_from(n).ok());
+    let incomplete = ["timedOut", "aborted", "cancelled", "killed"]
+        .iter()
+        .any(|key| data[*key] == true)
+        || !data["signal"].is_null()
+        || (data["jobId"].is_string() && data["status"] != "finished");
+    (code, incomplete)
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum VerificationStatus {
     Passed,
     Failed,
     Unverified,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum VerificationAction {
+    Repair,
+    Stop,
+    Verified,
+    Unverified,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct VerificationRun {
+    pub status: VerificationStatus,
+    pub attempt: u32,
+    pub action: VerificationAction,
 }
 
 #[derive(Debug, Serialize)]
@@ -210,6 +248,10 @@ pub struct TaskVerification {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub after: Option<String>,
     pub status: VerificationStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
     pub truncated: bool,
 }
 
@@ -222,6 +264,10 @@ pub struct TaskCommand {
     pub exit_code: Option<i32>,
     pub outcome: CommandOutcome,
     pub is_test: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verification_run: Option<VerificationRun>,
+    #[serde(skip)]
+    call_id: Option<String>,
     pub truncated: bool,
 }
 
@@ -374,7 +420,7 @@ fn collect_turn(path: &[&SessionLine], end: usize) -> TaskEvidence {
                     {
                         if name == "bash" {
                             shell_calls.insert(id.as_str(), arguments);
-                        } else if matches!(name.as_str(), "write" | "edit") {
+                        } else if matches!(name.as_str(), "write" | "edit" | "code_refactor") {
                             pending_edits.insert((id.as_str(), name.as_str()));
                         }
                     }
@@ -389,43 +435,41 @@ fn collect_turn(path: &[&SessionLine], end: usize) -> TaskEvidence {
                         is_error,
                         ..
                     },
-            } if matches!(tool_name.as_str(), "write" | "edit") => {
+            } if matches!(tool_name.as_str(), "write" | "edit" | "code_refactor") => {
                 let paired = pending_edits.remove(&(tool_call_id.as_str(), tool_name.as_str()));
                 if *is_error {
                     continue;
                 }
-                if details
-                    .as_ref()
-                    .and_then(|details| details.get("fileUnchanged"))
-                    .and_then(Value::as_bool)
-                    == Some(true)
-                {
-                    continue;
-                }
-                if evidence.records.len() < MAX_EDITS {
-                    evidence
-                        .records
-                        .push(details.as_ref().filter(|_| paired).and_then(|details| {
-                            Some(EditRecord {
-                                entry_id: entry.id.clone(),
-                                call_id: tool_call_id.clone(),
-                                path: details.get("recordedPath")?.as_str()?.to_owned(),
-                                key: details.get("fileRewindId")?.as_str()?.to_owned(),
-                            })
-                        }));
-                } else {
+                let Some(files) = details.as_ref().and_then(|d| edit_details(tool_name, d)) else {
                     evidence.unverified_edits = true;
-                }
-                let Some(edit) = details
-                    .as_ref()
-                    .and_then(|details| recorded_edit(entry, tool_name, details))
-                else {
                     continue;
                 };
-                evidence.edits.push(edit);
-                if evidence.edits.len() > MAX_EDITS {
-                    evidence.edits.remove(0);
-                    evidence.truncated = true;
+                for (i, file) in files.iter().enumerate() {
+                    let id = if tool_name == "code_refactor" {
+                        format!("{}:{i}", entry.id)
+                    } else {
+                        entry.id.clone()
+                    };
+                    if evidence.records.len() < MAX_EDITS {
+                        evidence.records.push(paired.then_some(file).and_then(|d| {
+                            Some(EditRecord {
+                                entry_id: id.clone(),
+                                call_id: tool_call_id.clone(),
+                                path: d.get("recordedPath")?.as_str()?.to_owned(),
+                                key: d.get("fileRewindId")?.as_str()?.to_owned(),
+                            })
+                        }));
+                    } else {
+                        evidence.unverified_edits = true;
+                    }
+                    if let Some(mut edit) = recorded_edit(entry, tool_name, file) {
+                        edit.id = id;
+                        evidence.edits.push(edit);
+                        if evidence.edits.len() > MAX_EDITS {
+                            evidence.edits.remove(0);
+                            evidence.truncated = true;
+                        }
+                    }
                 }
             }
             SessionPayload::Message {
@@ -465,20 +509,20 @@ fn collect_turn(path: &[&SessionLine], end: usize) -> TaskEvidence {
                 if let Some(job_id) = job_id {
                     jobs.insert(job_id, command);
                 }
-                let exit_code = data
-                    .get("exitCode")
-                    .and_then(Value::as_i64)
-                    .and_then(|code| i32::try_from(code).ok());
-                let incomplete = ["timedOut", "aborted", "cancelled"]
-                    .iter()
-                    .any(|key| data.get(key).and_then(Value::as_bool) == Some(true))
-                    || (job_id.is_some()
-                        && data.get("status").and_then(Value::as_str) != Some("finished"));
+                let (exit_code, incomplete) = shell_result(data);
                 let mut truncated = data.get("truncated").and_then(Value::as_bool) == Some(true);
                 let output = recorded_output(content, &mut truncated);
                 let mut result = task_command(
                     entry, command, &output, exit_code, incomplete, *is_error, truncated,
                 );
+                if result.is_test {
+                    result.verification_run = data
+                        .get("verificationRun")
+                        .and_then(|run| VerificationRun::deserialize(run).ok());
+                    if result.verification_run.is_some() {
+                        result.call_id = Some(tool_call_id.clone());
+                    }
+                }
                 if let Some(job_id) = job_id {
                     if let Some(index) = evidence
                         .commands
@@ -486,8 +530,10 @@ fn collect_turn(path: &[&SessionLine], end: usize) -> TaskEvidence {
                         .position(|prior| prior.id == job_id)
                     {
                         let prior = evidence.commands.remove(index);
+                        // 再次轮询同一终态时，保留首次返回退出码的调用 ID 和纠错记录。
                         if prior.outcome != CommandOutcome::NotRecorded
-                            && result.outcome == CommandOutcome::NotRecorded
+                            && (result.outcome == CommandOutcome::NotRecorded
+                                || prior.verification_run.is_some())
                         {
                             result = prior;
                         }
@@ -532,8 +578,30 @@ fn collect_turn(path: &[&SessionLine], end: usize) -> TaskEvidence {
                     Some("failed") => VerificationStatus::Failed,
                     _ => VerificationStatus::Unverified,
                 };
+                // 来源必须能回指同一轮的已配对命令，不能仅凭模型提供的描述标成实测。
+                let exit_code = record
+                    .get("commandCallId")
+                    .and_then(Value::as_str)
+                    .and_then(|id| {
+                        evidence
+                            .commands
+                            .iter()
+                            .rev()
+                            .find(|cmd| {
+                                cmd.call_id.as_deref() == Some(id)
+                                    && cmd.command.trim() == reproduce
+                                    && matches!(
+                                        (status, cmd.outcome),
+                                        (VerificationStatus::Passed, CommandOutcome::Succeeded)
+                                            | (VerificationStatus::Failed, CommandOutcome::Failed)
+                                    )
+                            })?
+                            .exit_code
+                    });
                 evidence.verifications.push(TaskVerification {
                     id: entry.id.clone(),
+                    source: exit_code.map(|_| "command"),
+                    exit_code,
                     summary: bounded(summary, 512, &mut truncated),
                     reproduce: bounded(reproduce, MAX_OUTPUT_BYTES, &mut truncated),
                     before,
@@ -603,11 +671,7 @@ fn task_command(
     is_error: bool,
     mut truncated: bool,
 ) -> TaskCommand {
-    let outcome = match (incomplete, exit_code, is_error) {
-        (false, Some(0), false) => CommandOutcome::Succeeded,
-        (false, Some(code), _) if code != 0 => CommandOutcome::Failed,
-        _ => CommandOutcome::NotRecorded,
-    };
+    let outcome = CommandOutcome::from_exit(exit_code, incomplete, is_error);
     TaskCommand {
         id: entry.id.clone(),
         command: bounded(command, 1024, &mut truncated),
@@ -615,11 +679,13 @@ fn task_command(
         exit_code,
         outcome,
         is_test: is_direct_test(command),
+        verification_run: None,
+        call_id: None,
         truncated,
     }
 }
 
-fn is_direct_test(command: &str) -> bool {
+pub(crate) fn is_direct_test(command: &str) -> bool {
     if !command
         .bytes()
         .all(|byte| byte.is_ascii_alphanumeric() || b" \t-_.:/\\=,@+".contains(&byte))
@@ -628,6 +694,9 @@ fn is_direct_test(command: &str) -> bool {
     }
     let words: Vec<_> = command.split_ascii_whitespace().take(65).collect();
     if words.len() > 64 {
+        return false;
+    }
+    if matches!(words.as_slice(), ["node", "--test", options @ ..] if options.contains(&"-v")) {
         return false;
     }
     if matches!(words.as_slice(), ["go", "test", options @ ..]
@@ -666,6 +735,7 @@ fn is_direct_test(command: &str) -> bool {
             "test",
             ..
         ] | ["npm" | "pnpm" | "yarn" | "bun", "run", "test", ..]
+            | ["node", "--test", ..]
             | ["pytest", ..]
             | ["python" | "python3", "-m", "pytest" | "unittest", ..]
             | ["vitest", "run", ..]
@@ -794,6 +864,7 @@ mod tests {
         assert_eq!(evidence.verifications.len(), 1);
         let verification = &evidence.verifications[0];
         assert_eq!(verification.status, VerificationStatus::Passed);
+        assert_eq!(verification.source, None);
         assert_eq!(verification.summary, "UTF-16 中文可以被 grep 搜到");
         assert_eq!(verification.before.as_deref(), Some("No matches found."));
         assert_eq!(
@@ -801,6 +872,127 @@ mod tests {
             Some("utf16.txt:2: needle 中文")
         );
         assert!(!verification.truncated);
+    }
+
+    #[tokio::test]
+    async fn refactor_preview_is_not_an_edit_and_one_apply_rewinds_both_files() {
+        use crate::config::{paths::PiPaths, project_trust::ProjectTrust};
+        use crate::session::file_rewind::{self, batch::Change, FileRewindRecorder};
+        use crate::tools::{code_refactor::CodeRefactorTool, AgentTool, ToolContext};
+        use tokio_util::sync::CancellationToken;
+
+        let temp = std::env::temp_dir().join(format!("pragent-batch-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(temp.join("project/src")).unwrap();
+        let root = temp.join("project").canonicalize().unwrap();
+        let paths = PiPaths::resolve_with_dir(Some(&temp));
+        let trust = ProjectTrust::inspect(&paths, &root).unwrap();
+        let tool = CodeRefactorTool::new(paths.clone(), trust.clone());
+        let mut mgr = SessionManager::create_with_options(
+            &root,
+            Some(&paths.sessions_dir),
+            true,
+            "test",
+            "model",
+            ThinkingLevel::Off,
+            None,
+        )
+        .unwrap();
+        user(&mut mgr, "批量重构");
+        let turn = mgr.active_path_entries().last().unwrap().id.clone();
+        let base = paths.file_rewind_dir();
+        let ctx = ToolContext {
+            cwd: root.clone(),
+            allow_outside_workspace: true,
+            file_rewind: Some(FileRewindRecorder {
+                directory: file_rewind::record_directory(&base, &mgr.header.id),
+                session_id: mgr.header.id.clone(),
+                call_id: "apply".into(),
+            }),
+            ..Default::default()
+        };
+        let originals = [
+            ("a.ts", "\u{feff}old(1);\r\n"),
+            ("src/中文.ts", "old(2);\n"),
+        ];
+        let changes = originals.map(|(path, text)| {
+            std::fs::write(root.join(path), text).unwrap();
+            Change::new(&root, path.into(), text, text.replace("old", "newCall"), 1).unwrap()
+        });
+        let preview = tool.stage(root.clone(), Vec::from(changes)).unwrap();
+        let ToolResultContentPart::Text { text } = &preview.content[0] else {
+            panic!()
+        };
+        let body: Value = serde_json::from_str(text).unwrap();
+        let args = json!({"mode":"apply", "previewId":body["previewId"]});
+        let apply = |tool: CodeRefactorTool| {
+            let ctx = ctx.clone();
+            let args = args.clone();
+            async move {
+                tool.execute(args, &ctx, CancellationToken::new())
+                    .await
+                    .unwrap()
+            }
+        };
+        assert!(apply(CodeRefactorTool::new(paths, trust)).await.is_error);
+        for (path, text) in originals {
+            assert_eq!(std::fs::read(root.join(path)).unwrap(), text.as_bytes());
+        }
+        let applied = apply(tool.clone()).await;
+        assert!(!applied.is_error, "{:?}", applied.content);
+        assert!(apply(tool).await.is_error);
+        for (id, output) in [("preview", preview), ("apply", applied)] {
+            mgr.append_payload(SessionPayload::Message {
+                message: AgentMessage::Assistant {
+                    content: vec![AssistantContentPart::ToolCall {
+                        id: id.into(),
+                        name: "code_refactor".into(),
+                        arguments: json!({}),
+                    }],
+                    api: ApiProtocol::OpenaiCompletions,
+                    provider: "test".into(),
+                    model: "model".into(),
+                    usage: None,
+                    stop_reason: None,
+                    error_message: None,
+                    timestamp: 1,
+                },
+            })
+            .unwrap();
+            mgr.append_payload(SessionPayload::Message {
+                message: AgentMessage::ToolResult {
+                    tool_call_id: id.into(),
+                    tool_name: "code_refactor".into(),
+                    content: output.content,
+                    details: output.details,
+                    is_error: false,
+                    timestamp: 2,
+                },
+            })
+            .unwrap();
+        }
+        let path = mgr.active_path_entries();
+        let mut evidence = collect_turn(&path, path.len());
+        evidence.add_net_changes(&mgr.header, &base);
+        assert!(!evidence.unverified_edits);
+        assert_eq!(evidence.edits.len(), 2);
+        assert_ne!(evidence.edits[0].id, evidence.edits[1].id);
+        assert_eq!(evidence.net_changes.len(), 2);
+        for (path, text) in originals {
+            assert_eq!(
+                std::fs::read(root.join(path)).unwrap(),
+                text.replace("old", "newCall").as_bytes()
+            );
+        }
+        let rewind = file_rewind::preview(&mgr, &base, &turn).unwrap();
+        let token = serde_json::to_value(rewind).unwrap();
+        assert_eq!(
+            file_rewind::apply(&mgr, &base, &turn, token["token"].as_str().unwrap()).unwrap(),
+            2
+        );
+        for (path, text) in originals {
+            assert_eq!(std::fs::read(root.join(path)).unwrap(), text.as_bytes());
+        }
+        std::fs::remove_dir_all(temp).unwrap();
     }
 
     #[test]
@@ -1082,7 +1274,14 @@ mod tests {
             (
                 "job-finish",
                 json!({"job_id": "job", "command": "true"}),
-                json!({"jobId": "job", "status": "finished", "exitCode": 0}),
+                json!({"jobId": "job", "status": "finished", "exitCode": 0,
+                    "verificationRun":{"status":"passed", "attempt":2, "action":"verified"}}),
+                false,
+            ),
+            (
+                "job-polled-again",
+                json!({"job_id":"job"}),
+                json!({"jobId":"job", "status":"finished", "exitCode":0}),
                 false,
             ),
             (
@@ -1129,8 +1328,35 @@ mod tests {
             })
             .unwrap();
         }
+        for id in ["job-finish", "other"] {
+            mgr.append_payload(SessionPayload::Message {
+                message: AgentMessage::ToolResult {
+                    tool_call_id: format!("verify-{id}"),
+                    tool_name: "record_verification".into(),
+                    content: Vec::new(),
+                    details: Some(json!({"verification": {
+                        "summary":"实测", "reproduce":"go test ./...", "status":"passed",
+                        "source":"command", "commandCallId":id, "exitCode":0
+                    }})),
+                    is_error: false,
+                    timestamp: 4,
+                },
+            })
+            .unwrap();
+        }
         let path = mgr.active_path_entries();
         let evidence = collect_turn(&path, path.len());
+        assert_eq!(evidence.verifications[0].source, Some("command"));
+        assert_eq!(evidence.verifications[0].exit_code, Some(0));
+        assert_eq!(evidence.verifications[1].source, None);
+        assert_eq!(
+            evidence.commands[4]
+                .verification_run
+                .as_ref()
+                .unwrap()
+                .attempt,
+            2
+        );
         assert_eq!(
             evidence
                 .commands

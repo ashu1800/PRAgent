@@ -717,6 +717,7 @@ pub async fn agent_run_inline_bash(
         allow_outside_workspace: false,
         strict_workspace_reads: false,
         file_rewind: None,
+        edit_snapshots: None,
         jobs: None,
         web_search: None,
         computer_observation_id: None,

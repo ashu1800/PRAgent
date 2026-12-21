@@ -17,8 +17,14 @@ fn tool_description_bullet(name: &str) -> Option<&'static str> {
         "bash" => Some("- `bash`: Run commands, builds, and tests."),
         "grep" => Some("- `grep`: Search file contents for a pattern."),
         "code_navigate" => {
-            Some("- `code_navigate`: Resolve a symbol definition or its references.")
+            Some("- `code_navigate`: Query definitions, references, types, symbols or diagnostics.")
         }
+        "code_refactor" => Some("- `code_refactor`: 查询语义引用影响或预览重命名、AST 替换。先检查每个文件的预览差异，确认符合任务后再用该 previewId 应用；冲突后重新预览。"),
+        "code_structure" => Some("- `code_structure`: 查看 Rust、TypeScript 的声明、符号源码、结构匹配或仓库地图。快照编辑前仍须 read。"),
+        "code_advisor" => Some("- `code_advisor`: 仅在需要独立复核时提供精简、脱敏的问题和材料。每次运行至多一次额外模型请求，审查意见不替代测试。"),
+        "code_graph" => Some("- `code_graph`: 查询符号的定义、引用及其所在声明，声明归属不等于调用。"),
+        "code_debug" => Some("- `code_debug`: 指定本机 Python 脚本和断点，单次运行查看栈和局部变量。会实际执行脚本，不是沙箱。"),
+        "team_coordination" => Some("- `team_coordination`: 查看可并行任务、依赖与写入冲突，或核对已完成任务的收据。只读建议不代替认领和验收。"),
         "find" => Some("- `find`: Find paths recursively by filename glob."),
         "ls" => Some("- `ls`: List one directory; no pattern needed."),
         "web_search" => Some("- `web_search`: Find external or up-to-date information."),

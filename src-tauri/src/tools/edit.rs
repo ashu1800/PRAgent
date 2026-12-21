@@ -13,6 +13,8 @@ use crate::tools::{
     ToolContext, ToolExecutionOutput,
 };
 
+pub mod snapshot;
+
 const MAX_EDIT_FILE_BYTES: u64 = 10 * 1024 * 1024; // 10 MB
 
 pub struct EditTool;
@@ -215,7 +217,11 @@ fn line_offset(text: &str, line: usize) -> Option<usize> {
 }
 
 pub(crate) fn valid_edit_arguments(args: &serde_json::Value) -> bool {
-    parse_edit_specs(args).is_ok()
+    if args.get("revision").is_some() {
+        snapshot::parse(args).is_ok()
+    } else {
+        parse_edit_specs(args).is_ok()
+    }
 }
 
 #[async_trait]
@@ -267,9 +273,21 @@ fn edit_file(
     resolved: &Path,
     cancel: &CancellationToken,
 ) -> AppResult<ToolExecutionOutput> {
-    let specs = match parse_edit_specs(args) {
-        Ok(specs) => specs,
-        Err(msg) => return Ok(err_output(&msg)),
+    let (snapshot, specs) = if let Some(store) = &ctx.edit_snapshots {
+        match snapshot::parse(args) {
+            Ok(batch) => (Some((store, batch)), Vec::new()),
+            Err(msg) => return Ok(err_output(&msg)),
+        }
+    } else {
+        if args.get("revision").is_some() {
+            return Ok(err_output(
+                "Snapshot editing is inactive. Read the current text and use exact edits.",
+            ));
+        }
+        match parse_edit_specs(args) {
+            Ok(specs) => (None, specs),
+            Err(msg) => return Ok(err_output(&msg)),
+        }
     };
     let meta = match std::fs::metadata(resolved) {
         Ok(meta) => meta,
@@ -304,11 +322,22 @@ fn edit_file(
         Ok(text) => text,
         Err(msg) => return Ok(err_output(&msg)),
     };
-    // 每一步都在上一步结果上定位。原始文本保留到提交，以便生成差异和回滚记录。
+    // 精确替换在上一步结果上定位；快照批次始终使用原始行号。两者共用差异和提交逻辑。
     let original = raw_content.strip_prefix('\u{feff}').unwrap_or(&raw_content);
     let max_body = MAX_EDIT_FILE_BYTES as usize - (raw_content.len() - original.len());
-    let mut rolling = Cow::Borrowed(original);
-    let mut replacement_count = 0;
+    let (mut rolling, mut replacement_count) = if let Some((store, batch)) = snapshot {
+        match batch.apply(store, resolved, &raw_content) {
+            Ok((text, count)) => (Cow::Owned(text), count),
+            Err(msg) => {
+                return Ok(location_err_output(
+                    raw_path,
+                    &format!("{msg} No edits were written."),
+                ))
+            }
+        }
+    } else {
+        (Cow::Borrowed(original), 0)
+    };
     for (idx, spec) in specs.iter().enumerate() {
         if cancel.is_cancelled() {
             return Err(AppError::Aborted);
@@ -354,6 +383,19 @@ fn edit_file(
     let diff = file_diff(&raw_content, &final_text);
     let omitted = diff.is_none();
     let (diff, hunks, added, removed, first_changed) = diff.unwrap_or_default();
+    // 大块差异计算期间编辑器可能保存过文件，提交前再次比较原始字节。
+    if ctx.edit_snapshots.is_some() {
+        let mut current = Vec::with_capacity(raw_content.len());
+        std::fs::File::open(resolved)?
+            .take(raw_content.len() as u64 + 1)
+            .read_to_end(&mut current)?;
+        if current != raw_content.as_bytes() {
+            return Ok(location_err_output(
+                raw_path,
+                "Stale revision: file changed before commit. No edits were written. Read it again.",
+            ));
+        }
+    }
     let checkpoint = commit_file(ctx, resolved, Some(&raw_content), &final_text, cancel)?;
     let summary = if omitted {
         "large file; diff omitted".to_string()
@@ -363,7 +405,9 @@ fn edit_file(
             .unwrap_or_default();
         format!("+{added} -{removed}{line_hint}")
     };
-    let summary_msg = if replacement_count > 1 {
+    let summary_msg = if ctx.edit_snapshots.is_some() {
+        format!("Applied {replacement_count} line edits in {raw_path} ({summary}). Read again for a new revision.")
+    } else if replacement_count > 1 {
         format!("Successfully replaced {replacement_count} occurrences in {raw_path} ({summary}).")
     } else {
         format!("Successfully replaced text in {raw_path} ({summary}).")
@@ -801,6 +845,7 @@ mod tests {
             allow_outside_workspace: false,
             strict_workspace_reads: false,
             file_rewind: None,
+            edit_snapshots: None,
             jobs: None,
             web_search: None,
             computer_observation_id: None,

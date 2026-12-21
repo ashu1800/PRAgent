@@ -55,7 +55,7 @@ import { SmartContextSettings } from "./SmartContextSettings";
 import { ExperienceSettingsSection, PalettePresetGrid, TypographySettings } from "./ExperienceSettingsSection";
 import { SettingsGroup } from "./SettingsGroup";
 import { SettingsPageHeader } from "./SettingsPageHeader";
-import type { PiSettings, ShellOption, ThinkingLevel } from "@/types/ipc";
+import type { EditMode, PiSettings, ShellOption, ThinkingLevel } from "@/types/ipc";
 import * as m from "motion/react-m";
 import { useMotionEnabled } from "@/lib/useMotionEnabled";
 import { exitTransition, modalVariants, shadeTransition, springs } from "@/lib/motionTokens";
@@ -111,7 +111,7 @@ const SETTINGS_NAV_GROUPS: ReadonlyArray<{
         id: "agent",
         labelKey: "settings.nav.agent",
         keywords:
-          "agent compaction tools subagent shell project web search web_search web_fetch auto background computer use computerUse vision screenshot desktop smart context smartContext context_search cache economy full off bash grep read mcp 压缩 工具 子代理 搜索 自动后台 桌面 电脑 视觉 截图 智能上下文 上下文管理 缓存 清理缓存 经济 完整 关闭",
+          "agent compaction tools subagent shell project web search web_search web_fetch auto background computer use computerUse vision screenshot desktop smart context smartContext context_search cache economy full off bash grep read mcp edit editMode exact snapshot diagnostics diagnosticsAfterEdit codeStructure codeStructureIndex codeRefactor code_refactor code_structure verificationLoop verification loop record_verification verify verification retest repair hint codingMcpHints coding mcp hints mcp_search @playwright @context7 playwright context7 deferred ast-grep tree-sitter rust typescript tsx sqlite repo map repomap outline symbols structural search index declarations refactor rename impact preview apply multi-file codeAdvisor code_advisor advisor independent review codeGraph code_graph graph relationship relationships codeDebug code_debug debugpy dap breakpoint stack locals teamCoordination team_coordination team coordination parallel conflict dependency receipt 编辑 编辑方式 精确替换 行号 快照 诊断 自动诊断 代码结构 代码重构 重构 重命名 符号重命名 影响 引用 预览 应用 多文件 结构搜索 声明索引 索引 大纲 符号 仓库地图 验证与纠错 验证 纠错 复测 修复提示 停止提示 编程 MCP 按需提示 按需 分组查询 持久会话 临时会话 不自动安装 独立代码审查 独立审查 审查 代码审查 代码关系图 代码关系 声明关系 语义引用 本机脚本调试 脚本调试 调试 断点 栈 局部变量 团队协作建议 团队协作 团队 可并行 写入冲突 依赖 收据 收据核验 核验 正文 压缩 工具 子代理 搜索 自动后台 桌面 电脑 视觉 截图 智能上下文 上下文管理 缓存 清理缓存 经济 完整 关闭",
       },
       {
         id: "models",
@@ -1272,6 +1272,100 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                 <WebSearchSettings saving={saving} updateGlobal={updateGlobal} onDirtyChange={setWebSearchDirty} />
                 <SmartContextSettings saving={saving} updateGlobal={updateGlobal} onDirtyChange={setSmartContextDirty} />
                 <section className="pragent-settings-panel">
+                  <SettingRow title={t("settings.editMode")} status={t("settings.editModeDesc")}>
+                    <Select
+                      ariaLabel={t("settings.editMode")}
+                      disabled={saving}
+                      value={globalSettings.editMode ?? "auto"}
+                      onChange={(value) => void updateGlobal({ editMode: value as EditMode })}
+                      optionClassName="pragent-settings-option"
+                      className="pragent-input w-[256px] px-3 text-[13px] text-tx-primary disabled:opacity-60"
+                    >
+                      <option value="auto">{t("settings.editMode.auto")}</option>
+                      <option value="exact">{t("settings.editMode.exact")}</option>
+                      <option value="snapshot">{t("settings.editMode.snapshot")}</option>
+                    </Select>
+                  </SettingRow>
+                  <SettingRow asLabel title={t("settings.diagnosticsAfterEdit")} status={t("settings.diagnosticsAfterEditDesc")}>
+                    <ToggleSwitch
+                      checked={Boolean(globalSettings.diagnosticsAfterEdit)}
+                      disabled={saving}
+                      ariaLabel={t("settings.diagnosticsAfterEdit")}
+                      onChange={(checked) => void updateGlobal({ diagnosticsAfterEdit: checked })}
+                    />
+                  </SettingRow>
+                  <SettingRow asLabel title={t("settings.codeStructure")} status={t("settings.codeStructureDesc")}>
+                    <ToggleSwitch
+                      checked={Boolean(globalSettings.codeStructure)}
+                      disabled={saving}
+                      ariaLabel={t("settings.codeStructure")}
+                      onChange={(checked) => void updateGlobal({ codeStructure: checked })}
+                    />
+                  </SettingRow>
+                  <SettingRow asLabel title={t("settings.codeStructureIndex")} status={t("settings.codeStructureIndexDesc")}>
+                    <ToggleSwitch
+                      checked={Boolean(globalSettings.codeStructureIndex)}
+                      disabled={saving || !globalSettings.codeStructure}
+                      ariaLabel={t("settings.codeStructureIndex")}
+                      onChange={(checked) => void updateGlobal({ codeStructureIndex: checked })}
+                    />
+                  </SettingRow>
+                  <SettingRow asLabel title={t("settings.codeRefactor")} status={t("settings.codeRefactorDesc")}>
+                    <ToggleSwitch
+                      checked={Boolean(globalSettings.codeRefactor)}
+                      disabled={saving}
+                      ariaLabel={t("settings.codeRefactor")}
+                      onChange={(checked) => void updateGlobal({ codeRefactor: checked })}
+                    />
+                  </SettingRow>
+                  <SettingRow asLabel title={t("settings.verificationLoop")} status={t("settings.verificationLoopDesc")}>
+                    <ToggleSwitch
+                      checked={Boolean(globalSettings.verificationLoop)}
+                      disabled={saving}
+                      ariaLabel={t("settings.verificationLoop")}
+                      onChange={(checked) => void updateGlobal({ verificationLoop: checked })}
+                    />
+                  </SettingRow>
+                  <SettingRow asLabel title={t("settings.codingMcpHints")} status={t("settings.codingMcpHintsDesc")}>
+                    <ToggleSwitch
+                      checked={Boolean(globalSettings.codingMcpHints)}
+                      disabled={saving}
+                      ariaLabel={t("settings.codingMcpHints")}
+                      onChange={(checked) => void updateGlobal({ codingMcpHints: checked })}
+                    />
+                  </SettingRow>
+                  <SettingRow asLabel title={t("settings.codeAdvisor")} status={t("settings.codeAdvisorDesc")}>
+                    <ToggleSwitch
+                      checked={Boolean(globalSettings.codeAdvisor)}
+                      disabled={saving}
+                      ariaLabel={t("settings.codeAdvisor")}
+                      onChange={(checked) => void updateGlobal({ codeAdvisor: checked })}
+                    />
+                  </SettingRow>
+                  <SettingRow asLabel title={t("settings.codeGraph")} status={t("settings.codeGraphDesc")}>
+                    <ToggleSwitch
+                      checked={Boolean(globalSettings.codeGraph)}
+                      disabled={saving}
+                      ariaLabel={t("settings.codeGraph")}
+                      onChange={(checked) => void updateGlobal({ codeGraph: checked })}
+                    />
+                  </SettingRow>
+                  <SettingRow asLabel title={t("settings.codeDebug")} status={t("settings.codeDebugDesc")}>
+                    <ToggleSwitch
+                      checked={Boolean(globalSettings.codeDebug)}
+                      disabled={saving}
+                      ariaLabel={t("settings.codeDebug")}
+                      onChange={(checked) => void updateGlobal({ codeDebug: checked })}
+                    />
+                  </SettingRow>
+                  <SettingRow asLabel title={t("settings.teamCoordination")} status={t("settings.teamCoordinationDesc")}>
+                    <ToggleSwitch
+                      checked={Boolean(globalSettings.teamCoordination)}
+                      disabled={saving}
+                      ariaLabel={t("settings.teamCoordination")}
+                      onChange={(checked) => void updateGlobal({ teamCoordination: checked })}
+                    />
+                  </SettingRow>
                   <SettingRow asLabel title={t("settings.bashAutoBackground")}>
                     <Select
                       ariaLabel={t("settings.bashAutoBackground")}

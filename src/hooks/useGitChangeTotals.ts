@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { normalizeWorkspacePathKey, toRelativeDisplayPath } from "@/lib/agentHelpers";
+import { readCodeRefactorFiles } from "@/lib/liveFileStats";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 
@@ -9,10 +10,7 @@ export interface GitChangeTotals {
 }
 
 /**
- * Totals for the titlebar branch pill.
- *
- * Prefer the workspace Git snapshot; when it has not produced file rows yet, fall
- * back to the edit/write tool results recorded on the active session branch.
+ * 优先显示当前工作区的 Git 快照，尚未返回时统计活动分支上实际写入的文件。
  */
 export function useGitChangeTotals(): GitChangeTotals {
   const gitDiff = useWorkspaceStore((s) => s.gitDiff);
@@ -50,15 +48,18 @@ export function useGitChangeTotals(): GitChangeTotals {
     for (const entry of linearEntries ?? []) {
       if (entry.kind !== "message" || entry.message.role !== "toolResult") continue;
       const { toolName, isError, details } = entry.message;
-      if (isError || (toolName !== "edit" && toolName !== "write")) continue;
-      const rawPath = typeof details?.path === "string" ? details.path : "";
-      if (!rawPath) continue;
-      const key = toRelativeDisplayPath(rawPath, root).toLowerCase();
-      const added = typeof details?.addedLines === "number" ? Math.max(0, details.addedLines) : 0;
-      const removed =
-        typeof details?.removedLines === "number" ? Math.max(0, details.removedLines) : 0;
-      const previous = stats.get(key) ?? { added: 0, removed: 0 };
-      stats.set(key, { added: previous.added + added, removed: previous.removed + removed });
+      if (isError || details?.fileUnchanged) continue;
+      const edits = toolName === "code_refactor" ? readCodeRefactorFiles(details)
+        : (toolName === "edit" || toolName === "write") && details ? [details] : [];
+      for (const edit of edits) {
+        const path = toolName === "code_refactor" ? edit.recordedPath ?? edit.path : edit.path;
+        if (!path) continue;
+        const key = toRelativeDisplayPath(path, root).toLowerCase();
+        const previous = stats.get(key) ?? { added: 0, removed: 0 };
+        previous.added += Math.max(0, edit.addedLines ?? 0);
+        previous.removed += Math.max(0, edit.removedLines ?? 0);
+        stats.set(key, previous);
+      }
     }
 
     let added = 0;

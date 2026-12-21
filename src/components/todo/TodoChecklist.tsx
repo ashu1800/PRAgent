@@ -6,6 +6,7 @@ import { useI18n } from "@/lib/i18n";
 
 export interface TodoChecklistProps {
   todos: readonly TodoItem[];
+  currentId?: string;
   compact?: boolean;
   className?: string;
 }
@@ -13,6 +14,7 @@ export interface TodoChecklistProps {
 /** Read-only todoList used by the composer dock and the `todo_write` tool card. */
 export const TodoChecklist: React.FC<TodoChecklistProps> = ({
   todos,
+  currentId,
   compact = false,
   className = "",
 }) => {
@@ -31,7 +33,8 @@ export const TodoChecklist: React.FC<TodoChecklistProps> = ({
             key={item.id}
             data-todo-id={item.id}
             data-todo-status={item.status}
-            className={`flex min-w-0 items-start gap-2 ${compact ? "text-[11px]" : "text-[12px]"} leading-5`}
+            aria-current={item.id === currentId ? "step" : undefined}
+            className={`flex min-w-0 items-start gap-2 ${compact ? "text-[11px]" : "text-[12px]"} leading-5 aria-[current=step]:-mx-1.5 aria-[current=step]:rounded-md aria-[current=step]:bg-accent/10 aria-[current=step]:px-1.5`}
           >
             <span className="mt-[3px] inline-flex size-3.5 shrink-0 items-center justify-center">
               {done ? (

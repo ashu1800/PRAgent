@@ -1,3 +1,5 @@
+pub(crate) mod batch;
+
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read};
@@ -135,13 +137,13 @@ pub(crate) struct PendingFileChange {
     before: Option<Snapshot>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Snapshot {
     stamp: FileStamp,
     text: String,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct FileStamp {
     hash: [u8; 32],
     identity: (u64, u64),
@@ -570,6 +572,27 @@ fn matches_text(content: &str, stamp: &FileStamp) -> bool {
         && stamp.hash == <[u8; 32]>::from(Sha256::digest(content.as_bytes()))
 }
 
+// 预览和影响分析不计为写入。旧 edit/write 沿用单条详情，重构的每个文件单独核对。
+pub(crate) fn edit_details<'a>(
+    tool: &str,
+    details: &'a serde_json::Value,
+) -> Option<&'a [serde_json::Value]> {
+    if details
+        .get("fileUnchanged")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+    {
+        return Some(&[]);
+    }
+    if tool == "code_refactor" {
+        let files = details.get("files")?.as_array()?;
+        return (1..=batch::MAX_FILES)
+            .contains(&files.len())
+            .then_some(files);
+    }
+    Some(std::slice::from_ref(details))
+}
+
 fn prepare(
     session: &SessionManager,
     directory: &Path,
@@ -602,7 +625,7 @@ fn prepare(
         {
             awaiting_results.extend(content.iter().filter_map(|part| match part {
                 AssistantContentPart::ToolCall { id, name, .. }
-                    if matches!(name.as_str(), "write" | "edit") =>
+                    if matches!(name.as_str(), "write" | "edit" | "code_refactor") =>
                 {
                     Some(id.as_str())
                 }
@@ -622,40 +645,40 @@ fn prepare(
         else {
             continue;
         };
-        if !matches!(tool_name.as_str(), "write" | "edit") {
+        if !matches!(tool_name.as_str(), "write" | "edit" | "code_refactor") {
             continue;
         }
         awaiting_results.remove(tool_call_id.as_str());
         if *is_error {
             continue;
         }
-        let detail = details.as_ref().ok_or_else(unsupported)?;
-        if detail
-            .get("fileUnchanged")
-            .and_then(serde_json::Value::as_bool)
-            == Some(true)
-        {
-            continue;
-        }
-        let key = detail
-            .get("fileRewindId")
-            .and_then(serde_json::Value::as_str)
+        let details = details
+            .as_ref()
+            .and_then(|d| edit_details(tool_name, d))
             .ok_or_else(unsupported)?;
-        if keys.len() == MAX_OPERATIONS {
-            return Err(unsupported());
-        }
-        let mut record = load_record(&directory, key, &session.header.id, tool_call_id)?;
-        if record.root != root_name {
-            return Err(unsupported());
-        }
-        if let Some(previous) = files.remove(&record.relative) {
-            if record.before.as_ref().map(|state| &state.stamp) != Some(&previous.after) {
-                return Err(conflict(&record.relative));
+        for detail in details {
+            let key = detail
+                .get("fileRewindId")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(unsupported)?;
+            if keys.len() == MAX_OPERATIONS {
+                return Err(unsupported());
             }
-            record.before = previous.before;
+            let mut record = load_record(&directory, key, &session.header.id, tool_call_id)?;
+            if record.root != root_name
+                || (tool_name == "code_refactor" && detail["recordedPath"] != record.relative)
+            {
+                return Err(unsupported());
+            }
+            if let Some(previous) = files.remove(&record.relative) {
+                if record.before.as_ref().map(|state| &state.stamp) != Some(&previous.after) {
+                    return Err(conflict(&record.relative));
+                }
+                record.before = previous.before;
+            }
+            keys.push(key.to_owned());
+            files.insert(record.relative.clone(), record);
         }
-        keys.push(key.to_owned());
-        files.insert(record.relative.clone(), record);
     }
     if files.is_empty() || !awaiting_results.is_empty() {
         return Err(unsupported());
@@ -791,6 +814,7 @@ mod tests {
         records: PathBuf,
         session: SessionManager,
         turn: String,
+        snapshots: Option<crate::tools::edit::snapshot::Store>,
     }
 
     impl Fixture {
@@ -827,6 +851,7 @@ mod tests {
                 records,
                 session,
                 turn,
+                snapshots: None,
             }
         }
 
@@ -834,6 +859,7 @@ mod tests {
             let call_id = uuid::Uuid::new_v4().to_string();
             let ctx = ToolContext {
                 cwd: self.cwd.clone(),
+                edit_snapshots: self.snapshots.as_ref().map(|s| s.for_call(&call_id)),
                 file_rewind: recorded.then(|| FileRewindRecorder {
                     directory: record_directory(&self.records, &self.session.header.id),
                     session_id: self.session.header.id.clone(),
@@ -944,6 +970,87 @@ mod tests {
         assert!(preview(&fixture.session, &fixture.records, &fixture.turn).is_err());
         remove_session_records(&fixture.records, &fixture.session.header.id).unwrap();
         assert!(!record_directory(&fixture.records, &fixture.session.header.id).exists());
+    }
+
+    #[test]
+    fn refactor_restores_written_bytes_if_checkpoint_cannot_be_saved() {
+        use batch::{commit, Change};
+        let f = Fixture::new();
+        let root = f.cwd.canonicalize().unwrap();
+        let original = "\u{feff}old();\r\n";
+        let changes = ["a.ts", "b.ts"].map(|name| {
+            fs::write(root.join(name), original).unwrap();
+            Change::new(&root, name.into(), original, "newCall();\r\n".into(), 1).unwrap()
+        });
+        // 用普通文件阻挡检查点目录的创建，触发首个文件落盘后的真实失败。
+        fs::write(&f.records, "not a directory").unwrap();
+        let ctx = ToolContext {
+            cwd: root.clone(),
+            file_rewind: Some(FileRewindRecorder {
+                directory: record_directory(&f.records, &f.session.header.id),
+                session_id: f.session.header.id.clone(),
+                call_id: "batch".into(),
+            }),
+            ..Default::default()
+        };
+        let err = commit(&ctx, &root, &changes, &CancellationToken::new()).unwrap_err();
+        assert!(err.to_string().contains("无法保存 a.ts"), "{err}");
+        for change in &changes {
+            assert_eq!(
+                fs::read(root.join(&change.path)).unwrap(),
+                original.as_bytes()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn snapshot_batch_records_one_receipt_and_rewinds_exact_bytes() {
+        let mut f = Fixture::new();
+        let path = f.cwd.join("中文.txt");
+        let before = "\u{feff}首行\r\n内容\n末行";
+        fs::write(&path, before).unwrap();
+        let store = crate::tools::edit::snapshot::Store::default().for_call("page");
+        let revision = store
+            .register(
+                "read",
+                &path,
+                before.as_bytes(),
+                vec![(1, "1| 首行".into()), (3, "3| 末行".into())],
+            )
+            .unwrap();
+        store.observe(&[AgentMessage::ToolResult {
+            tool_call_id: "page".into(),
+            tool_name: "read".into(),
+            content: vec![crate::llm::ToolResultContentPart::Text {
+                text: format!("[revision={revision}]\n1| 首行\n3| 末行"),
+            }],
+            details: None,
+            is_error: false,
+            timestamp: 1,
+        }]);
+        f.snapshots = Some(store);
+        let details = f
+            .call(
+                EditTool,
+                json!({"path":"中文.txt", "revision":revision, "edits":[
+                    {"op":"replace", "start":1,"end":1,"content":"标题"},
+                    {"op":"after", "start":3,"end":3,"content":"附注"}
+                ]}),
+                true,
+            )
+            .await;
+        assert!(details["fileRewindId"].is_string());
+        assert_eq!(details["replacements"], 2);
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "\u{feff}标题\r\n内容\n末行\n附注"
+        );
+        let view = preview(&f.session, &f.records, &f.turn).unwrap();
+        assert_eq!(
+            apply(&f.session, &f.records, &f.turn, &view.token).unwrap(),
+            1
+        );
+        assert_eq!(fs::read_to_string(path).unwrap(), before);
     }
 
     #[tokio::test]

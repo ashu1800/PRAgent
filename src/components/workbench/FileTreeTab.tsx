@@ -27,7 +27,7 @@ import { MarkdownRenderer } from "@/components/chat/MarkdownRenderer";
 import { FileTypeIcon } from "@/components/ui/FileTypeIcon";
 import { Tooltip } from "@/components/ui/Tooltip";
 import type { FilePreviewPayload, FileTreeNode } from "@/types/ipc";
-import { SourceNavigation } from "./SourceNavigation";
+import { SourceNavigation, supportsNavigationPath } from "./SourceNavigation";
 import { WorkbenchPath } from "./WorkbenchPath";
 
 const TREE_ROW = "button[data-tree-path]";
@@ -106,7 +106,7 @@ export const FileTreeTab: React.FC<{ visible: boolean }> = ({ visible }) => {
     selectedFile?.relPath.toLowerCase().endsWith(".md") ||
     selectedFile?.relPath.toLowerCase().endsWith(".mdx");
   const range = selectedFile?.kind === "text" ? selectedFileRange : undefined;
-  const canNavigate = selectedFile?.kind === "text" && /\.(rs|go|pyi?)$/.test(selectedFile.relPath) && Boolean(selectedFile.revision);
+  const canNavigate = selectedFile?.kind === "text" && supportsNavigationPath(selectedFile.relPath) && Boolean(selectedFile.revision);
   const fileKey = JSON.stringify([cwd, selectedFile?.relPath, selectedFile?.revision]);
   const navigationOpen = canNavigate && navigationKey === fileKey;
   const previewPath = selectedFile?.relPath ?? "";

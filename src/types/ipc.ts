@@ -382,6 +382,12 @@ export interface BashJobRecovered {
   logTruncated: boolean;
 }
 
+export interface TaskEvidenceVerificationRun {
+  status: "passed" | "failed" | "unverified";
+  attempt: number;
+  action: "repair" | "stop" | "verified" | "unverified";
+}
+
 export interface TaskEvidenceVerification {
   id: string;
   summary: string;
@@ -389,6 +395,9 @@ export interface TaskEvidenceVerification {
   before?: string;
   after?: string;
   status: "passed" | "failed" | "unverified";
+  /** `command` 表示退出码来自本轮实际命令；缺省为旧版模型记录。 */
+  source?: "command";
+  exitCode?: number;
   truncated: boolean;
 }
 
@@ -407,10 +416,13 @@ export interface TaskEvidence {
     exitCode: number | null;
     outcome: "succeeded" | "failed" | "notRecorded";
     isTest: boolean;
+    verificationRun?: TaskEvidenceVerificationRun;
     truncated: boolean;
   }>;
   truncated: boolean;
 }
+
+export type EditMode = "auto" | "exact" | "snapshot";
 
 export interface PiSettings {
   $schema?: string;
@@ -422,6 +434,18 @@ export interface PiSettings {
   enabledModels?: string[];
   disabledSkills?: string[];
   defaultTools?: string[];
+  editMode?: EditMode;
+  modelEditModes?: Record<string, EditMode>;
+  diagnosticsAfterEdit?: boolean;
+  codeStructure?: boolean;
+  codeStructureIndex?: boolean;
+  codeRefactor?: boolean;
+  verificationLoop?: boolean;
+  codingMcpHints?: boolean;
+  codeAdvisor?: boolean;
+  codeGraph?: boolean;
+  codeDebug?: boolean;
+  teamCoordination?: boolean;
   hideThinkingBlock?: boolean;
   answerAnchor?: boolean;
   shellPath?: string;
@@ -918,6 +942,18 @@ export interface TodoListDetails {
   todos: TodoItem[];
 }
 
+export interface ToolFileEditResult {
+  path: string;
+  recordedPath?: string;
+  fileRewindId?: string;
+  addedLines: number;
+  removedLines: number;
+  hunks: DiffHunk[];
+  diff: string;
+  firstChangedLine?: number;
+  replacements?: number;
+}
+
 export interface ToolResultDetails {
   observationId?: string;
   windowLabel?: string;
@@ -933,6 +969,8 @@ export interface ToolResultDetails {
   addedLines?: number;
   removedLines?: number;
   firstChangedLine?: number;
+  /** `code_refactor` 预览或应用的逐文件差异，预览时 fileUnchanged 为 true。 */
+  files?: ToolFileEditResult[];
   truncated?: boolean;
   fullOutputPath?: string;
   exitCode?: number | null;
@@ -1409,12 +1447,34 @@ export interface FilePreviewPayload {
   revision?: string;
 }
 
-export type NavigationMode = "definition" | "references" | "text";
+export type NavigationMode =
+  | "definition"
+  | "references"
+  | "text"
+  | "typeDefinition"
+  | "hover"
+  | "symbols"
+  | "diagnostics";
+
+export type NavigationFoundMode = "definition" | "references" | "text" | "typeDefinition";
 
 export interface NavigationLocation {
   path: string;
   line: number;
   column: number;
+}
+
+export interface NavigationSymbol {
+  name: string;
+  line: number;
+  column: number;
+}
+
+export interface NavigationDiagnostic {
+  line: number;
+  column: number;
+  severity: string;
+  message: string;
 }
 
 export interface NavigationRequest {
@@ -1425,9 +1485,22 @@ export interface NavigationRequest {
   mode: NavigationMode;
 }
 
+export type NavigationErrorStatus =
+  | "untrusted"
+  | "unsupported"
+  | "missingServer"
+  | "stale"
+  | "invalidPosition"
+  | "busy"
+  | "timedOut"
+  | "unavailable";
+
 export type NavigationResult =
-  | { status: "found"; mode: NavigationMode; locations: NavigationLocation[]; omitted: boolean; limited: boolean }
-  | { status: "untrusted" | "unsupported" | "missingServer" | "stale" | "invalidPosition" | "busy" | "timedOut" | "unavailable" };
+  | { status: "found"; mode: NavigationFoundMode; locations: NavigationLocation[]; omitted: boolean; limited: boolean }
+  | { status: "hover"; text: string; limited: boolean }
+  | { status: "symbols"; items: NavigationSymbol[]; limited: boolean }
+  | { status: "diagnostics"; items: NavigationDiagnostic[]; limited: boolean }
+  | { status: NavigationErrorStatus };
 
 export interface GitFileDiff {
   path: string;

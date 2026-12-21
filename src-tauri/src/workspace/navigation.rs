@@ -1,4 +1,8 @@
 mod lsp;
+mod renaming;
+mod semantic;
+use lsp::typescript;
+pub(crate) use renaming::{rename, RenameFile};
 
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read};
@@ -23,6 +27,7 @@ static SEARCH_SLOT: Semaphore = Semaphore::const_new(1);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Language {
     Rust,
+    TypeScript,
     Go,
     Python,
 }
@@ -31,15 +36,25 @@ impl Language {
     fn of(path: &Path) -> Option<Self> {
         match path.extension()?.to_str()? {
             "rs" => Some(Self::Rust),
+            "ts" | "tsx" | "mts" | "cts" => Some(Self::TypeScript),
             "go" => Some(Self::Go),
             "py" | "pyi" => Some(Self::Python),
             _ => None,
         }
     }
 
+    fn resolve(self, project: &Path) -> Option<PathBuf> {
+        if self == Self::TypeScript {
+            typescript::server_path(project)
+        } else {
+            super::path_program(self.program(), project)
+        }
+    }
+
     fn program(self) -> &'static str {
         match self {
             Self::Rust => "rust-analyzer",
+            Self::TypeScript => "tsserver.js",
             Self::Go => "gopls",
             Self::Python => "pyright-langserver",
         }
@@ -48,6 +63,7 @@ impl Language {
     fn id(self) -> &'static str {
         match self {
             Self::Rust => "rust",
+            Self::TypeScript => "typescript",
             Self::Go => "go",
             Self::Python => "python",
         }
@@ -60,9 +76,13 @@ pub(super) fn supports_source(path: &Path) -> bool {
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-enum Mode {
+pub(crate) enum Mode {
     Definition,
     References,
+    TypeDefinition,
+    Hover,
+    Symbols,
+    Diagnostics,
     Text,
 }
 
@@ -89,6 +109,18 @@ pub enum NavigationResult {
         omitted: bool,
         limited: bool,
     },
+    Hover {
+        text: String,
+        limited: bool,
+    },
+    Symbols {
+        items: Vec<DocumentSymbol>,
+        limited: bool,
+    },
+    Diagnostics {
+        items: Vec<Diagnostic>,
+        limited: bool,
+    },
     Untrusted,
     Unsupported,
     MissingServer,
@@ -99,11 +131,26 @@ pub enum NavigationResult {
     Unavailable,
 }
 
-#[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize)]
-pub struct NavigationLocation {
-    path: String,
+#[derive(Debug, Serialize)]
+pub struct DocumentSymbol {
+    name: String,
     line: u32,
     column: u32,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Diagnostic {
+    pub(crate) line: u32,
+    pub(crate) column: u32,
+    pub(crate) severity: &'static str,
+    pub(crate) message: String,
+}
+
+#[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize)]
+pub struct NavigationLocation {
+    pub(super) path: String,
+    pub(super) line: u32,
+    pub(super) column: u32,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -147,6 +194,16 @@ pub(super) fn revision(text: &str) -> String {
 
 fn identifier_part(character: char) -> bool {
     character == '_' || unicode_ident::is_xid_continue(character)
+}
+
+pub(super) fn symbol_at_position(text: &str, line: u32, column: u32) -> Option<&str> {
+    symbol_at(
+        text,
+        Position {
+            line: line.checked_sub(1)?,
+            character: column.checked_sub(1)?,
+        },
+    )
 }
 
 fn symbol_at(text: &str, position: Position) -> Option<&str> {
@@ -220,6 +277,14 @@ fn source_at(
         .filter(|file| file.starts_with(&root))
         .ok_or(NavigationResult::Unavailable)?;
     let language = Language::of(&file).ok_or(NavigationResult::Unsupported)?;
+    if !matches!(language, Language::Rust | Language::TypeScript)
+        && !matches!(
+            request.mode,
+            Mode::Definition | Mode::References | Mode::Text
+        )
+    {
+        return Err(NavigationResult::Unsupported);
+    }
     let text = read_source(&file).ok_or(NavigationResult::Stale)?;
     if !skip_revision && request.revision != revision(&text) {
         return Err(NavigationResult::Stale);
@@ -234,9 +299,16 @@ fn source_at(
             .checked_sub(1)
             .ok_or(NavigationResult::InvalidPosition)?,
     };
-    let symbol = symbol_at(&text, position)
-        .ok_or(NavigationResult::InvalidPosition)?
-        .to_owned();
+    let symbol = if matches!(request.mode, Mode::Symbols | Mode::Diagnostics) {
+        if position.line != 0 || position.character != 0 {
+            return Err(NavigationResult::InvalidPosition);
+        }
+        String::new()
+    } else {
+        symbol_at(&text, position)
+            .ok_or(NavigationResult::InvalidPosition)?
+            .to_owned()
+    };
     Ok(Source {
         root,
         file,
@@ -280,6 +352,12 @@ fn semantic_result(
     language: Language,
     result: serde_json::Value,
 ) -> NavigationResult {
+    match mode {
+        Mode::Hover => return semantic::hover(&result, language),
+        Mode::Symbols => return semantic::symbols(&result, language),
+        Mode::Diagnostics => return semantic::diagnostics(&result, language),
+        _ => {}
+    }
     let values = match result {
         serde_json::Value::Null => Vec::new(),
         serde_json::Value::Array(values) => values,
@@ -320,10 +398,10 @@ fn semantic_result(
         }
     }
     NavigationResult::Found {
-        mode: if mode == Mode::Definition {
-            "definition"
-        } else {
-            "references"
+        mode: match mode {
+            Mode::Definition => "definition",
+            Mode::TypeDefinition => "typeDefinition",
+            _ => "references",
         },
         locations,
         omitted,
@@ -435,33 +513,24 @@ pub async fn navigate(cwd: PathBuf, request: NavigationRequest) -> NavigationRes
         cwd,
         request,
         PiPaths::resolve(),
-        |project, language| super::path_program(language.program(), project),
+        |project, language| language.resolve(project),
         false,
     )
     .await
 }
 
-/// Agent 侧语义查询入口：`line`/`column` 为 1 起 UTF-16 坐标，`references=false` 查定义。
-/// 只读语义查询（LSP definition/references），复用信任检查、进程/超时/返回值过滤；
-/// 跳过 revision 校验（Agent 直接以盘上内容为锚，查询后仍有内容一致性检查），
-/// 绝不回退到同名文本搜索；信任根用调用方传入的 `paths` 解析，供 CLI `--agent-dir` 复用。
+/// Agent 用磁盘内容定位，查询结束仍需复核版本与信任。禁止自动退化为同名搜索。
 pub(crate) async fn navigate_agent(
     cwd: PathBuf,
     path: String,
     line: u32,
     column: u32,
-    references: bool,
+    mode: Mode,
     paths: PiPaths,
 ) -> NavigationResult {
-    navigate_agent_with(
-        cwd,
-        path,
-        line,
-        column,
-        references,
-        paths,
-        |project, language| super::path_program(language.program(), project),
-    )
+    navigate_agent_with(cwd, path, line, column, mode, paths, |project, language| {
+        language.resolve(project)
+    })
     .await
 }
 
@@ -470,7 +539,7 @@ async fn navigate_agent_with(
     path: String,
     line: u32,
     column: u32,
-    references: bool,
+    mode: Mode,
     paths: PiPaths,
     find_server: impl FnOnce(&Path, Language) -> Option<PathBuf>,
 ) -> NavigationResult {
@@ -479,11 +548,7 @@ async fn navigate_agent_with(
         revision: String::new(),
         line,
         column,
-        mode: if references {
-            Mode::References
-        } else {
-            Mode::Definition
-        },
+        mode,
     };
     navigate_with(cwd, request, paths, find_server, true).await
 }
@@ -616,6 +681,10 @@ mod tests {
         let (_temp, workspace, _) = fixture();
         for (name, supported) in [
             ("main.rs", true),
+            ("main.ts", true),
+            ("App.tsx", true),
+            ("lib.mts", true),
+            ("lib.cts", true),
             ("main.go", true),
             ("main.py", true),
             ("types.pyi", true),
@@ -628,6 +697,36 @@ mod tests {
                 supported.then(|| revision("例子\r\n")).as_deref(),
                 "{name}"
             );
+        }
+    }
+
+    #[test]
+    fn document_queries_use_the_file_origin_without_an_identifier() {
+        let (_temp, workspace, _) = fixture();
+        for path in ["src/app.ts", "src/main.rs", "src/app.go", "src/app.py"] {
+            std::fs::write(workspace.join(path), "").unwrap();
+            for mode in [Mode::Symbols, Mode::Diagnostics] {
+                let mut request = NavigationRequest {
+                    path: path.into(),
+                    revision: revision(""),
+                    mode,
+                    line: 1,
+                    column: 1,
+                };
+                if path.ends_with(".go") || path.ends_with(".py") {
+                    assert!(matches!(
+                        source_at(&workspace, &request, false),
+                        Err(NavigationResult::Unsupported)
+                    ));
+                    continue;
+                }
+                assert!(source_at(&workspace, &request, false).is_ok());
+                request.column = 2;
+                assert!(matches!(
+                    source_at(&workspace, &request, false),
+                    Err(NavigationResult::InvalidPosition)
+                ));
+            }
         }
     }
 
@@ -947,7 +1046,7 @@ mod tests {
                 "src/lib.rs".into(),
                 line,
                 column,
-                false,
+                Mode::Definition,
                 paths.clone(),
                 move |_, _| {
                     assert!(may_resolve);

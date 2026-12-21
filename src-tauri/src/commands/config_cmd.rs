@@ -78,6 +78,18 @@ pub async fn config_save_settings(
     settings.subagent = None;
     settings.computer_use = None;
     settings.smart_context = None;
+    settings.edit_mode = None;
+    settings.model_edit_modes.clear();
+    settings.diagnostics_after_edit = None;
+    settings.code_structure = None;
+    settings.code_structure_index = None;
+    settings.code_refactor = None;
+    settings.verification_loop = None;
+    settings.coding_mcp_hints = None;
+    settings.code_advisor = None;
+    settings.code_graph = None;
+    settings.code_debug = None;
+    settings.team_coordination = None;
     settings.web_search = None;
     settings.default_max_goal_rounds = None;
     settings.project_doc_max_bytes = None;

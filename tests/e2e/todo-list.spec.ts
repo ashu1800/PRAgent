@@ -37,6 +37,7 @@ test("shows the built-in todo dock above the composer when Timeline is disabled"
   await expect(checklist).toBeVisible();
   const items = checklist.locator("li");
   await expect(items).toHaveCount(3);
+  await expect(dock.getByRole("button", { name: "定位当前项" })).toHaveCount(0);
   await expect(items.nth(0)).toHaveAttribute("data-todo-status", "completed");
   await expect(items.nth(0)).toContainText("梳理现有对话与停靠条布局");
   await expect(items.nth(1)).toHaveAttribute("data-todo-status", "in_progress");
@@ -74,6 +75,60 @@ test("shows the built-in todo dock above the composer when Timeline is disabled"
   await dock.getByRole("button", { name: "收起待办清单", exact: true }).click();
   await expect(dock).toHaveAttribute("data-todo-expanded", "false");
   await expect(dock.locator('[data-todo-details="true"]')).toHaveCount(0);
+});
+
+test("长清单只滚动明细，展开时定位当前项，更新时保留手动浏览位置", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await disableTimelinePlugin(page);
+  await page.goto("/?scenario=session&todo=sample");
+  const dock = page.locator("[data-todo-dock]");
+  await expect(dock).toBeVisible();
+  const updateTodos = (completed: number) => page.evaluate(async (done) => {
+    const url = performance.getEntriesByType("resource").find(
+      (entry) => new URL(entry.name).pathname === "/src/stores/useSessionStore.ts"
+    )!.name;
+    const { useSessionStore } = await import(url);
+    const { current } = useSessionStore.getState();
+    const todoList = Array.from({ length: 50 }, (_, i) => ({
+      id: `step-${i + 1}`,
+      content: i === 49 ? `检查 ${"long_path_".repeat(30)}` : `验证第 ${i + 1} 项变更`,
+      status: i < done ? "completed" : i === done ? "in_progress" : "pending",
+    }));
+    useSessionStore.setState({ current: { ...current, todoList } });
+  }, completed);
+  await updateTodos(34);
+  await expect(dock).toHaveAttribute("data-todo-progress", "34/50");
+  const toggle = dock.getByRole("button", { name: /^(展开|收起)待办清单$/ });
+  await toggle.click();
+  const details = dock.locator("[data-todo-details]");
+  const items = details.getByRole("listitem");
+  await expect(items).toHaveCount(50);
+  await expect(toggle).toBeInViewport({ ratio: 1 });
+  await expect(items.nth(34)).toBeInViewport({ ratio: 1 });
+  await expect(details).toHaveCSS("overscroll-behavior-y", "contain");
+  await expect(items.first()).not.toBeInViewport();
+  await expect(composer(page)).toBeInViewport({ ratio: 1 });
+
+  await page.setViewportSize({ width: 960, height: 540 });
+  await expect(toggle).toBeInViewport({ ratio: 1 });
+  await expect(composer(page)).toBeInViewport({ ratio: 1 });
+  expect(await details.evaluate((el) => el.clientHeight)).toBeLessThanOrEqual(540 / 4);
+  expect(await details.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+  await details.press("Home");
+  await expect(details).toHaveAttribute("data-scroll-up", "false");
+  await expect(items.first()).toBeInViewport({ ratio: 1 });
+  await updateTodos(40);
+  await expect(dock).toHaveAttribute("data-todo-progress", "40/50");
+  await expect(items.first()).toBeInViewport({ ratio: 1 });
+  await dock.getByRole("button", { name: "定位当前项" }).click();
+  await expect(items.nth(40)).toBeInViewport({ ratio: 1 });
+  await details.press("End");
+  await expect(details).toHaveAttribute("data-scroll-down", "false");
+  await expect(items.last()).toBeInViewport();
+  await expect(toggle).toBeInViewport({ ratio: 1 });
+  await details.press("Escape");
+  await expect(details).toHaveCount(0);
+  await expect(toggle).toBeFocused();
 });
 
 test("hides the todo dock while Timeline is enabled and restores it after disabling", async ({

@@ -94,7 +94,7 @@ fn loaded_session(
         .ok_or_else(|| AppError::NotFound(format!("Session not loaded: {session_id}")))
 }
 
-async fn resolve_task_evidence(
+pub(crate) async fn resolve_task_evidence(
     state: &AppRuntimeState,
     session_id: &str,
     target: TaskEvidenceTarget,

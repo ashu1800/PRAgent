@@ -627,7 +627,8 @@ impl From<AppError> for TextRequestError {
 pub(crate) struct TextResponse {
     pub text: String,
     pub truncated: bool,
-    usage: Option<TokenUsage>,
+    pub(crate) requested_tool: bool,
+    pub(crate) usage: Option<TokenUsage>,
 }
 
 pub(crate) async fn complete_text_attempt(
@@ -661,8 +662,10 @@ pub(crate) async fn complete_text_attempt(
 
     let mut output = String::new();
     let mut usage = None;
+    let mut requested_tool = false;
     while let Some(ev) = rx.recv().await {
         match ev {
+            LlmStreamEvent::ToolCallStart { .. } => requested_tool = true,
             LlmStreamEvent::TextDelta { delta, .. } => output.push_str(&delta),
             LlmStreamEvent::Error {
                 message,
@@ -702,6 +705,7 @@ pub(crate) async fn complete_text_attempt(
                     return Ok(TextResponse {
                         text: output,
                         truncated: stop_reason == StopReason::Length,
+                        requested_tool: requested_tool || stop_reason == StopReason::ToolUse,
                         usage,
                     });
                 }
@@ -1431,9 +1435,22 @@ fn serialize_segment_for_summary(entries: &[SessionLine]) -> (String, Compaction
                         tool_name,
                         content,
                         is_error,
+                        details,
                         ..
                     } => {
                         if !*is_error {
+                            if tool_name == "code_refactor" {
+                                if let Some(files) = details
+                                    .as_ref()
+                                    .and_then(|d| super::file_rewind::edit_details(tool_name, d))
+                                {
+                                    modified_files.extend(
+                                        files
+                                            .iter()
+                                            .filter_map(|f| f["path"].as_str().map(str::to_owned)),
+                                    );
+                                }
+                            }
                             if let Some((is_modify, path)) = pending_file_ops.remove(tool_call_id) {
                                 if is_modify {
                                     modified_files.insert(path);

@@ -1192,6 +1192,9 @@ export function installMockIpc() {
   const mockSources: Record<string, string> = mockNavigation === "go" ? {
     "main.go": "package main\nfunc main() { helper() }\n",
     "support.go": "package main\n\nfunc helper() {}\n",
+  } : mockNavigation === "ts" ? {
+    "main.ts": "export function main() {}\nconst value = helper();\n",
+    "support.ts": "// helper fixture\n\nexport function helper(): Date { return new Date(); }\n",
   } : {
     "main.rs": "fn main() {\r\n    let _ = \"😀\"; helper();\r\n}\r\n",
     "support.rs": "// helper fixture\n\npub fn helper() {}\n",
@@ -2769,6 +2772,34 @@ export function installMockIpc() {
               id: "file-format", path: "src/lib/format.ts", tool, addedLines: 1, removedLines: 0, truncated: false,
               hunks: [{ oldStart: 1, oldLines: 0, newStart: 1, newLines: 1, lines: [{ kind: "add" as const, newLine: 1, content }] }],
             });
+            if (mockTaskEvidence === "verification") {
+              return {
+                sourceAgent: null, truncated: false,
+                edits: [edit("edit", "return formattedDuration;")],
+                verifications: [
+                  {
+                    id: "verification-model", summary: "修复后格式化测试通过", reproduce: "pnpm test -- format",
+                    before: "1 failed", after: "1 passed", status: "passed", truncated: false,
+                  },
+                  {
+                    id: "verification-command", summary: "复测 pnpm test -- format", reproduce: "pnpm test -- format",
+                    before: "1 failed", after: "1 passed", status: "passed",
+                    source: "command", exitCode: 0, truncated: false,
+                  },
+                ],
+                commands: [
+                  { id: "verify-repair", command: "pnpm test -- format", output: "format suite: 1 failed", exitCode: 1, outcome: "failed", isTest: true, truncated: false,
+                    verificationRun: { status: "failed", attempt: 1, action: "repair" } },
+                  { id: "verify-stop", command: "pnpm test -- format", output: "format suite: 1 failed again", exitCode: 1, outcome: "failed", isTest: true, truncated: false,
+                    verificationRun: { status: "failed", attempt: 2, action: "stop" } },
+                  { id: "verify-pass", command: "pnpm test -- format", output: "format suite: 12 passed", exitCode: 0, outcome: "succeeded", isTest: true, truncated: false,
+                    verificationRun: { status: "passed", attempt: 1, action: "verified" } },
+                  { id: "verify-unverified", command: "pnpm test -- format --watch", output: "background job started", exitCode: null, outcome: "notRecorded", isTest: true, truncated: false,
+                    verificationRun: { status: "unverified", attempt: 1, action: "unverified" } },
+                  { id: "plain-command", command: "pnpm lint", output: "lint ok", exitCode: 0, outcome: "succeeded", isTest: false, truncated: false },
+                ],
+              } satisfies TaskEvidence;
+            }
             return {
               sourceAgent: null, truncated: false,
               edits: [edit("edit", "return formattedDuration;")],
@@ -3109,13 +3140,47 @@ export function installMockIpc() {
           return { relPath: p.path, kind: "text", content: "export function formatDuration(ms: number): string {\n  // …\n}\n", size: 64, truncated: false };
         case "workspace_navigate": {
           const request = p.request as NavigationRequest;
-          const extension = mockNavigation === "go" ? "go" : "rs";
+          const extension = mockNavigation === "go" ? "go" : mockNavigation === "ts" ? "ts" : "rs";
           const main = `main.${extension}`;
-          if (!mockNavigation || request.path !== main || request.line !== 2 || request.column !== (extension === "go" ? 16 : 20) || request.revision !== `source-${main}`) return { status: "invalidPosition" } satisfies NavigationResult;
-          if (request.mode !== "text" && mockNavigation === "missing") return { status: "missingServer" } satisfies NavigationResult;
+          const support = `support.${extension}`;
+          const documentMode = request.mode === "symbols" || request.mode === "diagnostics";
+          const caretColumn = extension === "rs" ? 20 : 16;
+          const helperColumn = extension === "rs" ? 19 : 15;
+          const helperDefinitionColumn = extension === "go" ? 6 : extension === "ts" ? 17 : 8;
+          const positionOk = documentMode
+            ? request.line === 1 && request.column === 1
+            : request.line === 2 && request.column === caretColumn;
+          if (!mockNavigation || request.path !== main || request.revision !== `source-${main}` || !positionOk) {
+            return { status: "invalidPosition" } satisfies NavigationResult;
+          }
+          const extended = extension === "rs" || extension === "ts";
+          if (!extended && request.mode !== "definition" && request.mode !== "references" && request.mode !== "text") {
+            return { status: "unsupported" } satisfies NavigationResult;
+          }
+          if (request.mode !== "text" && mockNavigation === "missing") {
+            return { status: "missingServer" } satisfies NavigationResult;
+          }
+          if (request.mode === "hover") {
+            return { status: "hover", text: extension === "ts" ? "function helper(): Date" : "fn helper()", limited: false } satisfies NavigationResult;
+          }
+          if (request.mode === "symbols") {
+            return { status: "symbols", items: [
+              { name: "main", line: 1, column: extension === "rs" ? 4 : 17 },
+              { name: "helper", line: 2, column: helperColumn },
+            ], limited: false } satisfies NavigationResult;
+          }
+          if (request.mode === "diagnostics") {
+            return { status: "diagnostics", items: [
+              { line: 2, column: helperColumn, severity: "warning", message: "unused helper" },
+            ], limited: false } satisfies NavigationResult;
+          }
+          if (request.mode === "definition" || request.mode === "typeDefinition") {
+            return { status: "found", mode: request.mode, omitted: false, limited: false,
+              locations: [{ path: support, line: 3, column: helperDefinitionColumn }],
+            } satisfies NavigationResult;
+          }
           return { status: "found", mode: request.mode, omitted: false, limited: false,
-            locations: request.mode === "definition" ? [{ path: `support.${extension}`, line: 3, column: extension === "go" ? 6 : 8 }]
-              : [{ path: main, line: 2, column: extension === "go" ? 15 : 19 }],
+            locations: [{ path: main, line: 2, column: helperColumn }],
           } satisfies NavigationResult;
         }
         case "workspace_git_status_and_diff": {

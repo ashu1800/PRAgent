@@ -108,6 +108,7 @@ pub(crate) fn slim_display_entries(entries: &mut [DisplayEntry]) {
 pub struct SessionContextBuild {
     pub llm_messages: Vec<AgentMessage>,
     pub(crate) result_history: crate::context::History,
+    pub(crate) verification_turn: Option<String>,
     pub display_entries: Vec<DisplayEntry>,
     pub active_provider: String,
     pub active_model_id: String,
@@ -1240,6 +1241,15 @@ impl SessionManager {
         SessionContextBuild {
             llm_messages,
             result_history,
+            // 用活动分支的用户轮隔离实测结果；压缩摘要和目标续跑不产生新用户轮。
+            verification_turn: if settings.verification_loop == Some(true) {
+                path.iter()
+                    .rev()
+                    .find(|entry| entry.payload.is_turn_boundary())
+                    .map(|entry| entry.id.clone())
+            } else {
+                None
+            },
             display_entries,
             active_provider,
             active_model_id,

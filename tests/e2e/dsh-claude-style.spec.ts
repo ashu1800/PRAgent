@@ -233,6 +233,7 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     await model.click();
     const menu = shell.locator(".pragent-model-popover");
     await expect(menu).toBeInViewport({ ratio: 1 });
+    expect(await menu.evaluate((el) => el.offsetWidth)).toBeLessThanOrEqual(328);
     await expect.poll(async () => (await menu.boundingBox())?.x).toBeCloseTo(modelBox.x, 0);
     await page.keyboard.press("Escape");
     await expect(menu).toHaveCount(0);
@@ -252,6 +253,37 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     await model.click();
     await expect(menu).toBeInViewport({ ratio: 1 });
     await expect(menu.getByRole("slider", { name: "推理等级" })).toBeInViewport({ ratio: 1 });
+  });
+
+  test("多供应商模型菜单紧凑排布，长列表只滚动模型区", async ({ page }) => {
+    await page.goto("/?scenario=session&fingerprintModels&computerUseModels");
+    const trigger = page.locator(".pragent-model-trigger");
+    await expect(trigger).toContainText("Mock Sonnet");
+    await page.evaluate(async () => {
+      const { useConfigStore } = await import("/src/stores/useConfigStore.ts");
+      await useConfigStore.getState().saveModels((models: import("../../src/types/ipc").ModelsConfig) => {
+        const [source] = Object.values(models.providers);
+        models.providers.studio = { ...source, name: "Studio" };
+      });
+    });
+    await trigger.press("ArrowDown");
+    const panel = page.locator(".pragent-model-popover");
+    const list = panel.getByRole("menu", { name: "模型", exact: true });
+    const rows = list.getByRole("menuitemradio");
+    const slider = panel.getByRole("slider");
+    await expect(rows).toHaveCount(8);
+    await expect(rows.nth(4)).toContainText("Studio");
+    expect(await panel.evaluate((el) => el.offsetWidth)).toBeLessThanOrEqual(352);
+    expect(await panel.evaluate((el) => el.offsetHeight)).toBeLessThanOrEqual(332);
+    await expect(rows.nth(4)).toBeInViewport({ ratio: 1 });
+    await page.setViewportSize({ width: 360, height: 420 });
+    await page.keyboard.press("End");
+    await expect(rows.last()).toBeFocused();
+    await expect(rows.last()).toBeInViewport({ ratio: 1 });
+    await expect(rows.first()).not.toBeInViewport();
+    await expect(panel).toBeInViewport({ ratio: 1 });
+    await expect(slider).toBeInViewport({ ratio: 1 });
+    expect(await list.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
   });
 
   test("renders TurnUsageBadge, TurnNavigator, and clean full-height chat stream without redundant header tabs", async ({ page }) => {

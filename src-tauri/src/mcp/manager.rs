@@ -1264,6 +1264,30 @@ impl McpManager {
 }
 
 #[cfg(test)]
+pub(crate) fn catalog_tool_for_test(
+    server_id: &str,
+    raw_name: &str,
+    exposure: McpToolExposure,
+    project: bool,
+) -> McpCatalogTool {
+    McpCatalogTool {
+        server_id: server_id.into(),
+        raw_name: raw_name.into(),
+        definition: Arc::new(ToolDefinition {
+            name: safe_tool_name(server_id, raw_name),
+            description: String::new(),
+            parameters: serde_json::json!({}),
+        }),
+        exposure,
+        project,
+        config: Arc::new(McpServerConfig {
+            default_tool_exposure: exposure,
+            ..Default::default()
+        }),
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::mcp::discovery::Discovery;
@@ -1305,14 +1329,16 @@ mod tests {
             .search(
                 &catalog,
                 |tool| tool.current_exposure(&config) == Some(tool.exposure),
-                &json!({"query": 3})
+                &json!({"query": 3}),
+                false,
             )
             .is_err());
         assert!(discovery
             .search(
                 &catalog,
                 |tool| tool.current_exposure(&config) == Some(tool.exposure),
-                &json!({"query": " "})
+                &json!({"query": " "}),
+                false,
             )
             .unwrap()
             .contains("[\"notes\"]"));
@@ -1326,6 +1352,7 @@ mod tests {
                 &catalog,
                 |tool| tool.current_exposure(&config) == Some(tool.exposure),
                 &json!({"query": "检索便签"}),
+                false,
             )
             .unwrap();
         assert!(result.contains("More matches exist") && !result.contains("note_05"));
@@ -1344,6 +1371,7 @@ mod tests {
                     &catalog,
                     |tool| tool.current_exposure(&config) == Some(tool.exposure),
                     &json!({"query": query}),
+                    false,
                 )
                 .unwrap();
         }
@@ -1367,7 +1395,8 @@ mod tests {
             .search(
                 &catalog,
                 |tool| tool.current_exposure(&config) == Some(tool.exposure),
-                &json!({"query": "note_04"})
+                &json!({"query": "note_04"}),
+                false,
             )
             .unwrap()
             .contains("note_04"));

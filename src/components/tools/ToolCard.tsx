@@ -17,12 +17,12 @@ import { appendComposerReference } from "@/lib/composerDraft";
 import { formatByteSize, smartContextSnapshot } from "@/lib/contextStats";
 import { useTerminalStore } from "@/stores/useTerminalStore";
 import { normalizeWorkspacePathKey, toRelativeDisplayPath } from "@/lib/agentHelpers";
+import { isCodeRefactorWrite, readCodeRefactorFiles } from "@/lib/liveFileStats";
 import { extractToolFilePath, normalizeFileToolOp } from "@/lib/fileRowMerge";
 import { resolveToolIconKind } from "@/lib/processIcon";
 import { ProcessActionIcon } from "./ProcessActionIcon";
 import type { ToolResultContentPart, ToolResultDetails } from "@/types/ipc";
 import { DiffView } from "./DiffView";
-import { TaskReceiptCard } from "@/components/timeline/TaskReceiptCard";
 import { TodoChecklist } from "@/components/todo/TodoChecklist";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { FlipDiffDigits, SwappingText, TextShimmer } from "@/components/chat/MotionPrimitives";
@@ -42,7 +42,10 @@ import * as m from "motion/react-m";
 import { durations } from "@/lib/motionTokens";
 import { useMotionEnabled } from "@/lib/useMotionEnabled";
 import { computerToolAction, isComputerInput, isComputerToolName } from "@/lib/computerTool";
-import { ComputerToolResult } from "./ComputerToolResult";
+
+// 仅在展开对应的工具结果时加载专用视图，普通编程会话不预载它们。
+const TaskReceiptCard = React.lazy(() => import("@/components/timeline/TaskReceiptCard").then(m => ({ default: m.TaskReceiptCard })));
+const ComputerToolResult = React.lazy(() => import("./ComputerToolResult").then(m => ({ default: m.ComputerToolResult })));
 
 const MAX_RENDERED_OUTPUT_CHARS = 50_000;
 
@@ -173,6 +176,10 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
   }
 
   const isMergedFile = Boolean(mergedFileCalls && mergedFileCalls.length > 1);
+  const isCodeRefactor = toolName === "code_refactor";
+  const isCodePathTool = toolName === "code_graph" || toolName === "code_debug";
+  const codeRefactorFiles = isCodeRefactor ? readCodeRefactorFiles(details) : [];
+  const codeRefactorFileCount = codeRefactorFiles.length;
   const effectiveRunning = isMergedFile
     ? mergedFileCalls!.some((c) => c.status === "running" || c.status === "streamingArgs")
     : status === "running" || status === "streamingArgs";
@@ -182,12 +189,31 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
   const effectiveAwaitingFollowup = isMergedFile
     ? mergedFileCalls!.some((c) => Boolean(c.awaitingFollowup))
     : awaitingFollowup;
+  const codeRefactorTotals = codeRefactorFiles.reduce(
+    (totals, file) => ({
+      addedLines:
+        totals.addedLines +
+        (typeof file.addedLines === "number" && Number.isFinite(file.addedLines)
+          ? Math.max(0, file.addedLines)
+          : 0),
+      removedLines:
+        totals.removedLines +
+        (typeof file.removedLines === "number" && Number.isFinite(file.removedLines)
+          ? Math.max(0, file.removedLines)
+          : 0),
+    }),
+    { addedLines: 0, removedLines: 0 }
+  );
   const mergedAdded = isMergedFile
     ? mergedFileCalls!.reduce((acc, c) => acc + (c.details?.addedLines ?? 0), 0)
-    : (details?.addedLines ?? 0);
+    : isCodeRefactor && codeRefactorFileCount > 0
+      ? codeRefactorTotals.addedLines
+      : (details?.addedLines ?? 0);
   const mergedRemoved = isMergedFile
     ? mergedFileCalls!.reduce((acc, c) => acc + (c.details?.removedLines ?? 0), 0)
-    : (details?.removedLines ?? 0);
+    : isCodeRefactor && codeRefactorFileCount > 0
+      ? codeRefactorTotals.removedLines
+      : (details?.removedLines ?? 0);
   const effectiveDurationMs = isMergedFile
     ? mergedFileCalls!.reduce((acc, c) => acc + (c.durationMs ?? 0), 0) || durationMs
     : durationMs;
@@ -268,11 +294,19 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
   };
 
   const fileOp = normalizeFileToolOp(toolName);
-  const cwd = useWorkspaceStore((s) => fileOp ? s.cwd : undefined);
+  const cwd = useWorkspaceStore((s) => (fileOp || isCodeRefactor || isCodePathTool) ? s.cwd : undefined);
+  const refactorPath =
+    codeRefactorFileCount === 1
+      ? (codeRefactorFiles[0].recordedPath ?? codeRefactorFiles[0].path)
+      : undefined;
   const rawPath = fileOp
     ? extractToolFilePath(argumentsObj, details)
-    : typeof argumentsObj?.path === "string" ? argumentsObj.path : undefined;
-  const pathArg = fileOp && rawPath ? toRelativeDisplayPath(rawPath, cwd) : rawPath;
+    : isCodeRefactor
+      ? (codeRefactorFileCount > 1
+          ? undefined
+          : typeof argumentsObj?.path === "string" ? argumentsObj.path : refactorPath)
+      : typeof argumentsObj?.path === "string" ? argumentsObj.path : undefined;
+  const pathArg = (fileOp || isCodeRefactor || isCodePathTool) && rawPath ? toRelativeDisplayPath(rawPath, cwd) : rawPath;
   const cmdArg = typeof argumentsObj?.command === "string" ? argumentsObj.command : undefined;
   const bashTitle = toolName === "bash" ? bashCommandTitle(argumentsObj) : undefined;
   const bashJobArg =
@@ -300,6 +334,16 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
           return t("tool.running.write");
         case "edit":
           return t("tool.running.edit");
+        case "code_refactor":
+          return t("tool.running.codeRefactor");
+        case "code_advisor":
+          return t("tool.running.codeAdvisor");
+        case "code_graph":
+          return t("tool.running.codeGraph");
+        case "code_debug":
+          return t("tool.running.codeDebug");
+        case "team_coordination":
+          return t("tool.running.teamCoordination");
         case "grep":
           return t("tool.running.grep");
         case "find":
@@ -360,6 +404,16 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
           return t("tool.verb.write");
         case "edit":
           return t("tool.verb.edit");
+        case "code_refactor":
+          return isCodeRefactorWrite(details) ? t("tool.verb.codeRefactor") : t("tool.codeRefactor");
+        case "code_advisor":
+          return t("tool.verb.codeAdvisor");
+        case "code_graph":
+          return t("tool.verb.codeGraph");
+        case "code_debug":
+          return t("tool.verb.codeDebug");
+        case "team_coordination":
+          return t("tool.verb.teamCoordination");
         case "grep":
           return t("tool.verb.grep");
         case "find":
@@ -412,6 +466,11 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
           return t("tool.verb.other", { name: formatCompactToolName(toolName) });
       }
     }
+    if (toolName === "code_refactor") return t("tool.codeRefactor");
+    if (toolName === "code_advisor") return t("tool.codeAdvisor");
+    if (toolName === "code_graph") return t("tool.codeGraph");
+    if (toolName === "code_debug") return t("tool.codeDebug");
+    if (toolName === "team_coordination") return t("tool.teamCoordination");
     return toolName === "read"
       ? t("tool.read")
       : toolName === "write"
@@ -470,6 +529,16 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
     if (isComputerToolName(toolName)) {
       const action = computerToolAction(toolName, argumentsObj, t);
       return details?.windowLabel ? `${action} · ${details.windowLabel}` : action;
+    }
+    if (toolName === "code_advisor") {
+      return typeof argumentsObj?.question === "string" ? argumentsObj.question : "...";
+    }
+    if (toolName === "team_coordination") {
+      const taskId = typeof argumentsObj?.task_id === "string" ? argumentsObj.task_id.trim() : "";
+      return taskId || (isRunning ? "..." : "");
+    }
+    if (toolName === "code_refactor" && codeRefactorFileCount > 1) {
+      return t("tool.codeRefactorFiles", { count: codeRefactorFileCount });
     }
     if (toolName === "bash") return bashTitle || cmdArg || (bashJobArg ? `job:${bashJobArg}` : "...");
     if (toolName === "grep") {
@@ -558,6 +627,17 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
           ? argumentsObj.id
           : "tree";
     }
+    if (toolName === "code_graph" || toolName === "code_debug") {
+      const line = typeof argumentsObj?.line === "number" ? argumentsObj.line : undefined;
+      const column = toolName === "code_graph" && typeof argumentsObj?.column === "number"
+        ? argumentsObj.column
+        : undefined;
+      if (pathArg) {
+        if (line === undefined) return pathArg;
+        return column === undefined ? `${pathArg} (L${line})` : `${pathArg} (L${line}:${column})`;
+      }
+      if (line !== undefined) return column === undefined ? `L${line}` : `L${line}:${column}`;
+    }
     if (pathArg) {
       if (toolName === "read" && details?.shownLines) {
         // Legacy encodings (GB18030, UTF-16, ...) are decoded by the backend; surface which one.
@@ -575,7 +655,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
     const picked = pickCompactToolArg(argumentsObj);
     if (picked) return picked.length > 200 ? `${picked.slice(0, 200)}…` : picked;
     return previewToolArgsJson(argumentsObj, 200);
-  }, [toolName, argumentsObj, details, questionTitle, fileOp, pathArg, t]);
+  }, [toolName, argumentsObj, details, questionTitle, fileOp, pathArg, codeRefactorFileCount, isRunning, t]);
 
   // 长目录优先省略，保留末尾的文件名和行号信息。
   const pathSplit = pathArg && summaryText.startsWith(pathArg)
@@ -583,7 +663,12 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
     : 0;
 
   // 折叠或渲染差异时不拼接原始日志。结构化的桌面结果仍需解析完整内容。
-  const showDiff = (toolName === "edit" || toolName === "write") && Boolean(details?.hunks?.length);
+  const codeRefactorDiffs = isCodeRefactor
+    ? codeRefactorFiles.filter((file) => Boolean(file.hunks?.length || file.diff))
+    : [];
+  const showDiff =
+    ((toolName === "edit" || toolName === "write") && Boolean(details?.hunks?.length)) ||
+    (isCodeRefactor && codeRefactorDiffs.length > 0);
   const rawResultText = useMemo(() => {
     if (!expanded || isMergedFile || showDiff) return "";
     return liveOutput || previewOutput(resultContent, isComputer ? Infinity : MAX_RENDERED_OUTPUT_CHARS);
@@ -596,9 +681,11 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
     : rawResultText;
 
   const renderOutput = (raw: React.ReactNode) => isComputer && !isRunning ? (
-    <ComputerToolResult toolName={toolName} argumentsObj={argumentsObj} status={status} details={details} text={rawResultText} stopLabel={stopLabel}>
-      {raw}
-    </ComputerToolResult>
+    <React.Suspense fallback={<span role="status">{t("common.loading")}</span>}>
+      <ComputerToolResult toolName={toolName} argumentsObj={argumentsObj} status={status} details={details} text={rawResultText} stopLabel={stopLabel}>
+        {raw}
+      </ComputerToolResult>
+    </React.Suspense>
   ) : raw;
 
   const handleOpenInWorkbench = async (e: React.MouseEvent) => {
@@ -825,7 +912,9 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
               </div>
             ) : isTimelineTaskTool(toolName) && details?.timeline && !isError ? (
               <div className="p-2 bg-canvas">
-                <TaskReceiptCard receipt={details.timeline} onOpenTask={openTimelineTask} />
+                <React.Suspense fallback={<span role="status">{t("taskEvidence.loading")}</span>}>
+                  <TaskReceiptCard receipt={details.timeline} onOpenTask={openTimelineTask} />
+                </React.Suspense>
               </div>
             ) : toolName === "web_search" && details?.webSearch && !isError ? (
               <div className="divide-y-[0.5px] divide-bd-subtle bg-canvas text-[12px]">
@@ -906,6 +995,36 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
                           {fcOutput.length > MAX_RENDERED_OUTPUT_CHARS
                             ? `${fcOutput.slice(0, MAX_RENDERED_OUTPUT_CHARS)}\n…`
                             : fcOutput}
+                        </pre>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : isCodeRefactor && codeRefactorDiffs.length > 0 ? (
+              <div className="divide-y-[0.5px] divide-bd-strong">
+                {codeRefactorDiffs.map((file, idx) => {
+                  const rawFilePath = file.recordedPath ?? file.path;
+                  const displayPath = toRelativeDisplayPath(rawFilePath, cwd) || rawFilePath;
+                  return (
+                    <div key={`${rawFilePath}-${idx}`} className="text-[12px]">
+                      <div className="flex items-center justify-between gap-2 bg-surface px-3 py-1.5 font-mono text-[12px] text-tx-secondary">
+                        <span className="min-w-0 [overflow-wrap:anywhere]" title={displayPath}>
+                          {displayPath}
+                        </span>
+                        <span className="pragent-diff-stat font-medium">
+                          <span className="text-[var(--diff-add-ink)]">+{file.addedLines ?? 0}</span>
+                          <span className="text-[var(--diff-del-ink)]">−{file.removedLines ?? 0}</span>
+                        </span>
+                      </div>
+                      {file.hunks?.length ? (
+                        <DiffView hunks={file.hunks} />
+                      ) : file.diff ? (
+                        <pre
+                          tabIndex={0}
+                          className="pragent-tool-io max-h-80 overflow-auto whitespace-pre-wrap px-4 py-2.5 font-mono leading-relaxed text-tx-primary [overflow-wrap:anywhere]"
+                        >
+                          {file.diff}
                         </pre>
                       ) : null}
                     </div>

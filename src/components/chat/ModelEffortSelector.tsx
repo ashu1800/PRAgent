@@ -457,11 +457,11 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
           onAnimationComplete={(definition) => {
             if (definition === "exit" && !openRef.current) setPopoverMounted(false);
           }}
-          className={`pragent-model-popover @container absolute bottom-full left-0 z-40 mb-2 flex max-h-[min(72dvh,460px)] max-w-[100cqw] flex-col overflow-hidden rounded-2xl border border-bd-strong bg-elevated p-2 text-xs dsw-shadow-popover origin-bottom-left ${
-            hasMultipleProviders ? "w-[424px]" : "w-[396px]"
+          className={`pragent-model-popover absolute bottom-full left-0 z-40 mb-2 flex max-h-[72dvh] max-w-[100cqw] flex-col overflow-hidden p-1.5 text-xs dsw-shadow-popover origin-bottom-left ${
+            hasMultipleProviders ? "w-[344px]" : "w-[320px]"
           }${open ? "" : " pointer-events-none"}`}
         >
-          <div className="flex shrink-0 items-center justify-between gap-2 px-[10px] pt-1 pb-2">
+          <div className="flex shrink-0 items-center justify-between gap-2 px-2 pt-0.5 pb-1.5">
             <span className="pragent-model-heading text-[12px] font-semibold text-tx-secondary">
               {t("composer.modelHeading")}
             </span>
@@ -475,7 +475,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
           </div>
 
           {models.length === 0 ? (
-            <div className="px-2.5 py-8 text-center text-[12px] text-tx-secondary">
+            <div className="px-2 py-4 text-center text-[12px] text-tx-secondary">
               {t("composer.noModelsHint")}
             </div>
           ) : (
@@ -483,7 +483,6 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
               ref={listRef}
               role="menu"
               aria-label={t("composer.modelHeading")}
-              data-multi={hasMultipleProviders || undefined}
               className="pragent-model-list min-h-0 overflow-y-auto overscroll-contain"
             >
               {models.map((model) => {
@@ -510,27 +509,29 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                       title={model.name === model.id ? modelTitle : `${modelTitle}\n${model.name}`}
                       className="pragent-model-select min-w-0 cursor-pointer text-left"
                     >
-                      <ProviderIcon model={model} size={16} className="row-span-full justify-self-center" />
-                      <span className="pragent-model-name flex min-w-0 items-center gap-1.5 text-[13px] leading-[18px] text-tx-primary">
-                        <span className={`truncate ${isSelectedModel ? "font-semibold" : "font-medium"}`}>
-                          {model.name}
+                      <ProviderIcon model={model} size={16} className="justify-self-center" />
+                      <span className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 pr-3">
+                        <span className="pragent-model-name flex min-w-0 items-center gap-1 text-[13px] leading-[18px] text-tx-primary">
+                          <span className={`truncate ${isSelectedModel ? "font-semibold" : "font-medium"}`}>
+                            {model.name}
+                          </span>
+                          {isSelectedModel && (
+                            <m.span
+                              className="pragent-model-check inline-flex shrink-0"
+                              initial={motionEnabled ? { scale: 0.4, opacity: 0, rotate: -24 } : false}
+                              animate={{ scale: 1, opacity: 1, rotate: 0 }}
+                              transition={springs.precise}
+                            >
+                              <Check className="shrink-0" size={15} strokeWidth={2.4} aria-hidden="true" />
+                            </m.span>
+                          )}
                         </span>
-                        {isSelectedModel && (
-                          <m.span
-                            className="pragent-model-check inline-flex shrink-0"
-                            initial={motionEnabled ? { scale: 0.4, opacity: 0, rotate: -24 } : false}
-                            animate={{ scale: 1, opacity: 1, rotate: 0 }}
-                            transition={springs.precise}
-                          >
-                            <Check className="shrink-0" size={15} strokeWidth={2.4} aria-hidden="true" />
-                          </m.span>
+                        {hasMultipleProviders && (
+                          <span className="truncate text-[11.5px] leading-4 text-tx-secondary">{providerName}</span>
                         )}
                       </span>
-                      <span className="pragent-model-meta flex min-w-0 items-baseline gap-1 text-[11.5px] leading-4 text-tx-secondary">
-                        {hasMultipleProviders && <span className="truncate">{providerName}</span>}
-                        <span className="pragent-model-cap shrink-0 tabular-nums">
-                          {hasMultipleProviders && "· "}{contextLabel}
-                        </span>
+                      <span className="pragent-model-cap justify-self-end text-[11.5px] leading-4 text-tx-secondary tabular-nums">
+                        {contextLabel}
                       </span>
                       {result && <ModelFingerprintBadge result={result} disabled={busy} />}
                     </button>
@@ -553,7 +554,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
               data-effort-mode={effortMode ? "true" : undefined}
               data-dragging={dragIdx !== null || undefined}
               aria-keyshortcuts="Control+Shift+E"
-              className="pragent-effort-box mt-2 shrink-0 border px-[10px] py-2 transition-colors"
+              className="pragent-effort-box mt-1.5 shrink-0 px-2 pt-1.5 transition-colors"
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="pragent-effort-heading text-[12px] font-semibold text-tx-secondary">
@@ -583,7 +584,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                 }}
                 onPointerCancel={cancelPointerDrag}
                 onLostPointerCapture={cancelPointerDrag}
-                className="relative mt-1 h-[44px] touch-pan-y select-none"
+                className="relative h-[40px] touch-pan-y select-none"
               >
                 <m.div
                   ref={railRef}
@@ -591,7 +592,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                   animate={{ "--effort-snap-center": center }}
                   transition={motionEnabled ? springs.precise : { duration: 0 }}
                   onAnimationComplete={() => setReleaseSnap(null)}
-                  className="pragent-effort-rail pointer-events-none absolute top-[14px] -translate-y-1/2"
+                  className="pragent-effort-rail pointer-events-none absolute top-[12px] -translate-y-1/2"
                   style={{ insetInline: `${50 / thinkingOptions.length}%` }}
                 >
                   <div className="pragent-effort-rail-fill h-full" style={{ width: isOff ? "0px" : thumbCenter }} />
@@ -635,7 +636,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                         // 鼠标和触摸统一由轨道的 pointerup 提交，按钮只处理键盘激活。
                         if (event.detail === 0) commitThinkingIndex(idx);
                       }}
-                      className="pragent-effort-option @container flex min-w-0 flex-1 cursor-pointer items-center justify-center rounded-md pt-[26px] text-[11px] leading-4 focus-visible:outline-2 focus-visible:outline-accent"
+                      className="pragent-effort-option @container flex min-w-0 flex-1 cursor-pointer items-center justify-center rounded-md pt-[22px] text-[11px] leading-4 focus-visible:outline-2 focus-visible:outline-accent"
                     >
                       {option.value === "medium" ? <span>Med<span className="@max-[44px]:hidden">ium</span></span> : option.label}
                     </button>

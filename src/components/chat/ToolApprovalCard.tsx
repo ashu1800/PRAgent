@@ -4,6 +4,7 @@ import { useSessionStore } from "@/stores/useSessionStore";
 import { useI18n } from "@/lib/i18n";
 import { taskReminderKey } from "@/lib/taskReminders";
 import { computerApprovalIssue, computerToolAction, findComputerScreenshot, isComputerPointTool, isComputerToolName, type ComputerScreenshot } from "@/lib/computerTool";
+import { readEditLineOps } from "@/lib/liveFileStats";
 import type { PendingToolApproval } from "@/stores/sessionRunState";
 import { ComputerApprovalPreview } from "./ComputerApprovalPreview";
 
@@ -99,6 +100,41 @@ function ApprovalRequest({ approval, sessionId }: { approval: PendingToolApprova
 
     if (isFileEdit) {
       const filePath = String(args.path);
+      const clip = (s: string) => (s.length > 8_000 ? `${s.slice(0, 8_000)}\n…` : s);
+      const lineEdits = approval.toolName === "edit" ? readEditLineOps(args) : [];
+      if (lineEdits.length > 0) {
+        const lineLabel = (line: number) => t("approval.edit.line", { line });
+        const rangeLabel = (start: number, end: number) =>
+          start === end ? lineLabel(start) : t("approval.edit.lines", { start, end });
+        return (
+          <div className="space-y-2">
+            <div className="flex items-center gap-1.5 font-mono text-[11px] text-tx-primary">
+              <FileCode2 className="h-3.5 w-3.5 shrink-0 text-accent" />
+              <span className="truncate">{filePath}</span>
+            </div>
+            <div className="space-y-1.5">
+              {lineEdits.map((edit, index) => {
+                const lines =
+                  edit.op === "before" || edit.op === "after"
+                    ? lineLabel(edit.start)
+                    : rangeLabel(edit.start, edit.end);
+                return (
+                  <div key={`${index}:${edit.op}:${edit.start}`} className="space-y-1">
+                    <div className={`font-mono text-[11px] ${edit.op === "delete" ? "text-danger" : "text-tx-secondary"}`}>
+                      {t(`approval.edit.${edit.op}`, { lines })}
+                    </div>
+                    {edit.content && (
+                      <pre className="whitespace-pre-wrap break-words rounded-xl border-[0.5px] border-success/25 bg-diff-add-bg px-3 py-2 font-mono text-[11px] leading-relaxed text-diff-add-text">
+                        {clip(edit.content)}
+                      </pre>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      }
       const oldText = typeof args.oldText === "string" ? args.oldText : "";
       const newText =
         typeof args.newText === "string"
@@ -106,7 +142,6 @@ function ApprovalRequest({ approval, sessionId }: { approval: PendingToolApprova
           : typeof args.content === "string"
             ? args.content
             : "";
-      const clip = (s: string) => (s.length > 8_000 ? `${s.slice(0, 8_000)}\n…` : s);
       return (
         <div className="space-y-2">
           <div className="flex items-center gap-1.5 font-mono text-[11px] text-tx-primary">

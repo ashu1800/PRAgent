@@ -1,5 +1,9 @@
 pub mod bash;
+pub(crate) mod code_debug;
+pub(crate) mod code_graph;
 mod code_navigate;
+pub(crate) mod code_refactor;
+pub(crate) mod code_structure;
 pub mod edit;
 pub mod find;
 pub mod grep;
@@ -26,6 +30,7 @@ use crate::error::{AppError, AppResult};
 use crate::llm::{ToolDefinition, ToolResultContentPart};
 use crate::subagent::WAIT_AGENT_DEFAULT_TIMEOUT_MS;
 pub use crate::workspace::format_display_path;
+pub(crate) use code_navigate::attach_diagnostics;
 
 pub const MAX_TOOL_LINES: usize = 2000;
 pub const MAX_TOOL_BYTES: usize = 50 * 1024; // 50 KB
@@ -112,6 +117,7 @@ pub struct ToolContext {
     /// override for workspace RPC, not a user-facing permission mode.
     pub strict_workspace_reads: bool,
     pub file_rewind: Option<crate::session::file_rewind::FileRewindRecorder>,
+    pub edit_snapshots: Option<edit::snapshot::Store>,
     pub jobs: Option<jobs::JobContext>,
     pub web_search: Option<web::WebSearchRuntimeConfig>,
     /// 点击、拖放或滚动绑定的截图，两种权限模式都从宿主获取，不能从模型参数读取。
@@ -175,6 +181,16 @@ pub fn computer_approval_window_label(tool_name: &str, args: &serde_json::Value)
         None
     }
 }
+
+// 只供显式选择与权限检查，不能混入默认工具列表。
+pub(crate) const OPTIONAL_CODE_TOOLS: [&str; 6] = [
+    code_structure::NAME,
+    code_refactor::NAME,
+    "code_advisor",
+    code_graph::NAME,
+    code_debug::NAME,
+    "team_coordination",
+];
 
 pub const ALL_BUILTIN_TOOL_NAMES: &[&str] = &[
     "read",
@@ -1312,6 +1328,9 @@ fn commit_file(
         return Err(AppError::Aborted);
     }
     crate::config::write_file_atomic(path, after.as_bytes())?;
+    if let Some(store) = &ctx.edit_snapshots {
+        store.invalidate(path);
+    }
     Ok(ctx
         .file_rewind
         .as_ref()

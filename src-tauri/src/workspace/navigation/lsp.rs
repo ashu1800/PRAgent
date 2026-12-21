@@ -1,3 +1,5 @@
+pub(super) mod typescript;
+
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,7 +22,23 @@ use crate::tools::bash::sanitize_child_env;
 const MAX_HEADER: usize = 4096;
 const MAX_MESSAGE: usize = 2 * 1024 * 1024;
 const MAX_MESSAGES: usize = 2048;
-const RUST_SETTINGS: &str = r#"{"cargo":{"buildScripts":{"enable":false},"extraArgs":["--offline"],"extraEnv":{"CARGO_NET_OFFLINE":"true"}},"procMacro":{"enable":false},"checkOnSave":false,"cachePriming":{"enable":false},"diagnostics":{"enable":false},"numThreads":4}"#;
+fn rust_settings(diagnostics: bool) -> Value {
+    json!({
+        "cargo": {
+            "buildScripts": {"enable":false},
+            "extraArgs":["--offline"],
+            // 离线查询仍可能改写 Cargo.lock；元数据查询不得生成或更新锁文件。
+            "metadataExtraArgs":["--locked"],
+            "extraEnv":{"CARGO_NET_OFFLINE":"true"}
+        },
+        "procMacro":{"enable":false},
+        "checkOnSave":false,
+        "cachePriming":{"enable":false},
+        "diagnostics":{"enable":diagnostics},
+        "numThreads":4
+    })
+}
+
 const QUERY_TIMEOUT: Duration = Duration::from_secs(20);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 const TRUST_INTERVAL: Duration = Duration::from_millis(400);
@@ -55,6 +73,13 @@ struct Binding {
     cwd: PathBuf,
     trust: ProjectTrust,
     language: Language,
+    diagnostics: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Operation<'a> {
+    Query(Mode),
+    Rename(&'a str),
 }
 
 struct Server {
@@ -259,14 +284,16 @@ impl Server {
         let root_uri = file_uri(project)?;
         let language = binding.language;
         let settings = match language {
-            Language::Rust => {
-                serde_json::from_str(RUST_SETTINGS).map_err(|_| NavigationResult::Unavailable)?
-            }
-            Language::Go | Language::Python => json!({}),
+            Language::Rust => rust_settings(binding.diagnostics),
+            _ => json!({}),
         };
         let changed = Arc::new(AtomicBool::new(false));
         let watch = watch_changes(project, Arc::clone(&changed));
-        let mut command = Command::new(&binding.program);
+        let mut command = if language == Language::TypeScript {
+            typescript::command(project, &binding.program)?
+        } else {
+            Command::new(&binding.program)
+        };
         sanitize_child_env(&mut command);
         command
             .current_dir(project)
@@ -289,6 +316,7 @@ impl Server {
             Language::Python => {
                 command.arg("--stdio");
             }
+            Language::TypeScript => {}
         }
         #[cfg(windows)]
         command.creation_flags(0x08000000);
@@ -319,26 +347,36 @@ impl Server {
             language,
             next_id: 2,
         };
-        connection.send(json!({"jsonrpc":"2.0", "id":1, "method":"initialize", "params":{
+        if language != Language::TypeScript {
+            let mut capabilities = json!({"definition":{"linkSupport":true}});
+            if language == Language::Rust {
+                capabilities["hover"] = json!({"contentFormat":["plaintext"]});
+                capabilities["documentSymbol"] = json!({"hierarchicalDocumentSymbolSupport":true});
+                if binding.diagnostics {
+                    capabilities["diagnostic"] = json!({});
+                }
+            }
+            connection.send(json!({"jsonrpc":"2.0", "id":1, "method":"initialize", "params":{
             "processId":std::process::id(), "rootUri":root_uri.as_str(),
             "workspaceFolders":[{"uri":root_uri.as_str(),"name":project.file_name().and_then(|name| name.to_str()).unwrap_or("workspace")}],
             "capabilities":{
                 "experimental":{"serverStatusNotification":language == Language::Rust}, "general":{"positionEncodings":["utf-16"]},
                 "workspace":{"configuration":true}, "window":{"workDoneProgress":true},
-                "textDocument":{"definition":{"linkSupport":true}}
+                "textDocument":capabilities
             }, "initializationOptions":connection.settings
         }})).await?;
-        let initialized = connection.reply(1).await?;
-        if initialized
-            .pointer("/capabilities/positionEncoding")
-            .and_then(Value::as_str)
-            .is_some_and(|encoding| encoding != "utf-16")
-        {
-            return Err(NavigationResult::Unavailable);
+            let initialized = connection.reply(1).await?;
+            if initialized
+                .pointer("/capabilities/positionEncoding")
+                .and_then(Value::as_str)
+                .is_some_and(|encoding| encoding != "utf-16")
+            {
+                return Err(NavigationResult::Unavailable);
+            }
+            connection
+                .send(json!({"jsonrpc":"2.0", "method":"initialized", "params":{}}))
+                .await?;
         }
-        connection
-            .send(json!({"jsonrpc":"2.0", "method":"initialized", "params":{}}))
-            .await?;
         Ok(Self {
             #[cfg(unix)]
             _group: group,
@@ -353,9 +391,16 @@ impl Server {
         })
     }
 
-    async fn request(&mut self, source: &Source, mode: Mode) -> Result<Value, NavigationResult> {
+    async fn request(
+        &mut self,
+        source: &Source,
+        operation: Operation<'_>,
+    ) -> Result<Value, NavigationResult> {
         let connection = &mut self.connection;
         connection.messages = 0;
+        if source.language == Language::TypeScript {
+            return connection.typescript_request(source, operation).await;
+        }
         let file_url = file_uri(&source.file)?;
         connection
             .send(
@@ -367,15 +412,36 @@ impl Server {
         while !connection.ready {
             connection.next().await?;
         }
-        let method = if mode == Mode::Definition {
-            "textDocument/definition"
-        } else {
-            "textDocument/references"
+        let (method, params) = match operation {
+            Operation::Query(mode) => {
+                let method = match mode {
+                    Mode::Definition => "textDocument/definition",
+                    Mode::References => "textDocument/references",
+                    Mode::TypeDefinition => "textDocument/typeDefinition",
+                    Mode::Hover => "textDocument/hover",
+                    Mode::Symbols => "textDocument/documentSymbol",
+                    Mode::Diagnostics => "textDocument/diagnostic",
+                    Mode::Text => unreachable!(),
+                };
+                let mut params = json!({"textDocument":{"uri":file_url.as_str()}});
+                if !matches!(mode, Mode::Symbols | Mode::Diagnostics) {
+                    params["position"] =
+                        json!({"line":source.position.line,"character":source.position.character});
+                }
+                if mode == Mode::References {
+                    params["context"] = json!({"includeDeclaration":false});
+                }
+                (method, params)
+            }
+            Operation::Rename(new_name) => (
+                "textDocument/rename",
+                json!({
+                    "textDocument":{"uri":file_url.as_str()},
+                    "position":{"line":source.position.line,"character":source.position.character},
+                    "newName":new_name
+                }),
+            ),
         };
-        let mut params = json!({"textDocument":{"uri":file_url.as_str()}, "position":{"line":source.position.line,"character":source.position.character}});
-        if mode == Mode::References {
-            params["context"] = json!({"includeDeclaration":false});
-        }
         let id = connection.next_id;
         connection.next_id += 1;
         connection
@@ -427,21 +493,26 @@ async fn evict_when_invalid(marker: Arc<AtomicBool>, paths: PiPaths) {
     }
 }
 
-pub(super) async fn query(
+async fn execute(
     program: &Path,
     paths: &PiPaths,
     cwd: &Path,
     trust: &ProjectTrust,
     source: &Source,
-    mode: Mode,
+    operation: Operation<'_>,
 ) -> Result<Value, NavigationResult> {
     let mut slot = SERVER_SLOT.lock().await;
+    let diagnostics = match operation {
+        Operation::Query(mode) => source.language == Language::Rust && mode == Mode::Diagnostics,
+        Operation::Rename(_) => false,
+    };
     let binding = Binding {
         program: program.to_path_buf(),
         agent_dir: paths.agent_dir.clone(),
         cwd: source.root.clone(),
         trust: trust.clone(),
         language: source.language,
+        diagnostics,
     };
     let mut cached = slot.take().filter(|server| server.binding == binding);
     if !cached.as_mut().is_some_and(Server::reusable) {
@@ -458,7 +529,7 @@ pub(super) async fn query(
             Some(server) => server,
             None => Server::start(binding).await?,
         };
-        let result = server.request(source, mode).await?;
+        let result = server.request(source, operation).await?;
         if existing && server.changed.load(Ordering::Acquire) {
             return Err(NavigationResult::Stale);
         }
@@ -483,6 +554,36 @@ pub(super) async fn query(
     Ok(result)
 }
 
+pub(super) async fn query(
+    program: &Path,
+    paths: &PiPaths,
+    cwd: &Path,
+    trust: &ProjectTrust,
+    source: &Source,
+    mode: Mode,
+) -> Result<Value, NavigationResult> {
+    execute(program, paths, cwd, trust, source, Operation::Query(mode)).await
+}
+
+pub(super) async fn rename(
+    program: &Path,
+    paths: &PiPaths,
+    cwd: &Path,
+    trust: &ProjectTrust,
+    source: &Source,
+    new_name: &str,
+) -> Result<Value, NavigationResult> {
+    execute(
+        program,
+        paths,
+        cwd,
+        trust,
+        source,
+        Operation::Rename(new_name),
+    )
+    .await
+}
+
 pub(super) async fn shutdown() {
     STOP.cancel();
     SERVER_SLOT.lock().await.take();
@@ -491,6 +592,20 @@ pub(super) async fn shutdown() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enabling_rust_diagnostics_keeps_cargo_offline_and_builds_disabled() {
+        for enable in [false, true] {
+            let options = rust_settings(enable);
+            assert_eq!(options["diagnostics"]["enable"], enable);
+            assert_eq!(options["cargo"]["extraArgs"], json!(["--offline"]));
+            assert_eq!(options["cargo"]["metadataExtraArgs"], json!(["--locked"]));
+            assert_eq!(options["cargo"]["extraEnv"]["CARGO_NET_OFFLINE"], "true");
+            assert_eq!(options["checkOnSave"], false);
+            assert_eq!(options["procMacro"]["enable"], false);
+            assert_eq!(options["cargo"]["buildScripts"]["enable"], false);
+        }
+    }
 
     #[tokio::test]
     async fn frame_reads_utf8_body_by_byte_length_and_rejects_invalid_headers() {

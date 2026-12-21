@@ -55,6 +55,41 @@ PRAgent 通过 Model Context Protocol（MCP）连接外部工具和资源。先�
 
 `mcp_search` 可按名称、说明或服务器 ID 搜索。每次最多加载 5 个工具，一次运行中最多同时保留 12 个按需工具。命中后，完整参数定义从下一次模型请求开始生效，运行结束后重置。搜索不会执行工具或授予权限。
 
+### 编程 MCP 按需提示（codingMcpHints）
+
+在「软件设置 → Agent」开启「编程 MCP 按需提示」，或在全局 `settings.json` 手动设置 `"codingMcpHints": true`。仅在本地受信项目的完全权限主会话、非计划和非桌面控制模式中生效。默认关闭，项目设置不能开启，关闭时 `mcp_search` 的描述和所有查询行为保持原样。
+
+开启后，`mcp_search` 仅在**当前配置下确实存在可用标准工具**时，才在描述末尾追加中文短提示：对应全局服务器 ID 必须精确为 `playwright` 或 `context7`，工具未被禁用、当前可见且为 `deferred`，并非项目 MCP 工具，原始工具名精确命中下表（相似名称、`hidden`、`direct` 和已失效工具都不会计入）。提示只会列出实际有候选的准确别名 `@playwright` / `@context7`，并提醒文档查询走远程服务、勿发送密钥或隐私内容。
+
+| 精确别名 | 全局服务器 ID | 仅按顺序加载的标准原始工具名 |
+| --- | --- | --- |
+| `@playwright` | `playwright` | `browser_navigate`、`browser_snapshot`、`browser_click`、`browser_type`、`browser_take_screenshot` |
+| `@context7` | `context7` | `resolve-library-id`、`query-docs`、`get-library-docs` |
+
+- 查询去除首尾空白并忽略大小写后必须**精确等于** `@playwright` 或 `@context7`；多写文字或其它别名不会触发分组加载，仍走普通搜索。
+- 分组查询只激活对应组的上述标准工具（最多 5 个），沿用一次运行最多同时保留 12 个按需工具的上限和请求隔离规则：从下一次模型请求开始可见，不执行工具、不授予审批、不绕过项目 MCP 或计划/只读模式的既有权限限制。
+- 普通查询（包括服务器 ID、工具名和空查询）行为不变；未开启 `codingMcpHints` 时 `@playwright`、`@context7` 也不会被特殊处理。
+
+**手动配置与离线边界。** 此开关只改变本地 `mcp_search` 的提示和按需加载，不会自动安装、下载、认证、连接或启动任何服务。使用前请自行核对来源并按现有[全局配置](#添加全局服务器)格式把服务加入全局 `mcp.json`，确保 ID 精确为 `playwright` 或 `context7`、工具为 `deferred` 且服务器已启用，例如：
+
+```json
+{
+  "mcpServers": {
+    "playwright": {
+      "command": "<你已自行安装的 Playwright MCP 启动命令>",
+      "args": ["<参数>"],
+      "defaultToolExposure": "deferred"
+    },
+    "context7": {
+      "url": "https://<你信任的 Context7 MCP 端点>/mcp",
+      "defaultToolExposure": "deferred"
+    }
+  }
+}
+```
+
+首次使用前需自行安装、部署和认证。已启用的服务器仍按常规 MCP 流程启动或连接，与是否使用快捷分组无关。启用后也不代表无网络风险：本地 stdio 服务可能启动外部程序，HTTP 端点、Context7 文档查询和浏览器工具都可能访问网络或外部服务，请勿向它们发送密钥、令牌或敏感隐私内容，并继续遵循原有审批和服务器权限。
+
 ### 权限
 
 普通本地会话使用完全权限，可以直接调用全局 MCP 工具。每次调用项目 MCP 工具仍需单独批准。

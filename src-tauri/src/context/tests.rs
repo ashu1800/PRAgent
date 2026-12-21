@@ -115,6 +115,137 @@ async fn bypasses_errors_small_results_mixed_media_commands_and_explicit_pages()
 }
 
 #[tokio::test]
+async fn snapshot_edit_requires_complete_lines_in_the_projected_request() {
+    use crate::tools::{
+        edit::{snapshot, EditTool},
+        read::ReadTool,
+        AgentTool, ToolContext,
+    };
+    use tokio_util::sync::CancellationToken;
+
+    let mut f = Fixture::new();
+    let policy = SmartContextSettings {
+        read: Some(true),
+        mode: SmartContextMode::Economy,
+        ..Default::default()
+    };
+    let store = snapshot::Store::default();
+    let mut ctx = ToolContext {
+        cwd: f.root.clone(),
+        edit_snapshots: Some(store.for_call("page")),
+        ..Default::default()
+    };
+    let path = f.root.join("data.json");
+    let before = "one two three four\n".repeat(1000);
+    std::fs::write(&path, &before).unwrap();
+    let args = json!({"path":"data.json"});
+    let mut out = ReadTool
+        .execute(args.clone(), &ctx, CancellationToken::new())
+        .await
+        .unwrap();
+    let ToolResultContentPart::Text { text } = &out.content[0] else {
+        panic!()
+    };
+    let revision = text
+        .lines()
+        .next()
+        .unwrap()
+        .strip_prefix("[revision=")
+        .unwrap()
+        .strip_suffix(']')
+        .unwrap()
+        .to_string();
+    let edit = |n| json!({"path":"data.json", "revision":revision, "edits":[{"op":"replace","start":n,"end":n,"content":"changed"}]});
+    assert!(
+        EditTool
+            .execute(edit(1), &ctx, CancellationToken::new())
+            .await
+            .unwrap()
+            .is_error
+    );
+    f.prepare(policy)
+        .await
+        .capture("read", &args, &out)
+        .await
+        .unwrap()
+        .attach(&mut out);
+    f.append(AgentMessage::Assistant {
+        content: vec![AssistantContentPart::ToolCall {
+            id: "page".into(),
+            name: "read".into(),
+            arguments: args,
+        }],
+        api: ApiProtocol::OpenaiCompletions,
+        provider: "p".into(),
+        model: "m".into(),
+        usage: None,
+        stop_reason: None,
+        error_message: None,
+        timestamp: 1,
+    });
+    f.append(AgentMessage::ToolResult {
+        tool_call_id: "page".into(),
+        tool_name: "read".into(),
+        content: out.content,
+        details: out.details,
+        is_error: false,
+        timestamp: 2,
+    });
+    let mut built = f.mgr.build_llm_context(&PiSettings::default());
+    f.prepare(policy).await.project(&mut built);
+    store.observe(&built.llm_messages);
+    let refused = EditTool
+        .execute(edit(500), &ctx, CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(
+        refused.is_error
+            && matches!(&refused.content[0],ToolResultContentPart::Text{text} if text.contains("not visible"))
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+
+    ctx.edit_snapshots = Some(store.for_call("more"));
+    let more = ReadTool
+        .execute(
+            json!({"path":"data.json","offset":500,"limit":1}),
+            &ctx,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    built.llm_messages.push(AgentMessage::ToolResult {
+        tool_call_id: "more".into(),
+        tool_name: "read".into(),
+        content: more.content,
+        details: more.details,
+        is_error: false,
+        timestamp: 3,
+    });
+    store.observe(&built.llm_messages);
+    let mut batch = edit(500);
+    batch["edits"]
+        .as_array_mut()
+        .unwrap()
+        .push(edit(1)["edits"][0].clone());
+    let result = EditTool
+        .execute(batch, &ctx, CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(!result.is_error, "{:?}", result.content);
+    let after = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(after.lines().filter(|s| *s == "changed").count(), 2);
+    std::fs::write(&path, &before).unwrap();
+    store.observe(&built.llm_messages);
+    assert!(
+        EditTool
+            .execute(edit(1), &ctx, CancellationToken::new())
+            .await
+            .unwrap()
+            .is_error
+    );
+}
+
+#[tokio::test]
 async fn snapshot_survives_reload_and_compaction_but_not_branch_switch_or_cache_clear() {
     let mut f = Fixture::new();
     let policy = SmartContextSettings::default();

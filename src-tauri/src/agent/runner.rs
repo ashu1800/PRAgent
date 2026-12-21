@@ -79,8 +79,11 @@ use crate::tools::{
     MAX_TOOL_BYTES,
 };
 
+mod advisor;
+mod coordination;
 mod instant;
 mod progress;
+mod verification;
 use progress::Progress;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -402,6 +405,48 @@ impl AgentRunOptions {
             .unwrap_or("full")
             .trim()
             .to_ascii_lowercase()
+    }
+
+    fn allows_code_tool(
+        &self,
+        name: &str,
+        settings: &PiSettings,
+        plan_mode: bool,
+        desktop_mode: bool,
+    ) -> bool {
+        let enabled = match name {
+            crate::tools::code_structure::NAME => settings.code_structure,
+            crate::tools::code_refactor::NAME => settings.code_refactor,
+            "code_advisor" => settings.code_advisor,
+            crate::tools::code_graph::NAME => settings.code_graph,
+            crate::tools::code_debug::NAME => settings.code_debug,
+            "team_coordination" => settings.team_coordination,
+            _ => None,
+        };
+        enabled == Some(true)
+            && (name == crate::tools::code_structure::NAME || self.subagent_meta.is_none())
+            && !self.workspace_read_only
+            && !plan_mode
+            && !desktop_mode
+            && self.permission_mode() == "full"
+            && self
+                .tools_override
+                .as_ref()
+                .or(settings.default_tools.as_ref())
+                .is_none_or(|names| names.iter().any(|n| n.trim().eq_ignore_ascii_case(name)))
+    }
+
+    fn allows_post_edit_diagnostics(
+        &self,
+        setting: Option<bool>,
+        plan_mode: bool,
+        tools: &[crate::llm::ToolDefinition],
+    ) -> bool {
+        setting == Some(true)
+            && !self.workspace_read_only
+            && !plan_mode
+            && self.permission_mode() == "full"
+            && tools.iter().any(|tool| tool.name == "code_navigate")
     }
 
     pub fn api_key_override_for_provider(&self, provider: &str) -> Option<String> {
@@ -1455,6 +1500,10 @@ async fn run_loop(
         }
     }
     let _report_guard = AbortOnDrop(report_cancel.clone(), report_task);
+    let mut snapshots = None;
+    let mut refactor_tool = None;
+    let mut verification = None;
+    let mut advisor = advisor::Advisor::default();
 
     loop {
         if handle.cancel.is_cancelled() {
@@ -1552,10 +1601,44 @@ async fn run_loop(
                 (compaction_model, compaction_api_key, compaction_provider)
             });
 
-        let raw_tool_selection = options
+        let code_tool_allowed = |name| {
+            project_trust
+                .as_ref()
+                .and_then(ProjectTrust::trusted_root)
+                .is_some()
+                && options.allows_code_tool(name, &settings, context_build.plan_mode, desktop_mode)
+        };
+        let sub_cfg = settings.subagent.clone().unwrap_or_default();
+        let subagent_enabled = sub_cfg.is_enabled();
+        let optional_tools = crate::tools::OPTIONAL_CODE_TOOLS.map(|name| {
+            let allowed = code_tool_allowed(name)
+                && (name != "team_coordination"
+                    || (subagent_enabled && context_build.team_state.is_enabled()));
+            (name, allowed)
+        });
+        let mut raw_tool_selection = options
             .tools_override
             .clone()
             .or_else(|| settings.default_tools.clone());
+        // 只在实际授权的轮次把可选工具加入提示词，不能因关闭网页搜索而改变范围。
+        if let Some(names) = &mut raw_tool_selection {
+            names.retain(|name| {
+                !optional_tools
+                    .iter()
+                    .any(|(tool, enabled)| !enabled && name.trim().eq_ignore_ascii_case(tool))
+            });
+        } else if optional_tools.iter().any(|(_, enabled)| *enabled) {
+            let mut names: Vec<_> = crate::tools::ALL_BUILTIN_TOOL_NAMES
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect();
+            names.extend(
+                optional_tools
+                    .iter()
+                    .filter_map(|(name, enabled)| enabled.then_some((*name).to_owned())),
+            );
+            raw_tool_selection = Some(names);
+        }
         let workspace_read_only = options.workspace_read_only;
         let web_search_enabled =
             !workspace_read_only && settings.web_search.as_ref().is_none_or(|w| w.is_enabled());
@@ -1591,7 +1674,7 @@ async fn run_loop(
             settings.web_search.as_ref(),
             auth_for_web_search,
         );
-        let tools_impl = if desktop_mode {
+        let mut tools_impl = if desktop_mode {
             Vec::new()
         } else {
             tools_for_selection_with_paths(effective_tool_selection.as_deref(), paths.clone())
@@ -1605,6 +1688,15 @@ async fn run_loop(
         let read_only = workspace_read_only
             || matches!(perm_mode.as_str(), "readonly" | "read_only" | "read-only");
         let allow_outside_workspace = perm_mode == "full";
+        let local_coding = allow_special_tools
+            && perm_mode == "full"
+            && !context_build.plan_mode
+            && options.subagent_meta.is_none()
+            && project_trust
+                .as_ref()
+                .and_then(ProjectTrust::trusted_root)
+                .is_some();
+        let coding_mcp_hints = local_coding && settings.coding_mcp_hints == Some(true);
         let mcp_catalog = if let Some(manager) =
             mcp_manager.filter(|_| allow_special_tools && !context_build.plan_mode && !read_only)
         {
@@ -1633,8 +1725,6 @@ async fn run_loop(
         } else {
             Default::default()
         };
-        let sub_cfg = settings.subagent.clone().unwrap_or_default();
-        let subagent_enabled = sub_cfg.is_enabled();
         let team_default_enabled = subagent_enabled && sub_cfg.is_team_enabled();
         let team_enabled = if !allow_special_tools || !subagent_enabled {
             false
@@ -1680,9 +1770,83 @@ async fn run_loop(
                 can_delegate_subagent,
             )
         };
+        if !optional_tools.contains(&(crate::tools::code_refactor::NAME, true)) {
+            refactor_tool = None;
+        }
+        // 仅把本轮已授权工具放进定义和执行表；审查与协调需要当前模型或会话，由 Runner 分派。
+        for (name, allowed) in optional_tools {
+            if !allowed {
+                continue;
+            }
+            let Some(trust) = project_trust.as_ref() else {
+                continue;
+            };
+            let Some(project) = trust.trusted_root() else {
+                continue;
+            };
+            let tool: Box<dyn crate::tools::AgentTool> = match name {
+                crate::tools::code_structure::NAME => {
+                    Box::new(crate::tools::code_structure::CodeStructureTool {
+                        project: project.to_owned(),
+                        index_dir: (persist_session && settings.code_structure_index == Some(true))
+                            .then(|| paths.agent_dir.join("code-structure")),
+                    })
+                }
+                crate::tools::code_refactor::NAME => {
+                    let tool = refactor_tool.get_or_insert_with(|| {
+                        crate::tools::code_refactor::CodeRefactorTool::new(
+                            paths.clone(),
+                            trust.clone(),
+                        )
+                    });
+                    Box::new(tool.clone())
+                }
+                crate::tools::code_graph::NAME => {
+                    Box::new(crate::tools::code_graph::CodeGraphTool(paths.clone()))
+                }
+                crate::tools::code_debug::NAME => {
+                    Box::new(crate::tools::code_debug::CodeDebugTool(paths.clone()))
+                }
+                "code_advisor" => {
+                    turn_tools.push(advisor::definition());
+                    continue;
+                }
+                "team_coordination" => {
+                    turn_tools.push(coordination::definition());
+                    continue;
+                }
+                _ => unreachable!(),
+            };
+            turn_tools.push(tool.definition());
+            tools_impl.push(tool);
+        }
         if read_only || context_build.plan_mode {
             turn_tools.retain(|tool| tool.name != "code_navigate");
         }
+        if !read_only
+            && !context_build.plan_mode
+            && settings.snapshot_edits(&model.provider, &model.id)
+            && turn_tools.iter().any(|t| t.name == "read")
+            && turn_tools.iter().any(|t| t.name == "edit")
+        {
+            crate::tools::edit::snapshot::configure(&mut turn_tools);
+            snapshots.get_or_insert_with(crate::tools::edit::snapshot::Store::default);
+        } else {
+            snapshots = None;
+        }
+        verification::configure(
+            &mut verification,
+            context_build
+                .verification_turn
+                .as_deref()
+                .filter(|_| local_coding),
+            &mut turn_tools,
+        );
+        let diagnostics_after_edit = options.allows_post_edit_diagnostics(
+            settings.diagnostics_after_edit,
+            context_build.plan_mode,
+            &turn_tools,
+        );
         let context_settings = settings.smart_context.unwrap_or_default();
         // A scoped tool list must explicitly opt in to lookup. Do not create
         // sidecar files in ephemeral, remote, desktop or restricted sessions.
@@ -1998,16 +2162,22 @@ async fn run_loop(
             } else {
                 let global = mcp_manager.and_then(|manager| manager.load_configuration().ok());
                 let project = project_mcp.and_then(|manager| manager.load_configuration().ok());
-                mcp_discovery.advertised(&mcp_catalog, |tool| {
+                let current_route = |tool: &McpCatalogTool| {
                     let current = if tool.project { &project } else { &global };
                     current
                         .as_ref()
                         .is_some_and(|config| tool.current_exposure(config) == Some(tool.exposure))
-                })
+                };
+                let advertised = mcp_discovery.advertised(&mcp_catalog, current_route);
+                if advertised.0 {
+                    request_tools.push(discovery::search_definition(
+                        coding_mcp_hints,
+                        &mcp_catalog,
+                        current_route,
+                    ));
+                }
+                advertised
             };
-            if mcp_search {
-                request_tools.push(discovery::search_definition());
-            }
             for exposure in [McpToolExposure::Direct, McpToolExposure::Deferred] {
                 request_tools.extend(
                     advertised_mcp
@@ -2195,6 +2365,9 @@ async fn run_loop(
                 }
             }
 
+            if let Some(store) = &snapshots {
+                store.observe(&req_messages);
+            }
             let req = LlmRequest {
                 model: model.clone(),
                 api_key: api_key.clone(),
@@ -3028,6 +3201,7 @@ async fn run_loop(
                         output_tx: Some(out_tx),
                         allow_outside_workspace: allow_outside_workspace && !workspace_read_only,
                         strict_workspace_reads: workspace_read_only,
+                        edit_snapshots: snapshots.as_ref().map(|s| s.for_call(tc_id)),
                         file_rewind: file_rewind_dir
                             .as_ref()
                             .filter(|_| is_parallel_file_write_tool(tc_name))
@@ -3073,7 +3247,7 @@ async fn run_loop(
                 let mut completed_batch = Vec::with_capacity(batch_len);
                 let mut aborted_calls: Vec<(String, String, serde_json::Value)> = Vec::new();
                 for (offset, join_res) in results.into_iter().enumerate() {
-                    let (tc_id, tc_name, duration_ms, exec_res) = match join_res {
+                    let (tc_id, tc_name, mut duration_ms, exec_res) = match join_res {
                         Ok(tuple) => tuple,
                         Err(e) => {
                             let (orig_id, orig_name, _) = &tool_calls[tc_idx + offset];
@@ -3094,9 +3268,26 @@ async fn run_loop(
                         Err(e) => error_tool_output(format!("Tool execution failed: {e}")),
                     };
                     let args = &tool_calls[tc_idx + offset].2;
-                    let tool_out =
+                    let mut tool_out =
                         finalize_tool_output(smart_context.as_ref(), &tc_name, args, tool_out)
                             .await;
+                    if diagnostics_after_edit
+                        && is_parallel_file_write_tool(&tc_name)
+                        && !plan_mode_active(session_arc).await
+                    {
+                        let started = Instant::now();
+                        crate::tools::attach_diagnostics(
+                            &cwd,
+                            &paths,
+                            &mut tool_out,
+                            &handle.cancel,
+                        )
+                        .await;
+                        duration_ms += started.elapsed().as_millis() as u64;
+                    }
+                    if let Some(checks) = &mut verification {
+                        checks.observe(&tc_id, &tc_name, args, &mut tool_out);
+                    }
                     completed_batch.push((tc_id, tc_name, args, duration_ms, tool_out));
                 }
 
@@ -3190,9 +3381,15 @@ async fn run_loop(
                         context
                     }
                 }),
+                edit_snapshots: snapshots.as_ref().map(|s| s.for_call(tc_id)),
                 file_rewind: file_rewind_dir
                     .as_ref()
-                    .filter(|_| matches!(tc_name.as_str(), "write" | "edit"))
+                    .filter(|_| {
+                        matches!(
+                            tc_name.as_str(),
+                            "write" | "edit" | crate::tools::code_refactor::NAME
+                        )
+                    })
                     .map(
                         |directory| crate::session::file_rewind::FileRewindRecorder {
                             directory: directory.clone(),
@@ -3220,7 +3417,9 @@ async fn run_loop(
             let is_mutating_tool = matches!(
                 tc_name.as_str(),
                 "write" | "edit" | "bash" | "code_navigate"
-            ) || is_mcp_tool
+            ) || crate::tools::OPTIONAL_CODE_TOOLS
+                .contains(&tc_name.as_str())
+                || is_mcp_tool
                 || is_computer_tool;
 
             let malformed_json_err = tc_args
@@ -3275,6 +3474,7 @@ async fn run_loop(
                             })
                         },
                         tc_args,
+                        coding_mcp_hints,
                     )
                 } else {
                     Err("MCP tool discovery is unavailable in this request.".into())
@@ -3363,6 +3563,16 @@ async fn run_loop(
                             "Blocked by Read-Only permission policy: `{tc_name}` is disabled in Read-Only mode."
                         ),
                     )))
+                } else if optional_tools.iter().any(|(name, allowed)| {
+                    tc_name == name
+                        && (!allowed
+                            || !project_trust
+                                .as_ref()
+                                .is_some_and(|trust| trust.still_trusted(&paths, &cwd)))
+                }) {
+                    Ok(Some(error_tool_output(format!(
+                        "{tc_name} 未开启或超出当前工具权限范围。"
+                    ))))
                 } else if is_computer_tool && !computer_allowed(tc_name) {
                     Ok(Some(desktop_unavailable_output(
                         tc_name,
@@ -3401,6 +3611,22 @@ async fn run_loop(
                             Ok(plan_denial())
                         } else if handle.cancel.is_cancelled() {
                             Err(AppError::Aborted)
+                        } else if tc_name == "code_advisor" {
+                            advisor
+                                .review(
+                                    tc_args,
+                                    provider.as_ref(),
+                                    &model,
+                                    api_key.clone(),
+                                    session_arc,
+                                    &handle.cancel,
+                                )
+                                .await
+                        } else if tc_name == "team_coordination" {
+                            tokio::select! {
+                                _ = handle.cancel.cancelled() => Err(AppError::Aborted),
+                                output = coordination::query(tc_args, state, session_arc, &session_id, team_default_enabled, &paths) => output,
+                            }
                         } else if let Some((manager, tool)) = mcp_target {
                             Ok(execute_mcp_tool(
                                 manager,
@@ -3589,8 +3815,7 @@ async fn run_loop(
 
             drop(ctx);
 
-            let duration_ms = started.elapsed().as_millis() as u64;
-            let tool_out = match exec_res {
+            let mut tool_out = match exec_res {
                 Ok(o) => o,
                 Err(AppError::Aborted) => {
                     fwd_handle.abort();
@@ -3599,6 +3824,13 @@ async fn run_loop(
                 }
                 Err(e) => error_tool_output(format!("Tool execution failed: {e}")),
             };
+            if diagnostics_after_edit
+                && is_parallel_file_write_tool(tc_name)
+                && !plan_mode_active(session_arc).await
+            {
+                crate::tools::attach_diagnostics(&cwd, &paths, &mut tool_out, &handle.cancel).await;
+            }
+            let duration_ms = started.elapsed().as_millis() as u64;
             let continued_in_background = tool_out
                 .details
                 .as_ref()
@@ -3613,6 +3845,9 @@ async fn run_loop(
                 fwd_handle.abort();
             } else {
                 let _ = fwd_handle.await;
+            }
+            if let Some(checks) = &mut verification {
+                checks.observe(tc_id, tc_name, tc_args, &mut tool_out);
             }
             let mut tool_out =
                 finalize_tool_output(smart_context.as_ref(), tc_name, tc_args, tool_out).await;
@@ -5112,7 +5347,7 @@ fn intercept_repeated_tool_failure(
         location_count.clone(),
     ));
 
-    if location_count.is_some_and(|(_, count)| count >= 2) {
+    if location_count.is_some_and(|(_, count)| count >= 2) && args.get("revision").is_none() {
         out.content.push(ToolResultContentPart::Text {
             text: "[Repeated edit location failures in this file. Stop guessing line numbers; read the current file, use a unique exact text block, and retry in a smaller batch. No changes from the failed batch were written.]".to_string(),
         });
@@ -5427,6 +5662,70 @@ mod tests {
 
     use super::*;
     use crate::config::models::ApiProtocol;
+
+    #[test]
+    fn optional_code_tools_require_opt_in_and_local_full_access_in_scope() {
+        for name in crate::tools::OPTIONAL_CODE_TOOLS {
+            let mut settings = PiSettings::default();
+            let mut opts = AgentRunOptions::default();
+            assert!(!opts.allows_code_tool(name, &settings, false, false));
+            match name {
+                "code_structure" => settings.code_structure = Some(true),
+                "code_refactor" => settings.code_refactor = Some(true),
+                "code_advisor" => settings.code_advisor = Some(true),
+                "code_graph" => settings.code_graph = Some(true),
+                "code_debug" => settings.code_debug = Some(true),
+                "team_coordination" => settings.team_coordination = Some(true),
+                _ => unreachable!(),
+            }
+            assert!(opts.allows_code_tool(name, &settings, false, false));
+            assert!(!opts.allows_code_tool(name, &settings, true, false));
+            assert!(!opts.allows_code_tool(name, &settings, false, true));
+            settings.default_tools = Some(vec!["read".into()]);
+            assert!(!opts.allows_code_tool(name, &settings, false, false));
+            opts.tools_override = Some(vec![name.into()]);
+            assert!(opts.allows_code_tool(name, &settings, false, false));
+            opts.workspace_read_only = true;
+            assert!(!opts.allows_code_tool(name, &settings, false, false));
+            opts.workspace_read_only = false;
+            opts.permission_mode_override = Some("confirm".into());
+            assert!(!opts.allows_code_tool(name, &settings, false, false));
+            opts.permission_mode_override = None;
+            opts.subagent_meta = Some(SubagentRunMeta {
+                root_session_id: "root".into(),
+                parent_session_id: "root".into(),
+                parent_name: "lead".into(),
+                self_name: "child".into(),
+                delegation_depth: 1,
+            });
+            assert_eq!(
+                opts.allows_code_tool(name, &settings, false, false),
+                name == "code_structure"
+            );
+            assert!(!is_parallel_readonly_tool(name));
+            assert!(!is_parallel_file_write_tool(name));
+        }
+    }
+
+    #[test]
+    fn diagnostics_require_explicit_opt_in_full_access_and_navigation() {
+        let tools =
+            crate::tools::tool_definitions_for_selection(Some(&["code_navigate".into()]), false);
+        let mut options = AgentRunOptions::default();
+        assert!(options.allows_post_edit_diagnostics(Some(true), false, &tools));
+        for setting in [None, Some(false)] {
+            assert!(!options.allows_post_edit_diagnostics(setting, false, &tools));
+        }
+        assert!(!options.allows_post_edit_diagnostics(Some(true), true, &tools));
+        assert!(!options.allows_post_edit_diagnostics(Some(true), false, &[]));
+        options.workspace_read_only = true;
+        assert!(!options.allows_post_edit_diagnostics(Some(true), false, &tools));
+        options.workspace_read_only = false;
+        for mode in ["confirm", "readOnly"] {
+            options.permission_mode_override = Some(mode.into());
+            assert!(!options.allows_post_edit_diagnostics(Some(true), false, &tools));
+        }
+    }
 
     fn test_model() -> ResolvedModel {
         ResolvedModel {

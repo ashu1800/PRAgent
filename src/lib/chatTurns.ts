@@ -11,7 +11,7 @@ export interface TurnDiffFile {
   path: string;
   addedLines: number;
   removedLines: number;
-  edits: Array<{ id: string; tool: "write" | "edit"; hunks: DiffHunk[] }>;
+  edits: Array<{ id: string; tool: "write" | "edit" | "code_refactor"; hunks: DiffHunk[] }>;
 }
 
 export interface TurnDiffSummary {
@@ -23,7 +23,7 @@ export interface TurnDiffSummary {
   canRewind: boolean;
 }
 
-/** Aggregate per-turn file changes and +/- line counts from successful edit/write tool results. */
+/** 按文件合并单文件编辑与已应用重构的行数和差异。 */
 export function summarizeTurnDiff(entries: DisplayEntry[]): TurnDiffSummary | null {
   const filesByKey = new Map<string, TurnDiffFile>();
   let addedLines = 0;
@@ -60,43 +60,37 @@ export function summarizeTurnDiff(entries: DisplayEntry[]): TurnDiffSummary | nu
       continue;
     }
     if (entry.message.isError) continue;
-    if (entry.message.toolName !== "edit" && entry.message.toolName !== "write") continue;
+    const toolName = entry.message.toolName;
+    if (toolName !== "edit" && toolName !== "write" && toolName !== "code_refactor") continue;
 
     const details = entry.message.details;
     if (details?.fileUnchanged === true) continue;
-    editCount += 1;
-    canRewind &&= typeof details?.fileRewindId === "string" && editCount <= 32;
-    const added =
-      typeof details?.addedLines === "number" && Number.isFinite(details.addedLines)
-        ? Math.max(0, details.addedLines)
-        : 0;
-    const removed =
-      typeof details?.removedLines === "number" && Number.isFinite(details.removedLines)
-        ? Math.max(0, details.removedLines)
-        : 0;
-    addedLines += added;
-    removedLines += removed;
-
-    const path = details?.recordedPath ?? details?.path;
-    const rawPath = typeof path === "string" ? path.trim() : "";
-    if (rawPath) {
-      const key = normalizeWorkspacePathKey(rawPath);
-      const edit: TurnDiffFile["edits"][number] = {
-        id: entry.id, tool: entry.message.toolName, hunks: Array.isArray(details?.hunks) ? details.hunks : [],
-      };
-      const existing = filesByKey.get(key);
-      if (existing) {
-        existing.addedLines += added;
-        existing.removedLines += removed;
-        existing.edits.push(edit);
-      } else {
-        filesByKey.set(key, {
-          path: rawPath,
-          addedLines: added,
-          removedLines: removed,
-          edits: [edit],
-        });
+    const batch = toolName === "code_refactor";
+    const files = batch ? details?.files : [details];
+    if (!Array.isArray(files) || files.length === 0) {
+      canRewind = false;
+      continue;
+    }
+    for (const file of files) {
+      editCount += 1;
+      const path = file?.recordedPath ?? file?.path;
+      const rawPath = typeof path === "string" ? path.trim() : "";
+      canRewind &&= editCount <= 32 && typeof file?.fileRewindId === "string";
+      if (batch) {
+        canRewind &&= Boolean(rawPath && file?.fileRewindId?.trim()) &&
+          Number.isFinite(file?.addedLines) && Number.isFinite(file?.removedLines) && Array.isArray(file?.hunks);
       }
+      const added = typeof file?.addedLines === "number" && Number.isFinite(file.addedLines) ? Math.max(0, file.addedLines) : 0;
+      const removed = typeof file?.removedLines === "number" && Number.isFinite(file.removedLines) ? Math.max(0, file.removedLines) : 0;
+      addedLines += added;
+      removedLines += removed;
+      if (!rawPath) continue;
+      const key = normalizeWorkspacePathKey(rawPath);
+      const item: TurnDiffFile = filesByKey.get(key) ?? { path: rawPath, addedLines: 0, removedLines: 0, edits: [] };
+      item.addedLines += added;
+      item.removedLines += removed;
+      item.edits.push({ id: entry.id, tool: toolName, hunks: Array.isArray(file?.hunks) ? file.hunks : [] });
+      filesByKey.set(key, item);
     }
   }
 

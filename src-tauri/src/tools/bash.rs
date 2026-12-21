@@ -1095,9 +1095,14 @@ fn build_shell_invocation(shell: &ResolvedShell, command_str: &str) -> Command {
             // `2>&1` inside PowerShell merges native stderr into the success
             // stream so ordering is preserved on a single pipe. Newlines around
             // the body ensure trailing `#` comments cannot swallow the closing `}`.
-            let wrapped = format!(
+            let mut wrapped = format!(
                 "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; & {{\n{command_str}\n}} 2>&1"
             );
+            // 脚本块合并输出会吞掉外部程序的失败状态。只对单条直接测试返回原生退出码，
+            // 避免复合命令误用前一条程序的退出码；未启动测试时不能报告成功。
+            if crate::session::task_evidence::is_direct_test(command_str) {
+                wrapped.push_str("\nif ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }\nexit 1");
+            }
             cmd.args(["-NoProfile", "-NonInteractive", "-Command", &wrapped]);
         }
         ShellFlavor::Cmd => {
@@ -2170,6 +2175,42 @@ mod tests {
             Some("中文测试")
         );
         assert_eq!(decode_shell_output("UTF8中文\n".as_bytes()), "UTF8中文\n");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn powershell_preserves_direct_test_exit_codes() {
+        if where_resolve("node.exe").is_none() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("pragent-ps-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("fail.mjs"), "throw Error('测试失败');").unwrap();
+        std::fs::write(dir.join("pass.mjs"), "export {};").unwrap();
+        let (win_ps, installed) = find_win_powershell_program();
+        for program in [installed.then_some(win_ps), find_pwsh_program()]
+            .into_iter()
+            .flatten()
+        {
+            let ctx = ToolContext {
+                cwd: dir.clone(),
+                shell_path_override: Some(program),
+                ..Default::default()
+            };
+            for (file, code) in [("fail.mjs", 1), ("pass.mjs", 0)] {
+                let out = BashTool
+                    .execute(
+                        json!({"command":format!("node --test {file}")}),
+                        &ctx,
+                        CancellationToken::new(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(out.details.unwrap()["exitCode"], code, "{file}");
+                assert_eq!(out.is_error, code != 0);
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

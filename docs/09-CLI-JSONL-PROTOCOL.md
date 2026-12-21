@@ -8,6 +8,8 @@ v1 保留已有顶层字段，只增加 `protocolVersion`，不会再套一层 `
 
 `pragent-cli --mode json --no-session "解释项目结构"` 启动一次 Agent 运行，需要可用模型配置。首行是 `type: "session"` 的会话头（含 `id`、`cwd`、会话格式 `version`）；后续为事件，正常开始后以 `runFinished` 结束。只有 `status: "completed"` 返回退出码 `0`；其它结果返回非零。没有终止事件时不要按成功处理。
 
+`--tools` 只限定模型可用的内置工具范围，不授予额外权限。`code_structure`、`code_refactor`、`code_advisor`、`code_graph`、`code_debug`、`team_coordination` 还需要各自的全局开关及相应的会话权限。它们使用已有的 `toolExecStart` / `toolExecEnd` 事件，不新增 RPC 命令。配置与示例见[工具说明](02-TOOLS-SESSION-COMPACTION.md#110-高级编程工具)。
+
 ## 交互：`--mode rpc`
 
 `pragent-cli --mode rpc --no-session` 在 stdin 接收命令、在 stdout 交错输出事件和结果。客户端应持续读取 stdout（以及独立读取 stderr），并为每个命令使用不同的字符串 `id`。命令用 `snake_case` 的 `type`；请求不需要 `protocolVersion`。了解版本不触发模型或工具：

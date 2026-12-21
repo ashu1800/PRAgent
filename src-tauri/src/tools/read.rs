@@ -405,6 +405,7 @@ fn read_resolved(
     let mut end_line = start_idx;
     let mut hit_byte_limit = false;
     let mut lines_folded = false;
+    let mut snapshot_rows = Vec::new();
 
     for (i, line) in text
         .split_terminator('\n')
@@ -412,6 +413,7 @@ fn read_resolved(
         .skip(start_idx)
         .take(limit)
     {
+        let original_line = line;
         let line = line.trim_end_matches('\r');
         let folded = (line.len() > MAX_READ_LINE_CHARS)
             .then(|| crate::tools::fold_long_line(line, MAX_READ_LINE_CHARS));
@@ -426,8 +428,26 @@ fn read_resolved(
             hit_byte_limit = true;
             break;
         }
+        if ctx.edit_snapshots.is_some()
+            && shown == line
+            && (original_line == line
+                || ((i + 1 < total_lines || text.ends_with('\n'))
+                    && original_line.strip_suffix('\r') == Some(line)))
+        {
+            snapshot_rows.push((
+                i + 1,
+                out[previous_len..].trim_start_matches('\n').to_string(),
+            ));
+        }
         lines_folded |= shown != line;
         end_line = i + 1;
+    }
+    if let Some(revision) = ctx
+        .edit_snapshots
+        .as_ref()
+        .and_then(|s| s.register("read", resolved, &bytes, snapshot_rows))
+    {
+        out.insert_str(0, &format!("[revision={revision}]\n"));
     }
 
     let truncated = end_line < total_lines || hit_byte_limit;

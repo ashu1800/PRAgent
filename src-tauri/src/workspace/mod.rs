@@ -3,11 +3,12 @@ pub mod ides;
 pub mod navigation;
 pub mod pull_request;
 pub mod remote;
+pub(crate) mod structure;
 pub mod worktree;
 
 pub(super) const MAX_TEXT_PREVIEW_BYTES: usize = 512 * 1024;
 
-fn path_program(name: &str, excluded: &Path) -> Option<PathBuf> {
+pub(crate) fn path_program(name: &str, excluded: &Path) -> Option<PathBuf> {
     let paths = std::env::var_os("PATH")?;
     path_program_in(name, excluded, std::env::split_paths(&paths))
 }

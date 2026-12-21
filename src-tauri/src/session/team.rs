@@ -544,7 +544,7 @@ fn normalize_write_scopes(raw: &[String]) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-fn scopes_overlap(a: &str, b: &str) -> bool {
+pub(crate) fn scopes_overlap(a: &str, b: &str) -> bool {
     if a == b {
         return true;
     }

@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronUp, ListTodo } from "lucide-react";
+import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ChevronDown, ChevronUp, ListTodo, LocateFixed } from "lucide-react";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { usePluginStore } from "@/stores/usePluginStore";
 import { BUILTIN_TIMELINE_PLUGIN_ID } from "@/lib/plugins";
@@ -10,7 +10,15 @@ import { TodoChecklist } from "./TodoChecklist";
 const ALL_DONE_FADE_MS = 900;
 const ALL_DONE_HIDE_MS = 1250;
 
-/** Built-in read-only todoList bar shown above the composer while Timeline is disabled. */
+// 只移动明细自己的滚动条，避免 scrollIntoView 连带滚动聊天记录。
+function revealCurrent(details: HTMLDivElement) {
+  const row = details.querySelector<HTMLElement>('[aria-current="step"]');
+  if (row) {
+    details.scrollTop = row.offsetTop - Math.max(0, (details.clientHeight - row.offsetHeight) / 2);
+  }
+}
+
+/** 未启用时间线时显示在输入框上方的只读待办栏。 */
 export const TodoDock: React.FC = () => {
   const sessionId = useSessionStore((s) => s.current?.sessionId);
   const todos = useSessionStore((s) => s.current?.todoList);
@@ -24,6 +32,11 @@ export const TodoDock: React.FC = () => {
   );
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
+  const [edges, setEdges] = useState({ up: false, down: false });
+  const overflowing = edges.up || edges.down;
+  const detailsId = useId();
+  const detailsRef = useRef<HTMLDivElement>(null);
+  const toggleRef = useRef<HTMLButtonElement>(null);
   const [fadingOut, setFadingOut] = useState(false);
   const [hiddenSessionId, setHiddenSessionId] = useState<string | null>(null);
   const sawIncompleteSessionRef = useRef<string | null>(null);
@@ -75,7 +88,30 @@ export const TodoDock: React.FC = () => {
     summary.allCompleted &&
     (hiddenSessionId === sessionId || sawIncompleteSessionRef.current !== sessionId);
 
-  if (timelinePluginEnabled || items.length === 0 || hiddenByCompletion) return null;
+  const visible = !timelinePluginEnabled && items.length > 0 && !hiddenByCompletion;
+
+  const syncEdges = () => {
+    const details = detailsRef.current;
+    if (!details) return;
+    const top = Math.round(details.scrollTop);
+    const up = top > 0;
+    const down = top + details.clientHeight < details.scrollHeight;
+    setEdges((prev) => (prev.up === up && prev.down === down ? prev : { up, down }));
+  };
+
+  useLayoutEffect(() => {
+    const details = detailsRef.current;
+    if (!details) return;
+    // 只在展开时定位，后续进度更新不打断用户翻看其他条目。
+    revealCurrent(details);
+    syncEdges();
+    const observer = new ResizeObserver(syncEdges);
+    observer.observe(details);
+    observer.observe(details.firstElementChild!);
+    return () => observer.disconnect();
+  }, [expanded, visible]);
+
+  if (!visible) return null;
 
   const current = summary.current;
   const toggleLabel = t(expanded ? "todo.collapse" : "todo.expand");
@@ -87,29 +123,34 @@ export const TodoDock: React.FC = () => {
       data-todo-progress={`${summary.completed}/${summary.total}`}
       data-fading={fadingOut ? "true" : undefined}
       aria-label={t("todo.title")}
+      onKeyDown={(event) => {
+        if (!expanded || event.key !== "Escape" || event.nativeEvent.isComposing) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setExpanded(false);
+        toggleRef.current?.focus({ preventScroll: true });
+      }}
       className={`min-w-0 transition-opacity duration-300 ${fadingOut ? "opacity-0 pointer-events-none" : "opacity-100"}`}
     >
-      <div className="flex min-w-0 items-center gap-2 px-3 py-1.5 text-xs">
-        <ListTodo
-          className="size-3.5 shrink-0 text-accent"
-          strokeWidth={1.75}
-          aria-hidden="true"
-        />
+      <div className="@container relative flex min-h-8 min-w-0 items-center gap-2 px-3 text-xs">
         <button
+          ref={toggleRef}
           type="button"
           aria-expanded={expanded}
+          aria-controls={expanded ? detailsId : undefined}
           aria-label={toggleLabel}
           title={toggleLabel}
           onClick={() => setExpanded((value) => !value)}
-          className="group flex min-w-0 flex-1 items-center gap-2.5 rounded-md text-left cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+          className="peer flex min-w-0 flex-1 cursor-pointer items-center gap-2 py-1.5 text-left after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:inset-ring-1 focus-visible:after:inset-ring-accent"
         >
+          <ListTodo className="size-3.5 shrink-0 text-accent" strokeWidth={1.75} aria-hidden="true" />
           <span className="shrink-0 font-medium text-tx-primary">{t("todo.title")}</span>
           <span className="shrink-0 font-mono text-[11px] text-tx-secondary tabular-nums">
             {t("todo.progress", { completed: summary.completed, total: summary.total })}
           </span>
           <span
             aria-hidden="true"
-            className="pragent-todo-track hidden h-1 min-w-[44px] flex-1 overflow-hidden rounded-full bg-elevated min-[420px]:block"
+            className="pragent-todo-track hidden h-1 min-w-[44px] flex-1 overflow-hidden rounded-full bg-elevated @min-[360px]:block"
           >
             <span
               className="pragent-todo-fill block h-full rounded-full bg-accent transition-[width] duration-200"
@@ -126,21 +167,48 @@ export const TodoDock: React.FC = () => {
               {normalizeTodoText(current.content)}
             </span>
           ) : null}
-          <span className="ml-auto inline-flex size-5 shrink-0 items-center justify-center rounded-md text-tx-muted transition-colors group-hover:bg-hover group-hover:text-tx-primary">
-            {expanded ? (
-              <ChevronUp className="size-3.5" strokeWidth={1.7} aria-hidden="true" />
-            ) : (
-              <ChevronDown className="size-3.5" strokeWidth={1.7} aria-hidden="true" />
-            )}
-          </span>
         </button>
+        {expanded && overflowing && current && (
+          <button
+            type="button"
+            aria-controls={detailsId}
+            aria-label={t("todo.locateCurrent")}
+            title={t("todo.locateCurrent")}
+            onClick={() => revealCurrent(detailsRef.current!)}
+            className="relative inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[11px] text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary focus-visible:outline-2 focus-visible:outline-bd-focus"
+          >
+            <LocateFixed className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
+            <span className="hidden @min-[420px]:inline">{t("todo.locateCurrent")}</span>
+          </button>
+        )}
+        <span className="pointer-events-none inline-flex size-5 shrink-0 items-center justify-center rounded-md text-tx-muted transition-colors peer-hover:bg-hover peer-hover:text-tx-primary">
+          {expanded ? (
+            <ChevronUp className="size-3.5" strokeWidth={1.7} aria-hidden="true" />
+          ) : (
+            <ChevronDown className="size-3.5" strokeWidth={1.7} aria-hidden="true" />
+          )}
+        </span>
       </div>
       {expanded && (
-        <div
-          data-todo-details="true"
-          className="pragent-todo-details border-t border-bd-subtle/75 bg-canvas/35 px-3 py-2"
-        >
-          <TodoChecklist todos={items} />
+        <div className="pragent-todo-details border-t border-bd-subtle/75 bg-canvas/35">
+          <div
+            ref={detailsRef}
+            id={detailsId}
+            data-todo-details="true"
+            data-scroll-up={edges.up}
+            data-scroll-down={edges.down}
+            onScroll={syncEdges}
+            role="group"
+            aria-label={t("todo.listLabel")}
+            tabIndex={overflowing ? 0 : undefined}
+            onKeyDown={(event) => {
+              // 清单内向上翻页不应解除会话的自动跟随。
+              if (["ArrowUp", "PageUp", "Home", " "].includes(event.key)) event.stopPropagation();
+            }}
+            className={`pragent-scroll-fade-y relative max-h-[min(22vh,12rem)] overflow-y-auto px-3 py-2 [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-bd-focus ${overflowing ? "overscroll-contain" : ""}`}
+          >
+            <TodoChecklist todos={items} currentId={current?.id} />
+          </div>
         </div>
       )}
     </section>

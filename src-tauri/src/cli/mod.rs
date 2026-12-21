@@ -455,11 +455,13 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliArgs, String> {
                     .collect();
                 for name in &list {
                     if name != crate::context::SEARCH_TOOL
+                        && !crate::tools::OPTIONAL_CODE_TOOLS.contains(&name.as_str())
                         && !ALL_BUILTIN_TOOL_NAMES.contains(&name.as_str())
                     {
                         return Err(format!(
-                            "Unknown tool '{name}' in --tools. Available: {}, context_search",
-                            ALL_BUILTIN_TOOL_NAMES.join(", ")
+                            "Unknown tool '{name}' in --tools. Available: {}, context_search, {}",
+                            ALL_BUILTIN_TOOL_NAMES.join(", "),
+                            crate::tools::OPTIONAL_CODE_TOOLS.join(", ")
                         ));
                     }
                 }
@@ -581,7 +583,7 @@ MODEL & EXECUTION OPTIONS:
   --model <pattern>          Model ID or provider/model (supports optional :thinking suffix)
   --thinking <level>         Thinking level: off, minimal, low, medium, high, xhigh, max
   --api-key <key>            Override API key for this run
-  --tools <list>             Comma-separated built-in tools (e.g. read,bash,grep,context_search)
+  --tools <list>             Comma-separated built-in tools (e.g. read,bash,grep,context_search,code_structure,code_refactor,code_advisor,code_graph,code_debug,team_coordination)
   --no-tools                 Disable all filesystem and bash tools
   --system-prompt <str|file> Replace default base system prompt (string or file path)
   --append-system-prompt <s|f> Append instructions to system prompt (string or file path)
@@ -2287,6 +2289,7 @@ where
                         allow_outside_workspace: false,
                         strict_workspace_reads: false,
                         file_rewind: None,
+                        edit_snapshots: None,
                         jobs: None,
                         web_search: None,
                         computer_observation_id: None,

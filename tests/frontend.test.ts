@@ -53,9 +53,14 @@ import { computerApprovalIssue, computerDesktopChangeHint, computerRunInfo, comp
 import { describeRunningCall, summarizeCompletedCalls } from "../src/lib/toolSummary.ts";
 import { resolveSummaryIconKind, resolveToolIconKind } from "../src/lib/processIcon.ts";
 import {
+  codeRefactorModifiedPaths,
   countTextLines,
   diffLineCounts,
   getLiveFileStats,
+  isCodeRefactorWrite,
+  readCodeRefactorFiles,
+  readEditLineOps,
+  toolModifiedPaths,
 } from "../src/lib/liveFileStats.ts";
 import { applyContextUsage, describeRingArc, formatByteSize, formatContextTokens, getContextBreakdown, withModelContextWindow } from "../src/lib/contextStats.ts";
 import { defaultReasoningLevelsForModel, inferModelCapabilities } from "../src/lib/modelCapabilities.ts";
@@ -3390,6 +3395,110 @@ describe("chatTurns", () => {
     });
   });
 
+  it("ignores code_refactor previews and merges per-file writes with rewind limits", () => {
+    const result = (id: string, details: Record<string, unknown>, isError = false) =>
+      ({
+        kind: "message",
+        id,
+        timestamp: new Date().toISOString(),
+        message: {
+          role: "toolResult",
+          toolCallId: `c-${id}`,
+          toolName: "code_refactor",
+          content: [{ type: "text", text: "ok" }],
+          isError,
+          details,
+          timestamp: 3,
+        },
+      }) as any;
+    const edit = (id: string, details: Record<string, unknown>) =>
+      ({
+        kind: "message",
+        id,
+        timestamp: new Date().toISOString(),
+        message: {
+          role: "toolResult",
+          toolCallId: `c-${id}`,
+          toolName: "edit",
+          content: [{ type: "text", text: "ok" }],
+          isError: false,
+          details,
+          timestamp: 3,
+        },
+      }) as any;
+    const file = (path: string, fileRewindId?: string, addedLines = 1, removedLines = 0) => ({
+      path,
+      ...(fileRewindId !== undefined ? { fileRewindId } : {}),
+      addedLines,
+      removedLines,
+      hunks: [],
+      diff: "",
+    });
+    const hunk = { oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: [] };
+
+    // 预览和影响查询不改文件，不计入差异，也不参与回退。
+    assert.equal(
+      summarizeTurnDiff([
+        result("preview", { fileUnchanged: true, path: "src/a.ts", addedLines: 5, removedLines: 2, hunks: [hunk], diff: "" }),
+      ]),
+      null
+    );
+    assert.equal(
+      summarizeTurnDiff([result("failed", { files: [file("src/a.ts", "rw")] }, true)]),
+      null
+    );
+
+    const summary = summarizeTurnDiff([
+      result("cr1", {
+        files: [
+          { ...file("src\\a.ts", "rw1", 4, 1), hunks: [hunk], diff: "" },
+          file("src\\b.ts", "rw2", 3, 2),
+          { ...file("SRC\\A.TS", "rw3", 2, 1), recordedPath: "src\\a.ts" },
+        ],
+      }),
+      edit("e1", { path: "src\\a.ts", fileRewindId: "rw4", addedLines: 1, removedLines: 1, hunks: [] }),
+    ]);
+    assert.deepEqual(summary, {
+      fileCount: 2,
+      addedLines: 10,
+      removedLines: 5,
+      files: [
+        {
+          path: "src\\a.ts",
+          addedLines: 7,
+          removedLines: 3,
+          edits: [
+            { id: "cr1", tool: "code_refactor", hunks: [hunk] },
+            { id: "cr1", tool: "code_refactor", hunks: [] },
+            { id: "e1", tool: "edit", hunks: [] },
+          ],
+        },
+        {
+          path: "src\\b.ts",
+          addedLines: 3,
+          removedLines: 2,
+          edits: [{ id: "cr1", tool: "code_refactor", hunks: [] }],
+        },
+      ],
+      commands: [],
+      canRewind: true,
+    });
+
+    assert.equal(summarizeTurnDiff([result("one", { files: [file("src\\a.ts", "rw")] }), edit("e", { path: "src\\b.ts", fileRewindId: "rw2", addedLines: 1, removedLines: 0 })])?.canRewind, true);
+    assert.equal(summarizeTurnDiff([result("missing-id", { files: [file("src\\a.ts", "rw"), file("src\\b.ts")] })])?.canRewind, false);
+    assert.equal(summarizeTurnDiff([result("no-files", { path: "src\\a.ts" }), edit("e", { path: "src\\a.ts", fileRewindId: "rw", addedLines: 1, removedLines: 0 })])?.canRewind, false);
+    assert.equal(summarizeTurnDiff([result("empty-files", { files: [] }), edit("e", { path: "src\\a.ts", fileRewindId: "rw", addedLines: 1, removedLines: 0 })])?.canRewind, false);
+    const corruptedFile = file("src\\c.ts", "rw-c");
+    delete (corruptedFile as Record<string, unknown>).fileRewindId;
+    assert.equal(summarizeTurnDiff([result("corrupted", { files: [null, "bad", corruptedFile] })])?.canRewind, false);
+    assert.equal(summarizeTurnDiff([result("blank-id", { files: [file("src\\d.ts", "   ")] })])?.canRewind, false);
+    assert.equal(summarizeTurnDiff([result("bad-path", { files: [{ ...file("src\\e.ts", "rw-e"), path: " " }] })])?.canRewind, false);
+    const ids = (count: number, prefix: string) => Array.from({ length: count }, (_, index) => file(`src/${prefix}${index}.ts`, `rw-${prefix}${index}`));
+    assert.equal(summarizeTurnDiff([result("cap32", { files: ids(32, "a") })])?.canRewind, true);
+    assert.equal(summarizeTurnDiff([result("cap33", { files: ids(33, "a") })])?.canRewind, false);
+    assert.equal(summarizeTurnDiff([result("part1", { files: ids(20, "a") }), result("part2", { files: ids(13, "b") })])?.canRewind, false);
+  });
+
   it("mergePendingEntries keeps a repeated identical prompt but drops its persisted twin", () => {
     const user = (id: string, text: string) =>
       ({
@@ -6718,5 +6827,114 @@ describe("liveFileStats", () => {
     assert.equal(getLiveFileStats("read", { path: "a.ts" }), null);
     // `newText` still streaming: do not advertise deletions that have not happened yet.
     assert.equal(getLiveFileStats("edit", { path: "a.ts", oldText: "one" }), null);
+  });
+
+  it("parses snapshot edit ops and ignores legacy or invalid entries", () => {
+    assert.deepEqual(
+      readEditLineOps({
+        path: "a.ts",
+        edits: [
+          { op: "replace", start: 2, end: 4, content: "x\ny" },
+          { oldText: "old", newText: "new" },
+          { op: "delete", start: 1, end: 0, content: "" },
+          { op: "before", start: 0, end: 0, content: "n" },
+          { op: "append", start: 1, end: 1, content: "n" },
+          { op: "after", start: 5, end: 5, content: "tail" },
+        ],
+      }),
+      [
+        { op: "replace", start: 2, end: 4, content: "x\ny" },
+        { op: "after", start: 5, end: 5, content: "tail" },
+      ]
+    );
+    assert.deepEqual(readEditLineOps({ path: "a.ts", edits: "bad" }), []);
+  });
+
+  it("derives edit stats for snapshot line ops without legacy fields", () => {
+    assert.deepEqual(
+      getLiveFileStats("edit", {
+        path: "a.ts",
+        revision: "rev-1",
+        edits: [{ op: "replace", start: 2, end: 4, content: "x\ny" }],
+      }),
+      { kind: "edit", addedLines: 2, removedLines: 3 }
+    );
+    assert.deepEqual(
+      getLiveFileStats("edit", {
+        path: "a.ts",
+        revision: "rev-1",
+        edits: [
+          { op: "before", start: 1, end: 1, content: "head\nmore" },
+          { op: "after", start: 3, end: 3, content: "tail" },
+          { op: "delete", start: 5, end: 6, content: "" },
+        ],
+      }),
+      { kind: "edit", addedLines: 3, removedLines: 2 }
+    );
+    assert.deepEqual(
+      getLiveFileStats("edit", { path: "a.ts", edits: [{ op: "delete", start: 3, end: 3, content: "" }] }),
+      { kind: "edit", addedLines: 0, removedLines: 1 }
+    );
+    // Streaming partial snapshot args have no valid ops yet; do not advertise pending deletions.
+    assert.equal(getLiveFileStats("edit", { path: "a.ts", content: "replace body" }), null);
+    assert.equal(
+      getLiveFileStats("edit", { path: "a.ts", edits: [{ op: "replace", start: 2, end: 4 }] }),
+      null
+    );
+    // Old exact-text edits remain unchanged.
+    assert.deepEqual(
+      getLiveFileStats("edit", { path: "a.ts", oldText: "one\ntwo", newText: "one\nthree" }),
+      { kind: "edit", addedLines: 1, removedLines: 1 }
+    );
+  });
+
+  it("reads code_refactor files but only reports applied writes as changes", () => {
+    const file = (path: string, extra: Record<string, unknown> = {}) => ({
+      path,
+      addedLines: 2,
+      removedLines: 1,
+      hunks: [],
+      diff: "",
+      ...extra,
+    });
+    const preview = {
+      fileUnchanged: true,
+      files: [file("src/a.ts"), file("src/b.ts", { recordedPath: "src/real/b.ts" })],
+    };
+    assert.equal(isCodeRefactorWrite(preview), false);
+    assert.deepEqual(codeRefactorModifiedPaths(preview), []);
+    assert.deepEqual(toolModifiedPaths("code_refactor", false, preview), []);
+    assert.deepEqual(
+      readCodeRefactorFiles(preview).map((entry) => entry.path),
+      ["src/a.ts", "src/b.ts"]
+    );
+
+    const applied = {
+      files: [file("src/a.ts"), file("src/b.ts", { recordedPath: "src/real/b.ts" })],
+    };
+    assert.equal(isCodeRefactorWrite(applied), true);
+    assert.deepEqual(codeRefactorModifiedPaths(applied), ["src/a.ts", "src/real/b.ts"]);
+    assert.deepEqual(toolModifiedPaths("code_refactor", false, applied), ["src/a.ts", "src/real/b.ts"]);
+    assert.deepEqual(toolModifiedPaths("code_refactor", true, applied), []);
+    const label = (details: ToolResultDetails) => summarizeCompletedCalls(
+      [{ toolName: "code_refactor", details }], key => key, "zh-CN"
+    );
+    assert.equal(label(preview), "tool.codeRefactor");
+    assert.equal(label(applied), "tool.verb.codeRefactor");
+    assert.equal(describeRunningCall({ toolName: "code_refactor", argumentsObj: { previewId: "abc" } }, key => key), "tool.running.codeRefactor");
+
+    // 影响查询没有逐文件差异，缺失或空白记录不计为写入。
+    assert.deepEqual(toolModifiedPaths("code_refactor", false, { fileUnchanged: true }), []);
+    assert.deepEqual(readCodeRefactorFiles(undefined), []);
+    assert.deepEqual(readCodeRefactorFiles({ files: [file(""), file("  ")] }), []);
+    assert.equal(isCodeRefactorWrite({ files: [] }), false);
+
+    // 原有 edit/write 的刷新与修改文件统计行为保持不变。
+    assert.deepEqual(toolModifiedPaths("edit", false, { path: "src/a.ts" }), ["src/a.ts"]);
+    assert.deepEqual(toolModifiedPaths("write", false, { path: "src/b.ts" }), ["src/b.ts"]);
+    assert.deepEqual(toolModifiedPaths("write", false, { path: "" }), []);
+    assert.deepEqual(toolModifiedPaths("write", false, { fileUnchanged: true, path: "src/b.ts" }), ["src/b.ts"]);
+    assert.deepEqual(toolModifiedPaths("edit", true, { path: "src/a.ts" }), []);
+    assert.deepEqual(toolModifiedPaths("bash", false, {}), []);
   });
 });

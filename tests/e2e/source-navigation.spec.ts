@@ -25,10 +25,11 @@ test("workspace image previews open directly in a dialog and close accessibly", 
   await expect(dialog).toHaveCount(0);
 });
 
-async function openSource(page: Page, scenario: "enabled" | "missing" | "go") {
+async function openSource(page: Page, scenario: "enabled" | "missing" | "go" | "ts") {
   await page.goto(`/?scenario=session&navigation=${scenario}`);
   await openFiles(page);
-  await page.getByRole("button", { name: scenario === "go" ? "main.go" : "main.rs", exact: true }).click();
+  const filename = scenario === "go" ? "main.go" : scenario === "ts" ? "main.ts" : "main.rs";
+  await page.getByRole("button", { name: filename, exact: true }).click();
   await page.getByRole("button", { name: "代码导航", exact: true }).click();
   const preview = page.getByRole("textbox", { name: "只读源码" });
   await expect(preview).toBeFocused();
@@ -64,8 +65,246 @@ test("missing Rust server leaves explicitly labelled text matching available", a
 test("Go previews identify gopls and open the semantic result in the workspace", async ({ page }) => {
   const navigation = await openSource(page, "go");
   await expect(navigation.getByText(/本机 gopls/)).toBeVisible();
+  await expect(navigation.getByRole("button", { name: "查找类型定义" })).toHaveCount(0);
+  await expect(navigation.getByRole("button", { name: "查看悬浮信息" })).toHaveCount(0);
+  await expect(navigation.getByRole("button", { name: "列出符号" })).toHaveCount(0);
+  await expect(navigation.getByRole("button", { name: "查看诊断" })).toHaveCount(0);
   await navigation.getByRole("button", { name: "跳转定义" }).click();
   await expect(navigation.getByRole("status")).toHaveText("工作区内的定义：1");
   await navigation.getByRole("button", { name: /support\.go.*3:6/ }).click();
   await expect(page.locator('[data-source-line="3"]')).toContainText("func helper() {}");
+});
+
+test("Rust previews expose type definition, hover, symbols and diagnostics", async ({ page }) => {
+  const navigation = await openSource(page, "enabled");
+  await navigation.getByRole("button", { name: "查找类型定义" }).click();
+  await expect(navigation.getByRole("status")).toHaveText("工作区内的类型定义：1");
+  await expect(navigation.getByRole("button", { name: /support\.rs.*3:8/ })).toBeVisible();
+  await navigation.getByRole("button", { name: "查看悬浮信息" }).click();
+  await expect(navigation.getByRole("status")).toHaveText("悬浮信息");
+  await expect(navigation.getByText("fn helper()", { exact: true })).toBeVisible();
+  await navigation.getByRole("button", { name: "列出符号" }).click();
+  await expect(navigation.getByRole("status")).toHaveText("文档符号：2");
+  await expect(navigation.getByRole("button", { name: /main.*1:4/ })).toBeVisible();
+  await navigation.getByRole("button", { name: "查看诊断" }).click();
+  await expect(navigation.getByRole("status")).toHaveText("诊断：1");
+  await expect(navigation.getByText("unused helper", { exact: true })).toBeVisible();
+  await navigation.getByRole("button", { name: /unused helper.*2:19/ }).click();
+  await expect(navigation).toHaveCount(0);
+  await expect(page.locator('[data-source-line="2"]')).toContainText("helper();");
+});
+
+test("TypeScript previews identify tsserver and query semantic results", async ({ page }) => {
+  const navigation = await openSource(page, "ts");
+  await expect(navigation.getByText(/本机 tsserver/)).toBeVisible();
+  await navigation.getByRole("button", { name: "查找类型定义" }).click();
+  await expect(navigation.getByRole("status")).toHaveText("工作区内的类型定义：1");
+  await expect(navigation.getByRole("button", { name: /support\.ts.*3:17/ })).toBeVisible();
+  await navigation.getByRole("button", { name: "查看悬浮信息" }).click();
+  await expect(navigation.getByText("function helper(): Date", { exact: true })).toBeVisible();
+  await navigation.getByRole("button", { name: "列出符号" }).click();
+  await expect(navigation.getByRole("status")).toHaveText("文档符号：2");
+  await navigation.getByRole("button", { name: "查看诊断" }).click();
+  await expect(navigation.getByRole("status")).toHaveText("诊断：1");
+  await expect(navigation.getByText("unused helper", { exact: true })).toBeVisible();
+});
+
+test("diagnosticsAfterEdit defaults off and saves from Agent settings", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  const openSettingsButton = page.locator("aside").first().getByRole("button", { name: /^软件设置/ });
+  await openSettingsButton.click();
+  const settings = page.getByRole("dialog", { name: "设置", exact: true });
+  await settings.getByRole("button", { name: "Agent", exact: true }).click();
+  const toggle = settings.getByRole("switch", { name: "编辑后自动诊断", exact: true });
+  await expect(toggle).not.toBeChecked();
+  await toggle.click();
+  await expect(toggle).toBeChecked();
+  await expect
+    .poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.calls.includes("config_save_settings")))
+    .toBe(true);
+  await settings.getByRole("button", { name: "关闭", exact: true }).click();
+  await expect(settings).toHaveCount(0);
+  await openSettingsButton.click();
+  const reopened = page.getByRole("dialog", { name: "设置", exact: true });
+  await reopened.getByRole("button", { name: "Agent", exact: true }).click();
+  await expect(reopened.getByRole("switch", { name: "编辑后自动诊断", exact: true })).toBeChecked();
+});
+
+test("codeStructure and codeStructureIndex default off, honor dependency and persist", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  const openSettingsButton = page.locator("aside").first().getByRole("button", { name: /^软件设置/ });
+  await openSettingsButton.click();
+  const settings = page.getByRole("dialog", { name: "设置", exact: true });
+  await settings.getByRole("button", { name: "Agent", exact: true }).click();
+
+  const structure = settings.getByRole("switch", { name: "代码结构工具", exact: true });
+  const index = settings.getByRole("switch", { name: "代码结构声明索引", exact: true });
+  await expect(structure).not.toBeChecked();
+  await expect(index).not.toBeChecked();
+  await expect(index).toBeDisabled();
+
+  await structure.click();
+  await expect(structure).toBeChecked();
+  await expect(index).toBeEnabled();
+  await index.click();
+  await expect(index).toBeChecked();
+  await expect
+    .poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.calls.includes("config_save_settings")))
+    .toBe(true);
+
+  await settings.getByRole("button", { name: "关闭", exact: true }).click();
+  await expect(settings).toHaveCount(0);
+  await openSettingsButton.click();
+  const reopened = page.getByRole("dialog", { name: "设置", exact: true });
+  await reopened.getByRole("button", { name: "Agent", exact: true }).click();
+  const reopenedStructure = reopened.getByRole("switch", { name: "代码结构工具", exact: true });
+  const reopenedIndex = reopened.getByRole("switch", { name: "代码结构声明索引", exact: true });
+  await expect(reopenedStructure).toBeChecked();
+  await expect(reopenedIndex).toBeChecked();
+  await expect(reopenedIndex).toBeEnabled();
+
+  await reopenedStructure.click();
+  await expect(reopenedStructure).not.toBeChecked();
+  await expect(reopenedIndex).toBeDisabled();
+});
+
+test("codeRefactor defaults off, is independent of codeStructure and persists", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  const openSettingsButton = page.locator("aside").first().getByRole("button", { name: /^软件设置/ });
+  await openSettingsButton.click();
+  const settings = page.getByRole("dialog", { name: "设置", exact: true });
+  await settings.getByRole("button", { name: "Agent", exact: true }).click();
+
+  const search = settings.getByPlaceholder(/搜索设置/);
+  await search.fill("code_refactor");
+  await expect(settings.getByRole("button", { name: "Agent", exact: true })).toBeVisible();
+  await search.fill("重构");
+  await expect(settings.getByRole("button", { name: "Agent", exact: true })).toBeVisible();
+  await search.fill("");
+
+  const structure = settings.getByRole("switch", { name: "代码结构工具", exact: true });
+  const refactor = settings.getByRole("switch", { name: "代码重构工具", exact: true });
+  await expect(structure).not.toBeChecked();
+  await expect(refactor).not.toBeChecked();
+  await expect(refactor).toBeEnabled();
+  await expect(settings.getByText("不依赖代码结构工具", { exact: false })).toBeVisible();
+
+  await refactor.click();
+  await expect(refactor).toBeChecked();
+  await expect(structure).not.toBeChecked();
+  await expect
+    .poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.calls.includes("config_save_settings")))
+    .toBe(true);
+
+  await settings.getByRole("button", { name: "关闭", exact: true }).click();
+  await expect(settings).toHaveCount(0);
+  await openSettingsButton.click();
+  const reopened = page.getByRole("dialog", { name: "设置", exact: true });
+  await reopened.getByRole("button", { name: "Agent", exact: true }).click();
+  const reopenedStructure = reopened.getByRole("switch", { name: "代码结构工具", exact: true });
+  const reopenedRefactor = reopened.getByRole("switch", { name: "代码重构工具", exact: true });
+  await expect(reopenedStructure).not.toBeChecked();
+  await expect(reopenedRefactor).toBeChecked();
+  await expect(reopenedRefactor).toBeEnabled();
+
+  await reopenedStructure.click();
+  await expect(reopenedStructure).toBeChecked();
+  await reopenedStructure.click();
+  await expect(reopenedStructure).not.toBeChecked();
+  await expect(reopenedRefactor).toBeChecked();
+  await expect(reopenedRefactor).toBeEnabled();
+});
+
+test("code_refactor cards show per-file preview and applied diffs without counting previews as writes", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  await page.waitForFunction(() => Boolean(window.__PRAGENT_MOCK__));
+  await expect(page.locator("[data-turn-id]").first()).toBeVisible();
+
+  await page.evaluate(async () => {
+    const url = performance.getEntriesByType("resource")
+      .find((entry) => new URL(entry.name).pathname === "/src/stores/useSessionStore.ts")!.name;
+    const { useSessionStore } = await import(url);
+    const current = useSessionStore.getState().current!;
+    const timestamp = Date.now();
+    const iso = new Date(timestamp).toISOString();
+    const hunk = (line: number, oldText: string, newText: string) => ({
+      oldStart: line,
+      oldLines: 1,
+      newStart: line,
+      newLines: 1,
+      lines: [
+        { kind: "del", oldLine: line, content: oldText },
+        { kind: "add", newLine: line, content: newText },
+      ],
+    });
+    const files = [
+      { path: "src/lib/format.ts", addedLines: 1, removedLines: 1, replacements: 1,
+        hunks: [hunk(13, "export function formatDuration() {}", "export function formatTime() {}")],
+        diff: "--- a\n+++ b\n@@ -13 +13 @@\n-export function formatDuration() {}\n+export function formatTime() {}\n" },
+      { path: "src/lib/blank.ts", addedLines: 1, removedLines: 1, replacements: 1,
+        hunks: [hunk(1, "import { formatDuration } from './format';", "import { formatTime } from './format';")],
+        diff: "--- a\n+++ b\n@@ -1 +1 @@\n-import { formatDuration } from './format';\n+import { formatTime } from './format';\n" },
+    ];
+    const assistant = (id: string, content: any[], stopReason: string) => ({
+      kind: "message" as const,
+      id,
+      timestamp: iso,
+      message: {
+        role: "assistant" as const,
+        content,
+        api: "anthropic-messages" as const,
+        provider: "mock",
+        model: "mock-sonnet",
+        stopReason,
+        timestamp,
+      },
+    });
+    const toolResult = (id: string, toolCallId: string, text: string, details: Record<string, unknown>) => ({
+      kind: "message" as const,
+      id,
+      timestamp: iso,
+      message: {
+        role: "toolResult" as const,
+        toolCallId,
+        toolName: "code_refactor",
+        content: [{ type: "text", text }],
+        isError: false,
+        details,
+        timestamp,
+      },
+    });
+    const entries = [
+      { kind: "message" as const, id: "u-refactor-e2e", timestamp: iso,
+        message: { role: "user" as const, content: [{ type: "text", text: "重命名 formatDuration" }], timestamp } },
+      assistant("a-refactor-preview", [{ type: "toolCall", id: "cr-preview-call", name: "code_refactor", arguments: { mode: "rename", path: "src/lib/format.ts", line: 13, column: 17, newName: "formatTime" } }], "toolUse"),
+      toolResult("r-refactor-preview", "cr-preview-call", "预览", { fileUnchanged: true, files }),
+      assistant("a-refactor-apply", [{ type: "toolCall", id: "cr-apply-call", name: "code_refactor", arguments: { mode: "apply", previewId: "preview-1" } }], "toolUse"),
+      toolResult("r-refactor-apply", "cr-apply-call", "已应用", {
+        fileUnchanged: false,
+        files: files.map((file, index) => ({ ...file, recordedPath: file.path, fileRewindId: `rewind-${index + 1}` })),
+      }),
+      assistant("a-refactor-final", [{ type: "text", text: "重构完成" }], "stop"),
+    ];
+    useSessionStore.setState({ current: { ...current, linearEntries: [...current.linearEntries, ...entries] } });
+  });
+
+  const turn = page.locator('[data-turn-id="u-refactor-e2e"]');
+  await expect(turn).toBeVisible();
+  const processToggle = turn.locator(".pragent-task-toggle");
+  if ((await processToggle.getAttribute("aria-expanded")) === "false") await processToggle.click();
+  await turn.getByRole("button", { name: "重构，已重构", exact: true }).click();
+
+  const preview = turn.getByRole("button", { name: "重构", exact: true });
+  await expect(preview).toHaveAttribute("aria-description", "2 个文件");
+  await preview.click();
+  await expect(turn.getByRole("group", { name: "代码差异" })).toHaveCount(2);
+  await expect(turn.getByText("src/lib/format.ts", { exact: true }).first()).toBeVisible();
+  await expect(turn.getByText("src/lib/blank.ts", { exact: true }).first()).toBeVisible();
+
+  const applied = turn.getByRole("button", { name: "已重构", exact: true });
+  await applied.click();
+  await expect(turn.getByRole("group", { name: "代码差异" })).toHaveCount(4);
+  await expect(turn.getByRole("region", { name: "本轮变更与命令" }).getByRole("button", {
+    name: "本轮变更与命令 2 个文件 · 0 条命令 +2 −2", exact: true,
+  })).toBeVisible();
 });

@@ -1,6 +1,6 @@
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
@@ -157,6 +157,7 @@ impl AgentTool for GrepTool {
 
         let canon_cwd = std::fs::canonicalize(&ctx.cwd).unwrap_or_else(|_| ctx.cwd.clone());
         let cancel_clone = cancel.clone();
+        let snapshots = ctx.edit_snapshots.clone();
         let search_task = tokio::task::spawn_blocking(move || {
             run_grep_blocking(
                 &canon_cwd,
@@ -166,6 +167,7 @@ impl AgentTool for GrepTool {
                 mode,
                 context_lines,
                 match_limit,
+                snapshots.as_ref(),
                 &cancel_clone,
             )
         });
@@ -297,7 +299,7 @@ fn compile_glob_filter(raw: &str) -> Result<GlobSet, String> {
 
 struct FileSearchHit {
     rel: String,
-    lines: Vec<(bool, String)>,
+    lines: Vec<(bool, String, Option<usize>)>,
     file_matches: usize,
     lines_truncated: bool,
     /// True when the per-file match cap stopped a file that still had more
@@ -392,7 +394,7 @@ fn search_single_file(
                 GrepMode::Files => {
                     return Some(FileSearchHit {
                         rel: rel.clone(),
-                        lines: vec![(true, rel)],
+                        lines: vec![(true, rel, None)],
                         file_matches: 1,
                         lines_truncated: false,
                         limit_hit_in_file: false,
@@ -405,7 +407,11 @@ fn search_single_file(
                     if was_long {
                         lines_truncated = true;
                     }
-                    lines.push((true, format!("{rel}:{line_no}: {rendered_line}")));
+                    lines.push((
+                        true,
+                        format!("{rel}:{line_no}: {rendered_line}"),
+                        (!was_long).then_some(line_no),
+                    ));
                     if file_matches >= max_matches_per_file {
                         // Cap reached: keep scanning (without rendering) until the
                         // next match or EOF so truncation is reported honestly.
@@ -438,7 +444,7 @@ fn search_single_file(
             return None;
         }
         if mode == GrepMode::Count {
-            lines.push((true, format!("{rel}: {file_matches}")));
+            lines.push((true, format!("{rel}: {file_matches}"), None));
         }
         return Some(FileSearchHit {
             rel,
@@ -498,7 +504,7 @@ fn search_lines_all(
             if mode == GrepMode::Files {
                 return Some(FileSearchHit {
                     rel: rel.clone(),
-                    lines: vec![(true, rel.clone())],
+                    lines: vec![(true, rel.clone(), None)],
                     file_matches: 1,
                     lines_truncated: false,
                     limit_hit_in_file: false,
@@ -514,7 +520,7 @@ fn search_lines_all(
         let line = format!("{rel}: {count}");
         return Some(FileSearchHit {
             rel,
-            lines: vec![(true, line)],
+            lines: vec![(true, line, None)],
             file_matches: count,
             lines_truncated: false,
             limit_hit_in_file: false,
@@ -537,7 +543,7 @@ fn search_lines_all(
         if context_lines > 0 {
             if let Some(prev_idx) = prev_emitted_idx {
                 if start > prev_idx + 1 {
-                    lines.push((false, "--".to_string()));
+                    lines.push((false, "--".to_string(), None));
                 }
             }
         }
@@ -560,6 +566,7 @@ fn search_lines_all(
             lines.push((
                 is_match[i],
                 format!("{rel}{sep}{}{sep} {rendered_line}", i + 1),
+                (!was_long).then_some(i + 1),
             ));
             prev_emitted_idx = Some(i);
         }
@@ -574,6 +581,47 @@ fn search_lines_all(
     })
 }
 
+// 搜索可能提前停止，不能用已扫描的前缀代表文件版本。仅复核将要展示的文件，
+// 超出本次预算时照常返回匹配行，模型可用 read 获取版本。
+fn grep_revision(
+    store: &super::edit::snapshot::Store,
+    path: &Path,
+    hit: &FileSearchHit,
+    budget: &mut u64,
+) -> Option<String> {
+    let file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    if len > *budget || len > 10 * 1024 * 1024 {
+        return None;
+    }
+    *budget -= len;
+    let mut bytes = Vec::with_capacity(len as usize);
+    file.take(len + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 != len {
+        return None;
+    }
+    let mut source = std::str::from_utf8(&bytes).ok()?.lines().enumerate();
+    let mut rows = Vec::new();
+    let mut remaining = MAX_TOOL_BYTES;
+    for (matched, row, number) in hit.lines.iter().take(MAX_TOOL_LINES) {
+        if row.len() > remaining {
+            break;
+        }
+        remaining -= row.len();
+        let Some(n) = *number else { continue };
+        let (_, text) = source.find(|(idx, _)| *idx + 1 == n)?;
+        let sep = if *matched { ':' } else { '-' };
+        if *row != format!("{}{sep}{n}{sep} {text}", hit.rel) {
+            return None;
+        }
+        rows.push((n, row.clone()));
+    }
+    if rows.is_empty() {
+        return None;
+    }
+    store.register("grep", path, &bytes, rows)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_grep_blocking(
     cwd: &Path,
@@ -583,6 +631,7 @@ fn run_grep_blocking(
     mode: GrepMode,
     context_lines: usize,
     match_limit: usize,
+    snapshots: Option<&super::edit::snapshot::Store>,
     cancel: &CancellationToken,
 ) -> Result<GrepOutcome, String> {
     use ignore::WalkState;
@@ -590,7 +639,7 @@ fn run_grep_blocking(
     use std::sync::Mutex;
 
     let scanned_files = AtomicUsize::new(0);
-    let mut file_hits: Vec<FileSearchHit> = if target.is_file() {
+    let mut file_hits: Vec<(PathBuf, FileSearchHit)> = if target.is_file() {
         let rel = display_rel_path(cwd, target, target);
         let mut line_buf = Vec::with_capacity(1024);
         search_single_file(
@@ -603,18 +652,19 @@ fn run_grep_blocking(
             &mut line_buf,
             cancel,
         )
+        .map(|hit| (target.to_owned(), hit))
         .into_iter()
         .collect()
     } else {
-        let collected: Mutex<Vec<FileSearchHit>> = Mutex::new(Vec::new());
+        let collected = Mutex::new(Vec::new());
         let approx_hits = AtomicUsize::new(0);
         let early_cap = match_limit.saturating_mul(4).max(match_limit);
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 8));
 
         struct LocalHits<'a> {
-            items: Vec<FileSearchHit>,
+            items: Vec<(PathBuf, FileSearchHit)>,
             line_buf: Vec<u8>,
-            collected: &'a Mutex<Vec<FileSearchHit>>,
+            collected: &'a Mutex<Vec<(PathBuf, FileSearchHit)>>,
         }
         impl Drop for LocalHits<'_> {
             fn drop(&mut self) {
@@ -695,7 +745,7 @@ fn run_grep_blocking(
                             GrepMode::Files | GrepMode::Count => 1,
                         };
                         approx_hits.fetch_add(inc, Ordering::Relaxed);
-                        local.items.push(hit);
+                        local.items.push((entry.into_path(), hit));
                     }
                     WalkState::Continue
                 })
@@ -707,7 +757,8 @@ fn run_grep_blocking(
         collected.into_inner().unwrap_or_else(|e| e.into_inner())
     };
 
-    file_hits.sort_by(|a, b| a.rel.cmp(&b.rel));
+    file_hits.sort_by(|(_, a), (_, b)| a.rel.cmp(&b.rel));
+    let mut snapshot_budget = 16 * 1024 * 1024;
 
     let mut out_lines = Vec::new();
     let mut total_bytes = 0usize;
@@ -717,7 +768,7 @@ fn run_grep_blocking(
     let mut byte_truncated = false;
     let mut lines_truncated = false;
 
-    'outer: for hit in file_hits {
+    'outer: for (path, hit) in file_hits {
         if hit.lines_truncated {
             lines_truncated = true;
         }
@@ -731,7 +782,7 @@ fn run_grep_blocking(
                     .lines
                     .into_iter()
                     .next()
-                    .map(|(_, s)| s)
+                    .map(|(_, s, _)| s)
                     .unwrap_or(hit.rel);
                 if total_bytes + formatted.len() + 1 > MAX_TOOL_BYTES
                     || out_lines.len() >= MAX_TOOL_LINES
@@ -753,7 +804,7 @@ fn run_grep_blocking(
                     .lines
                     .into_iter()
                     .next()
-                    .map(|(_, s)| s)
+                    .map(|(_, s, _)| s)
                     .unwrap_or_else(|| format!("{}: {}", hit.rel, hit.file_matches));
                 if total_bytes + formatted.len() + 1 > MAX_TOOL_BYTES
                     || out_lines.len() >= MAX_TOOL_LINES
@@ -769,7 +820,23 @@ fn run_grep_blocking(
             GrepMode::Content => {
                 let mut file_counted = false;
                 let limit_hit_in_file = hit.limit_hit_in_file;
-                for (is_match, formatted) in hit.lines {
+                if let Some(store) = snapshots
+                    .filter(|_| file_count < 32 && match_count < match_limit && snapshot_budget > 0)
+                {
+                    if let Some(revision) = grep_revision(store, &path, &hit, &mut snapshot_budget)
+                    {
+                        let header = format!("[revision={revision}]");
+                        if total_bytes + header.len() + 1 > MAX_TOOL_BYTES
+                            || out_lines.len() >= MAX_TOOL_LINES
+                        {
+                            byte_truncated = true;
+                            break;
+                        }
+                        total_bytes += header.len() + 1;
+                        out_lines.push(header);
+                    }
+                }
+                for (is_match, formatted, _) in hit.lines {
                     if is_match {
                         if match_count >= match_limit {
                             match_limit_reached = true;

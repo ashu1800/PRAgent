@@ -304,6 +304,15 @@ pub struct SmartContextSettings {
     pub retention_days: Option<u32>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EditMode {
+    #[default]
+    Auto,
+    Exact,
+    Snapshot,
+}
+
 pub const DEFAULT_PROJECT_DOC_MAX_BYTES: usize = 32 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -340,6 +349,30 @@ pub struct PiSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub smart_context: Option<SmartContextSettings>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub edit_mode: Option<EditMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diagnostics_after_edit: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code_structure: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code_structure_index: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code_refactor: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verification_loop: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coding_mcp_hints: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code_advisor: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code_graph: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code_debug: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub team_coordination: Option<bool>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub model_edit_modes: HashMap<String, EditMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub computer_use: Option<ComputerUseSettings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retry: Option<RetrySettings>,
@@ -366,6 +399,17 @@ pub struct PiSettings {
 }
 
 impl PiSettings {
+    pub(crate) fn snapshot_edits(&self, provider: &str, model: &str) -> bool {
+        match self.edit_mode.unwrap_or_default() {
+            EditMode::Exact => false,
+            EditMode::Snapshot => true,
+            // 仅显式配置的模型使用快照；没有真实对照数据时保留原有编辑协议。
+            EditMode::Auto => {
+                self.model_edit_modes.get(&format!("{provider}/{model}"))
+                    == Some(&EditMode::Snapshot)
+            }
+        }
+    }
     pub fn effective_bash_auto_background_secs(&self) -> u64 {
         self.bash_auto_background_secs.unwrap_or(60).min(600)
     }
@@ -561,8 +605,9 @@ pub fn merge_settings(global: &PiSettings, project: Option<&PiSettings>) -> PiSe
     }
     // Security invariant: even trusted project settings must NOT override
     // `default_tools`, `shell_path`, `subagent` delegation limits,
-    // `computer_use`, `smart_context`, the goal round cap (`default_max_goal_rounds`), or custom instruction discovery caps
-    // (`project_doc_max_bytes`, `project_doc_fallback_filenames`, `enable_codex_global_guidance`).
+    // `edit_mode`, `model_edit_modes`, `diagnostics_after_edit`, `code_structure`, `code_structure_index`, `code_refactor`, `computer_use`, `smart_context`,
+    // 验证、MCP 提示、独立审查、关系图、调试、团队协调也只接受全局设置。
+    // `default_max_goal_rounds`, `project_doc_max_bytes`, `project_doc_fallback_filenames`, `enable_codex_global_guidance`.
     // Those policies remain governed by global user settings and explicit CLI/runtime flags.
     // `schema`, `timeline`, and `unknown_fields` are likewise taken from global only: `timeline`
     // is a user-level feature toggle and native-Pi extension fields are not merged per project.
@@ -683,6 +728,41 @@ mod patch_tests {
             Some("project-provider")
         );
         assert_eq!(compaction.model_id, None);
+    }
+
+    #[test]
+    fn snapshot_edits_require_user_opt_in_and_respect_global_override() {
+        let mut global = PiSettings::default();
+        let project: PiSettings = serde_json::from_value(json!({
+            "editMode":"snapshot", "modelEditModes":{"local/a":"snapshot"}, "diagnosticsAfterEdit":true,
+            "codeStructure":true, "codeStructureIndex":true, "codeRefactor":true,
+            "verificationLoop":true, "codingMcpHints":true, "codeAdvisor":true,
+            "codeGraph":true, "codeDebug":true, "teamCoordination":true
+        }))
+        .unwrap();
+        let merged = merge_settings(&global, Some(&project));
+        assert!(!merged.snapshot_edits("local", "a"));
+        assert_eq!(merged.diagnostics_after_edit, None);
+        assert_eq!(merged.code_structure, None);
+        assert_eq!(merged.code_structure_index, None);
+        assert_eq!(merged.code_refactor, None);
+        assert_eq!(merged.verification_loop, None);
+        assert_eq!(merged.coding_mcp_hints, None);
+        assert_eq!(merged.code_advisor, None);
+        assert_eq!(merged.code_graph, None);
+        assert_eq!(merged.code_debug, None);
+        assert_eq!(merged.team_coordination, None);
+        global.model_edit_modes = project.model_edit_modes.clone();
+        assert!(global.snapshot_edits("local", "a"));
+        assert!(!global.snapshot_edits("another", "a"));
+        global.edit_mode = Some(EditMode::Exact);
+        assert!(!merge_settings(&global, Some(&project)).snapshot_edits("local", "a"));
+        global.edit_mode = Some(EditMode::Snapshot);
+        assert!(global.snapshot_edits("local", "b"));
+        assert_eq!(
+            serde_json::to_value(global).unwrap()["editMode"],
+            "snapshot"
+        );
     }
 
     #[test]

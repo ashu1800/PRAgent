@@ -257,10 +257,10 @@ impl LlmProvider for GeminiProvider {
                                     }
                                 });
                         let pending = pending_calls.entry(key.clone()).or_insert_with(|| {
-                            anonymous_call_seq += 1;
-                            let id = official_id
-                                .clone()
-                                .unwrap_or_else(|| format!("gemini_call_{anonymous_call_seq}"));
+                            // 请求内序号在下一轮会从头开始，不能拿它绑定跨轮工具结果和文件收据。
+                            let id = official_id.clone().unwrap_or_else(|| {
+                                format!("gemini_call_{}", uuid::Uuid::new_v4().simple())
+                            });
                             let idx = next_idx;
                             next_idx += 1;
                             let _ = tx.send(LlmStreamEvent::ToolCallStart {

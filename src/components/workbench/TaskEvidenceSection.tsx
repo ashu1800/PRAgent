@@ -95,6 +95,12 @@ function TaskEvidenceContent({ sessionId, target }: { sessionId: string; target:
         const status = verification.status === "passed" ? "taskEvidence.verificationPassed"
           : verification.status === "failed" ? "taskEvidence.verificationFailed" : "taskEvidence.verificationUnverified";
         const tone = verification.status === "passed" ? "text-success" : verification.status === "failed" ? "text-danger" : "text-tx-muted";
+        const measured = verification.source === "command";
+        const sourceLabel = measured
+          ? (verification.exitCode === undefined
+            ? t("taskEvidence.verificationCommandNoExit")
+            : t("taskEvidence.verificationCommandExit", { code: verification.exitCode }))
+          : t("taskEvidence.verificationSourceModel");
         const pane = (label: I18nKey, text?: string) => (
           <div className="space-y-0.5">
             <div className="text-tx-muted">{t(label)}</div>
@@ -106,10 +112,12 @@ function TaskEvidenceContent({ sessionId, target }: { sessionId: string; target:
             <button type="button" aria-expanded={selected === rowKey} className={rowClass} onClick={() => setSelected(selected === rowKey ? undefined : rowKey)}>
               <ChevronRight aria-hidden="true" className={`size-3.5 shrink-0 ${selected === rowKey ? "rotate-90" : ""}`} />
               <span className={`${tone} shrink-0 font-medium`}>{t(status)}</span>
+              <span className="shrink-0 text-tx-secondary">{sourceLabel}</span>
               <span className="min-w-0 flex-1 break-words">{verification.summary}</span>
             </button>
             {selected === rowKey && (
               <div className="space-y-1.5 border-t border-bd-subtle px-2 py-1.5">
+                <p className="leading-relaxed text-tx-muted">{t(measured ? "taskEvidence.verificationCommandNote" : "taskEvidence.verificationModelNote")}</p>
                 {pane("taskEvidence.reproduce", verification.reproduce)}
                 {pane("taskEvidence.before", verification.before)}
                 {pane("taskEvidence.after", verification.after)}
@@ -158,15 +166,37 @@ function TaskEvidenceContent({ sessionId, target }: { sessionId: string; target:
                   : command.isTest ? (command.outcome === "succeeded" ? "taskEvidence.testPassed" : "taskEvidence.testFailed")
                   : (command.outcome === "succeeded" ? "taskEvidence.commandSucceeded" : "taskEvidence.commandFailed");
                 const tone = command.outcome === "succeeded" ? "text-success" : command.outcome === "failed" ? "text-danger" : "text-tx-muted";
+                const run = command.verificationRun;
+                const runStatusLabel = run && (run.status === "passed" ? t("taskEvidence.verificationRun.status.passed")
+                  : run.status === "failed" ? t("taskEvidence.verificationRun.status.failed")
+                  : t("taskEvidence.verificationRun.status.unverified"));
+                const runActionLabel = run && (run.action === "repair" ? t("taskEvidence.verificationRun.action.repair")
+                  : run.action === "stop" ? t("taskEvidence.verificationRun.action.stop")
+                  : run.action === "verified" ? t("taskEvidence.verificationRun.action.verified")
+                  : t("taskEvidence.verificationRun.action.unverified"));
+                const runTone = run?.status === "passed" ? "text-success" : run?.status === "failed" ? "text-danger" : "text-tx-muted";
                 return (
                   <div key={rowKey} className="min-w-0 overflow-hidden rounded-md border border-bd-subtle">
                     <button type="button" aria-expanded={selected === rowKey} className={rowClass} onClick={() => setSelected(selected === rowKey ? undefined : rowKey)}>
                       <ChevronRight aria-hidden="true" className={`size-3.5 shrink-0 ${selected === rowKey ? "rotate-90" : ""}`} />
                       <code className="min-w-0 flex-1 break-all">{command.command}</code>
                       <span className={`${tone}${command.isTest ? " font-medium" : ""}`}>{t(outcome)}{command.exitCode === null ? "" : ` · ${t("turn.exitCode", { code: command.exitCode })}`}</span>
+                      {run && (
+                        <span className="flex w-full flex-wrap items-center gap-x-2 gap-y-0.5 pl-5 text-[11px] text-tx-secondary">
+                          <span>{t("taskEvidence.verificationRunAttempt", { attempt: run.attempt })}</span>
+                          <span className={runTone}>{runStatusLabel}</span>
+                          <span>{runActionLabel}</span>
+                        </span>
+                      )}
                     </button>
                     {selected === rowKey && (
                       <div className="border-t border-bd-subtle bg-code px-2 py-1.5">
+                        {run && (
+                          <div className="mb-1 space-y-0.5 text-tx-secondary">
+                            <p>{t("taskEvidence.verificationRunDetail", { attempt: run.attempt, status: runStatusLabel ?? "", action: runActionLabel ?? "" })}</p>
+                            {run.action === "stop" && <p className="text-tx-muted">{t("taskEvidence.verificationRunStopNote")}</p>}
+                          </div>
+                        )}
                         <pre className="max-h-52 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-5">{command.output || t("taskEvidence.noOutput")}</pre>
                         {command.truncated && <p className="text-tx-muted">{t("taskEvidence.partial")}</p>}
                       </div>

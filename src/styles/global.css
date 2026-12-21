@@ -7528,13 +7528,13 @@ button.pragent-hero-card:active {
   transform: rotate(180deg);
 }
 
-/* 所有模型共用图标、名称、容量、评级和测试列；没有评级时不占额外宽度。 */
+/* 容量、评级和指纹操作整列对齐；名称较长时只有这一行的供应商换到下方。 */
 .pragent-model-list {
-  --model-row-height: 52px;
+  --model-row-height: 36px;
   display: grid;
-  grid-template-columns: 36px minmax(0, 1fr) auto auto 44px;
-  grid-auto-rows: var(--model-row-height);
-  max-height: round(down, min(40dvh, 300px), var(--model-row-height));
+  grid-template-columns: 32px minmax(0, 1fr) auto auto 36px;
+  grid-auto-rows: minmax(var(--model-row-height), auto);
+  max-height: round(down, min(36dvh, 216px), var(--model-row-height));
 }
 .pragent-model-row,
 .pragent-model-select {
@@ -7544,24 +7544,11 @@ button.pragent-hero-card:active {
 }
 .pragent-model-select {
   grid-column: 1 / -2;
-  height: 100%;
-  grid-template-rows: 1fr 1fr;
-  padding-block: 6px;
+  align-self: stretch;
+  padding-block: 5px;
   border-radius: inherit;
 }
-.pragent-model-name { grid-column: 2 / -1; }
-.pragent-model-meta { grid-column: 2 / 4; }
 .pragent-model-test { grid-column: -2 / -1; }
-
-/* 只在宽度充足的单提供商列表使用单行，其余情况给名称留出完整一行。 */
-@container (min-width: 336px) {
-  .pragent-model-list:not([data-multi]) {
-    --model-row-height: 40px;
-  }
-  .pragent-model-list:not([data-multi]) .pragent-model-select { grid-template-rows: 1fr; }
-  .pragent-model-list:not([data-multi]) .pragent-model-name { grid-column: 2; margin-right: 8px; }
-  .pragent-model-list:not([data-multi]) .pragent-model-meta { grid-column: 3; justify-self: end; }
-}
 .pragent-model-row {
   grid-column: 1 / -1;
   border-radius: var(--menu-item-radius, var(--card-btn-radius, 8px));
@@ -7615,7 +7602,7 @@ button.pragent-hero-card:active {
   --grade-color: var(--ui-success);
   grid-column: 4;
   justify-self: center;
-  margin-left: 10px;
+  margin-left: 8px;
   color: color-mix(in srgb, var(--grade-color) 64%, var(--ui-text-primary));
   background: color-mix(in srgb, var(--grade-color) 11%, transparent);
 }
@@ -7624,15 +7611,14 @@ button.pragent-hero-card:active {
 .pragent-model-check {
   color: var(--ui-accent-ink);
 }
-[data-palette] .pragent-effort-box {
-  border-width: 1px;
-  border-color: var(--card-options-border, var(--ui-border-subtle));
-  border-radius: var(--card-options-radius, 11px);
-  background: var(--card-options-bg, var(--ui-bg-surface));
+.pragent-effort-box {
+  border-top: 1px solid var(--card-options-border, var(--ui-border-subtle));
 }
-[data-palette] .pragent-effort-box[data-effort-mode="true"] {
+.pragent-effort-box[data-effort-mode] {
   border-color: color-mix(in srgb, var(--ui-accent) 55%, transparent);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ui-accent) 18%, transparent);
+}
+.pragent-effort-box[data-effort-mode] .pragent-effort-heading {
+  color: var(--ui-accent-ink);
 }
 .pragent-effort-option {
   color: var(--ui-text-secondary);
@@ -7954,8 +7940,11 @@ button.pragent-hero-card:active {
   background: color-mix(in srgb, var(--ui-accent) 24%, var(--ui-bg-composer));
 }
 
-/* 子智能体详情保留独立的记录滚动区，让长记录不挤走操作。 */
-.pragent-agent-inspector { --agent-inset: clamp(12px, 3vw, 22px); }
+/* 短记录由内容撑开，长记录只在正文滚动，保留顶部操作和底部输入。 */
+.pragent-agent-inspector {
+  --agent-inset: clamp(14px, 3vw, 24px);
+  min-height: min(424px, 76dvh);
+}
 .pragent-agent-header, .pragent-agent-footer {
   flex: none;
   max-height: 36dvh;
@@ -7970,7 +7959,22 @@ button.pragent-hero-card:active {
 .pragent-agent-header .text-danger, .pragent-plugin-result .text-danger {
   color: color-mix(in srgb, var(--ui-danger) 78%, var(--ui-text-primary));
 }
-.pragent-agent-record { padding-inline: var(--agent-inset); }
+.pragent-agent-record {
+  padding-inline: calc(var(--agent-inset) - 6px);
+  scrollbar-gutter: stable both-edges;
+  overflow-anchor: none;
+  overflow-wrap: anywhere;
+}
+.pragent-agent-task {
+  --dsw-font-size-base: 13px;
+  max-height: min(36dvh, 320px);
+  overflow-y: auto;
+}
+.pragent-agent-task .prose-dsh { font-family: var(--ui-font-sans); }
+.pragent-agent-task[data-clamped="true"] {
+  overflow: clip;
+  mask-image: linear-gradient(to bottom, black calc(100% - 18px), transparent);
+}
 .pragent-agent-record > div:has(> .pragent-agent-placeholder) {
   min-height: 100%;
   display: grid;
@@ -7982,7 +7986,7 @@ button.pragent-hero-card:active {
   .pragent-agent-inspector { max-height: 100%; }
   .pragent-agent-header, .pragent-agent-footer { padding-block: 10px; }
   .pragent-agent-header, .pragent-agent-header > div { gap: 6px; }
-  .pragent-agent-header .pragent-extension-icon { width: 30px; height: 30px; }
+  .pragent-agent-header .pragent-agent-avatar { width: 30px; height: 30px; }
 }
 
 .pragent-activity-kind-pill {
