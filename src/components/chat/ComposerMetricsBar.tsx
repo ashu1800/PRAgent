@@ -1,5 +1,4 @@
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Scissors } from "lucide-react";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
@@ -7,7 +6,6 @@ import { formatCacheHitRate } from "@/lib/agentHelpers";
 import { describeRingArc, formatContextTokens, getContextBreakdown } from "@/lib/contextStats";
 import { useI18n } from "@/lib/i18n";
 import { summarizeComposerMetrics } from "@/lib/sessionMetrics";
-import { appToast } from "@/lib/toast";
 import { ContextTestTube } from "./ContextTestTube";
 import type { ThinkingOption } from "./ModelEffortSelector";
 import type { ContextStats, ResolvedModel, ThinkingLevel } from "@/types/ipc";
@@ -125,9 +123,6 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
     onPopoverOpenChange,
   }) => {
     const linearEntries = useSessionStore((s) => s.current?.linearEntries);
-    const hasSession = useSessionStore((s) => Boolean(s.current));
-    const isRunning = useSessionStore((s) => s.isRunning);
-    const isCompacting = useSessionStore((s) => s.isCompacting);
     const resolvedProviders = useConfigStore((s) => s.bundle?.resolvedProviders);
     const palettePreset = useAppStore((s) => s.experience.palettePreset);
     const { locale, t } = useI18n();
@@ -606,27 +601,6 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
                   </div>
                 </div>
               </div>
-
-              {hasSession && contextStats && (
-                <button
-                  type="button"
-                  disabled={isRunning || isCompacting}
-                  onClick={() => {
-                    popover.hideNow();
-                    void useSessionStore
-                      .getState()
-                      .compactNow()
-                      .then(() => appToast.success(t("toast.compacted")))
-                      .catch((err) =>
-                        appToast.error(err instanceof Error ? err.message : String(err))
-                      );
-                  }}
-                  className="mt-3 flex min-h-9 w-full items-center justify-center gap-2 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-surface/70 px-3 py-1.5 text-[12px] font-medium text-tx-secondary transition-colors hover:border-bd-strong hover:bg-hover hover:text-tx-primary disabled:opacity-40 cursor-pointer"
-                >
-                  <Scissors className="h-3 w-3 text-accent" />
-                  <span>{t(isCompacting ? "ctx.compacting" : "ctx.compactNow")}</span>
-                </button>
-              )}
             </div>
           </div>
         )}

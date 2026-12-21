@@ -9,7 +9,7 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 use pragent_lib::tools::bash::BashTool;
-use pragent_lib::tools::jobs::{JobContext, JobRegistry};
+use pragent_lib::tools::jobs::{JobContext, JobRegistry, JobStatus, JobWakeInbox};
 use pragent_lib::tools::{AgentTool, ToolContext};
 
 fn ctx() -> ToolContext {
@@ -725,25 +725,62 @@ async fn output_over_memory_cap_keeps_head_tail_and_complete_full_log() {
     let _ = std::fs::remove_file(log_path);
 }
 
-#[tokio::test]
-async fn auto_background_promotes_slow_command_and_wakes_inbox_on_completion() {
+fn auto_background_context() -> (
+    ToolContext,
+    Arc<JobRegistry>,
+    Arc<JobWakeInbox>,
+    Arc<tokio::sync::Notify>,
+) {
     let mut context = ctx();
-    let registry = std::sync::Arc::new(pragent_lib::tools::jobs::JobRegistry::default());
-    let notify = std::sync::Arc::new(tokio::sync::Notify::new());
-    let wake_inbox =
-        std::sync::Arc::new(pragent_lib::tools::jobs::JobWakeInbox::new(notify.clone()));
-    let jobs_ctx = pragent_lib::tools::jobs::JobContext::new(
-        std::sync::Arc::clone(&registry),
+    let registry = Arc::new(JobRegistry::default());
+    let notify = Arc::new(tokio::sync::Notify::new());
+    let wake_inbox = Arc::new(JobWakeInbox::new(notify.clone()));
+    let jobs_ctx = JobContext::new(
+        Arc::clone(&registry),
         "session-auto-bg".into(),
         context.cwd.clone(),
         "run-auto-bg".into(),
         None,
     )
-    .with_wake_inbox(std::sync::Arc::clone(&wake_inbox))
+    .with_wake_inbox(Arc::clone(&wake_inbox))
     .with_auto_background_secs(1);
-
     context.jobs = Some(jobs_ctx);
+    (context, registry, wake_inbox, notify)
+}
 
+#[tokio::test]
+async fn auto_background_desktop_stop_wakes_waiting_run_without_cancelling_it() {
+    let (context, registry, wake_inbox, notify) = auto_background_context();
+    let turn = CancellationToken::new();
+    let out = BashTool
+        .execute(
+            json!({ "command": posix("sleep 60"), "timeout": 3600 }),
+            &context,
+            turn.clone(),
+        )
+        .await
+        .unwrap();
+    let details = out.details.unwrap();
+    assert_eq!(details["autoPromoted"], true);
+    let id = details["jobId"].as_str().unwrap();
+    assert!(registry.has_active_wake_jobs("session-auto-bg", "run-auto-bg"));
+
+    let wake = notify.notified();
+    registry.stop("session-auto-bg", id).unwrap();
+    tokio::time::timeout(Duration::from_secs(8), wake)
+        .await
+        .expect("stopping a promoted job must wake the waiting run");
+    let notices = wake_inbox.drain();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].job_id, id);
+    assert_eq!(notices[0].status, JobStatus::Cancelled);
+    assert!(!registry.has_active_wake_jobs("session-auto-bg", "run-auto-bg"));
+    assert!(!turn.is_cancelled());
+}
+
+#[tokio::test]
+async fn auto_background_promotes_slow_command_and_wakes_inbox_on_completion() {
+    let (context, registry, wake_inbox, notify) = auto_background_context();
     let started_at = std::time::Instant::now();
     let out = BashTool
         .execute(

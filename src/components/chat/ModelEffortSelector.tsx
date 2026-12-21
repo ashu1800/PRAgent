@@ -457,7 +457,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
           onAnimationComplete={(definition) => {
             if (definition === "exit" && !openRef.current) setPopoverMounted(false);
           }}
-          className={`pragent-model-popover @container absolute bottom-full right-0 z-40 mb-2 flex max-h-[min(72dvh,460px)] max-w-[100cqw] flex-col overflow-hidden rounded-2xl border border-bd-strong bg-elevated p-2 text-xs dsw-shadow-popover origin-bottom-right ${
+          className={`pragent-model-popover @container absolute bottom-full left-0 z-40 mb-2 flex max-h-[min(72dvh,460px)] max-w-[100cqw] flex-col overflow-hidden rounded-2xl border border-bd-strong bg-elevated p-2 text-xs dsw-shadow-popover origin-bottom-left ${
             hasMultipleProviders ? "w-[424px]" : "w-[396px]"
           }${open ? "" : " pointer-events-none"}`}
         >

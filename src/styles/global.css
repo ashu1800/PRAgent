@@ -662,7 +662,8 @@ html[data-window="tray-menu"] #root {
 
 /* WebView2 直接交给系统拖动，避免 tao 在拖动中断后卡住。其他平台仍用 Tauri 的 drag region。 */
 [data-titlebar-chrome="true"] {
-  --tab-curve: 10px;
+  --tab-curve: 9px;
+  --tab-inset: 5px;
   app-region: drag;
 }
 
@@ -673,17 +674,18 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
 
 .pragent-chat-tab {
   width: max-content;
-  min-width: 204px;
-  max-width: clamp(224px, 30vw, 340px);
+  min-width: 168px;
+  max-width: clamp(256px, 32vw, 380px);
 }
 .pragent-chat-tab:has(+ .pragent-tool-tabs) {
-  width: 248px;
+  width: 256px;
   min-width: 128px;
 }
 /* 不能让右侧窗口控制区与固定会话争用同一段宽度。 */
 @media (max-width: 719px) {
   :root { --title-tabs-extra: 36px; }
   [data-titlebar-chrome="true"] {
+    --tab-inset: 3px;
     height: calc(var(--ui-titlebar-h) + var(--title-tabs-extra));
     padding-bottom: var(--title-tabs-extra);
   }
@@ -724,16 +726,24 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
 
 /* 首尾标签的外弧留在滚动区内，不与固定会话和加号重叠。 */
 .pragent-tool-tabs {
-  min-width: calc(96px + 2 * var(--tab-curve));
+  --tab-min-width: 96px;
+  /* 先压缩工具标签，尽量保留会话标题。 */
+  flex-shrink: 7;
+  min-width: calc(var(--tab-min-width) + 2 * var(--tab-curve));
   padding-inline: var(--tab-curve);
   scroll-padding-inline: var(--tab-curve);
+}
+.pragent-tool-tabs > .pragent-main-tab {
+  width: 136px;
+  min-width: var(--tab-slot-width, var(--tab-min-width));
 }
 .pragent-main-tab {
   position: relative;
   display: flex;
-  height: 100%;
+  align-self: flex-end;
+  height: calc(100% - var(--tab-inset));
   align-items: center;
-  padding-right: 4px;
+  padding: 0 4px calc(var(--tab-inset) - 2px) 0;
   border-radius: var(--tab-curve);
   color: var(--ui-text-secondary);
   transition: background-color var(--ui-dur-snap), color var(--ui-dur-snap);
@@ -754,7 +764,7 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
 [data-canvas-tab-joined] .pragent-main-tab[data-active]:not([data-dragging]) {
   border-radius: var(--tab-curve) var(--tab-curve) 0 0;
   /* 仅在顶边铺色，下面露出画布自身的填充和连接弧。 */
-  background: linear-gradient(to bottom, color-mix(in srgb, var(--ui-accent) 11%, transparent), transparent 88%);
+  background: linear-gradient(to bottom, color-mix(in srgb, var(--ui-accent) 6%, transparent), transparent 92%);
 }
 .pragent-main-tab[data-dragging] {
   z-index: 2;
@@ -784,7 +794,20 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
   cursor: pointer;
 }
 .pragent-main-tab [aria-selected="true"] {
-  font-weight: 600;
+  font-weight: 500;
+}
+.pragent-chat-tab [role="tab"] {
+  gap: 8px;
+  padding-inline: 11px;
+}
+.pragent-chat-tab [role="tab"] > svg {
+  width: 22px;
+  height: 22px;
+  padding: 3px;
+  border-radius: 7px;
+}
+.pragent-chat-tab [aria-selected="true"] > svg {
+  background-color: var(--ui-accent-subtle);
 }
 .pragent-main-tab [role="tab"]:focus-visible {
   outline: 2px solid var(--ui-accent-ink);
@@ -825,22 +848,7 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
 .pragent-main-tab[data-active] .pragent-tab-action {
   color: var(--ui-text-secondary);
 }
-.pragent-tab-add {
-  border-radius: var(--menu-item-radius);
-  transition: background-color var(--ui-dur-snap), color var(--ui-dur-snap);
-}
-.pragent-tab-add:enabled:hover {
-  background: var(--ui-bg-hover-solid);
-  color: var(--ui-text-primary);
-}
-.pragent-tab-add:is([aria-expanded="true"], :enabled:active) {
-  background: var(--ui-accent-subtle);
-  color: var(--ui-accent-ink);
-}
-:is(.pragent-tab-action, .pragent-tab-add):focus-visible {
-  outline: 2px solid var(--ui-accent-ink);
-  outline-offset: -2px;
-}
+.pragent-tab-add,
 .pragent-session-menu-btn {
   display: grid;
   place-items: center;
@@ -849,12 +857,23 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
   flex: none;
   border-radius: 8px;
   color: var(--ui-text-secondary);
+  background-color: color-mix(in srgb, var(--ui-text-primary) 5%, transparent);
   cursor: pointer;
-  transition: background-color 150ms, color 150ms;
+  transition: background-color var(--ui-dur-snap), color var(--ui-dur-snap);
 }
-.pragent-session-menu-btn:is(:hover, [aria-expanded="true"]) {
-  background: var(--ui-bg-hover-solid);
+.pragent-tab-add:enabled:hover,
+.pragent-session-menu-btn:hover {
+  background-color: color-mix(in srgb, var(--ui-text-primary) 10%, transparent);
   color: var(--ui-text-primary);
+}
+.pragent-session-menu-btn[aria-expanded="true"],
+.pragent-tab-add:is([aria-expanded="true"], :enabled:active) {
+  background: var(--ui-accent-subtle);
+  color: var(--ui-accent-ink);
+}
+:is(.pragent-tab-action, .pragent-tab-add, .pragent-session-menu-btn):focus-visible {
+  outline: 2px solid var(--ui-accent-ink);
+  outline-offset: -2px;
 }
 .pragent-session-menu-btn svg,
 .pragent-nav-menu [aria-haspopup] > svg:last-child {
@@ -868,6 +887,7 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
 }
 /* 普通菜单与模型菜单共用主题顶边；不透明底色隔开下方的正文。 */
 .pragent-nav-menu,
+.pragent-tray-menu,
 .pragent-select-menu,
 .pragent-command-menu,
 .pragent-file-options,
@@ -878,13 +898,117 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
   background: var(--card-tray-bg);
   background-color: var(--ui-bg-popover);
 }
-.pragent-nav-menu {
+.pragent-nav-menu,
+.pragent-tray-menu {
   padding: 6px;
   color: var(--ui-text-primary);
   font-size: 13px;
   line-height: 18px;
   overscroll-behavior: contain;
 }
+
+/* 托盘使用独立的透明窗口。阴影收在窗口边缘内，行高平分剩余空间。 */
+.pragent-tray-root {
+  height: 100%;
+  padding: 10px;
+  user-select: none;
+}
+.pragent-tray-menu {
+  --enter-y: 2px;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  outline: none;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.10), 0 3px 8px -2px rgb(0 0 0 / 0.18);
+}
+[data-theme="dark"] .pragent-tray-menu {
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.26), 0 3px 8px -2px rgb(0 0 0 / 0.4);
+}
+.pragent-tray-menu [role="separator"] {
+  flex: none;
+  height: 1px;
+  margin: 4px 10px 5px;
+  background: var(--card-divider);
+}
+.pragent-tray-menu button {
+  --tray-ink: var(--ui-accent-ink);
+  --tray-highlight: var(--ui-accent-subtle);
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  padding: 0 10px;
+  border-radius: var(--menu-item-radius);
+  text-align: left;
+  cursor: pointer;
+}
+.pragent-tray-menu button > svg {
+  flex: none;
+  color: var(--menu-icon-color);
+}
+.pragent-tray-menu button[data-tray-action="quit"] {
+  --tray-ink: var(--ui-danger);
+  --tray-highlight: var(--ui-danger-bg);
+}
+/* 使用方向键时，停留在另一行上的指针不参与高亮。 */
+.pragent-tray-menu button:focus-visible,
+.pragent-tray-menu:not(:has(button:focus-visible)) button:hover {
+  background-color: var(--tray-highlight);
+  & > svg, &[data-tray-action="quit"] { color: var(--tray-ink); }
+}
+.pragent-tray-menu button:focus-visible {
+  outline: 2px solid var(--tray-ink);
+  outline-offset: -2px;
+}
+.pragent-tray-mode {
+  display: flex;
+  flex: none;
+  align-items: center;
+  margin-left: auto;
+  width: 36px;
+  height: 20px;
+  padding: 2px;
+  border-radius: 999px;
+  background-color: var(--ui-bg-hover);
+  box-shadow: inset 0 0 0 1px var(--ui-border-subtle);
+}
+.pragent-tray-mode > span {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background-color: var(--ui-bg-popover);
+  color: var(--ui-accent-ink);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.18);
+}
+[data-theme="dark"] .pragent-tray-mode { background-color: var(--ui-accent); }
+[data-theme="dark"] .pragent-tray-mode > span { transform: translateX(16px); }
+[data-motion="full"] .pragent-tray-menu {
+  & button { transition: background-color var(--ui-dur-fast), color var(--ui-dur-fast); }
+  & button > svg { transition: color var(--ui-dur-fast); }
+  & .pragent-tray-mode > span { transition: transform var(--ui-dur-base) var(--ui-ease-snap); }
+}
+@media (max-width: 211px) {
+  .pragent-tray-root { padding-inline: 6px; }
+  .pragent-tray-menu button { gap: 6px; padding-inline: 5px; }
+}
+@media (max-width: 189px) {
+  .pragent-tray-menu:lang(en) { padding-inline: 4px; }
+  .pragent-tray-menu:lang(en) button { gap: 5px; padding-inline: 4px; }
+  .pragent-tray-menu:lang(en) .pragent-tray-mode { width: 20px; }
+  .pragent-tray-menu:lang(en) .pragent-tray-mode > span {
+    transform: none;
+    transition: none;
+  }
+}
+@media (forced-colors: active) {
+  .pragent-tray-menu:not(:has(button:focus-visible)) button:hover {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+
 [data-titlebar-chrome] .pragent-nav-menu {
   max-height: calc(100dvh - var(--ui-titlebar-h) - 14px);
   overflow-y: auto;
@@ -2914,7 +3038,7 @@ pre.pragent-tool-stream { max-height: 12lh; }
 [data-motion="reduced"] .dsh-swap-in,
 [data-motion="reduced"] .dsh-process-icon-out,
 [data-motion="reduced"] .dsh-process-icon-in,
-[data-motion="reduced"] .dsh-icon-live-think,
+[data-motion="reduced"] .dsh-icon-live-think .dsh-thinking-spark,
 [data-motion="reduced"] .dsh-icon-live-edit,
 [data-motion="reduced"] .dsh-icon-live-pulse,
 [data-motion="reduced"] .dsh-icon-live-halo,
@@ -3430,29 +3554,10 @@ html:not([data-palette]) .pragent-effort-motif-aurora {
   color: var(--ui-text-primary);
   box-shadow: inset 0 1px 2px color-mix(in srgb, var(--ui-accent) 12%, transparent);
 }
-.pragent-composer-pill[data-tone="danger"] {
-  --permission-ink: var(--ui-danger);
-  --permission-tint: var(--ui-danger-bg);
-}
-.pragent-composer-pill[data-tone="accent"] {
-  --permission-ink: color-mix(in srgb, var(--ui-accent-ink) 88%, var(--ui-text-primary));
-  --permission-tint: var(--ui-accent-subtle);
-}
-.pragent-composer-pill[data-tone]:enabled {
-  color: var(--permission-ink);
-  border-color: color-mix(in srgb, currentColor 32%, var(--ui-border-strong));
-  background-color: color-mix(in srgb, var(--permission-tint) 65%, var(--ui-bg-elevated));
-}
-.pragent-composer-pill[data-tone]:enabled:is(:hover, [aria-expanded="true"]) {
-  border-color: color-mix(in srgb, currentColor 62%, transparent);
-  background-color: color-mix(in srgb, var(--permission-tint) 84%, var(--ui-bg-elevated));
-}
 .pragent-composer-pill:enabled:active {
   box-shadow: inset 0 1px 3px rgb(0 0 0 / 14%);
 }
 
-/* Active plan-mode badge: shares the permission pill's stadium radius/border,
-   with palette-specific plan colors, gradients and edge treatment (light + dark). */
 .pragent-composer-pill.pragent-plan-mode-pill,
 [data-palette] .pragent-composer-pill.pragent-plan-mode-pill {
   border-color: var(--plan-pill-border, var(--card-plan-badge-border, color-mix(in srgb, var(--ui-warning) 34%, var(--ui-border-strong))));
@@ -3595,8 +3700,6 @@ html:not([data-palette]) .pragent-effort-motif-aurora {
   display: inline-flex !important;
 }
 
-/* Composer attachment & permission popovers share one softer shell: hairline border,
-   grouped icon tiles and keycap badges, all driven by theme tokens. */
 .dsw-composer-menu {
   padding: 5px;
   border: 0.5px solid var(--ui-border-subtle);
@@ -3606,17 +3709,6 @@ html:not([data-palette]) .pragent-effort-motif-aurora {
 
 [data-theme="dark"] .dsw-composer-menu {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.065), var(--ui-shadow-popover);
-}
-
-.dsw-composer-menu-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 2px 7px 5px;
-  color: var(--ui-text-muted);
-  font-size: 10.5px;
-  font-weight: 500;
 }
 
 .dsw-composer-menu-item {
@@ -3644,12 +3736,6 @@ html:not([data-palette]) .pragent-effort-motif-aurora {
 .dsw-composer-menu-item:disabled {
   opacity: 0.4;
   pointer-events: none;
-}
-
-.dsw-composer-menu-item[data-selected="true"],
-.dsw-composer-menu-item[data-selected="true"]:hover {
-  background: color-mix(in srgb, var(--ui-text-primary) 8%, transparent);
-  color: var(--ui-text-primary);
 }
 
 .dsw-composer-menu-main {
@@ -3689,11 +3775,6 @@ html:not([data-palette]) .pragent-effort-motif-aurora {
   background: color-mix(in srgb, var(--ui-warning) 16%, transparent);
 }
 
-.dsw-composer-menu-item[data-tone="success"] .dsw-composer-menu-icon {
-  color: var(--ui-success);
-  background: var(--ui-success-bg);
-}
-
 .dsw-composer-menu-kbd {
   flex: none;
   padding: 0 5px;
@@ -3704,12 +3785,6 @@ html:not([data-palette]) .pragent-effort-motif-aurora {
   font-family: var(--ui-font-mono);
   font-size: 10px;
   line-height: 16px;
-}
-
-.dsw-composer-menu-key {
-  min-width: 18px;
-  padding: 0 3px;
-  text-align: center;
 }
 
 .dsw-composer-menu-sep {
@@ -4273,9 +4348,9 @@ a.pragent-file-chip code.pragent-file-chip > svg {
   outline: 2px solid var(--ui-accent-ink);
   outline-offset: -2px;
 }
-/* 追问切换占用右侧空间时，在同一按钮内把强度排到模型名下方。 */
+/* 窄输入框在同一按钮内把推理强度排到模型名下方。 */
 @container (max-width: 310px) {
-  .pragent-composer-actions:has(.pragent-send-mode) .pragent-model-trigger:has(.pragent-model-effort) {
+  .pragent-model-trigger:has(.pragent-model-effort) {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
     grid-template-rows: 13px 12px;
@@ -5336,7 +5411,7 @@ input:focus-visible + :is(.pragent-checkbox-box, .pragent-switch-track) {
   scale: 0.97;
   transition-duration: var(--ui-dur-fast);
 }
-:is(.pragent-nav-menu, .pragent-select-menu) button:enabled:active {
+:is(.pragent-nav-menu, .pragent-tray-menu, .pragent-select-menu) button:enabled:active {
   box-shadow: inset 0 0 0 100px color-mix(in srgb, currentColor 7%, transparent);
 }
 :is(.pragent-btn-primary, .pragent-dialog-actions button, .pragent-input, .pragent-select-trigger):disabled {
@@ -5754,11 +5829,6 @@ input:focus-visible + :is(.pragent-checkbox-box, .pragent-switch-track) {
   -webkit-backdrop-filter: var(--card-blur, none);
   padding-top: 1px;
 }
-[data-palette] .dsw-composer-menu-head {
-  font-family: var(--card-title-font, var(--ui-font-sans));
-  letter-spacing: var(--card-title-tracking, 0);
-  color: var(--menu-head-color, var(--ui-text-secondary));
-}
 [data-palette] .dsw-composer-menu-item {
   border-radius: var(--menu-item-radius, var(--card-btn-radius, 8px));
   transition: background-color var(--ui-dur-snap), color var(--ui-dur-snap), box-shadow var(--ui-dur-snap);
@@ -5767,19 +5837,13 @@ input:focus-visible + :is(.pragent-checkbox-box, .pragent-switch-track) {
   background: var(--card-option-hover, color-mix(in srgb, var(--ui-text-primary) 5%, transparent));
   color: var(--ui-text-primary);
 }
-[data-palette] .dsw-composer-menu-item[data-selected="true"],
-[data-palette] .dsw-composer-menu-item[data-selected="true"]:hover {
-  background: var(--card-option-selected-bg, var(--ui-accent-subtle));
-  box-shadow: inset 0 0 0 1px var(--card-badge-border, transparent);
-  color: var(--ui-text-primary);
-}
-[data-palette] .dsw-composer-menu-item:not([data-tone="warning"]):not([data-tone="success"]):not(.text-danger) .dsw-composer-menu-icon {
+[data-palette] .dsw-composer-menu-item:not([data-tone="warning"]):not(.text-danger) .dsw-composer-menu-icon {
   border: 1px solid var(--menu-icon-border, transparent);
   border-radius: var(--menu-icon-radius, var(--card-kbd-radius, 6px));
   background: var(--menu-icon-bg, var(--card-kbd-bg, color-mix(in srgb, var(--ui-text-primary) 6%, transparent)));
   color: var(--menu-icon-color, var(--ui-text-tertiary));
 }
-[data-palette] .dsw-composer-menu-item:hover:not(:disabled):not([data-tone="warning"]):not([data-tone="success"]):not(.text-danger) .dsw-composer-menu-icon {
+[data-palette] .dsw-composer-menu-item:hover:not(:disabled):not([data-tone="warning"]):not(.text-danger) .dsw-composer-menu-icon {
   border-color: var(--menu-icon-hover-border, var(--card-kbd-border, transparent));
   background: var(--menu-icon-hover-bg, var(--card-badge-bg, var(--ui-accent-subtle)));
   color: var(--menu-icon-hover-color, var(--ui-accent-ink));
@@ -5790,11 +5854,6 @@ input:focus-visible + :is(.pragent-checkbox-box, .pragent-switch-track) {
   border-radius: var(--card-kbd-radius, 5px);
   background: var(--card-kbd-bg, var(--ui-chip));
   color: var(--card-kbd-color, var(--ui-text-muted));
-}
-[data-palette] .dsw-composer-menu-item[data-selected="true"] .dsw-composer-menu-kbd {
-  border-color: var(--card-badge-border, var(--card-kbd-border, transparent));
-  background: var(--card-badge-bg, var(--ui-accent-subtle));
-  color: var(--card-badge-color, var(--ui-accent-ink));
 }
 [data-palette] .dsw-composer-menu-sep {
   background: var(--card-divider, var(--ui-border-divider));
@@ -8153,14 +8212,8 @@ html[data-composer-resizing="true"] *::after {
 }
 
 @keyframes dsh-icon-live-think {
-  0%, 100% {
-    transform: scale(1) rotate(0deg);
-    opacity: 0.88;
-  }
-  50% {
-    transform: scale(1.07) rotate(14deg);
-    opacity: 1;
-  }
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 1; }
 }
 
 @keyframes dsh-icon-live-edit {
@@ -8185,17 +8238,6 @@ html[data-composer-resizing="true"] *::after {
   }
 }
 
-@keyframes dsh-icon-halo-breathe {
-  0%, 100% {
-    transform: scale(0.92);
-    opacity: 0.45;
-  }
-  50% {
-    transform: scale(1.12);
-    opacity: 0.9;
-  }
-}
-
 .dsh-process-icon-out {
   animation: dsh-process-icon-out 180ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
@@ -8204,9 +8246,9 @@ html[data-composer-resizing="true"] *::after {
   animation: dsh-process-icon-in 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.dsh-icon-live-think {
-  transform-origin: center;
-  animation: dsh-icon-live-think 2.4s ease-in-out infinite;
+.dsh-icon-live-think .dsh-thinking-spark,
+.dsh-icon-live-halo {
+  animation: dsh-icon-live-think 2.2s ease-in-out infinite;
 }
 
 .dsh-icon-live-edit {
@@ -8217,10 +8259,6 @@ html[data-composer-resizing="true"] *::after {
 .dsh-icon-live-pulse {
   transform-origin: center;
   animation: dsh-icon-live-pulse 1.5s ease-in-out infinite;
-}
-
-.dsh-icon-live-halo {
-  animation: dsh-icon-halo-breathe 2.2s ease-in-out infinite;
 }
 
 /* 工作台：路径、选中项和图标按钮在文件、变更和终端之间共用。 */

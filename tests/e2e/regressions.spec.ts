@@ -861,7 +861,7 @@ test("one Enter burst submits exactly once", async ({ page }) => {
 });
 
 test("desktop approval shows the target and text and only allows one action", async ({ page }) => {
-  await open(page, "scenario=session&theme=dark");
+  await open(page, "scenario=session&theme=dark&toolApproval");
   await composer(page).fill("测试桌面输入审批");
   await composer(page).press("Enter");
   await expect(page.getByText("测试窗口 — fixture.exe (PID 123)", { exact: true })).toBeVisible();
@@ -940,8 +940,8 @@ async function expandDesktopToolRow(turn: Locator, summary: string) {
   if ((await button.getAttribute("aria-expanded")) !== "true") await button.click();
 }
 
-test("confirm mode approves every desktop tool separately and previews click and scroll pixels", async ({ page }) => {
-  await open(page, "scenario=session&theme=dark");
+test("explicit approval requests cover each desktop tool separately and preview click and scroll pixels", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark&toolApproval");
   await composer(page).fill("测试桌面点击审批");
   await composer(page).press("Enter");
 
@@ -1055,7 +1055,7 @@ test("desktop point approval blocks its button and Ctrl+Enter when the screensho
     ["测试桌面截图标识错误", "当前会话中没有匹配的截图，无法确认落点。"],
   ] as const;
   for (const [prompt, alert] of cases) {
-    await open(page, "scenario=session&theme=dark");
+    await open(page, "scenario=session&theme=dark&toolApproval");
     await composer(page).fill(prompt);
     await composer(page).press("Enter");
     const card = desktopApprovalCard(page);
@@ -1081,7 +1081,7 @@ test("desktop point approval blocks its button and Ctrl+Enter when the screensho
 });
 
 test("switching desktop approvals does not reuse the previous screenshot or marker", async ({ page }) => {
-  await open(page, "scenario=session&theme=dark");
+  await open(page, "scenario=session&theme=dark&toolApproval");
   await composer(page).fill("测试桌面切换审批");
   await composer(page).press("Enter");
   const card = desktopApprovalCard(page);
@@ -1127,7 +1127,7 @@ test("switching desktop approvals does not reuse the previous screenshot or mark
 });
 
 test("deny and request new screenshot sends feedback only and does not retry the tool", async ({ page }) => {
-  await open(page, "scenario=session&theme=dark");
+  await open(page, "scenario=session&theme=dark&toolApproval");
   await composer(page).fill("测试桌面点击审批");
   await composer(page).press("Enter");
   const card = desktopApprovalCard(page);
@@ -1166,7 +1166,7 @@ test("deny and request new screenshot sends feedback only and does not retry the
 });
 
 test("desktop drag approval shows both endpoints, path and keyboard zoom, and approves with the bound screenshot", async ({ page }) => {
-  await open(page, "scenario=session&theme=dark");
+  await open(page, "scenario=session&theme=dark&toolApproval");
   await composer(page).fill("测试桌面拖放审批");
   await composer(page).press("Enter");
   const card = desktopApprovalCard(page);
@@ -1265,7 +1265,7 @@ test("desktop drag and key approvals block Ctrl+Enter and the approve button for
     ["测试桌面拖放无图", "当前会话中没有匹配的截图，无法确认落点。", false],
   ] as const;
   for (const [prompt, alert, hasObserve] of dragCases) {
-    await open(page, "scenario=session&theme=dark");
+    await open(page, "scenario=session&theme=dark&toolApproval");
     await composer(page).fill(prompt);
     await composer(page).press("Enter");
     const card = desktopApprovalCard(page);
@@ -1290,7 +1290,7 @@ test("desktop drag and key approvals block Ctrl+Enter and the approve button for
     await expect(card, prompt).toBeVisible();
   }
 
-  await open(page, "scenario=session&theme=dark");
+  await open(page, "scenario=session&theme=dark&toolApproval");
   await composer(page).fill("测试桌面按键无效");
   await composer(page).press("Enter");
   const card = desktopApprovalCard(page);
@@ -1311,7 +1311,7 @@ test("desktop drag and key approvals block Ctrl+Enter and the approve button for
 
 test("ctrl+a and ctrl+z approvals are explicit and desktop read changes show neutral hints", async ({ page }) => {
   test.setTimeout(60_000);
-  await open(page, "scenario=session&theme=dark");
+  await open(page, "scenario=session&theme=dark&toolApproval");
   await composer(page).fill("测试桌面按键审批");
   await composer(page).press("Enter");
   const card = desktopApprovalCard(page);
@@ -1338,7 +1338,7 @@ test("ctrl+a and ctrl+z approvals are explicit and desktop read changes show neu
   await expect(keyTurn.getByText("已发送，待核实", { exact: true })).toHaveCount(2);
   await expect(keyTurn.getByText("后台请求已发送。应用可能忽略输入，请重新截图或读取控件确认结果。", { exact: true })).toHaveCount(2);
 
-  await open(page, "scenario=session&theme=dark");
+  await open(page, "scenario=session&theme=dark&toolApproval");
   await composer(page).fill("测试桌面变化提示");
   await composer(page).press("Enter");
   const changeCard = desktopApprovalCard(page);
@@ -1368,7 +1368,7 @@ test("ctrl+a and ctrl+z approvals are explicit and desktop read changes show neu
 });
 
 test("桌面读取优先展示只读语义控件，旧记录回退到节点树", async ({ page }) => {
-  await open(page, "scenario=session&theme=dark");
+  await open(page, "scenario=session&theme=dark&toolApproval");
   await composer(page).fill("测试桌面控件表");
   await composer(page).press("Enter");
   const card = desktopApprovalCard(page);
@@ -1403,12 +1403,6 @@ test.describe("Windows /computer shortcut", () => {
 
   test("full permission runs a /computer task consecutively without approval and shows real results", async ({ page }) => {
     await open(page, "scenario=session&theme=dark");
-    await page.keyboard.press("Control+Shift+M");
-    const permMenu = page.getByRole("menu").last();
-    await expect(permMenu).toBeVisible();
-    await permMenu.getByRole("menuitemradio", { name: /完全权限/ }).click();
-    await expect(page.getByRole("button", { name: "完全权限", exact: true })).toBeVisible();
-
     await page.evaluate(() => {
       const holder = window as unknown as { __approvalCardSeen?: boolean };
       holder.__approvalCardSeen = false;
@@ -1443,7 +1437,7 @@ test.describe("Windows /computer shortcut", () => {
 });
 
 test("edits queued text in place and safely restores the original image to the draft", async ({ page }) => {
-  await open(page, "scenario=session&theme=dark");
+  await open(page, "scenario=session&theme=dark&toolApproval");
   await expect(page.locator('aside [aria-current="page"]')).toContainText("修复 formatDuration");
   const input = page.locator("[data-composer-input]");
   await input.fill("请执行需要审批的命令");
@@ -1578,13 +1572,13 @@ test("Ctrl+B toggles sidebar outside terminal, and Alt+Arrows navigate session h
   await page.keyboard.press("Control+b");
   await expect(sidebar).toBeVisible();
 
-  // Focus inside xterm: Ctrl+B and Ctrl+Shift+M must be owned by the terminal.
+  // Focus inside xterm: Ctrl+B and Ctrl+Shift+I must be owned by the terminal.
   await openMainView(page, /^终端$|^Terminal$/);
   const termInput = page.locator(".xterm-helper-textarea").first();
   await termInput.focus();
   await page.keyboard.press("Control+b");
   await expect(sidebar).toBeVisible();
-  await page.keyboard.press("Control+Shift+M");
+  await page.keyboard.press("Control+Shift+I");
   await expect(page.getByRole("menu")).toHaveCount(0);
 
   // Click another session in the sidebar, verify Alt+Arrow inside textarea does not navigate away,
@@ -2128,29 +2122,12 @@ test("background session completion shows unread badge in sidebar and clears on 
   await expect(completedBadge).toHaveCount(0);
 });
 
-test("Ctrl+Shift+M/I/E open menus and number keys select options", async ({ page }) => {
+test("Ctrl+Shift+M no longer opens a permission menu; model and effort shortcuts still work", async ({ page }) => {
   await open(page, "scenario=session&theme=dark");
 
   await page.keyboard.press("Control+Shift+M");
-  const permMenu = page.getByRole("menu").last();
-  await expect(permMenu).toBeVisible();
-  await page.evaluate(() => {
-    const app = window as unknown as {
-      __TAURI_INTERNALS__: { invoke: (cmd: string, args?: { settings?: unknown }) => Promise<unknown> };
-      permissionPatch?: unknown;
-    };
-    const ipc = app.__TAURI_INTERNALS__;
-    const invoke = ipc.invoke.bind(ipc);
-    ipc.invoke = (cmd, args) => {
-      if (cmd === "config_save_settings") app.permissionPatch = args?.settings;
-      return invoke(cmd, args);
-    };
-  });
-  await page.keyboard.press("1");
-  await expect(permMenu).toBeHidden();
-  expect(await callCount(page, "config_save_settings")).toBe(1);
-  expect(await page.evaluate(() => (window as unknown as { permissionPatch?: unknown }).permissionPatch))
-    .toEqual({ permissionMode: "readOnly" });
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  expect(await callCount(page, "config_save_settings")).toBe(0);
 
   await page.keyboard.press("Control+Shift+I");
   const modelMenu = page.getByRole("menu", { name: "模型", exact: true });
@@ -2363,6 +2340,7 @@ test("Ctrl+/ opens shortcut cheatsheet and links to hotkey settings", async ({ p
   await page.keyboard.press("Control+Slash");
   const dialog = page.getByRole("dialog", { name: /快捷键总表|Keyboard Shortcuts/i });
   await expect(dialog).toBeVisible();
+  await expect(dialog.getByText(/权限模式菜单|Permission Mode Menu/)).toHaveCount(0);
 
   await dialog.getByRole("button", { name: /自定义快捷键|Customize Shortcuts/i }).click();
   await expect(dialog).toBeHidden();
@@ -4139,3 +4117,95 @@ test("settling a long streamed code fence keeps its DOM while the next paragraph
   await expect(code.locator(".shiki")).toContainText("末行补齐");
   expect(await original.evaluate((node) => node.isConnected)).toBe(true);
 });
+
+for (const [palettePreset, deviceScaleFactor] of [["aurora", 1], ["dusk", 1.25]] as const) {
+  test.describe(`流式正文清晰度 ${palettePreset} ${deviceScaleFactor}x`, () => {
+    test.use({ deviceScaleFactor });
+
+    test("连续换行时逐帧对齐物理像素，停顿和恢复后都释放变换", async ({ page }) => {
+      await page.addInitScript((palettePreset) => {
+        localStorage.setItem("pragent-experience-prefs-v1", JSON.stringify({ palettePreset }));
+      }, palettePreset);
+      await open(page, "scenario=long&theme=dark");
+      await expect.poll(() => distanceFromBottom(page)).toBeLessThan(4);
+      const stream = await startFastStream(page);
+      const content = page.locator("[data-chat-content]");
+      for (const phase of ["开始", "恢复"]) {
+        const samples = await stream.evaluate(async (emit, phase) => {
+          const column = document.querySelector("[data-chat-content]")!;
+          const offsets: number[] = [];
+          let sent = 0, next = 0;
+          while (sent < 12 || performance.now() < next + 300) {
+            const now = await new Promise<number>((resolve) => requestAnimationFrame(resolve));
+            const transform = getComputedStyle(column).transform;
+            if (transform !== "none") offsets.push(new DOMMatrixReadOnly(transform).m42 * devicePixelRatio);
+            if (sent < 12 && now >= next) {
+              emit({ type: "textDelta", contentIndex: 0, delta: `${phase}输出第 ${++sent} 段，检查中文和 English。\n\n` });
+              next = now + 85;
+            }
+          }
+          return offsets;
+        }, phase);
+        expect(new Set(samples).size).toBeGreaterThan(3);
+        // 浏览器序列化 matrix() 会对小数 CSS 像素截位。
+        expect(Math.max(...samples.map((px) => Math.abs(px - Math.round(px))))).toBeLessThan(0.01);
+        await expect(content).toContainText(`${phase}输出第 12 段`);
+        await expect(content).toHaveCSS("transform", "none");
+        await expect(content).toHaveCSS("will-change", "auto");
+        await expect.poll(() => distanceFromBottom(page)).toBeLessThan(4);
+      }
+    });
+  });
+}
+
+for (const [toolName, label] of [["edit", "正在编辑"], ["write", "正在写入"]] as const) {
+  test(`${label}时显示工作区相对路径，准备参数期间不显示文件内容`, async ({ page }) => {
+    await open(page, "scenario=session&theme=dark");
+    const stream = await startFastStream(page);
+    const toolCallId = `live-${toolName}`;
+    const path = String.raw`e:\DEMO\pragent-sample\src\lib\format.ts`;
+    const relative = "src/lib/format.ts";
+    const delta = (partialJson: string) => stream.evaluate((emit, partialJson) => {
+      emit({ type: "toolCallArgsDelta", contentIndex: 1, partialJson });
+    }, partialJson);
+    await stream.evaluate((emit, call) => {
+      emit({ type: "toolCallStart", contentIndex: 1, ...call });
+    }, { toolCallId, toolName });
+    const row = page.locator(".pragent-tool-row").filter({ hasText: label });
+    const link = row.getByRole("button", { name: relative, exact: true });
+    const edits = [{ oldText: "old_body", newText: "new_body" }];
+    const content = "write_body\nsecond line";
+    const args = toolName === "edit" ? { edits, path } : { path, content };
+    const json = JSON.stringify(args);
+    if (toolName === "edit") {
+      // 部分模型先发 edits，再发 path。只显示增删数，不能把旧代码当路径。
+      const split = json.indexOf("DEMO");
+      await delta(json.slice(0, split));
+      await expect(row).toContainText("+1");
+      await expect(row).not.toContainText(/old_body|new_body/);
+      await expect(row.locator("button")).toHaveCount(1);
+      await delta(json.slice(split, -1));
+    } else {
+      const split = json.indexOf("second line");
+      await delta(json.slice(0, split));
+      await expect(link).toBeVisible();
+      await expect(row).toContainText(/1\s*行/);
+      await delta(json.slice(split, -1));
+    }
+    await expect(row).toContainText("准备参数");
+    await expect(link).toBeVisible();
+    await expect(row).not.toContainText(/old_body|new_body|write_body|pragent-sample/);
+    await expect(page.locator(".pragent-live-status")).toContainText(`${label} ${relative}`);
+    await delta("}");
+    await stream.evaluate((emit, call) => {
+      emit({ type: "toolCallReady", ...call });
+      emit({ type: "toolExecStart", toolName: call.toolName, toolCallId: call.toolCallId });
+    }, { toolCallId, toolName, arguments: args });
+    await expect(row).not.toContainText("准备参数");
+    if (toolName === "write") await expect(row).toContainText(/2\s*行/);
+    await expect(link).toBeVisible();
+    await expect(page.locator(".pragent-live-status")).toContainText(`${label} ${relative}`);
+    await link.click();
+    await expect(page.getByTestId("files-preview-pane")).toContainText("formatDuration");
+  });
+}

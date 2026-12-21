@@ -73,7 +73,7 @@ impl LlmProvider for OpenAiChatProvider {
 
             let response = tokio::select! {
                 _ = cancel.cancelled() => return Err(AppError::Aborted),
-                res = builder.json(&body).send() => res.map_err(|e| AppError::Http(e.without_url()))?,
+                res = builder.json(&super::request_body::RequestBody(&body)).send() => res.map_err(|e| AppError::Http(e.without_url()))?,
             };
             if can_retry_mandatory_reasoning
                 && !mandatory_reasoning_retried

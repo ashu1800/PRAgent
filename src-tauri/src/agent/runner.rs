@@ -394,6 +394,15 @@ pub struct AgentRunOptions {
 }
 
 impl AgentRunOptions {
+    // 普通会话固定为完全权限。受限工作区和子任务可以显式限定本次运行。
+    fn permission_mode(&self) -> String {
+        self.permission_mode_override
+            .as_deref()
+            .unwrap_or("full")
+            .trim()
+            .to_ascii_lowercase()
+    }
+
     pub fn api_key_override_for_provider(&self, provider: &str) -> Option<String> {
         if self.api_key_override_provider.as_deref() != Some(provider) {
             return None;
@@ -433,6 +442,8 @@ pub(crate) const WORKSPACE_READ_TOOLS: &[&str] =
 
 pub enum InitialUserMessage {
     New(AgentMessage),
+    /// 失败轮次已在历史中，重试只恢复模型请求，不再发布用户消息事件。
+    Retry(String),
     Saved(Box<crate::session::schema::SessionLine>),
 }
 
@@ -873,13 +884,7 @@ async fn resolve_turn_llm_setup(
 
     let (context_build, desktop, api_key, model) = {
         let mgr = session_arc.lock().await;
-        let perm_mode = options
-            .permission_mode_override
-            .as_deref()
-            .or(settings.permission_mode.as_deref())
-            .unwrap_or("full")
-            .trim()
-            .to_ascii_lowercase();
+        let perm_mode = options.permission_mode();
         let read_only = options.workspace_read_only
             || matches!(perm_mode.as_str(), "readonly" | "read_only" | "read-only");
         let selection = options
@@ -1197,7 +1202,9 @@ async fn run_loop(
     desktop_dedicated: &mut Option<ResolvedModel>,
     local_shortcut: &mut bool,
 ) -> AppResult<bool> {
+    let retrying = matches!(initial, InitialUserMessage::Retry(_));
     let first_user_id = match initial {
+        InitialUserMessage::Retry(id) => id,
         InitialUserMessage::Saved(entry) => {
             let id = entry.id.clone();
             emit_saved_user_message(channel, *entry);
@@ -1572,13 +1579,7 @@ async fn run_loop(
                 .as_ref()
                 .is_none_or(|s| !s.is_empty());
         let allow_special_tools = tools_enabled && !desktop_mode;
-        let perm_mode = options
-            .permission_mode_override
-            .as_deref()
-            .or(settings.permission_mode.as_deref())
-            .unwrap_or("full")
-            .trim()
-            .to_ascii_lowercase();
+        let perm_mode = options.permission_mode();
         let read_only = workspace_read_only
             || matches!(perm_mode.as_str(), "readonly" | "read_only" | "read-only");
         let allow_outside_workspace = perm_mode == "full";
@@ -2004,6 +2005,18 @@ async fn run_loop(
             }
 
             let mut req_messages = context_build.llm_messages.clone();
+            if retrying && turn_index == 1 {
+                // 失败的流式残片仍在会话中展示，但不能作为新请求的助手预填内容。
+                while matches!(
+                    req_messages.last(),
+                    Some(AgentMessage::Assistant {
+                        stop_reason: Some(StopReason::Error),
+                        ..
+                    })
+                ) {
+                    req_messages.pop();
+                }
+            }
             strip_foreign_reasoning(&mut req_messages, &model);
             // 桌面坐标协议在追加本轮临时提醒前对本次请求副本转换一次；普通聊天与自然语言首轮不转换。
             let (request_system_prompt, prepared_tools) = if desktop_mode {

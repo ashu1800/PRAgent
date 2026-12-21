@@ -85,10 +85,26 @@ export function MainViewTabs({ title, renaming, children }: MainViewTabsProps) {
 
   useLayoutEffect(() => {
     const strip = toolsRef.current;
-    if (!strip || active === "chat") return;
-    const reveal = () => strip.querySelector("[data-active]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
-    reveal();
-    const observer = new ResizeObserver(reveal);
+    if (!strip) return;
+    // 按可用宽度平分整枚标签，避免窗口收窄时只露出相邻标签的关闭按钮。
+    const minWidth = parseFloat(getComputedStyle(strip).getPropertyValue("--tab-min-width"));
+    const selected = active === "chat" ? -1 : tabs.indexOf(active);
+    const observer = new ResizeObserver(([entry]) => {
+      const width = entry.contentRect.width;
+      if (!width) return;
+      const slots = Math.max(1, Math.floor(width / minWidth));
+      if (slots >= tabs.length) {
+        strip.style.removeProperty("--tab-slot-width");
+        return;
+      }
+      strip.style.setProperty("--tab-slot-width", `${100 / slots}%`);
+
+      // 缩放后原有滚动位置可能落在标签中间。对齐最近的边界，同时保留选中项。
+      const step = width / slots;
+      let first = Math.round(strip.scrollLeft / step);
+      if (selected >= 0) first = Math.min(selected, Math.max(first, selected - slots + 1));
+      strip.scrollLeft = first * step;
+    });
     observer.observe(strip);
     return () => observer.disconnect();
   }, [active, tabs]);
@@ -225,7 +241,7 @@ export function MainViewTabs({ title, renaming, children }: MainViewTabsProps) {
                 {...tabProps("chat")}
                 onClick={() => setView("chat")}
               >
-                <MessageSquareText aria-hidden="true" className="size-4 shrink-0" strokeWidth={1.65} />
+                <MessageSquareText aria-hidden="true" className="shrink-0" strokeWidth={1.75} />
                 <span className="truncate">
                   <UserFileReferenceText text={title} onOpenFile={active === "chat" ? undefined : null} showPathTooltip={false} />
                 </span>
@@ -255,7 +271,7 @@ export function MainViewTabs({ title, renaming, children }: MainViewTabsProps) {
                   animate={motionEnabled ? { x } : undefined}
                   transition={dragging ? { duration: 0 } : springs.snappy}
                   style={motionEnabled || x === 0 ? undefined : { transform: `translateX(${x}px)` }}
-                  className="pragent-main-tab @container/tab w-[136px] min-w-[96px]"
+                  className="pragent-main-tab @container/tab"
                   data-active={active === view || undefined}
                   data-dragging={dragging || undefined}
                 >
@@ -355,7 +371,7 @@ function AddTabButton({ options }: { options: ToolTabOption[] }) {
   return (
     <div
       data-tauri-drag-region="false"
-      className="relative ml-1 flex shrink-0 items-center"
+      className="relative ml-2 flex shrink-0 items-center"
       onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setHighlighted(null); }}
       onKeyDown={handleKeyDown}
     >
@@ -369,7 +385,7 @@ function AddTabButton({ options }: { options: ToolTabOption[] }) {
           aria-controls={open ? "main-view-options" : undefined}
           disabled={!options.length}
           onClick={() => setHighlighted(open ? null : options[0]?.id ?? null)}
-          className="pragent-tab-add grid size-[28px] cursor-pointer place-items-center text-tx-secondary disabled:cursor-default disabled:opacity-40"
+          className="pragent-tab-add disabled:cursor-default disabled:opacity-40"
         >
           <Plus className="size-[17px]" strokeWidth={1.75} aria-hidden="true" />
         </button>

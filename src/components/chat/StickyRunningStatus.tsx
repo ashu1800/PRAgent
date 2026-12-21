@@ -8,7 +8,8 @@ import { isMotionReduced } from "@/lib/motion";
 import { bashCommandTitle } from "@/lib/agentHelpers";
 import { subagentToolLabel } from "@/lib/toolSummary";
 import { extractFileName } from "@/lib/filePresentation";
-import { extractToolFilePath } from "@/lib/fileRowMerge";
+import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
+import { toolFileDisplayPath } from "@/lib/fileRowMerge";
 import {
   blendWaitSample,
   isSilentModelWait,
@@ -355,13 +356,14 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = React.mem
     );
   }, [liveTools]);
 
+  const cwd = useWorkspaceStore((s) => s.cwd);
+  const fileTarget = activeLiveTool ? toolFileDisplayPath(activeLiveTool.arguments, cwd) : "";
   const rawActivity = useMemo(() => {
     const runningTool = activeLiveTool;
     if (runningTool) {
       const name = runningTool.toolName.toLowerCase();
       if (name === "read" || name === "edit" || name === "write") {
-        const p = extractToolFilePath(runningTool.arguments);
-        const file = p ? extractFileName(p) : "...";
+        const file = name === "read" && fileTarget ? extractFileName(fileTarget) : fileTarget || "...";
         return t(
           name === "read"
             ? "chat.status.reading"
@@ -398,7 +400,7 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = React.mem
       return t("chat.wait.subagents", { count: runningSubagents });
     }
     return t("chat.wait.running");
-  }, [activeLiveTool, activity, t, runningJobCount, runningSubagents]);
+  }, [activeLiveTool, activity, fileTarget, t, runningJobCount, runningSubagents]);
 
   /** The active write/edit call, used to surface live line counts next to its status phrase. */
   const liveFileTool = useMemo(
@@ -453,12 +455,13 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = React.mem
     prevSilentWaitRef.current = true;
   }, [silentWait]);
 
-  // 1000ms cadence lock so rapid tool calls don't cause jarring text flicker.
+  // 普通状态限制切换频率。文件目标一旦明确就更新，避免上一文件名与新行数同时出现。
+  const hasFileTarget = Boolean(liveFileTool && fileTarget);
   useEffect(() => {
     if (!visible) return;
     const now = Date.now();
     const remaining = 1000 - (now - lastPhraseChangeAtRef.current);
-    if (!hasLockedPhraseRef.current || remaining <= 0) {
+    if (hasFileTarget || !hasLockedPhraseRef.current || remaining <= 0) {
       lastPhraseChangeAtRef.current = now;
       hasLockedPhraseRef.current = true;
       setLockedPhrase(rawActivity);
@@ -470,7 +473,7 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = React.mem
       setLockedPhrase(rawActivity);
     }, remaining);
     return () => window.clearTimeout(timer);
-  }, [rawActivity, visible]);
+  }, [rawActivity, visible, hasFileTarget]);
 
   const elapsedMs = Math.max(0, nowMs - runStartRef.current);
   const silentWaitMs = waitStartedAtRef.current

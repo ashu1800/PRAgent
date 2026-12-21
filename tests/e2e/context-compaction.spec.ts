@@ -36,8 +36,7 @@ test("manual compaction applies context statistics before reloading session hist
   );
   const loadsBefore = await loadCount();
 
-  await contextMeter.hover();
-  await page.getByRole("tooltip").getByRole("button", { name: "立即压缩上下文", exact: true }).click();
+  await contextMeter.press("ControlOrMeta+Shift+c");
 
   await expect(contextMeter).toHaveAttribute("aria-label", "上下文已用 3%");
   expect(await loadCount()).toBe(loadsBefore);

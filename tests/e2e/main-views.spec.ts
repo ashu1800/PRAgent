@@ -56,10 +56,22 @@ test("compact titlebar keeps the active tab, window controls and add menu reacha
   const bar = page.locator("[data-titlebar-chrome]");
   const add = bar.getByRole("button", { name: "添加标签" });
   for (const name of ["文件", "变更", "计划", "插件"]) await openView(page, name);
-  for (const width of [820, 600, 480, 360]) {
+  for (const width of [820, 980, 600, 480, 360]) {
     await page.setViewportSize({ width, height: 300 });
     const selected = bar.locator(".pragent-tool-tabs [data-active]");
     await expect(selected).toBeInViewport({ ratio: 1 });
+    // 缩放后，滚动区两端都不能只剩相邻工具标签的半截标题或关闭按钮。
+    await expect.poll(() => bar.locator(".pragent-tool-tabs").evaluate((strip) => {
+      const box = strip.getBoundingClientRect();
+      const inset = parseFloat(getComputedStyle(strip).paddingLeft);
+      const left = box.left + inset;
+      const right = box.right - inset;
+      return Array.from(strip.children).every((tab) => {
+        const rect = tab.getBoundingClientRect();
+        return rect.right <= left + 1 || rect.left >= right - 1 ||
+          (rect.left >= left - 1 && rect.right <= right + 1);
+      });
+    })).toBe(true);
     await expect(bar.locator("#main-tab-chat")).toBeInViewport({ ratio: 1 });
     await expect(bar.getByRole("button", { name: "关闭", exact: true })).toBeInViewport({ ratio: 1 });
     const chat = (await bar.locator("#main-tab-chat").boundingBox())!;

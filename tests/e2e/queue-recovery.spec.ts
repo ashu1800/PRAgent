@@ -214,7 +214,7 @@ test("a question closing keeps edits to a queued follow-up recoverable", async (
 });
 
 test("returning from a question keeps the queued reply visible without opening the model menu", async ({ page }) => {
-  // 这个窗口中，提问卡收起后模型按钮刚好位于原来的提交按钮下方。
+  // 提问卡收起后，底栏移到静止的鼠标下方时不应自动展开模型菜单。
   await page.setViewportSize({ width: 1347, height: 932 });
   await page.goto("/?scenario=session");
   const composer = page.locator("[data-composer-input]");
@@ -262,6 +262,51 @@ test("interrupts the current run and immediately sends only the selected queued 
   await expect(page.getByText(first, { exact: true })).toHaveCount(1);
   await expect(composer).toHaveText("独立草稿");
   expect(await page.evaluate(() => window.__PRAGENT_MOCK__?.calls.filter((cmd) =>
+    cmd === "agent_abort" || cmd === "agent_send_recovered"
+  ))).toEqual(["agent_abort", "agent_send_recovered"]);
+});
+
+test("插队气泡的闪电按钮打断旧任务，只启动选中的插话并保留附件、草稿和其余队列", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  const composer = page.locator("[data-composer-input]");
+  const question = page.getByRole("form", { name: /Agent 提问/ });
+  const interrupt = page.getByRole("button", { name: "立即打断并开始" });
+  const unsent = page.getByRole("region", { name: "未发送的消息" });
+  await composer.fill("测试问答");
+  await composer.press("Enter");
+  await expect(question).toBeVisible();
+  await expect(interrupt).toHaveCount(0);
+
+  await composer.fill("稍后处理的插话");
+  await composer.press("Enter");
+  await composer.fill("稍后处理的追问");
+  await composer.press("Alt+Enter");
+  await page.evaluate(async (data) => {
+    const { useSessionStore } = await import("/src/stores/useSessionStore.ts");
+    useSessionStore.getState().setComposerImages([{ data, mimeType: "image/png", name: "note.png" }]);
+  }, LANDSCAPE_PNG);
+  await composer.fill("测试命令标题");
+  await composer.press("Enter");
+  await expect(interrupt).toHaveCount(2);
+  const turn = page.locator("[data-turn-id]").filter({ hasText: "测试命令标题" });
+  const selected = turn.getByRole("button", { name: "立即打断并开始" });
+  await expect(selected).toBeEnabled();
+  const id = await turn.getAttribute("data-turn-id");
+  await composer.fill("独立草稿");
+  await expect(question).toBeVisible();
+  await selected.click();
+
+  await expect(question).toHaveCount(0);
+  await expect(turn).toContainText("已找到代理相关定义。");
+  await expect(turn).toHaveAttribute("data-turn-id", id!);
+  await expect(turn.locator("[data-user-bubble]")).toHaveCount(1);
+  await expect(turn.locator("[data-user-image-gallery] img")).toHaveAttribute("src", `data:image/png;base64,${LANDSCAPE_PNG}`);
+  await expect(interrupt).toHaveCount(0);
+  await expect(unsent.getByText("稍后处理的插话", { exact: true })).toBeVisible();
+  await expect(unsent.getByText("稍后处理的追问", { exact: true })).toBeVisible();
+  await expect(unsent).not.toContainText("测试命令标题");
+  await expect(composer).toHaveText("独立草稿");
+  expect(await page.evaluate(() => window.__PRAGENT_MOCK__!.calls.filter((cmd) =>
     cmd === "agent_abort" || cmd === "agent_send_recovered"
   ))).toEqual(["agent_abort", "agent_send_recovered"]);
 });
@@ -361,4 +406,55 @@ test("stopping an active run keeps both queue modes without adding conversation 
   await expect(steering).toHaveCount(0);
   await expect(queue.getByText("中断前追问", { exact: true })).toBeVisible();
   await expect(page.getByText("中断前追问", { exact: true })).toHaveCount(1);
+});
+
+test("报错卡片可在工具完成后原地重试 HTTP 402，保留原消息和草稿", async ({ page }) => {
+  await page.goto("/?scenario=session&theme=dark");
+  const composer = page.locator("[data-composer-input]");
+  await composer.fill("保留这条草稿");
+  const release = await holdReply(page);
+  // 模拟示例会话完成读文件、编辑和测试后，在请求最终回答时遇到 402。
+  await page.evaluate(async () => {
+    const { useSessionStore } = await import("/src/stores/useSessionStore.ts");
+    const { current } = useSessionStore.getState();
+    useSessionStore.setState({
+      current: { ...current, linearEntries: current.linearEntries.slice(0, -1) },
+      lastRunStatus: "error",
+      lastError: 'LLM provider error: OpenAI Responses HTTP 402: {"error":{"code":"insufficient_quota","message":"insufficient balance","request_id":"mock-request-id","type":"insufficient_quota"}}',
+    });
+  });
+  const card = page.locator('.pragent-run-notice[data-tone="error"]');
+  await expect(card.getByRole("alert")).toContainText("HTTP 402");
+  await expect(card.getByRole("button", { name: "关闭" })).toBeVisible();
+  await card.getByRole("button", { name: "重试", exact: true }).click();
+  await expect(card).toHaveCount(0);
+  await page.waitForFunction(() => window.__PRAGENT_MOCK__?.activeRuns === 1);
+  await expect(composer).toHaveText("保留这条草稿");
+  await release.evaluate((resolve) => resolve());
+  await page.waitForFunction(() => window.__PRAGENT_MOCK__?.activeRuns === 0);
+  await expect(card).toHaveCount(0);
+  await expect(page.locator("[data-user-bubble]")).toHaveCount(1);
+  await expect(composer).toHaveText("保留这条草稿");
+  const calls = await page.evaluate(() => window.__PRAGENT_MOCK__!.calls);
+  expect(calls.filter((cmd) => cmd === "agent_retry" || cmd === "agent_prompt")).toEqual(["agent_retry"]);
+});
+
+test("报错卡片重试失败后仍可重试或关闭，不重复发送用户消息", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 720 });
+  await page.goto("/?scenario=session");
+  const composer = page.locator("[data-composer-input]");
+  await composer.fill("测试运行失败");
+  await composer.press("Enter");
+  const card = page.locator('.pragent-run-notice[data-tone="error"]');
+  const retry = card.getByRole("button", { name: "重试", exact: true });
+  await expect(retry).toBeVisible();
+  await retry.press("Enter");
+  await page.waitForFunction(() => window.__PRAGENT_MOCK__?.calls.includes("agent_retry"));
+  await expect(card.getByRole("alert")).toContainText("测试运行失败详情");
+  await expect(retry).toBeEnabled();
+  await card.getByRole("button", { name: "关闭" }).click();
+  await expect(card).toHaveCount(0);
+  await expect(page.locator("[data-user-bubble]").filter({ hasText: "测试运行失败" })).toHaveCount(1);
+  const calls = await page.evaluate(() => window.__PRAGENT_MOCK__!.calls);
+  expect(calls.filter((cmd) => cmd === "agent_retry" || cmd === "agent_prompt")).toEqual(["agent_prompt", "agent_retry"]);
 });

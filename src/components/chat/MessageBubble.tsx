@@ -17,6 +17,8 @@ import {
   Pencil,
   ZoomIn,
   Undo2,
+  Zap,
+  Loader2,
   History,
   Trash2,
   RefreshCw,
@@ -255,6 +257,66 @@ const FoldableUserBubble: React.FC<{
   );
 };
 
+function QueuedSteerActions({ itemId }: { itemId: string }) {
+  const { t } = useI18n();
+  const [pending, setPending] = useState<"restore" | "interrupt" | null>(null);
+  const canInterrupt = useSessionStore((s) => {
+    const session = s.current;
+    return Boolean(session && !session.worktreeUnavailable && s.isRunning && s.runStates[session.sessionId]?.runId);
+  });
+
+  async function apply(action: "restore" | "interrupt") {
+    const state = useSessionStore.getState();
+    const sessionId = state.current?.sessionId;
+    if (pending || !sessionId || !state.steeringQueue.some((item) => item.id === itemId)) return;
+    setPending(action);
+    try {
+      // 用原队列 ID 启动，保留附件并避免把同一条插话再追加一次。
+      const ok = action === "interrupt"
+        ? await state.sendRecovered(itemId, true)
+        : await state.restoreQueued("steer", itemId);
+      const current = useSessionStore.getState();
+      if (!ok) appToast.warning(t("queue.unavailable"));
+      else if (action === "restore" && current.current?.sessionId === sessionId && !current.pendingUserQuestion &&
+        useAppStore.getState().activeMainView === "chat") focusComposer();
+    } catch {
+      appToast.error(t("queue.actionFailed"));
+    } finally {
+      setPending(null);
+    }
+  }
+
+  return (
+    <>
+      <Tooltip content={t("queue.cancelRestore")}>
+        <button
+          type="button"
+          aria-label={t("queue.cancelRestore")}
+          disabled={pending !== null}
+          onClick={() => void apply("restore")}
+          className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer disabled:opacity-50"
+        >
+          <Undo2 className="size-3.5" aria-hidden="true" />
+        </button>
+      </Tooltip>
+      <Tooltip content={t("queue.interruptAndStart")}>
+        <button
+          type="button"
+          aria-label={t("queue.interruptAndStart")}
+          aria-busy={pending === "interrupt"}
+          disabled={!canInterrupt || pending !== null}
+          onClick={() => void apply("interrupt")}
+          className="grid place-items-center h-7 w-7 rounded-full text-accent-ink bg-accent-subtle enabled:hover:bg-accent-ink enabled:hover:text-canvas transition-colors cursor-pointer disabled:cursor-default disabled:opacity-50"
+        >
+          {pending === "interrupt"
+            ? <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+            : <Zap className="size-3.5" strokeWidth={2} aria-hidden="true" />}
+        </button>
+      </Tooltip>
+    </>
+  );
+}
+
 export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
   entry,
   toolResultMap,
@@ -282,7 +344,6 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
   const currentSessionId = useSessionStore((s) => s.current?.sessionId);
   const queuedSteer = useSessionStore((s) => !readOnly && entry.kind === "message" && entry.message.role === "user" &&
     s.steeringQueue.some((item) => item.id === entry.id));
-  const [restoring, setRestoring] = useState(false);
   const thinkingDurations = useSessionStore((s) =>
     entry.kind === "message" ? s.thinkingDurationsByEntryId[entry.id] : undefined
   );
@@ -531,22 +592,6 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
     });
   };
 
-  const restoreSteer = async () => {
-    if (restoring || !queuedSteer) return;
-    setRestoring(true);
-    try {
-      const restored = await useSessionStore.getState().restoreQueued("steer", entry.id);
-      const state = useSessionStore.getState();
-      if (!restored) appToast.warning(t("queue.unavailable"));
-      else if (state.current?.sessionId === currentSessionId && !state.pendingUserQuestion &&
-        useAppStore.getState().activeMainView === "chat") focusComposer();
-    } catch {
-      appToast.error(t("queue.actionFailed"));
-    } finally {
-      setRestoring(false);
-    }
-  };
-
   const isUserMessage = message.role === "user";
   const msgClock = formatMessageClock(message.timestamp);
   const userImagesForDraft = isUserMessage
@@ -603,19 +648,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
       )}
       {isUserMessage ? (
         <>
-          {queuedSteer && (
-            <Tooltip content={t("queue.cancelRestore")}>
-              <button
-                type="button"
-                aria-label={t("queue.cancelRestore")}
-                disabled={restoring}
-                onClick={() => void restoreSteer()}
-                className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer disabled:opacity-50"
-              >
-                <Undo2 className="size-3.5" />
-              </button>
-            </Tooltip>
-          )}
+          {queuedSteer && <QueuedSteerActions itemId={entry.id} />}
           {canMutateTurn && (
             <>
               <Tooltip content={t("msg.editReplayHint")}>

@@ -98,3 +98,67 @@ test("composer seat backdrop never extends above the footer to fade body text", 
   expect(wave.y).toBeGreaterThanOrEqual(footer.y);
   expect(wave.y + wave.height).toBeLessThanOrEqual(footer.y + footer.height + 1);
 });
+
+test("发送图文时上轮长过程收起，图片和提示词仍完整停在输入框上方", async ({ page }) => {
+  await page.setViewportSize({ width: 1347, height: 900 });
+  await page.addInitScript(() => {
+    localStorage.setItem("pragent-experience-prefs-v1", JSON.stringify({ collapseTiming: "next-input" }));
+  });
+  await page.goto("/?scenario=session&theme=light");
+  const previous = page.locator('[data-turn-id="u1"]');
+  const toggle = previous.locator(".pragent-task-toggle");
+  await expect(toggle).toBeVisible();
+  const image = await page.evaluate(async () => {
+    const { useSessionStore } = await import("/src/stores/useSessionStore.ts");
+    const { api } = await import("/src/lib/tauri.ts");
+    const current = structuredClone(useSessionStore.getState().current);
+    current.linearEntries.find((entry) => entry.id === "a2").message.content[0].text = "上轮分步核查的详细过程。".repeat(240);
+    useSessionStore.setState({ current });
+    // 保持首字等待，避免后续回答增长消耗错误占位，掩盖发送时的错位。
+    api.agentPrompt = async (sessionId, _text, _images, _mode, emit) => {
+      emit({ type: "runStarted", sessionId, runId: "image-landing" });
+      emit({ type: "turnStarted", turnIndex: 0 });
+      return { runId: "image-landing", queued: false };
+    };
+    const canvas = document.createElement("canvas");
+    canvas.width = 840;
+    canvas.height = 480;
+    return canvas.toDataURL().split(",")[1];
+  });
+  await toggle.click();
+  await expect.poll(() => previous.locator(".pragent-turn-process").evaluate((el) => el.clientHeight)).toBeGreaterThan(700);
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "screenshot.png", mimeType: "image/png", buffer: Buffer.from(image, "base64"),
+  });
+  await expect(page.locator(".dsw-shadow-composer").getByRole("button", { name: "预览图片" })).toBeVisible();
+  const editor = page.locator("[data-composer-input]");
+  await editor.fill("请检查截图里插队消息的显示状态，并优化对应的图标按钮。".repeat(3));
+  await editor.press("Enter");
+  await expect(previous.locator(".pragent-turn-process")).toHaveCount(0);
+  await expect(page.locator("[data-streaming-wait-row]")).toBeVisible();
+  const gallery = page.locator("[data-user-image-gallery]").last();
+  const layout = await gallery.evaluate(async (node) => {
+    await node.querySelector("img")!.decode();
+    // 等待历史轮离屏估高恢复、ResizeObserver 校正以及消息落位。
+    await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    const rect = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+    const image = node.getBoundingClientRect();
+    const prompt = node.closest("[data-turn-id]")!.querySelector("[data-user-bubble]")!.getBoundingClientRect();
+    const wait = rect("[data-streaming-wait-row]");
+    return {
+      imageTop: image.top - rect(".pragent-chat-scroll").top,
+      imageHeight: image.height,
+      textGap: prompt.top - image.bottom,
+      waitGap: wait.top - prompt.bottom,
+      dockGap: rect(".dsw-composer-seat").top - wait.bottom,
+      spacer: rect("[data-bottom-spacer]").height,
+    };
+  });
+  expect(layout.imageHeight).toBeGreaterThan(150);
+  expect(layout.imageTop).toBeGreaterThan(24);
+  expect(layout.textGap).toBeGreaterThan(0);
+  expect(layout.waitGap).toBeGreaterThan(0);
+  expect(layout.dockGap).toBeGreaterThanOrEqual(0);
+  expect(layout.dockGap).toBeLessThan(64);
+  expect(layout.spacer).toBe(0);
+});

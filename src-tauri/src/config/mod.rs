@@ -191,12 +191,17 @@ pub struct ConfigBundle {
 
 pub fn load_config_bundle(cwd: Option<&std::path::Path>) -> AppResult<ConfigBundle> {
     let paths = PiPaths::resolve();
-    let global_settings = settings::load_settings(&paths.global_settings_path())?;
+    let mut global_settings = settings::load_settings(&paths.global_settings_path())?;
     let trust = cwd.and_then(|dir| project_trust::ProjectTrust::inspect(&paths, dir).ok());
-    let project_settings = cwd
+    let mut project_settings = cwd
         .map(|dir| settings::load_project_settings_for_trust(&paths, dir, trust.as_ref()))
         .transpose()?
         .flatten();
+    // 旧版权限字段保留在磁盘上，不再作为可编辑的设置传给前端。
+    global_settings.unknown_fields.remove("permissionMode");
+    if let Some(project) = &mut project_settings {
+        project.unknown_fields.remove("permissionMode");
+    }
     let effective_settings = settings::merge_settings(&global_settings, project_settings.as_ref());
     let models_config = models::load_models_config(&paths.models_path())?;
     let mut resolved_providers = models::build_configured_providers(&models_config);

@@ -1,10 +1,12 @@
 import { memo, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { ArrowUpRight, Bot, Terminal, X } from "lucide-react";
+import { ArrowUpRight, Bot, Loader2, Square, Terminal, X } from "lucide-react";
 import { LiveElapsedDuration } from "@/components/ui/LiveElapsedDuration";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { useBashJobs } from "@/hooks/useBashJobs";
 import { bashCommandTitle } from "@/lib/agentHelpers";
 import { useI18n } from "@/lib/i18n";
+import { api } from "@/lib/tauri";
+import { appToast } from "@/lib/toast";
 import { useReducedEffects } from "@/lib/useMotionEnabled";
 import { useAppStore } from "@/stores/useAppStore";
 import { useSessionLive } from "@/stores/useSessionStore";
@@ -17,6 +19,7 @@ interface Activity {
   detail?: string;
   startedAt?: number;
   status: "running" | "waiting" | "stopping";
+  jobId?: string;
   subagent?: SubagentInfo;
 }
 
@@ -86,7 +89,7 @@ export const ActivityRail = memo(function ActivityRail({ sessionId, running }: {
   sessionId: string;
   running: boolean;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const visible = useAppStore((s) => s.activeMainView === "chat");
   const subagents = useSubagentStore((s) => s.subagentTrees[sessionId]?.subagents);
   const openInspector = useSubagentStore((s) => s.openSubagentInspector);
@@ -95,6 +98,7 @@ export const ActivityRail = memo(function ActivityRail({ sessionId, running }: {
   const inlineStartedAt = useSessionLive((s) => s.liveInlineBash?.startedAt);
   const jobs = useBashJobs(sessionId, running);
   const [order, setOrder] = useState(() => new Map<string, number>());
+  const [stopRequests, setStopRequests] = useState<string[]>([]);
   const [openId, setOpenId] = useState<string | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [ghosts, setGhosts] = useState<GhostActivity[]>([]);
@@ -143,10 +147,11 @@ export const ActivityRail = memo(function ActivityRail({ sessionId, running }: {
     for (const job of jobs.jobs) {
       items.push({
         id: `job:${job.jobId}`,
+        jobId: job.jobId,
         name: job.command,
         detail: job.agentName ? t("jobs.ownerChild", { name: job.agentName }) : job.jobId,
         startedAt: jobs.fetchedAt - job.elapsedMs,
-        status: job.status === "stopping" ? "stopping" : "running",
+        status: job.status === "stopping" || stopRequests.includes(job.jobId) ? "stopping" : "running",
       });
     }
   }
@@ -155,7 +160,9 @@ export const ActivityRail = memo(function ActivityRail({ sessionId, running }: {
   const rank = (item: Activity) => order.get(item.id) ?? order.size;
   items.sort((a, b) => rank(a) - rank(b) || (a.startedAt ?? 0) - (b.startedAt ?? 0));
   if (items.length !== order.size || items.some((item) => !order.has(item.id))) {
-    setOrder(new Map(items.map((item, i) => [item.id, i])));
+    const nextOrder = new Map(items.map((item, i) => [item.id, i]));
+    setOrder(nextOrder);
+    if (stopRequests.length) setStopRequests(stopRequests.filter((id) => nextOrder.has(`job:${id}`)));
   }
 
   const index = items.findIndex((item) => item.id === openId);
@@ -426,6 +433,21 @@ export const ActivityRail = memo(function ActivityRail({ sessionId, running }: {
     setOpenId(null);
     if (targetId) buttonRefs.current.get(targetId)?.focus({ preventScroll: true });
   };
+  const stopProcess = async () => {
+    if (!active?.jobId || active.status !== "running") return;
+    const { jobId } = active;
+    // 禁用按钮前把焦点留在卡片内，避免失焦关闭。由正常轮询确认退出并投递完成通知。
+    dialogRef.current?.focus({ preventScroll: true });
+    setStopRequests((ids) => [...ids, jobId]);
+    try {
+      await api.jobsStop(sessionId, jobId);
+    } catch {
+      setStopRequests((ids) => ids.filter((id) => id !== jobId));
+      appToast.error(t("chat.activity.stopFailed"));
+    }
+  };
+  const stopping = active?.status === "stopping";
+  const cardWidth = active?.jobId ? (locale === "en" ? "w-[360px]" : "w-[300px]") : "w-72";
   const sub = active?.subagent;
   const bottom = "calc(var(--chat-dock-height, 9rem) + 1rem)";
   // 取中线到输入区能容纳的完整行数的一半，避免列表溢出时整体上移。
@@ -546,7 +568,7 @@ export const ActivityRail = memo(function ActivityRail({ sessionId, running }: {
         );
       })}
       {active && (
-        <div className="flex h-full min-w-0 w-72 flex-col">
+        <div className={`flex h-full min-w-0 flex-col ${cardWidth}`}>
           {/* 靠近底部时先压缩上方间距，让卡片始终留在正文范围内。 */}
           <div style={{ height: Math.max(0, index * ITEM_HEIGHT - scrollTop) }} />
           <div
@@ -557,33 +579,51 @@ export const ActivityRail = memo(function ActivityRail({ sessionId, running }: {
             aria-label={`${kind(active)}: ${active.name}`}
             className="pragent-activity-detail pragent-animate-popover pointer-events-auto max-h-full shrink-0 overflow-y-auto overscroll-contain rounded-[var(--ui-radius-popover)] border border-bd-strong bg-elevated p-[12px] text-[12px] text-tx-primary outline-none dsw-shadow-popover"
           >
-            <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-tx-secondary">
-              <span
-                data-kind={sub ? "subagent" : "process"}
-                className="pragent-activity-kind-pill"
-              >
-                {sub ? (
-                  <Bot className="size-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />
-                ) : (
-                  <Terminal className="size-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />
-                )}
-                <span>{kind(active)}</span>
-              </span>
-              <span
-                className={`inline-flex min-h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-1.5 py-[1px] text-[11px] font-medium leading-4 ${
-                  active.status === "running"
-                    ? "bg-success-bg text-success"
-                    : "bg-warning-bg text-warning"
-                }`}
-              >
-                <span aria-hidden="true" className={`size-1.5 shrink-0 ${inlineStatusMark[active.status]}`} />
-                {status(active)}
-              </span>
-              <LiveElapsedDuration
-                startedAt={active.startedAt}
-                active
-                className="ml-auto shrink-0 font-mono text-[11.5px] tabular-nums"
-              />
+            <div className="flex items-center gap-1.5 text-[11.5px] text-tx-secondary">
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                <span
+                  data-kind={sub ? "subagent" : "process"}
+                  className="pragent-activity-kind-pill"
+                >
+                  {sub ? (
+                    <Bot className="size-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                  ) : (
+                    <Terminal className="size-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                  )}
+                  <span>{kind(active)}</span>
+                </span>
+                <span
+                  className={`inline-flex min-h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-1.5 py-[1px] text-[11px] font-medium leading-4 ${
+                    active.status === "running"
+                      ? "bg-success-bg text-success"
+                      : "bg-warning-bg text-warning"
+                  }`}
+                >
+                  <span aria-hidden="true" className={`size-1.5 shrink-0 ${inlineStatusMark[active.status]}`} />
+                  {status(active)}
+                </span>
+                <LiveElapsedDuration
+                  startedAt={active.startedAt}
+                  active
+                  className="ml-auto shrink-0 font-mono text-[11.5px] tabular-nums"
+                />
+              </div>
+              {active.jobId && (
+                <Tooltip content={t("chat.activity.stopProcess")} disabled={stopping}>
+                  <button
+                    type="button"
+                    aria-label={t("chat.activity.stopProcess")}
+                    aria-busy={stopping}
+                    disabled={stopping}
+                    onClick={() => void stopProcess()}
+                    className="grid size-[28px] shrink-0 cursor-pointer place-items-center rounded-[7px] text-danger transition-colors enabled:hover:bg-danger-bg disabled:cursor-default disabled:text-warning"
+                  >
+                    {stopping
+                      ? <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                      : <Square className="size-3 fill-current" aria-hidden="true" />}
+                  </button>
+                </Tooltip>
+              )}
               <button
                 type="button"
                 aria-label={t("chat.dismiss")}

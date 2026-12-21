@@ -596,11 +596,9 @@ impl SubagentRuntime {
         let pool = self.root_pool(&root_id);
         let slot_guard = pool.reserve(max_active)?;
 
-        // Capture permission scope at delegation boundary (pinned non-interactive for confirm).
-        // A child is never wider than its parent's own effective mode.
+        // Plan Mode remains read-only for delegated children.
         let effective_perm = strictest_permission([
             spec.parent_run_options.permission_mode_override.as_deref(),
-            settings.permission_mode.as_deref(),
             parent_plan_mode.then_some("readOnly"),
         ]);
 
@@ -1410,7 +1408,6 @@ impl SubagentRuntime {
         let resume_scope = RunScope {
             permission_mode_override: Some(strictest_permission([
                 descriptor_perm.as_deref(),
-                settings.permission_mode.as_deref(),
                 sender.scope.permission_mode_override.as_deref(),
                 root_live.scope.permission_mode_override.as_deref(),
                 root_plan_mode.then_some("readOnly"),

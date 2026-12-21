@@ -157,8 +157,6 @@ pub async fn session_apply_file_rewind(
     let lease = manager.try_acquire_run_lease()?;
     manager.refresh_from_disk()?;
     manager.header.ensure_workspace_available()?;
-    let cwd = std::path::Path::new(&manager.header.cwd);
-    let settings = load_effective_settings_for_cwd(cwd)?;
     let in_plan_mode = manager
         .active_path_entries()
         .iter()
@@ -168,11 +166,9 @@ pub async fn session_apply_file_rewind(
             _ => None,
         })
         .unwrap_or(false);
-    if in_plan_mode
-        || crate::commands::agent_cmd::is_read_only_permission(settings.permission_mode.as_deref())
-    {
+    if in_plan_mode {
         return Err(AppError::Session(
-            "File undo is unavailable in Plan or Read-Only mode".into(),
+            "File undo is unavailable in Plan mode".into(),
         ));
     }
     let directory = PiPaths::resolve().file_rewind_dir();

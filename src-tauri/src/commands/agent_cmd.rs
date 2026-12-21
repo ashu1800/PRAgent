@@ -160,19 +160,13 @@ pub async fn agent_retry(
     on_event: Channel<AgentStreamEvent>,
 ) -> AppResult<PromptAck> {
     let session_arc = loaded_session(&state, &session_id)?;
+    let mut mgr = session_arc.lock().await;
+    mgr.header.ensure_workspace_available()?;
     if state.is_branch_switching(&session_id) {
         return Err(AppError::Session(
             "A branch switch is in progress for this session".to_string(),
         ));
     }
-    let saved = {
-        let mgr = session_arc.lock().await;
-        mgr.header.ensure_workspace_available()?;
-        mgr.retryable_user_message(&entry_id)?
-    };
-
-    // Reuse the persisted user message (InitialUserMessage::Saved) so a retry after
-    // a failed run continues the same turn instead of appending a duplicate prompt.
     let dashmap::mapref::entry::Entry::Vacant(entry) = state.active_runs.entry(session_id.clone())
     else {
         return Err(AppError::Session(
@@ -180,11 +174,17 @@ pub async fn agent_retry(
         ));
     };
 
+    // 持有运行锁后再校验磁盘上的活跃分支，防止另一窗口刚刚完成这一轮。
+    let lease = mgr.try_acquire_run_lease()?;
+    mgr.refresh_from_disk()?;
+    mgr.retryable_user_message(&entry_id)?;
     let run_id = uuid::Uuid::new_v4().to_string();
     let run_id_ret = run_id.clone();
     let handle = ActiveRunHandle::new(run_id.clone());
+    handle.set_run_lease(lease);
     handle.set_sink(EventSink::Tauri(on_event.clone()));
     entry.insert(handle.clone());
+    drop(mgr);
 
     let state_arc = Arc::clone(state.inner());
     tokio::spawn(async move {
@@ -193,7 +193,7 @@ pub async fn agent_retry(
             session_arc,
             session_id,
             run_id,
-            InitialUserMessage::Saved(Box::new(saved)),
+            InitialUserMessage::Retry(entry_id),
             handle,
             on_event,
         )
@@ -676,14 +676,6 @@ pub async fn agent_run_inline_bash(
     let global = load_settings(&paths.global_settings_path())?;
     let proj = load_project_settings(&paths, &cwd).ok().flatten();
     let effective = merge_settings(&global, proj.as_ref());
-    // Explicit user input is treated as authorization under `confirm`, but `readOnly` is a hard
-    // policy and must not be bypassable from the UI.
-    if is_read_only_permission(effective.permission_mode.as_deref()) {
-        return Err(AppError::Tool(
-            "Blocked by Read-Only permission policy".into(),
-        ));
-    }
-
     let _lease = {
         let mut mgr = session_arc.lock().await;
         let lease = mgr.try_acquire_run_lease()?;
@@ -998,14 +990,6 @@ fn extract_at_tokens(text: &str) -> Vec<String> {
 
 fn escape_attr(s: &str) -> String {
     s.replace('&', "&amp;").replace('"', "&quot;")
-}
-
-/// Same spelling set as the runner's mutating-tool gate (runner.rs `is_mutating_tool` branch).
-pub(crate) fn is_read_only_permission(mode: Option<&str>) -> bool {
-    matches!(
-        mode.map(|m| m.trim().to_ascii_lowercase()).as_deref(),
-        Some("readonly" | "read_only" | "read-only")
-    )
 }
 
 #[cfg(test)]

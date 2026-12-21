@@ -2268,13 +2268,6 @@ where
                         load_settings(&paths.global_settings_path())?,
                     )
                 };
-                // RPC clients are automation; `readOnly` must hold even for an explicit `Bash`.
-                if crate::commands::agent_cmd::is_read_only_permission(
-                    settings.permission_mode.as_deref(),
-                ) {
-                    let _ = line_tx.send(rpc_err("bash", id, "Blocked by Read-Only permission policy".into()));
-                    return Ok(None);
-                }
                 let cancel = CancellationToken::new();
                 let bash_seq = next_bash_seq;
                 next_bash_seq = next_bash_seq.wrapping_add(1);

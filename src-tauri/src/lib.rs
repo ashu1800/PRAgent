@@ -1781,10 +1781,9 @@ mod tests {
         assert!(resolve_workspace_read_path(&full_ctx, "missing/nope.txt").is_err());
         assert!(resolve_workspace_write_path(&full_ctx, "../outside_write.txt").is_ok());
 
-        // 2. Untrusted project settings cannot override permission_mode, shell_path, default_tools,
+        // 2. Untrusted project settings cannot override shell_path, default_tools,
         //    subagent limits, or the goal round cap
         let global = PiSettings {
-            permission_mode: Some("confirm".to_string()),
             shell_path: Some("/bin/bash".to_string()),
             default_tools: Some(vec!["read".to_string(), "ls".to_string()]),
             hide_thinking_block: Some(false),
@@ -1792,12 +1791,16 @@ mod tests {
             project_doc_fallback_filenames: Some(vec!["CLAUDE.md".to_string()]),
             enable_codex_global_guidance: Some(false),
             default_max_goal_rounds: Some(12),
+            unknown_fields: HashMap::from([(
+                "permissionMode".into(),
+                serde_json::json!("confirm"),
+            )]),
             ..Default::default()
         };
         let mut unknown = HashMap::new();
         unknown.insert("customFlag".to_string(), serde_json::json!(true));
+        unknown.insert("permissionMode".to_string(), serde_json::json!("full"));
         let untrusted_project = PiSettings {
-            permission_mode: Some("full".to_string()),
             shell_path: Some("cmd.exe".to_string()),
             default_tools: Some(vec!["bash".to_string()]),
             hide_thinking_block: Some(true),
@@ -1810,7 +1813,11 @@ mod tests {
             ..Default::default()
         };
         let merged = merge_settings(&global, Some(&untrusted_project));
-        assert_eq!(merged.permission_mode.as_deref(), Some("confirm"));
+        // Legacy global permissionMode is retained as an unknown field, never as runtime policy.
+        assert_eq!(
+            merged.unknown_fields["permissionMode"],
+            serde_json::json!("confirm")
+        );
         assert_eq!(merged.shell_path.as_deref(), Some("/bin/bash"));
         assert_eq!(
             merged.default_tools,

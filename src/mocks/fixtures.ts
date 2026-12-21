@@ -280,7 +280,7 @@ export function buildConfig(theme: MockTheme): ConfigBundle {
     lastCwd: MOCK_CWD,
     recentCwds: [MOCK_CWD, "E:/demo/another-repo"],
   };
-  const settings = { defaultProvider: MOCK_PROVIDER, defaultModel: MOCK_MODEL, defaultThinkingLevel: "medium" as const, permissionMode: "confirm" as const };
+  const settings = { defaultProvider: MOCK_PROVIDER, defaultModel: MOCK_MODEL, defaultThinkingLevel: "medium" as const };
   const providers: Record<string, ProviderConfig> = {
     [MOCK_PROVIDER]: {
       name: "Mock",

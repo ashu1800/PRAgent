@@ -25,8 +25,6 @@ import {
   isBackgroundJobNoticeEntry,
   isGoalContinuePrompt,
   isInternalContinuationPrompt,
-  nextPermissionPolicy,
-  normalizePermissionPolicy,
   normalizeWorkspacePathKey,
   pickCompactToolArg,
   reorderWorkspaceOrder,
@@ -216,7 +214,7 @@ import {
   resolveSlideGrowthPx,
   shouldSlide,
   slideDurationMs,
-  slideOffsetAt,
+  pixelAlignedSlide,
   smoothGrowthGapMs,
 } from "../src/lib/streamSlide.ts";
 import {
@@ -2635,13 +2633,12 @@ describe("桌面操作审批与结果", () => {
     assert.deepEqual(filterDesktopChangedRegions([{ column: 2, row: 1 }]), [{ column: 2, row: 1 }]);
   });
 
-  it("识别 /computer 命令并限制平台、只读和计划模式", () => {
+  it("识别 /computer 命令并限制平台和计划模式", () => {
     for (const text of ["/computer 整理草稿", " /computer\t点击确定 ", "/computer\n滚动"]) assert.equal(isComputerCommand(text), true, text);
     for (const text of ["/computerize", "/Computer 任务", "请 /computer 任务", "/computer/任务"]) assert.equal(isComputerCommand(text), false, text);
-    assert.equal(computerUseIssue({ windows: false, permissionMode: "full", planMode: false }), "computerUse.unavailable.notWindows");
-    assert.equal(computerUseIssue({ windows: true, permissionMode: "readOnly", planMode: false }), "computerUse.unavailable.readOnly");
-    assert.equal(computerUseIssue({ windows: true, permissionMode: "confirm", planMode: true }), "computerUse.unavailable.planMode");
-    assert.equal(computerUseIssue({ windows: true, permissionMode: "full", planMode: false }), null);
+    assert.equal(computerUseIssue({ windows: false, planMode: false }), "computerUse.unavailable.notWindows");
+    assert.equal(computerUseIssue({ windows: true, planMode: true }), "computerUse.unavailable.planMode");
+    assert.equal(computerUseIssue({ windows: true, planMode: false }), null);
   });
 });
 
@@ -3329,6 +3326,18 @@ describe("chatTurns", () => {
     assert.equal(lastRetryablePromptEntry([prompt])?.id, "u1");
     // A persisted reply means the turn finished: retrying would duplicate the prompt.
     assert.equal(lastRetryablePromptEntry([prompt, assistant("a1")]), null);
+    const partial = assistant("partial");
+    partial.message.stopReason = "error";
+    const call = assistant("read");
+    call.message.content = [{ type: "toolCall", id: "t1", name: "read", arguments: {} }];
+    const result = { ...call, id: "result", message: { role: "toolResult", toolCallId: "t1" } };
+    assert.equal(lastRetryablePromptEntry([prompt, partial])?.id, "u1");
+    assert.equal(lastRetryablePromptEntry([prompt, call, result])?.id, "u1");
+    assert.equal(lastRetryablePromptEntry([prompt, call, result, partial])?.id, "u1");
+    assert.equal(lastRetryablePromptEntry([prompt, call, result, assistant("done")]), null);
+    assert.equal(lastRetryablePromptEntry([prompt, call]), null);
+    assert.equal(lastRetryablePromptEntry([prompt, result]), null);
+    assert.equal(lastRetryablePromptEntry([user("pending-1", "not saved")]), null);
     // Subagent notices are not user turns.
     assert.equal(
       lastRetryablePromptEntry([
@@ -3477,17 +3486,6 @@ describe("contextStats", () => {
 });
 
 describe("agentHelpers", () => {
-  it("normalizes and cycles execution permission policies", () => {
-    assert.equal(normalizePermissionPolicy(undefined), "full");
-    assert.equal(normalizePermissionPolicy("unknown"), "full");
-    assert.equal(normalizePermissionPolicy("confirm"), "confirm");
-    assert.equal(normalizePermissionPolicy("readOnly"), "readOnly");
-
-    assert.equal(nextPermissionPolicy("full"), "confirm");
-    assert.equal(nextPermissionPolicy("confirm"), "readOnly");
-    assert.equal(nextPermissionPolicy("readOnly"), "full");
-  });
-
   it("filters scoped models by exact, provider-qualified, and wildcard patterns", () => {
     const models = [
       { provider: "openai", id: "gpt-4o" },
@@ -5149,6 +5147,11 @@ describe("chat scroll reconciliation", () => {
   });
 });
 
+// 模拟极光的 WAAPI 整体缓动，浏览器给出的进度已应用这条曲线。
+function slideOffsetAt(from: number, elapsed: number, duration: number) {
+  return pixelAlignedSlide(from, 1)!.offsetAt(1 - (1 - elapsed / duration) ** 3);
+}
+
 describe("streamSlide and collapse busy guards", () => {
   it("caps carried slide distance and eases monotonically to rest", () => {
     assert.equal(nextSlideFrom(0, 40), 40);
@@ -5157,6 +5160,27 @@ describe("streamSlide and collapse busy guards", () => {
     assert.equal(slideOffsetAt(100, 200, 200), 0);
     const mid = slideOffsetAt(100, 100, 200);
     assert.ok(mid > 0 && mid < 50, `expected ease-out midpoint < 50, got ${mid}`);
+  });
+
+  it("snaps every glide and its carried offset to physical pixels across display scales", () => {
+    for (const ratio of [0.8, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.625]) {
+      const slide = pixelAlignedSlide(23.375, ratio)!;
+      const pixels = Math.round(23.375 * ratio);
+      assert.equal(slide.easing, `steps(${pixels + 1}, jump-none)`);
+      assert.equal(slide.offsetAt(0), slide.from);
+      assert.equal(slide.offsetAt(1), 0);
+      let previous = slide.from;
+      for (let frame = 0; frame <= 240; frame++) {
+        const progress = 1 - (1 - frame / 240) ** 3;
+        const offset = slide.offsetAt(progress);
+        assert.ok(offset >= 0 && offset <= previous);
+        assert.ok(Math.abs(offset * ratio - Math.round(offset * ratio)) < 1e-8);
+        assert.ok(Math.abs(offset * ratio - pixels * (1 - progress)) < 1);
+        previous = offset;
+      }
+    }
+    assert.equal(pixelAlignedSlide(0.2, 1), null);
+    assert.equal(pixelAlignedSlide(0.8, 1.25)?.easing, "steps(2, jump-none)");
   });
 
   it("tightens duration immediately on faster arrivals and resets after idle pauses", () => {
@@ -5643,6 +5667,16 @@ describe("tool summary coverage", () => {
     assert.equal(summarizeCompletedCalls([otherCalls[0]], t, "en"), "tool.verb.other");
     assert.equal(summarizeCompletedCalls(otherCalls.slice(0, 2), t, "en"), "tool.verb.other");
     assert.equal(summarizeCompletedCalls(otherCalls, t, "zh-CN"), "tool.verb.otherMany");
+  });
+
+  it("keeps live file targets workspace-relative without mistaking source code for paths", () => {
+    const edit = { toolName: "edit", status: "streamingArgs" };
+    const args = { oldText: "import x", newText: "import y", filePath: "D:/Repo/src/中文 文件.ts" };
+    assert.equal(describeRunningCall({ ...edit, argumentsObj: args }, t, "d:/repo/"), "tool.running.edit · src/中文 文件.ts");
+    assert.equal(describeRunningCall({ ...edit, argumentsObj: { edits: [args] } }, t), "tool.running.edit");
+    const longPath = "src/" + "directory/".repeat(12) + "target.ts";
+    assert.ok(describeRunningCall({ ...edit, argumentsObj: { path: longPath } }, t).endsWith("/target.ts"));
+    assert.equal(describeRunningCall({ toolName: "write", argumentsObj: { path: "/other/file" } }, t, "/repo"), "tool.running.write · /other/file");
   });
 
   it("describes running calls across argument sources and collapses long output", () => {

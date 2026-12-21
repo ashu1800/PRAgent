@@ -83,7 +83,7 @@ impl LlmProvider for GeminiProvider {
 
         let response = tokio::select! {
             _ = cancel.cancelled() => return Err(AppError::Aborted),
-            res = builder.json(&body).send() => res.map_err(|e| AppError::Http(e.without_url()))?,
+            res = builder.json(&super::request_body::RequestBody(&body)).send() => res.map_err(|e| AppError::Http(e.without_url()))?,
         };
 
         let Some(response) = fail_unless_stream(&tx, "Gemini", response).await else {

@@ -110,6 +110,11 @@ test("unified context popover shows test tube, 20-call avg speed, and cache/cost
   }
   await expect(popover).not.toContainText(/全轮次平均缓存|未缓存输入|缓存读取/);
   await expect(popover).toContainText("累计费用");
+  await expect(popover.getByRole("button", { name: "立即压缩上下文" })).toHaveCount(0);
+  const bottomGap = await popover.getByText("累计费用", { exact: true }).evaluate((label) =>
+    label.closest('[role="tooltip"]')!.getBoundingClientRect().bottom - label.getBoundingClientRect().bottom
+  );
+  expect(bottomGap).toBeLessThan(24);
   await expect(popover.getByText("5h窗口")).toHaveCount(0);
   await expect(popover.getByText("周额度")).toHaveCount(0);
   await expect(popover.getByText("实体试管")).toHaveCount(0);

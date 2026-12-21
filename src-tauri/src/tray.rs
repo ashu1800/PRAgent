@@ -16,9 +16,10 @@ use crate::error::AppResult;
 const TRAY_ID: &str = "pragent-tray";
 pub const TRAY_MENU_LABEL: &str = "tray-menu";
 
-const TRAY_MENU_WIDTH: f64 = 164.0;
-const TRAY_MENU_HEIGHT: f64 = 180.0;
-const TRAY_EDGE_MARGIN_PX: i32 = 8;
+// 与 .pragent-tray-root 对齐，包含四周 10px 的透明阴影区。
+const TRAY_MENU_WIDTH: f64 = 216.0;
+const TRAY_MENU_HEIGHT: f64 = 188.0;
+const TRAY_EDGE_MARGIN_PX: i32 = 2;
 const TRAY_BLUR_TOGGLE_DEBOUNCE_MS: u64 = 200;
 
 static LAST_MENU_BLUR_HIDE_MS: AtomicU64 = AtomicU64::new(0);
@@ -70,7 +71,7 @@ fn now_millis() -> u64 {
 
 pub fn compute_tray_menu_position(
     anchor: PhysicalPosition<f64>,
-    monitor_rect: (i32, i32, i32, i32),
+    work_area: (i32, i32, i32, i32),
     scale_factor: f64,
 ) -> PhysicalPosition<i32> {
     let scale = if scale_factor.is_finite() && scale_factor > 0.0 {
@@ -80,16 +81,20 @@ pub fn compute_tray_menu_position(
     };
     let menu_w = (TRAY_MENU_WIDTH * scale).round() as i32;
     let menu_h = (TRAY_MENU_HEIGHT * scale).round() as i32;
-    let (mx, my, mw, mh) = monitor_rect;
+    let (mx, my, mw, mh) = work_area;
     let gap = (8.0 * scale).round() as i32;
     let margin = (TRAY_EDGE_MARGIN_PX as f64 * scale).round() as i32;
 
-    let raw_x = anchor.x.round() as i32 - menu_w / 2;
-    let is_bottom_half = anchor.y > (my as f64) + (mh as f64) * 0.5;
-    let raw_y = if is_bottom_half {
-        anchor.y.round() as i32 - menu_h - gap
+    let x = anchor.x.round() as i32;
+    let y = anchor.y.round() as i32;
+    let raw_x = x - menu_w / 2;
+    let raw_y = if !(mx..mx + mw).contains(&x) && (my..my + mh).contains(&y) {
+        // 左右停靠的任务栏按托盘图标纵向居中。
+        y - menu_h / 2
+    } else if y > my + mh / 2 {
+        y - menu_h - gap
     } else {
-        anchor.y.round() as i32 + gap
+        y + gap
     };
 
     let min_x = mx + margin;
@@ -100,35 +105,30 @@ pub fn compute_tray_menu_position(
     PhysicalPosition::new(raw_x.clamp(min_x, max_x), raw_y.clamp(min_y, max_y))
 }
 
-fn find_monitor_for_point(
-    app: &AppHandle,
-    point: PhysicalPosition<f64>,
-) -> ((i32, i32, i32, i32), f64) {
-    if let Ok(monitors) = app.available_monitors() {
-        for m in monitors {
+fn tray_work_area(app: &AppHandle, point: PhysicalPosition<f64>) -> ((i32, i32, i32, i32), f64) {
+    // 托盘图标本身位于工作区外，先按完整屏幕选显示器，再扣除任务栏。
+    let monitor = app.available_monitors().ok().and_then(|monitors| {
+        monitors.into_iter().find(|m| {
             let pos = m.position();
             let size = m.size();
-            let left = pos.x as f64;
-            let top = pos.y as f64;
-            let right = left + size.width as f64;
-            let bottom = top + size.height as f64;
-            if point.x >= left && point.x < right && point.y >= top && point.y < bottom {
-                return (
-                    (pos.x, pos.y, size.width as i32, size.height as i32),
-                    m.scale_factor(),
-                );
-            }
-        }
-    }
-    if let Ok(Some(m)) = app.primary_monitor() {
-        let pos = m.position();
-        let size = m.size();
-        return (
-            (pos.x, pos.y, size.width as i32, size.height as i32),
-            m.scale_factor(),
-        );
-    }
-    ((0, 0, 1920, 1080), 1.0)
+            let x = point.x - pos.x as f64;
+            let y = point.y - pos.y as f64;
+            (0.0..size.width as f64).contains(&x) && (0.0..size.height as f64).contains(&y)
+        })
+    });
+    let Some(monitor) = monitor.or_else(|| app.primary_monitor().ok().flatten()) else {
+        return ((0, 0, 1920, 1080), 1.0);
+    };
+    let area = monitor.work_area();
+    (
+        (
+            area.position.x,
+            area.position.y,
+            area.size.width as i32,
+            area.size.height as i32,
+        ),
+        monitor.scale_factor(),
+    )
 }
 
 pub fn ensure_tray_menu_window(app: &AppHandle) -> Option<WebviewWindow> {
@@ -180,8 +180,8 @@ pub fn toggle_tray_menu(app: &AppHandle, anchor: Option<PhysicalPosition<f64>>) 
     let point = anchor
         .or_else(|| app.cursor_position().ok())
         .unwrap_or(PhysicalPosition::new(960.0, 540.0));
-    let (monitor_rect, scale) = find_monitor_for_point(app, point);
-    let target = compute_tray_menu_position(point, monitor_rect, scale);
+    let (work_area, scale) = tray_work_area(app, point);
+    let target = compute_tray_menu_position(point, work_area, scale);
     let _ = win.set_position(Position::Physical(target));
     let state = get_tray_ui_state();
     let _ = app.emit_to(TRAY_MENU_LABEL, "tray-menu://opened", &state);
@@ -329,22 +329,32 @@ mod tests {
     fn compute_tray_menu_position_stays_above_bottom_taskbar_and_within_screen() {
         let pos = compute_tray_menu_position(
             PhysicalPosition::new(1860.0, 1060.0),
-            (0, 0, 1920, 1080),
+            (0, 0, 1920, 1040),
             1.0,
         );
-        assert!(pos.x <= 1920 - TRAY_MENU_WIDTH as i32 - TRAY_EDGE_MARGIN_PX);
-        assert!(pos.y <= 1060 - TRAY_MENU_HEIGHT as i32);
-        assert!(pos.y >= TRAY_EDGE_MARGIN_PX);
+        assert_eq!(pos.x + TRAY_MENU_WIDTH as i32, 1920 - TRAY_EDGE_MARGIN_PX);
+        assert_eq!(pos.y + TRAY_MENU_HEIGHT as i32, 1040 - TRAY_EDGE_MARGIN_PX);
     }
 
     #[test]
     fn compute_tray_menu_position_drops_below_top_menubar() {
         let pos = compute_tray_menu_position(
             PhysicalPosition::new(1200.0, 18.0),
-            (0, 0, 1920, 1080),
+            (0, 48, 1920, 1032),
             2.0,
         );
-        assert!(pos.y >= 18);
-        assert!(pos.x >= 16);
+        assert_eq!(pos.y, 48 + 2 * TRAY_EDGE_MARGIN_PX);
+        assert_eq!(pos.x, 1200 - TRAY_MENU_WIDTH as i32);
+    }
+
+    #[test]
+    fn tray_menu_aligns_with_side_taskbar_on_scaled_secondary_monitor() {
+        let pos = compute_tray_menu_position(
+            PhysicalPosition::new(-2528.0, 450.0),
+            (-2496, -270, 2496, 1440),
+            1.5,
+        );
+        assert_eq!(pos.x, -2496 + 3);
+        assert_eq!(pos.y + (TRAY_MENU_HEIGHT * 1.5) as i32 / 2, 450);
     }
 }

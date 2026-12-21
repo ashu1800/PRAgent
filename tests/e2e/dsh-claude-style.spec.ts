@@ -208,26 +208,50 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     expect(onTop, "上下文窗口").toBe(true);
   });
 
-  test("context meter sits to the left of the model selector", async ({ page }) => {
+  test("模型选择器紧邻左侧快捷入口，统计和发送按钮互不遮挡", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
-    await page.goto("/?scenario=session&theme=light");
-    await page.locator("[data-turn-id]").first().waitFor();
-
-    const meter = page.locator('button[aria-label^="上下文已用"]');
+    await page.goto("/?scenario=session&theme=light&computerUseModels");
+    const shell = page.locator(".pragent-composer-shell");
+    const plus = shell.getByRole("button", { name: "快捷输入与模式", exact: true });
+    const model = shell.locator(".pragent-model-trigger");
+    const meter = shell.locator('button[aria-label^="上下文已用"]');
+    const actions = shell.locator(".pragent-composer-actions");
+    await expect(model).toHaveCount(1);
+    await expect(actions.locator(".pragent-model-trigger")).toHaveCount(0);
     await expect(meter).toBeVisible();
-    const model = meter
-      .locator("xpath=../../../..")
-      .locator('button[aria-haspopup="menu"]')
-      .last();
-    await expect(model).toBeVisible();
+    const plusBox = (await plus.boundingBox())!;
+    const modelBox = (await model.boundingBox())!;
+    const meterBox = (await meter.boundingBox())!;
+    const actionsBox = (await actions.boundingBox())!;
+    const gap = modelBox.x - (plusBox.x + plusBox.width);
+    expect(gap).toBeGreaterThanOrEqual(0);
+    expect(gap).toBeLessThan(32);
+    expect(modelBox.y).toBeCloseTo(plusBox.y, 0);
+    expect(modelBox.x + modelBox.width).toBeLessThanOrEqual(meterBox.x);
+    expect(meterBox.x + meterBox.width).toBeLessThanOrEqual(actionsBox.x);
 
-    const [meterBox, modelBox] = await Promise.all([
-      meter.boundingBox(),
-      model.boundingBox(),
-    ]);
-    expect(meterBox).not.toBeNull();
-    expect(modelBox).not.toBeNull();
-    expect(meterBox!.x + meterBox!.width).toBeLessThanOrEqual(modelBox!.x);
+    await model.click();
+    const menu = shell.locator(".pragent-model-popover");
+    await expect(menu).toBeInViewport({ ratio: 1 });
+    await expect.poll(async () => (await menu.boundingBox())?.x).toBeCloseTo(modelBox.x, 0);
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+
+    await page.setViewportSize({ width: 360, height: 550 });
+    for (const control of [plus, model, meter, actions]) {
+      await expect(control).toBeInViewport({ ratio: 1 });
+    }
+    await expect.poll(() => shell.evaluate((element) => {
+      const boxes = Array.from(element.querySelectorAll(
+        ".pragent-model-trigger, .pragent-metrics-trigger, .pragent-composer-actions"
+      ), (button) => button.getBoundingClientRect());
+      return boxes.some((a, i) => boxes.slice(i + 1).some((b) =>
+        a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+      ));
+    })).toBe(false);
+    await model.click();
+    await expect(menu).toBeInViewport({ ratio: 1 });
+    await expect(menu.getByRole("slider", { name: "推理等级" })).toBeInViewport({ ratio: 1 });
   });
 
   test("renders TurnUsageBadge, TurnNavigator, and clean full-height chat stream without redundant header tabs", async ({ page }) => {

@@ -12,8 +12,6 @@ import {
   Plus,
   NotebookPen,
   Paperclip,
-  Shield,
-  ShieldAlert,
   ShieldCheck,
   Terminal,
   X,
@@ -28,11 +26,7 @@ import { useSessionLive, useSessionStore } from "@/stores/useSessionStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useAppStore } from "@/stores/useAppStore";
-import {
-  filterScopedModels,
-  normalizePermissionPolicy,
-  type PermissionPolicy,
-} from "@/lib/agentHelpers";
+import { filterScopedModels } from "@/lib/agentHelpers";
 import { useI18n } from "@/lib/i18n";
 import { getProviderDisplayName } from "@/components/settings/providerConfig";
 import { clampThinkingLevel, modelThinkingLevels } from "@/lib/modelPresets";
@@ -62,16 +56,6 @@ const THINKING_OPTIONS: ThinkingOption[] = [
   { value: "high", label: "High" },
   { value: "xhigh", label: "XHigh" },
   { value: "max", label: "Max" },
-];
-
-const PERMISSION_OPTIONS: ReadonlyArray<{
-  value: PermissionPolicy;
-  labelKey: "perm.readOnly" | "perm.confirm" | "perm.full";
-  tipKey: "perm.readOnlyTip" | "perm.confirmTip" | "perm.fullTip";
-}> = [
-  { value: "readOnly", labelKey: "perm.readOnly", tipKey: "perm.readOnlyTip" },
-  { value: "confirm", labelKey: "perm.confirm", tipKey: "perm.confirmTip" },
-  { value: "full", labelKey: "perm.full", tipKey: "perm.fullTip" },
 ];
 
 interface ComposerProps {
@@ -140,7 +124,6 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const bundle = useConfigStore((s) => s.bundle);
   const resources = useConfigStore((s) => s.resources);
-  const saveSettings = useConfigStore((s) => s.saveSettings);
   const lastProvider = useAppStore((s) => s.lastProvider);
   const lastModelId = useAppStore((s) => s.lastModelId);
   const lastThinkingLevel = useAppStore((s) => s.lastThinkingLevel);
@@ -155,7 +138,6 @@ export const Composer: React.FC<ComposerProps> = ({
   );
 
   const [notice, setNotice] = useState<{ text: string; isError: boolean } | null>(null);
-  const [permMenuOpen, setPermMenuOpen] = useState(false);
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [draftShelfOpen, setDraftShelfOpen] = useState(false);
   const draftScope = cwd || sessionId || HERO_DRAFT_SCOPE;
@@ -173,7 +155,6 @@ export const Composer: React.FC<ComposerProps> = ({
   const composerShellRef = useRef<HTMLDivElement>(null);
   const commandMenuRef = useRef<HTMLDivElement>(null);
   const plusMenuRef = useRef<HTMLDivElement>(null);
-  const permMenuRef = useRef<HTMLDivElement>(null);
   const bottomBarRef = useRef<HTMLDivElement>(null);
   const leftControlsRef = useRef<HTMLDivElement>(null);
   const rightControlsRef = useRef<HTMLDivElement>(null);
@@ -234,76 +215,22 @@ export const Composer: React.FC<ComposerProps> = ({
     }, 3200);
   };
 
-  const permissionMode = normalizePermissionPolicy(bundle?.effectiveSettings.permissionMode);
-  const permissionLabel =
-    permissionMode === "readOnly"
-      ? t("perm.readOnly")
-      : permissionMode === "confirm"
-        ? t("perm.confirm")
-        : t("perm.full");
-  const permissionTip =
-    permissionMode === "readOnly"
-      ? t("perm.readOnlyTip")
-      : permissionMode === "confirm"
-        ? t("perm.confirmTip")
-        : t("perm.fullTip");
-
-  const selectPermissionMode = async (nextPerm: PermissionPolicy) => {
-    try {
-      await saveSettings(
-        { permissionMode: nextPerm },
-        "global",
-        useWorkspaceStore.getState().projectCwd || undefined
-      );
-      setPermMenuOpen(false);
-    } catch (err) {
-      flashNotice(String(err), true);
-    }
-  };
-
   useEffect(() => {
+    if (!plusMenuOpen) return;
     const onGlobalKeyDown = (event: KeyboardEvent) => {
       if (useAppStore.getState().activeMainView !== "chat") return;
       if (event.isComposing || event.keyCode === 229) return;
-      const togglePermission = (event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === "m";
-      if (!togglePermission && !permMenuOpen && !plusMenuOpen) return;
+      if (event.key !== "Escape") return;
       const targetEl = event.target as HTMLElement | null;
       if (targetEl?.closest(".xterm")) return;
       if (document.querySelector('[aria-modal="true"]')) return;
-
-      if (togglePermission) {
-        event.preventDefault();
-        setPlusMenuOpen(false);
-        setDraftShelfOpen(false);
-        setPermMenuOpen((open) => !open);
-        return;
-      }
-
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        setPermMenuOpen(false);
-        setPlusMenuOpen(false);
-        return;
-      }
-      if (!permMenuOpen) return;
-      const inEditable =
-        targetEl &&
-        (targetEl.tagName === "INPUT" ||
-          targetEl.tagName === "TEXTAREA" ||
-          targetEl.tagName === "SELECT" ||
-          targetEl.isContentEditable);
-      if (!inEditable && !event.ctrlKey && !event.metaKey && !event.altKey && /^[1-3]$/.test(event.key)) {
-        const chosen = PERMISSION_OPTIONS[Number(event.key) - 1];
-        if (chosen) {
-          event.preventDefault();
-          void selectPermissionMode(chosen.value);
-        }
-      }
+      event.preventDefault();
+      event.stopPropagation();
+      setPlusMenuOpen(false);
     };
     window.addEventListener("keydown", onGlobalKeyDown, true);
     return () => window.removeEventListener("keydown", onGlobalKeyDown, true);
-  }, [permMenuOpen, plusMenuOpen, bundle?.globalSettings, cwd]);
+  }, [plusMenuOpen]);
 
   const {
     acItems,
@@ -339,19 +266,16 @@ export const Composer: React.FC<ComposerProps> = ({
   });
 
   useEffect(() => {
-    if (!plusMenuOpen && !permMenuOpen) return;
+    if (!plusMenuOpen) return;
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
-      if (plusMenuOpen && plusMenuRef.current && !plusMenuRef.current.contains(target)) {
+      if (plusMenuRef.current && !plusMenuRef.current.contains(target)) {
         setPlusMenuOpen(false);
-      }
-      if (permMenuOpen && permMenuRef.current && !permMenuRef.current.contains(target)) {
-        setPermMenuOpen(false);
       }
     };
     document.addEventListener("pointerdown", onPointerDown);
     return () => document.removeEventListener("pointerdown", onPointerDown);
-  }, [plusMenuOpen, permMenuOpen]);
+  }, [plusMenuOpen]);
 
   useEffect(() => {
     if (!acTrigger) return;
@@ -373,7 +297,6 @@ export const Composer: React.FC<ComposerProps> = ({
   } = useComposerCommands({
     setText,
     images,
-    permissionLabel,
     onPickWorkspace,
     flashNotice,
     acTrigger,
@@ -513,7 +436,6 @@ export const Composer: React.FC<ComposerProps> = ({
           aria-expanded={plusMenuOpen}
           onClick={(e) => {
             e.stopPropagation();
-            setPermMenuOpen(false);
             setPlusMenuOpen((open) => !open);
           }}
           className="pragent-composer-pill grid h-7 w-7 shrink-0 cursor-pointer place-items-center p-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent disabled:opacity-40"
@@ -787,12 +709,11 @@ export const Composer: React.FC<ComposerProps> = ({
   const acOptionId = (id: string) => `${acListId}-${id}`;
   const showEditorTools =
     !isWorkspaceTrigger && (editorExpanded || longOrMultiline || hasMarkdownSyntax);
-  const anyMenuOpen = draftShelfOpen || acOpen || plusMenuOpen || permMenuOpen || modelMenuOpen;
+  const anyMenuOpen = draftShelfOpen || acOpen || plusMenuOpen || modelMenuOpen;
 
   useEffect(() => {
     if (acOpen) {
       setPlusMenuOpen(false);
-      setPermMenuOpen(false);
     }
   }, [acOpen]);
 
@@ -934,7 +855,7 @@ export const Composer: React.FC<ComposerProps> = ({
             <span aria-hidden="true" className="pragent-plan-brackets pointer-events-none" />
           )}
           {topSlot}
-          <ComputerUseStatus permissionMode={permissionMode} planMode={planMode} run={computerRun} />
+          <ComputerUseStatus planMode={planMode} run={computerRun} />
           {imageRail}
           <div
             data-composer-box="true"
@@ -1016,73 +937,47 @@ export const Composer: React.FC<ComposerProps> = ({
           >
             <div ref={leftControlsRef} className="relative flex max-w-full flex-wrap items-center gap-1.5 shrink-0 min-w-0">
               {attachTriggerBtn}
-              <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-bd-divider shrink-0" />
-              <div ref={permMenuRef} className="relative inline-flex shrink-0 @max-[304px]:static">
-              <Tooltip content={`${permissionTip} (Ctrl+Shift+M)`} disabled={permMenuOpen}>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setPlusMenuOpen(false);
-                    setPermMenuOpen((open) => !open);
-                  }}
-                  aria-haspopup="menu"
-                  aria-expanded={permMenuOpen}
-                  data-tone={
-                    permissionMode === "full"
-                      ? "danger"
-                      : permissionMode === "readOnly"
-                        ? "accent"
-                        : undefined
-                  }
-                  className="pragent-composer-pill inline-flex h-7 items-center gap-1.5 px-2.5 text-[11.5px] font-medium leading-4 cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
-                >
-                  {permissionMode === "readOnly" ? (
-                    <Shield className="w-3.5 h-3.5 shrink-0" strokeWidth={1.6} />
-                  ) : (
-                    <ShieldAlert className="w-3.5 h-3.5 shrink-0" strokeWidth={1.6} />
-                  )}
-                  <span className="truncate">{permissionLabel}</span>
-                </button>
-              </Tooltip>
-
-              {permMenuOpen && (
-                  <div
-                    role="menu"
-                    onClick={(e) => e.stopPropagation()}
-                    className="dsw-composer-menu pragent-animate-popover absolute bottom-full left-0 z-40 mb-2 w-[248px] max-w-[100cqw] text-xs"
-                  >
-                    <div className="dsw-composer-menu-head">
-                      <span>{t("composer.permissionMenuTitle")}</span>
-                      <span className="dsw-composer-menu-kbd">1–3</span>
-                    </div>
-                    {PERMISSION_OPTIONS.map((opt, idx) => {
-                      const selected = permissionMode === opt.value;
-                      return (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          role="menuitemradio"
-                          aria-checked={selected}
-                          onClick={() => void selectPermissionMode(opt.value)}
-                          data-selected={selected || undefined}
-                          className="dsw-composer-menu-item cursor-pointer"
-                        >
-                          <span className="dsw-composer-menu-main">
-                            <kbd className="dsw-composer-menu-kbd dsw-composer-menu-key">
-                              {idx + 1}
-                            </kbd>
-                            <span className={selected ? "font-medium text-tx-primary" : ""}>
-                              {t(opt.labelKey)}
-                            </span>
-                          </span>
-                          {selected && <Check className="h-3.5 w-3.5 shrink-0 text-accent" />}
-                        </button>
-                      );
-                    })}
-                  </div>
+              {(hasSession || cwd) && (
+                <>
+                  <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-bd-divider shrink-0" />
+                  <ModelEffortSelector
+                    key={`${projectCwd ?? ""}:${sessionId ?? ""}`}
+                    models={allModels}
+                    selected={displayModelObj}
+                    unlistedModelId={hasSelectedProvider ? activeModelId?.trim() || undefined : undefined}
+                    hasMultipleProviders={hasMultipleProviders}
+                    providerNames={providerNames}
+                    isScoped={isScoped}
+                    thinkingLevel={displayedThinkingLevel}
+                    thinkingOptions={visibleThinkingOptions}
+                    suppressed={draftShelfOpen || acOpen || plusMenuOpen}
+                    onOpenChange={(open) => {
+                      setModelMenuOpen(open);
+                      if (open) setPlusMenuOpen(false);
+                    }}
+                    onSelectModel={async (model) => {
+                      if (!hasSession && cwd) {
+                        await createNewSession(cwd, model.provider, model.id, currentThinkingLevel);
+                      } else {
+                        await setModel(model.provider, model.id);
+                      }
+                    }}
+                    onSelectThinking={async (level) => {
+                      if (!hasSession && cwd && displayModelObj) {
+                        await createNewSession(
+                          cwd,
+                          displayModelObj.provider,
+                          displayModelObj.id,
+                          level
+                        );
+                      } else {
+                        await setThinkingLevel(level);
+                      }
+                    }}
+                    onError={(message) => flashNotice(message, true)}
+                  />
+                </>
               )}
-              </div>
 
               {!isWorkspaceTrigger && (
                 <ComposerDraftShelf
@@ -1146,56 +1041,12 @@ export const Composer: React.FC<ComposerProps> = ({
                 dismissSignal={hoverDismissTick}
                 onPopoverOpenChange={(open) => {
                   metricsOpenRef.current = open;
-                  if (open) {
-                    setPlusMenuOpen(false);
-                    setPermMenuOpen(false);
-                  }
+                  if (open) setPlusMenuOpen(false);
                 }}
               />
             )}
 
             <div ref={rightControlsRef} className="pragent-composer-actions relative ml-auto flex max-w-full items-center gap-1.5 shrink-0">
-              {(hasSession || cwd) && (
-                <ModelEffortSelector
-                  key={`${projectCwd ?? ""}:${sessionId ?? ""}`}
-                  models={allModels}
-                  selected={displayModelObj}
-                  unlistedModelId={hasSelectedProvider ? activeModelId?.trim() || undefined : undefined}
-                  hasMultipleProviders={hasMultipleProviders}
-                  providerNames={providerNames}
-                  isScoped={isScoped}
-                  thinkingLevel={displayedThinkingLevel}
-                  thinkingOptions={visibleThinkingOptions}
-                  suppressed={draftShelfOpen || acOpen || plusMenuOpen || permMenuOpen}
-                  onOpenChange={(open) => {
-                    setModelMenuOpen(open);
-                    if (open) {
-                      setPlusMenuOpen(false);
-                      setPermMenuOpen(false);
-                    }
-                  }}
-                  onSelectModel={async (model) => {
-                    if (!hasSession && cwd) {
-                      await createNewSession(cwd, model.provider, model.id, currentThinkingLevel);
-                    } else {
-                      await setModel(model.provider, model.id);
-                    }
-                  }}
-                  onSelectThinking={async (level) => {
-                    if (!hasSession && cwd && displayModelObj) {
-                      await createNewSession(
-                        cwd,
-                        displayModelObj.provider,
-                        displayModelObj.id,
-                        level
-                      );
-                    } else {
-                      await setThinkingLevel(level);
-                    }
-                  }}
-                  onError={(message) => flashNotice(message, true)}
-                />
-              )}
               {actionControls}
             </div>
           </div>

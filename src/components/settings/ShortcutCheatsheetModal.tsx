@@ -54,7 +54,6 @@ export const ShortcutCheatsheetModal: React.FC = () => {
     {
       title: t("cheatsheet.group.composer"),
       items: [
-        { label: t("cheatsheet.permMenu"), combo: formatComboDisplay("Mod+Shift+M") },
         { label: t("cheatsheet.modelMenu"), combo: formatComboDisplay("Mod+Shift+I") },
         { label: t("cheatsheet.effortMenu"), combo: formatComboDisplay("Mod+Shift+E") },
         { label: t("hotkeys.action.togglePlanMode"), combo: comboFor("togglePlanMode") },

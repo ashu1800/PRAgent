@@ -6,6 +6,7 @@ import { formatToolDuration } from "@/lib/agentHelpers";
 import { markUserLayoutIntent } from "@/lib/layoutIntent";
 import { mergeFileToolCalls } from "@/lib/fileRowMerge";
 import { resolveSummaryIconKind } from "@/lib/processIcon";
+import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useAppStore } from "@/stores/useAppStore";
 import { useSessionLive, useSessionStore, type LiveToolExec } from "@/stores/useSessionStore";
 import {
@@ -318,8 +319,9 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = React.memo(({
     hasThinking: thinkingChars > 0,
   });
   // Live rows describe only the current operation; aggregated summaries and counters are for completed rows.
+  const cwd = useWorkspaceStore((s) => runningCall ? s.cwd : undefined);
   const summary = runningCall
-    ? describeRunningCall(runningCall, t)
+    ? describeRunningCall(runningCall, t, cwd)
     : liveThinkingActive || awaitingFollowup
       ? t("thinking.analyzing")
       : calls.length > 0

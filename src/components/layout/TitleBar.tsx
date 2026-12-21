@@ -455,7 +455,7 @@ export const TitleBar: React.FC = () => {
       <div className="pragent-title-main flex h-full min-w-0 flex-1 items-center pl-2">
       <MainViewTabs key={sessionId} title={displayedTitle} renaming={renaming}>
         {hasSession && (
-          <div ref={titleMenuRef} className={renaming ? "relative w-[240px] min-w-0" : "relative mr-1 flex shrink-0"}>
+          <div ref={titleMenuRef} className={renaming ? "relative w-[240px] min-w-0" : "relative mr-[5px] flex shrink-0"}>
           {renaming ? (
             <input
               ref={renameInputRef}
@@ -493,7 +493,7 @@ export const TitleBar: React.FC = () => {
                 aria-haspopup="menu"
                 aria-expanded={titleMenuOpen}
               >
-                <ChevronDown className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
+                <ChevronDown className="size-[16px]" strokeWidth={1.9} aria-hidden="true" />
               </button>
             </Tooltip>
           )}
@@ -656,37 +656,37 @@ export const TitleBar: React.FC = () => {
         </Tooltip>
       )}
 
-      <div className="mx-1 h-4 w-[0.5px] bg-bd-subtle" />
+      <div className="mx-1 h-[16px] w-px bg-bd-subtle" />
 
       <div className="pragent-window-controls flex h-full shrink-0 items-center">
         <Tooltip content={t("win.minimize")} side="bottom">
           <button
             type="button"
             onClick={() => appWin.minimize().catch(() => {})}
-            className="flex h-full w-11 items-center justify-center text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary"
+            className="flex h-full w-[40px] items-center justify-center text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary"
             aria-label={t("win.minimize")}
           >
-            <Minus className="h-4 w-4" />
+            <Minus className="size-[16px]" strokeWidth={1.75} />
           </button>
         </Tooltip>
         <Tooltip content={maximized ? t("win.restore") : t("win.maximize")} side="bottom">
           <button
             type="button"
             onClick={() => appWin.toggleMaximize().catch(() => {})}
-            className="flex h-full w-11 items-center justify-center text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary"
+            className="flex h-full w-[40px] items-center justify-center text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary"
             aria-label={maximized ? t("win.restore") : t("win.maximize")}
           >
-            {maximized ? <Copy className="h-3.5 w-3.5" /> : <Square className="h-3.5 w-3.5" />}
+            {maximized ? <Copy className="size-[13px]" /> : <Square className="size-[13px]" />}
           </button>
         </Tooltip>
         <Tooltip content={t("win.close")} side="bottom">
           <button
             type="button"
             onClick={() => appWin.close().catch(() => {})}
-            className="flex h-full w-11 items-center justify-center text-tx-secondary transition-colors hover:bg-[#e81123] hover:text-white"
+            className="flex h-full w-[40px] items-center justify-center text-tx-secondary transition-colors hover:bg-[#e81123] hover:text-white"
             aria-label={t("win.close")}
           >
-            <X className="h-[18px] w-[18px]" />
+            <X className="size-[16px]" strokeWidth={1.85} />
           </button>
         </Tooltip>
       </div>

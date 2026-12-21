@@ -14,7 +14,8 @@ import { api } from "@/lib/tauri";
 import { appToast } from "@/lib/toast";
 import { appendComposerReference } from "@/lib/composerDraft";
 import { useTerminalStore } from "@/stores/useTerminalStore";
-import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
+import { normalizeWorkspacePathKey, toRelativeDisplayPath } from "@/lib/agentHelpers";
+import { extractToolFilePath, normalizeFileToolOp } from "@/lib/fileRowMerge";
 import { resolveToolIconKind } from "@/lib/processIcon";
 import { ProcessActionIcon } from "./ProcessActionIcon";
 import type { ToolResultContentPart, ToolResultDetails } from "@/types/ipc";
@@ -259,7 +260,12 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
     void api.workspaceOpenDir(parent).catch(() => {});
   };
 
-  const pathArg = typeof argumentsObj?.path === "string" ? argumentsObj.path : undefined;
+  const fileOp = normalizeFileToolOp(toolName);
+  const cwd = useWorkspaceStore((s) => fileOp ? s.cwd : undefined);
+  const rawPath = fileOp
+    ? extractToolFilePath(argumentsObj, details)
+    : typeof argumentsObj?.path === "string" ? argumentsObj.path : undefined;
+  const pathArg = fileOp && rawPath ? toRelativeDisplayPath(rawPath, cwd) : rawPath;
   const cmdArg = typeof argumentsObj?.command === "string" ? argumentsObj.command : undefined;
   const bashTitle = toolName === "bash" ? bashCommandTitle(argumentsObj) : undefined;
   const bashJobArg =
@@ -556,12 +562,13 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
       }
       return pathArg;
     }
+    // 文件正文可能先于 path 到达。保留行数进度，不把代码或参数 JSON 当成文件名。
+    if (fileOp) return "";
     if (Object.keys(argumentsObj).length === 0) return "...";
     const picked = pickCompactToolArg(argumentsObj);
     if (picked) return picked.length > 200 ? `${picked.slice(0, 200)}…` : picked;
-    // `write` carries whole file bodies in `content`; avoid multi-MB serialization for a compact badge.
     return previewToolArgsJson(argumentsObj, 200);
-  }, [toolName, argumentsObj, details, questionTitle, t]);
+  }, [toolName, argumentsObj, details, questionTitle, fileOp, pathArg, t]);
 
   // 长目录优先省略，保留末尾的文件名和行号信息。
   const pathSplit = pathArg && summaryText.startsWith(pathArg)
@@ -589,8 +596,8 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
 
   const handleOpenInWorkbench = async (e: React.MouseEvent) => {
     e.stopPropagation();
-    if (!pathArg) return;
-    const opened = await openFilePreview(pathArg);
+    if (!rawPath) return;
+    const opened = await openFilePreview(rawPath);
     if (opened === "file") {
       setActiveMainView("files");
     }
@@ -652,7 +659,9 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
         )}
 
         {/* 2x2px DSH dot separator */}
-        <span aria-hidden="true" className="mx-2 size-[2px] shrink-0 rounded-full bg-tx-muted @max-[288px]/tool:hidden" />
+        {summaryText && (
+          <span aria-hidden="true" className="mx-2 size-[2px] shrink-0 rounded-full bg-tx-muted @max-[288px]/tool:hidden" />
+        )}
 
         {/* 窄列将摘要放到第二行，给文件路径和命令留出整行。 */}
         <div className="flex min-w-0 flex-1 items-center gap-1.5 @max-[288px]/tool:order-last @max-[288px]/tool:flex-[0_0_100%]">
@@ -668,7 +677,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
                 <span className="max-w-full shrink-0 truncate">{summaryText.slice(pathSplit)}</span>
               </button>
             </Tooltip>
-          ) : (
+          ) : summaryText ? (
             <span
               className={`truncate leading-[24px] ${
                 bashTitle ? "text-[13px]" : "font-mono text-[12px]"
@@ -677,7 +686,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
             >
               {summaryText}
             </span>
-          )}
+          ) : null}
 
           {/* Live write/edit progress: streamed line count or +added/-removed lines */}
           {isRunning && (

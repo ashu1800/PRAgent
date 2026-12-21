@@ -9,12 +9,7 @@ import { usePurgeStore } from "@/stores/usePurgeStore";
 import { api } from "@/lib/tauri";
 import { BUILTIN_TIMELINE_PLUGIN_ID, isPluginPromptInvocation, pluginApi, TIMELINE_TOOL_TAB_ID } from "@/lib/plugins";
 import { usePluginStore } from "@/stores/usePluginStore";
-import {
-  computeSessionMetrics,
-  extractUserPromptText,
-  formatCacheHitRate,
-  normalizePermissionPolicy,
-} from "@/lib/agentHelpers";
+import { computeSessionMetrics, extractUserPromptText, formatCacheHitRate } from "@/lib/agentHelpers";
 import { computerUseIssue, isComputerCommand, isWindowsDesktop } from "@/lib/computerTool";
 import { safeCopyText } from "@/lib/clipboard";
 import { appPrompt } from "@/components/ui/AppDialog";
@@ -29,7 +24,6 @@ import type { AutocompleteItem } from "./useComposerAutocomplete";
 interface UseComposerCommandsOptions {
   setText: (value: string) => void;
   images: ImageAttachment[];
-  permissionLabel: string;
   onPickWorkspace?: () => void;
   flashNotice: (msg: string, isError?: boolean) => void;
   acTrigger: "slash" | "at" | null;
@@ -50,7 +44,6 @@ interface UseComposerCommandsOptions {
 export function useComposerCommands({
   setText,
   images,
-  permissionLabel,
   onPickWorkspace,
   flashNotice,
   acTrigger,
@@ -105,7 +98,7 @@ export function useComposerCommands({
       sendPrompt, runInlineBash, setPlanMode, togglePlanMode, runGoalAction, compactNow,
       createNewSession, openSession, loadSessionList, renameSession, forkFrom,
     } = useSessionStore.getState();
-    const { refreshConfig, refreshResources, bundle } = useConfigStore.getState();
+    const { refreshConfig, refreshResources } = useConfigStore.getState();
     const {
       locale, openSettings, setTreeModalOpen, setSessionSettingsOpen, setActiveMainView, triggerSessionSearch,
     } = useAppStore.getState();
@@ -115,7 +108,6 @@ export function useComposerCommands({
     if (computerTask) {
       const issue = computerUseIssue({
         windows: isWindowsDesktop(),
-        permissionMode: normalizePermissionPolicy(bundle?.effectiveSettings.permissionMode),
         planMode: current?.planMode ?? draftPlanMode,
       });
       if (issue) {
@@ -339,7 +331,6 @@ export function useComposerCommands({
             msgs: current.linearEntries.filter((e) => e.kind === "message").length,
             tokens: totalTokens.toLocaleString(locale),
             cache: formatCacheHitRate(cacheHitRatePct),
-            perm: permissionLabel,
           })
         );
         return;

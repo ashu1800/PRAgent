@@ -34,6 +34,7 @@ interface TaskTurnProps {
   latestAssistantId?: string;
   running: boolean;
   isLatestTurn?: boolean;
+  turnRef?: React.Ref<HTMLDivElement>;
   onExpandProcess?: () => void;
   /** Leading streaming process parts merged directly into the active turn's trailing process row. */
   liveProcessParts?: readonly (StreamProcessPartLike | undefined)[];
@@ -103,6 +104,7 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
   latestAssistantId,
   running,
   isLatestTurn = false,
+  turnRef,
   onExpandProcess,
   liveProcessParts,
   liveHasActiveThinking = false,
@@ -328,6 +330,7 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
 
   return (
     <div
+      ref={turnRef}
       data-turn-id={turnId}
       className={`flex min-w-0 flex-col scroll-mt-4 ${
         completed && !isLatestTurn && !open ? "pragent-turn-card" : ""
@@ -419,6 +422,7 @@ function areTaskTurnPropsEqual(prev: TaskTurnProps, next: TaskTurnProps): boolea
   if (
     prev.running !== next.running ||
     prev.isLatestTurn !== next.isLatestTurn ||
+    prev.turnRef !== next.turnRef ||
     prev.onExpandProcess !== next.onExpandProcess ||
     Boolean(prev.liveHasActiveThinking) !== Boolean(next.liveHasActiveThinking) ||
     prev.liveThinkingStartedAt !== next.liveThinkingStartedAt ||

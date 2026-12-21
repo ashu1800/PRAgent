@@ -84,7 +84,7 @@ test("composer specular edge blade follows the mouse, highlights focus, orbits w
   await expect(beam).toBeHidden();
 });
 
-test("plan mode badge matches the permission pill radius and has per-palette styles", async ({ page }) => {
+test("plan mode badge matches the model selector radius and has per-palette styles", async ({ page }) => {
   await page.goto("/?scenario=session&theme=light");
   await expect(page.locator("[data-turn-id]").first()).toBeVisible();
   await page.locator("[data-composer-input]").focus();
@@ -95,23 +95,22 @@ test("plan mode badge matches the permission pill radius and has per-palette sty
   await expect(planPill).toBeVisible();
   const metrics = await page.evaluate(() => {
     const planEl = document.querySelector<HTMLElement>(".pragent-plan-mode-pill")!;
-    const permissionEl = [...planEl.parentElement!.querySelectorAll<HTMLElement>('.pragent-composer-pill[aria-haspopup="menu"]')]
-      .find((el) => !el.hasAttribute("aria-label"))!;
+    const modelEl = document.querySelector<HTMLElement>(".pragent-model-trigger")!;
     const planStyle = getComputedStyle(planEl);
-    const permissionStyle = getComputedStyle(permissionEl);
+    const modelStyle = getComputedStyle(modelEl);
     return {
       planRadius: planStyle.borderRadius,
-      permissionRadius: permissionStyle.borderRadius,
+      modelRadius: modelStyle.borderRadius,
       planHeight: planEl.getBoundingClientRect().height,
-      permissionHeight: permissionEl.getBoundingClientRect().height,
+      modelHeight: modelEl.getBoundingClientRect().height,
       planBorder: planStyle.borderTopWidth,
-      permissionBorder: permissionStyle.borderTopWidth,
+      modelBorder: modelStyle.borderTopWidth,
     };
   });
-  expect(metrics.planRadius).toBe(metrics.permissionRadius);
+  expect(metrics.planRadius).toBe(metrics.modelRadius);
   expect(Number.parseFloat(metrics.planRadius)).toBeGreaterThanOrEqual(metrics.planHeight / 2);
-  expect(metrics.planHeight).toBe(metrics.permissionHeight);
-  expect(metrics.planBorder).toBe(metrics.permissionBorder);
+  expect(metrics.planHeight).toBe(metrics.modelHeight);
+  expect(metrics.planBorder).toBe(metrics.modelBorder);
 
   const signatures = await page.evaluate(() => {
     const root = document.documentElement;
@@ -481,7 +480,7 @@ test("thinking preview collapse leaves bottom spacer to keep existing prose stea
 test("custom themed tray popup renders 4-character zh-CN labels and toggles light/dark theme", async ({
   page,
 }) => {
-  await page.setViewportSize({ width: 168, height: 176 });
+  await page.setViewportSize({ width: 216, height: 188 });
   await page.goto("/?view=tray-menu&theme=light");
 
   const card = page.locator('[data-tray-menu-card="true"]');
@@ -497,9 +496,96 @@ test("custom themed tray popup renders 4-character zh-CN labels and toggles ligh
     expect(Array.from(label.trim()).length).toBe(4);
   }
 
-  await page.locator('[data-tray-action="toggleTheme"]').click();
+  await expect(card).toBeFocused();
+  const theme = page.getByRole("menuitem", { name: "切换主题" });
+  await expect(theme).toHaveAccessibleDescription(/浅色/);
+  const geometry = await items.evaluateAll((buttons) => buttons.map((button) => {
+    const row = button.getBoundingClientRect();
+    const card = button.parentElement!.getBoundingClientRect();
+    return {
+      height: button.offsetHeight,
+      topInset: row.top - card.top,
+      bottomInset: card.bottom - row.bottom,
+      textLeft: button.querySelector("span")!.offsetLeft,
+    };
+  }));
+  expect(geometry[0].height).toBeGreaterThanOrEqual(34);
+  expect(new Set(geometry.map((item) => item.height)).size).toBe(1);
+  expect(new Set(geometry.map((item) => item.textLeft)).size).toBe(1);
+  expect(geometry[0].topInset).toBeCloseTo(geometry[3].bottomInset);
+
+  await theme.click();
   await expect(card).toHaveAttribute("data-resolved-theme", "dark");
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await expect(theme).toHaveAccessibleDescription(/深色/);
+  await expect(theme).toBeFocused();
+  await page.keyboard.press("Space");
+  await expect(card).toHaveAttribute("data-resolved-theme", "light");
+});
+
+test("托盘菜单在键盘和鼠标间只高亮一项，支持首尾循环和关闭", async ({ page }) => {
+  await page.setViewportSize({ width: 216, height: 188 });
+  await page.goto("/?view=tray-menu&theme=dark");
+  const menu = page.getByRole("menu");
+  const items = menu.getByRole("menuitem");
+  const highlighted = () => items.evaluateAll((buttons) => buttons
+    .filter((button) => getComputedStyle(button).backgroundColor !== "rgba(0, 0, 0, 0)")
+    .map((button) => button.getAttribute("data-tray-action")));
+  await expect(menu).toBeFocused();
+  await expect.poll(highlighted).toEqual([]);
+  await items.nth(1).hover();
+  await expect.poll(highlighted).toEqual(["newSession"]);
+  await page.keyboard.press("ArrowUp");
+  await expect(items.last()).toBeFocused();
+  await expect.poll(highlighted).toEqual(["quit"]);
+  await page.keyboard.press("ArrowDown");
+  await expect(items.first()).toBeFocused();
+  await page.keyboard.press("End");
+  await expect(items.last()).toBeFocused();
+  await page.keyboard.press("Home");
+  await expect(items.first()).toBeFocused();
+  await items.nth(2).hover();
+  await expect.poll(highlighted).toEqual(["toggleTheme"]);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Tab");
+  await page.mouse.click(2, 2);
+  await expect.poll(() => page.evaluate(() => window.__PRAGENT_MOCK__!.calls
+    .filter((call) => call.startsWith("tray_") && call !== "tray_get_state")))
+    .toEqual(["tray_hide_menu", "tray_hide_menu", "tray_hide_menu"]);
+});
+
+test("托盘菜单保留英文文案，重新打开时同步配色、减少动效偏好和焦点", async ({ page }) => {
+  await page.setViewportSize({ width: 216, height: 188 });
+  await page.goto("/?view=tray-menu&theme=light&locale=en");
+  const html = page.locator("html");
+  const menu = page.getByRole("menu");
+  const items = menu.getByRole("menuitem");
+  const theme = menu.getByRole("menuitem", { name: "Switch Theme" });
+  await expect(html).toHaveAttribute("lang", "en");
+  await theme.click();
+  await expect(theme).toHaveAccessibleDescription(/Dark/);
+  await expect(items).toHaveText(["Show Window", "New Session", "Switch Theme", "Quit App"]);
+  for (const width of [216, 168, 164]) {
+    await page.setViewportSize({ width, height: 188 });
+    expect(await items.evaluateAll((buttons) => buttons.every((button) => {
+      const label = button.querySelector("span")!;
+      return label.scrollWidth <= label.clientWidth && button.scrollWidth <= button.clientWidth;
+    }))).toBe(true);
+  }
+  await page.keyboard.press("End");
+  await expect(items.last()).toBeFocused();
+  await page.evaluate(async () => {
+    localStorage.setItem("pragent-experience-prefs-v1", JSON.stringify({ palettePreset: "forest" }));
+    localStorage.setItem("pragent-motion", "reduced");
+    const ipc = (window as unknown as { __TAURI_INTERNALS__: { invoke: CallableFunction } }).__TAURI_INTERNALS__;
+    const payload = await ipc.invoke("tray_get_state");
+    await ipc.invoke("__mock_emit_event", { event: "tray-menu://opened", payload });
+  });
+  await expect(menu).toBeFocused();
+  await expect(html).toHaveAttribute("data-palette", "forest");
+  await expect(html).toHaveAttribute("data-motion", "reduced");
+  await expect(menu).toHaveCSS("animation-name", "none");
+  await expect(theme).toHaveAccessibleDescription(/Dark/);
 });
 
 test("prose markdown references open file preview and parenthesized md refs render in jump blue", async ({

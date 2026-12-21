@@ -2,7 +2,7 @@ import React, { memo } from "react";
 import { useValueSwap } from "@/lib/useValueSwap";
 import {
   AlertCircle,
-  Atom,
+  createLucideIcon,
   Bot,
   Clock,
   Compass,
@@ -29,8 +29,23 @@ import {
 } from "lucide-react";
 import type { ProcessIconKind } from "@/lib/processIcon";
 
+// 小尺寸下用实心轮廓，主星保持静止，只让右上角的小星闪烁。
+const ThinkingIcon = createLucideIcon("Thinking", [
+  ["path", {
+    key: "main",
+    fill: "currentColor",
+    d: "M10 5C11.2 11 13 12.8 19 14C13 15.2 11.2 17 10 23C8.8 17 7 15.2 1 14C7 12.8 8.8 11 10 5Z",
+  }],
+  ["path", {
+    key: "spark",
+    className: "dsh-thinking-spark",
+    fill: "currentColor",
+    d: "M19 1.5Q19.5 4.5 22.5 5Q19.5 5.5 19 8.5Q18.5 5.5 15.5 5Q18.5 4.5 19 1.5Z",
+  }],
+]);
+
 const ICON_COMPONENTS: Record<ProcessIconKind, LucideIcon> = {
-  thinking: Atom,
+  thinking: ThinkingIcon,
   edit: SquarePen,
   write: FilePlus2,
   read: FileText,

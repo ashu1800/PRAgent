@@ -17,16 +17,13 @@ export function isComputerCommand(text: string): boolean {
 
 export type ComputerUseIssue =
   | "computerUse.unavailable.notWindows"
-  | "computerUse.unavailable.readOnly"
   | "computerUse.unavailable.planMode";
 
 export function computerUseIssue(input: {
   windows: boolean;
-  permissionMode: string;
   planMode: boolean;
 }): ComputerUseIssue | null {
   if (!input.windows) return "computerUse.unavailable.notWindows";
-  if (input.permissionMode === "readOnly") return "computerUse.unavailable.readOnly";
   if (input.planMode) return "computerUse.unavailable.planMode";
   return null;
 }

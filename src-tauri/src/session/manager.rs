@@ -1546,44 +1546,48 @@ impl SessionManager {
         self.fork_prefix(entry_id, true, None, None)
     }
 
-    /// Resolves a user message that can be re-run in place after a failed run.
-    ///
-    /// Retrying must reuse the already persisted prompt instead of appending a copy,
-    /// otherwise the transcript and the model context both gain a duplicate turn.
-    /// The entry has to sit on the active branch with no message entries after it;
-    /// timeline reports and settings snapshots appended by the failed run are fine.
-    pub fn retryable_user_message(&self, entry_id: &str) -> AppResult<SessionLine> {
-        let idx = *self
-            .index_by_id
-            .get(entry_id)
-            .ok_or_else(|| AppError::NotFound(format!("Entry not found: {entry_id}")))?;
-        let entry = &self.entries[idx];
-        if !matches!(
-            entry.payload,
-            SessionPayload::Message {
-                message: AgentMessage::User { .. }
+    /// 重试复用当前分支的原始请求。保留已完成的工具步骤，拒绝跨过最终回复、
+    /// 新的用户请求或结果未知的工具调用，避免误重跑旧任务。
+    pub fn retryable_user_message(&self, entry_id: &str) -> AppResult<&SessionLine> {
+        use crate::llm::StopReason;
+        let mut results = HashSet::new();
+        for entry in self.active_path_entries().into_iter().rev() {
+            let SessionPayload::Message { message } = &entry.payload else {
+                continue;
+            };
+            match message {
+                AgentMessage::User { .. } if entry.id == entry_id && results.is_empty() => {
+                    return Ok(entry);
+                }
+                AgentMessage::ToolResult { tool_call_id, .. } => {
+                    results.insert(tool_call_id);
+                }
+                AgentMessage::Assistant {
+                    content,
+                    stop_reason,
+                    ..
+                } => {
+                    let mut has_calls = false;
+                    for part in content {
+                        if let AssistantContentPart::ToolCall { id, .. } = part {
+                            has_calls = true;
+                            if !results.remove(id) {
+                                return Err(AppError::InvalidArg(
+                                    "A tool call has no recorded result. Check its outcome before continuing.".into(),
+                                ));
+                            }
+                        }
+                    }
+                    if !has_calls && !matches!(stop_reason, Some(StopReason::Error)) {
+                        break;
+                    }
+                }
+                _ => break,
             }
-        ) {
-            return Err(AppError::InvalidArg(
-                "Only a user message can be retried".to_string(),
-            ));
         }
-        let active = self.active_path_entries();
-        let pos = active
-            .iter()
-            .position(|e| e.id == entry_id)
-            .ok_or_else(|| {
-                AppError::InvalidArg("The message is not on the active branch".to_string())
-            })?;
-        if active[pos + 1..]
-            .iter()
-            .any(|later| matches!(later.payload, SessionPayload::Message { .. }))
-        {
-            return Err(AppError::InvalidArg(
-                "This message already has a reply; edit or rerun the turn instead".to_string(),
-            ));
-        }
-        Ok(entry.clone())
+        Err(AppError::InvalidArg(
+            "Only the latest unanswered prompt on the active branch can be retried".into(),
+        ))
     }
 
     pub(crate) fn fork_in_worktree(

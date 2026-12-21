@@ -35,11 +35,12 @@ pub async fn config_get_startup_options(
 
 #[tauri::command]
 pub async fn config_save_settings(
-    settings: serde_json::Map<String, serde_json::Value>,
+    mut settings: serde_json::Map<String, serde_json::Value>,
     scope: String,
     cwd: Option<String>,
 ) -> AppResult<()> {
     let paths = PiPaths::resolve();
+    settings.remove("permissionMode");
     if scope == "global" {
         return update_global_settings(&paths.global_settings_path(), |_| {
             serde_json::Value::Object(settings)
@@ -62,7 +63,6 @@ pub async fn config_save_settings(
     )?;
     let mut settings: PiSettings = serde_json::from_value(serde_json::Value::Object(settings))?;
     // 与 merge_settings 保持一致：项目配置不能写入这些全局字段。
-    settings.permission_mode = None;
     settings.shell_path = None;
     settings.bash_auto_background_secs = None;
     settings.default_tools = None;

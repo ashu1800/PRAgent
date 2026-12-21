@@ -7,6 +7,7 @@ import { resolveSummaryIconKind } from "@/lib/processIcon";
 import { markUserLayoutIntent } from "@/lib/layoutIntent";
 import { mergeFileToolCalls } from "@/lib/fileRowMerge";
 import { isToolSummaryError } from "@/lib/processSegments";
+import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useAppStore } from "@/stores/useAppStore";
 import { ProcessActionIcon } from "./ProcessActionIcon";
 import { ToolCard, toolStopLabel, type ToolCardProps } from "./ToolCard";
@@ -105,8 +106,9 @@ const GroupedCallsInner: React.FC<{
   const processLayout = useAppStore((s) => s.experience.processLayout);
   const mergedEntries = useMemo(() => mergeFileToolCalls(calls), [calls]);
 
+  const cwd = useWorkspaceStore((s) => runningCall ? s.cwd : undefined);
   const summary = runningCall
-    ? describeRunningCall(runningCall, t)
+    ? describeRunningCall(runningCall, t, cwd)
     : awaitingFollowup
       ? t("thinking.analyzing")
       : summarizeCompletedCalls(calls, t, locale);

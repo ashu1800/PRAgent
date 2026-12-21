@@ -318,8 +318,6 @@ pub struct PiSettings {
     pub web_search: Option<WebSearchSettings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_max_goal_rounds: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub permission_mode: Option<String>, // "full" | "confirm" | "readOnly"
     /// Maximum combined byte size (in bytes) of discovered AGENTS.md instruction files (0 disables discovery).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project_doc_max_bytes: Option<usize>,
@@ -529,7 +527,7 @@ pub fn merge_settings(global: &PiSettings, project: Option<&PiSettings>) -> PiSe
         }
     }
     // Security invariant: even trusted project settings must NOT override
-    // `default_tools`, `permission_mode`, `shell_path`, `subagent` delegation limits,
+    // `default_tools`, `shell_path`, `subagent` delegation limits,
     // `computer_use`, the goal round cap (`default_max_goal_rounds`), or custom instruction discovery caps
     // (`project_doc_max_bytes`, `project_doc_fallback_filenames`, `enable_codex_global_guidance`).
     // Those policies remain governed by global user settings and explicit CLI/runtime flags.
@@ -590,10 +588,10 @@ mod patch_tests {
             "customRules": {"selectedWorkspaceFiles": {"other": ["rules.md"]}}
         });
         std::fs::write(&path, format!("\u{feff}{initial}")).unwrap();
-        assert_eq!(
-            load_settings(&path).unwrap().permission_mode.as_deref(),
-            Some("readOnly")
-        );
+        assert!(load_settings(&path)
+            .unwrap()
+            .unknown_fields
+            .contains_key("permissionMode"));
 
         std::thread::scope(|scope| {
             scope.spawn(|| {

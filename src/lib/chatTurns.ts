@@ -125,23 +125,29 @@ export function isUserTurnBoundary(entry: DisplayEntry): boolean {
   return !isInternalContinuationPrompt(text);
 }
 
-/**
- * Finds the trailing prompt that a failed run can retry in place.
- *
- * A retry reuses the persisted user message, so the prompt must still be the last
- * message on the active branch; otherwise the retry would duplicate the prompt in
- * the transcript (and in the model context). Subagent notices and internal
- * continuation prompts are ignored because they are not user-authored turns.
- */
+/** 与后端 retryable_user_message 一致，只跨过失败残片和已有结果的工具步骤。 */
 export function lastRetryablePromptEntry(
   entries: readonly DisplayEntry[]
 ): DisplayEntry | null {
+  const results = new Set<string>();
   for (let i = entries.length - 1; i >= 0; i -= 1) {
     const entry = entries[i];
-    if (entry.kind !== "message") continue;
-    if (entry.message.role !== "user") return null;
-    if (!isUserTurnBoundary(entry)) continue;
-    return entry;
+    if (entry.kind !== "message" || entry.source) continue;
+    const { message } = entry;
+    if (message.role === "user") {
+      return !results.size && isUserTurnBoundary(entry) && !entry.id.startsWith("pending-") ? entry : null;
+    }
+    if (message.role === "toolResult") {
+      results.add(message.toolCallId);
+      continue;
+    }
+    let hasCalls = false;
+    for (const part of message.content) {
+      if (part.type !== "toolCall") continue;
+      hasCalls = true;
+      if (!results.delete(part.id)) return null;
+    }
+    if (!hasCalls && message.stopReason !== "error") return null;
   }
   return null;
 }

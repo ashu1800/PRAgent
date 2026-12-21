@@ -4,7 +4,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { emit as emitTauriEvent } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
+import { isBackgroundJobNotice, normalizeWorkspacePathKey } from "@/lib/agentHelpers";
 import { queuedEntry } from "@/lib/chatTurns";
 import { isBuiltinPluginId, setBuiltinPluginEnabled, type PluginRuntimeStatus, type PluginUpgradeInfo } from "@/lib/plugins";
 import type { NavigationRequest, NavigationResult, PullRequestLookup, RunReport, SessionSearchFilters, TaskArtifactEdit, TaskArtifactLink, TaskArtifacts, TaskEvidence, TaskEvidenceTarget } from "@/types/ipc";
@@ -84,6 +84,8 @@ declare global {
   }
 }
 
+// 只有审批卡回归用例会显式模拟服务端的 toolApprovalRequested 事件。
+const MOCK_TOOL_APPROVAL = new URLSearchParams(window.location.search).has("toolApproval");
 // `?speed=slow` stretches streaming ~10x so tests can scroll mid-run.
 const SPEED = new URLSearchParams(window.location.search).get("speed") === "slow" ? 10 : 1;
 // `?waitStall=<ms>` holds the model silent for that long before the first token, so the
@@ -193,7 +195,6 @@ async function streamReply(
    */
   announceInitial = true,
   onAutoCompaction?: () => AgentStreamEvent,
-  permissionMode: string = "confirm",
 ) {
   const out = channelSender(ch);
   const runId = `run-${++runSeq}`;
@@ -237,7 +238,7 @@ async function streamReply(
   };
   const entryId = `live-${runSeq}`;
   const toolCallId = `live-call-${runSeq}`;
-  const wantsApproval = /审批|approve|bash/i.test(text);
+  const wantsBash = /审批|approve|bash/i.test(text);
   const holdAfterSteer = text === "测试插队保持过程展开";
   // 与 runner 的消费顺序一致。一次接手全部插话，否则只取队首的一条追问。
   const replyToQueue = async () => {
@@ -285,8 +286,26 @@ async function streamReply(
   // Raw milliseconds (not `sleep`): the stall models provider latency, not UI pacing.
   if (WAIT_STALL_MS > 0) await new Promise<void>((resolve) => setTimeout(resolve, WAIT_STALL_MS));
   if (text === "测试运行失败") {
+    persist([]);
     mockRuns.delete(sessionId);
     emit({ type: "runFinished", sessionId, runId, status: "error", error: "测试运行失败详情", errorKind: "provider" });
+    out.end();
+    probe.activeRuns--;
+    return;
+  }
+  if (isBackgroundJobNotice(text)) {
+    // 内部通知里的 bash 作业 ID 不是新的命令请求，直接保存最终回复，避免回显通知正文。
+    const reply = "已收到后台进程的结束通知。这是浏览器 mock 的流式回复。";
+    const timestamp = Date.now();
+    emit({ type: "textDelta", contentIndex: 0, delta: reply });
+    emit({ type: "messageEnd", entryId, stopReason: "stop", api: "anthropic-messages", provider: MOCK_PROVIDER, modelId: MOCK_MODEL });
+    persist([{ kind: "message", id: entryId, timestamp: new Date(timestamp).toISOString(), message: {
+      role: "assistant", timestamp, content: [{ type: "text", text: reply }],
+      stopReason: "stop", api: "anthropic-messages", provider: MOCK_PROVIDER, model: MOCK_MODEL,
+    } }]);
+    await replyToQueue();
+    mockRuns.delete(sessionId);
+    emit({ type: "runFinished", sessionId, runId, status: "completed" });
     out.end();
     probe.activeRuns--;
     return;
@@ -747,7 +766,7 @@ async function streamReply(
         },
       });
       emit({ type: "toolExecStart", toolCallId: stepCallId, toolName: step.name });
-      if (permissionMode !== "full") {
+      if (MOCK_TOOL_APPROVAL) {
         const point = step.name === "computer_click" || step.name === "computer_scroll" || step.name === "computer_drag";
         const decision = await requestApproval(stepCallId, step.name, step.args, {
           windowLabel: step.name === "computer_windows" ? undefined : windowLabel,
@@ -828,13 +847,13 @@ async function streamReply(
     emit({ type: "textDelta", contentIndex: 1, delta: reply.slice(i, i + 6) });
   }
 
-  const toolName = wantsApproval ? "bash" : "read";
-  const args = wantsApproval ? { command: "pnpm test" } : { path: showImage ? "live.png" : "src/lib/format.ts" };
+  const toolName = wantsBash ? "bash" : "read";
+  const args = wantsBash ? { command: "pnpm test" } : { path: showImage ? "live.png" : "src/lib/format.ts" };
   emit({ type: "toolCallStart", contentIndex: 2, toolCallId, toolName });
   emit({ type: "toolCallReady", toolCallId, toolName, arguments: args });
   emit({ type: "messageEnd", entryId, stopReason: "toolUse", api: "anthropic-messages", provider: MOCK_PROVIDER, modelId: MOCK_MODEL });
 
-  if (wantsApproval && permissionMode !== "full") {
+  if (MOCK_TOOL_APPROVAL && wantsBash) {
     const decision = await requestApproval(toolCallId, toolName, args);
     if (decision === "aborted") {
       await replyToQueue();
@@ -882,7 +901,7 @@ async function streamReply(
     durationMs: 200,
     result: showImage
       ? { content: [{ type: "image", data: PORTRAIT_PNG, mimeType: "image/png" }], details: args }
-      : { content: [{ type: "text", text: wantsApproval ? "✔ 42 tests passed" : "export function formatDuration(ms: number) { … }" }], details: wantsApproval ? { exitCode: 0 } : { path: "src/lib/format.ts" } },
+      : { content: [{ type: "text", text: wantsBash ? "✔ 42 tests passed" : "export function formatDuration(ms: number) { … }" }], details: wantsBash ? { exitCode: 0 } : { path: "src/lib/format.ts" } },
   });
   if (showImage) await sleep(2500);
   if (run.items.length) {
@@ -1270,7 +1289,8 @@ export function installMockIpc() {
   /** Inline shell commands aborted through the stop button. */
   const mockInlineAborts = new Set<string>();
 
-  if (new URLSearchParams(window.location.search).get("jobs") === "sample") {
+  const jobScenario = new URLSearchParams(window.location.search).get("jobs");
+  if (jobScenario === "sample") {
     mockJobs.set("bash-demo-running", { root: session.sessionId, startedAt: Date.now(), job: {
       jobId: "bash-demo-running", runId: "mock-background-run", sessionId: "mock-build-worker",
       agentName: "build-worker", command: "pnpm test --watch", cwd: session.cwd,
@@ -1281,9 +1301,8 @@ export function installMockIpc() {
       agentName: null, command: "pnpm build", cwd: session.cwd,
       status: "failed", elapsedMs: 1432, exitCode: 7, output: "build failed\n", outputTruncated: true, error: null,
     } });
-  } else if (new URLSearchParams(window.location.search).get("jobs") === "callback") {
-    // A detached job the model asked to be called back about: it finishes ~1.2s in, and the
-    // completion must start a fresh turn on its own.
+  } else if (jobScenario === "callback" || jobScenario === "callback-stop") {
+    // 等待用户手动停止或自动结束，两种情况均应回调模型。
     const startedAt = Date.now();
     mockJobs.set("bash-callback-job", { root: session.sessionId, startedAt, job: {
       jobId: "bash-callback-job", runId: "mock-callback-run", sessionId: session.sessionId,
@@ -1292,13 +1311,13 @@ export function installMockIpc() {
       output: "compiling assets\n", outputTruncated: false, error: null,
       notifyOnComplete: true,
     } });
-    setTimeout(() => {
+    if (jobScenario === "callback") setTimeout(() => {
       const record = mockJobs.get("bash-callback-job");
       if (!record || record.job.status !== "running") return;
       record.job = { ...record.job, status: "succeeded", exitCode: 0, elapsedMs: Date.now() - record.startedAt,
         output: `${record.job.output}build finished\n` };
     }, 1200);
-  } else if (new URLSearchParams(window.location.search).get("jobs") === "promote") {
+  } else if (jobScenario === "promote") {
     // An auto-promoted job: it finishes with notifyOnComplete=false and is upgraded later
     // when the owning run ends early. The callback must wait for the upgrade, not forget it.
     const startedAt = Date.now();
@@ -1320,7 +1339,7 @@ export function installMockIpc() {
       if (!record) return;
       record.job = { ...record.job, notifyOnComplete: true };
     }, 2600);
-  } else if (new URLSearchParams(window.location.search).get("jobs") === "wake") {
+  } else if (jobScenario === "wake") {
     const baseEntries = session.linearEntries;
     const now = Date.now();
     session.linearEntries = [
@@ -1694,10 +1713,12 @@ export function installMockIpc() {
             return Object.fromEntries(fields);
           };
           if (isObject(p.settings)) {
+            const patch = { ...p.settings };
+            delete patch.permissionMode;
             mockConfig = {
               ...mockConfig,
-              globalSettings: merge(mockConfig.globalSettings, p.settings) as typeof mockConfig.globalSettings,
-              effectiveSettings: merge(mockConfig.effectiveSettings, p.settings) as typeof mockConfig.effectiveSettings,
+              globalSettings: merge(mockConfig.globalSettings, patch) as typeof mockConfig.globalSettings,
+              effectiveSettings: merge(mockConfig.effectiveSettings, patch) as typeof mockConfig.effectiveSettings,
             };
           }
           return null;
@@ -2880,7 +2901,6 @@ export function installMockIpc() {
             // The optimistic bubble already shows this prompt.
             false,
             promptText === "测试自动压缩上下文" ? () => compactSession(p.sessionId, "自动压缩摘要") : undefined,
-            mockConfig.effectiveSettings.permissionMode,
           );
           return { runId: mockRuns.get(p.sessionId)?.runId, queued: false };
         }
@@ -2892,7 +2912,7 @@ export function installMockIpc() {
           const [item] = items.splice(index, 1);
           void streamReply(p.sessionId, item.text, p.onEvent as ChannelRef, (entries) => {
             appendHistory(p.sessionId, entries);
-          }, queuedEntry(item), true, undefined, mockConfig.effectiveSettings.permissionMode);
+          }, queuedEntry(item));
           return { runId: mockRuns.get(p.sessionId)?.runId, queued: false };
         }
         case "agent_retry": {
@@ -2923,8 +2943,6 @@ export function installMockIpc() {
             existing,
             // The retried message is already in the transcript.
             false,
-            undefined,
-            mockConfig.effectiveSettings.permissionMode
           );
           return { runId: mockRuns.get(p.sessionId)?.runId, queued: false };
         }

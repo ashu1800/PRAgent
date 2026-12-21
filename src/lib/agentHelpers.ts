@@ -1,23 +1,5 @@
 import type { ContextStats, DisplayEntry } from "@/types/ipc";
 
-export type PermissionPolicy = "full" | "confirm" | "readOnly";
-
-export const PERMISSION_ORDER: readonly PermissionPolicy[] = [
-  "full",
-  "confirm",
-  "readOnly",
-];
-
-export function normalizePermissionPolicy(raw?: string | null): PermissionPolicy {
-  if (raw === "confirm" || raw === "readOnly") return raw;
-  return "full";
-}
-
-export function nextPermissionPolicy(current: PermissionPolicy): PermissionPolicy {
-  const idx = PERMISSION_ORDER.indexOf(current);
-  return PERMISSION_ORDER[(idx + 1) % PERMISSION_ORDER.length];
-}
-
 export interface MinimalModelRef {
   provider: string;
   id: string;

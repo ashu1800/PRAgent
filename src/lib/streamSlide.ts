@@ -54,20 +54,23 @@ export function nextSlideFrom(carriedPx: number, grewPx: number): number {
   return Math.min(SLIDE_MAX_PX, carried + grew);
 }
 
-/** Cubic ease-out, the curve the glide paints with. */
-export function slideEase(progress: number): number {
-  const t = Math.min(1, Math.max(0, progress));
-  const inverse = 1 - t;
-  return 1 - inverse * inverse * inverse;
-}
-
-/** Offset to paint at `elapsedMs` into a glide from `fromPx` to 0. */
-export function slideOffsetAt(fromPx: number, elapsedMs: number, durationMs: number): number {
-  if (fromPx <= 0) return 0;
-  if (durationMs <= 0) return 0;
-  if (elapsedMs <= 0) return fromPx;
-  if (elapsedMs >= durationMs) return 0;
-  return fromPx * (1 - slideEase(elapsedMs / durationMs));
+/**
+ * 先让动画整体按原曲线缓动，再让关键帧每次移动一个物理像素。
+ * N 个像素包含首尾共 N+1 个位置。jump-none 在两端都没有额外跳变。
+ */
+export function pixelAlignedSlide(distance: number, pixelRatio: number) {
+  const ratio = Number.isFinite(pixelRatio) && pixelRatio > 0 ? pixelRatio : 1;
+  const pixels = Math.round(distance * ratio);
+  if (pixels < 1) return null;
+  const steps = pixels + 1;
+  return {
+    from: pixels / ratio,
+    easing: `steps(${steps}, jump-none)`,
+    // getComputedTiming().progress 已应用整体缓动，尚未应用关键帧的 steps。
+    offsetAt(progress: number) {
+      return Math.max(0, pixels - Math.floor(progress * steps)) / ratio;
+    },
+  };
 }
 
 export interface SlideGate {

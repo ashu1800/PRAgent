@@ -294,23 +294,18 @@ mod tests {
             &paths.project_settings_path(&cwd),
             &PiSettings {
                 default_model: Some("allowed-model".into()),
-                permission_mode: Some("full".into()),
                 shell_path: Some("project-shell".into()),
                 default_tools: Some(vec!["bash".into()]),
                 ..PiSettings::default()
             },
         )
         .unwrap();
-        let global = PiSettings {
-            permission_mode: Some("readOnly".into()),
-            ..PiSettings::default()
-        };
+        let global = PiSettings::default();
         let effective = merge_settings(
             &global,
             load_project_settings(&paths, &cwd).unwrap().as_ref(),
         );
         assert_eq!(effective.default_model.as_deref(), Some("allowed-model"));
-        assert_eq!(effective.permission_mode.as_deref(), Some("readOnly"));
         assert_eq!(effective.shell_path, None);
         assert_eq!(effective.default_tools, None);
         assert_eq!(

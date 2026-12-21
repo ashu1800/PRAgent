@@ -36,10 +36,10 @@ import {
 } from "@/lib/scrollAnchor";
 import {
   nextSlideFrom,
+  pixelAlignedSlide,
   resolveSlideGrowthPx,
   shouldSlide,
   slideDurationMs,
-  slideOffsetAt,
   smoothGrowthGapMs,
 } from "@/lib/streamSlide";
 import { isCollapseBusy, isUserLayoutIntent } from "@/lib/layoutIntent";
@@ -466,7 +466,8 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   useChatReveal(contentRef, chatRevealEnabled && !reducedEffects, isRunningInSession && !isHeroPhase);
   const spacerRef = useRef<HTMLDivElement>(null);
   const bottomSpacerPxRef = useRef(0);
-  const lastContentHeightRef = useRef<number | null>(null);
+  const currentTurnRef = useRef<HTMLDivElement>(null);
+  const lastTailHeightRef = useRef<number | null>(null);
   const recentAutoRunUntilRef = useRef(0);
   const prevTurnCountForSpacerRef = useRef<number | null>(null);
   // The sticky footer sits inside the scroller, so its growth (streaming thinking, queue
@@ -499,8 +500,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   // drawn back to rest on the compositor via WAAPI, so the text walks instead of jumping.
   const slideAnimRef = useRef<{
     anim: Animation;
-    from: number;
-    duration: number;
+    offsetAt: (progress: number) => number;
   } | null>(null);
   const lastGrowthAtRef = useRef<number | null>(null);
   const smoothedGapRef = useRef<number | null>(null);
@@ -658,7 +658,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     anchoredAnswerKeyRef.current = null;
     lastGrowthAtRef.current = null;
     smoothedGapRef.current = null;
-    lastContentHeightRef.current = null;
+    lastTailHeightRef.current = null;
     recentAutoRunUntilRef.current = 0;
     prevTurnCountForSpacerRef.current = null;
     resetBottomSpacer();
@@ -871,15 +871,8 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   const currentSlideOffset = useCallback((): number => {
     const slide = slideAnimRef.current;
     if (!slide) return 0;
-    const startTime = slide.anim.startTime;
-    if (startTime === null || startTime === undefined) return slide.from;
-    const timelineNow =
-      typeof document !== "undefined" && document.timeline?.currentTime != null
-        ? Number(document.timeline.currentTime)
-        : performance.now();
-    const elapsed = timelineNow - Number(startTime);
-    if (elapsed >= slide.duration) return 0;
-    return slideOffsetAt(slide.from, elapsed, slide.duration);
+    const progress = slide.anim.effect?.getComputedTiming().progress;
+    return slide.offsetAt(progress ?? (slide.anim.pending ? 0 : 1));
   }, []);
 
   /**
@@ -919,22 +912,21 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       lastGrowthAtRef.current = now;
       smoothedGapRef.current = smoothGrowthGapMs(smoothedGapRef.current, rawGap);
       const duration = slideDurationMs(smoothedGapRef.current, aurora);
-      const from = nextSlideFrom(carried, movedPx);
-      if (from <= 0.5) return;
+      const slide = pixelAlignedSlide(nextSlideFrom(carried, movedPx), window.devicePixelRatio);
+      if (!slide) return;
       const anim = content.animate(
         [
-          { transform: `translateY(${from.toFixed(2)}px)` },
+          { transform: `translateY(${slide.from}px)`, easing: slide.easing },
           { transform: "translateY(0px)" },
         ],
         {
           duration,
-          // 极光的横坐标随时间线性推进，位移与 slideOffsetAt 的三次曲线一致。
           easing: aurora ? "cubic-bezier(.33333,1,.66667,1)" : "cubic-bezier(0.215, 0.61, 0.355, 1)",
         }
       );
       // 从测量剩余位移的这一帧开始，避免每次重启动画都多停一帧。
       if (aurora && document.timeline.currentTime !== null) anim.startTime = document.timeline.currentTime;
-      const state = { anim, from, duration };
+      const state = { anim, offsetAt: slide.offsetAt };
       anim.onfinish = () => {
         if (slideAnimRef.current === state) slideAnimRef.current = null;
       };
@@ -1029,20 +1021,18 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     (mode: "auto" | "bottom" = "auto") => {
       const el = scrollRef.current;
       if (!el) return;
-      const contentHeight = contentRef.current
-        ? contentRef.current.getBoundingClientRect().height
-        : 0;
-      const syncContentHeight = () => {
-        if (contentRef.current) {
-          lastContentHeightRef.current = contentHeight;
-        }
-      };
+      // 上轮过程可能直到本次发送才收起，历史轮还会从估高切换为实高。
+      // 只补偿当前轮及其下方流式区域的变化。两端共用整栏位移，取差即可抵消。
+      const contentBox = contentRef.current?.getBoundingClientRect();
+      const turn = currentTurnRef.current;
+      const tailHeight = contentBox && turn ? contentBox.bottom - turn.getBoundingClientRect().top : null;
+      const prevTailHeight = lastTailHeightRef.current;
+      lastTailHeightRef.current = tailHeight;
 
       // A deliberate jump or smooth scroll owns the position until it settles.
       if (smoothToBottomRef.current || performance.now() < suppressAutoStickUntilRef.current) {
         const pending = captureScrollSnapshot();
         if (pending) scrollSnapshotRef.current = pending;
-        syncContentHeight();
         return;
       }
       const next = captureScrollSnapshot();
@@ -1059,7 +1049,6 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
         scrollSnapshotRef.current = next;
         lastScrollTopRef.current = el.scrollTop;
         lastFloorRef.current = floor;
-        syncContentHeight();
         return;
       }
 
@@ -1086,7 +1075,6 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
         writtenScrollTopRef.current = scrollTop;
         lastScrollTopRef.current = scrollTop;
         lastFloorRef.current = Math.max(0, next.scrollHeight - next.clientHeight);
-        syncContentHeight();
         // Derived, not re-measured: a write followed by a read here would force a
         // second layout pass in the same frame.
         scrollSnapshotRef.current = {
@@ -1116,7 +1104,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
 
       const prev = scrollSnapshotRef.current;
       let clampedRestoreTarget: number | null = null;
-      if (mode === "auto" && prev && lastContentHeightRef.current !== null && contentRef.current) {
+      if (mode === "auto" && prev && prevTailHeight !== null && tailHeight !== null) {
         const prevSpacer = bottomSpacerPxRef.current;
         // 已有占位会在最终回复写入时被消耗，紧接着的过程折叠仍需补回这部分高度。
         // 没有占位时保持最终回复贴底，避免收尾时创建新留白。
@@ -1124,8 +1112,8 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
           (prevSpacer > 0 && performance.now() < recentAutoRunUntilRef.current);
         const spacerAdj = adjustBottomSpacerForAutoCollapse({
           currentSpacerPx: prevSpacer,
-          prevContentHeight: lastContentHeightRef.current,
-          nextContentHeight: contentHeight,
+          prevContentHeight: prevTailHeight,
+          nextContentHeight: tailHeight,
           prevScrollHeight: prev.scrollHeight,
           nextScrollHeight: next.scrollHeight,
           clientHeight: next.clientHeight,
@@ -1164,7 +1152,6 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
         Math.abs(prev.scrollTop - next.scrollTop) < 0.5 &&
         prev.anchorTop === next.anchorTop
       ) {
-        syncContentHeight();
         return;
       }
       let target: number | null = clampedRestoreTarget;
@@ -1202,7 +1189,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       const moved = el.scrollTop - scrollTopBefore;
       const slidePx = resolveSlideGrowthPx({
         movedPx: moved,
-        grewPx: grew,
+        grewPx: tailHeight !== null && prevTailHeight !== null ? Math.min(grew, tailHeight - prevTailHeight) : grew,
         restoredClamp: clampedRestoreTarget !== null,
       });
 
@@ -1874,9 +1861,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
                 reconcileScroll();
               }
             }}
-            className={`mx-auto w-full min-w-0 max-w-[var(--dsh-chat-content-width)] pt-4 pb-6 ${
-              isRunningInSession && autoStick && !isMotionReduced() ? "will-change-transform" : ""
-            }`}
+            className="mx-auto w-full min-w-0 max-w-[var(--dsh-chat-content-width)] pt-4 pb-6"
           >
           {worktreeNotice}
           {hasUnknownToolOutcomes && (
@@ -1915,6 +1900,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
                 latestAssistantId={isCurrent ? latestAssistantId : undefined}
                 running={isRunningInSession && isCurrent}
                 isLatestTurn={isCurrent}
+                turnRef={isCurrent ? currentTurnRef : undefined}
                 // 主动展开末轮时立即固定阅读位置，慢帧下动画可能晚于点击保护期才启动。
                 onExpandProcess={isCurrent ? releaseAutoStick : undefined}
                 onMergeChange={isCurrent && isRunningInSession && groupToolCalls ? reconcileScroll : undefined}
@@ -1998,21 +1984,18 @@ const ChatStatusBanners: React.FC = memo(() => {
   );
   const lastError = useSessionStore((s) => s.lastError);
   const clearError = useSessionStore((s) => s.clearError);
-  const isRunning = useSessionStore((s) => s.isRunning);
-  // Retrying reuses the persisted prompt, so it is only offered while the failed
-  // turn still ends with its user message (no reply was persisted).
-  const retryablePromptId = useSessionStore((s) =>
-    s.current ? lastRetryablePromptEntry(s.current.linearEntries)?.id ?? null : null
-  );
+  const retryablePromptId = useSessionStore((s) => {
+    if (!s.lastError || s.isRunning || s.isCompacting || s.retryInfo || !s.current || s.current.worktreeUnavailable) return null;
+    return lastRetryablePromptEntry(s.current.linearEntries)?.id ?? null;
+  });
 
   const handleRetryLastPrompt = () => {
     const state = useSessionStore.getState();
-    const entryId = state.current
-      ? lastRetryablePromptEntry(state.current.linearEntries)?.id ?? null
-      : null;
-    if (!entryId) return;
+    if (!retryablePromptId || !state.current || state.isRunning || !state.lastError) return;
+    if (lastRetryablePromptEntry(state.current.linearEntries)?.id !== retryablePromptId) return;
+    // 同时清除本轮失败提醒。重试若再次失败，store 会将新错误放回卡片。
     clearError();
-    void state.retryPrompt(entryId).catch((err) => {
+    void state.retryPrompt(retryablePromptId).catch((err) => {
       console.error("Failed to retry prompt:", err);
     });
   };
@@ -2067,14 +2050,14 @@ const ChatStatusBanners: React.FC = memo(() => {
         >
           <div role="alert" className="flex min-w-0 flex-[1_1_18rem] items-start gap-2">
             <AlertTriangle aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-            <span className="whitespace-pre-wrap">{lastError}</span>
+            <span className="min-w-0 whitespace-pre-wrap wrap-anywhere">{lastError}</span>
           </div>
           <div className="ml-auto flex shrink-0 items-center gap-1">
-            {!isRunning && retryablePromptId && (
+            {retryablePromptId && (
               <button
                 type="button"
                 onClick={handleRetryLastPrompt}
-                className="inline-flex items-center gap-1 rounded-md bg-danger/10 px-2 text-xs font-medium hover:bg-danger/15"
+                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-danger/10 px-2.5 text-xs font-medium hover:bg-danger/15"
               >
                 <RotateCcw aria-hidden="true" className="size-3" />
                 <span>{t("app.retry")}</span>

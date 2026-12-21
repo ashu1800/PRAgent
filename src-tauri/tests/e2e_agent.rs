@@ -1160,7 +1160,26 @@ async fn e2e_project_mcp_requires_snapshot_approval_and_rechecks_each_dispatch()
 
 #[tokio::test]
 async fn e2e_openai_chat_tools_write_edit_grep_find_ls_read_bash() {
+    check_openai_chat_tools(None).await;
+}
+
+#[tokio::test]
+async fn e2e_legacy_global_permission_mode_does_not_restrict_tools() {
+    for mode in ["readOnly", "confirm"] {
+        check_openai_chat_tools(Some(mode)).await;
+    }
+}
+
+async fn check_openai_chat_tools(legacy_mode: Option<&str>) {
     let (base, agent_dir, ws) = new_temp_env("openai_tools");
+    if let Some(mode) = legacy_mode {
+        let paths = PiPaths::resolve_with_dir(Some(&agent_dir));
+        std::fs::write(
+            paths.global_settings_path(),
+            json!({ "permissionMode": mode }).to_string(),
+        )
+        .unwrap();
+    }
     let server = MockServer::start(vec![
         openai_chat_tool_sse(vec![
             ("tc1", "write", json!({ "path": "src/app.rs", "content": "fn main() {\n    println!(\"old\");\n}\n" })),
@@ -1204,7 +1223,7 @@ async fn e2e_openai_chat_tools_write_edit_grep_find_ls_read_bash() {
     };
     let opts = AgentRunOptions {
         agent_dir_override: Some(agent_dir),
-        non_interactive: true,
+        non_interactive: legacy_mode.is_none(),
         ..Default::default()
     };
 
@@ -1225,6 +1244,7 @@ async fn e2e_openai_chat_tools_write_edit_grep_find_ls_read_bash() {
     while let Some(ev) = recv_ev(&mut rx).await {
         match ev {
             AgentStreamEvent::TextDelta { delta, .. } => text_buf.push_str(&delta),
+            AgentStreamEvent::ToolApprovalRequested { .. } => panic!("unexpected tool approval"),
             AgentStreamEvent::ToolExecEnd { is_error, .. } => {
                 if is_error {
                     tool_errors += 1;
@@ -1631,7 +1651,6 @@ async fn e2e_workspace_rpc_keeps_agent_and_read_tools_in_the_selected_workspace(
         &PiSettings {
             default_provider: Some("oai".into()),
             default_model: Some("m".into()),
-            permission_mode: Some("full".into()),
             ..Default::default()
         },
     )
@@ -4430,21 +4449,11 @@ async fn e2e_runner_background_bash_does_not_block_turn() {
 }
 
 #[tokio::test]
-async fn e2e_permission_mode_readonly_and_confirm() {
+async fn e2e_internal_permission_overrides_preserve_readonly_and_approval_gates() {
     let (base, agent_dir, ws) = new_temp_env("perm_gates");
     std::fs::write(ws.join("existing.txt"), "hello world").unwrap();
-    let paths = PiPaths::resolve_with_dir(Some(&agent_dir));
 
     // Phase A: readOnly allows `read` and blocks mutating tools (`write`, `bash`)
-    save_settings(
-        &paths.global_settings_path(),
-        &PiSettings {
-            permission_mode: Some("readOnly".to_string()),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-
     let server_ro = MockServer::start(vec![
         openai_chat_tool_sse(vec![
             ("tc_r", "read", json!({ "path": "existing.txt" })),
@@ -4495,6 +4504,7 @@ async fn e2e_permission_mode_readonly_and_confirm() {
         handle,
         AgentRunOptions {
             agent_dir_override: Some(agent_dir.clone()),
+            permission_mode_override: Some("readOnly".into()),
             ..Default::default()
         },
         EventSink::Channel(tx),
@@ -4535,15 +4545,6 @@ async fn e2e_permission_mode_readonly_and_confirm() {
         .any(|(id, err, txt)| id == "tc_nav" && *err && txt.contains("Read-Only")));
 
     // Phase B: confirm gates mutating tools, honors deny feedback, and remembers allow_for_session
-    save_settings(
-        &paths.global_settings_path(),
-        &PiSettings {
-            permission_mode: Some("confirm".to_string()),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-
     let server_cf = MockServer::start(vec![
         openai_chat_tool_sse(vec![
             (
@@ -4609,6 +4610,7 @@ async fn e2e_permission_mode_readonly_and_confirm() {
         handle2.clone(),
         AgentRunOptions {
             agent_dir_override: Some(agent_dir),
+            permission_mode_override: Some("confirm".into()),
             non_interactive: false,
             ..Default::default()
         },
@@ -5080,6 +5082,117 @@ fn count_subagent_notices(req_json: &Value, needle: &str) -> usize {
                 .count()
         })
         .unwrap_or(0)
+}
+
+#[tokio::test]
+async fn e2e_manual_retry_after_tool_and_provider_error_reuses_context() {
+    use pragent_lib::agent::runner::InitialUserMessage;
+    let (base, agent_dir, ws) = new_temp_env("manual_retry");
+    std::fs::write(ws.join("sample.txt"), "saved tool output").unwrap();
+    let server = MockServer::start(vec![
+        openai_chat_tool_sse(vec![("read1", "read", json!({"path":"sample.txt"}))]),
+        MockHttpReply::Error {
+            status: 402,
+            body: "insufficient_quota".into(),
+        },
+        MockHttpReply::Sse {
+            chunks: vec![
+                "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial answer\"}}]}
+
+"
+                .into(),
+                "data: {\"error\":{\"message\":\"partial stream failed\"}}
+
+"
+                .into(),
+            ],
+            delay_per_chunk_ms: 0,
+        },
+        openai_chat_text_sse("done"),
+    ])
+    .await;
+    write_mock_provider_config(
+        &agent_dir,
+        "mock",
+        &server.base_url,
+        ApiProtocol::OpenaiCompletions,
+        "m",
+        128_000,
+    );
+    let session =
+        SessionManager::create_in_memory(&ws, "mock", "m", ThinkingLevel::Off, None).unwrap();
+    let sid = session.header.id.clone();
+    let session = Arc::new(tokio::sync::Mutex::new(session));
+    let state = Arc::new(AppRuntimeState::new());
+    let mut initial = InitialUserMessage::New(AgentMessage::User {
+        content: vec![UserContentPart::Text {
+            text: "inspect sample once".into(),
+        }],
+        timestamp: Utc::now().timestamp_millis(),
+    });
+    let mut executions = 0;
+    for (run, expected) in [
+        ("quota", "error"),
+        ("partial", "error"),
+        ("retry", "completed"),
+    ] {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        start_agent_run_with_sink(
+            state.clone(),
+            session.clone(),
+            sid.clone(),
+            run.into(),
+            initial,
+            ActiveRunHandle::new(run.into()),
+            AgentRunOptions {
+                agent_dir_override: Some(agent_dir.clone()),
+                non_interactive: true,
+                ..Default::default()
+            },
+            EventSink::Channel(tx),
+        )
+        .await;
+        loop {
+            match recv_ev(&mut rx).await.expect("RunFinished") {
+                AgentStreamEvent::ToolExecStart { .. } => executions += 1,
+                AgentStreamEvent::RunFinished { status, error, .. } => {
+                    assert_eq!(status, expected, "{error:?}");
+                    if run == "quota" {
+                        assert!(error.unwrap().contains("402"));
+                    }
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let mgr = session.lock().await;
+        let prompts: Vec<_> = mgr
+            .entries
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e.payload,
+                    SessionPayload::Message {
+                        message: AgentMessage::User { .. }
+                    }
+                )
+            })
+            .collect();
+        assert_eq!(prompts.len(), 1);
+        let id = &prompts[0].id;
+        assert_eq!(mgr.retryable_user_message(id).is_ok(), expected == "error");
+        initial = InitialUserMessage::Retry(id.clone());
+    }
+    assert_eq!(executions, 1);
+    let requests = server.requests.lock().await;
+    assert_eq!(requests.len(), 4);
+    for request in &requests[1..] {
+        let messages = request["messages"].to_string();
+        assert!(messages.contains("saved tool output"));
+        assert_eq!(messages.matches("inspect sample once").count(), 1);
+        assert!(!messages.contains("partial answer"));
+    }
+    let _ = std::fs::remove_dir_all(base);
 }
 
 #[tokio::test]

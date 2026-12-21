@@ -90,6 +90,7 @@ test("chat pins one icon per live activity and opens only the selected details t
   await expect(details).toHaveCount(1);
   await expect(details).toContainText("worker-1");
   await expect(details).toContainText("mock-sonnet");
+  await expect(details.getByRole("button", { name: "停止进程" })).toHaveCount(0);
   await expect(details).not.toContainText("pnpm test --watch");
   await page.keyboard.press("Escape");
   await expect(details).toHaveCount(0);
@@ -98,6 +99,67 @@ test("chat pins one icon per live activity and opens only the selected details t
   await details.getByRole("button", { name: "查看记录" }).click();
   await expect(page.getByRole("dialog", { name: "worker-1", exact: true })).toBeVisible();
   await expect(details).toHaveCount(0);
+});
+
+test("后台进程可以单独停止，收起卡片不终止作业，等待期间禁止重复停止", async ({ page }) => {
+  await page.goto("/?scenario=session&jobs=sample&subagents=running");
+  const rail = page.getByRole("group", { name: "后台活动" });
+  const process = rail.getByRole("button", { name: /后台进程: pnpm test --watch/ });
+  const details = page.getByRole("dialog", { name: /pnpm test --watch/ });
+  const stop = details.getByRole("button", { name: "停止进程" });
+  const close = details.getByRole("button", { name: "关闭", exact: true });
+  await process.click();
+  await close.click();
+  await expect(process).toBeFocused();
+  expect(await page.evaluate(() => window.__PRAGENT_MOCK__?.calls)).not.toContain("jobs_stop");
+
+  // 暂缓请求，跨越卡片切换和正常轮询后再交给本地 mock 处理。
+  await page.evaluate(async () => {
+    const { api } = await import("/src/lib/tauri.ts");
+    const stopJob = api.jobsStop;
+    api.jobsStop = async (...args) => {
+      await new Promise<void>((resolve) => window.addEventListener("release-stop", () => resolve(), { once: true }));
+      return stopJob(...args);
+    };
+  });
+  await process.click();
+  await stop.hover();
+  await expect(page.getByRole("tooltip")).toHaveText("停止进程");
+  await stop.click();
+  await expect(stop).toBeDisabled();
+  await expect(details).toContainText("正在停止");
+  await close.click();
+  await expect(process).toHaveAccessibleName(/正在停止/);
+  await process.click();
+  await expect(stop).toBeDisabled();
+  await page.evaluate(() => window.dispatchEvent(new Event("release-stop")));
+  await expect(process).toHaveCount(0);
+  await expect(details).toHaveCount(0);
+  await expect(rail.getByRole("button", { name: /子智能体/ })).toHaveCount(3);
+  const calls = await page.evaluate(() => window.__PRAGENT_MOCK__?.calls ?? []);
+  expect(calls.filter((cmd) => cmd === "jobs_stop")).toHaveLength(1);
+  expect(calls).not.toContain("agent_abort");
+});
+
+test("停止后台进程失败后可在原卡片重试", async ({ page }) => {
+  await page.goto("/?scenario=session&jobs=sample");
+  const process = page.getByRole("button", { name: /后台进程: pnpm test --watch/ });
+  await process.click();
+  await page.evaluate(async () => {
+    const { api } = await import("/src/lib/tauri.ts");
+    const stopJob = api.jobsStop;
+    api.jobsStop = async () => {
+      api.jobsStop = stopJob;
+      throw new Error("mock stop failed");
+    };
+  });
+  const stop = page.getByRole("button", { name: "停止进程" });
+  await stop.press("Enter");
+  await expect(page.getByText("停止进程失败，请重试。")).toBeVisible();
+  await expect(stop).toBeEnabled();
+  await expect(process).toHaveAccessibleName(/运行中/);
+  await stop.click();
+  await expect(process).toHaveCount(0);
 });
 
 test("mixed activities append below existing icons and recenter without covering right turn navigation", async ({ page }) => {
@@ -343,10 +405,7 @@ test("a detached job that finishes calls the model back with a hidden completion
   const answer = page.getByText(/浏览器 mock 的流式回复/).last();
   // Nothing starts a turn until the job's completion is observed.
   await expect(answer).toBeVisible({ timeout: 20_000 });
-  // The callback is internal context: no user bubble may show the raw notice. (The mock
-  // reply echoes the first characters it was given, so only user bubbles are inspected.)
-  // No bubble may be showing the raw notice (a `:has-text` selector avoids strict-mode
-  // ambiguity now that the transcript holds more than one user message).
+  // The callback is internal context and must not create a visible user message.
   await expect(page.locator('[data-user-bubble]:has-text("background_job_completed")')).toHaveCount(0);
   await expect(page.locator('[data-user-bubble]:has-text("pnpm run build:slow")')).toHaveCount(0);
   await expect(page.getByRole("group", { name: /后台活动|Background activity/ })).toHaveCount(0);
@@ -357,6 +416,19 @@ test("a detached job that finishes calls the model back with a hidden completion
     () => window.__PRAGENT_MOCK__?.calls.filter((call) => call === "jobs_wake").length ?? 0
   );
   expect(wakeCalls).toBe(1);
+});
+
+test("手动停止已订阅完成通知的进程后，模型收到回调且会话中不显示内部通知", async ({ page }) => {
+  await page.goto("/?scenario=session&jobs=callback-stop");
+  const process = page.getByRole("button", { name: /后台进程: pnpm run build:slow/ });
+  await process.click();
+  await page.getByRole("button", { name: "停止进程" }).click();
+  await expect(process).toHaveCount(0);
+  await expect(page.getByText(/已收到后台进程的结束通知/)).toBeVisible();
+  await expect(page.getByText(/background_job_completed/)).toHaveCount(0);
+  const calls = await page.evaluate(() => window.__PRAGENT_MOCK__?.calls ?? []);
+  expect(calls.filter((cmd) => ["jobs_stop", "jobs_wake", "agent_prompt", "agent_abort"].includes(cmd)))
+    .toEqual(["jobs_stop", "jobs_wake", "agent_prompt"]);
 });
 
 test("delivers an auto-promoted job after its notify flag is upgraded", async ({ page }) => {

@@ -1,3 +1,4 @@
+import { toRelativeDisplayPath } from "./agentHelpers.ts";
 import type { ToolResultDetails } from "@/types/ipc";
 
 export type FileToolOp = "read" | "write" | "edit";
@@ -55,6 +56,16 @@ export function extractToolFilePath(
     }
   }
   return null;
+}
+
+/** 工具行、折叠摘要和运行状态共用同一个文件目标。参数未到齐时不从正文推断路径。 */
+export function toolFileDisplayPath(
+  args: Record<string, unknown>,
+  cwd?: string | null,
+  details?: ToolResultDetails
+): string {
+  const path = extractToolFilePath(args, details);
+  return path ? toRelativeDisplayPath(path, cwd) : "";
 }
 
 export function normalizeFilePathKey(rawPath: string): string {

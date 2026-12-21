@@ -28,13 +28,6 @@ const probe = (page: Page) =>
     return { calls: [...mock.calls], activeRuns: mock.activeRuns } satisfies Probe;
   });
 
-async function choosePermission(page: Page, currentLabel: string, option: RegExp) {
-  await page.getByRole("button", { name: currentLabel, exact: true }).click();
-  const menu = page.getByRole("menu").last();
-  await expect(menu).toBeVisible();
-  await menu.getByRole("menuitemradio", { name: option }).click();
-}
-
 const savedSettings = (page: Page) =>
   page.evaluate(async () => {
     const ipc = (window as unknown as {
@@ -133,7 +126,7 @@ test("finds /computer in the command menu, previews its argument, and does not e
   await expect(strip).toContainText("Computer Use");
   await expect(strip).toContainText("独立任务");
   await expect(strip).toContainText("输入要完成的桌面任务，例如：在已打开的记事本中输入草稿");
-  await expect(strip).toContainText("审批确认 · 每个桌面动作需确认");
+  await expect(strip).toContainText("完全权限 · 连续执行，无需逐步确认");
   expect((await strip.boundingBox())!.height).toBeLessThanOrEqual(44);
 
   await input.fill("/computer 查看已打开的窗口");
@@ -167,29 +160,35 @@ test("localizes the /computer entry, argument preview and status in English", as
   await expect(strip).toContainText("Computer Use");
   await expect(strip).toContainText("Standalone task");
   await expect(strip).toContainText("Chat history is not included. Name the app, task and success check");
-  await expect(strip).toContainText("Ask approval · Each desktop action needs confirmation");
+  await expect(strip).toContainText("Full permissions · Runs continuously without per-step approval");
 });
 
-test("read-only mode explains the boundary and keeps the /computer draft", async ({ page }) => {
+test("普通会话直接执行命令，输入框和 Agent 设置不再提供权限选项", async ({ page }) => {
   await open(page);
-  await choosePermission(page, "审批确认", /只读模式/);
-  await expect(page.getByRole("button", { name: "只读模式", exact: true })).toBeVisible();
+  await expect(page.locator(".pragent-composer-shell").getByRole("button", {
+    name: /完全权限|审批确认|只读模式|执行权限/,
+  })).toHaveCount(0);
+  // 模拟旧版客户端发来的设置补丁，已移除的字段不应写回或影响本次运行。
+  await page.evaluate(async () => {
+    const ipc = window.__TAURI_INTERNALS__ as unknown as { invoke(cmd: string, args: unknown): Promise<void> };
+    await ipc.invoke("config_save_settings", { scope: "global", settings: { permissionMode: "readOnly" } });
+  });
   await captureRunActivity(page);
+  await composer(page).fill("运行 bash 命令");
+  await composer(page).press("Enter");
+  await expect.poll(async () => (await capturedEvents(page)).some((event) =>
+    event.type === "runFinished" && event.status === "completed"
+  )).toBe(true);
+  const events = await capturedEvents(page);
+  expect(events).toContainEqual(expect.objectContaining({ type: "toolExecEnd", toolName: "bash", isError: false }));
+  expect(events.some((event) => event.type === "toolApprovalRequested")).toBe(false);
 
-  const input = composer(page);
-  const draft = "/computer 测试桌面点击审批";
-  await input.fill(draft);
-  const strip = statusStrip(page);
-  await expect(strip).toHaveAttribute("data-state", "unavailable");
-  await expect(strip).toContainText("只读模式下不能操作桌面。请切换权限，或改用普通聊天。");
-
-  await input.press("Enter");
-  await expect(input).toHaveText(draft);
-  await expect.poll(() => capturedPrompts(page)).toEqual([]);
-
-  await choosePermission(page, "只读模式", /审批确认/);
-  await expect(statusStrip(page)).toHaveAttribute("data-state", "composing");
-  await expect(input).toHaveText(draft);
+  await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
+  const settings = page.getByRole("dialog", { name: "设置", exact: true });
+  await settings.getByRole("button", { name: "Agent", exact: true }).click();
+  await expect(settings.getByRole("combobox", { name: "压缩模型", exact: true })).toBeVisible();
+  await expect(settings.getByText(/执行权限|完全权限|审批确认|只读模式/)).toHaveCount(0);
+  expect(await savedSettings(page)).not.toHaveProperty("permissionMode");
 });
 
 test("plan mode explains the boundary and keeps the /computer draft", async ({ page }) => {
@@ -216,8 +215,6 @@ test("full permissions run continuously with a visible target while keeping the 
 }) => {
   test.setTimeout(60_000);
   await open(page, "scenario=session&theme=dark&speed=slow");
-  await choosePermission(page, "审批确认", /完全权限/);
-  await expect(page.getByRole("button", { name: "完全权限", exact: true })).toBeVisible();
 
   const input = composer(page);
   await input.fill("/computer 测试桌面点击审批");
@@ -253,7 +250,7 @@ test("full permissions run continuously with a visible target while keeping the 
 
 test("等待桌面审批时停止会清掉审批且不再执行后续动作", async ({ page }) => {
   test.setTimeout(60_000);
-  await open(page);
+  await open(page, "scenario=session&toolApproval");
   const input = composer(page);
   await input.fill("/computer 测试桌面点击审批");
   await input.press("Enter");

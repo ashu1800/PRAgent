@@ -5,7 +5,7 @@ import {
   parseMcpToolName,
   pickCompactToolArg,
 } from "./agentHelpers.ts";
-import { extractToolFilePath } from "./fileRowMerge.ts";
+import { normalizeFileToolOp, toolFileDisplayPath } from "./fileRowMerge.ts";
 import type { ToolResultDetails } from "../types/ipc";
 import { computerToolAction, isComputerInput, isComputerToolName } from "./computerTool.ts";
 
@@ -23,12 +23,14 @@ export interface ToolCallSummaryInput {
 
 const MAX_RUNNING_ARG_CHARS = 84;
 
-function collapseSingleLine(raw: string, maxChars = MAX_RUNNING_ARG_CHARS): string {
+function collapseSingleLine(raw: string, keepEnd = false): string {
+  const maxChars = MAX_RUNNING_ARG_CHARS;
   const flat = raw.replace(/\s+/g, " ").trim();
   if (!flat) return "";
   if (flat.length <= maxChars) return flat;
   const chars = Array.from(flat);
   if (chars.length <= maxChars) return flat;
+  if (keepEnd) return `…${chars.slice(1 - maxChars).join("")}`;
   return `${chars.slice(0, maxChars - 1).join("").trimEnd()}…`;
 }
 
@@ -192,17 +194,19 @@ export function summarizeCompletedCalls(
 /** Describes the currently running tool call with a compact action verb and primary argument. */
 export function describeRunningCall(
   c: ToolCallSummaryInput,
-  t: ToolSummaryTranslateFn
+  t: ToolSummaryTranslateFn,
+  cwd?: string | null
 ): string {
   if (c.toolName === "ask_user") return t("question.title");
   if (isComputerToolName(c.toolName)) {
     return computerToolAction(c.toolName, c.argumentsObj, t);
   }
+  const fileOp = normalizeFileToolOp(c.toolName);
   const rawArg =
-    c.toolName === "read" || c.toolName === "write" || c.toolName === "edit"
+    fileOp
       ? // File tools must never preview body fields (`content`/`oldText`/`newText`)
         // while streaming; show only the target path once that argument arrives.
-        (extractToolFilePath(c.argumentsObj ?? {}) ?? "")
+        toolFileDisplayPath(c.argumentsObj ?? {}, cwd, c.details)
       : c.toolName === "bash"
       ? bashCommandTitle(c.argumentsObj) ||
         // Wait for `description`/`title` while args are still streaming so multi-line scripts don't flash before switching.
@@ -234,7 +238,8 @@ export function describeRunningCall(
                   ? c.argumentsObj.url
                   : ""
                 : pickCompactToolArg(c.argumentsObj);
-  const arg = rawArg ? collapseSingleLine(rawArg) : "";
+  // 与工具卡片一致，长目录优先省略，保留末尾文件名。
+  const arg = collapseSingleLine(rawArg, Boolean(fileOp));
   const verb = (() => {
     switch (c.toolName) {
       case "bash":

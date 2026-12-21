@@ -1,5 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Monitor, Moon, Power, SquarePen, Sun } from "lucide-react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { AppWindow, Moon, Palette, Power, SquarePen, Sun } from "lucide-react";
+import { loadExperiencePrefs } from "@/lib/experiencePrefs";
+import { handleMenuKeyDown } from "@/lib/floatingMenu";
+import { translate } from "@/lib/i18n";
 import { api } from "@/lib/tauri";
 import type { TrayMenuLabels, TrayUiState } from "@/types/ipc";
 
@@ -17,267 +21,141 @@ const DEFAULT_EN_LABELS: TrayMenuLabels = {
   quit: "Quit App",
 };
 
-function hasLiveTauriEvents(): boolean {
-  return (
-    typeof window !== "undefined" &&
-    "__TAURI_INTERNALS__" in window &&
-    import.meta.env.VITE_MOCK_IPC !== "1"
-  );
-}
-
-function applyTrayDomTheme(themePref: string): "light" | "dark" {
-  const resolved = themePref === "dark" ? "dark" : "light";
-  if (typeof document !== "undefined") {
-    document.documentElement.dataset.window = "tray-menu";
-    document.documentElement.setAttribute("data-theme", resolved);
-  }
-  return resolved;
+function initialTrayState(): TrayUiState {
+  const params = new URLSearchParams(window.location.search);
+  const locale = params.get("locale") || document.documentElement.lang || "zh-CN";
+  const theme = params.get("theme") || document.documentElement.dataset.theme;
+  return {
+    locale,
+    theme: theme === "dark" ? "dark" : "light",
+    labels: locale.toLowerCase().startsWith("en") ? DEFAULT_EN_LABELS : DEFAULT_ZH_LABELS,
+  };
 }
 
 function applyTrayDomMotion(): void {
-  if (typeof document === "undefined") return;
-  let pref: string | null = null;
+  let reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   try {
-    pref = typeof localStorage !== "undefined" ? localStorage.getItem("pragent-motion") : null;
+    reduced ||= localStorage.getItem("pragent-motion") === "reduced";
   } catch {
-    pref = null;
+    // 无法读取本地设置时跟随系统。
   }
-  const osReduced =
-    typeof window !== "undefined" &&
-    typeof window.matchMedia === "function" &&
-    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  document.documentElement.setAttribute("data-motion", pref === "reduced" || osReduced ? "reduced" : "full");
+  document.documentElement.dataset.motion = reduced ? "reduced" : "full";
+}
+
+function dismissMenu() {
+  void api.trayHideMenu().catch(() => {});
 }
 
 export const TrayMenuWindow: React.FC = () => {
-  const [trayState, setTrayState] = useState<TrayUiState>(() => {
-    const params = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
-    const initialLocale = params?.get("locale") || "zh-CN";
-    const initialTheme = params?.get("theme") === "dark" ? "dark" : "light";
-    return {
-      locale: initialLocale,
-      theme: initialTheme,
-      labels: initialLocale.toLowerCase().startsWith("en") ? DEFAULT_EN_LABELS : DEFAULT_ZH_LABELS,
-    };
-  });
-  const [resolvedTheme, setResolvedTheme] = useState<"light" | "dark">(() =>
-    applyTrayDomTheme(trayState.theme)
-  );
+  const [{ locale, theme, labels }, setTrayState] = useState(initialTrayState);
   const [openKey, setOpenKey] = useState(0);
   const menuRef = useRef<HTMLDivElement>(null);
+  const ModeIcon = theme === "dark" ? Moon : Sun;
+  const language = locale.toLowerCase().startsWith("en") ? "en" : "zh-CN";
+  const themeDescription = translate(language, "settings.theme.currentPreset", {
+    name: translate(language, `settings.theme.${theme}`),
+  });
 
-  const syncFromState = useCallback((next: TrayUiState) => {
-    setTrayState(next);
-    setResolvedTheme(applyTrayDomTheme(next.theme));
-  }, []);
+  const actions = [
+    { id: "show", icon: AppWindow, select: api.trayShowMain },
+    { id: "newSession", icon: SquarePen, select: api.trayNewSession },
+    { id: "toggleTheme", icon: Palette, select: toggleTheme },
+    { id: "quit", icon: Power, select: api.trayQuitApp },
+  ] as const;
 
-  useEffect(() => {
-    document.documentElement.dataset.window = "tray-menu";
-    setResolvedTheme(applyTrayDomTheme(trayState.theme));
+  async function toggleTheme() {
+    const updated = await api.trayToggleTheme();
+    setTrayState((current) => current.theme === updated.theme ? current : { ...current, theme: updated.theme });
+  }
+
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    root.dataset.window = "tray-menu";
+    root.dataset.theme = theme;
+    root.lang = locale;
+  }, [locale, theme]);
+
+  useLayoutEffect(() => {
+    // 原生窗口隐藏后会复用，主窗口可能已更改配色和动效偏好。
+    document.documentElement.dataset.palette = loadExperiencePrefs().palettePreset;
     applyTrayDomMotion();
-  }, [trayState.theme]);
+    menuRef.current?.focus({ preventScroll: true });
+  }, [openKey]);
 
   useEffect(() => {
     let active = true;
-    void api
-      .trayGetState()
-      .then((state) => {
-        if (active && state) syncFromState(state);
-      })
-      .catch(() => {});
+    let receivedUpdate = false;
+    const motionMq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    motionMq.addEventListener("change", applyTrayDomMotion);
 
-    const motionMq =
-      typeof window !== "undefined" && window.matchMedia
-        ? window.matchMedia("(prefers-reduced-motion: reduce)")
-        : null;
-    const onMotionChange = () => applyTrayDomMotion();
-    motionMq?.addEventListener?.("change", onMotionChange);
-
-    let unlistenOpened: (() => void) | undefined;
-    let unlistenPrefs: (() => void) | undefined;
-    if (hasLiveTauriEvents()) {
-      void import("@tauri-apps/api/event").then(async ({ listen }) => {
-        const u1 = await listen<TrayUiState>("tray-menu://opened", (event) => {
-          if (!active) return;
-          if (event.payload) syncFromState(event.payload);
-          setOpenKey((k) => k + 1);
-        });
-        const u2 = await listen<TrayUiState>("tray-menu://prefs", (event) => {
-          if (!active) return;
-          if (event.payload) syncFromState(event.payload);
-        });
-        if (!active) {
-          u1();
-          u2();
-        } else {
-          unlistenOpened = u1;
-          unlistenPrefs = u2;
-        }
-      });
-    }
+    const subscriptions = ["tray-menu://opened", "tray-menu://prefs"].map((name) =>
+      listen<TrayUiState>(name, ({ payload }) => {
+        if (!active || !payload) return;
+        receivedUpdate = true;
+        setTrayState(payload);
+        if (name === "tray-menu://opened") setOpenKey((key) => key + 1);
+      }).catch(() => undefined)
+    );
+    void api.trayGetState().then((state) => {
+      // 启动时的读取结果可能晚于首次打开事件。
+      if (active && !receivedUpdate && state) setTrayState(state);
+    }).catch(() => {});
 
     return () => {
       active = false;
-      motionMq?.removeEventListener?.("change", onMotionChange);
-      unlistenOpened?.();
-      unlistenPrefs?.();
+      motionMq.removeEventListener("change", applyTrayDomMotion);
+      for (const subscription of subscriptions) void subscription.then((unlisten) => unlisten?.());
     };
-  }, [syncFromState]);
-
-  useEffect(() => {
-    const raf = requestAnimationFrame(() => {
-      menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
-    });
-    return () => cancelAnimationFrame(raf);
-  }, [openKey]);
-
-  const handleToggleTheme = useCallback(async () => {
-    try {
-      const updated = await api.trayToggleTheme();
-      if (updated) {
-        const nextTheme = updated.theme || (resolvedTheme === "dark" ? "light" : "dark");
-        const nextLocale = updated.locale || trayState.locale;
-        syncFromState({
-          locale: nextLocale,
-          theme: nextTheme,
-          labels: nextLocale.toLowerCase().startsWith("en") ? DEFAULT_EN_LABELS : DEFAULT_ZH_LABELS,
-        });
-      }
-    } catch {
-      // Fall back to optimistic local flip if mock/store unavailable.
-      const nextTheme = resolvedTheme === "dark" ? "light" : "dark";
-      syncFromState({ ...trayState, theme: nextTheme });
-    }
-  }, [resolvedTheme, syncFromState, trayState]);
-
-  const actions = useMemo<
-    Array<{
-      id: "show" | "newSession" | "toggleTheme" | "quit";
-      label: string;
-      icon: typeof Monitor;
-      danger: boolean;
-      accentIcon?: boolean;
-      dividerBefore?: boolean;
-      onSelect: () => void;
-    }>
-  >(
-    () => [
-      {
-        id: "show",
-        label: trayState.labels.show,
-        icon: Monitor,
-        danger: false,
-        onSelect: () => {
-          void api.trayShowMain().catch(() => {});
-        },
-      },
-      {
-        id: "newSession",
-        label: trayState.labels.newSession,
-        icon: SquarePen,
-        danger: false,
-        onSelect: () => {
-          void api.trayNewSession().catch(() => {});
-        },
-      },
-      {
-        id: "toggleTheme",
-        label: trayState.labels.toggleTheme,
-        icon: resolvedTheme === "dark" ? Moon : Sun,
-        danger: false,
-        accentIcon: true,
-        onSelect: () => {
-          void handleToggleTheme();
-        },
-      },
-      {
-        id: "quit",
-        label: trayState.labels.quit,
-        icon: Power,
-        danger: true,
-        dividerBefore: true,
-        onSelect: () => {
-          void api.trayQuitApp().catch(() => {});
-        },
-      },
-    ],
-    [handleToggleTheme, resolvedTheme, trayState.labels]
-  );
-
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (e.key === "Escape") {
-      e.preventDefault();
-      void api.trayHideMenu();
-      return;
-    }
-    const buttons = Array.from(
-      menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []
-    );
-    if (buttons.length === 0) return;
-    const currentIndex = buttons.indexOf(document.activeElement as HTMLButtonElement);
-    if (e.key === "ArrowDown") {
-      e.preventDefault();
-      buttons[(currentIndex + 1 + buttons.length) % buttons.length]?.focus();
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      buttons[(currentIndex - 1 + buttons.length) % buttons.length]?.focus();
-    } else if (e.key === "Home") {
-      e.preventDefault();
-      buttons[0]?.focus();
-    } else if (e.key === "End") {
-      e.preventDefault();
-      buttons[buttons.length - 1]?.focus();
-    }
-  };
+  }, []);
 
   return (
     <div
       data-tray-menu-root="true"
-      onContextMenu={(e) => e.preventDefault()}
-      onKeyDown={handleKeyDown}
-      className="w-screen h-screen p-1.5 flex items-stretch justify-stretch bg-transparent select-none overflow-hidden"
+      className="pragent-tray-root"
+      onContextMenu={(event) => event.preventDefault()}
+      onPointerDown={(event) => {
+        if (event.target === event.currentTarget) dismissMenu();
+      }}
     >
       <div
         key={openKey}
         ref={menuRef}
         role="menu"
+        tabIndex={-1}
         aria-label="PRAgent"
         data-tray-menu-card="true"
-        data-resolved-theme={resolvedTheme}
-        className="w-full h-full rounded-[var(--ui-radius)] border-[0.5px] border-bd-strong bg-elevated p-1 dsw-shadow-popover flex flex-col justify-center gap-0.5 pragent-animate-popover"
+        data-resolved-theme={theme}
+        className="pragent-tray-menu pragent-animate-popover"
+        onKeyDown={(event) => {
+          handleMenuKeyDown(event, event.currentTarget, dismissMenu);
+          if (event.key === "Tab") event.preventDefault();
+        }}
+        onPointerMove={(event) => {
+          // 鼠标接管后移除键盘高亮，避免同时突出两个命令。
+          if (event.currentTarget !== document.activeElement) event.currentTarget.focus({ preventScroll: true });
+        }}
       >
-        {actions.map((item) => {
-          const Icon = item.icon;
-          return (
-            <React.Fragment key={item.id}>
-              {item.dividerBefore && (
-                <div role="separator" className="my-0.5 mx-1.5 h-[0.5px] shrink-0 bg-bd-subtle" />
+        {actions.map(({ id, icon: Icon, select }) => (
+          <React.Fragment key={id}>
+            {id === "quit" && <div role="separator" />}
+            <button
+              type="button"
+              role="menuitem"
+              tabIndex={-1}
+              data-tray-action={id}
+              aria-description={id === "toggleTheme" ? themeDescription : undefined}
+              onClick={() => void select().catch(() => {})}
+            >
+              <Icon size={16} strokeWidth={1.8} aria-hidden="true" />
+              <span className="truncate">{labels[id]}</span>
+              {id === "toggleTheme" && (
+                <span className="pragent-tray-mode" aria-hidden="true">
+                  <span><ModeIcon size={12} strokeWidth={2.2} /></span>
+                </span>
               )}
-              <button
-                type="button"
-                role="menuitem"
-                data-tray-action={item.id}
-                onClick={item.onSelect}
-                className={`group flex h-[34px] w-full items-center gap-2.5 rounded-[var(--ui-radius-card)] px-2.5 text-left text-[12.5px] font-medium tracking-[0.01em] transition-colors outline-none cursor-pointer ${
-                  item.danger
-                    ? "text-tx-secondary hover:bg-danger-bg hover:text-danger focus-visible:bg-danger-bg focus-visible:text-danger"
-                    : "text-tx-primary hover:bg-hover-solid focus-visible:bg-hover-solid"
-                }`}
-              >
-                <Icon
-                  className={`w-3.5 h-3.5 shrink-0 transition-colors ${
-                    item.danger
-                      ? "text-tx-muted group-hover:text-danger group-focus-visible:text-danger"
-                      : item.accentIcon
-                        ? "text-accent"
-                        : "text-tx-secondary group-hover:text-tx-primary"
-                  }`}
-                />
-                <span className="flex-1 truncate leading-none">{item.label}</span>
-              </button>
-            </React.Fragment>
-          );
-        })}
+            </button>
+          </React.Fragment>
+        ))}
       </div>
     </div>
   );

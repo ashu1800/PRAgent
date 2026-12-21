@@ -174,7 +174,7 @@ for (const theme of THEMES) {
   });
 
   test(`tool approval card passes WCAG A/AA axe checks (${theme})`, async ({ page }) => {
-    await page.goto(`/?scenario=session&theme=${theme}`);
+    await page.goto(`/?scenario=session&theme=${theme}&toolApproval`);
     const composer = page.locator("[data-composer-input]");
     await expect(composer).toBeVisible();
     await composer.fill("请执行需要审批的命令");

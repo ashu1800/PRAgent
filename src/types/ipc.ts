@@ -408,7 +408,6 @@ export interface PiSettings {
   defaultTools?: string[];
   hideThinkingBlock?: boolean;
   answerAnchor?: boolean;
-  permissionMode?: "full" | "confirm" | "readOnly";
   shellPath?: string;
   bashAutoBackgroundSecs?: number;
   compaction?: CompactionSettings;

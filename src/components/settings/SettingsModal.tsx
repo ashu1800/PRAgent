@@ -110,7 +110,7 @@ const SETTINGS_NAV_GROUPS: ReadonlyArray<{
         id: "agent",
         labelKey: "settings.nav.agent",
         keywords:
-          "agent compaction tools permission subagent shell project web search web_search web_fetch auto background computer use computerUse vision screenshot desktop 压缩 工具 权限 子代理 搜索 自动后台 桌面 电脑 视觉 截图",
+          "agent compaction tools subagent shell project web search web_search web_fetch auto background computer use computerUse vision screenshot desktop 压缩 工具 子代理 搜索 自动后台 桌面 电脑 视觉 截图",
       },
       {
         id: "models",
@@ -1267,34 +1267,7 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                 </SettingsGroup>
 
                 <WebSearchSettings saving={saving} updateGlobal={updateGlobal} onDirtyChange={setWebSearchDirty} />
-                {/* Execution Permission Policy */}
                 <section className="pragent-settings-panel">
-                  <SettingRow title={t("settings.permissionPolicy")}>
-                    <div className="dsw-settings-segmented" role="group" aria-label={t("settings.permissionPolicy")}>
-                      {(["full", "confirm", "readOnly"] as const).map((policy) => {
-                        const active = (globalSettings.permissionMode ?? "full") === policy;
-                        const label =
-                          policy === "readOnly"
-                            ? t("perm.readOnly")
-                            : policy === "confirm"
-                              ? t("perm.confirm")
-                              : t("perm.full");
-                        return (
-                          <button
-                            key={policy}
-                            type="button"
-                            aria-pressed={active}
-                            data-active={active || undefined}
-                            disabled={saving}
-                            onClick={() => updateGlobal({ permissionMode: policy })}
-                            className="dsw-settings-segment !px-2.5 cursor-pointer disabled:opacity-50"
-                          >
-                            {label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </SettingRow>
                   <SettingRow asLabel title={t("settings.bashAutoBackground")}>
                     <Select
                       ariaLabel={t("settings.bashAutoBackground")}
