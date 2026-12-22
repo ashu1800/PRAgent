@@ -207,8 +207,8 @@ export const SegmentedProgress: React.FC<SegmentedProgressProps> = ({
       >
         {parts === undefined ? (
           <span
-            className={`pragent-progress-part h-full rounded-full transition-all duration-300 ${STATUS_SINGLE_COLOR[status]}`}
-            style={{ width: `${Math.max(0, Math.min(1, value)) * 100}%` }}
+            className={`pragent-progress-part h-full w-full origin-left rounded-full transition-[transform,background-color] duration-240 ease-out ${STATUS_SINGLE_COLOR[status]}`}
+            style={{ transform: `scaleX(${Math.max(0, Math.min(1, value))})` }}
           />
         ) : (
           PROGRESS_STATES.map((state) => {
@@ -224,9 +224,7 @@ export const SegmentedProgress: React.FC<SegmentedProgressProps> = ({
                   setDismissed(false);
                   setHovered({ part: state, expanded: false });
                 }}
-                className={`pragent-progress-part h-full transition-all duration-300 ${PART_COLORS[state]} ${
-                  state === "active" && status === "active" ? "animate-pulse" : ""
-                } ${hovered && !isActivePart ? "opacity-65" : ""}`}
+                className={`pragent-progress-part h-full transition-[width,opacity,background-color] duration-240 ease-out ${PART_COLORS[state]} ${hovered && !isActivePart ? "opacity-65" : ""}`}
                 style={{ width: `${frac * 100}%` }}
               />
             );

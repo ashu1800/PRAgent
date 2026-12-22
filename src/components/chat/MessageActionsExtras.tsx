@@ -480,7 +480,7 @@ export const RevisionHistoryModal: React.FC<{
                     </div>
                   </div>
                   {isCurrent ? (
-                    <span className="rounded-full bg-accent px-2 py-0.5 text-[10px] font-medium text-white shrink-0">
+                    <span className="rounded-full bg-brand px-2 py-0.5 text-[10px] font-medium text-brand-fg shrink-0">
                       {t("chat.revisions.current")}
                     </span>
                   ) : (

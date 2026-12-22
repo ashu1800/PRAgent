@@ -181,7 +181,7 @@ export const ModelImportDialog: React.FC<ModelImportDialogProps> = ({
               type="button"
               disabled={chosen.length === 0}
               onClick={() => onImport(chosen)}
-              className="rounded-lg bg-accent px-3 py-1.5 text-[12px] font-medium text-accent-fg hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+              className="rounded-lg bg-brand px-3 py-1.5 text-[12px] font-medium text-brand-fg hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
             >
               {t("models.importAction", { count: chosen.length })}
             </button>

@@ -210,7 +210,7 @@ export const AnnotationEditor: React.FC<{
               <button
                 type="submit"
                 disabled={draft.busy || !draft.text.trim()}
-                className="rounded-lg bg-accent px-2.5 py-1 text-[11px] font-medium text-accent-fg hover:opacity-90 disabled:opacity-45 cursor-pointer"
+                className="rounded-lg bg-brand px-2.5 py-1 text-[11px] font-medium text-brand-fg hover:opacity-90 disabled:opacity-45 cursor-pointer"
               >
                 {t("tl.saveAnnotation")}
               </button>

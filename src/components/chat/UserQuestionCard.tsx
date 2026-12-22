@@ -180,13 +180,13 @@ function QuestionForm({ request }: { request: PendingUserQuestion }) {
                 >
                   <span className="relative h-5 w-5 shrink-0 rounded focus-within:ring-2 focus-within:ring-bd-focus focus-within:ring-offset-2 focus-within:ring-offset-canvas">
                     {multiSelect ? (
-                      <span aria-hidden="true" className={`grid h-full w-full place-items-center rounded border ${selected ? "border-accent bg-accent text-white" : "border-bd-strong bg-canvas"}`}>
+                      <span aria-hidden="true" className={`grid h-full w-full place-items-center rounded border ${selected ? "border-brand bg-brand text-brand-fg" : "border-bd-strong bg-canvas"}`}>
                         {selected && <Check className="size-3.5" strokeWidth={2.5} />}
                       </span>
                     ) : (
                       <span
                         aria-hidden="true"
-                        className="pragent-question-radio block h-full w-full rounded-full bg-canvas transition-all duration-150"
+                        className="pragent-question-radio block h-full w-full rounded-full bg-canvas transition-[border-color,border-width] duration-150"
                         data-selected={selected ? "true" : undefined}
                         style={{ border: selected ? "5px solid var(--ui-accent)" : "1.5px solid var(--ui-border-strong)" }}
                       />
@@ -273,7 +273,7 @@ function QuestionForm({ request }: { request: PendingUserQuestion }) {
         <button
           type="submit"
           disabled={submitting || tooLong || (!hasSelection && !answer)}
-          className="pragent-card-btn-primary h-8 cursor-pointer rounded-[var(--ui-radius-pill)] bg-accent px-4 text-[12px] font-semibold text-white hover:bg-accent-hover focus-visible:outline-2 focus-visible:outline-bd-focus disabled:opacity-40"
+          className="pragent-card-btn-primary h-8 cursor-pointer rounded-[var(--ui-radius-pill)] bg-brand px-4 text-[12px] font-medium text-brand-fg hover:opacity-90 focus-visible:outline-2 focus-visible:outline-bd-focus disabled:opacity-40"
         >
           {t("question.submit")}
         </button>

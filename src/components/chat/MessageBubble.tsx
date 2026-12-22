@@ -1031,7 +1031,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
                     draftImages: userImagesForDraft,
                   });
                 }}
-                className="h-7 rounded-lg bg-accent px-3 text-[11.5px] font-medium text-white hover:bg-accent-hover disabled:opacity-40 cursor-pointer"
+                className="h-7 rounded-lg bg-brand px-3 text-[11.5px] font-medium text-brand-fg hover:opacity-90 disabled:opacity-40 cursor-pointer"
               >
                 {t("chat.action.saveEdit")}
               </button>

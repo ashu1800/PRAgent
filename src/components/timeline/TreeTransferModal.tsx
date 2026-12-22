@@ -302,7 +302,7 @@ export const TreeTransferModal: React.FC<TreeTransferModalProps> = ({
             className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-[11.5px] font-medium transition-opacity disabled:opacity-45 cursor-pointer ${
               isRemove
                 ? "bg-danger text-white hover:opacity-90"
-                : "bg-accent text-accent-fg hover:opacity-90"
+                : "bg-brand text-brand-fg hover:opacity-90"
             }`}
           >
             {isRemove && <Trash2 className="h-3.5 w-3.5" />}

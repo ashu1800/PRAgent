@@ -385,7 +385,7 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
                 {isStreaming && visibleText.length > 0 && (
                   <span
                     aria-hidden="true"
-                    className="inline-block w-1.5 h-3.5 ml-0.5 -mb-0.5 rounded-[1px] bg-accent/65 animate-pulse"
+                    className="inline-block w-1.5 h-3.5 ml-0.5 -mb-0.5 rounded-[1px] bg-accent/70 pragent-stream-caret"
                   />
                 )}
               </div>

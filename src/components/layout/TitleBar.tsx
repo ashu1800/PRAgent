@@ -637,7 +637,7 @@ export const TitleBar: React.FC = () => {
               </>
             ) : updateStatus === "downloading" ? (
               <>
-                <Download className="h-3 w-3 animate-pulse" />
+                <Download className="h-3 w-3" />
                 <span className="tabular-nums">
                   {t("titlebar.updateDownloading", { pct: updateProgressPct })}
                 </span>

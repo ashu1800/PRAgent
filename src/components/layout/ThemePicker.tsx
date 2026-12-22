@@ -150,7 +150,7 @@ export function ThemePicker() {
             className="pragent-theme-picker fixed z-[55] flex flex-col overflow-hidden rounded-[var(--ui-radius-popover)] border border-bd-strong bg-elevated text-tx-primary dsw-shadow-popover"
           >
             <div className="flex shrink-0 items-center justify-between gap-2 border-b border-bd-divider px-3.5 py-2.5">
-              <h2 id={titleId} className="text-sm leading-5 font-semibold">{title}</h2>
+              <h2 id={titleId} className="text-sm leading-5 font-medium">{title}</h2>
               <span id={previewModeId} className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-bd-subtle bg-surface px-2 py-0.5 text-xs text-tx-secondary">
                 <ModeIcon className="size-3" strokeWidth={1.6} aria-hidden="true" />
                 {t("settings.theme.preview", { mode: t(`settings.theme.${theme}`) })}
@@ -182,7 +182,7 @@ export function ThemePicker() {
                 >
                   <ThemePreview preset={preset} theme={theme} />
                   <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span id={`${menuId}-${preset}-name`} className="text-[13px] leading-[18px] font-semibold">{t(`settings.experience.preset.${preset}`)}</span>
+                    <span id={`${menuId}-${preset}-name`} className="text-[13px] leading-[18px] font-medium">{t(`settings.experience.preset.${preset}`)}</span>
                     <span id={`${menuId}-${preset}-detail`} className="text-xs leading-4 text-tx-secondary">{t(`settings.experience.preset.${preset}.detail`)}</span>
                   </span>
                   {current === preset && (

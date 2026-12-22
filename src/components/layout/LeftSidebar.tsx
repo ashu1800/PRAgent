@@ -2051,9 +2051,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               ) : updateStatus === "error" ? (
                 <AlertCircle className="h-3 w-3 shrink-0" />
               ) : (
-                <Download
-                  className={`h-3 w-3 shrink-0 ${updateStatus === "downloading" ? "animate-pulse" : ""}`}
-                />
+                <Download className="h-3 w-3 shrink-0" />
               )}
               <span className="tabular-nums">
                 {updateStatus === "downloading"

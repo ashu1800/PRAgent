@@ -111,7 +111,7 @@ export const UpdateProgressModal: React.FC = () => {
               <AlertTriangle className="h-4.5 w-4.5 shrink-0 text-danger" />
             ) : (
               <Download
-                className={`h-4.5 w-4.5 shrink-0 text-accent ${isDownloading ? "animate-pulse" : ""}`}
+                className="h-4.5 w-4.5 shrink-0 text-accent"
               />
             )}
             <div className="min-w-0">
@@ -172,10 +172,10 @@ export const UpdateProgressModal: React.FC = () => {
 
               <div className="h-2 w-full overflow-hidden rounded-full bg-surface">
                 <div
-                  className={`h-full transition-all duration-200 ${
+                  className={`h-full w-full origin-left transition-transform duration-200 ease-out ${
                     isReady || isInstalling ? "bg-success" : "bg-accent"
                   }`}
-                  style={{ width: `${isReady || isInstalling ? 100 : Math.max(0, Math.min(100, progressPct))}%` }}
+                  style={{ transform: `scaleX(${(isReady || isInstalling ? 100 : Math.max(0, Math.min(100, progressPct))) / 100})` }}
                 />
               </div>
 
@@ -225,7 +225,7 @@ export const UpdateProgressModal: React.FC = () => {
               <button
                 type="button"
                 onClick={() => void downloadUpdate()}
-                className="inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] bg-accent px-3 py-1.5 text-[11.5px] font-medium text-white hover:opacity-90 cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] bg-brand px-3 py-1.5 text-[11.5px] font-medium text-brand-fg hover:opacity-90 cursor-pointer"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
                 <span>{t("updater.modal.retryDownload")}</span>

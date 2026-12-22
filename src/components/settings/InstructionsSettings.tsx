@@ -512,14 +512,14 @@ export const InstructionsSettings: React.FC = () => {
         {/* Byte usage progress bar */}
         <div className="h-1.5 w-full overflow-hidden rounded-full bg-composer">
           <div
-            className={`h-full transition-all ${
+            className={`h-full w-full origin-left transition-[transform,background-color] duration-200 ease-out ${
               discovery?.truncated
                 ? "bg-amber-400"
                 : usagePct >= 80
                 ? "bg-amber-500"
                 : "bg-accent"
             }`}
-            style={{ width: `${usagePct}%` }}
+            style={{ transform: `scaleX(${Math.max(0, Math.min(100, usagePct)) / 100})` }}
           />
         </div>
 
