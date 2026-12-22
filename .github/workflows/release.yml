@@ -34,7 +34,7 @@ env:
 
 jobs:
   verify-signing-key:
-    name: Verify Release Signing Configuration
+    name: Verify Updater Signing Key
     runs-on: ubuntu-latest
     outputs:
       should_run: ${{ steps.guard.outputs.should_run }}
@@ -133,35 +133,15 @@ jobs:
             echo "should_run=true" >> "$GITHUB_OUTPUT"
           fi
 
-      # Check presence before creating a public release. No signing material
-      # is needed on this runner, even when a platform needs a rebuild.
-      - name: Require updater, Authenticode and Developer ID signing settings
+      - name: Ensure TAURI_SIGNING_PRIVATE_KEY secret is configured
         if: steps.guard.outputs.should_run == 'true'
         env:
-          SIGNING_SETTINGS: |
-            TAURI_SIGNING_PRIVATE_KEY=${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
-            AZURE_CLIENT_ID=${{ vars.AZURE_CLIENT_ID != '' }}
-            AZURE_TENANT_ID=${{ vars.AZURE_TENANT_ID != '' }}
-            WINDOWS_SIGNING_ENDPOINT=${{ vars.WINDOWS_SIGNING_ENDPOINT != '' }}
-            WINDOWS_SIGNING_ACCOUNT=${{ vars.WINDOWS_SIGNING_ACCOUNT != '' }}
-            WINDOWS_CERTIFICATE_PROFILE=${{ vars.WINDOWS_CERTIFICATE_PROFILE != '' }}
-            WINDOWS_PUBLISHER=${{ vars.WINDOWS_PUBLISHER != '' }}
-            APPLE_CERTIFICATE=${{ secrets.APPLE_CERTIFICATE != '' }}
-            APPLE_CERTIFICATE_PASSWORD=${{ secrets.APPLE_CERTIFICATE_PASSWORD != '' }}
-            APPLE_SIGNING_IDENTITY=${{ vars.APPLE_SIGNING_IDENTITY != '' }}
-            APPLE_API_KEY=${{ vars.APPLE_API_KEY != '' }}
-            APPLE_API_ISSUER=${{ vars.APPLE_API_ISSUER != '' }}
-            APPLE_API_PRIVATE_KEY=${{ secrets.APPLE_API_PRIVATE_KEY != '' }}
-        shell: bash
+          SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: |
-          missing=0
-          while IFS='=' read -r name configured; do
-            if [[ -n "$name" && "$configured" != true ]]; then
-              echo "::error::Missing $name. See AGENTS.md for release signing setup."
-              missing=1
-            fi
-          done <<< "$SIGNING_SETTINGS"
-          exit "$missing"
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "::error::Missing TAURI_SIGNING_PRIVATE_KEY secret. Generate a keypair with 'pnpm tauri signer generate -w ~/.tauri/pragent.key', put the private key in GitHub Secrets (TAURI_SIGNING_PRIVATE_KEY / TAURI_SIGNING_PRIVATE_KEY_PASSWORD), and put the public key in src-tauri/tauri.conf.json -> plugins.updater.pubkey."
+            exit 1
+          fi
 
   decide-build:
     name: Decide Whether a Rebuild Is Needed
@@ -199,11 +179,8 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJson(needs.decide-build.outputs.matrix) }}
     runs-on: ${{ matrix.platform }}
-    # Scope Azure federation to the windows-x86_64 environment.
-    environment: ${{ matrix.key }}
     permissions:
       contents: write
-      id-token: write
     steps:
       - name: Validate release tag
         env:
@@ -258,80 +235,14 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Set up Artifact Signing runtime
-        if: runner.os == 'Windows'
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '10.0.x'
-
-      - name: Configure SignTool for Tauri binaries, MSI and NSIS
-        if: runner.os == 'Windows'
-        env:
-          WINDOWS_SIGNING_ENDPOINT: ${{ vars.WINDOWS_SIGNING_ENDPOINT }}
-          WINDOWS_SIGNING_ACCOUNT: ${{ vars.WINDOWS_SIGNING_ACCOUNT }}
-          WINDOWS_CERTIFICATE_PROFILE: ${{ vars.WINDOWS_CERTIFICATE_PROFILE }}
-        shell: pwsh
-        run: ./scripts/prepare-windows-signing.ps1
-
-      - name: Authenticate to Microsoft Artifact Signing with OIDC
-        if: runner.os == 'Windows'
-        uses: azure/login@v2
-        with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          allow-no-subscriptions: true
-
-      # Exchange the short-lived OIDC assertion while it is fresh. A cold
-      # Rust build can outlast it before the first SignTool invocation.
-      - name: Cache the Artifact Signing access token in Azure CLI
-        if: runner.os == 'Windows'
-        run: az account get-access-token --resource https://codesigning.azure.net --output none
-
-      - name: Prepare the App Store Connect team key
-        if: runner.os == 'macOS'
-        shell: bash
-        env:
-          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
-        run: |
-          umask 077
-          printf '%s' "$APPLE_API_PRIVATE_KEY" | base64 -D > "$RUNNER_TEMP/notary.p8"
-
-      # Tauri signs inside out before creating the updater signatures. It
-      # notarizes and staples the .app, but only signs the enclosing DMG.
       - uses: tauri-apps/tauri-action@v0
         id: bundle
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          APPLE_CERTIFICATE: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE || '' }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
-          APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
-          APPLE_API_KEY: ${{ vars.APPLE_API_KEY }}
-          APPLE_API_ISSUER: ${{ vars.APPLE_API_ISSUER }}
-          APPLE_API_KEY_PATH: ${{ runner.temp }}/notary.p8
         with:
           includeUpdaterJson: false
           args: ${{ matrix.args }}
-
-      - name: Notarize and staple the signed disk image
-        if: runner.os == 'macOS'
-        shell: bash
-        env:
-          ARTIFACT_PATHS: ${{ steps.bundle.outputs.artifactPaths }}
-          APPLE_API_KEY: ${{ vars.APPLE_API_KEY }}
-          APPLE_API_ISSUER: ${{ vars.APPLE_API_ISSUER }}
-        run: |
-          dmg="$(jq -er 'map(select(endswith(".dmg"))) | select(length == 1) | .[0]' <<< "$ARTIFACT_PATHS")"
-          xcrun notarytool submit "$dmg" --wait --output-format json \
-            --key "$RUNNER_TEMP/notary.p8" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER" \
-            | tee "$RUNNER_TEMP/notary.json"
-          jq -e '.status == "Accepted"' "$RUNNER_TEMP/notary.json"
-          xcrun stapler staple "$dmg"
-
-      - name: Remove the temporary App Store Connect key
-        if: always() && runner.os == 'macOS'
-        shell: bash
-        run: rm -f "$RUNNER_TEMP/notary.p8"
 
       - name: Sign standalone pragent-cli from the desktop build
         shell: bash
@@ -347,7 +258,7 @@ jobs:
             Windows) cli="$cli.exe"; cp src-tauri/target/release/pragent-cli.exe "$cli" ;;
             Linux) cp src-tauri/target/release/pragent-cli "$cli" ;;
             macOS)
-              # 只有应用包里的副本已经过 Developer ID 签名和公证。
+              # Extract the CLI from the packaged app so its bytes match the signed updater copy.
               archive="$(jq -er 'map(select(endswith(".app.tar.gz"))) | select(length == 1) | .[0]' <<< "$ARTIFACT_PATHS")"
               tar -xOf "$archive" PRAgent.app/Contents/MacOS/pragent-cli > "$cli"
               chmod +x "$cli"
@@ -355,10 +266,8 @@ jobs:
           esac
           pnpm tauri signer sign --app-version "${RELEASE_TAG#v}" "$cli"
 
-      - name: Verify OS and updater signatures before uploading this platform
+      - name: Verify updater signatures and upload this platform
         env:
-          WINDOWS_PUBLISHER: ${{ vars.WINDOWS_PUBLISHER }}
-          APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
           PUBLISH: ${{ needs.verify-signing-key.outputs.publish }}

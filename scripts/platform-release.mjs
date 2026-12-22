@@ -38,25 +38,6 @@ export function bundles(version, key) {
   return { ...desktopBundles(version, key), cli: cliAssetName(key) };
 }
 
-// A retry can reuse verified bytes on Linux without running native tools a
-// second time. Record the checks alongside the existing per-file digests.
-const codeSigning = {
-  "windows-x86_64": "Authenticode with timestamp",
-  "darwin-aarch64": "Developer ID with notarization",
-  "darwin-x86_64": "Developer ID with notarization",
-};
-
-function verifyCodeSigning(key, directory, names) {
-  const run = (cmd, ...args) => execFileSync(cmd, args, { cwd: root, stdio: "inherit" });
-  const file = type => path.join(directory, names[type]);
-  if (key === "windows-x86_64") {
-    run("pwsh", "-NoProfile", "-NonInteractive", "-File", "scripts/verify-windows-signing.ps1",
-      file("msi"), file("nsis"), file("cli"));
-  } else {
-    run("bash", "scripts/verify-macos-signing.sh", file("app"), file("dmg"), file("cli"));
-  }
-}
-
 // Tauri v2 signs the BLAKE2b digest using Minisign's ED format. Check both
 // signatures with Node's Ed25519 implementation before uploading a bundle.
 export function verifyBundle(bytes, signature, publicKey) {
@@ -127,9 +108,6 @@ function checkDigest(rel, name, digest) {
 export function validatePlatform(rel, key, manifest) {
   const version = normalizeTagName(rel.tagName).slice(1);
   if (manifest.version !== version) throw new Error(`Wrong ${key} version`);
-  if (codeSigning[key] && manifest.codeSigning !== codeSigning[key]) {
-    throw new Error(`${key}: missing ${codeSigning[key]} verification for ${rel.tagName}`);
-  }
   const expected = new Set([key]);
   let first = true;
   for (const [type, name] of Object.entries(bundles(version, key))) {
@@ -172,7 +150,7 @@ export function assemble(rel, manifests) {
 
 // The same release operations run against GitHub in Actions and an in-memory
 // release store in the integration tests.
-export function createPublisher({ gh, view, read, latestTag, verifySigning = verifyCodeSigning }) {
+export function createPublisher({ gh, view, read, latestTag }) {
   function uploadText(tag, name, text) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pragent-manifest-"));
     try {
@@ -190,12 +168,6 @@ export function createPublisher({ gh, view, read, latestTag, verifySigning = ver
     const text = read(rel.tagName, name);
     checkDigest(rel, name, sha256(text));
     return validatePlatform(rel, key, JSON.parse(text));
-  }
-
-  // Check the native signing records against GitHub's current asset digests
-  // before a manual promotion can change the draft's visibility.
-  function verifySigningRecords(rel) {
-    for (const key of requiredReleasePlatforms()) readPlatform(rel, key);
   }
 
   function ensureChannels() {
@@ -257,9 +229,7 @@ export function createPublisher({ gh, view, read, latestTag, verifySigning = ver
     const include = pending.map(key => {
       const target = key.startsWith("darwin-") ? `${key.slice(7)}-apple-darwin` : "";
       const platform = target ? "macos-latest" : key.startsWith("windows-") ? "windows-latest" : "ubuntu-latest";
-      const args = platform === "windows-latest" ? "--config src-tauri/target/windows-signing.json"
-        : target ? `--target ${target}` : "";
-      return { key, platform, target, args };
+      return { key, platform, target, args: target ? `--target ${target}` : "" };
     });
     return { include, stable };
   }
@@ -276,10 +246,6 @@ export function createPublisher({ gh, view, read, latestTag, verifySigning = ver
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pragent-bundles-"));
       try {
         manifest = stagePlatform(rel, key, paths, dir, publicKey);
-        if (codeSigning[key]) {
-          verifySigning(key, dir, bundles(manifest.version, key));
-          manifest.codeSigning = codeSigning[key];
-        }
         gh("upload", tag, ...fs.readdirSync(dir).map(file => path.join(dir, file)), "--clobber");
         validatePlatform(view(tag), key, manifest);
         uploadText(tag, name, json(manifest));
@@ -314,11 +280,11 @@ export function createPublisher({ gh, view, read, latestTag, verifySigning = ver
     uploadText(tag, RELEASE_CHECKSUM_ASSET, checksumManifest);
   }
 
-  return { prepare, ship, finalize, verifySigningRecords, publishAllChannels };
+  return { prepare, ship, finalize, publishAllChannels };
 }
 
 const publisher = createPublisher({ gh, view, read, latestTag: () => getLatestPublishedReleaseTag(root) });
-export const { verifySigningRecords, publishAllChannels } = publisher;
+export const { publishAllChannels } = publisher;
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
   const tag = normalizeTagName(process.env.RELEASE_TAG);

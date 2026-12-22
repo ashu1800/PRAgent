@@ -1,6 +1,5 @@
 import { it } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -13,17 +12,8 @@ const base = "https://github.com/ashu1800/PRAgent/releases";
 const enc = data => Buffer.from(data).toString("base64");
 const hash = data => createHash("sha256").update(data).digest("hex");
 
-// Test bundles contain their expected final filename. Exercise the same
-// staging paths as the native tools without requiring release credentials.
-function checkStagedBundles(key, directory, names) {
-  assert.ok(!key.startsWith("linux-"));
-  for (const name of Object.values(names)) {
-    assert.equal(fs.readFileSync(path.join(directory, name), "utf8"), name);
-  }
-}
-
 // Generate disposable signed fixtures with Tauri's two Minisign signatures.
-function fixture(t, publish, verifySigning = checkStagedBundles) {
+function fixture(t, publish) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pragent-release-test-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
@@ -73,7 +63,7 @@ function fixture(t, publish, verifySigning = checkStagedBundles) {
     if (!asset) throw new Error(`Missing ${name}`);
     return asset.bytes.toString();
   };
-  const api = createPublisher({ gh, view, read, latestTag: () => "v1.2.2", verifySigning });
+  const api = createPublisher({ gh, view, read, latestTag: () => "v1.2.2" });
   const prepare = () => api.prepare(tag, publish, "notes.md");
   const ship = (key, files = build(key)) => api.ship(tag, publish, key, files, pub);
   return { view, read, api, prepare, ship, build };
@@ -85,7 +75,7 @@ it("ships Windows first, isolates failure, retries missing builds and merges all
   assert.deepEqual(include.map(entry => entry.key), requiredReleasePlatforms());
   assert.deepEqual(include.map(entry => entry.target), ["", "", "aarch64-apple-darwin", "x86_64-apple-darwin"]);
   assert.deepEqual(include.map(entry => entry.args), [
-    "--config src-tauri/target/windows-signing.json", "", "--target aarch64-apple-darwin", "--target x86_64-apple-darwin",
+    "", "", "--target aarch64-apple-darwin", "--target x86_64-apple-darwin",
   ]);
   const [win, linux, arm, intel] = requiredReleasePlatforms();
   ship(win);
@@ -142,46 +132,6 @@ it("requires a signed standalone CLI before upload and rechecks it before promot
   const rel = view(tag);
   rel.assets.find(asset => asset.name === cli).digest = `sha256:${"0".repeat(64)}`;
   assert.throws(prepare, /SHA-256 mismatch for pragent-cli/);
-  assert.throws(() => api.verifySigningRecords(rel), /SHA-256 mismatch for pragent-cli/);
-});
-
-it("blocks installers and channels on native verification failure even with valid updater signatures", t => {
-  const checked = [];
-  const { prepare, ship, view } = fixture(t, true, (key, dir, names) => {
-    checked.push(key);
-    assert.deepEqual(fs.readdirSync(dir).filter(name => !name.endsWith(".sig")).sort(), Object.values(names).sort());
-    throw new Error("native verification failed");
-  });
-  prepare();
-  const signed = ["windows-x86_64", "darwin-aarch64", "darwin-x86_64"];
-  for (const key of signed) assert.throws(() => ship(key), /native verification failed/);
-  assert.deepEqual(checked, signed);
-  assert.deepEqual(view(tag).assets, []);
-  assert.deepEqual(view("updater").assets, []);
-  ship("linux-x86_64");
-  assert.equal(view("updater").assets.length, 1);
-});
-
-it("rejects legacy signing records on retry, finalization and draft promotion", t => {
-  const { prepare, ship, view, api } = fixture(t, false);
-  prepare();
-  for (const key of requiredReleasePlatforms()) ship(key);
-  const rel = view(tag);
-  api.verifySigningRecords(rel);
-  for (const key of ["windows-x86_64", "darwin-aarch64", "darwin-x86_64"]) {
-    const asset = rel.assets.find(a => a.name === `${key}.json`);
-    const original = { ...asset };
-    const manifest = JSON.parse(asset.bytes);
-    delete manifest.codeSigning;
-    asset.bytes = Buffer.from(JSON.stringify(manifest));
-    asset.size = asset.bytes.length;
-    asset.digest = `sha256:${hash(asset.bytes)}`;
-    assert.throws(prepare, /missing .* verification/);
-    assert.throws(() => api.finalize(tag, false), /missing .* verification/);
-    assert.throws(() => api.verifySigningRecords(rel), /missing .* verification/);
-    Object.assign(asset, original);
-  }
-  assert.equal(view("updater"), undefined);
 });
 
 it("restores an interrupted channel upload without rebuilding Windows", t => {
@@ -223,40 +173,6 @@ it("refuses mismatched remote digests and stale or conflicting channel writes", 
   assert.equal(channelNeedsUpload(current, { version: "1.2.4" }), true);
   assert.throws(() => channelNeedsUpload(current, { version: "1.2.2" }), /roll back/);
   assert.throws(() => channelNeedsUpload(current, { ...current, notes: "changed" }), /Conflicting/);
-});
-
-it("checks hardened runtime, expected Developer ID, tickets and Gatekeeper on the app and disk image", () => {
-  const config = JSON.parse(fs.readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url)));
-  assert.equal(config.bundle.macOS.hardenedRuntime, true);
-  const plist = fs.readFileSync(new URL(`../src-tauri/${config.bundle.macOS.entitlements}`, import.meta.url), "utf8");
-  assert.doesNotMatch(plist, /com\.apple\.security\.cs\.|get-task-allow/);
-
-  // Exercise the shell's failure handling with stand-ins for macOS tools.
-  const script = fs.readFileSync(new URL("../scripts/verify-macos-signing.sh", import.meta.url), "utf8");
-  const run = failure => spawnSync("bash", ["-c", `
-    APPLE_SIGNING_IDENTITY='Developer ID Application: Example (TEAMID)'
-    tar() { [[ "$1 $2 $3" == '-xzf archive.tar.gz -C' ]] && mkdir "$4/PRAgent.app"; }
-    cmp() { [[ "$1" == */PRAgent.app/Contents/MacOS/pragent-cli && "$2" == pragent-cli-darwin-aarch64 && $FAIL != cli ]]; }
-    codesign() {
-      if [[ "$1" == --display ]]; then
-        if [[ $FAIL == identity ]]; then echo 'Authority=Other'; else echo "Authority=$APPLE_SIGNING_IDENTITY"; fi
-        if [[ $FAIL != runtime ]]; then echo 'CodeDirectory flags=0x10000(runtime)'; fi
-      else
-        [[ "$FAIL" != codesign ]]
-      fi
-    }
-    xcrun() { echo "$*"; [[ $FAIL != ticket || $3 != *.dmg ]]; }
-    spctl() { echo "$*"; [[ $FAIL != "$3" ]]; }
-    ${script.replaceAll("\r\n", "\n")}
-  `, "verify", "archive.tar.gz", "PRAgent.dmg", "pragent-cli-darwin-aarch64"], { encoding: "utf8", env: { ...process.env, FAIL: failure } });
-  const ok = run("");
-  assert.equal(ok.status, 0, ok.stderr);
-  assert.match(ok.stdout, /stapler validate .*PRAgent\.app/);
-  assert.match(ok.stdout, /stapler validate PRAgent\.dmg/);
-  assert.doesNotMatch(ok.stdout, /stapler validate pragent-cli/);
-  for (const failure of ["cli", "codesign", "identity", "runtime", "ticket", "execute", "open"]) {
-    assert.equal(run(failure).status, 1, failure);
-  }
 });
 
 it("uses the platform endpoint first and retains the legacy complete release fallback", () => {
