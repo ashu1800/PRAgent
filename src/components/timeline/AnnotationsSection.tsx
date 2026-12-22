@@ -87,7 +87,7 @@ export const AnnotationsList: React.FC<{
                 className="rounded-xl border border-bd-subtle bg-surface/60 p-2.5 space-y-1.5"
               >
                 {targetTitle && (
-                  <div className="text-[10.5px] font-medium text-tx-muted">
+                  <div className="text-[11px] font-medium text-tx-muted">
                     {targetTitle(ann.target)}
                   </div>
                 )}
@@ -97,11 +97,11 @@ export const AnnotationsList: React.FC<{
                   </span>
                   <time
                     dateTime={new Date(ann.createdAt).toISOString()}
-                    className="text-[10px] text-tx-muted"
+                    className="text-[11px] text-tx-muted"
                   >
                     {new Date(ann.createdAt).toLocaleString(locale)}
                   </time>
-                  <span className={`ml-auto rounded-full px-1.5 py-0.5 text-[10px] ${badge.cls}`}>
+                  <span className={`ml-auto rounded-full px-1.5 py-0.5 text-[11px] ${badge.cls}`}>
                     {t(badge.labelKey)}
                   </span>
                 </div>
@@ -110,11 +110,11 @@ export const AnnotationsList: React.FC<{
                 </div>
                 {ann.reply && (
                   <div className="mt-1.5 rounded-lg border-l-2 border-accent/50 bg-elevated/70 px-2.5 py-1.5 space-y-1">
-                    <div className="flex items-center gap-1.5 text-[10.5px]">
+                    <div className="flex items-center gap-1.5 text-[11px]">
                       <span className="font-semibold text-accent">{t("tl.annotationAgent")}</span>
                       <time
                         dateTime={new Date(ann.reply.createdAt).toISOString()}
-                        className="text-[10px] text-tx-muted"
+                        className="text-[11px] text-tx-muted"
                       >
                         {new Date(ann.reply.createdAt).toLocaleString(locale)}
                       </time>
@@ -195,7 +195,7 @@ export const AnnotationEditor: React.FC<{
             className="w-full resize-y rounded-lg border border-bd-subtle bg-composer px-2.5 py-1.5 text-[11.5px] text-tx-primary placeholder:text-tx-muted focus:border-accent focus-visible:outline-none"
           />
           <div className="flex items-center justify-between gap-2">
-            <span className="font-mono text-[10px] text-tx-muted tabular-nums">
+            <span className="font-mono text-[11px] text-tx-muted tabular-nums">
               {draft.text.length} / 4,000
             </span>
             <div className="flex items-center gap-1.5">
@@ -259,7 +259,7 @@ export const DiscussionHistory: React.FC<{
           )}
           <span>{t("tl.discussionHistory")}</span>
         </span>
-        <span className="rounded-full bg-surface px-1.5 py-0.5 font-mono text-[10px] text-tx-muted">
+        <span className="rounded-full bg-surface px-1.5 py-0.5 font-mono text-[11px] text-tx-muted">
           {view.annotations.length}
         </span>
       </button>

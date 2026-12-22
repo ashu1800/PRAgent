@@ -388,7 +388,7 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = React.memo(({
             className={
               processLayout === "column"
                 ? "mt-0.5"
-                : "mt-1 ml-[10px] pl-3 border-l-[0.5px] border-bd-strong"
+                : "mt-1 ml-[10px] pl-3 border-l border-bd-subtle"
             }
           >
             <ThinkingBlock

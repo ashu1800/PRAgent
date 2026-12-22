@@ -449,7 +449,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
               {/* Segmented breakdown bar & inline legend */}
               {contextStats && breakdown && (
                 <div className="mt-2.5">
-                  <div className="relative flex h-[6px] w-full items-center gap-[1.5px] overflow-hidden rounded-full border-[0.5px] border-bd-subtle/80 bg-[var(--ui-track)]">
+                  <div className="relative flex h-[6px] w-full items-center gap-[1.5px] overflow-hidden rounded-full border border-bd-divider bg-[var(--ui-track)]">
                     {legendSegments.map(
                       (seg) =>
                         seg.tokens > 0 && (

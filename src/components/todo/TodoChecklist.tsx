@@ -68,7 +68,7 @@ export const TodoChecklist: React.FC<TodoChecklistProps> = ({
             {active && (
               <span
                 aria-hidden="true"
-                className="mt-0.5 shrink-0 rounded-full bg-accent-subtle px-1.5 text-[10px] leading-4 font-medium text-accent"
+                className="mt-0.5 shrink-0 rounded-full bg-accent-subtle px-1.5 text-[11px] leading-4 font-medium text-accent"
               >
                 {t("todo.status.inProgress")}
               </span>

@@ -534,7 +534,7 @@ export const McpSettings: React.FC = () => {
                     onChange={(event) => setDraft({ ...draft, envText: event.target.value })}
                     rows={3}
                     placeholder="API_KEY=..."
-                    className="w-full resize-y rounded-lg border border-bd-subtle bg-canvas px-2.5 py-1.5 font-mono text-[10px] focus:border-bd-focus focus:outline-none"
+                    className="w-full resize-y rounded-lg border border-bd-subtle bg-canvas px-2.5 py-1.5 font-mono text-[11px] focus:border-bd-focus focus:outline-none"
                   />
                 </label>
                 <label className="block text-[11px] text-tx-secondary">
@@ -565,7 +565,7 @@ export const McpSettings: React.FC = () => {
                   onChange={(event) => setDraft({ ...draft, headersText: event.target.value })}
                   rows={3}
                   placeholder="Authorization=Bearer ..."
-                  className="w-full resize-y rounded-lg border border-bd-subtle bg-canvas px-2.5 py-1.5 font-mono text-[10px] focus:border-bd-focus focus:outline-none"
+                  className="w-full resize-y rounded-lg border border-bd-subtle bg-canvas px-2.5 py-1.5 font-mono text-[11px] focus:border-bd-focus focus:outline-none"
                 />
               </label>
               <div className="space-y-2 rounded-lg border border-bd-subtle p-3">

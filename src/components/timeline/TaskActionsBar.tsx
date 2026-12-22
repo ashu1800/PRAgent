@@ -208,7 +208,7 @@ export const TaskActionsBar: React.FC<TaskActionsBarProps> = ({
                 >
                   <span className="text-tx-muted">{t("tl.priority")}:</span>
                   <span
-                    className={`rounded px-1 py-0.5 text-[10px] ${
+                    className={`rounded px-1 py-0.5 text-[11px] ${
                       PRIORITY_BADGE_CLASS[priority ?? "none"]
                     }`}
                   >
@@ -253,7 +253,7 @@ export const TaskActionsBar: React.FC<TaskActionsBarProps> = ({
                             task?.priority === p ? "bg-active font-medium" : ""
                           }`}
                         >
-                          <span className={`rounded px-1 py-0.5 text-[10px] ${PRIORITY_BADGE_CLASS[p]}`}>
+                          <span className={`rounded px-1 py-0.5 text-[11px] ${PRIORITY_BADGE_CLASS[p]}`}>
                             {p}
                           </span>
                           <span className="text-tx-primary">{t(labelKey)}</span>

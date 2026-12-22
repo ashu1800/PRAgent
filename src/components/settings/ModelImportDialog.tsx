@@ -99,7 +99,7 @@ export const ModelImportDialog: React.FC<ModelImportDialogProps> = ({
 
         <div className="flex min-h-0 flex-1 flex-col gap-2 px-4 py-3">
           <div className="flex items-center gap-2">
-            <label className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg border-[0.5px] border-bd-strong bg-composer px-2.5">
+            <label className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg border border-bd-subtle bg-composer px-2.5">
               <Search className="h-3.5 w-3.5 shrink-0 text-tx-muted" />
               <input
                 type="search"
@@ -122,7 +122,7 @@ export const ModelImportDialog: React.FC<ModelImportDialogProps> = ({
             </label>
           </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-lg border-[0.5px] border-bd-subtle">
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-lg border border-bd-divider">
             {visible.length === 0 ? (
               <p className="px-3 py-6 text-center text-[12px] text-tx-muted">
                 {t("models.importNoMatch")}
@@ -133,7 +133,7 @@ export const ModelImportDialog: React.FC<ModelImportDialogProps> = ({
                 return (
                   <label
                     key={model.id}
-                    className={`flex items-center gap-2.5 border-b-[0.5px] border-bd-subtle px-3 py-2 last:border-b-0 ${
+                    className={`flex items-center gap-2.5 border-b border-bd-divider px-3 py-2 last:border-b-0 ${
                       imported ? "opacity-55" : "hover:bg-hover cursor-pointer"
                     }`}
                   >
@@ -152,7 +152,7 @@ export const ModelImportDialog: React.FC<ModelImportDialogProps> = ({
                       )}
                     </span>
                     {imported && (
-                      <span className="shrink-0 rounded-full bg-hover px-2 py-0.5 text-[10px] text-tx-tertiary">
+                      <span className="shrink-0 rounded-full bg-hover px-2 py-0.5 text-[11px] text-tx-tertiary">
                         {t("models.importExisting")}
                       </span>
                     )}

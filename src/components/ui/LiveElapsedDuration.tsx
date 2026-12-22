@@ -27,7 +27,7 @@ export const LiveElapsedDuration: React.FC<{
   if (!label) return null;
 
   return (
-    <span className={className ?? "shrink-0 font-mono text-[10px] text-tx-muted tabular-nums"}>
+    <span className={className ?? "shrink-0 font-mono text-[11px] text-tx-muted tabular-nums"}>
       {label}
     </span>
   );

@@ -134,7 +134,7 @@ export const TurnUsageBadge: React.FC<{ usage: TurnUsageSummary }> = ({ usage })
               left: menuStyle.left,
               maxHeight: menuStyle.maxHeight,
             }}
-            className="pragent-usage-popover pragent-animate-popover fixed z-50 w-[252px] overflow-y-auto rounded-[var(--ui-radius-popover)] border-[0.5px] border-bd-strong bg-elevated p-3 text-[11.5px] dsw-shadow-popover"
+            className="pragent-usage-popover pragent-animate-popover fixed z-50 w-[252px] overflow-y-auto rounded-[var(--ui-radius-popover)] border border-bd-subtle bg-elevated p-3 text-[11.5px] dsw-shadow-popover"
           >
             <div className="mb-2 flex items-center justify-between text-[12px] font-medium text-tx-primary">
               <span>{t("chat.usage.title")}</span>
@@ -470,7 +470,7 @@ export const RevisionHistoryModal: React.FC<{
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
-                      <span className="rounded bg-elevated px-1.5 py-0 font-mono text-[10px] text-tx-muted">
+                      <span className="rounded bg-elevated px-1.5 py-0 font-mono text-[11px] text-tx-muted">
                         #{idx + 1} · {rev.kind}
                       </span>
                       <span className="text-[11px] text-tx-muted">{timeStr}</span>
@@ -480,7 +480,7 @@ export const RevisionHistoryModal: React.FC<{
                     </div>
                   </div>
                   {isCurrent ? (
-                    <span className="rounded-full bg-brand px-2 py-0.5 text-[10px] font-medium text-brand-fg shrink-0">
+                    <span className="rounded-full bg-brand px-2 py-0.5 text-[11px] font-medium text-brand-fg shrink-0">
                       {t("chat.revisions.current")}
                     </span>
                   ) : (

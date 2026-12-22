@@ -279,7 +279,7 @@ html[data-window="tray-menu"] #root {
   width: 100%;
   min-height: 1.5em;
   border-radius: 3px;
-  transition: background-color 90ms ease;
+  transition: background-color 90ms var(--ui-ease-out);
 }
 
 .pragent-code-lines[data-line-numbers="true"] code .line:hover {
@@ -890,7 +890,7 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
 }
 .pragent-session-menu-btn svg,
 .pragent-nav-menu [aria-haspopup] > svg:last-child {
-  transition: transform 140ms ease-out;
+  transition: transform 140ms var(--ui-ease-out);
 }
 .pragent-session-menu-btn[aria-expanded="true"] svg {
   transform: rotate(180deg);
@@ -1101,7 +1101,7 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
 /* 标题栏失焦时仍保持展开的浮层不透明。 */
 [data-window-blur="true"] [data-titlebar-chrome="true"]:not(:has([role="menu"], [role="dialog"], [role="listbox"])) {
   opacity: 0.74;
-  transition: opacity 180ms ease;
+  transition: opacity 180ms var(--ui-ease-out);
 }
 
 [data-chat-flow] code:not(pre code)::selection {
@@ -1657,7 +1657,7 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
 .pragent-sidebar-collapse > .pragent-sidebar-collapse-inner {
   min-height: 0;
   overflow: hidden;
-  transition: opacity 130ms ease-out;
+  transition: opacity 130ms var(--ui-ease-out);
 }
 .pragent-sidebar-collapse[data-open="false"] > .pragent-sidebar-collapse-inner {
   opacity: 0;
@@ -2137,18 +2137,21 @@ button.pragent-hero-card:focus-visible {
   --tbl-copy-hover-border: rgba(125, 162, 255, 0.36);
 }
 
-/* 2. Claude 暖陶 (Claude Editorial)：人文社论三线表（Booktabs），无左右边框与斑马纹 */
+/* 2. Claude 暖陶 (Claude Editorial)：温润社论纸感表（圆角细框 + 暖陶顶缘 + 衬线表头，无斑马纹） */
 [data-palette="claude"] {
-  --tbl-radius: 0;
-  --tbl-bg: rgba(253, 250, 246, 0.45);
+  --tbl-radius: var(--ui-radius-card);
+  --tbl-border: rgba(110, 72, 52, 0.16);
+  --tbl-bg:
+    linear-gradient(90deg, rgba(180, 83, 50, 0.56) 0%, rgba(217, 119, 87, 0.42) 62%, rgba(232, 179, 111, 0.28) 100%) top / 100% 1.5px no-repeat,
+    rgba(253, 250, 246, 0.58);
   --tbl-shadow: none;
   --tbl-fade: rgba(253, 250, 246, 0.92);
-  --tbl-head-bg: rgba(217, 119, 87, 0.035);
+  --tbl-head-bg: rgba(217, 119, 87, 0.045);
   --tbl-head-font: var(--ui-font-serif);
   --tbl-head-weight: 600;
   --tbl-head-tracking: 0.025em;
   --tbl-head-color: #3f3028;
-  --tbl-head-border: 1px solid rgba(110, 72, 52, 0.22);
+  --tbl-head-border: 1px solid rgba(110, 72, 52, 0.18);
   --tbl-row-border: rgba(110, 72, 52, 0.10);
   --tbl-row-even: transparent;
   --tbl-row-hover: rgba(217, 119, 87, 0.055);
@@ -2156,28 +2159,25 @@ button.pragent-hero-card:focus-visible {
   --tbl-code-bg: rgba(180, 83, 50, 0.068);
   --tbl-code-radius: 4px;
   --tbl-copy-border: rgba(140, 84, 58, 0.22);
-  --tbl-copy-radius: 4px;
+  --tbl-copy-radius: 6px;
   --tbl-copy-bg: rgba(253, 250, 246, 0.94);
   --tbl-copy-color: #6b4e40;
   --tbl-copy-shadow: none;
   --tbl-copy-hover-bg: rgba(217, 119, 87, 0.09);
   --tbl-copy-hover-border: rgba(180, 83, 50, 0.42);
 }
-[data-palette="claude"] .pragent-table-shell {
-  border-left: none;
-  border-right: none;
-  border-top: 1.5px solid rgba(180, 83, 50, 0.56);
-  border-bottom: 1px solid rgba(22, 22, 22, 0.20);
-}
 [data-palette="claude"] .pragent-md-table tr > :first-child {
-  padding-left: 10px;
+  padding-left: 14px;
 }
 [data-theme="dark"][data-palette="claude"] {
-  --tbl-bg: rgba(255, 240, 226, 0.018);
+  --tbl-border: rgba(255, 232, 212, 0.12);
+  --tbl-bg:
+    linear-gradient(90deg, rgba(235, 145, 112, 0.54) 0%, rgba(217, 119, 87, 0.36) 62%, rgba(160, 92, 68, 0.20) 100%) top / 100% 1.5px no-repeat,
+    rgba(255, 240, 226, 0.025);
   --tbl-fade: rgba(30, 28, 26, 0.94);
-  --tbl-head-bg: rgba(217, 119, 87, 0.065);
+  --tbl-head-bg: rgba(217, 119, 87, 0.07);
   --tbl-head-color: #ead7cb;
-  --tbl-head-border: 1px solid rgba(235, 196, 172, 0.20);
+  --tbl-head-border: 1px solid rgba(235, 196, 172, 0.16);
   --tbl-row-border: rgba(255, 232, 212, 0.08);
   --tbl-row-hover: rgba(217, 119, 87, 0.085);
   --tbl-row-hover-shadow: inset 2px 0 0 rgba(235, 145, 112, 0.72);
@@ -2187,10 +2187,6 @@ button.pragent-hero-card:focus-visible {
   --tbl-copy-color: #d6c3b7;
   --tbl-copy-hover-bg: rgba(217, 119, 87, 0.16);
   --tbl-copy-hover-border: rgba(235, 145, 112, 0.48);
-}
-[data-theme="dark"][data-palette="claude"] .pragent-table-shell {
-  border-top-color: rgba(235, 145, 112, 0.62);
-  border-bottom-color: rgba(255, 238, 222, 0.20);
 }
 
 /* 3. DeepSeek 澄蓝 (DeepSeek Blue)：精密工程规格表（锐角 + 纵横细网格 + 顶部信号线 + 左侧游标） */
@@ -8176,8 +8172,8 @@ button.pragent-hero-card:active {
   position: absolute;
   inset-block: 6px;
   left: 50%;
-  width: 1.5px;
-  transform: translateX(-50%);
+  width: 2px;
+  transform: translateX(-50%) scaleX(0.75);
   border-radius: 999px;
   opacity: 0;
   background: linear-gradient(
@@ -8187,17 +8183,18 @@ button.pragent-hero-card:active {
     color-mix(in srgb, var(--ui-border-strong) 88%, transparent) 88%,
     transparent 100%
   );
-  transition: opacity 140ms var(--dsh-claude-ease-glide), background 140ms var(--dsh-claude-ease-glide), width 140ms var(--dsh-claude-ease-glide);
+  transition: opacity 140ms var(--dsh-claude-ease-glide), background 140ms var(--dsh-claude-ease-glide), transform 140ms var(--dsh-claude-ease-glide);
 }
 
 .dsh-chat-width-grip {
   position: relative;
   width: 3px;
-  height: 28px;
+  height: 44px;
+  transform: scaleY(0.64);
   border-radius: 999px;
   opacity: 0;
   background: color-mix(in srgb, var(--dsh-text-muted) 65%, transparent);
-  transition: opacity 140ms var(--dsh-claude-ease-glide), height 140ms var(--dsh-claude-ease-glide), background 140ms var(--dsh-claude-ease-glide), box-shadow 140ms var(--dsh-claude-ease-glide);
+  transition: opacity 140ms var(--dsh-claude-ease-glide), transform 140ms var(--dsh-claude-ease-glide), background-color 140ms var(--dsh-claude-ease-glide);
 }
 
 .dsh-chat-width-handle:hover .dsh-chat-width-line,
@@ -8213,7 +8210,7 @@ button.pragent-hero-card:active {
 }
 
 .dsh-chat-width-handle[data-resizing="true"] .dsh-chat-width-line {
-  width: 2px;
+  transform: translateX(-50%) scaleX(1);
   background: linear-gradient(
     to bottom,
     transparent 0%,
@@ -8225,7 +8222,7 @@ button.pragent-hero-card:active {
 
 .dsh-chat-width-handle[data-resizing="true"] .dsh-chat-width-grip {
   opacity: 1;
-  height: 44px;
+  transform: scaleY(1);
   background: var(--ui-accent);
   box-shadow: none;
 }

@@ -500,7 +500,7 @@ export const CommandPalette: React.FC = () => {
                     <span className="min-w-0 flex-1 truncate font-medium">{item.title}</span>
                     {item.badge && (
                       <span
-                        className={`shrink-0 rounded-[4px] px-1.5 py-[1px] text-[10px] font-medium ${
+                        className={`shrink-0 rounded-[4px] px-1.5 py-[1px] text-[11px] font-medium ${
                           item.badgeTone === "warning"
                             ? "bg-warning/15 text-warning"
                             : item.badgeTone === "success"

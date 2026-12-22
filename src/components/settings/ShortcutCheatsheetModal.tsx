@@ -88,7 +88,7 @@ export const ShortcutCheatsheetModal: React.FC = () => {
         onClick={(e) => e.stopPropagation()}
         className="flex max-h-[82vh] w-full max-w-3xl flex-col rounded-[var(--ui-radius-dialog)] border border-bd-strong bg-elevated dsw-shadow-popover overflow-hidden"
       >
-        <div className="flex items-center justify-between border-b-[0.5px] border-bd-divider px-5 py-3.5">
+        <div className="flex items-center justify-between border-b border-bd-divider px-5 py-3.5">
           <div className="flex items-center gap-2">
             <Keyboard className="h-4 w-4 text-tx-secondary" strokeWidth={1.5} />
             <h2 id="cheatsheet-dialog-title" className="text-[14px] font-semibold text-tx-primary">
@@ -111,7 +111,7 @@ export const ShortcutCheatsheetModal: React.FC = () => {
               {colGroups.map((group) => (
                 <section
                   key={group.title}
-                  className="rounded-[var(--ui-radius-card)] border-[0.5px] border-bd-subtle bg-surface/55 p-3.5 space-y-2"
+                  className="rounded-[var(--ui-radius-card)] border border-bd-divider bg-surface/55 p-3.5 space-y-2"
                 >
                   <h3 className="text-[11.5px] font-medium text-tx-secondary">{group.title}</h3>
                   <div className="divide-y divide-bd-divider">
@@ -131,7 +131,7 @@ export const ShortcutCheatsheetModal: React.FC = () => {
           ))}
         </div>
 
-        <div className="flex items-center justify-between gap-3 border-t-[0.5px] border-bd-divider px-5 py-3 text-[11.5px]">
+        <div className="flex items-center justify-between gap-3 border-t border-bd-divider px-5 py-3 text-[11.5px]">
           <span className="text-tx-muted">
             {t("cheatsheet.hint").split(/(Ctrl\\|Ctrl\+\\|⌘\\)/g).map((part, idx) =>
               /^(Ctrl\+\\|⌘\\)$/.test(part) ? (

@@ -13,7 +13,7 @@ interface ProviderDialogProps {
   footer: ReactNode;
 }
 
-export const PROVIDER_DIALOG_SECONDARY = "rounded-lg border-[0.5px] border-bd-strong bg-elevated px-4 py-1.5 text-[12px] text-tx-primary hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer";
+export const PROVIDER_DIALOG_SECONDARY = "rounded-lg border border-bd-subtle bg-elevated px-4 py-1.5 text-[12px] text-tx-primary hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer";
 export const PROVIDER_DIALOG_PRIMARY = "rounded-lg bg-brand px-4 py-1.5 text-[12px] font-medium text-brand-fg hover:opacity-90 focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer";
 
 export function ProviderDialog({ title, busy, onClose, onSubmit, children, footer }: ProviderDialogProps) {

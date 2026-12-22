@@ -362,7 +362,7 @@ export const ContextTestTube: React.FC<ContextTestTubeProps> = ({
       onPointerMove={handlePointerMove}
       onPointerLeave={handlePointerLeave}
       onClick={handleClick}
-      className="pragent-test-tube-col flex w-[138px] shrink-0 cursor-pointer flex-col items-center justify-between border-r-[0.5px] border-bd-divider px-2 py-3.5 select-none"
+      className="pragent-test-tube-col flex w-[138px] shrink-0 cursor-pointer flex-col items-center justify-between border-r border-bd-divider px-2 py-3.5 select-none"
     >
       <div className="flex w-full items-baseline justify-between px-2">
         <span className="text-[11px] font-medium tracking-[0.06em] text-tx-secondary">CTX</span>

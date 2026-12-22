@@ -5,7 +5,7 @@ import { useI18n } from "@/lib/i18n";
 import { availableReasoningLevels, nextReasoningLevel } from "@/lib/modelPresets";
 import type { ReasoningLevelOption } from "@/types/ipc";
 
-const fieldClass = "min-w-0 w-full rounded-lg border-[0.5px] border-bd-strong bg-canvas px-2.5 py-1.5 text-[12px] text-tx-primary focus:outline-none focus:border-bd-focus";
+const fieldClass = "min-w-0 w-full rounded-lg border border-bd-subtle bg-canvas px-2.5 py-1.5 text-[12px] text-tx-primary focus:outline-none focus:border-bd-focus";
 
 interface LevelPickerProps {
   value: string;
@@ -148,7 +148,7 @@ function LevelPicker({ value, configured, ariaLabel, onChange }: LevelPickerProp
               top: position.top,
               bottom: position.bottom,
             }}
-            className="pragent-animate-popover fixed z-[80] max-h-60 overflow-y-auto overscroll-contain rounded-lg border-[0.5px] border-bd-strong bg-elevated p-1 shadow-[0_12px_32px_rgba(0,0,0,0.28)]"
+            className="pragent-animate-popover fixed z-[80] max-h-60 overflow-y-auto overscroll-contain rounded-lg border border-bd-subtle bg-elevated p-1 shadow-[0_12px_32px_rgba(0,0,0,0.28)]"
             onKeyDown={(event) => {
               if (event.key === "ArrowDown") {
                 event.preventDefault();
@@ -298,7 +298,7 @@ export function ReasoningLevelsEditor({ levels, onChange }: {
         <button
           type="button"
           onClick={() => onChange([...levels, { level: nextLevel, apiValue: nextLevel }])}
-          className="mt-1 inline-flex items-center gap-1 rounded-lg border-[0.5px] border-bd-strong bg-canvas px-2.5 py-1 text-[11.5px] text-tx-primary hover:bg-hover transition-colors cursor-pointer"
+          className="mt-1 inline-flex items-center gap-1 rounded-lg border border-bd-subtle bg-canvas px-2.5 py-1 text-[11.5px] text-tx-primary hover:bg-hover transition-colors cursor-pointer"
         >
           <Plus className="size-3.5" />
           {t("models.addNextLevel", { level: nextLevel })}

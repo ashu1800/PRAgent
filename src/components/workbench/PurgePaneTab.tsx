@@ -69,7 +69,7 @@ export const PurgePaneTab: React.FC = () => {
           <div className="flex items-center gap-1.5 font-semibold text-[13px] text-tx-primary">
             <FlaskConical className="h-4 w-4 shrink-0 text-accent" strokeWidth={1.6} />
             <span>{t("purge.title")}</span>
-            <span className="rounded bg-hover px-1 py-0.5 text-[10px] font-normal text-tx-muted">
+            <span className="rounded bg-hover px-1 py-0.5 text-[11px] font-normal text-tx-muted">
               {t("purge.sessionScoped")}
             </span>
           </div>
@@ -82,14 +82,14 @@ export const PurgePaneTab: React.FC = () => {
           onClick={() => void refresh(sessionId)}
           disabled={loading}
           title={t("purge.refresh")}
-          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border-[0.5px] border-bd-subtle bg-surface text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
+          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-bd-divider bg-surface text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
         </button>
       </div>
 
       {!sessionId && (
-        <div className="rounded-xl border-[0.5px] border-accent/30 bg-accent-subtle/40 px-3 py-2.5 text-[11.5px] leading-relaxed text-tx-secondary">
+        <div className="rounded-xl border border-accent/25 bg-accent-subtle/40 px-3 py-2.5 text-[11.5px] leading-relaxed text-tx-secondary">
           <div className="font-medium text-tx-primary">{t("purge.noSessionTitle")}</div>
           <p className="mt-0.5">{t("purge.noSessionHint")}</p>
         </div>
@@ -102,13 +102,13 @@ export const PurgePaneTab: React.FC = () => {
       )}
 
       {/* Master session switch */}
-      <div className="rounded-xl border-[0.5px] border-bd-strong bg-surface p-3 space-y-2.5">
+      <div className="rounded-xl border border-bd-subtle bg-surface p-3 space-y-2.5">
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <span className="font-medium text-tx-primary">{t("purge.masterToggle")}</span>
               <span
-                className={`rounded-full px-1.5 py-0.5 text-[10.5px] font-medium ${
+                className={`rounded-full px-1.5 py-0.5 text-[11px] font-medium ${
                   enabled ? "bg-success-bg text-success" : "bg-hover text-tx-muted"
                 }`}
               >
@@ -127,9 +127,9 @@ export const PurgePaneTab: React.FC = () => {
       </div>
 
       {/* Composition mode */}
-      <div className="rounded-xl border-[0.5px] border-bd-subtle bg-surface p-3 space-y-2">
+      <div className="rounded-xl border border-bd-divider bg-surface p-3 space-y-2">
         <div className="text-[11px] font-medium text-tx-secondary">{t("purge.modeTitle")}</div>
-        <div className="grid grid-cols-3 gap-1 rounded-lg bg-canvas p-1 border-[0.5px] border-bd-subtle">
+        <div className="grid grid-cols-3 gap-1 rounded-lg bg-canvas p-1 border border-bd-divider">
           {MODE_OPTIONS.map((option) => {
             const active = mode === option.value;
             return (
@@ -141,7 +141,7 @@ export const PurgePaneTab: React.FC = () => {
                 onClick={() => void applyPatch({ mode: option.value })}
                 className={`inline-flex items-center justify-center gap-1 rounded-md px-2 py-1 text-[11.5px] font-medium transition-colors cursor-pointer disabled:opacity-50 ${
                   active
-                    ? "bg-surface text-tx-primary shadow-sm border-[0.5px] border-bd-strong"
+                    ? "bg-surface text-tx-primary shadow-sm border border-bd-subtle"
                     : "text-tx-tertiary hover:text-tx-primary"
                 }`}
               >
@@ -155,10 +155,10 @@ export const PurgePaneTab: React.FC = () => {
       </div>
 
       {/* Embedded prompt facts: always the full persona, no custom source */}
-      <div className="rounded-xl border-[0.5px] border-bd-subtle bg-surface p-3 space-y-1.5">
+      <div className="rounded-xl border border-bd-divider bg-surface p-3 space-y-1.5">
         <div className="flex items-center justify-between gap-2">
           <span className="font-medium text-tx-primary">{t("purge.promptTitle")}</span>
-          <span className="rounded bg-hover px-1.5 py-0.5 font-mono text-[10.5px] text-tx-secondary tabular-nums">
+          <span className="rounded bg-hover px-1.5 py-0.5 font-mono text-[11px] text-tx-secondary tabular-nums">
             {t("purge.promptChars", { chars: overview?.personaChars ?? 0 })}
           </span>
         </div>
@@ -167,13 +167,13 @@ export const PurgePaneTab: React.FC = () => {
       </div>
 
       {enabled && (
-        <div className="flex items-start gap-1.5 rounded-xl border-[0.5px] border-warning/35 bg-warning-bg px-3 py-2.5 text-[11px] leading-relaxed text-tx-secondary">
+        <div className="flex items-start gap-1.5 rounded-xl border border-warning/25 bg-warning-bg px-3 py-2.5 text-[11px] leading-relaxed text-tx-secondary">
           <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" />
           <span>{t("purge.activeHint")}</span>
         </div>
       )}
 
-      <div className="px-1 text-[10.5px] text-tx-muted">{t("purge.storageNote")}</div>
+      <div className="px-1 text-[11px] text-tx-muted">{t("purge.storageNote")}</div>
     </div>
   );
 };

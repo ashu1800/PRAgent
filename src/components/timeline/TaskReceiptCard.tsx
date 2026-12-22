@@ -121,19 +121,19 @@ export const TaskReceiptCard: React.FC<TaskReceiptCardProps> = ({
                     {task.title}
                   </div>
                   {task.note && (
-                    <div className="truncate text-[10.5px] text-tx-muted" title={task.note}>
+                    <div className="truncate text-[11px] text-tx-muted" title={task.note}>
                       {task.note}
                     </div>
                   )}
                 </div>
                 {STATUS_BADGE_CLASS[task.status] && (
                   <span
-                    className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] ${STATUS_BADGE_CLASS[task.status]}`}
+                    className={`shrink-0 rounded-full px-1.5 py-0.5 text-[11px] ${STATUS_BADGE_CLASS[task.status]}`}
                   >
                     {t(statusKey)}
                   </span>
                 )}
-                <span className="shrink-0 font-mono text-[10.5px] text-tx-muted tabular-nums">
+                <span className="shrink-0 font-mono text-[11px] text-tx-muted tabular-nums">
                   {change(task.before, task.after)}
                 </span>
               </button>

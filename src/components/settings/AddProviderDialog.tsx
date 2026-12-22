@@ -15,7 +15,7 @@ interface AddProviderDialogProps {
   onClose: () => void;
 }
 
-const FIELD_CLASS = "block w-full min-w-0 rounded-[10px] border-[0.5px] border-bd-strong bg-canvas px-3 py-2 text-[12.5px] text-tx-primary placeholder:text-tx-muted focus:outline-none focus:border-bd-focus";
+const FIELD_CLASS = "block w-full min-w-0 rounded-[10px] border border-bd-subtle bg-canvas px-3 py-2 text-[12.5px] text-tx-primary placeholder:text-tx-muted focus:outline-none focus:border-bd-focus";
 const LABEL_CLASS = "block space-y-1.5 text-[12px] font-medium text-tx-primary";
 
 export function AddProviderDialog({ configReady, onCreate, onSaveKey, onCreated, onClose }: AddProviderDialogProps) {

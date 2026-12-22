@@ -42,7 +42,7 @@ export function ComputerUseStatus({ planMode, run }: ComputerUseStatusProps) {
         <div className="flex min-w-0 flex-1 items-center gap-2">
           <Monitor aria-hidden="true" className="size-3.5 shrink-0 text-accent-ink" strokeWidth={1.6} />
           <span className="shrink-0 font-medium text-accent-ink">{t("computerUse.label")}</span>
-          <span className="shrink-0 rounded-full bg-accent-subtle px-1.5 text-[10.5px] font-medium text-accent-ink">
+          <span className="shrink-0 rounded-full bg-accent-subtle px-1.5 text-[11px] font-medium text-accent-ink">
             {status}
           </span>
           <span className="min-w-0 truncate font-medium text-tx-primary" title={run.target ?? undefined}>
@@ -96,7 +96,7 @@ export function ComputerUseStatus({ planMode, run }: ComputerUseStatusProps) {
       <div className="flex min-w-0 items-center gap-2">
         <Monitor aria-hidden="true" className="size-3.5 shrink-0 text-warning" strokeWidth={1.6} />
         <span className="shrink-0 font-medium text-tx-primary">{t("computerUse.label")}</span>
-        <span className="shrink-0 rounded-full bg-warning/15 px-1.5 text-[10.5px] font-medium text-warning">
+        <span className="shrink-0 rounded-full bg-warning/15 px-1.5 text-[11px] font-medium text-warning">
           {t("computerUse.independent")}
         </span>
         <span className="min-w-0 text-tx-secondary">{hint}</span>

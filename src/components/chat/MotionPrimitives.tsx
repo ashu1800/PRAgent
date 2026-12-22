@@ -235,7 +235,7 @@ export const ProcessColumnContainer: React.FC<{
 
   if (layout === "flat") {
     return (
-      <div className="mt-1 mb-1 ml-[10px] pl-3 border-l-[0.5px] border-bd-strong flex flex-col gap-0.5">
+      <div className="mt-1 mb-1 ml-[10px] pl-3 border-l border-bd-subtle flex flex-col gap-0.5">
         {children}
       </div>
     );

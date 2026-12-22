@@ -196,7 +196,7 @@ export function ModelsSettings() {
         type="button"
         aria-haspopup="dialog"
         onClick={() => setDialog({ kind: "add" })}
-        className="inline-flex items-center gap-1.5 rounded-xl border-[0.5px] border-bd-strong bg-surface/60 px-3.5 py-2 text-[12.5px] font-medium text-tx-primary hover:bg-hover transition-colors cursor-pointer"
+        className="inline-flex items-center gap-1.5 rounded-xl border border-bd-subtle bg-surface/60 px-3.5 py-2 text-[12.5px] font-medium text-tx-primary hover:bg-hover transition-colors cursor-pointer"
       >
         <Plus className="h-4 w-4" aria-hidden="true" />
         {t("models.addCustomProvider")}
@@ -318,7 +318,7 @@ function ProviderCard({ providerId, providerName, config, authStatus, onEdit, on
   return (
     <div
       data-provider-card={providerId}
-      className="relative rounded-[14px] border-[0.5px] border-bd-subtle bg-surface/65 overflow-hidden dsw-shadow-card"
+      className="relative rounded-[14px] border border-bd-divider bg-surface/65 overflow-hidden dsw-shadow-card"
     >
       <div className="flex items-center justify-between gap-3 px-4 py-3">
         <div className="flex items-center gap-2.5 min-w-0">
@@ -336,7 +336,7 @@ function ProviderCard({ providerId, providerName, config, authStatus, onEdit, on
               <span className="truncate text-[13.5px] font-medium text-tx-primary">
                 {providerName}
               </span>
-              <span className="rounded-[5px] border-[0.5px] border-bd-divider bg-hover px-1.5 py-[1px] text-[10.5px] text-tx-secondary shrink-0">
+              <span className="rounded-[5px] border border-bd-divider bg-hover px-1.5 py-[1px] text-[11px] text-tx-secondary shrink-0">
                 {t("models.customBadge")}
               </span>
               {authStatus?.configured && (
@@ -353,7 +353,7 @@ function ProviderCard({ providerId, providerName, config, authStatus, onEdit, on
               {hostLabel && (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span className="truncate font-mono text-[10.5px]">{hostLabel}</span>
+                  <span className="truncate font-mono text-[11px]">{hostLabel}</span>
                 </>
               )}
             </div>

@@ -107,13 +107,13 @@ export const TaskDetailView: React.FC<TaskDetailViewProps> = ({
         <h3 className="min-w-0 flex-1 truncate text-[13px] font-semibold text-tx-primary @min-[760px]:text-[15px]">
           {task.title}
         </h3>
-        <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${STATUS_TAG_CLASS[status]}`}>
+        <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${STATUS_TAG_CLASS[status]}`}>
           {t(`tl.status.${status}` as const)}
         </span>
       </header>
 
       <div className="flex-1 min-h-0 overflow-y-auto space-y-3 pr-0.5">
-        <div className="text-[10.5px] font-medium text-tx-muted">{tree.title}</div>
+        <div className="text-[11px] font-medium text-tx-muted">{tree.title}</div>
 
         {task.description && (
           <div className="text-[11.5px] text-tx-secondary">
@@ -185,7 +185,7 @@ export const TaskDetailView: React.FC<TaskDetailViewProps> = ({
               )}
               <span>{t("tl.taskHistory")}</span>
             </span>
-            <span className="rounded-full bg-surface px-1.5 py-0.5 font-mono text-[10px] text-tx-muted">
+            <span className="rounded-full bg-surface px-1.5 py-0.5 font-mono text-[11px] text-tx-muted">
               {task.history.length}
             </span>
           </button>
@@ -204,12 +204,12 @@ export const TaskDetailView: React.FC<TaskDetailViewProps> = ({
                       <div className="flex items-center justify-between gap-2">
                         <time
                           dateTime={new Date(rev.at).toISOString()}
-                          className="text-[10px] text-tx-muted"
+                          className="text-[11px] text-tx-muted"
                         >
                           {new Date(rev.at).toLocaleString(locale)}
                         </time>
                         <span
-                          className={`rounded-full px-1.5 py-0.5 text-[10px] ${STATUS_TAG_CLASS[rev.status]}`}
+                          className={`rounded-full px-1.5 py-0.5 text-[11px] ${STATUS_TAG_CLASS[rev.status]}`}
                         >
                           {t(`tl.status.${rev.status}` as const)}
                         </span>
@@ -217,7 +217,7 @@ export const TaskDetailView: React.FC<TaskDetailViewProps> = ({
                       {rev.title !== task.title && (
                         <div className="font-medium text-tx-primary">{rev.title}</div>
                       )}
-                      <div className="flex items-center gap-3 font-mono text-[10.5px] text-tx-secondary tabular-nums">
+                      <div className="flex items-center gap-3 font-mono text-[11px] text-tx-secondary tabular-nums">
                         <span>
                           {rev.previousProgress !== null &&
                           formatProgress(rev.previousProgress, decimals) !==

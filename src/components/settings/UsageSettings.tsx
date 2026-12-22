@@ -124,7 +124,7 @@ const BucketPopover: React.FC<BucketPopoverProps> = ({
           );
         })}
         {hiddenCount > 0 && (
-          <div className="pt-0.5 text-right text-[10.5px] text-tx-muted">
+          <div className="pt-0.5 text-right text-[11px] text-tx-muted">
             {formatMore(hiddenCount)}
           </div>
         )}
@@ -482,7 +482,7 @@ export const UsageSettings: React.FC = () => {
 
             {/* Stacked Bar Plot */}
             <div className="relative flex gap-3">
-              <div className="flex h-[212px] w-14 shrink-0 flex-col justify-between pb-6 text-right font-mono text-[10.5px] text-tx-muted tabular-nums select-none">
+              <div className="flex h-[212px] w-14 shrink-0 flex-col justify-between pb-6 text-right font-mono text-[11px] text-tx-muted tabular-nums select-none">
                 {yTicks.map((tick, idx) => (
                   <span key={idx} className="leading-none">
                     {chartMode === "share"
@@ -588,7 +588,7 @@ export const UsageSettings: React.FC = () => {
                 </div>
 
                 {/* X-axis Labels */}
-                <div className="flex justify-between gap-1.5 px-1 pt-2 font-mono text-[10.5px] tabular-nums sm:gap-2 sm:px-2">
+                <div className="flex justify-between gap-1.5 px-1 pt-2 font-mono text-[11px] tabular-nums sm:gap-2 sm:px-2">
                   {displayChart.buckets.map((bucket) => {
                     const hasData = bucket.totalTokens > 0 || bucket.totalCostUsd > 0;
                     return (
@@ -806,7 +806,7 @@ export const UsageSettings: React.FC = () => {
                             {formatUsageUsd(row.costUsd, locale)}
                           </div>
                           {row.costPerMillionUsd !== null && (
-                            <div className="mt-0.5 font-mono text-[10.5px] text-tx-muted tabular-nums">
+                            <div className="mt-0.5 font-mono text-[11px] text-tx-muted tabular-nums">
                               {t("usage.table.ratePerMillion", {
                                 rate: formatUsageUsd(row.costPerMillionUsd, locale),
                               })}

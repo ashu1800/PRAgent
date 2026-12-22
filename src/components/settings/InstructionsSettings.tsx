@@ -310,7 +310,7 @@ export const InstructionsSettings: React.FC = () => {
               useAppStore.getState().setSessionSettingsOpen(true);
             }
           })()}
-          className="shrink-0 rounded-[var(--ui-radius-pill)] border-[0.5px] border-bd-strong bg-elevated px-3 py-1 text-[11.5px] font-medium text-tx-primary hover:bg-hover transition-colors cursor-pointer"
+          className="shrink-0 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-elevated px-3 py-1 text-[11.5px] font-medium text-tx-primary hover:bg-hover transition-colors cursor-pointer"
         >
           {t("purge.openDrawer")}
         </button>
@@ -345,7 +345,7 @@ export const InstructionsSettings: React.FC = () => {
         </div>
 
         {/* File kind selector: AGENTS.md vs AGENTS.override.md */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b-[0.5px] border-bd-divider pb-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-bd-divider pb-2.5">
           <div className="dsw-settings-segmented">
             {(["base", "override"] as const).map((kind) => {
               const slot = overview?.globalSlots.find(
@@ -569,7 +569,7 @@ export const InstructionsSettings: React.FC = () => {
                         #{idx + 1}
                       </span>
                       <ScopeIcon className="w-3.5 h-3.5 shrink-0 text-accent" />
-                      <span className="rounded bg-bg-tertiary px-1.5 py-0.5 text-[10px] font-medium text-tx-secondary">
+                      <span className="rounded bg-bg-tertiary px-1.5 py-0.5 text-[11px] font-medium text-tx-secondary">
                         {item.scope === "codexGlobal"
                           ? "Codex Global"
                           : item.scope === "global"
@@ -577,12 +577,12 @@ export const InstructionsSettings: React.FC = () => {
                           : "Project"}
                       </span>
                       {item.isOverride && (
-                        <span className="rounded bg-accent-subtle px-1.5 py-0.5 text-[10px] font-medium text-accent">
+                        <span className="rounded bg-accent-subtle px-1.5 py-0.5 text-[11px] font-medium text-accent">
                           Override
                         </span>
                       )}
                       {item.isFallback && (
-                        <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300">
+                        <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] text-amber-300">
                           Fallback
                         </span>
                       )}

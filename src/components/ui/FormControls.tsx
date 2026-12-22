@@ -35,7 +35,7 @@ export const Checkbox: React.FC<BaseControlProps> = ({
       aria-hidden="true"
       className={`pragent-checkbox-box flex h-4 w-4 items-center justify-center rounded-[5px] border transition-colors peer-disabled:opacity-50 ${
         checked
-          ? "border-accent bg-accent text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]"
+          ? "border-brand bg-brand text-brand-fg shadow-[inset_0_1px_0_var(--ui-bevel-top)]"
           : "border-tx-muted/60 bg-canvas/80 text-transparent peer-hover:border-tx-tertiary peer-hover:bg-hover group-hover:border-tx-tertiary"
       }`}
     >

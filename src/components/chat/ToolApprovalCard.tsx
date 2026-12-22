@@ -88,7 +88,7 @@ function ApprovalRequest({ approval, sessionId }: { approval: PendingToolApprova
       return (
         <div className="space-y-2">
           {desc && <div className="text-[11.5px] text-tx-secondary">{desc}</div>}
-          <div className="rounded-xl border-[0.5px] border-bd-subtle bg-code p-3 font-mono text-[11.5px] leading-relaxed text-tx-primary">
+          <div className="rounded-xl border border-bd-divider bg-code p-3 font-mono text-[11.5px] leading-relaxed text-tx-primary">
             <div className="flex items-start gap-2">
               <Terminal className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" />
               <pre className="whitespace-pre-wrap break-all">{cmd}</pre>
@@ -124,7 +124,7 @@ function ApprovalRequest({ approval, sessionId }: { approval: PendingToolApprova
                       {t(`approval.edit.${edit.op}`, { lines })}
                     </div>
                     {edit.content && (
-                      <pre className="whitespace-pre-wrap break-words rounded-xl border-[0.5px] border-success/25 bg-diff-add-bg px-3 py-2 font-mono text-[11px] leading-relaxed text-diff-add-text">
+                      <pre className="whitespace-pre-wrap break-words rounded-xl border border-success/20 bg-diff-add-bg px-3 py-2 font-mono text-[11px] leading-relaxed text-diff-add-text">
                         {clip(edit.content)}
                       </pre>
                     )}
@@ -149,12 +149,12 @@ function ApprovalRequest({ approval, sessionId }: { approval: PendingToolApprova
             <span className="truncate">{filePath}</span>
           </div>
           {oldText && (
-            <pre className="whitespace-pre-wrap break-words rounded-xl border-[0.5px] border-danger/25 bg-diff-del-bg px-3 py-2 font-mono text-[11px] leading-relaxed text-diff-del-text">
+            <pre className="whitespace-pre-wrap break-words rounded-xl border border-danger/20 bg-diff-del-bg px-3 py-2 font-mono text-[11px] leading-relaxed text-diff-del-text">
               {clip(oldText)}
             </pre>
           )}
           {newText && (
-            <pre className="whitespace-pre-wrap break-words rounded-xl border-[0.5px] border-success/25 bg-diff-add-bg px-3 py-2 font-mono text-[11px] leading-relaxed text-diff-add-text">
+            <pre className="whitespace-pre-wrap break-words rounded-xl border border-success/20 bg-diff-add-bg px-3 py-2 font-mono text-[11px] leading-relaxed text-diff-add-text">
               {clip(newText)}
             </pre>
           )}
@@ -163,7 +163,7 @@ function ApprovalRequest({ approval, sessionId }: { approval: PendingToolApprova
     }
 
     return (
-      <pre className="whitespace-pre-wrap break-words rounded-xl bg-canvas border-[0.5px] border-bd-subtle p-3 font-mono text-[11.5px] leading-relaxed text-tx-secondary">
+      <pre className="whitespace-pre-wrap break-words rounded-xl bg-canvas border border-bd-divider p-3 font-mono text-[11.5px] leading-relaxed text-tx-secondary">
         {formattedArgs}
       </pre>
     );
@@ -172,17 +172,17 @@ function ApprovalRequest({ approval, sessionId }: { approval: PendingToolApprova
   return (
     <div tabIndex={-1} data-task-reminder={taskReminderKey({ kind: "approval", id: approval.approvalId })} className="my-4 rounded-2xl border border-warning/45 bg-elevated dsw-shadow-popover overflow-hidden">
       {/* Header */}
-      <div className="flex items-center justify-between gap-2 border-b-[0.5px] border-bd-subtle bg-warning/10 px-4 py-2.5">
+      <div className="flex items-center justify-between gap-2 border-b border-bd-divider bg-warning/10 px-4 py-2.5">
         <div className="flex items-center gap-2 min-w-0">
           <ShieldAlert className="w-4 h-4 text-warning shrink-0" />
           <span className="text-[13px] font-semibold text-tx-primary [overflow-wrap:anywhere]">
             {isComputer ? computerSummary : t("approval.title")}
           </span>
-          {!isComputer && <span className="rounded-md bg-canvas px-1.5 py-0.5 font-mono text-[11px] font-medium text-tx-primary border-[0.5px] border-bd-subtle">
+          {!isComputer && <span className="rounded-md bg-canvas px-1.5 py-0.5 font-mono text-[11px] font-medium text-tx-primary border border-bd-divider">
             {approval.toolName}
           </span>}
         </div>
-        <span className="rounded-full bg-warning/15 px-2 py-0.5 text-[10px] font-medium text-warning shrink-0">
+        <span className="rounded-full bg-warning/15 px-2 py-0.5 text-[11px] font-medium text-warning shrink-0">
           {t("approval.badge")}
         </span>
       </div>
@@ -194,7 +194,7 @@ function ApprovalRequest({ approval, sessionId }: { approval: PendingToolApprova
       </div>
 
       {/* Feedback & Approval Controls */}
-      <div className="border-t-[0.5px] border-bd-subtle bg-sidebar/40 px-4 py-3 space-y-2.5">
+      <div className="border-t border-bd-divider bg-sidebar/40 px-4 py-3 space-y-2.5">
         <input
           type="text"
           value={feedback}
@@ -219,7 +219,7 @@ function ApprovalRequest({ approval, sessionId }: { approval: PendingToolApprova
           }}
           aria-label={t("approval.feedbackPlaceholder")}
           placeholder={t("approval.feedbackPlaceholder")}
-          className="w-full rounded-xl border-[0.5px] border-bd-strong bg-canvas px-3 py-1.5 text-[12px] leading-5 text-tx-primary placeholder:text-tx-secondary focus:outline-none focus:border-bd-focus"
+          className="w-full rounded-xl border border-bd-subtle bg-canvas px-3 py-1.5 text-[12px] leading-5 text-tx-primary placeholder:text-tx-secondary focus:outline-none focus:border-bd-focus"
         />
 
         {error && (

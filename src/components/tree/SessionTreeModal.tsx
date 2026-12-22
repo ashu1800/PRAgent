@@ -203,10 +203,10 @@ export const SessionTreeModal: React.FC = () => {
         aria-modal="true"
         aria-labelledby="session-tree-dialog-title"
         onClick={(e) => e.stopPropagation()}
-        className="pragent-animate-modal flex h-[82vh] w-full max-w-4xl flex-col rounded-[var(--ui-radius-dialog)] border-[0.5px] border-bd-strong bg-elevated dsw-shadow-popover overflow-hidden"
+        className="pragent-animate-modal flex h-[82vh] w-full max-w-4xl flex-col rounded-[var(--ui-radius-dialog)] border border-bd-subtle bg-elevated dsw-shadow-popover overflow-hidden"
       >
         {/* Header */}
-        <div className="flex items-center justify-between border-b-[0.5px] border-bd-divider px-5 py-3.5">
+        <div className="flex items-center justify-between border-b border-bd-divider px-5 py-3.5">
           <div className="flex items-center gap-2">
             <GitBranch className="w-4 h-4 text-accent" />
             <h2 id="session-tree-dialog-title" className="text-sm font-semibold">{t("tree.title")}</h2>
@@ -341,43 +341,43 @@ export const SessionTreeModal: React.FC = () => {
                       }`}
                     />
                   </span>
-                  <span className="rounded-[5px] bg-surface px-1.5 py-0.5 font-mono text-[10px] text-tx-muted shrink-0">
+                  <span className="rounded-[5px] bg-surface px-1.5 py-0.5 font-mono text-[11px] text-tx-muted shrink-0">
                     {node.entryType}
                   </span>
                   {node.label && (
-                    <span className="inline-flex items-center gap-0.5 rounded bg-accent-subtle px-1.5 py-0.5 text-[10px] text-accent shrink-0">
+                    <span className="inline-flex items-center gap-0.5 rounded bg-accent-subtle px-1.5 py-0.5 text-[11px] text-accent shrink-0">
                       <Bookmark className="w-2.5 h-2.5" />
                       {node.label}
                     </span>
                   )}
                   <span className="truncate flex-1 text-tx-primary">{node.previewText}</span>
-                  <span className="font-mono text-[10px] text-tx-muted shrink-0">{node.id.slice(0, 8)}</span>
+                  <span className="font-mono text-[11px] text-tx-muted shrink-0">{node.id.slice(0, 8)}</span>
                 </div>
               );
             })}
           </div>
 
-          <aside className="flex h-44 md:h-auto md:w-80 shrink-0 flex-col border-t-[0.5px] md:border-t-0 md:border-l-[0.5px] border-bd-divider bg-surface/55 p-3.5 text-xs">
+          <aside className="flex h-44 md:h-auto md:w-80 shrink-0 flex-col border-t md:border-t-0 md:border-l border-bd-divider bg-surface/55 p-3.5 text-xs">
             <div className="mb-2 flex items-center justify-between gap-2 text-[11px] font-medium text-tx-secondary">
               <span>{t("tree.previewTitle")}</span>
               {selectedNode && (
-                <span className="font-mono text-[10px] text-tx-muted">{selectedNode.id}</span>
+                <span className="font-mono text-[11px] text-tx-muted">{selectedNode.id}</span>
               )}
             </div>
             {selectedNode ? (
               <div className="flex-1 min-h-0 overflow-y-auto space-y-2.5">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="rounded bg-elevated px-1.5 py-0.5 font-mono text-[10px] text-tx-secondary border border-bd-subtle">
+                  <span className="rounded bg-elevated px-1.5 py-0.5 font-mono text-[11px] text-tx-secondary border border-bd-subtle">
                     {selectedNode.entryType}
                   </span>
                   {selectedNode.label && (
-                    <span className="inline-flex items-center gap-0.5 rounded bg-accent-subtle px-1.5 py-0.5 text-[10px] text-accent">
+                    <span className="inline-flex items-center gap-0.5 rounded bg-accent-subtle px-1.5 py-0.5 text-[11px] text-accent">
                       <Bookmark className="w-2.5 h-2.5" />
                       {selectedNode.label}
                     </span>
                   )}
                   {selectedNode.timestamp && (
-                    <span className="font-mono text-[10px] text-tx-muted">
+                    <span className="font-mono text-[11px] text-tx-muted">
                       {selectedNode.timestamp}
                     </span>
                   )}

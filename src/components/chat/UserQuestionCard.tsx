@@ -101,7 +101,7 @@ function QuestionForm({ request }: { request: PendingUserQuestion }) {
         id={`${formId}-title`}
         data-collapsed={collapsed ? "true" : "false"}
         className={`pragent-question-head flex items-center gap-2 px-4 py-2.5 text-[13.5px] font-semibold text-tx-primary ${
-          collapsed ? "" : "border-b-[0.5px] border-bd-subtle"
+          collapsed ? "" : "border-b border-bd-divider"
         }`}
       >
         <MessageCircleQuestion aria-hidden="true" className="pragent-question-icon h-4 w-4 shrink-0 text-accent" />
@@ -163,7 +163,7 @@ function QuestionForm({ request }: { request: PendingUserQuestion }) {
           <fieldset
             aria-describedby={`${formId}-question`}
             disabled={submitting}
-            className="pragent-question-options overflow-hidden rounded-xl border-[0.5px] border-bd-subtle bg-canvas divide-y-[0.5px] divide-bd-subtle"
+            className="pragent-question-options overflow-hidden rounded-xl border border-bd-divider bg-canvas divide-y-[0.5px] divide-bd-subtle"
           >
             <legend className={multiSelect ? "ml-3 px-1 text-[11px] text-tx-secondary" : "sr-only"}>
               {t(multiSelect ? "question.optionsMulti" : "question.options")}
@@ -210,7 +210,7 @@ function QuestionForm({ request }: { request: PendingUserQuestion }) {
                   {idx < 9 && (
                     <kbd
                       aria-hidden="true"
-                      className="pragent-question-kbd shrink-0 rounded border border-bd-subtle bg-surface px-1.5 py-0 font-mono text-[10px] leading-4 text-tx-muted"
+                      className="pragent-question-kbd shrink-0 rounded border border-bd-subtle bg-surface px-1.5 py-0 font-mono text-[11px] leading-4 text-tx-muted"
                     >
                       {idx + 1}
                     </kbd>
@@ -261,7 +261,7 @@ function QuestionForm({ request }: { request: PendingUserQuestion }) {
         )}
       </div>
 
-      <div className="pragent-card-footer flex flex-wrap justify-end gap-2 border-t-[0.5px] border-bd-subtle bg-surface/50 px-4 py-2.5">
+      <div className="pragent-card-footer flex flex-wrap justify-end gap-2 border-t border-bd-divider bg-surface/50 px-4 py-2.5">
         <button
           type="button"
           disabled={submitting}

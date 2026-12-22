@@ -1999,7 +1999,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       </div>
 
       {/* Bottom User Row & Quick Tools */}
-      <div className="border-t-[0.5px] border-bd-divider/70 bg-gradient-to-t from-sidebar via-sidebar/95 to-transparent pt-2.5 px-0.5 flex items-center justify-between gap-1 shrink-0">
+      <div className="border-t border-bd-divider bg-gradient-to-t from-sidebar via-sidebar/95 to-transparent pt-2.5 px-0.5 flex items-center justify-between gap-1 shrink-0">
         <Tooltip content={t("sidebar.appSettings")}>
           <button
             type="button"

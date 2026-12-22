@@ -1870,7 +1870,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
             </p>
           )}
           {loadWarnings && loadWarnings.length > 0 && (
-            <div className="mb-3 rounded-xl border-[0.5px] border-warning/35 bg-warning-bg px-3 py-2 text-[11px] text-warning">
+            <div className="mb-3 rounded-xl border border-warning/25 bg-warning-bg px-3 py-2 text-[11px] text-warning">
               <div className="font-medium">
                 {t("chat.loadWarning", { count: loadWarnings.length })}
               </div>
@@ -1882,7 +1882,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
               <button
                 type="button"
                 onClick={() => setHistory({ sessionId, expanded: true })}
-                className="rounded-full border-[0.5px] border-bd-strong bg-surface px-3 py-1 text-[11px] text-tx-muted hover:text-tx-primary"
+                className="rounded-full border border-bd-subtle bg-surface px-3 py-1 text-[11px] text-tx-muted hover:text-tx-primary"
               >
                 {t("chat.showEarlier", { count: hiddenEntryCount })}
               </button>
@@ -1933,7 +1933,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
             </div>
             <div
               data-composer-context-tray="true"
-              className="mb-2 overflow-hidden rounded-[var(--ui-radius-composer)] border-[0.5px] border-bd-strong bg-elevated/95 divide-y divide-bd-subtle/75 dsw-shadow-card transition-opacity duration-300 [&:has(>[data-plugin-panels-collapsed='true'])]:hidden empty:hidden [&:has(>*:only-child[data-fading='true'])]:opacity-0"
+              className="mb-2 overflow-hidden rounded-[var(--ui-radius-composer)] border border-bd-subtle bg-elevated/95 divide-y divide-bd-subtle/75 dsw-shadow-card transition-opacity duration-300 [&:has(>[data-plugin-panels-collapsed='true'])]:hidden empty:hidden [&:has(>*:only-child[data-fading='true'])]:opacity-0"
             >
               <PluginPanels
                 placement="chat-dock"
@@ -2003,18 +2003,18 @@ const ChatStatusBanners: React.FC = memo(() => {
   return (
     <>
       {liveInlineBash && (
-        <div className="my-4 rounded-2xl border-[0.5px] border-bd-strong bg-surface overflow-hidden">
-          <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-b-[0.5px] border-bd-subtle bg-sidebar/60">
+        <div className="my-4 rounded-2xl border border-bd-subtle bg-surface overflow-hidden">
+          <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-b border-bd-divider bg-sidebar/60">
             <div className="flex items-center gap-2 min-w-0">
               <RefreshCw className="w-3.5 h-3.5 animate-spin text-accent shrink-0" />
-              <span className="rounded-md bg-accent-subtle px-1.5 py-0.5 font-mono text-[10px] font-semibold text-accent shrink-0">
+              <span className="rounded-md bg-accent-subtle px-1.5 py-0.5 font-mono text-[11px] font-semibold text-accent shrink-0">
                 {liveInlineBash.excludeFromContext ? "!!" : "!"}
               </span>
               <code className="text-xs font-mono text-tx-primary truncate">
                 {liveInlineBash.command}
               </code>
             </div>
-            <span className="text-[10px] text-tx-muted shrink-0">{t("bash.running")}</span>
+            <span className="text-[11px] text-tx-muted shrink-0">{t("bash.running")}</span>
           </div>
           {liveInlineBash.output && (
             <pre className="max-h-72 overflow-auto p-3 font-mono text-[11.5px] leading-relaxed text-tx-secondary whitespace-pre-wrap break-words">
@@ -2144,12 +2144,12 @@ const ComposerGitBadge: React.FC = memo(() => {
         type="button"
         aria-label={branchAriaLabel}
         onClick={() => useAppStore.getState().setActiveMainView("changes")}
-        className="pragent-git-badge pointer-events-auto inline-flex min-w-0 max-w-[min(100%,260px)] items-center gap-[6px] rounded-[var(--ui-radius-composer)] border-[0.5px] border-bd-subtle/80 bg-elevated/95 px-[10px] min-h-[28px] text-[12px] text-tx-secondary transition-colors hover:border-bd-strong hover:text-tx-primary cursor-pointer"
+        className="pragent-git-badge pointer-events-auto inline-flex min-w-0 max-w-[min(100%,260px)] items-center gap-[6px] rounded-[var(--ui-radius-composer)] border border-bd-divider bg-elevated/95 px-[10px] min-h-[28px] text-[12px] text-tx-secondary transition-colors hover:border-bd-strong hover:text-tx-primary cursor-pointer"
       >
         <GitBranch className="h-3 w-3 shrink-0 text-accent" strokeWidth={1.7} />
         <span className="truncate font-mono">{branchName}</span>
         {(gitTotals.added > 0 || gitTotals.removed > 0) && (
-          <span className="flex shrink-0 items-center gap-1 font-mono text-[10px] tabular-nums">
+          <span className="flex shrink-0 items-center gap-1 font-mono text-[11px] tabular-nums">
             {gitTotals.added > 0 ? <span className="text-success">+{gitTotals.added}</span> : null}
             {gitTotals.removed > 0 ? <span className="text-danger">-{gitTotals.removed}</span> : null}
           </span>

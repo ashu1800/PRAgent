@@ -709,7 +709,7 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = memo(({ lang, code }
       : null;
 
   return (
-    <div ref={blockRef} className="md-code-block @container/code my-4 min-w-0 overflow-hidden rounded-[var(--ui-radius-card)] border-[0.5px] border-bd-subtle bg-code">
+    <div ref={blockRef} className="md-code-block @container/code my-4 min-w-0 overflow-hidden rounded-[var(--ui-radius-card)] border border-bd-divider bg-code">
       <div className="pragent-code-header flex items-center justify-between gap-2 border-b border-bd-subtle/80 bg-elevated/75 text-[12px] text-tx-secondary">
         <div className="flex min-w-0 items-center gap-[7px]">
           <span aria-hidden="true" className="pragent-code-dot h-1.5 w-1.5 rounded-full bg-accent/70 shrink-0" />

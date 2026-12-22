@@ -138,7 +138,7 @@ export const TaskDock: React.FC<TaskDockProps> = ({ docked = false }) => {
         className={
           docked
             ? "flex items-center gap-2 px-3 py-1.5 text-xs hover:bg-hover/40 transition-colors"
-            : "flex items-center gap-2 rounded-2xl border-[0.5px] border-bd-strong bg-elevated px-3.5 py-2 text-xs dsw-shadow-card hover:border-bd-focus transition-colors"
+            : "flex items-center gap-2 rounded-2xl border border-bd-subtle bg-elevated px-3.5 py-2 text-xs dsw-shadow-card hover:border-bd-focus transition-colors"
         }
         data-status={status}
         data-current-tree={showingTree}

@@ -561,7 +561,7 @@ export const Composer: React.FC<ComposerProps> = ({
             <span
               className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-0.5 font-mono ${
                 inlineBashMode === "excluded"
-                  ? "bg-surface text-tx-secondary border-[0.5px] border-bd-strong"
+                  ? "bg-surface text-tx-secondary border border-bd-subtle"
                   : "bg-accent-subtle text-accent"
               }`}
             >
@@ -983,7 +983,7 @@ export const Composer: React.FC<ComposerProps> = ({
                       e.stopPropagation();
                       useAppStore.getState().setSessionSettingsOpen(true);
                     }}
-                    className="inline-flex h-7 min-h-[var(--ui-control-h-sm)] items-center gap-1 rounded-[var(--ui-radius-pill)] border-[0.5px] border-success/30 bg-success-bg/75 px-2 text-[11.5px] font-medium text-success transition-colors hover:bg-success-bg cursor-pointer"
+                    className="inline-flex h-7 min-h-[var(--ui-control-h-sm)] items-center gap-1 rounded-[var(--ui-radius-pill)] border border-success/25 bg-success-bg/75 px-2 text-[11.5px] font-medium text-success transition-colors hover:bg-success-bg cursor-pointer"
                   >
                     <ShieldCheck className="w-3.5 h-3.5 shrink-0" strokeWidth={1.6} />
                     <span className="max-w-[110px] truncate">{purgeActiveLabel}</span>

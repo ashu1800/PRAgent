@@ -110,7 +110,7 @@ export const TimelinePanel: React.FC<{ hostApi: TimelinePluginActions }> = ({ ho
             >
               <span>{t(tab === "tasks" ? "tl.tasks" : "tl.reports")}</span>
               {tab === "reports" && reportCount > 0 && (
-                <span className="rounded-[5px] bg-hover px-1.5 py-px font-mono text-[10px] leading-tight text-tx-secondary tabular-nums">
+                <span className="rounded-[5px] bg-hover px-1.5 py-px font-mono text-[11px] leading-tight text-tx-secondary tabular-nums">
                   {reportCount}
                 </span>
               )}

@@ -351,7 +351,7 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
                   }}
                   onDragOver={(e) => e.preventDefault()}
                   onDrop={() => handleDrop(idx)}
-                  className={`rounded-xl border-[0.5px] border-bd-strong bg-surface/50 px-3 py-2.5 transition-colors ${
+                  className={`rounded-xl border border-bd-subtle bg-surface/50 px-3 py-2.5 transition-colors ${
                     dragIdx === idx ? "opacity-60" : ""
                   }`}
                 >
@@ -374,7 +374,7 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
                       onChange={(e) => updateModelAt(idx, { id: e.target.value })}
                       placeholder={t("models.modelIdInputPlaceholder")}
                       title={t("models.colModelId")}
-                      className="w-full min-w-0 rounded-lg border-[0.5px] border-bd-strong bg-canvas px-2.5 py-1.5 font-mono text-[12px] text-tx-primary placeholder:text-tx-muted focus:outline-none focus:border-bd-focus"
+                      className="w-full min-w-0 rounded-lg border border-bd-subtle bg-canvas px-2.5 py-1.5 font-mono text-[12px] text-tx-primary placeholder:text-tx-muted focus:outline-none focus:border-bd-focus"
                     />
 
                     <input
@@ -384,7 +384,7 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
                       onChange={(e) => updateModelAt(idx, { name: e.target.value })}
                       placeholder={t("models.displayNameInputPlaceholder")}
                       title={t("models.colDisplayName")}
-                      className="w-full min-w-0 rounded-lg border-[0.5px] border-bd-strong bg-canvas px-2.5 py-1.5 text-[12px] text-tx-primary placeholder:text-tx-muted focus:outline-none focus:border-bd-focus"
+                      className="w-full min-w-0 rounded-lg border border-bd-subtle bg-canvas px-2.5 py-1.5 text-[12px] text-tx-primary placeholder:text-tx-muted focus:outline-none focus:border-bd-focus"
                     />
 
                     <button
@@ -448,7 +448,7 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
                               });
                               updateModelAt(idx, { contextWindow: parsed });
                             }}
-                            className="w-full rounded-lg border-[0.5px] border-bd-strong bg-canvas px-2.5 py-1.5 font-mono text-[12px] text-tx-primary focus:outline-none focus:border-bd-focus"
+                            className="w-full rounded-lg border border-bd-subtle bg-canvas px-2.5 py-1.5 font-mono text-[12px] text-tx-primary focus:outline-none focus:border-bd-focus"
                           />
                         </div>
 
@@ -482,7 +482,7 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
                             });
                             updateModelAt(idx, { maxTokens: parsed });
                           }}
-                          className="w-full rounded-lg border-[0.5px] border-bd-strong bg-canvas px-2.5 py-1.5 font-mono text-[12px] text-tx-primary focus:outline-none focus:border-bd-focus"
+                          className="w-full rounded-lg border border-bd-subtle bg-canvas px-2.5 py-1.5 font-mono text-[12px] text-tx-primary focus:outline-none focus:border-bd-focus"
                         />
                       </div>
                     </div>
@@ -570,7 +570,7 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
                             ] as const
                           ).map(([field, label]) => (
                             <label key={field} className="space-y-0.5">
-                              <span className="block text-[10px] text-tx-muted">{label}</span>
+                              <span className="block text-[11px] text-tx-muted">{label}</span>
                               <input
                                 type="number"
                                 step="any"
@@ -596,7 +596,7 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
                                     nextCost.cacheWrite === 0;
                                   updateModelAt(idx, { cost: allZero ? undefined : nextCost });
                                 }}
-                                className="w-full rounded-lg border-[0.5px] border-bd-strong bg-canvas px-2 py-1 font-mono text-[11.5px] text-tx-primary focus:outline-none focus:border-bd-focus"
+                                className="w-full rounded-lg border border-bd-subtle bg-canvas px-2 py-1 font-mono text-[11.5px] text-tx-primary focus:outline-none focus:border-bd-focus"
                               />
                             </label>
                           ))}
@@ -687,7 +687,7 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
         <button
           type="button"
           onClick={handleAddModel}
-          className="inline-flex items-center gap-1.5 rounded-lg border-[0.5px] border-bd-strong bg-surface/60 px-3 py-1.5 text-[12px] text-tx-primary hover:bg-hover transition-colors cursor-pointer"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-bd-subtle bg-surface/60 px-3 py-1.5 text-[12px] text-tx-primary hover:bg-hover transition-colors cursor-pointer"
         >
           <Plus className="w-3.5 h-3.5" />
           <span>{t("models.addModelBtn")}</span>

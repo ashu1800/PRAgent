@@ -394,7 +394,7 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
         </Collapse>
 
         <Collapse open={isStreaming}>
-          <div className="mt-1.5 border-t-[0.5px] border-bd-subtle pt-1.5 flex items-center gap-1.5 text-[13px] leading-[22px] text-accent-ink tabular-nums">
+          <div className="mt-1.5 border-t border-bd-divider pt-1.5 flex items-center gap-1.5 text-[13px] leading-[22px] text-accent-ink tabular-nums">
             <PaletteThinkingGlyph palettePreset={palettePreset} className="w-3.5 h-3.5 shrink-0" />
             <span>
               {t("thinking.deepExploring", {

@@ -515,7 +515,7 @@ export const TitleBar: React.FC = () => {
                   </span>
                 </div>
                 {worktree && <p title={sessionCwd} className="truncate px-2.5 py-1 text-[11px] text-tx-secondary">{t("worktree.label")} · {worktree.branch}</p>}
-                <div className="my-1 border-t-[0.5px] border-bd-subtle" />
+                <div className="my-1 border-t border-bd-divider" />
                 <button
                   type="button"
                   role="menuitem"
@@ -539,7 +539,7 @@ export const TitleBar: React.FC = () => {
                   <ChevronRight className="h-3.5 w-3.5 text-tx-tertiary" />
                 </button>
                 {openInOpen && (
-                  <div className="ml-3 space-y-0.5 border-l-[0.5px] border-bd-subtle pl-2">
+                  <div className="ml-3 space-y-0.5 border-l border-bd-divider pl-2">
                     <button
                       type="button"
                       role="menuitem"
@@ -559,7 +559,7 @@ export const TitleBar: React.FC = () => {
                     </button>
                   </div>
                 )}
-                <div className="my-1 border-t-[0.5px] border-bd-subtle" />
+                <div className="my-1 border-t border-bd-divider" />
                 <button
                   type="button"
                   role="menuitem"

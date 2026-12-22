@@ -968,12 +968,12 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
                               )}
                             </div>
                             {source && (
-                              <span className="mt-0.5 shrink-0 rounded-[4px] bg-surface px-1.5 py-0.5 text-[10px] text-tx-muted">
+                              <span className="mt-0.5 shrink-0 rounded-[4px] bg-surface px-1.5 py-0.5 text-[11px] text-tx-muted">
                                 {t("tool.webSearch.sources", { sources: source })}
                               </span>
                             )}
                           </div>
-                          <div className="truncate font-mono text-[10.5px] text-tx-muted">
+                          <div className="truncate font-mono text-[11px] text-tx-muted">
                             {item.url}
                             {item.publishedAt ? ` · ${item.publishedAt}` : ""}
                           </div>

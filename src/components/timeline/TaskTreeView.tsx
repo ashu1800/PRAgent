@@ -225,7 +225,7 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
                     <span className="truncate text-[11.5px] font-medium text-tx-primary">
                       {item.title}
                     </span>
-                    <span className="shrink-0 font-mono text-[10.5px] text-tx-muted tabular-nums">
+                    <span className="shrink-0 font-mono text-[11px] text-tx-muted tabular-nums">
                       {formatProgress(progress, decimals)}%
                     </span>
                   </div>
@@ -241,7 +241,7 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
                     />
                   </div>
 
-                  <div className="relative z-10 pointer-events-none flex flex-wrap items-center gap-1.5 text-[10px]">
+                  <div className="relative z-10 pointer-events-none flex flex-wrap items-center gap-1.5 text-[11px]">
                     <span className={`rounded-full px-1.5 py-px ${STATUS_TAG_CLASS[status]}`}>
                       {t(`tl.status.${status}` as const)}
                     </span>
@@ -299,7 +299,7 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
             </Select>
             {!single && (
               <>
-                <span className="shrink-0 font-mono text-[10.5px] text-tx-muted tabular-nums">
+                <span className="shrink-0 font-mono text-[11px] text-tx-muted tabular-nums">
                   {treeIndex + 1}/{view.trees.length}
                 </span>
                 <Tooltip content={t("tl.nextTree")} wrapperClassName="inline-flex shrink-0">
@@ -516,7 +516,7 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
             <div className="flex items-center justify-between gap-2">
               <span className="font-medium text-tx-primary">{t("tl.progress")}</span>
               <span
-                className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
                   STATUS_TAG_CLASS[overall?.status ?? "pending"]
                 }`}
               >
@@ -544,7 +544,7 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
               </span>
             </TaskActionsBar>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-tx-muted">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-tx-muted">
               <span className="font-mono tabular-nums">
                 {doneCount}/{leaves.length} {t("tl.leafTasks")}
               </span>

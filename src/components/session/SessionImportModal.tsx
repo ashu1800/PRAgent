@@ -228,9 +228,9 @@ export const SessionImportModal: React.FC = () => {
         aria-labelledby="session-import-title"
         data-testid="session-import-modal"
         onClick={(event) => event.stopPropagation()}
-        className="pragent-animate-modal flex h-[82vh] w-full max-w-3xl flex-col overflow-hidden rounded-[var(--ui-radius-dialog)] border-[0.5px] border-bd-strong bg-elevated dsw-shadow-popover"
+        className="pragent-animate-modal flex h-[82vh] w-full max-w-3xl flex-col overflow-hidden rounded-[var(--ui-radius-dialog)] border border-bd-subtle bg-elevated dsw-shadow-popover"
       >
-        <div className="flex items-start justify-between gap-4 border-b-[0.5px] border-bd-divider px-5 py-4">
+        <div className="flex items-start justify-between gap-4 border-b border-bd-divider px-5 py-4">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <ImportIcon className="h-4 w-4 text-accent" aria-hidden="true" />
@@ -249,7 +249,7 @@ export const SessionImportModal: React.FC = () => {
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b-[0.5px] border-bd-divider px-5 py-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-bd-divider px-5 py-2.5">
           <div role="tablist" className="inline-flex rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-canvas p-0.5">
             {SOURCES.map((item) => (
               <button
@@ -267,7 +267,7 @@ export const SessionImportModal: React.FC = () => {
               >
                 {t(item.labelKey)}
                 {scans[item.id]?.sessions.length ? (
-                  <span className="ml-1 font-mono text-[10px] text-tx-muted tabular-nums">
+                  <span className="ml-1 font-mono text-[11px] text-tx-muted tabular-nums">
                     {scans[item.id]?.sessions.length}
                   </span>
                 ) : null}
@@ -309,7 +309,7 @@ export const SessionImportModal: React.FC = () => {
         ) : null}
 
         {report?.root ? (
-          <div className="flex items-center gap-1.5 border-b border-bd-subtle px-5 py-1.5 text-[10.5px] text-tx-muted">
+          <div className="flex items-center gap-1.5 border-b border-bd-subtle px-5 py-1.5 text-[11px] text-tx-muted">
             <Database className="h-3 w-3 shrink-0" aria-hidden="true" />
             <span className="truncate" title={report.root}>
               {t("sessionImport.root", { path: report.root })}
@@ -358,7 +358,7 @@ export const SessionImportModal: React.FC = () => {
               data-testid="session-import-folders"
               className="flex shrink-0 gap-1 overflow-x-auto border-b border-bd-subtle px-2 py-2 sm:w-56 sm:flex-col sm:overflow-x-hidden sm:overflow-y-auto sm:border-b-0 sm:border-r"
             >
-              <div className="hidden px-2 pb-1 text-[10.5px] font-medium text-tx-muted sm:block">
+              <div className="hidden px-2 pb-1 text-[11px] font-medium text-tx-muted sm:block">
                 {t("sessionImport.folders")}
               </div>
               <button
@@ -379,7 +379,7 @@ export const SessionImportModal: React.FC = () => {
                 <span className="min-w-0 flex-1 truncate text-[12px] font-medium">
                   {t("sessionImport.allFolders")}
                 </span>
-                <span className="shrink-0 text-[10px] tabular-nums text-tx-muted">
+                <span className="shrink-0 text-[11px] tabular-nums text-tx-muted">
                   {sessions.length}
                 </span>
               </button>
@@ -407,12 +407,12 @@ export const SessionImportModal: React.FC = () => {
                     <span className="min-w-0 flex-1">
                       <span className="flex items-center justify-between gap-2">
                         <span className="truncate text-[12px] font-medium">{label}</span>
-                        <span className="shrink-0 text-[10px] tabular-nums text-tx-muted">
+                        <span className="shrink-0 text-[11px] tabular-nums text-tx-muted">
                           {group.entries.length}
                         </span>
                       </span>
                       <span
-                        className="mt-0.5 hidden truncate font-mono text-[10px] text-tx-muted sm:block"
+                        className="mt-0.5 hidden truncate font-mono text-[11px] text-tx-muted sm:block"
                         title={group.key || undefined}
                       >
                         {group.key || t("sessionImport.unknownFolder")}
@@ -464,7 +464,7 @@ export const SessionImportModal: React.FC = () => {
             ) : null}
 
             {activeFolder !== ALL_FOLDERS && activeFolder ? (
-              <div className="mb-2 flex items-center gap-1.5 px-1 text-[10.5px] text-tx-muted">
+              <div className="mb-2 flex items-center gap-1.5 px-1 text-[11px] text-tx-muted">
                 <Folder className="h-3 w-3 shrink-0" aria-hidden="true" />
                 <span className="truncate font-mono" title={activeFolder}>
                   {activeFolder}
@@ -550,17 +550,17 @@ export const SessionImportModal: React.FC = () => {
                             {session.title}
                           </span>
                           {session.alreadyImported ? (
-                            <span className="rounded bg-active px-1.5 py-0 text-[10px] text-tx-muted">
+                            <span className="rounded bg-active px-1.5 py-0 text-[11px] text-tx-muted">
                               {t("sessionImport.importedBadge")}
                             </span>
                           ) : null}
                           {session.isChild ? (
-                            <span className="rounded bg-warning-bg px-1.5 py-0 text-[10px] text-warning">
+                            <span className="rounded bg-warning-bg px-1.5 py-0 text-[11px] text-warning">
                               {t("sessionImport.childBadge")}
                             </span>
                           ) : null}
                         </span>
-                        <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] text-tx-muted">
+                        <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-tx-muted">
                           {activeFolder === ALL_FOLDERS && session.cwd ? (
                             <>
                               <span className="truncate font-mono" title={session.cwd}>
@@ -595,7 +595,7 @@ export const SessionImportModal: React.FC = () => {
           </div>
         </div>
 
-        <div className="flex items-center justify-between gap-3 border-t-[0.5px] border-bd-divider px-5 py-3">
+        <div className="flex items-center justify-between gap-3 border-t border-bd-divider px-5 py-3">
           <span className={`text-[11px] ${atSelectionLimit ? "font-medium text-warning" : "text-tx-muted"}`}>
             {t("sessionImport.limitHint")}
           </span>

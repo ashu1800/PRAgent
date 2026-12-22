@@ -406,7 +406,7 @@ export const PluginsSettings: React.FC = () => {
                   : `v${preview.info.version}`}
               </p>
             </div>
-            <span className="rounded-full bg-hover px-2 py-0.5 font-mono text-[10.5px] text-tx-secondary">
+            <span className="rounded-full bg-hover px-2 py-0.5 font-mono text-[11px] text-tx-secondary">
               {t("plugins.apiVersion")} {preview.info.apiVersion}
             </span>
           </div>
@@ -574,7 +574,7 @@ export const PluginsSettings: React.FC = () => {
                         </span>
                       )}
                       {plugin.legacyBuiltinIdConflict && (
-                        <span className="rounded-full bg-warning/15 px-1.5 py-0.5 text-[10.5px] text-warning">
+                        <span className="rounded-full bg-warning/15 px-1.5 py-0.5 text-[11px] text-warning">
                           {t("plugins.legacyIdConflictBadge")}
                         </span>
                       )}

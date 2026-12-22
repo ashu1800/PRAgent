@@ -4,7 +4,7 @@ import type { OpenAiCompat, ProviderConfig } from "@/types/ipc";
 import { useI18n } from "@/lib/i18n";
 import { Select } from "@/components/ui/Select";
 
-const FIELD_CLASS = "block w-full min-w-0 rounded-[10px] border-[0.5px] border-bd-strong bg-canvas px-3 py-2 text-[12px] text-tx-primary placeholder:text-tx-muted focus:outline-none focus:border-bd-focus";
+const FIELD_CLASS = "block w-full min-w-0 rounded-[10px] border border-bd-subtle bg-canvas px-3 py-2 text-[12px] text-tx-primary placeholder:text-tx-muted focus:outline-none focus:border-bd-focus";
 const LABEL_CLASS = "block space-y-1.5 text-[11.5px] font-medium text-tx-secondary";
 
 export interface ProviderAdvancedConfig {
@@ -68,7 +68,7 @@ export function ProviderAdvancedFields({ value, onChange }: {
   };
 
   return (
-    <div className="rounded-xl border-[0.5px] border-bd-subtle bg-surface/40 px-3 py-2.5">
+    <div className="rounded-xl border border-bd-divider bg-surface/40 px-3 py-2.5">
       <button
         type="button"
         aria-expanded={expanded}
@@ -83,7 +83,7 @@ export function ProviderAdvancedFields({ value, onChange }: {
         <section className="space-y-2.5">
           <div>
             <h3 className="text-[11.5px] font-medium text-tx-primary">{t("models.customHeaders")}</h3>
-            <p className="mt-0.5 text-[10.5px] text-tx-muted">{t("models.customHeadersHint")}</p>
+            <p className="mt-0.5 text-[11px] text-tx-muted">{t("models.customHeadersHint")}</p>
           </div>
           <div className="space-y-2">
             {value.headers.map(({ name, value: headerValue }, index) => (
@@ -155,7 +155,7 @@ export function ProviderAdvancedFields({ value, onChange }: {
               <input className={FIELD_CLASS} type="number" min="0" step="1" value={value.retryStatusMaxRetries} onChange={(event) => onChange({ ...value, retryStatusMaxRetries: event.target.value })} />
             </label>
           </div>
-          <p className="text-[10.5px] text-tx-muted">{t("models.retryStatusCodesHint")}</p>
+          <p className="text-[11px] text-tx-muted">{t("models.retryStatusCodesHint")}</p>
           <div className="grid gap-2 sm:grid-cols-2">
             {([
               ["supportsStore", "models.supportsStore"],

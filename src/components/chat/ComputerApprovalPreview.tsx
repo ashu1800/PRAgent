@@ -82,9 +82,9 @@ function TargetPreview({ approval, sessionId, shot, onViewed }: Pick<Props, "app
       <span data-drag-point="end" className={crosshairClass} style={endStyle}>
         <Crosshair aria-hidden className="size-6" strokeWidth={2.5} />
       </span>
-      <span data-drag-badge="1" className="absolute grid size-4 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-accent-ink text-[10px] font-semibold leading-none text-elevated ring-1 ring-white/80"
+      <span data-drag-badge="1" className="absolute grid size-[18px] -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-accent-ink text-[11px] font-semibold leading-none text-elevated ring-1 ring-elevated/90"
         style={badgeStyle(style)}>1</span>
-      <span data-drag-badge="2" className="absolute grid size-4 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-accent-ink text-[10px] font-semibold leading-none text-elevated ring-1 ring-white/80"
+      <span data-drag-badge="2" className="absolute grid size-[18px] -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-accent-ink text-[11px] font-semibold leading-none text-elevated ring-1 ring-elevated/90"
         style={badgeStyle(endStyle)}>2</span>
     </div>
   );

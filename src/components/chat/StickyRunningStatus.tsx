@@ -522,7 +522,7 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = React.mem
           />
         )}
         {isOvertime && (
-          <span className="pragent-live-overtime shrink-0 rounded-full bg-warning-bg px-2 text-[10.5px] font-medium text-warning">
+          <span className="pragent-live-overtime shrink-0 rounded-full bg-warning-bg px-2 text-[11px] font-medium text-warning">
             {t("chat.wait.overtime")}
           </span>
         )}

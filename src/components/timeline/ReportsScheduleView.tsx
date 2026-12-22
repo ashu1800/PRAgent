@@ -292,14 +292,14 @@ export const ReportsScheduleView: React.FC<ReportsScheduleViewProps> = ({
 
   return (
     <section className="flex flex-col space-y-2" aria-label={t("tl.reports")}>
-      <p className="text-[10.5px] text-tx-muted">{t("tl.scrollHint")}</p>
+      <p className="text-[11px] text-tx-muted">{t("tl.scrollHint")}</p>
 
       <div className="relative overflow-hidden rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)]">
         <div className="overflow-x-auto">
           <div style={{ minWidth: 52 + spans.length * 48 }}>
             {/* Column Headers */}
             <div
-              className="grid items-center border-b border-bd-subtle bg-surface/60 px-1 py-1.5 text-[10.5px]"
+              className="grid items-center border-b border-bd-subtle bg-surface/60 px-1 py-1.5 text-[11px]"
               style={{ gridTemplateColumns: columns }}
             >
               <span className="px-1 font-medium text-tx-muted">{t("tl.time")}</span>
@@ -365,7 +365,7 @@ export const ReportsScheduleView: React.FC<ReportsScheduleViewProps> = ({
               className="relative h-[340px] overflow-y-auto pt-6 focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent"
             >
               <div className="relative w-full" style={{ height }}>
-                <div className="sticky top-0 z-10 border-b border-accent/30 bg-elevated px-2 py-0.5 text-[10px] font-medium text-accent">
+                <div className="sticky top-0 z-10 border-b border-accent/30 bg-elevated px-2 py-0.5 text-[11px] font-medium text-accent">
                   {schedule.anchor === null ? t("tl.now") : t("tl.history")} ·{" "}
                   {new Date(anchor).toLocaleString(locale, {
                     month: "short",
@@ -388,7 +388,7 @@ export const ReportsScheduleView: React.FC<ReportsScheduleViewProps> = ({
                     style={{ top: scale.position(tick.getTime()) }}
                     className="pointer-events-none absolute inset-x-0 border-t border-bd-subtle"
                   >
-                    <time className="inline-block w-[50px] bg-canvas/80 px-1 font-mono text-[9.5px] text-tx-muted">
+                    <time className="inline-block w-[50px] bg-canvas/80 px-1 font-mono text-[11px] text-tx-muted">
                       {formatTick(tick.getTime())}
                     </time>
                   </div>
@@ -440,7 +440,7 @@ export const ReportsScheduleView: React.FC<ReportsScheduleViewProps> = ({
                               }`}
                             >
                               {density !== "bar" && (
-                                <div className="flex items-center justify-between gap-1 text-[9.5px] text-tx-muted">
+                                <div className="flex items-center justify-between gap-1 text-[11px] text-tx-muted">
                                   <span className="truncate font-mono">
                                     {new Date(report.end).toLocaleTimeString(locale, {
                                       hour: "2-digit",
@@ -456,7 +456,7 @@ export const ReportsScheduleView: React.FC<ReportsScheduleViewProps> = ({
                               )}
                               <div
                                 className={`${
-                                  density === "bar" ? "truncate text-[10px]" : "line-clamp-2 text-[10.5px] leading-snug"
+                                  density === "bar" ? "truncate text-[11px]" : "line-clamp-2 text-[11px] leading-snug"
                                 } text-tx-primary`}
                               >
                                 {excerpt || (report.source === "no-activity" ? t("tl.noActivity") : "")}

@@ -102,14 +102,14 @@ export const PlanReviewCard: React.FC<PlanReviewCardProps> = ({ variant = "chat"
               onChange={(e) => setFeedback(e.target.value)}
               {...inputHandlers}
               placeholder={t("plan.pane.feedbackPlaceholder")}
-              className="pragent-card-input h-9 min-w-0 basis-full rounded-[var(--ui-radius-pill)] border-[0.5px] border-bd-strong bg-canvas px-3 text-[12.5px] text-tx-primary placeholder:text-tx-muted focus:outline-none focus:border-bd-focus @min-[760px]:basis-0 @min-[760px]:flex-1"
+              className="pragent-card-input h-9 min-w-0 basis-full rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-canvas px-3 text-[12.5px] text-tx-primary placeholder:text-tx-muted focus:outline-none focus:border-bd-focus @min-[760px]:basis-0 @min-[760px]:flex-1"
             />
             <div className="ml-auto flex w-full flex-wrap items-center justify-end gap-2 @min-[760px]:w-auto">
               <button
                 type="button"
                 disabled={submitting}
                 onClick={() => void handleDecision(false)}
-                className="pragent-card-btn-secondary inline-flex h-9 items-center gap-1.5 rounded-[var(--ui-radius-pill)] border-[0.5px] border-bd-strong bg-canvas px-3 text-[12.5px] font-medium text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary disabled:opacity-40 cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+                className="pragent-card-btn-secondary inline-flex h-9 items-center gap-1.5 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-canvas px-3 text-[12.5px] font-medium text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary disabled:opacity-40 cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
                 <span>{t("plan.requestRevisionBtn")}</span>
@@ -139,7 +139,7 @@ export const PlanReviewCard: React.FC<PlanReviewCardProps> = ({ variant = "chat"
   return (
     <div tabIndex={-1} data-task-reminder={taskReminderKey({ kind: "plan", id: review.reviewId })} className="pragent-plan-card my-4 rounded-2xl border border-warning/40 bg-elevated dsw-shadow-popover overflow-hidden">
       {/* Header */}
-      <div className="pragent-plan-head flex items-center justify-between gap-2 border-b-[0.5px] border-bd-subtle bg-warning/8 px-4 py-2.5">
+      <div className="pragent-plan-head flex items-center justify-between gap-2 border-b border-bd-divider bg-warning/8 px-4 py-2.5">
         <div className="flex items-center gap-2 min-w-0">
           <Compass className="pragent-plan-icon w-4 h-4 text-warning shrink-0" />
           <span className="pragent-plan-title text-xs font-semibold text-tx-primary truncate">
@@ -156,12 +156,12 @@ export const PlanReviewCard: React.FC<PlanReviewCardProps> = ({ variant = "chat"
                 window.setTimeout(() => setCopiedPlan(false), 1500);
               });
             }}
-            className="pragent-plan-copy inline-flex items-center gap-1 rounded-full border border-bd-subtle bg-canvas px-2 py-0.5 text-[10.5px] font-medium text-tx-secondary hover:border-bd-strong hover:text-tx-primary transition-colors cursor-pointer"
+            className="pragent-plan-copy inline-flex items-center gap-1 rounded-full border border-bd-subtle bg-canvas px-2 py-0.5 text-[11px] font-medium text-tx-secondary hover:border-bd-strong hover:text-tx-primary transition-colors cursor-pointer"
           >
             {copiedPlan ? <Check className="h-3 w-3 text-success" /> : <Copy className="h-3 w-3" />}
             <span>{t(copiedPlan ? "plan.copiedPlan" : "plan.copyPlan")}</span>
           </button>
-          <span className="pragent-plan-badge rounded-full bg-warning/15 px-2 py-0.5 text-[10px] font-medium text-warning">
+          <span className="pragent-plan-badge rounded-full bg-warning/15 px-2 py-0.5 text-[11px] font-medium text-warning">
             {t("plan.reviewBadge")}
           </span>
         </div>
@@ -173,7 +173,7 @@ export const PlanReviewCard: React.FC<PlanReviewCardProps> = ({ variant = "chat"
       </div>
 
       {/* Feedback & Approval Controls */}
-      <div className="pragent-card-footer border-t-[0.5px] border-bd-subtle bg-sidebar/40 px-4 py-3 space-y-2.5">
+      <div className="pragent-card-footer border-t border-bd-divider bg-sidebar/40 px-4 py-3 space-y-2.5">
         <input
           type="text"
           aria-label={t("plan.feedbackPlaceholder")}
@@ -198,7 +198,7 @@ export const PlanReviewCard: React.FC<PlanReviewCardProps> = ({ variant = "chat"
             }
           }}
           placeholder={t("plan.feedbackPlaceholder")}
-          className="pragent-card-input w-full rounded-xl border-[0.5px] border-bd-strong bg-canvas px-3 py-1.5 text-xs text-tx-primary placeholder:text-tx-muted focus:outline-none focus:border-bd-focus"
+          className="pragent-card-input w-full rounded-xl border border-bd-subtle bg-canvas px-3 py-1.5 text-xs text-tx-primary placeholder:text-tx-muted focus:outline-none focus:border-bd-focus"
         />
 
         {error && (
@@ -208,7 +208,7 @@ export const PlanReviewCard: React.FC<PlanReviewCardProps> = ({ variant = "chat"
         )}
 
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="hidden sm:inline font-mono text-[10.5px] text-tx-muted">
+          <span className="hidden sm:inline font-mono text-[11px] text-tx-muted">
             {t("plan.shortcutApprove")}
           </span>
           <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
@@ -216,7 +216,7 @@ export const PlanReviewCard: React.FC<PlanReviewCardProps> = ({ variant = "chat"
               type="button"
               disabled={submitting}
               onClick={() => handleDecision(false)}
-              className="pragent-card-btn-secondary inline-flex items-center gap-1.5 rounded-xl border-[0.5px] border-bd-strong bg-canvas px-3 py-1.5 text-xs font-medium text-tx-secondary hover:bg-hover hover:text-tx-primary disabled:opacity-40 transition-colors cursor-pointer"
+              className="pragent-card-btn-secondary inline-flex items-center gap-1.5 rounded-xl border border-bd-subtle bg-canvas px-3 py-1.5 text-xs font-medium text-tx-secondary hover:bg-hover hover:text-tx-primary disabled:opacity-40 transition-colors cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               <span>{t("plan.requestRevisionBtn")}</span>

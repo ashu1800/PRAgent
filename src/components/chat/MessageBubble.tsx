@@ -130,7 +130,7 @@ const SubagentNoticeBubble: React.FC<SubagentNoticeBubbleProps> = ({
   const { t } = useI18n();
 
   return (
-    <div className="my-2 rounded-xl border-[0.5px] border-bd-subtle bg-elevated/75 px-3 py-2 text-xs shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
+    <div className="my-2 rounded-xl border border-bd-divider bg-elevated/75 px-3 py-2 text-xs dsw-shadow-card">
       <div className="flex items-center justify-between gap-2">
         <button
           type="button"
@@ -156,7 +156,7 @@ const SubagentNoticeBubble: React.FC<SubagentNoticeBubbleProps> = ({
                   childId
                 )
               }
-              className="rounded-md border border-bd-subtle bg-surface px-2 py-0.5 text-[10px] font-medium text-tx-secondary hover:border-accent/40 hover:text-accent transition-colors cursor-pointer"
+              className="rounded-md border border-bd-subtle bg-surface px-2 py-0.5 text-[11px] font-medium text-tx-secondary hover:border-accent/40 hover:text-accent transition-colors cursor-pointer"
             >
               {t("tool.subagent.inspect")}
             </button>
@@ -164,7 +164,7 @@ const SubagentNoticeBubble: React.FC<SubagentNoticeBubbleProps> = ({
           <button
             type="button"
             onClick={() => setExpanded((v) => !v)}
-            className="text-[10px] text-tx-muted hover:text-tx-secondary cursor-pointer"
+            className="text-[11px] text-tx-muted hover:text-tx-secondary cursor-pointer"
           >
             {expanded ? t("subagent.notice.collapse") : t("subagent.notice.expand")}
           </button>
@@ -437,12 +437,12 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
   if (entry.kind === "bashExecution") {
     const isErr = entry.cancelled || (entry.exitCode !== undefined && entry.exitCode !== 0);
     return (
-      <div className="my-4 rounded-2xl border-[0.5px] border-bd-strong bg-surface overflow-hidden">
-        <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-b-[0.5px] border-bd-subtle bg-sidebar/60">
+      <div className="my-4 rounded-2xl border border-bd-subtle bg-surface overflow-hidden">
+        <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-b border-bd-divider bg-sidebar/60">
           <div className="flex items-center gap-2 min-w-0">
             <Terminal className="w-3.5 h-3.5 text-accent shrink-0" />
             <span
-              className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] font-semibold shrink-0 ${
+              className={`rounded-md px-1.5 py-0.5 font-mono text-[11px] font-semibold shrink-0 ${
                 entry.excludeFromContext
                   ? "bg-hover text-tx-muted"
                   : "bg-accent-subtle text-accent"
@@ -459,10 +459,10 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
           </div>
           <div className="flex items-center gap-2 shrink-0">
             {entry.excludeFromContext && (
-              <span className="text-[10px] text-tx-muted">{t("bash.excludedBadge")}</span>
+              <span className="text-[11px] text-tx-muted">{t("bash.excludedBadge")}</span>
             )}
             <span
-              className={`text-[10px] font-mono px-1.5 py-0.5 rounded-md ${
+              className={`text-[11px] font-mono px-1.5 py-0.5 rounded-md ${
                 isErr ? "bg-danger-bg text-danger" : "bg-success/15 text-success"
               }`}
             >
@@ -503,7 +503,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
           <button
             type="button"
             onClick={() => setSummaryOpen((v) => !v)}
-            className="inline-flex items-center gap-1.5 rounded-full border-[0.5px] border-bd-strong bg-surface px-3 py-1 text-[11px] text-tx-secondary hover:bg-hover transition-colors"
+            className="inline-flex items-center gap-1.5 rounded-full border border-bd-subtle bg-surface px-3 py-1 text-[11px] text-tx-secondary hover:bg-hover transition-colors"
           >
             {isCompaction ? (
               <Scissors className="w-3 h-3 text-accent" />
@@ -524,7 +524,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
           <div className="h-[0.5px] flex-1 bg-bd-strong" />
         </div>
         {summaryOpen && (
-          <div className="mt-2 rounded-2xl border-[0.5px] border-bd-strong bg-surface p-3.5 text-xs">
+          <div className="mt-2 rounded-2xl border border-bd-subtle bg-surface p-3.5 text-xs">
             <MarkdownRenderer content={entry.summary} />
           </div>
         )}
@@ -630,7 +630,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
       } transition-opacity flex items-center gap-0.5 text-tx-tertiary`}
     >
       {isUserMessage && msgClock && (
-        <span className="mr-1 font-mono text-[10.5px] text-tx-muted tabular-nums select-none">
+        <span className="mr-1 font-mono text-[11px] text-tx-muted tabular-nums select-none">
           {msgClock}
         </span>
       )}
@@ -892,7 +892,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
       return (
         <div className="my-3 flex items-center gap-3">
           <div className="h-[0.5px] flex-1 bg-bd-subtle" />
-          <span className="inline-flex items-center gap-1.5 rounded-full border-[0.5px] border-bd-subtle bg-surface px-3 py-0.5 text-[11px] text-tx-muted tabular-nums">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-bd-divider bg-surface px-3 py-0.5 text-[11px] text-tx-muted tabular-nums">
             {t("goal.continueDivider", {
               round: goalCont.round,
               max: goalCont.max,
@@ -927,7 +927,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
           {files.length > 0 && (
             <div
               className={`flex flex-col gap-1.5 ${
-                prompt ? "border-t-[0.5px] border-bd-subtle pt-2" : ""
+                prompt ? "border-t border-bd-divider pt-2" : ""
               }`}
             >
               <div className="flex flex-wrap gap-1.5">
@@ -940,7 +940,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
                       onClick={() =>
                         setOpenAttachmentKey((prev) => (prev === key ? null : key))
                       }
-                      className="inline-flex items-center gap-1 rounded-lg border-[0.5px] border-bd-strong bg-surface/80 px-2 py-0.5 text-[11px] font-mono text-tx-secondary hover:bg-hover hover:text-tx-primary cursor-pointer"
+                      className="inline-flex items-center gap-1 rounded-lg border border-bd-subtle bg-surface/80 px-2 py-0.5 text-[11px] font-mono text-tx-secondary hover:bg-hover hover:text-tx-primary cursor-pointer"
                     >
                       <Paperclip className="w-3 h-3 text-accent shrink-0" />
                       <span>{af.path}</span>
@@ -950,7 +950,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
                 })}
               </div>
               {activeAttachment && activeAttachment.body && (
-                <pre className="max-h-56 overflow-auto rounded-xl border-[0.5px] border-bd-subtle bg-surface/90 p-2.5 text-[11px] font-mono text-tx-secondary whitespace-pre-wrap break-words">
+                <pre className="max-h-56 overflow-auto rounded-xl border border-bd-divider bg-surface/90 p-2.5 text-[11px] font-mono text-tx-secondary whitespace-pre-wrap break-words">
                   {activeAttachment.body}
                 </pre>
               )}
@@ -972,7 +972,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
     return (
       <div className="group mt-4 mb-1 flex flex-col items-end">
         {label && (
-          <span className="mb-1 inline-flex items-center gap-1 rounded-full bg-accent-subtle px-2 py-0.5 text-[10px] text-accent">
+          <span className="mb-1 inline-flex items-center gap-1 rounded-full bg-accent-subtle px-2 py-0.5 text-[11px] text-accent">
             <Bookmark className="w-2.5 h-2.5" />
             {label}
           </span>
@@ -1205,7 +1205,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
       }`}
     >
       {label && (
-        <span className="pragent-bookmark-pill self-start inline-flex items-center gap-1 rounded-full bg-accent-subtle px-2 py-0.5 text-[10px] text-accent">
+        <span className="pragent-bookmark-pill self-start inline-flex items-center gap-1 rounded-full bg-accent-subtle px-2 py-0.5 text-[11px] text-accent">
           <Bookmark className="w-2.5 h-2.5" />
           {label}
         </span>
@@ -1215,7 +1215,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
       <ErrorBoundary compact>{renderedParts}</ErrorBoundary>
 
       {showAbortedBadge && (
-        <div className="inline-flex items-center gap-1.5 self-start rounded-full border-[0.5px] border-bd-subtle bg-surface/75 px-2.5 py-0.5 text-[11px] leading-4 text-tx-muted select-none">
+        <div className="inline-flex items-center gap-1.5 self-start rounded-full border border-bd-divider bg-surface/75 px-2.5 py-0.5 text-[11px] leading-4 text-tx-muted select-none">
           <span className="h-1.5 w-1.5 shrink-0 rounded-[1px] bg-tx-muted/75" />
           <span>{t("msg.aborted")}</span>
         </div>
@@ -1230,7 +1230,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
             )}
             {turnUsage && <TurnUsageBadge usage={turnUsage} />}
             {msgClock && (
-              <span className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity font-mono text-[10.5px] text-tx-muted tabular-nums select-none">
+              <span className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity font-mono text-[11px] text-tx-muted tabular-nums select-none">
                 {msgClock}
               </span>
             )}
@@ -1327,7 +1327,7 @@ const UserImageGallery: React.FC<{
             onClick={(event) => openSharedImage(event.currentTarget, () => onPreview(previewImages, idx))}
             onContextMenu={copyImageOnContextMenu}
             aria-label={previewLabel}
-            className="group/img relative block w-fit max-w-full overflow-hidden rounded-xl border-[0.5px] border-bd-strong/85 bg-surface/50 shadow-[0_2px_8px_rgba(0,0,0,0.07)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_2px_10px_rgba(0,0,0,0.3)] cursor-zoom-in transition-[border-color,box-shadow] hover:border-accent/60"
+            className="group/img relative block w-fit max-w-full overflow-hidden rounded-xl border border-bd-subtle bg-surface/50 dsw-shadow-card cursor-zoom-in transition-[border-color,box-shadow] hover:border-accent/60"
           >
             <img
               src={toImageDataUrl(im)}
