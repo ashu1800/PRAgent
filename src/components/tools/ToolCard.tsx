@@ -35,6 +35,7 @@ import { useSubagentStore } from "@/stores/useSubagentStore";
 import { BUILTIN_TIMELINE_PLUGIN_ID, pluginApi, TIMELINE_TOOL_TAB_ID } from "@/lib/plugins";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
+import { webSearchSources } from "@/lib/webSearch";
 import { bashCommandTitle, formatCompactToolName, formatToolDuration, pickCompactToolArg } from "@/lib/agentHelpers";
 import { markCollapseBusy, markUserLayoutIntent } from "@/lib/layoutIntent";
 import { AnimatePresence, useIsPresent } from "motion/react";
@@ -319,6 +320,8 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
     ? argumentsObj.question
     : undefined;
   const questionResult = toolName === "ask_user" ? details?.userQuestion : undefined;
+  const webSearch = toolName === "web_search" ? details?.webSearch : undefined;
+  const webSearchEngines = webSearch ? webSearchSources(webSearch.engine, webSearch.engines) : [];
 
   const toolIconKind = resolveToolIconKind(toolName);
 
@@ -916,41 +919,60 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
                   <TaskReceiptCard receipt={details.timeline} onOpenTask={openTimelineTask} />
                 </React.Suspense>
               </div>
-            ) : toolName === "web_search" && details?.webSearch && !isError ? (
+            ) : toolName === "web_search" && webSearch && !isError ? (
               <div className="divide-y-[0.5px] divide-bd-subtle bg-canvas text-[12px]">
                 <div className="flex items-center justify-between gap-2 px-4 py-2 text-[11px] text-tx-muted">
-                  <span>
+                  <span className="min-w-0 break-words">
                     {t("tool.webSearch.meta", {
-                      engine: details.webSearch.engine,
-                      count: details.webSearch.results.length,
+                      engine: webSearch.engine,
+                      count: webSearch.results.length,
                     })}
-                    {details.webSearch.fallbackFrom
-                      ? ` · ${t("settings.webSearchFallbackTag", { from: details.webSearch.fallbackFrom })}`
+                    {webSearchEngines.length > 1
+                      ? ` · ${t("tool.webSearch.sources", { sources: webSearchEngines.join(" + ") })}`
                       : ""}
+                    {webSearch.fallbackFrom
+                      ? ` · ${t("settings.webSearchFallbackTag", { from: webSearch.fallbackFrom })}`
+                      : ""}
+                    {webSearch.cached ? ` · ${t("tool.webSearch.cached")}` : ""}
                   </span>
                 </div>
-                {details.webSearch.results.length === 0 ? (
+                {webSearch.lowRelevanceWarning && (
+                  <div role="alert" className="bg-warning-bg px-4 py-2 text-[11.5px] text-warning">
+                    {t("tool.webSearch.lowRelevanceWarning")}
+                  </div>
+                )}
+                {webSearch.results.length === 0 ? (
                   <div className="px-4 py-3 text-tx-muted">{t("tool.noOutput")}</div>
                 ) : (
                   <div className="divide-y-[0.5px] divide-bd-subtle max-h-[260px] overflow-y-auto">
-                    {details.webSearch.results.map((item, idx) => {
+                    {webSearch.results.map((item, idx) => {
                       const safeUrl = /^https?:\/\//i.test(item.url) ? item.url : null;
+                      const source = webSearchSources(item.sourceEngine, webSearch.ranking?.[idx]?.sources).join(" + ");
                       return (
                         <div key={`${item.url}-${idx}`} className="px-4 py-2.5 space-y-0.5 hover:bg-hover/60">
-                          {safeUrl ? (
-                            <button
-                              type="button"
-                              onClick={() => void openUrl(safeUrl).catch(() => {})}
-                              className="inline-flex max-w-full items-center gap-1.5 text-left text-[12.5px] font-medium text-accent hover:underline cursor-pointer"
-                            >
-                              <span className="truncate">{item.title}</span>
-                              <ExternalLink className="h-3 w-3 shrink-0" />
-                            </button>
-                          ) : (
-                            <div className="truncate text-[12.5px] font-medium text-tx-primary">
-                              {item.title}
+                          <div className="flex min-w-0 items-start gap-1.5">
+                            <div className="min-w-0 flex-1">
+                              {safeUrl ? (
+                                <button
+                                  type="button"
+                                  onClick={() => void openUrl(safeUrl).catch(() => {})}
+                                  className="inline-flex max-w-full items-center gap-1.5 text-left text-[12.5px] font-medium text-accent hover:underline cursor-pointer"
+                                >
+                                  <span className="truncate">{item.title}</span>
+                                  <ExternalLink className="h-3 w-3 shrink-0" />
+                                </button>
+                              ) : (
+                                <div className="truncate text-[12.5px] font-medium text-tx-primary">
+                                  {item.title}
+                                </div>
+                              )}
                             </div>
-                          )}
+                            {source && (
+                              <span className="mt-0.5 shrink-0 rounded-[4px] bg-surface px-1.5 py-0.5 text-[10px] text-tx-muted">
+                                {t("tool.webSearch.sources", { sources: source })}
+                              </span>
+                            )}
+                          </div>
                           <div className="truncate font-mono text-[10.5px] text-tx-muted">
                             {item.url}
                             {item.publishedAt ? ` · ${item.publishedAt}` : ""}

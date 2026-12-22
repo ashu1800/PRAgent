@@ -139,6 +139,11 @@ html[data-window="tray-menu"] #root {
   font-family: var(--ui-font-sans);
 }
 
+/* 让浅色正文比标题柔和，保留链接和代码自己的墨色。 */
+[data-theme="light"] :is(.prose-dsh, .pragent-md-table td, [data-user-bubble]) {
+  color: color-mix(in srgb, var(--ui-text-primary) 80%, var(--ui-text-secondary));
+}
+
 /* 深色下正文比强调文字柔和一级，不改变语法高亮和链接。 */
 [data-theme="dark"] :is(.prose-dsh, .pragent-md-table td, [data-user-bubble]) {
   color: color-mix(in srgb, var(--ui-text-primary) 72%, var(--ui-text-secondary));
@@ -755,6 +760,16 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
 .pragent-canvas-outline {
   fill: var(--ui-bg-canvas);
 }
+/* 顶部与活动标签共用 SVG 轮廓，阴影只落在面板两侧和底边。 */
+[data-theme="light"] .pragent-main-canvas {
+  box-shadow: 0 3px 8px -4px rgb(var(--ui-shade-rgb) / 18%);
+}
+[data-theme="light"] :is(.pragent-sidebar-surface, .pragent-settings-side) {
+  background-image:
+    radial-gradient(ellipse 140% 38% at 0 24%, rgb(255 255 255 / 44%), transparent),
+    radial-gradient(ellipse 115% 32% at 98% 69%, color-mix(in srgb, var(--pragent-prism-3) 5%, transparent), transparent);
+}
+
 .pragent-main-tab[data-active] {
   z-index: 1;
   background: var(--ui-bg-canvas);
@@ -1299,33 +1314,25 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
   );
 }
 
-[data-palette="aurora"] .pragent-composer-shell {
-  background: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.80) 0%,
-    rgba(255, 255, 255, 0.62) 100%
-  );
-  backdrop-filter: blur(18px) saturate(150%);
-  -webkit-backdrop-filter: blur(18px) saturate(150%);
-  border-color: rgba(68, 92, 160, 0.15);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.96),
-    0 8px 28px rgba(68, 92, 160, 0.10),
-    0 2px 6px rgba(23, 26, 33, 0.04);
+/* 浅色输入框的上缘接近白色，下缘映入本主题的表面色。
+   停靠时保留不透明底色，滚动的文字不会透进输入框。 */
+[data-theme="light"] .pragent-composer-shell {
+  background:
+    radial-gradient(ellipse 52% 140% at 95% 0%, color-mix(in srgb, var(--pragent-prism-3) 5%, transparent), transparent 82%),
+    linear-gradient(178deg, rgb(255 255 255 / 98%) 12%, color-mix(in srgb, var(--ui-bg-surface) 88%, transparent));
+  backdrop-filter: blur(16px) saturate(130%);
+  -webkit-backdrop-filter: blur(16px) saturate(130%);
+  border-color: rgb(var(--ui-shade-rgb) / 22%);
+  box-shadow: inset 0 1px 0 #fff, var(--ui-shadow-composer);
 }
-
-[data-palette="aurora"] .pragent-composer-shell:focus-within {
-  background: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.86) 0%,
-    rgba(255, 255, 255, 0.72) 100%
-  );
-  border-color: color-mix(in srgb, var(--ui-accent) 42%, rgba(255, 255, 255, 0.9));
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.98),
-    0 0 0 1px color-mix(in srgb, var(--ui-accent) 22%, transparent),
-    0 10px 32px rgba(76, 110, 245, 0.13),
-    0 2px 8px rgba(23, 26, 33, 0.05);
+[data-theme="light"] .pragent-composer-shell:focus-within {
+  border-color: color-mix(in srgb, var(--ui-accent) 54%, var(--ui-bg-elevated));
+  box-shadow: inset 0 1px 0 #fff, var(--ui-shadow-composer-focus);
+}
+[data-theme="light"][data-palette="aurora"] .pragent-composer-shell::before {
+  background:
+    radial-gradient(240px 85px at 96% 0%, #ec8c55, #cc64b6ad 38%, #7f77ec63 68%, transparent),
+    radial-gradient(195px 70px at 5% 8%, #42adef80, transparent 80%);
 }
 
 [data-theme="dark"][data-palette="aurora"] .pragent-composer-shell {
@@ -1390,14 +1397,8 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
   --composer-glow-secondary: #f2a5c0;
 }
 
-/* 其余 5 套主题专属半透明磨砂输入框与 1px 签名刃缘高光 */
-[data-palette="claude"] .pragent-composer-shell {
-  background: linear-gradient(180deg, rgba(255, 252, 248, 0.82) 0%, rgba(253, 248, 242, 0.66) 100%);
-  backdrop-filter: blur(16px) saturate(135%);
-  -webkit-backdrop-filter: blur(16px) saturate(135%);
-  border-color: rgba(180, 83, 50, 0.16);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 8px 26px rgba(154, 65, 38, 0.08), 0 2px 6px rgba(22, 22, 22, 0.04);
-}
+/* 将静态高光限制在描边内，不覆盖输入区。 */
+[data-theme="light"][data-palette="aurora"] .pragent-composer-shell::before,
 [data-palette="claude"] .pragent-composer-shell::before,
 [data-palette="deepseek"] .pragent-composer-shell::before,
 [data-palette="forest"] .pragent-composer-shell::before,
@@ -1420,10 +1421,6 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
     radial-gradient(210px 88px at 95% 4%, rgba(217, 119, 87, 0.72) 0%, rgba(232, 179, 111, 0.42) 44%, transparent 100%),
     radial-gradient(150px 70px at 6% 8%, rgba(217, 119, 87, 0.22) 0%, transparent 72%);
 }
-[data-palette="claude"] .pragent-composer-shell:focus-within {
-  border-color: color-mix(in srgb, var(--ui-accent) 44%, rgba(255, 255, 255, 0.85));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.96), 0 0 0 1px color-mix(in srgb, var(--ui-accent) 20%, transparent), 0 10px 30px rgba(180, 83, 50, 0.12);
-}
 [data-theme="dark"][data-palette="claude"] .pragent-composer-shell {
   background: linear-gradient(180deg, rgba(36, 33, 30, 0.78) 0%, rgba(24, 22, 20, 0.86) 100%);
   backdrop-filter: blur(18px) saturate(140%);
@@ -1441,21 +1438,10 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
   box-shadow: inset 0 1px 0 rgba(255, 235, 215, 0.10), 0 14px 38px rgba(0, 0, 0, 0.56);
 }
 
-[data-palette="deepseek"] .pragent-composer-shell {
-  background: linear-gradient(180deg, rgba(251, 252, 255, 0.82) 0%, rgba(241, 245, 255, 0.66) 100%);
-  backdrop-filter: blur(18px) saturate(145%);
-  -webkit-backdrop-filter: blur(18px) saturate(145%);
-  border-color: rgba(77, 107, 254, 0.18);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.94), 0 8px 26px rgba(45, 84, 245, 0.08), 0 2px 6px rgba(13, 18, 30, 0.04);
-}
 [data-palette="deepseek"] .pragent-composer-shell::before {
   background:
     radial-gradient(210px 84px at 96% 4%, rgba(14, 165, 233, 0.78) 0%, rgba(77, 107, 254, 0.44) 45%, transparent 100%),
     radial-gradient(160px 68px at 4% 96%, rgba(45, 212, 191, 0.34) 0%, transparent 74%);
-}
-[data-palette="deepseek"] .pragent-composer-shell:focus-within {
-  border-color: color-mix(in srgb, var(--ui-accent) 48%, rgba(255, 255, 255, 0.9));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.98), 0 0 0 1px color-mix(in srgb, var(--ui-accent) 24%, transparent), 0 10px 30px rgba(77, 107, 254, 0.13);
 }
 [data-theme="dark"][data-palette="deepseek"] .pragent-composer-shell {
   background: linear-gradient(180deg, rgba(22, 27, 38, 0.78) 0%, rgba(14, 18, 26, 0.86) 100%);
@@ -1474,21 +1460,10 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
   box-shadow: inset 0 1px 0 rgba(180, 210, 255, 0.11), 0 14px 38px rgba(0, 0, 0, 0.58);
 }
 
-[data-palette="forest"] .pragent-composer-shell {
-  background: linear-gradient(180deg, rgba(249, 253, 250, 0.82) 0%, rgba(238, 247, 241, 0.66) 100%);
-  backdrop-filter: blur(18px) saturate(140%);
-  -webkit-backdrop-filter: blur(18px) saturate(140%);
-  border-color: rgba(63, 143, 111, 0.18);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.94), 0 8px 26px rgba(36, 104, 76, 0.08), 0 2px 6px rgba(16, 24, 18, 0.04);
-}
 [data-palette="forest"] .pragent-composer-shell::before {
   background:
     radial-gradient(210px 88px at 95% 4%, rgba(122, 184, 78, 0.62) 0%, rgba(63, 143, 111, 0.42) 45%, transparent 100%),
     radial-gradient(160px 70px at 5% 10%, rgba(45, 152, 136, 0.24) 0%, transparent 74%);
-}
-[data-palette="forest"] .pragent-composer-shell:focus-within {
-  border-color: color-mix(in srgb, var(--ui-accent) 46%, rgba(255, 255, 255, 0.88));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.96), 0 0 0 1px color-mix(in srgb, var(--ui-accent) 22%, transparent), 0 10px 30px rgba(45, 132, 98, 0.12);
 }
 [data-theme="dark"][data-palette="forest"] .pragent-composer-shell {
   background: linear-gradient(180deg, rgba(25, 34, 29, 0.78) 0%, rgba(16, 22, 19, 0.86) 100%);
@@ -1507,21 +1482,10 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
   box-shadow: inset 0 1px 0 rgba(190, 242, 214, 0.10), 0 14px 38px rgba(0, 0, 0, 0.56);
 }
 
-[data-palette="dusk"] .pragent-composer-shell {
-  background: linear-gradient(180deg, rgba(251, 249, 255, 0.82) 0%, rgba(242, 238, 252, 0.66) 100%);
-  backdrop-filter: blur(18px) saturate(148%);
-  -webkit-backdrop-filter: blur(18px) saturate(148%);
-  border-color: rgba(138, 106, 230, 0.18);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.94), 0 8px 26px rgba(96, 68, 180, 0.09), 0 2px 6px rgba(20, 16, 36, 0.04);
-}
 [data-palette="dusk"] .pragent-composer-shell::before {
   background:
     radial-gradient(210px 88px at 95% 4%, rgba(192, 92, 188, 0.62) 0%, rgba(138, 106, 230, 0.44) 44%, transparent 100%),
     radial-gradient(160px 72px at 6% 10%, rgba(104, 126, 242, 0.26) 0%, transparent 74%);
-}
-[data-palette="dusk"] .pragent-composer-shell:focus-within {
-  border-color: color-mix(in srgb, var(--ui-accent) 48%, rgba(255, 255, 255, 0.88));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.96), 0 0 0 1px color-mix(in srgb, var(--ui-accent) 24%, transparent), 0 10px 30px rgba(124, 90, 224, 0.14);
 }
 [data-theme="dark"][data-palette="dusk"] .pragent-composer-shell {
   background: linear-gradient(180deg, rgba(31, 28, 43, 0.78) 0%, rgba(20, 18, 29, 0.86) 100%);
@@ -1540,21 +1504,10 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
   box-shadow: inset 0 1px 0 rgba(212, 198, 255, 0.12), 0 14px 40px rgba(8, 6, 18, 0.60);
 }
 
-[data-palette="rose"] .pragent-composer-shell {
-  background: linear-gradient(180deg, rgba(254, 250, 251, 0.82) 0%, rgba(246, 238, 241, 0.66) 100%);
-  backdrop-filter: blur(18px) saturate(142%);
-  -webkit-backdrop-filter: blur(18px) saturate(142%);
-  border-color: rgba(184, 92, 117, 0.18);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.94), 0 8px 26px rgba(154, 66, 92, 0.08), 0 2px 6px rgba(32, 18, 22, 0.04);
-}
 [data-palette="rose"] .pragent-composer-shell::before {
   background:
     radial-gradient(210px 88px at 95% 4%, rgba(226, 162, 124, 0.70) 0%, rgba(206, 102, 134, 0.44) 44%, transparent 100%),
     radial-gradient(160px 70px at 6% 10%, rgba(184, 92, 117, 0.22) 0%, transparent 74%);
-}
-[data-palette="rose"] .pragent-composer-shell:focus-within {
-  border-color: color-mix(in srgb, var(--ui-accent) 44%, rgba(255, 255, 255, 0.88));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.96), 0 0 0 1px color-mix(in srgb, var(--ui-accent) 20%, transparent), 0 10px 30px rgba(184, 92, 117, 0.12);
 }
 [data-theme="dark"][data-palette="rose"] .pragent-composer-shell {
   background: linear-gradient(180deg, rgba(38, 30, 34, 0.78) 0%, rgba(24, 19, 22, 0.86) 100%);
@@ -1590,7 +1543,7 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
 }
 
 .dsw-shadow-card {
-  box-shadow: var(--dsw-shadow-composer);
+  box-shadow: var(--ui-shadow-card);
 }
 
 [data-theme="dark"] .dsw-shadow-card {
@@ -1849,6 +1802,31 @@ button.pragent-hero-card:focus-visible {
   );
 }
 
+/* 经典首页底部的静态图案与主题预览呼应。限定为底部留白，窄窗随宽度缩小。 */
+@media (forced-colors: none) and (min-height: 520px) {
+  [data-theme="light"] .pragent-classic-home .ui-hero-aura::after {
+    content: "";
+    position: absolute;
+    inset: auto 0 0;
+    /* 从画布中线向下为标题和默认输入框留出半个内容区。 */
+    height: min(50% - 8rem, 32vw, 440px);
+    background: var(--home-art, none) center bottom / 100% 100% no-repeat;
+    opacity: 0.72;
+  }
+  [data-theme="light"][data-palette="aurora"] { --home-art: url("./home/aurora.svg?no-inline"); }
+  [data-theme="light"][data-palette="claude"] { --home-art: url("./home/claude.svg?no-inline"); }
+  [data-theme="light"][data-palette="deepseek"] { --home-art: url("./home/deepseek.svg?no-inline"); }
+  [data-theme="light"][data-palette="forest"] { --home-art: url("./home/forest.svg?no-inline"); }
+  [data-theme="light"][data-palette="dusk"] { --home-art: url("./home/dusk.svg?no-inline"); }
+  [data-theme="light"][data-palette="rose"] { --home-art: url("./home/rose.svg?no-inline"); }
+  [data-theme="light"] .pragent-classic-home .ui-hero-aura {
+    background:
+      radial-gradient(ellipse 48% 36% at 0 100%, color-mix(in srgb, var(--pragent-prism-1) 10%, transparent), transparent),
+      radial-gradient(ellipse 54% 39% at 100% 100%, color-mix(in srgb, var(--pragent-prism-3) 10%, transparent), transparent),
+      radial-gradient(ellipse 50% 40% at 50% 40%, rgb(255 255 255 / 66%), transparent);
+  }
+}
+
 [data-theme="dark"] .ui-hero-aura {
   background: radial-gradient(
     ellipse 60% 40% at 50% 10%,
@@ -1886,6 +1864,14 @@ button.pragent-hero-card:focus-visible {
 
 [data-palette="deepseek"] .md-code-block {
   border-color: color-mix(in srgb, var(--ui-accent) 18%, var(--ui-border-subtle));
+}
+
+[data-theme="light"] .md-code-block {
+  border-color: var(--ui-border-subtle);
+  box-shadow: var(--ui-shadow-card-outer);
+}
+[data-theme="light"] .pragent-code-header {
+  box-shadow: inset 0 1px 0 #fff;
 }
 
 .pragent-code-header {
@@ -2009,7 +1995,7 @@ button.pragent-hero-card:focus-visible {
   background: var(--tbl-bg, var(--ui-bg-surface));
   backdrop-filter: var(--tbl-blur, none);
   -webkit-backdrop-filter: var(--tbl-blur, none);
-  box-shadow: var(--tbl-shadow, none);
+  box-shadow: var(--tbl-shadow, var(--ui-shadow-card-outer));
 }
 [data-palette] .pragent-table-shell[data-scroll-left="true"]::before {
   background: linear-gradient(90deg, var(--tbl-fade, var(--ui-bg-canvas)) 0%, transparent 100%);
@@ -2080,7 +2066,6 @@ button.pragent-hero-card:focus-visible {
     linear-gradient(180deg, rgba(255, 255, 255, 0.86) 0%, rgba(255, 255, 255, 0.86) 100%) 0 1px / 100% 1px no-repeat,
     linear-gradient(180deg, rgba(255, 255, 255, 0.80) 0%, rgba(248, 250, 255, 0.68) 100%);
   --tbl-blur: blur(14px) saturate(140%);
-  --tbl-shadow: 0 2px 4px rgba(23, 26, 33, 0.035);
   --tbl-fade: rgba(252, 253, 255, 0.92);
   --tbl-head-bg:
     linear-gradient(
@@ -2208,7 +2193,6 @@ button.pragent-hero-card:focus-visible {
     linear-gradient(90deg, rgba(14, 165, 233, 0.78) 0%, rgba(77, 107, 254, 0.82) 56%, rgba(45, 212, 191, 0.72) 100%) top / 100% 1.5px no-repeat,
     rgba(249, 251, 255, 0.84);
   --tbl-blur: blur(10px) saturate(125%);
-  --tbl-shadow: 0 2px 10px rgba(45, 84, 245, 0.055);
   --tbl-fade: rgba(249, 251, 255, 0.94);
   --tbl-head-bg:
     linear-gradient(180deg, rgba(77, 107, 254, 0.085) 0%, rgba(14, 165, 233, 0.04) 100%);
@@ -2271,7 +2255,6 @@ button.pragent-hero-card:focus-visible {
     linear-gradient(180deg, rgba(255, 255, 255, 0.72) 0%, rgba(255, 255, 255, 0.72) 100%) 0 1px / 100% 1px no-repeat,
     linear-gradient(180deg, rgba(250, 253, 250, 0.84) 0%, rgba(240, 248, 242, 0.74) 100%);
   --tbl-blur: blur(12px) saturate(130%);
-  --tbl-shadow: 0 5px 18px rgba(36, 104, 76, 0.055), 0 1px 2px rgba(16, 24, 18, 0.025);
   --tbl-fade: rgba(247, 252, 248, 0.94);
   --tbl-head-bg:
     linear-gradient(90deg, rgba(45, 152, 136, 0.065) 0%, rgba(63, 143, 111, 0.085) 56%, rgba(122, 184, 78, 0.07) 100%);
@@ -2330,7 +2313,6 @@ button.pragent-hero-card:focus-visible {
     linear-gradient(180deg, rgba(255, 255, 255, 0.80) 0%, rgba(255, 255, 255, 0.80) 100%) 0 1px / 100% 1px no-repeat,
     linear-gradient(180deg, rgba(252, 250, 255, 0.82) 0%, rgba(244, 240, 253, 0.72) 100%);
   --tbl-blur: blur(14px) saturate(142%);
-  --tbl-shadow: 0 6px 22px rgba(96, 68, 180, 0.075), 0 1px 3px rgba(20, 16, 36, 0.03);
   --tbl-fade: rgba(250, 247, 255, 0.94);
   --tbl-head-bg:
     linear-gradient(90deg, rgba(104, 126, 242, 0.075) 0%, rgba(138, 106, 230, 0.085) 54%, rgba(192, 92, 188, 0.07) 100%);
@@ -2388,7 +2370,6 @@ button.pragent-hero-card:focus-visible {
     linear-gradient(180deg, rgba(255, 252, 253, 0.86) 0%, rgba(255, 252, 253, 0.86) 100%) 0 1px / 100% 1px no-repeat,
     linear-gradient(180deg, rgba(255, 251, 252, 0.86) 0%, rgba(247, 239, 242, 0.75) 100%);
   --tbl-blur: blur(12px) saturate(135%);
-  --tbl-shadow: 0 6px 20px rgba(154, 66, 92, 0.055), 0 1px 2px rgba(32, 18, 22, 0.025);
   --tbl-fade: rgba(252, 247, 249, 0.94);
   --tbl-head-bg:
     linear-gradient(90deg, rgba(206, 102, 134, 0.07) 0%, rgba(184, 92, 117, 0.055) 54%, rgba(226, 162, 124, 0.075) 100%);
@@ -2464,16 +2445,26 @@ button.pragent-hero-card:focus-visible {
   box-shadow: none;
 }
 
-[data-theme="light"][data-palette="dusk"] [data-user-bubble] {
-  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--ui-accent) 12%, var(--ui-border-subtle));
-}
-
 [data-palette="rose"] [data-user-bubble] {
   box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--ui-accent) 14%, var(--ui-border-subtle));
 }
 
 [data-theme="dark"][data-palette="rose"] [data-user-bubble] {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045), inset 0 0 0 0.5px color-mix(in srgb, var(--ui-accent) 16%, var(--ui-border-subtle));
+}
+
+[data-theme="light"][data-palette] [data-user-bubble] {
+  background: linear-gradient(165deg, rgb(255 255 255 / 30%), transparent 85%) var(--ui-bg-user-bubble);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--ui-accent) 15%, transparent),
+    inset 0 2px 0 rgb(255 255 255 / 50%),
+    0 1px 2px rgb(var(--ui-shade-rgb) / 5%);
+}
+[data-theme="light"][data-palette="deepseek"] [data-user-bubble] {
+  box-shadow:
+    inset 2px 0 color-mix(in srgb, var(--ui-accent) 55%, transparent),
+    inset 0 0 0 1px var(--ui-border-subtle),
+    0 1px 2px rgb(var(--ui-shade-rgb) / 5%);
 }
 
 /* Scrollbar styling matching dsh-claude-style (slim 6px quiet rail) */
@@ -3532,10 +3523,12 @@ html:not([data-palette]) .pragent-effort-motif-aurora {
   --pill-face: color-mix(in srgb, var(--ui-text-primary) 5.5%, var(--ui-bg-composer));
   --pill-sheen: rgb(255 255 255 / 6.5%);
 }
-[data-palette="aurora"] .pragent-composer-pill {
-  --pill-face: rgb(255 255 255 / 74%);
-  --pill-sheen: rgb(255 255 255 / 92%);
+[data-theme="light"] .pragent-composer-pill {
+  --pill-face: color-mix(in srgb, var(--ui-bg-elevated) 82%, var(--ui-bg-surface));
+  --pill-edge: rgb(var(--ui-shade-rgb) / 16%);
+  --pill-sheen: white;
 }
+
 [data-theme="dark"][data-palette="aurora"] .pragent-composer-pill {
   --pill-face: rgb(255 255 255 / 4.5%);
   --pill-sheen: rgb(255 255 255 / 6.5%);
@@ -4547,6 +4540,21 @@ a.pragent-file-chip code.pragent-file-chip > svg {
 ::highlight(dsh-reveal-6) { color: color-mix(in srgb, var(--ui-text-primary) 92%, transparent); }
 ::highlight(dsh-reveal-7) { color: color-mix(in srgb, var(--ui-text-primary) 97%, transparent); }
 
+@property --settings-shade {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 1;
+}
+.pragent-settings-backdrop {
+  background-color: rgb(0 0 0 / calc(40% * var(--settings-shade, 1)));
+}
+[data-theme="light"] .pragent-settings-backdrop {
+  background-color: color-mix(in srgb, var(--ui-text-primary) calc(30% * var(--settings-shade, 1)), transparent);
+}
+[data-theme="light"] .pragent-settings-dialog {
+  box-shadow: var(--ui-shadow-popover), 0 24px 64px -18px rgb(var(--ui-shade-rgb) / 20%);
+}
+
 /* 设置弹窗：字号影响正文，不再挤压导航、控件与关闭按钮。 */
 .pragent-settings-side {
   width: clamp(188px, 21vw, 224px);
@@ -4935,6 +4943,11 @@ a.pragent-file-chip code.pragent-file-chip > svg {
   background: color-mix(in srgb, var(--ui-bg-surface) 58%, var(--ui-bg-canvas));
   box-shadow: inset 0 1px 0 color-mix(in srgb, var(--pragent-prism-3) 6%, transparent);
 }
+[data-theme="light"] .pragent-settings-panel {
+  background: linear-gradient(165deg, var(--ui-bg-card), color-mix(in srgb, var(--ui-bg-card) 70%, var(--ui-bg-surface)));
+  border-color: var(--ui-border-subtle);
+  box-shadow: var(--ui-shadow-card);
+}
 /* 归档列表与设置正文同宽，滚动时保留搜索和批量操作。 */
 .pragent-archive-page > header {
   position: sticky;
@@ -5032,6 +5045,7 @@ a.pragent-file-chip code.pragent-file-chip > svg {
   outline-offset: 3px;
   border-radius: 6px;
 }
+
 .pragent-general .pragent-setting-row { font-size: 13.5px; line-height: 20px; color: var(--ui-text-primary); }
 .pragent-general h3 { font-size: 13.5px; line-height: 20px; font-weight: 600; color: var(--ui-text-primary); }
 .pragent-general .dsw-settings-segmented { min-width: 168px; }
@@ -5202,6 +5216,10 @@ a.pragent-file-chip code.pragent-file-chip > svg {
   cursor: pointer;
   transition: background-color var(--ui-dur-snap), border-color var(--ui-dur-snap);
 }
+:where([data-theme="light"]) .pragent-settings-preset {
+  background: var(--ui-bg-card);
+  box-shadow: var(--ui-shadow-card);
+}
 .pragent-settings-preset:hover { background: var(--ui-bg-surface); border-color: var(--ui-accent); }
 .pragent-settings-preset[aria-pressed="true"] {
   border-color: var(--ui-accent-ink);
@@ -5303,6 +5321,10 @@ input:focus-visible + :is(.pragent-checkbox-box, .pragent-switch-track) {
   font-weight: 500;
 }
 
+[data-theme="light"] .dsw-settings-nav-item[data-active="true"] {
+  box-shadow: inset 2.5px 0 var(--pragent-prism-core), var(--ui-shadow-card);
+}
+
 .dsw-settings-nav-item:focus-visible {
   outline: 2px solid var(--ui-accent);
   outline-offset: -2px;
@@ -5321,6 +5343,11 @@ input:focus-visible + :is(.pragent-checkbox-box, .pragent-switch-track) {
   border-radius: var(--ui-radius);
   border: 0.5px solid var(--ui-border-subtle);
   background: color-mix(in srgb, var(--ui-text-primary) 5%, var(--ui-bg-canvas));
+}
+
+[data-theme="light"] .dsw-settings-segmented {
+  background: var(--ui-chip);
+  box-shadow: inset 0 1px 2px rgb(var(--ui-shade-rgb) / 6%);
 }
 
 [data-theme="dark"] .dsw-settings-segmented {
@@ -5431,6 +5458,10 @@ input:focus-visible + :is(.pragent-checkbox-box, .pragent-switch-track) {
   outline: none;
   transition: border-color var(--ui-dur-snap), background-color var(--ui-dur-snap), box-shadow var(--ui-dur-snap);
 }
+[data-theme="light"] :is(.pragent-input, .pragent-search-field):not(:focus-within) {
+  box-shadow: inset 0 1px 2px rgb(var(--ui-shade-rgb) / 5%);
+}
+
 .pragent-input::placeholder { color: var(--ui-text-secondary); }
 .pragent-input:enabled:hover:not(:focus),
 .pragent-select-trigger:enabled:hover {
@@ -6331,6 +6362,12 @@ button.pragent-hero-card:active {
 [data-palette="forest"] .pragent-turn-receipt,
 [data-palette="rose"] .pragent-turn-receipt {
   box-shadow: inset 0 1px 0 color-mix(in srgb, var(--ui-accent) 14%, transparent);
+}
+
+[data-theme="light"] .pragent-turn-receipt {
+  background: linear-gradient(110deg, color-mix(in srgb, var(--ui-accent) 5%, var(--ui-bg-card)), var(--ui-bg-card) 60%);
+  border-color: var(--ui-border-subtle);
+  box-shadow: var(--ui-shadow-card);
 }
 
 /* Workbench PlanPaneTab identity */
@@ -8278,6 +8315,10 @@ html[data-composer-resizing="true"] *::after {
   font-size: 12px;
   color: var(--ui-text-primary);
 }
+[data-theme="light"] .pragent-wb-bar {
+  background: linear-gradient(var(--ui-bg-canvas), var(--ui-bg-surface));
+}
+
 .pragent-wb-icon {
   display: inline-flex;
   align-items: center;
@@ -8955,6 +8996,10 @@ html[data-composer-resizing="true"] *::after {
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 8%), 0 1px 2px rgb(0 0 0 / 5%);
   transition: border-color var(--ui-dur-snap), background-color var(--ui-dur-snap), box-shadow var(--ui-dur-snap);
 }
+[data-theme="light"] .pragent-new-session {
+  box-shadow: var(--ui-shadow-card);
+}
+
 .pragent-new-session:hover {
   border-color: color-mix(in srgb, var(--pragent-prism-core) 48%, var(--ui-border-strong));
   box-shadow: 0 2px 8px color-mix(in srgb, var(--pragent-prism-core) 14%, transparent);
@@ -9011,6 +9056,10 @@ html[data-composer-resizing="true"] *::after {
   border: 1px solid var(--ui-border-subtle);
 }
 
+[data-theme="light"] .pragent-session-row[data-active="true"] {
+  box-shadow: var(--ui-shadow-card);
+}
+
 .pragent-sidebar-indicator {
   width: 2.5px;
   height: 16px;
@@ -9039,10 +9088,6 @@ html[data-composer-resizing="true"] *::after {
       transparent 34%
     );
   border: 0.5px solid color-mix(in srgb, var(--ui-border-strong) 78%, transparent);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.75),
-    0 2px 6px color-mix(in srgb, var(--ui-text-primary) 6%, transparent),
-    0 1px 1.5px color-mix(in srgb, var(--ui-text-primary) 4%, transparent);
 }
 [data-theme="dark"][data-palette="aurora"] .pragent-session-row[data-active="true"] {
   background-color: color-mix(in srgb, var(--ui-bg-elevated) 92%, var(--ui-bg-canvas));
@@ -9073,9 +9118,8 @@ html[data-composer-resizing="true"] *::after {
 /* 2. Claude 暖陶：温润社论纸卡 + 暖陶书签竖条（无彩虹光晕） */
 [data-palette="claude"] .pragent-session-row[data-active="true"] {
   border-radius: 7px;
-  background: linear-gradient(90deg, rgba(217, 119, 87, 0.085) 0%, #fcfaf7 46%, #fcfaf7 100%);
+  background-image: linear-gradient(90deg, rgba(217, 119, 87, 0.085) 0%, #fcfaf7 46%, #fcfaf7 100%);
   border: 1px solid rgba(110, 72, 52, 0.16);
-  box-shadow: 0 1px 2px rgba(72, 42, 26, 0.045);
 }
 [data-theme="dark"][data-palette="claude"] .pragent-session-row[data-active="true"] {
   background: linear-gradient(90deg, rgba(217, 119, 87, 0.14) 0%, #26221f 48%, #24211e 100%);
@@ -9093,9 +9137,8 @@ html[data-composer-resizing="true"] *::after {
 /* 3. DeepSeek 澄蓝：锐角工程选区 + 直角钴蓝游标 */
 [data-palette="deepseek"] .pragent-session-row[data-active="true"] {
   border-radius: 5px;
-  background: linear-gradient(90deg, rgba(77, 107, 254, 0.10) 0%, rgba(248, 251, 255, 0.94) 60%);
+  background-image: linear-gradient(90deg, rgba(77, 107, 254, 0.10) 0%, rgba(248, 251, 255, 0.94) 60%);
   border: 1px solid rgba(77, 107, 254, 0.24);
-  box-shadow: 0 1px 3px rgba(45, 84, 245, 0.06);
 }
 [data-theme="dark"][data-palette="deepseek"] .pragent-session-row[data-active="true"] {
   background: linear-gradient(90deg, rgba(77, 107, 254, 0.20) 0%, rgba(23, 29, 42, 0.94) 65%);
@@ -9113,9 +9156,8 @@ html[data-composer-resizing="true"] *::after {
 /* 4. 森野苔绿：柔雾薄荷软卡 + 翠绿短叶胶囊 */
 [data-palette="forest"] .pragent-session-row[data-active="true"] {
   border-radius: 12px;
-  background: linear-gradient(90deg, rgba(63, 143, 111, 0.115) 0%, rgba(250, 254, 250, 0.94) 60%);
+  background-image: linear-gradient(90deg, rgba(63, 143, 111, 0.115) 0%, rgba(250, 254, 250, 0.94) 60%);
   border: 1px solid rgba(63, 143, 111, 0.20);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8), 0 2px 6px rgba(36, 104, 76, 0.05);
 }
 [data-theme="dark"][data-palette="forest"] .pragent-session-row[data-active="true"] {
   background: linear-gradient(90deg, rgba(82, 196, 146, 0.16) 0%, rgba(24, 34, 29, 0.92) 64%);
@@ -9133,9 +9175,8 @@ html[data-composer-resizing="true"] *::after {
 /* 5. 暮紫微光：星雾紫罗兰卡片 + 克制紫微光竖线 */
 [data-palette="dusk"] .pragent-session-row[data-active="true"] {
   border-radius: 10px;
-  background: linear-gradient(90deg, rgba(138, 106, 230, 0.12) 0%, rgba(252, 250, 255, 0.94) 62%);
+  background-image: linear-gradient(90deg, rgba(138, 106, 230, 0.12) 0%, rgba(252, 250, 255, 0.94) 62%);
   border: 1px solid rgba(138, 106, 230, 0.22);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.82), 0 2px 8px rgba(96, 68, 180, 0.07);
 }
 [data-theme="dark"][data-palette="dusk"] .pragent-session-row[data-active="true"] {
   background: linear-gradient(90deg, rgba(162, 124, 252, 0.20) 0%, rgba(30, 26, 44, 0.92) 66%);
@@ -9156,9 +9197,8 @@ html[data-composer-resizing="true"] *::after {
 /* 6. 蔷薇绯红：法式烟粉丝缎卡片 + 玫瑰金细签 */
 [data-palette="rose"] .pragent-session-row[data-active="true"] {
   border-radius: 13px;
-  background: linear-gradient(90deg, rgba(206, 102, 134, 0.105) 0%, rgba(255, 251, 252, 0.95) 62%);
+  background-image: linear-gradient(90deg, rgba(206, 102, 134, 0.105) 0%, rgba(255, 251, 252, 0.95) 62%);
   border: 1px solid rgba(184, 92, 117, 0.19);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.88), 0 2px 7px rgba(154, 66, 92, 0.055);
 }
 [data-theme="dark"][data-palette="rose"] .pragent-session-row[data-active="true"] {
   background: linear-gradient(90deg, rgba(224, 118, 152, 0.165) 0%, rgba(39, 30, 35, 0.92) 64%);

@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1200 330" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="silk"><stop stop-color="#bd5177"/><stop offset=".26" stop-color="#e7a271"/><stop offset=".54" stop-color="#c26089"/><stop offset=".8" stop-color="#e78692"/><stop offset="1" stop-color="#b74669"/></linearGradient>
+    <path id="hem" d="M-30 124C174 32 316 387 607 287S1034 291 1230 40"/>
+    <path id="petal" d="M0 0Q14-29 42-17L36-13 43-12Q30 5 0 0" fill="url(#silk)"/>
+  </defs>
+  <g fill="url(#silk)">
+    <path opacity=".13" d="M-30 124C174 32 316 387 607 287S1034 291 1230 40V153C1006 316 870 185 617 309S195 132-30 243Z"/>
+    <path opacity=".12" d="M-30 155C196 61 330 414 601 297S1034 297 1230 78V130C1038 347 888 235 632 332S201 105-30 196Z"/>
+    <path opacity=".10" d="M-30 322C203 299 233 178 570 264S965 376 1230 166V287C896 400 841 360 529 276S108 361-30 416Z"/>
+  </g>
+  <g stroke="url(#silk)" fill="none">
+    <use xlink:href="#hem" opacity=".35"/><use xlink:href="#hem" y="10" opacity=".22"/>
+    <path d="M-30 322C203 299 233 178 570 264S965 376 1230 166" opacity=".46"/>
+    <path d="M-30 203C243 90 335 463 669 303S1034 355 1230 130" opacity=".4"/>
+    <path d="M-30 230C221 117 304 475 692 313S1082 352 1230 160" opacity=".28"/>
+  </g>
+  <g opacity=".36">
+    <use xlink:href="#petal" transform="translate(171 86) rotate(56) scale(.86)"/><use xlink:href="#petal" transform="translate(278 154) rotate(6) scale(.43)"/>
+    <use xlink:href="#petal" transform="translate(820 140) rotate(61) scale(.57)"/><use xlink:href="#petal" transform="translate(988 115) rotate(-8)"/>
+    <use xlink:href="#petal" transform="translate(1071 71) rotate(39) scale(.48)"/>
+  </g>
+</svg>

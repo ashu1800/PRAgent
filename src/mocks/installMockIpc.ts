@@ -1892,8 +1892,15 @@ export function installMockIpc() {
           if (p.apiKey === "bad-key") {
             return { ok: false, latencyMs: 18, resultCount: 0, error: `${eng}: HTTP 401 Unauthorized` };
           }
-          const used = eng === "auto" ? "bing" : eng;
-          return { ok: true, usedEngine: used, latencyMs: 32, resultCount: 3, sampleTitle: "Mock Web Search Result" };
+          const engines = eng === "auto" ? ["bing", "duckduckgo"] : [eng];
+          return {
+            ok: true,
+            usedEngine: engines[0],
+            engines,
+            latencyMs: 32,
+            resultCount: 3,
+            sampleTitle: "Mock Web Search Result",
+          };
         }
         case "system_list_shells":
           return [

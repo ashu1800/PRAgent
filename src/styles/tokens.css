@@ -134,30 +134,32 @@
 [data-theme="light"] {
   color-scheme: light;
 
-  --ui-accent: #b45332;
-  --ui-accent-hover: #a44728;
+  --ui-accent: #ae4a28;
+  --ui-accent-hover: #963c1e;
   --ui-accent-subtle: rgba(217, 119, 87, 0.14);
   --ui-accent-border: rgba(217, 119, 87, 0.28);
   --ui-accent-tint: #f6ded7;
-  --ui-accent-ink: #9a4126;
+  --ui-accent-ink: #923b20;
 
-  --ui-bg-sidebar: #f4f3f1;
-  --ui-bg-canvas: #ffffff;
-  --ui-bg-surface: #f9f8f6;
-  --ui-bg-elevated: #ffffff;
-  --ui-bg-composer: #ffffff;
-  --ui-bg-popover: #ffffff;
-  --ui-bg-selector: #fefefe;
-  --ui-bg-user-bubble: #f4f2f3;
-  --ui-bg-hover: rgba(6, 6, 6, 0.08);
-  --ui-bg-hover-solid: #f4f4f4;
+  /* 浅色调色板共用描边与投影的透明度，色相由各自的暗部决定。 */
+  --ui-shade-rgb: 95 57 30;
+  --ui-bg-sidebar: #f0ebe4;
+  --ui-bg-canvas: #fcfaf6;
+  --ui-bg-surface: #f6f2eb;
+  --ui-bg-elevated: #fffefa;
+  --ui-bg-composer: var(--ui-bg-elevated);
+  --ui-bg-popover: var(--ui-bg-elevated);
+  --ui-bg-selector: #fdfaf5;
+  --ui-bg-user-bubble: #f5e8dc;
+  --ui-bg-hover: rgb(var(--ui-shade-rgb) / 7%);
+  --ui-bg-hover-solid: #e9e1d7;
   --ui-bg-active: rgba(246, 136, 98, 0.26);
-  --ui-bg-code: #fcfbfa;
-  --ui-bg-card: #ffffff;
-  --ui-border-card: #e9e9e9;
-  --ui-track: #ebeae9;
-  --ui-chip: #f9f9f9;
-  --ui-table-head: #f4f4f4;
+  --ui-bg-code: #f7f3ed;
+  --ui-bg-card: var(--ui-bg-elevated);
+  --ui-border-card: var(--ui-border-subtle);
+  --ui-track: var(--ui-chip);
+  --ui-chip: #f3ede5;
+  --ui-table-head: #f1eae0;
 
   --ui-data-blue: #3b6ecf;
   --ui-data-orange: #ec7a2c;
@@ -165,17 +167,17 @@
   --ui-data-amber: #eda100;
   --ui-data-gray: #898781;
 
-  --ui-text-primary: #161616;
-  --ui-text-secondary: #5c5557;
-  --ui-text-tertiary: #625b5d;
-  --ui-text-muted: #675f61;
+  --ui-text-primary: #29211c;
+  --ui-text-secondary: #584b41;
+  --ui-text-tertiary: #66594f;
+  --ui-text-muted: #706155;
 
-  --ui-border-subtle: #e9e9e9;
-  --ui-border-strong: #dedede;
-  --ui-border-divider: rgba(22, 22, 22, 0.05);
+  --ui-border-subtle: rgb(var(--ui-shade-rgb) / 12%);
+  --ui-border-strong: rgb(var(--ui-shade-rgb) / 19%);
+  --ui-border-divider: rgb(var(--ui-shade-rgb) / 8%);
   --ui-border-l3: #cfcfcf;
 
-  --ui-brand: #b45332;
+  --ui-brand: var(--ui-accent);
   --ui-brand-fg: #ffffff;
   --ui-state-done: #5437b8;
 
@@ -187,7 +189,7 @@
   --ui-danger-bg: rgba(220, 60, 61, 0.12);
 
   --ui-diff-add-bg: rgba(1, 162, 65, 0.11);
-  --ui-diff-add-text: rgb(1, 162, 65);
+  --ui-diff-add-text: #187345;
   --ui-diff-add: var(--ui-diff-add-text);
   --ui-diff-del-bg: rgba(186, 39, 35, 0.11);
   --ui-diff-del-text: rgb(186, 39, 35);
@@ -215,9 +217,23 @@
   --dsh-claude-context-system: #b67800;
   --dsh-claude-context-fixed: #8f8f8f;
 
-  --ui-shadow-composer: 0 2px 8px rgba(20, 20, 19, 0.035), 0 1px 2px rgba(20, 20, 19, 0.02);
-  --ui-shadow-composer-focus: 0 0 0 1px rgba(20, 20, 19, 0.08), 0 4px 14px rgba(20, 20, 19, 0.045);
-  --ui-shadow-popover: 0 8px 28px rgba(20, 20, 19, 0.11), 0 2px 6px rgba(20, 20, 19, 0.05);
+  /* 表格自带彩色顶线，只复用卡片外侧的投影。 */
+  --ui-shadow-card-outer:
+    0 1px 2px rgb(var(--ui-shade-rgb) / 6%),
+    0 5px 12px -5px rgb(var(--ui-shade-rgb) / 12%);
+  --ui-shadow-card: inset 0 1px 0 rgb(255 255 255 / 90%), var(--ui-shadow-card-outer);
+  --ui-shadow-composer:
+    0 1px 2px rgb(var(--ui-shade-rgb) / 7%),
+    0 5px 12px -5px rgb(var(--ui-shade-rgb) / 14%),
+    0 16px 38px -13px rgb(var(--ui-shade-rgb) / 17%);
+  --ui-shadow-composer-focus:
+    0 0 0 3px color-mix(in srgb, var(--ui-accent) 10%, transparent),
+    0 6px 16px -6px rgb(var(--ui-shade-rgb) / 16%),
+    0 18px 40px -12px rgb(var(--ui-shade-rgb) / 20%);
+  --ui-shadow-popover:
+    inset 0 1px 0 #fff,
+    0 2px 5px rgb(var(--ui-shade-rgb) / 8%),
+    0 14px 38px -8px rgb(var(--ui-shade-rgb) / 21%);
   --ui-shadow-sidebar-edge: rgba(22, 22, 22, 0.06);
   --ui-shadow-sidebar-glow: rgba(22, 22, 22, 0.03);
 
@@ -361,36 +377,28 @@
  * Palette: DeepSeek
  * ========================================================= */
 [data-theme="light"][data-palette="deepseek"] {
-  --ui-accent: #4d6bfe;
-  --ui-accent-hover: #3d56e9;
+  --ui-accent: #2e56db;
+  --ui-accent-hover: #2346bd;
   --ui-accent-subtle: rgba(77, 107, 254, 0.14);
   --ui-accent-border: rgba(77, 107, 254, 0.28);
   --ui-accent-tint: #dce4f7;
-  --ui-accent-ink: #3e57e0;
-  --ui-brand: #4d6bfe;
-  --ui-brand-fg: #fbfcff;
-  --ui-bg-sidebar: #f1f4fa;
-  --ui-bg-canvas: #fcfdff;
-  --ui-bg-surface: #f5f7fc;
+  --ui-accent-ink: #2146bf;
+  --ui-shade-rgb: 25 59 124;
+  --ui-bg-sidebar: #e6edf9;
+  --ui-bg-canvas: #f9fbff;
+  --ui-bg-surface: #eff4fc;
   --ui-bg-elevated: #ffffff;
-  --ui-bg-composer: #ffffff;
-  --ui-bg-popover: #ffffff;
-  --ui-bg-selector: #fafbfe;
-  --ui-bg-user-bubble: #ecf0ff;
-  --ui-bg-hover: rgba(4, 4, 6, 0.08);
-  --ui-bg-hover-solid: #f0f1f4;
+  --ui-bg-selector: #f4f8ff;
+  --ui-bg-user-bubble: #e4eeff;
+  --ui-bg-hover-solid: #dce6f6;
   --ui-bg-active: rgba(95, 124, 255, 0.26);
-  --ui-bg-code: #f6f8ff;
-  --ui-bg-card: #fbfcff;
-  --ui-chip: #f5f6f9;
-  --ui-table-head: #f0f1f4;
-  --ui-text-primary: #131416;
-  --ui-text-secondary: #646871;
-  --ui-text-tertiary: #848892;
-  --ui-text-muted: #a7abb3;
-  --ui-border-subtle: rgba(19, 20, 22, 0.09);
-  --ui-border-strong: rgba(19, 20, 22, 0.16);
-  --ui-border-divider: rgba(19, 20, 22, 0.05);
+  --ui-bg-code: #f0f5fc;
+  --ui-chip: #e7effb;
+  --ui-table-head: #e4edfc;
+  --ui-text-primary: #13223b;
+  --ui-text-secondary: #425571;
+  --ui-text-tertiary: #546580;
+  --ui-text-muted: #576680;
   --dsh-claude-link: #3b56d9;
   --dsh-claude-link-underline: rgba(59, 86, 217, 0.6);
   --dsh-claude-link-hover: #2e41c0;
@@ -399,9 +407,9 @@
   --dsh-claude-logo-ink: #4d6bfe;
   --dsh-claude-shimmer: #131416;
   --ui-diff-add-bg: rgba(5, 150, 105, 0.10);
-  --ui-diff-add-text: #059669;
+  --ui-diff-add-text: #067854;
   --ui-diff-del-bg: rgba(225, 29, 72, 0.10);
-  --ui-diff-del-text: #e11d48;
+  --ui-diff-del-text: #c01940;
   --dsh-claude-context-messages: #4d6bfe;
   --dsh-claude-context-assistant: #6366f1;
   --dsh-claude-context-tool-call: #8b5cf6;
@@ -513,36 +521,28 @@
  * Palette: Aurora Glass (极光磨砂)
  * ========================================================= */
 [data-theme="light"][data-palette="aurora"] {
-  --ui-accent: #3f63e0;
-  --ui-accent-hover: #3354cf;
+  --ui-accent: #365cd7;
+  --ui-accent-hover: #2b49bf;
   --ui-accent-subtle: rgba(76, 110, 245, 0.11);
   --ui-accent-border: rgba(76, 110, 245, 0.24);
   --ui-accent-tint: #e3e9ff;
-  --ui-accent-ink: #2f4ec0;
-  --ui-brand: #3f63e0;
-  --ui-brand-fg: #ffffff;
-  --ui-bg-sidebar: #f5f7fb;
-  --ui-bg-canvas: #ffffff;
-  --ui-bg-surface: #f3f5fa;
+  --ui-accent-ink: #2d49b4;
+  --ui-shade-rgb: 44 65 121;
+  --ui-bg-sidebar: #ebeff8;
+  --ui-bg-canvas: #f8faff;
+  --ui-bg-surface: #f0f3fb;
   --ui-bg-elevated: #ffffff;
-  --ui-bg-composer: #ffffff;
-  --ui-bg-popover: #ffffff;
-  --ui-bg-selector: #fafbfe;
-  --ui-bg-user-bubble: #f4f6fc;
-  --ui-bg-hover: rgba(23, 26, 33, 0.055);
-  --ui-bg-hover-solid: #eef1f7;
+  --ui-bg-selector: #f6f8ff;
+  --ui-bg-user-bubble: #e5edff;
+  --ui-bg-hover-solid: #dee6f6;
   --ui-bg-active: rgba(76, 110, 245, 0.14);
-  --ui-bg-code: #f5f7fc;
-  --ui-bg-card: #fcfdff;
-  --ui-chip: #f2f4f9;
-  --ui-table-head: #f4f6fb;
-  --ui-text-primary: #171a21;
-  --ui-text-secondary: #535b6b;
-  --ui-text-tertiary: #60697b;
-  --ui-text-muted: #646e80;
-  --ui-border-subtle: rgba(23, 26, 33, 0.08);
-  --ui-border-strong: rgba(23, 26, 33, 0.14);
-  --ui-border-divider: rgba(23, 26, 33, 0.055);
+  --ui-bg-code: #f1f5fc;
+  --ui-chip: #e9eef8;
+  --ui-table-head: #e9effb;
+  --ui-text-primary: #192338;
+  --ui-text-secondary: #465370;
+  --ui-text-tertiary: #57647d;
+  --ui-text-muted: #59657f;
   --ui-border-l3: rgba(23, 26, 33, 0.22);
   --dsh-claude-link: #3354cf;
   --dsh-claude-link-underline: rgba(51, 84, 207, 0.45);
@@ -666,36 +666,28 @@
  * Palette: Forest (森林)
  * ========================================================= */
 [data-theme="light"][data-palette="forest"] {
-  --ui-accent: #3f8f6f;
-  --ui-accent-hover: #287c5d;
+  --ui-accent: #267755;
+  --ui-accent-hover: #186444;
   --ui-accent-subtle: rgba(63, 143, 111, 0.14);
   --ui-accent-border: rgba(63, 143, 111, 0.28);
   --ui-accent-tint: #d4eadf;
-  --ui-accent-ink: #2d795c;
-  --ui-brand: #3f8f6f;
-  --ui-brand-fg: #f7fbf7;
-  --ui-bg-sidebar: #edf4ee;
+  --ui-accent-ink: #176345;
+  --ui-shade-rgb: 26 76 52;
+  --ui-bg-sidebar: #e5efe7;
   --ui-bg-canvas: #f7fbf7;
-  --ui-bg-surface: #eff6f0;
-  --ui-bg-elevated: #fdfdfd;
-  --ui-bg-composer: #fdfdfd;
-  --ui-bg-popover: #fdfdfd;
-  --ui-bg-selector: #f6faf6;
-  --ui-bg-user-bubble: #eaefea;
-  --ui-bg-hover: rgba(3, 4, 3, 0.08);
-  --ui-bg-hover-solid: #ecf0ec;
+  --ui-bg-surface: #edf4ee;
+  --ui-bg-elevated: #fdfffc;
+  --ui-bg-selector: #f4faf5;
+  --ui-bg-user-bubble: #e1f0e6;
+  --ui-bg-hover-solid: #d9e7dc;
   --ui-bg-active: rgba(74, 166, 131, 0.26);
-  --ui-bg-code: #f4f9f5;
-  --ui-bg-card: #f7fbf7;
-  --ui-chip: #f1f5f1;
-  --ui-table-head: #ecf0ec;
-  --ui-text-primary: #101310;
-  --ui-text-secondary: #606960;
-  --ui-text-tertiary: #7f897f;
-  --ui-text-muted: #a3aba3;
-  --ui-border-subtle: rgba(16, 19, 16, 0.09);
-  --ui-border-strong: rgba(16, 19, 16, 0.16);
-  --ui-border-divider: rgba(16, 19, 16, 0.05);
+  --ui-bg-code: #f0f6f1;
+  --ui-chip: #e6f0e8;
+  --ui-table-head: #e4efe6;
+  --ui-text-primary: #152a22;
+  --ui-text-secondary: #40594e;
+  --ui-text-tertiary: #52685c;
+  --ui-text-muted: #54695c;
   --dsh-claude-link: #256b50;
   --dsh-claude-link-underline: rgba(37, 107, 80, 0.6);
   --dsh-claude-link-hover: #196348;
@@ -706,7 +698,7 @@
   --ui-diff-add-bg: rgba(22, 122, 68, 0.10);
   --ui-diff-add-text: #167a44;
   --ui-diff-del-bg: rgba(191, 67, 53, 0.11);
-  --ui-diff-del-text: #bf4335;
+  --ui-diff-del-text: #b33b31;
   --dsh-claude-context-messages: #2d795c;
   --dsh-claude-context-assistant: #4e8f78;
   --dsh-claude-context-tool-call: #1f7a8c;
@@ -818,36 +810,28 @@
  * Palette: Dusk (暮色)
  * ========================================================= */
 [data-theme="light"][data-palette="dusk"] {
-  --ui-accent: #8a6ae6;
-  --ui-accent-hover: #7856d1;
+  --ui-accent: #7050ca;
+  --ui-accent-hover: #5d3cb6;
   --ui-accent-subtle: rgba(138, 106, 230, 0.14);
   --ui-accent-border: rgba(138, 106, 230, 0.28);
   --ui-accent-tint: #e4e1f6;
-  --ui-accent-ink: #7657ca;
-  --ui-brand: #8a6ae6;
-  --ui-brand-fg: #faf8ff;
-  --ui-bg-sidebar: #f2eef9;
-  --ui-bg-canvas: #faf8ff;
-  --ui-bg-surface: #f3effa;
-  --ui-bg-elevated: #fdfdfd;
-  --ui-bg-composer: #fdfdfd;
-  --ui-bg-popover: #fdfdfd;
-  --ui-bg-selector: #f9f7fe;
-  --ui-bg-user-bubble: #eeebf4;
-  --ui-bg-hover: rgba(3, 3, 6, 0.08);
-  --ui-bg-hover-solid: #efedf4;
+  --ui-accent-ink: #5e3eb0;
+  --ui-shade-rgb: 70 48 120;
+  --ui-bg-sidebar: #ede9f7;
+  --ui-bg-canvas: #faf9ff;
+  --ui-bg-surface: #f2effa;
+  --ui-bg-elevated: #fffeff;
+  --ui-bg-selector: #f8f6ff;
+  --ui-bg-user-bubble: #ece6fb;
+  --ui-bg-hover-solid: #e4dff2;
   --ui-bg-active: rgba(161, 123, 255, 0.26);
-  --ui-bg-code: #fdfdfd;
-  --ui-bg-card: #faf8ff;
-  --ui-chip: #f4f2f9;
-  --ui-table-head: #efedf4;
-  --ui-text-primary: #121116;
-  --ui-text-secondary: #666370;
-  --ui-text-tertiary: #868391;
-  --ui-text-muted: #a8a6b2;
-  --ui-border-subtle: rgba(18, 17, 22, 0.09);
-  --ui-border-strong: rgba(18, 17, 22, 0.16);
-  --ui-border-divider: rgba(18, 17, 22, 0.05);
+  --ui-bg-code: #f3f1fb;
+  --ui-chip: #ece8f7;
+  --ui-table-head: #ece8fa;
+  --ui-text-primary: #251f3a;
+  --ui-text-secondary: #534969;
+  --ui-text-tertiary: #635a7b;
+  --ui-text-muted: #675e7a;
   --dsh-claude-link: #5b3fc4;
   --dsh-claude-link-underline: rgba(91, 63, 196, 0.6);
   --dsh-claude-link-hover: #6142ad;
@@ -856,9 +840,9 @@
   --dsh-claude-logo-ink: #121116;
   --dsh-claude-shimmer: #121116;
   --ui-diff-add-bg: rgba(30, 130, 104, 0.11);
-  --ui-diff-add-text: #1e8268;
+  --ui-diff-add-text: #1b745c;
   --ui-diff-del-bg: rgba(201, 56, 96, 0.11);
-  --ui-diff-del-text: #c93860;
+  --ui-diff-del-text: #b93058;
   --dsh-claude-context-messages: #7657ca;
   --dsh-claude-context-assistant: #4f6be0;
   --dsh-claude-context-tool-call: #b04c9c;
@@ -970,36 +954,28 @@
  * Palette: Rose (蔷薇)
  * ========================================================= */
 [data-theme="light"][data-palette="rose"] {
-  --ui-accent: #b85c75;
-  --ui-accent-hover: #a24b63;
+  --ui-accent: #ab4265;
+  --ui-accent-hover: #963150;
   --ui-accent-subtle: rgba(184, 92, 117, 0.12);
   --ui-accent-border: rgba(184, 92, 117, 0.24);
   --ui-accent-tint: #f1e3e6;
-  --ui-accent-ink: #9c465e;
-  --ui-brand: #b85c75;
-  --ui-brand-fg: #fcf9fa;
-  --ui-bg-sidebar: #f4eff0;
-  --ui-bg-canvas: #fcfafa;
-  --ui-bg-surface: #f6f1f2;
+  --ui-accent-ink: #942e50;
+  --ui-shade-rgb: 110 49 76;
+  --ui-bg-sidebar: #f4e9ec;
+  --ui-bg-canvas: #fffafb;
+  --ui-bg-surface: #f9f1f3;
   --ui-bg-elevated: #ffffff;
-  --ui-bg-composer: #ffffff;
-  --ui-bg-popover: #ffffff;
-  --ui-bg-selector: #faf6f7;
-  --ui-bg-user-bubble: #f2ecee;
-  --ui-bg-hover: rgba(18, 12, 14, 0.06);
-  --ui-bg-hover-solid: #efe9eb;
+  --ui-bg-selector: #fef7f9;
+  --ui-bg-user-bubble: #f7e4eb;
+  --ui-bg-hover-solid: #eedee4;
   --ui-bg-active: rgba(184, 92, 117, 0.18);
-  --ui-bg-code: #f9f6f7;
-  --ui-bg-card: #ffffff;
-  --ui-chip: #f5eff1;
-  --ui-table-head: #f5f0f2;
-  --ui-text-primary: #1a1517;
-  --ui-text-secondary: #63585b;
-  --ui-text-tertiary: #7e7376;
-  --ui-text-muted: #9e9396;
-  --ui-border-subtle: #e9e2e4;
-  --ui-border-strong: #ddd4d7;
-  --ui-border-divider: rgba(26, 21, 23, 0.05);
+  --ui-bg-code: #faf3f5;
+  --ui-chip: #f4e9ee;
+  --ui-table-head: #f5e8ed;
+  --ui-text-primary: #321e28;
+  --ui-text-secondary: #604652;
+  --ui-text-tertiary: #725965;
+  --ui-text-muted: #765c68;
   --ui-border-l3: #cfc5c8;
   --dsh-claude-link: #a8325a;
   --dsh-claude-link-underline: rgba(168, 50, 90, 0.6);
@@ -1009,9 +985,9 @@
   --dsh-claude-logo-ink: #140c0d;
   --dsh-claude-shimmer: #140c0d;
   --ui-diff-add-bg: rgba(44, 125, 101, 0.11);
-  --ui-diff-add-text: #2c7d65;
+  --ui-diff-add-text: #26745e;
   --ui-diff-del-bg: rgba(194, 61, 53, 0.10);
-  --ui-diff-del-text: #c23d35;
+  --ui-diff-del-text: #bb3832;
   --dsh-claude-context-messages: #d4577c;
   --dsh-claude-context-assistant: #8f4f8e;
   --dsh-claude-context-tool-call: #b33b60;
@@ -1139,11 +1115,6 @@
   --ui-logo-badge-border: #2a3654;
 }
 
-[data-theme="light"][data-palette="deepseek"] {
-  --ui-shadow-composer: 0 1px 2px rgba(13, 18, 30, 0.045), 0 0 0 0.5px rgba(77, 107, 254, 0.08);
-  --ui-shadow-composer-focus: 0 0 0 1px rgba(77, 107, 254, 0.24), 0 4px 12px rgba(13, 18, 30, 0.05);
-}
-
 [data-theme="dark"][data-palette="deepseek"] {
   --ui-shadow-composer: 0 1px 3px rgba(0, 0, 0, 0.36);
   --ui-shadow-composer-focus: 0 0 0 1px rgba(77, 107, 254, 0.35), 0 4px 14px rgba(0, 0, 0, 0.4);
@@ -1165,11 +1136,6 @@
   --ui-logo-badge-bg-start: #1e2438;
   --ui-logo-badge-bg-end: #131724;
   --ui-logo-badge-border: #334066;
-}
-
-[data-theme="light"][data-palette="aurora"] {
-  --ui-shadow-composer: 0 8px 28px rgba(68, 92, 160, 0.08), 0 2px 6px rgba(23, 26, 33, 0.04);
-  --ui-shadow-composer-focus: 0 0 0 1px rgba(76, 110, 245, 0.34), 0 10px 32px rgba(99, 102, 241, 0.13), 0 2px 8px rgba(23, 26, 33, 0.05);
 }
 
 [data-theme="dark"][data-palette="aurora"] {
@@ -1194,11 +1160,6 @@
   --ui-logo-badge-border: #2a4536;
 }
 
-[data-theme="light"][data-palette="forest"] {
-  --ui-shadow-composer: 0 2px 8px rgba(24, 56, 40, 0.035), 0 1px 2px rgba(24, 56, 40, 0.02);
-  --ui-shadow-composer-focus: 0 0 0 1px rgba(63, 143, 111, 0.22), 0 4px 14px rgba(24, 56, 40, 0.05);
-}
-
 [data-theme="dark"][data-palette="forest"] {
   --ui-shadow-composer: 0 2px 10px rgba(0, 0, 0, 0.26);
   --ui-shadow-composer-focus: 0 0 0 1px rgba(63, 143, 111, 0.28), 0 6px 18px rgba(0, 0, 0, 0.32);
@@ -1219,11 +1180,6 @@
   --ui-logo-badge-bg-start: #211a33;
   --ui-logo-badge-bg-end: #141022;
   --ui-logo-badge-border: #3a2e5c;
-}
-
-[data-theme="light"][data-palette="dusk"] {
-  --ui-shadow-composer: 0 2px 8px rgba(48, 34, 92, 0.035), 0 1px 2px rgba(48, 34, 92, 0.02);
-  --ui-shadow-composer-focus: 0 0 0 1px rgba(138, 106, 230, 0.24), 0 4px 14px rgba(48, 34, 92, 0.06);
 }
 
 [data-theme="dark"][data-palette="dusk"] {
@@ -1248,11 +1204,6 @@
   --ui-logo-badge-bg-start: #261c20;
   --ui-logo-badge-bg-end: #181114;
   --ui-logo-badge-border: #432d35;
-}
-
-[data-theme="light"][data-palette="rose"] {
-  --ui-shadow-composer: 0 2px 8px rgba(96, 36, 54, 0.03), 0 1px 2px rgba(96, 36, 54, 0.02);
-  --ui-shadow-composer-focus: 0 0 0 1px rgba(184, 92, 117, 0.2), 0 4px 14px rgba(96, 36, 54, 0.05);
 }
 
 [data-theme="dark"][data-palette="rose"] {

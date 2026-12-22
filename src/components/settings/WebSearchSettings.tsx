@@ -3,6 +3,7 @@ import { CheckCircle2, ChevronDown, Globe, Loader2, Trash2, XCircle } from "luci
 import { useConfigStore } from "@/stores/useConfigStore";
 import { api } from "@/lib/tauri";
 import { useI18n } from "@/lib/i18n";
+import { webSearchSources } from "@/lib/webSearch";
 import { ToggleSwitch } from "@/components/ui/FormControls";
 import { Select } from "@/components/ui/Select";
 import type {
@@ -19,7 +20,7 @@ interface WebSearchSettingsProps {
 }
 
 const API_KEY_ENGINES: ReadonlyArray<{
-  id: Exclude<WebSearchEngine, "auto" | "bing" | "duckduckgo" | "searxng">;
+  id: "tavily" | "bocha" | "brave" | "serper" | "exa";
   label: string;
 }> = [
   { id: "tavily", label: "Tavily AI" },
@@ -108,6 +109,7 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
     statuses.find((s) => s.provider === `websearch:${eng}`);
 
   const activeKeyStatus = statusFor(selectedKeyEngine);
+  const testSources = webSearchSources(testReport?.usedEngine, testReport?.engines);
 
   const patchWebSearch = (
     patch: Partial<NonNullable<PiSettings["webSearch"]>>
@@ -216,12 +218,18 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
 
       <div id={detailsId} hidden={!showDetails}>
         <div className="mt-3.5 space-y-3 border-t border-bd-subtle pt-3">
+          <p className="text-[11px] leading-relaxed text-tx-muted">
+            {t("settings.webSearchDesc")}
+          </p>
           {/* Primary Engine */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="min-w-0">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0 flex-1 basis-52">
               <div className="text-[12.5px] font-medium text-tx-primary">
                 {t("settings.webSearchEngine")}
               </div>
+              <p className="mt-1 text-[11px] leading-relaxed text-tx-muted">
+                {t("settings.webSearchEngineDesc")}
+              </p>
             </div>
             <Select
               ariaLabel={t("settings.webSearchEngine")}
@@ -234,14 +242,38 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
               className="w-64 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-[12px] text-tx-primary outline-none focus:border-accent disabled:opacity-60"
             >
               <option value="auto">{t("settings.webSearchEngine.auto")}</option>
-              <option value="bing">{t("settings.webSearchEngine.bing")}</option>
-              <option value="duckduckgo">{t("settings.webSearchEngine.duckduckgo")}</option>
-              <option value="tavily">{t("settings.webSearchEngine.tavily")}</option>
-              <option value="bocha">{t("settings.webSearchEngine.bocha")}</option>
-              <option value="brave">{t("settings.webSearchEngine.brave")}</option>
-              <option value="serper">{t("settings.webSearchEngine.serper")}</option>
-              <option value="exa">{t("settings.webSearchEngine.exa")}</option>
-              <option value="searxng">{t("settings.webSearchEngine.searxng")}</option>
+              <optgroup label={t("settings.webSearchGroup.web")}>
+                <option value="bing">{t("settings.webSearchEngine.bing")}</option>
+                <option value="duckduckgo">{t("settings.webSearchEngine.duckduckgo")}</option>
+                <option value="yahoo">{t("settings.webSearchEngine.yahoo")}</option>
+                <option value="mojeek">{t("settings.webSearchEngine.mojeek")}</option>
+                <option value="startpage">{t("settings.webSearchEngine.startpage")}</option>
+                <option value="mwmbl">{t("settings.webSearchEngine.mwmbl")}</option>
+              </optgroup>
+              <optgroup label={t("settings.webSearchGroup.chinese")}>
+                <option value="baidu">{t("settings.webSearchEngine.baidu")}</option>
+                <option value="sogou">{t("settings.webSearchEngine.sogou")}</option>
+                <option value="juejin">{t("settings.webSearchEngine.juejin")}</option>
+                <option value="csdn">{t("settings.webSearchEngine.csdn")}</option>
+              </optgroup>
+              <optgroup label={t("settings.webSearchGroup.developer")}>
+                <option value="github">{t("settings.webSearchEngine.github")}</option>
+                <option value="github_issues">{t("settings.webSearchEngine.github_issues")}</option>
+                <option value="stackoverflow">{t("settings.webSearchEngine.stackoverflow")}</option>
+                <option value="crates">{t("settings.webSearchEngine.crates")}</option>
+                <option value="npm">{t("settings.webSearchEngine.npm")}</option>
+                <option value="pypi">{t("settings.webSearchEngine.pypi")}</option>
+              </optgroup>
+              <optgroup label={t("settings.webSearchGroup.api")}>
+                <option value="tavily">{t("settings.webSearchEngine.tavily")}</option>
+                <option value="bocha">{t("settings.webSearchEngine.bocha")}</option>
+                <option value="brave">{t("settings.webSearchEngine.brave")}</option>
+                <option value="serper">{t("settings.webSearchEngine.serper")}</option>
+                <option value="exa">{t("settings.webSearchEngine.exa")}</option>
+              </optgroup>
+              <optgroup label={t("settings.webSearchGroup.selfHosted")}>
+                <option value="searxng">{t("settings.webSearchEngine.searxng")}</option>
+              </optgroup>
             </Select>
           </div>
 
@@ -251,6 +283,9 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
               <div className="text-[12.5px] font-medium text-tx-primary">
                 {t("settings.webSearchFallback")}
               </div>
+              <p className="mt-1 text-[11px] leading-relaxed text-tx-muted">
+                {t("settings.webSearchFallbackDesc")}
+              </p>
             </div>
             <ToggleSwitch
               checked={fallbackEnabled}
@@ -304,7 +339,7 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
                       : "border-bd-subtle bg-composer text-tx-secondary hover:bg-hover"
                   }`}
                 >
-                  <span>SearXNG</span>
+                  <span>SearXNG / RustXNG</span>
                   {(Boolean(ws.searxngUrl?.trim()) || statusFor("searxng")?.configured) && (
                     <span className="h-1.5 w-1.5 rounded-full bg-success" />
                   )}
@@ -324,7 +359,7 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
                     if (next === (ws.searxngUrl || undefined)) return;
                     void patchWebSearch({ searxngUrl: next });
                   }}
-                  placeholder="https://search.example.com"
+                  placeholder="http://127.0.0.1:29483"
                   className="min-w-0 flex-1 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 font-mono text-[12px] text-tx-primary placeholder:text-tx-muted outline-none focus:border-accent"
                 />
               </div>
@@ -421,13 +456,21 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
               {testing && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               <span>{testing ? t("settings.webSearchTesting") : t("settings.webSearchTest")}</span>
             </button>
+
+            <p className="text-[11px] leading-relaxed text-tx-muted sm:col-span-3">
+              {t("settings.webSearchTimeoutHint")}
+            </p>
           </div>
 
           {testReport && (
             <div
               role="status"
               className={`flex items-start gap-2 rounded-[var(--ui-radius-pill)] px-3 py-2 text-[11.5px] ${
-                testReport.ok ? "bg-success-bg text-success" : "bg-danger-bg text-danger"
+                testReport.ok
+                  ? testReport.lowRelevanceWarning
+                    ? "bg-warning-bg text-warning"
+                    : "bg-success-bg text-success"
+                  : "bg-danger-bg text-danger"
               }`}
             >
               {testReport.ok ? (
@@ -443,8 +486,14 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
                       count: testReport.resultCount,
                       ms: testReport.latencyMs,
                     })}
+                    {testSources.length > 1
+                      ? ` · ${t("tool.webSearch.sources", { sources: testSources.join(" + ") })}`
+                      : ""}
                     {testReport.fallbackFrom ? ` (${t("settings.webSearchFallbackTag", { from: testReport.fallbackFrom })})` : ""}
                     {testReport.sampleTitle ? ` — ${testReport.sampleTitle}` : ""}
+                    {testReport.lowRelevanceWarning ? (
+                      <p className="mt-1">{t("tool.webSearch.lowRelevanceWarning")}</p>
+                    ) : null}
                   </span>
                 ) : (
                   <span>{testReport.error || t("settings.webSearchTestFailed")}</span>

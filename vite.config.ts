@@ -65,6 +65,10 @@ export default defineConfig(async () => ({
         // Function form: the object form only captures the listed entry modules and leaves
         // sub-paths (react-dom/client, scheduler, zustand/*) in the app chunk.
         manualChunks(id) {
+          // 首屏同步读取外观偏好和背景参数，WebGL 渲染器与着色器仍按需加载。
+          if (/[/\\]src[/\\]lib[/\\](?:experiencePrefs|motion|motionTokens|backdrop[/\\](?:palettes|playback))\.ts$/.test(id)) {
+            return "appearance";
+          }
           if (!id.includes("node_modules")) return;
           if (/[/\\](?:react|react-dom|scheduler|zustand)[/\\]/.test(id)) return "vendor-react";
           if (id.includes("lucide-react") || id.includes("@lobehub/")) return "vendor-icons";

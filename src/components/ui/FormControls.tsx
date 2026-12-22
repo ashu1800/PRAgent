@@ -52,11 +52,12 @@ export const Checkbox: React.FC<BaseControlProps> = ({
 /**
  * Accessible DSH-styled pill switch backed by a native `role="switch"` input.
  */
-export const ToggleSwitch: React.FC<BaseControlProps> = ({
+export const ToggleSwitch: React.FC<BaseControlProps & { ariaDescribedBy?: string }> = ({
   checked,
   onChange,
   disabled = false,
   ariaLabel,
+  ariaDescribedBy,
   className = "",
 }) => (
   <span
@@ -68,6 +69,7 @@ export const ToggleSwitch: React.FC<BaseControlProps> = ({
       checked={checked}
       disabled={disabled}
       aria-label={ariaLabel}
+      aria-describedby={ariaDescribedBy}
       onChange={(e) => onChange(e.target.checked)}
       className="peer absolute inset-0 z-10 m-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-not-allowed"
     />

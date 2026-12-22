@@ -1,3 +1,11 @@
+mod community;
+mod deep;
+mod developer;
+mod dispatch;
+mod keyless;
+mod rank;
+
+use dispatch::execute_search_chain;
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Mutex, OnceLock};
@@ -76,7 +84,8 @@ impl WebSearchRuntimeConfig {
         let mut keys = HashMap::new();
         let fallback_store = AuthStore::default();
         let store = auth_store.unwrap_or(&fallback_store);
-        for engine in ["tavily", "bocha", "brave", "serper", "exa", "searxng"] {
+        for engine in WebSearchEngine::CONFIGURED {
+            let engine = engine.as_str();
             if let Some((key, _)) = store.resolve_web_search_key(engine) {
                 keys.insert(engine.to_string(), key);
             }
@@ -130,8 +139,6 @@ impl WebSearchRuntimeConfig {
 
     fn is_configured(&self, engine: WebSearchEngine) -> bool {
         match engine {
-            WebSearchEngine::Auto => true,
-            WebSearchEngine::Bing | WebSearchEngine::DuckDuckGo => true,
             WebSearchEngine::Tavily
             | WebSearchEngine::Bocha
             | WebSearchEngine::Brave
@@ -141,6 +148,7 @@ impl WebSearchRuntimeConfig {
                 .searxng_url
                 .as_deref()
                 .is_some_and(|u| !u.trim().is_empty()),
+            _ => true,
         }
     }
 }
@@ -150,6 +158,8 @@ impl WebSearchRuntimeConfig {
 pub struct WebSearchTestReport {
     pub ok: bool,
     pub used_engine: Option<String>,
+    pub engines: Vec<WebSearchEngine>,
+    pub low_relevance_warning: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fallback_from: Option<String>,
     pub latency_ms: u64,
@@ -160,7 +170,7 @@ pub struct WebSearchTestReport {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Recency {
     Day,
     Week,
@@ -185,8 +195,9 @@ impl Recency {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Hash)]
 struct SearchParams {
+    deep: bool,
     query: String,
     engine_override: Option<WebSearchEngine>,
     max_results: usize,
@@ -195,20 +206,44 @@ struct SearchParams {
     exclude_domains: Vec<String>,
 }
 
+const ENGINE_NAMES: &[&str] = &[
+    "auto",
+    "bing",
+    "duckduckgo",
+    "yahoo",
+    "baidu",
+    "sogou",
+    "juejin",
+    "csdn",
+    "mojeek",
+    "startpage",
+    "mwmbl",
+    "github",
+    "github_issues",
+    "stackoverflow",
+    "crates",
+    "npm",
+    "pypi",
+    "tavily",
+    "bocha",
+    "brave",
+    "serper",
+    "exa",
+    "searxng",
+];
+
 fn parse_engine_str(raw: &str) -> Result<WebSearchEngine, String> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "auto" => Ok(WebSearchEngine::Auto),
-        "bing" => Ok(WebSearchEngine::Bing),
-        "duckduckgo" | "ddg" => Ok(WebSearchEngine::DuckDuckGo),
-        "tavily" => Ok(WebSearchEngine::Tavily),
-        "bocha" => Ok(WebSearchEngine::Bocha),
-        "brave" => Ok(WebSearchEngine::Brave),
-        "serper" | "google" => Ok(WebSearchEngine::Serper),
-        "exa" => Ok(WebSearchEngine::Exa),
-        "searxng" => Ok(WebSearchEngine::Searxng),
-        other => Err(format!(
-            "Unsupported search engine `{other}`. Supported: auto, bing, duckduckgo, tavily, bocha, brave, serper, exa, searxng."
-        )),
+    let name = raw.trim().to_ascii_lowercase();
+    match name.as_str() {
+        "ddg" => Ok(WebSearchEngine::DuckDuckGo),
+        "google" => Ok(WebSearchEngine::Serper),
+        "rustxng" => Ok(WebSearchEngine::Searxng),
+        _ => serde_json::from_value(Value::String(name)).map_err(|_| {
+            format!(
+                "Unsupported search engine `{raw}`. Supported: {}.",
+                ENGINE_NAMES.join(", ")
+            )
+        }),
     }
 }
 
@@ -380,117 +415,6 @@ fn build_http_client(
 // Engine Chain & Execution
 // ---------------------------------------------------------------------------
 
-fn engine_candidates(
-    preferred: WebSearchEngine,
-    fallback_enabled: bool,
-    cfg: &WebSearchRuntimeConfig,
-) -> Vec<WebSearchEngine> {
-    const CONFIGURED_ORDER: &[WebSearchEngine] = &[
-        WebSearchEngine::Tavily,
-        WebSearchEngine::Bocha,
-        WebSearchEngine::Brave,
-        WebSearchEngine::Serper,
-        WebSearchEngine::Exa,
-        WebSearchEngine::Searxng,
-    ];
-    const KEYLESS_ORDER: &[WebSearchEngine] = &[WebSearchEngine::Bing, WebSearchEngine::DuckDuckGo];
-
-    let mut chain = Vec::new();
-    if preferred != WebSearchEngine::Auto {
-        chain.push(preferred);
-        if !fallback_enabled {
-            return chain;
-        }
-    }
-    for &eng in CONFIGURED_ORDER {
-        if cfg.is_configured(eng) && !chain.contains(&eng) {
-            chain.push(eng);
-        }
-    }
-    for &eng in KEYLESS_ORDER {
-        if !chain.contains(&eng) {
-            chain.push(eng);
-        }
-    }
-    chain
-}
-
-#[derive(Debug)]
-struct SearchOutcome {
-    used_engine: WebSearchEngine,
-    fallback_from: Option<WebSearchEngine>,
-    results: Vec<SearchResultItem>,
-}
-
-async fn execute_search_chain(
-    params: &SearchParams,
-    cfg: &WebSearchRuntimeConfig,
-    cancel: CancellationToken,
-) -> Result<SearchOutcome, String> {
-    let preferred = params.engine_override.unwrap_or(cfg.engine);
-    let chain = engine_candidates(preferred, cfg.fallback_enabled, cfg);
-    let mut errors: Vec<String> = Vec::new();
-
-    for (idx, &engine) in chain.iter().enumerate() {
-        if cancel.is_cancelled() {
-            return Err("Cancelled.".to_string());
-        }
-        if !cfg.is_configured(engine) {
-            let msg = match engine {
-                WebSearchEngine::Searxng => {
-                    "SearXNG instance URL is not configured in Settings -> Agent -> Web Search."
-                        .to_string()
-                }
-                _ => format!(
-                    "{} API key is not configured in Settings -> Agent -> Web Search.",
-                    engine.as_str()
-                ),
-            };
-            errors.push(format!("{}: {msg}", engine.as_str()));
-            continue;
-        }
-
-        let res = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => return Err("Cancelled.".to_string()),
-            r = run_single_engine(engine, params, cfg) => r,
-        };
-
-        match res {
-            Ok(items) => {
-                let filtered = filter_and_dedupe_results(
-                    items,
-                    &params.include_domains,
-                    &params.exclude_domains,
-                    params.max_results,
-                );
-                if filtered.is_empty() && idx + 1 < chain.len() {
-                    errors.push(format!("{}: returned 0 matching results", engine.as_str()));
-                    continue;
-                }
-                let fallback_from = if preferred != WebSearchEngine::Auto && engine != preferred {
-                    Some(preferred)
-                } else {
-                    None
-                };
-                return Ok(SearchOutcome {
-                    used_engine: engine,
-                    fallback_from,
-                    results: filtered,
-                });
-            }
-            Err(err) => {
-                errors.push(format!("{}: {err}", engine.as_str()));
-            }
-        }
-    }
-
-    Err(format!(
-        "Web search failed across all attempted engines:\n- {}",
-        errors.join("\n- ")
-    ))
-}
-
 pub async fn test_web_search(
     cfg: &WebSearchRuntimeConfig,
     query: Option<&str>,
@@ -498,10 +422,23 @@ pub async fn test_web_search(
 ) -> WebSearchTestReport {
     let started = Instant::now();
     let params = SearchParams {
+        deep: false,
         query: query
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or("Rust programming language")
+            .unwrap_or(match cfg.engine {
+                WebSearchEngine::Baidu
+                | WebSearchEngine::Sogou
+                | WebSearchEngine::Csdn
+                | WebSearchEngine::Juejin => "Rust 编程语言",
+                WebSearchEngine::Github => "rust-lang/rust",
+                WebSearchEngine::GithubIssues => "repo:tokio-rs/tokio panic",
+                WebSearchEngine::Stackoverflow => "rust borrow checker",
+                WebSearchEngine::Pypi => "requests",
+                WebSearchEngine::Crates => "tokio",
+                WebSearchEngine::Npm => "react",
+                _ => "Rust programming language",
+            })
             .to_string(),
         engine_override: None,
         max_results: 3,
@@ -509,18 +446,25 @@ pub async fn test_web_search(
         include_domains: Vec::new(),
         exclude_domains: Vec::new(),
     };
-    match execute_search_chain(&params, cfg, cancel).await {
+    match execute_search_chain(&params, cfg, cancel, true).await {
         Ok(outcome) => WebSearchTestReport {
-            ok: true,
+            ok: !outcome.hits.is_empty(),
+            engines: outcome.engines,
+            low_relevance_warning: rank::weak(&outcome.hits),
             used_engine: Some(outcome.used_engine.as_str().to_string()),
             fallback_from: outcome.fallback_from.map(|e| e.as_str().to_string()),
             latency_ms: started.elapsed().as_millis() as u64,
-            result_count: outcome.results.len(),
-            sample_title: outcome.results.first().map(|r| r.title.clone()),
-            error: None,
+            result_count: outcome.hits.len(),
+            sample_title: outcome.hits.first().map(|r| r.item.title.clone()),
+            error: outcome
+                .hits
+                .is_empty()
+                .then(|| "No matching results.".into()),
         },
         Err(err) => WebSearchTestReport {
             ok: false,
+            engines: vec![],
+            low_relevance_warning: false,
             used_engine: None,
             fallback_from: None,
             latency_ms: started.elapsed().as_millis() as u64,
@@ -529,50 +473,6 @@ pub async fn test_web_search(
             error: Some(err),
         },
     }
-}
-
-fn filter_and_dedupe_results(
-    items: Vec<SearchResultItem>,
-    include_domains: &[String],
-    exclude_domains: &[String],
-    max_results: usize,
-) -> Vec<SearchResultItem> {
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for item in items {
-        let Ok(parsed) = Url::parse(&item.url) else {
-            continue;
-        };
-        if !matches!(parsed.scheme(), "http" | "https") {
-            continue;
-        }
-        let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
-        if host.is_empty() {
-            continue;
-        }
-        if !include_domains.is_empty()
-            && !include_domains
-                .iter()
-                .any(|d| host == *d || host.ends_with(&format!(".{d}")))
-        {
-            continue;
-        }
-        if exclude_domains
-            .iter()
-            .any(|d| host == *d || host.ends_with(&format!(".{d}")))
-        {
-            continue;
-        }
-        let dedupe_key = item.url.trim().trim_end_matches('/').to_ascii_lowercase();
-        if !seen.insert(dedupe_key) {
-            continue;
-        }
-        out.push(item);
-        if out.len() >= max_results {
-            break;
-        }
-    }
-    out
 }
 
 fn effective_query_with_domains(params: &SearchParams) -> String {
@@ -595,57 +495,6 @@ fn effective_query_with_domains(params: &SearchParams) -> String {
     q
 }
 
-fn has_low_fallback_relevance(query: &str, results: &[SearchResultItem]) -> bool {
-    if results.is_empty() {
-        return false;
-    }
-    const STOP: &[&str] = &[
-        "the", "and", "for", "with", "how", "what", "why", "from", "into",
-    ];
-    let mut terms: Vec<String> = Vec::new();
-    let mut cjk_buf = String::new();
-    let flush_cjk = |buf: &mut String, out: &mut Vec<String>| {
-        let chars: Vec<char> = buf.chars().collect();
-        if chars.len() == 1 {
-            out.push(chars[0].to_string());
-        } else if chars.len() >= 2 {
-            for win in chars.windows(2) {
-                out.push(win.iter().collect());
-            }
-        }
-        buf.clear();
-    };
-    let mut word_buf = String::new();
-    let flush_word = |buf: &mut String, out: &mut Vec<String>| {
-        if buf.len() >= 2 && !STOP.contains(&buf.as_str()) {
-            out.push(buf.clone());
-        }
-        buf.clear();
-    };
-    for ch in query.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
-            flush_cjk(&mut cjk_buf, &mut terms);
-            word_buf.push(ch.to_ascii_lowercase());
-        } else if ('\u{4E00}'..='\u{9FFF}').contains(&ch) {
-            flush_word(&mut word_buf, &mut terms);
-            cjk_buf.push(ch);
-        } else {
-            flush_word(&mut word_buf, &mut terms);
-            flush_cjk(&mut cjk_buf, &mut terms);
-        }
-    }
-    flush_word(&mut word_buf, &mut terms);
-    flush_cjk(&mut cjk_buf, &mut terms);
-
-    if terms.is_empty() {
-        return false;
-    }
-    !results.iter().any(|item| {
-        let hay = format!("{} {} {}", item.title, item.snippet, item.url).to_lowercase();
-        terms.iter().any(|t| hay.contains(t.as_str()))
-    })
-}
-
 async fn run_single_engine(
     engine: WebSearchEngine,
     params: &SearchParams,
@@ -656,6 +505,18 @@ async fn run_single_engine(
 
     match engine {
         WebSearchEngine::Auto => Err("auto is a meta engine".into()),
+        WebSearchEngine::Yahoo
+        | WebSearchEngine::Baidu
+        | WebSearchEngine::Sogou
+        | WebSearchEngine::Mojeek
+        | WebSearchEngine::Mwmbl
+        | WebSearchEngine::Startpage => keyless::search(engine, &client, params).await,
+        WebSearchEngine::Github
+        | WebSearchEngine::GithubIssues
+        | WebSearchEngine::Stackoverflow
+        | WebSearchEngine::Crates
+        | WebSearchEngine::Npm
+        | WebSearchEngine::Pypi => developer::search(engine, &client, params).await,
         WebSearchEngine::Tavily => search_tavily(&client, params, cfg).await,
         WebSearchEngine::Bocha => search_bocha(&client, params, cfg).await,
         WebSearchEngine::Brave => search_brave(&client, params, cfg).await,
@@ -663,6 +524,9 @@ async fn run_single_engine(
         WebSearchEngine::Exa => search_exa(&client, params, cfg).await,
         WebSearchEngine::Searxng => search_searxng(&client, params, cfg).await,
         WebSearchEngine::Bing => search_bing(&client, params).await,
+        WebSearchEngine::Juejin | WebSearchEngine::Csdn => {
+            community::search(engine, &client, params).await
+        }
         WebSearchEngine::DuckDuckGo => search_duckduckgo(&client, params).await,
     }
 }
@@ -670,6 +534,16 @@ async fn run_single_engine(
 async fn read_bounded_text(resp: reqwest::Response) -> Result<(StatusCode, String), String> {
     use futures::StreamExt;
     let status = resp.status();
+    let content_type = resp
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let gzip = resp
+        .headers()
+        .get(reqwest::header::CONTENT_ENCODING)
+        .is_some_and(|v| v == "gzip");
     let mut stream = resp.bytes_stream();
     let mut bytes: Vec<u8> = Vec::new();
     while let Some(chunk_res) = stream.next().await {
@@ -684,7 +558,35 @@ async fn read_bounded_text(resp: reqwest::Response) -> Result<(StatusCode, Strin
         }
         bytes.extend_from_slice(&chunk);
     }
-    Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
+    if gzip {
+        use std::io::Read;
+        let mut decoded = Vec::new();
+        flate2::read::GzDecoder::new(&bytes[..])
+            .take(MAX_FETCH_BYTES as u64)
+            .read_to_end(&mut decoded)
+            .map_err(|e| format!("Failed to decode gzip: {e}"))?;
+        bytes = decoded;
+    }
+    let text = decode_search_text(&content_type, &bytes);
+    Ok((status, text))
+}
+
+fn decode_search_text(content_type: &str, bytes: &[u8]) -> String {
+    static CHARSET: OnceLock<Regex> = OnceLock::new();
+    let re = CHARSET.get_or_init(|| Regex::new(r#"(?i)charset\s*=\s*["']?([a-z0-9_-]+)"#).unwrap());
+    let encoding = |s: &str| {
+        re.captures(s)
+            .and_then(|c| encoding_rs::Encoding::for_label(c[1].as_bytes()))
+    };
+    let enc = encoding(content_type)
+        .or_else(|| {
+            if content_type.contains("json") {
+                return None;
+            }
+            encoding(&String::from_utf8_lossy(&bytes[..bytes.len().min(2048)]))
+        })
+        .unwrap_or(encoding_rs::UTF_8);
+    enc.decode(bytes).0.into_owned()
 }
 
 // ---------------------------------------------------------------------------
@@ -1836,17 +1738,27 @@ fn slice_chars(input: &str, offset: usize, max_chars: usize) -> (String, usize, 
     )
 }
 
-async fn execute_fetch(
+async fn load_page(
     raw_url: &str,
-    max_chars: usize,
-    offset: usize,
     raw_html: bool,
     cfg: &WebSearchRuntimeConfig,
     cancel: CancellationToken,
-) -> Result<(String, Value), String> {
+    scope: Option<&SearchParams>,
+) -> Result<CachedPage, String> {
     let initial_url = validate_public_http_url(raw_url)?;
+    let allowed = |url: &Url| {
+        scope.is_none_or(|p| {
+            rank::allows(url.host_str().unwrap_or_default(), p)
+                && url.username().is_empty()
+                && url.password().is_none()
+        })
+    };
+    if !allowed(&initial_url) {
+        return Err("Outside search domain filters".into());
+    }
     let cache_key = format!("{}|raw={raw_html}", initial_url.as_str());
-    let cached = get_cached_page(&cache_key);
+    let cached = get_cached_page(&cache_key)
+        .filter(|page| Url::parse(&page.final_url).is_ok_and(|u| allowed(&u)));
 
     let page = if let Some(hit) = cached {
         hit
@@ -1883,6 +1795,9 @@ async fn execute_fetch(
                     .join(loc)
                     .map_err(|e| format!("Invalid redirect URL `{loc}`: {e}"))?;
                 validate_public_http_url(next.as_str())?;
+                if !allowed(&next) {
+                    return Err("Redirect outside search domain filters".into());
+                }
                 current = next;
                 continue;
             }
@@ -1954,6 +1869,18 @@ async fn execute_fetch(
         fetched_opt.ok_or_else(|| "Too many redirects.".to_string())?
     };
 
+    Ok(page)
+}
+
+async fn execute_fetch(
+    raw_url: &str,
+    max_chars: usize,
+    offset: usize,
+    raw_html: bool,
+    cfg: &WebSearchRuntimeConfig,
+    cancel: CancellationToken,
+) -> Result<(String, Value), String> {
+    let page = load_page(raw_url, raw_html, cfg, cancel, None).await?;
     let (slice, total_chars, next_offset, has_more) = slice_chars(&page.text, offset, max_chars);
     let title_attr = page
         .title
@@ -1998,7 +1925,7 @@ impl AgentTool for WebSearchTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "web_search".to_string(),
-            description: "Search the public web for up-to-date information, documentation, error messages, or external references. Supports multiple engines (auto, bing, duckduckgo, tavily, bocha, brave, serper, exa, searxng). Returns titles, URLs, and snippets; follow up with `web_fetch` to read a specific page in full.".to_string(),
+            description: "Search the public web for up-to-date information, documentation, error messages, or external references. Auto routes by language and developer intent and fuses ranked results. Returns titles, URLs, and snippets; follow up with `web_fetch` to read a specific page in full.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -2008,8 +1935,12 @@ impl AgentTool for WebSearchTool {
                     },
                     "engine": {
                         "type": "string",
-                        "enum": ["auto", "bing", "duckduckgo", "tavily", "bocha", "brave", "serper", "exa", "searxng"],
-                        "description": "Optional engine override for this query. Omit to use the user's configured default (`auto` prioritizes configured API keys and falls back to keyless Bing/DuckDuckGo)."
+                        "enum": ENGINE_NAMES,
+                        "description": "Optional override. Omit for configured default. github searches repositories, github_issues searches issues, pypi expects an exact package name. juejin and csdn are domain-scoped web searches."
+                    },
+                    "deep": {
+                        "type": "boolean",
+                        "description": "Optional deeper search. May query additional sources and read up to three public result pages to improve snippets and rerank locally. Default false."
                     },
                     "max_results": {
                         "type": "integer",
@@ -2081,6 +2012,7 @@ impl AgentTool for WebSearchTool {
             .clone()
             .unwrap_or_else(WebSearchRuntimeConfig::load_default);
         let params = SearchParams {
+            deep: args.get("deep").and_then(Value::as_bool).unwrap_or(false),
             query: query.clone(),
             engine_override,
             max_results,
@@ -2089,30 +2021,42 @@ impl AgentTool for WebSearchTool {
             exclude_domains,
         };
 
-        match execute_search_chain(&params, &cfg, cancel).await {
+        match execute_search_chain(&params, &cfg, cancel, false).await {
             Ok(outcome) => {
                 let engine_name = outcome.used_engine.as_str();
                 let fallback_note = outcome
                     .fallback_from
                     .map(|f| format!(" (fallback from {})", f.as_str()))
                     .unwrap_or_default();
-                let low_relevance_warning = outcome.fallback_from.is_some()
-                    && has_low_fallback_relevance(&query, &outcome.results);
+                let low_relevance_warning = rank::weak(&outcome.hits);
+                let results = outcome.hits.iter().map(|h| &h.item).collect::<Vec<_>>();
+                let sources = outcome
+                    .engines
+                    .iter()
+                    .map(|e| e.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let sources = if sources.is_empty() {
+                    engine_name
+                } else {
+                    &sources
+                };
+                let cache_note = if outcome.cached { " (cached)" } else { "" };
                 let mut lines = vec![format!(
-                    "Search engine: {engine_name}{fallback_note} · {} result(s) for \"{}\"\n",
-                    outcome.results.len(),
+                    "Search engine: {sources}{fallback_note}{cache_note} · {} result(s) for \"{}\"\n",
+                    results.len(),
                     query
                 )];
                 if low_relevance_warning {
                     lines.push(
-                        "[Warning: fallback results showed low keyword match for this query and may be off-topic.]\n"
+                        "[Warning: Low query match. Try a more specific query or another source.]\n"
                             .to_string(),
                     );
                 }
-                if outcome.results.is_empty() {
+                if results.is_empty() {
                     lines.push("No matching results found.".to_string());
                 } else {
-                    for (i, item) in outcome.results.iter().enumerate() {
+                    for (i, item) in results.iter().enumerate() {
                         let date_part = item
                             .published_at
                             .as_deref()
@@ -2137,7 +2081,12 @@ impl AgentTool for WebSearchTool {
                         "engine": engine_name,
                         "fallbackFrom": outcome.fallback_from.map(|f| f.as_str()),
                         "lowRelevanceWarning": low_relevance_warning,
-                        "results": outcome.results,
+                        "engines": outcome.engines,
+                        "attemptedEngines": outcome.attempted,
+                        "cached": outcome.cached,
+                        "deep": params.deep,
+                        "results": results,
+                        "ranking": outcome.hits.iter().map(|h| json!({"sources": h.sources, "score":h.score, "coverage":h.coverage})).collect::<Vec<_>>(),
                     }
                 });
                 Ok(ok_output(lines.join("\n").trim_end().to_string(), details))
@@ -2350,21 +2299,12 @@ mod tests {
     }
 
     #[test]
-    fn engine_candidate_chain_prioritizes_configured_keys_before_keyless() {
-        let mut cfg = WebSearchRuntimeConfig::default();
-        cfg.keys.insert("bocha".to_string(), "sk-test".to_string());
-        let chain = engine_candidates(WebSearchEngine::Auto, true, &cfg);
-        assert_eq!(
-            chain,
-            vec![
-                WebSearchEngine::Bocha,
-                WebSearchEngine::Bing,
-                WebSearchEngine::DuckDuckGo
-            ]
-        );
-
-        let strict = engine_candidates(WebSearchEngine::Tavily, false, &cfg);
-        assert_eq!(strict, vec![WebSearchEngine::Tavily]);
+    fn engine_names_match_settings_and_tool_schema() {
+        for &name in ENGINE_NAMES {
+            let engine = parse_engine_str(name).unwrap();
+            assert_eq!(engine.as_str(), name);
+            assert_eq!(json!(engine), name);
+        }
     }
 
     #[tokio::test]
@@ -2427,12 +2367,40 @@ mod tests {
             details["webSearch"]["results"][0]["title"],
             "Local SearXNG Result"
         );
-        let _ = server.await;
+        server.await.unwrap();
+        assert_eq!(details["webSearch"]["cached"], false);
+        assert_eq!(details["webSearch"]["engines"], json!(["searxng"]));
+        let cached = WebSearchTool
+            .execute(
+                json!({"query":"reqwest docs"}),
+                &ws_ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cached.details.unwrap()["webSearch"]["cached"], true);
+        let probe = test_web_search(
+            ws_ctx.web_search.as_ref().unwrap(),
+            Some("reqwest docs"),
+            CancellationToken::new(),
+        )
+        .await;
+        assert!(!probe.ok);
+        let different = WebSearchTool
+            .execute(
+                json!({"query":"reqwest docs", "exclude_domains":["docs.rs"]}),
+                &ws_ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(different.is_error);
     }
 
     #[test]
     fn domain_query_supports_multiple_include_domains_and_pre_preserves_generics() {
         let params = SearchParams {
+            deep: false,
             query: "axum middleware".to_string(),
             engine_override: None,
             max_results: 5,
@@ -2454,30 +2422,135 @@ mod tests {
     }
 
     #[test]
-    fn low_relevance_fallback_detects_off_topic_results() {
-        let unrelated = vec![SearchResultItem {
-            title: "Hannibal TV Series Review".to_string(),
-            url: "https://imdb.com/title/tt2243973".to_string(),
-            snippet: "Drama thriller details".to_string(),
-            published_at: None,
-            source_engine: None,
-        }];
-        assert!(has_low_fallback_relevance(
-            "axum middleware example",
-            &unrelated
-        ));
+    fn decodes_search_html_using_declared_chinese_encoding() {
+        let (bytes, _, _) = encoding_rs::GBK.encode("中文网页");
+        assert_eq!(
+            decode_search_text("text/html;charset=gbk", &bytes),
+            "中文网页"
+        );
+    }
 
-        let related = vec![SearchResultItem {
-            title: "Middleware in axum::middleware".to_string(),
-            url: "https://docs.rs/axum/latest/axum/middleware/".to_string(),
-            snippet: "Write middleware with Tower".to_string(),
-            published_at: None,
-            source_engine: None,
-        }];
-        assert!(!has_low_fallback_relevance(
-            "axum middleware example",
-            &related
-        ));
+    #[tokio::test]
+    #[ignore = "需要连接公开搜索服务"]
+    async fn live_repository_search() {
+        let ctx = ToolContext {
+            web_search: Some(WebSearchRuntimeConfig::default()),
+            ..Default::default()
+        };
+        let args = json!({
+            "query":"github ddgs searxng open source metasearch result ranking fusion parallel search engines",
+            "include_domains":["github.com"], "max_results":5
+        });
+        let out = WebSearchTool
+            .execute(args, &ctx, CancellationToken::new())
+            .await
+            .unwrap();
+        println!("{:?}", out.content);
+        let results = out.details.as_ref().unwrap()["webSearch"]["results"]
+            .as_array()
+            .unwrap();
+        assert!(results.iter().all(|item| item["url"]
+            .as_str()
+            .is_some_and(|url| url.starts_with("https://github.com/")
+                && url.trim_end_matches('/').split('/').count() >= 5)));
+        assert!(results.iter().any(|item| ["ddgs", "searxng", "metasearch"]
+            .iter()
+            .any(|word| item.to_string().to_lowercase().contains(word))));
+    }
+
+    #[tokio::test]
+    #[ignore = "需要连接公开搜索服务"]
+    async fn live_chinese_and_deep_search() {
+        let ctx = ToolContext {
+            web_search: Some(WebSearchRuntimeConfig::default()),
+            ..Default::default()
+        };
+        for (args, domain) in [
+            (
+                json!({"query":"有没有优秀的WebSearch开源项目", "max_results":4}),
+                "",
+            ),
+            (json!({"query":"Rust 编程语言", "max_results":3}), ""),
+            (
+                json!({"query":"Vue3 响应式原理", "engine":"juejin"}),
+                "juejin.cn",
+            ),
+            (json!({"query":"Rust 所有权", "engine":"csdn"}), "csdn.net"),
+            (
+                json!({"query":"tokio", "engine":"crates", "deep":true,"max_results":1}),
+                "crates.io",
+            ),
+        ] {
+            let out = WebSearchTool
+                .execute(args.clone(), &ctx, CancellationToken::new())
+                .await
+                .unwrap();
+            let details = out.details.unwrap();
+            let hits = details["webSearch"]["results"].as_array().unwrap();
+            println!(
+                "{}: {:?}",
+                args,
+                hits.iter().map(|hit| &hit["title"]).collect::<Vec<_>>()
+            );
+            assert!(!hits.is_empty());
+            if args["query"].as_str().unwrap().contains("WebSearch") {
+                assert!(hits.iter().any(|hit| hit["sourceEngine"] == "github"));
+            }
+            if !domain.is_empty() {
+                for hit in hits {
+                    let url = Url::parse(hit["url"].as_str().unwrap()).unwrap();
+                    let host = url.host_str().unwrap();
+                    assert!(host == domain || host.ends_with(&format!(".{domain}")));
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "需要连接公开搜索服务"]
+    async fn live_keyless_sources() {
+        use futures::{stream, StreamExt};
+        use WebSearchEngine::*;
+        let cases = [
+            (Baidu, "Rust 编程语言"),
+            (Sogou, "Rust 编程语言"),
+            (Yahoo, "tokio rust"),
+            (Mojeek, "tokio rust"),
+            (Startpage, "tokio rust"),
+            (Mwmbl, "rust"),
+            (GithubIssues, "repo:tokio-rs/tokio panic"),
+            (Stackoverflow, "rust borrow checker"),
+            (Npm, "react"),
+            (Crates, "tokio"),
+            (Pypi, "requests"),
+        ];
+        let reports = stream::iter(cases)
+            .map(|(engine, query)| async move {
+                let cfg = WebSearchRuntimeConfig {
+                    engine,
+                    fallback_enabled: false,
+                    timeout_secs: 8,
+                    ..Default::default()
+                };
+                let report = test_web_search(&cfg, Some(query), CancellationToken::new()).await;
+                println!(
+                    "{engine:?} {} ms, {} results, {:?}",
+                    report.latency_ms,
+                    report.result_count,
+                    report.sample_title.or(report.error)
+                );
+                (engine, report.ok)
+            })
+            .buffer_unordered(3)
+            .collect::<Vec<_>>()
+            .await;
+        assert!(reports
+            .iter()
+            .any(|(engine, ok)| matches!(engine, Npm | Crates | Pypi) && *ok));
+        assert!(reports.iter().any(|(engine, ok)| matches!(
+            engine,
+            Baidu | Sogou | Mojeek | Yahoo | Startpage | Mwmbl
+        ) && *ok));
     }
 
     #[test]

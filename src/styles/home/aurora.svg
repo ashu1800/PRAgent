@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1200 330" preserveAspectRatio="none" fill="none">
+  <defs>
+    <linearGradient id="light">
+      <stop stop-color="#348fe2"/><stop offset=".23" stop-color="#16b6cd"/>
+      <stop offset=".46" stop-color="#5270fc"/><stop offset=".68" stop-color="#9762da"/>
+      <stop offset=".85" stop-color="#de73a8"/><stop offset="1" stop-color="#f3945e"/>
+    </linearGradient>
+    <path id="wave" d="M-70 198C120 49 244 114 444 216S815 290 1020 134Q1148 36 1295 71"/>
+    <g id="lines">
+      <use xlink:href="#wave"/><use xlink:href="#wave" transform="translate(0 13) scale(1 .963)"/>
+      <use xlink:href="#wave" transform="translate(0 26) scale(1 .926)"/>
+      <use xlink:href="#wave" transform="translate(0 39) scale(1 .889)"/>
+      <use xlink:href="#wave" transform="translate(0 52) scale(1 .852)"/>
+    </g>
+  </defs>
+  <path fill="url(#light)" opacity=".09" d="M-70 198C120 49 244 114 444 216S815 290 1020 134Q1148 36 1295 71V192C980 164 922 370 557 282S204 148-70 288Z"/>
+  <g stroke="url(#light)" stroke-width="1.6" stroke-linecap="round" stroke-dasharray=".1 7.2">
+    <use xlink:href="#lines" opacity=".41"/><use xlink:href="#lines" transform="translate(0 65) scale(1 .815)" opacity=".34"/>
+    <use xlink:href="#lines" transform="translate(0 118) scale(1 .664)" opacity=".25"/>
+    <use xlink:href="#lines" transform="translate(0 161) scale(1 .541)" opacity=".17"/>
+  </g>
+  <g stroke="url(#light)" opacity=".25">
+    <path d="M-10 258C198 328 381 253 585 171S923 139 1210 286"/>
+    <path d="M-10 266C245 360 394 237 606 173S879 194 1210 286" opacity=".55"/>
+  </g>
+</svg>

@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1200 330" preserveAspectRatio="none" fill="none">
+  <defs>
+    <linearGradient id="sage" x1="0" y1="1" x2="1" y2="0"><stop stop-color="#217860"/><stop offset=".62" stop-color="#3e9b70"/><stop offset="1" stop-color="#97b25e"/></linearGradient>
+    <g id="leaf">
+      <path d="M0 0Q-7-49 59-70Q54-10 0 0" fill="url(#sage)" opacity=".42"/>
+      <path d="M0 0Q30-24 59-70Q54-10 0 0" fill="#257962" opacity=".22"/>
+      <path d="M0 0Q30-24 59-70M20-19l3-22m11 5 13-5" stroke="#effbef"/>
+    </g>
+    <g id="branch">
+      <path d="M-5 0Q134-48 214-197M69-35.3L56-65M96-54L145-53M127-80.4L123-124M155-109.9L192-121M179-140.5V-178" stroke="#337558" stroke-width="1.7" stroke-linecap="round"/>
+      <use xlink:href="#leaf" transform="translate(56 -65) rotate(-67)"/>
+      <use xlink:href="#leaf" transform="translate(145 -53) rotate(63) scale(1.16)"/>
+      <use xlink:href="#leaf" transform="translate(123 -124) rotate(-55) scale(.87)"/>
+      <use xlink:href="#leaf" transform="translate(192 -121) rotate(38) scale(.85)"/>
+      <use xlink:href="#leaf" transform="translate(179 -178) rotate(-54) scale(.62)"/>
+      <use xlink:href="#leaf" transform="translate(210 -190) rotate(5) scale(.84)"/>
+    </g>
+  </defs>
+  <path fill="url(#sage)" opacity=".08" d="M0 147Q112 190 266 278T654 300C857 252 1022 270 1200 82V330H0Z"/>
+  <path fill="url(#sage)" opacity=".08" d="M0 275C268 218 405 355 710 303S995 172 1200 207V330H0Z"/>
+  <use xlink:href="#branch" transform="translate(-65 362) rotate(-12) scale(.9)" opacity=".35"/>
+  <use xlink:href="#branch" transform="translate(-24 351) rotate(21) scale(1.08)" opacity=".46"/>
+  <use xlink:href="#branch" transform="translate(1120 382) scale(-.85 .85) rotate(27)" opacity=".27"/>
+  <use xlink:href="#branch" transform="translate(1270 351) scale(-1.27 1.27) rotate(5)" opacity=".52"/>
+  <g fill="#669a55" opacity=".35"><circle cx="234" cy="178" r="3"/><circle cx="247" cy="165" r="1.6"/><circle cx="318" cy="284" r="2"/><circle cx="865" cy="154" r="2.2"/><circle cx="1136" cy="100" r="3"/></g>
+</svg>

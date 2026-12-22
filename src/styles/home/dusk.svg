@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1200 330" preserveAspectRatio="none" fill="none">
+  <defs>
+    <linearGradient id="sky"><stop stop-color="#576fea"/><stop offset=".52" stop-color="#8464ca"/><stop offset="1" stop-color="#ac59cf"/></linearGradient>
+    <radialGradient id="dust"><stop stop-color="#9670fe" stop-opacity=".24"/><stop offset="1" stop-color="#c39cfc" stop-opacity="0"/></radialGradient>
+    <g id="nova"><circle r="36" fill="url(#dust)"/><path fill="#8863db" d="M0-16Q1 0 13 0Q1 0 0 16Q-1 0-13 0Q-1 0 0-16Z"/><circle r="2" fill="white"/></g>
+    <g id="dots" fill="#7555c9">
+      <circle cx="25" cy="95" r="1.7"/><circle cx="142" cy="173" r="1.7"/><circle cx="59" cy="49" r="1"/><circle cx="32" cy="190" r="1.3"/>
+      <circle cx="265" cy="47" r="1.2"/><circle cx="321" cy="154" r="1.6"/><circle cx="201" cy="210" r="1.2"/><circle cx="395" cy="267" r="1.7"/>
+      <circle cx="100" cy="235" r="1.3"/><circle cx="125" cy="213" r=".8"/><circle cx="192" cy="22" r="1.4"/><circle cx="102" cy="62" r="1"/>
+    </g>
+  </defs>
+  <ellipse cx="910" cy="354" rx="572" ry="322" fill="url(#dust)"/>
+  <g stroke="url(#sky)">
+    <path opacity=".22" d="M-86 42Q442 545 1260 146M-45 246Q550 475 1226 42"/>
+    <path opacity=".32" stroke-dasharray="1 7" stroke-linecap="round" stroke-width="1.6" d="M-45 216Q550 445 1226 29"/>
+    <path opacity=".44" d="M-10 288L75 180 202 203 296 127 364 168M202 203l65 91M782 246l96-112 84 39 139-101 101 89M962 173l-43 127"/>
+  </g>
+  <g fill="#7955cb" opacity=".6"><circle cx="75" cy="180" r="3"/><circle cx="364" cy="168" r="3"/><circle cx="267" cy="294" r="3"/>
+    <circle cx="782" cy="246" r="3"/><circle cx="962" cy="173" r="4"/><circle cx="919" cy="300" r="3"/></g>
+  <g opacity=".46"><use xlink:href="#dots"/><use xlink:href="#dots" x="423" y="80"/><use xlink:href="#dots" transform="translate(1200 30) scale(-1 1)"/></g>
+  <g opacity=".82"><use xlink:href="#nova" x="202" y="203"/><use xlink:href="#nova" transform="translate(296 127) scale(.66)"/><use xlink:href="#nova" x="1101" y="72"/>
+    <use xlink:href="#nova" transform="translate(878 134) scale(.72)"/><use xlink:href="#nova" transform="translate(603 225) scale(.45)"/></g>
+</svg>

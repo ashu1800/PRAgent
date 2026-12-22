@@ -3243,20 +3243,27 @@ test("模型选择器的键盘导航只移动焦点，确认后才切换模型",
   await expect(page.getByRole("slider", { name: "推理等级" })).toHaveCount(0);
 });
 
-test("模型菜单悬停不抢草稿焦点，点开后移出仍可调节刻度", async ({ page }) => {
+test("模型选择器悬停不弹窗也不抢草稿焦点，点开后移出仍可调节刻度", async ({ page }) => {
   await open(page, "scenario=session&computerUseModels");
   const trigger = page.locator(".pragent-model-trigger");
   const slider = page.getByRole("slider", { name: "推理等级" });
   await composer(page).fill("草稿");
   await trigger.hover();
-  await expect(slider).toBeVisible();
+  // 覆盖移入即打开的菜单和稍后才出现的快捷键提示。
+  await page.waitForTimeout(350);
+  await expect(trigger).toHaveAttribute("aria-expanded", "false");
+  await expect(page.locator(".pragent-model-popover")).toHaveCount(0);
+  await expect(page.getByRole("tooltip").filter({ hasText: "Ctrl+Shift+I" })).toBeHidden();
+  await expect(composer(page)).toBeFocused();
   await page.keyboard.press("2");
   await page.keyboard.press("ArrowLeft");
   await expect(composer(page)).toContainText("2");
-  await expect(slider).toHaveAttribute("aria-valuetext", "Medium");
-  await page.mouse.move(0, 0);
   await expect(slider).toBeHidden();
 
+  await trigger.click();
+  await expect(slider).toHaveAttribute("aria-valuetext", "Medium");
+  await trigger.click();
+  await expect(slider).toBeHidden();
   await trigger.click();
   await page.mouse.move(0, 0);
   await slider.press("End");

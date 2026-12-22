@@ -187,12 +187,7 @@ pub async fn config_test_web_search(
     );
     if let Some(draft_key) = api_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         let target_engine = merged_ws.effective_engine();
-        if !matches!(
-            target_engine,
-            crate::config::settings::WebSearchEngine::Auto
-                | crate::config::settings::WebSearchEngine::Bing
-                | crate::config::settings::WebSearchEngine::DuckDuckGo
-        ) {
+        if crate::config::settings::WebSearchEngine::CONFIGURED.contains(&target_engine) {
             runtime
                 .keys
                 .insert(target_engine.as_str().to_string(), draft_key.to_string());

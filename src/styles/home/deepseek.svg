@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1200 330" preserveAspectRatio="none" fill="none">
+  <defs>
+    <linearGradient id="signal"><stop stop-color="#1871ef"/><stop offset=".28" stop-color="#22acd5"/><stop offset=".54" stop-color="#428df1"/><stop offset="1" stop-color="#405cff"/></linearGradient>
+    <linearGradient id="depth" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#379aed" stop-opacity="0"/><stop offset="1" stop-color="#4276ff" stop-opacity=".13"/></linearGradient>
+    <path id="bus" d="M-20 98H86l108 108h144l61 61h132m799-172h-210l-66 66H922l-90 90H681"/>
+    <g id="node" stroke="#416edf"><circle r="7" fill="#fff"/><circle r="2.75" stroke="none" fill="#318ce9"/></g>
+    <path id="mark" d="M-6 0H6M0-6V6" stroke="#3e76df"/>
+  </defs>
+  <path d="M0 0H1200V330H0Z" fill="url(#depth)"/>
+  <g stroke="url(#signal)" stroke-linejoin="round">
+    <use xlink:href="#bus" opacity=".46" stroke-width="1.25"/>
+    <use xlink:href="#bus" y="10" opacity=".32"/><use xlink:href="#bus" y="20" opacity=".22"/>
+    <path opacity=".25" d="M0 178H77l104 104h99l53 53m876-154h-116l-59 59H925L818 347M0 208h71l124 124M1199 247h-82l-85 85"/>
+    <path opacity=".24" stroke-dasharray="4 6" d="M0 64H119l106 106h130l60 60h370l115-115h137l60-60h103"/>
+    <path opacity=".21" d="M0 233h1200M0 288h1200M227 79v251m674-225v225m154-290v290" stroke-dasharray="1 4"/>
+  </g>
+  <g opacity=".65"><use xlink:href="#node" x="338" y="206"/><use xlink:href="#node" x="1054" y="161"/><use xlink:href="#node" x="531" y="267"/><use xlink:href="#node" x="681" y="251"/></g>
+  <g opacity=".48"><use xlink:href="#mark" x="227" y="233"/><use xlink:href="#mark" x="901" y="288"/><use xlink:href="#mark" x="1055" y="233"/></g>
+</svg>

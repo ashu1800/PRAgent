@@ -3,10 +3,9 @@ import { Check, ChevronDown } from "lucide-react";
 import { formatContextTokens } from "@/lib/contextStats";
 import { useI18n } from "@/lib/i18n";
 import { ProviderIcon } from "@/components/ui/ProviderIcon";
-import { Tooltip } from "@/components/ui/Tooltip";
 import { ModelFingerprintBadge, ModelFingerprintButton, TestingFingerprint } from "./ModelFingerprint";
 import { useConfigStore } from "@/stores/useConfigStore";
-import { durations, exitTransition, springs } from "@/lib/motionTokens";
+import { exitTransition, springs } from "@/lib/motionTokens";
 import { useMotionEnabled } from "@/lib/useMotionEnabled";
 import * as m from "motion/react-m";
 import type { ResolvedModel, ThinkingLevel } from "@/types/ipc";
@@ -71,10 +70,6 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
     track: HTMLDivElement;
     progressAt: (clientX: number) => number;
   } | null>(null);
-  const closeTimerRef = useRef<number | null>(null);
-  const openedByHoverRef = useRef(false);
-  const hoverPendingRef = useRef(false);
-
   const [open, setOpen] = useState(false);
   const [popoverMounted, setPopoverMounted] = useState(false);
   const [effortMode, setEffortMode] = useState(false);
@@ -85,13 +80,6 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
   const onOpenChangeRef = useRef(onOpenChange);
   onOpenChangeRef.current = onOpenChange;
 
-  const clearCloseTimer = useCallback(() => {
-    if (closeTimerRef.current !== null) {
-      window.clearTimeout(closeTimerRef.current);
-      closeTimerRef.current = null;
-    }
-  }, []);
-
   const clearDrag = useCallback(() => {
     const drag = dragStateRef.current;
     if (!drag) return;
@@ -101,27 +89,14 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
   }, []);
 
   const close = useCallback(() => {
-    clearCloseTimer();
     clearDrag();
-    openedByHoverRef.current = false;
     if (rootRef.current?.contains(document.activeElement)) {
       triggerRef.current?.focus({ preventScroll: true });
     }
     setOpen(false);
     setEffortMode(false);
     setReleaseSnap(null);
-  }, [clearCloseTimer, clearDrag]);
-
-  const scheduleClose = useCallback(() => {
-    clearCloseTimer();
-    closeTimerRef.current = window.setTimeout(() => {
-      closeTimerRef.current = null;
-      if (dragStateRef.current) return;
-      close();
-    }, durations.fast);
-  }, [clearCloseTimer, close]);
-
-  useEffect(() => clearCloseTimer, [clearCloseTimer]);
+  }, [clearDrag]);
 
   // 关闭后保留一帧退场画面；重新打开时直接复用，不打断新状态。
   if (open && !popoverMounted) setPopoverMounted(true);
@@ -130,13 +105,13 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
     if (!open && !motionEnabled && popoverMounted) setPopoverMounted(false);
   }, [open, motionEnabled, popoverMounted]);
 
-  // 悬停预览不抢输入焦点，键盘从入口打开时则落在当前模型上。
+  // 用键盘从入口打开时，将焦点移到当前模型。
   useLayoutEffect(() => {
     const list = listRef.current;
     if (!open || !list) return;
     const current = list.querySelector<HTMLButtonElement>('[aria-checked="true"]') ?? list.querySelector("button");
     current?.scrollIntoView({ block: "nearest" });
-    if (!openedByHoverRef.current && triggerRef.current?.matches(":focus-visible")) {
+    if (triggerRef.current?.matches(":focus-visible")) {
       current?.focus({ preventScroll: true });
     }
   }, [open]);
@@ -241,7 +216,6 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
         if (openRef.current) {
           close();
         } else {
-          openedByHoverRef.current = false;
           setEffortMode(false);
           setOpen(true);
         }
@@ -255,7 +229,6 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
         if (openRef.current && effortModeRef.current) {
           close();
         } else {
-          openedByHoverRef.current = false;
           setEffortMode(true);
           setOpen(true);
         }
@@ -365,89 +338,62 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
     <div
       ref={rootRef}
       className="relative flex min-w-0 max-w-[clamp(204px,43cqw,280px)] @max-[540px]:static"
-      onMouseEnter={() => {
-        clearCloseTimer();
-        hoverPendingRef.current = !suppressed && !open;
-      }}
-      onMouseMove={() => {
-        // 提问卡收起时，输入框会移动到静止的鼠标下。等鼠标真正移入后再预览一次。
-        if (!hoverPendingRef.current) return;
-        hoverPendingRef.current = false;
-        if (suppressed || open) return;
-        openedByHoverRef.current = true;
-        setEffortMode(false);
-        setOpen(true);
-      }}
-      onMouseLeave={() => {
-        if (open && openedByHoverRef.current) scheduleClose();
-      }}
       onBlur={(event) => {
         if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) close();
       }}
     >
-      <Tooltip content={hasEffortSlider ? "Ctrl+Shift+I / Ctrl+Shift+E" : "Ctrl+Shift+I"} disabled={open}>
-        <button
-          ref={triggerRef}
-          type="button"
-          onKeyDown={(event) => {
-            if (!open && !suppressed && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
-              event.preventDefault();
-              setOpen(true);
-            }
-          }}
-          onClick={(e) => {
-            e.stopPropagation();
-            if (suppressed) return;
-            if (open) {
-              if (openedByHoverRef.current) {
-                openedByHoverRef.current = false;
-                return;
-              }
-              close();
-              return;
-            }
-            openedByHoverRef.current = false;
-            setEffortMode(false);
+      <button
+        ref={triggerRef}
+        type="button"
+        onKeyDown={(event) => {
+          if (!open && !suppressed && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+            event.preventDefault();
             setOpen(true);
-          }}
-          className="pragent-composer-pill pragent-model-trigger inline-flex h-7 max-w-full items-center gap-1.5 pl-2 pr-2.5 text-[12px] leading-4 cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
-          aria-haspopup="menu"
-          aria-keyshortcuts="Control+Shift+I"
-          aria-expanded={open}
-          aria-description={testingSelected ? t("fingerprint.title") : undefined}
+          }
+        }}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (suppressed) return;
+          if (open) {
+            close();
+            return;
+          }
+          setEffortMode(false);
+          setOpen(true);
+        }}
+        className="pragent-composer-pill pragent-model-trigger inline-flex h-7 max-w-full items-center gap-1.5 pl-2 pr-2.5 text-[12px] leading-4 cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+        aria-haspopup="menu"
+        aria-keyshortcuts="Control+Shift+I"
+        aria-expanded={open}
+        aria-description={testingSelected ? t("fingerprint.title") : undefined}
+      >
+        {selected && (testingSelected && !open
+          ? <TestingFingerprint size={14} />
+          : <ProviderIcon model={selected} size={14} />)}
+        <span
+          className={`min-w-0 max-w-[172px] truncate font-medium ${
+            selected || unlistedModelId ? "text-tx-primary" : "text-tx-secondary"
+          }`}
         >
-          {selected && (testingSelected && !open
-            ? <TestingFingerprint size={14} />
-            : <ProviderIcon model={selected} size={14} />)}
+          {selected?.name ?? unlistedModelId ?? t("composer.noModel")}
+        </span>
+        {selected?.reasoning && activeThinking && (
           <span
-            className={`min-w-0 max-w-[172px] truncate font-medium ${
-              selected || unlistedModelId ? "text-tx-primary" : "text-tx-secondary"
+            className={`pragent-model-effort shrink-0 text-[11.5px] ${
+              activeThinking.value === "off"
+                ? "font-medium text-tx-secondary"
+                : "font-semibold text-accent-ink"
             }`}
           >
-            {selected?.name ?? unlistedModelId ?? t("composer.noModel")}
+            {activeThinking.label}
           </span>
-          {selected?.reasoning && activeThinking && (
-            <span
-              className={`pragent-model-effort shrink-0 text-[11.5px] ${
-                activeThinking.value === "off"
-                  ? "font-medium text-tx-secondary"
-                  : "font-semibold text-accent-ink"
-              }`}
-            >
-              {activeThinking.label}
-            </span>
-          )}
-          <ChevronDown className="h-3 w-3 shrink-0 text-tx-tertiary" strokeWidth={1.7} />
-        </button>
-      </Tooltip>
+        )}
+        <ChevronDown className="h-3 w-3 shrink-0 text-tx-tertiary" strokeWidth={1.7} />
+      </button>
 
       {showPopover && (
         <m.div
           onClick={(e) => e.stopPropagation()}
-          onFocus={() => {
-            clearCloseTimer();
-            openedByHoverRef.current = false;
-          }}
           inert={!open}
           aria-hidden={!open || undefined}
           initial={motionEnabled ? "hidden" : false}

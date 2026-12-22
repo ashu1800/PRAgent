@@ -65,6 +65,20 @@ export type WebSearchEngine =
   | "auto"
   | "bing"
   | "duckduckgo"
+  | "yahoo"
+  | "baidu"
+  | "sogou"
+  | "juejin"
+  | "csdn"
+  | "mojeek"
+  | "startpage"
+  | "mwmbl"
+  | "github"
+  | "github_issues"
+  | "stackoverflow"
+  | "crates"
+  | "npm"
+  | "pypi"
   | "tavily"
   | "bocha"
   | "brave"
@@ -101,6 +115,9 @@ export interface WebSearchTestReport {
   ok: boolean;
   usedEngine?: string;
   fallbackFrom?: string;
+  /** Engines that contributed to this test (cache is skipped). */
+  engines?: string[];
+  lowRelevanceWarning?: boolean;
   latencyMs: number;
   resultCount: number;
   sampleTitle?: string;
@@ -1001,8 +1018,15 @@ export interface ToolResultDetails {
   userQuestion?: UserQuestionResult;
   webSearch?: {
     query: string;
+    /** Primary engine; each result also carries its own source engine. */
     engine: string;
     fallbackFrom?: string;
+    engines?: string[];
+    attemptedEngines?: string[];
+    lowRelevanceWarning?: boolean;
+    cached?: boolean;
+    deep?: boolean;
+    ranking?: { sources: string[]; score: number; coverage: number }[];
     results: WebSearchResultItem[];
   };
   webFetch?: {

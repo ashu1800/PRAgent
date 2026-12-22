@@ -206,14 +206,28 @@ impl TimelineSettings {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "lowercase")]
 pub enum WebSearchEngine {
     #[default]
     Auto,
     Bing,
-    #[serde(rename = "duckduckgo")]
     DuckDuckGo,
+    Yahoo,
+    Baidu,
+    Sogou,
+    Juejin,
+    Csdn,
+    Mojeek,
+    Startpage,
+    Mwmbl,
+    Github,
+    #[serde(rename = "github_issues")]
+    GithubIssues,
+    Stackoverflow,
+    Crates,
+    Npm,
+    Pypi,
     Tavily,
     Bocha,
     Brave,
@@ -228,6 +242,20 @@ impl WebSearchEngine {
             Self::Auto => "auto",
             Self::Bing => "bing",
             Self::DuckDuckGo => "duckduckgo",
+            Self::Yahoo => "yahoo",
+            Self::Baidu => "baidu",
+            Self::Sogou => "sogou",
+            Self::Juejin => "juejin",
+            Self::Csdn => "csdn",
+            Self::Mojeek => "mojeek",
+            Self::Startpage => "startpage",
+            Self::Mwmbl => "mwmbl",
+            Self::Github => "github",
+            Self::GithubIssues => "github_issues",
+            Self::Stackoverflow => "stackoverflow",
+            Self::Crates => "crates",
+            Self::Npm => "npm",
+            Self::Pypi => "pypi",
             Self::Tavily => "tavily",
             Self::Bocha => "bocha",
             Self::Brave => "brave",
@@ -236,6 +264,15 @@ impl WebSearchEngine {
             Self::Searxng => "searxng",
         }
     }
+
+    pub const CONFIGURED: &[Self] = &[
+        Self::Tavily,
+        Self::Bocha,
+        Self::Brave,
+        Self::Serper,
+        Self::Exa,
+        Self::Searxng,
+    ];
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -243,13 +280,13 @@ impl WebSearchEngine {
 pub struct WebSearchSettings {
     /// Whether built-in `web_search` and `web_fetch` tools are enabled (default: true).
     pub enabled: Option<bool>,
-    /// Preferred search engine (`auto` prioritizes configured API keys, then keyless Bing/DuckDuckGo).
+    /// Preferred search engine (`auto` prioritizes configured services, then routes to keyless sources).
     pub engine: Option<WebSearchEngine>,
     /// Optional custom SearXNG instance URL (e.g. `https://search.example.com`).
     pub searxng_url: Option<String>,
     /// Whether to automatically fall back to other available engines on failure (default: true).
     pub fallback_enabled: Option<bool>,
-    /// Timeout in seconds for search/fetch HTTP calls (default: 15, clamped 3..=60).
+    /// Total search budget or fetch request timeout in seconds (default: 15, clamped 3..=60).
     pub timeout_secs: Option<u64>,
     /// Optional proxy URL override (e.g. `http://127.0.0.1:7890`); omit to use system proxy.
     pub proxy_url: Option<String>,

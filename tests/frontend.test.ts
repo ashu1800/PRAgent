@@ -51,6 +51,7 @@ import {
 } from "../src/lib/processSegments.ts";
 import { computerApprovalIssue, computerDesktopChangeHint, computerRunInfo, computerToolAction, computerUseIssue, findComputerScreenshot, isComputerCommand, isComputerInput, isComputerPointTool, isComputerToolName, keyName } from "../src/lib/computerTool.ts";
 import { describeRunningCall, summarizeCompletedCalls } from "../src/lib/toolSummary.ts";
+import { webSearchSources } from "../src/lib/webSearch.ts";
 import { resolveSummaryIconKind, resolveToolIconKind } from "../src/lib/processIcon.ts";
 import {
   codeRefactorModifiedPaths,
@@ -5756,6 +5757,66 @@ describe("experience preferences", () => {
       applyDomChatContentWidth(900);
       applyDomExperiencePrefs(DEFAULT_EXPERIENCE_PREFS);
     });
+  });
+});
+
+describe("web search presentation", () => {
+  it("keeps the primary search source and deduplicates merged contributors", () => {
+    assert.deepEqual(webSearchSources("bing", ["bing", "yahoo", "baidu"]), ["bing", "yahoo", "baidu"]);
+    assert.deepEqual(webSearchSources("bing", undefined), ["bing"]);
+    assert.deepEqual(webSearchSources(" github ", ["github_issues", "github", ""]), ["github", "github_issues"]);
+    assert.deepEqual(webSearchSources(undefined, ["github", "github"]), ["github"]);
+    assert.deepEqual(webSearchSources(undefined, undefined), []);
+  });
+
+  it("exposes every engine ID in the settings selector", () => {
+    const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+    const ipcSrc = fs.readFileSync(path.join(root, "src/types/ipc.ts"), "utf8");
+    const settingsSrc = fs.readFileSync(path.join(root, "src/components/settings/WebSearchSettings.tsx"), "utf8");
+    const union = /export type WebSearchEngine =([\s\S]*?);/.exec(ipcSrc)?.[1] ?? "";
+    const engineIds = [...union.matchAll(/"([^"]+)"/g)].map((match) => match[1]);
+    const optionIds = [...settingsSrc.matchAll(/<option value="([^"]+)"/g)].map((match) => match[1]);
+
+    assert.deepEqual(new Set(optionIds), new Set(engineIds));
+    for (const keyless of [
+      "yahoo",
+      "baidu",
+      "sogou",
+      "juejin",
+      "csdn",
+      "mojeek",
+      "startpage",
+      "mwmbl",
+      "github",
+      "github_issues",
+      "stackoverflow",
+      "crates",
+      "npm",
+      "pypi",
+    ]) {
+      assert.ok(optionIds.includes(keyless), `Missing ${keyless} option`);
+      assert.ok(settingsSrc.includes(`value="${keyless}"`), `Missing ${keyless} selector value`);
+    }
+    const chineseGroup = /<optgroup label=\{t\("settings\.webSearchGroup\.chinese"\)\}>([\s\S]*?)<\/optgroup>/.exec(settingsSrc)?.[1] ?? "";
+    for (const id of ["baidu", "sogou", "juejin", "csdn"]) {
+      assert.ok(chineseGroup.includes(`value="${id}"`), `Missing ${id} in Chinese engines group`);
+    }
+  });
+
+  it("documents site-scoped engines and deep prefetch without absolute connectivity claims", () => {
+    const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+    const settingsSrc = fs.readFileSync(path.join(root, "src/components/settings/WebSearchSettings.tsx"), "utf8");
+    const i18nSrc = fs.readFileSync(path.join(root, "src/lib/i18n.ts"), "utf8");
+
+    assert.ok(settingsSrc.includes('t("settings.webSearchDesc")'), "Search description should be visible in settings");
+    assert.match(i18nSrc, /"settings\.webSearchDesc": "[^"]*deep=true[^"]*前三个公开网页/);
+    assert.match(i18nSrc, /"settings\.webSearchDesc": "[^"]*deep=true[^"]*first three public pages/);
+    assert.match(i18nSrc, /"settings\.webSearchEngine\.juejin": "[^"]*juejin\.cn[^"]*通用免 Key 引擎/);
+    assert.match(i18nSrc, /"settings\.webSearchEngine\.csdn": "[^"]*csdn\.net[^"]*通用免 Key 引擎/);
+    assert.match(i18nSrc, /"settings\.webSearchEngine\.juejin": "[^"]*juejin\.cn[^"]*via general keyless engine/);
+    assert.match(i18nSrc, /"settings\.webSearchEngine\.csdn": "[^"]*csdn\.net[^"]*via general keyless engine/);
+    assert.ok(!i18nSrc.includes("国内外直连可用"));
+    assert.ok(!i18nSrc.includes("works globally and in CN"));
   });
 });
 
