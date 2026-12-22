@@ -375,7 +375,7 @@ export const RewindConfirmModal: React.FC<{
               type="button"
               disabled={submitting}
               onClick={() => void execute(true)}
-              className="h-8 rounded-lg bg-danger px-3 text-[12px] font-medium text-white hover:opacity-90 cursor-pointer"
+              className="h-8 rounded-lg bg-danger px-3 text-[12px] font-medium text-elevated hover:opacity-90 cursor-pointer"
             >
               {t("chat.rewind.applyWithFiles")}
             </button>

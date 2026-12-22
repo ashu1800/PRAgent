@@ -122,7 +122,7 @@ export class ErrorBoundary extends React.Component<
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-brand px-3 py-1.5 text-xs font-medium text-brand-fg hover:opacity-90 cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               <span>{translate(locale, "errorBoundary.reload")}</span>

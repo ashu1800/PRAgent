@@ -372,7 +372,7 @@ html[data-window="tray-menu"] #root {
 [data-palette="aurora"] .prose-dsh blockquote {
   border-left: 2.5px solid color-mix(in srgb, var(--ui-accent) 68%, transparent);
   background: color-mix(in srgb, var(--ui-accent) 5%, var(--ui-bg-surface));
-  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--ui-accent) 12%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-accent) 9%, transparent);
   padding: 0.7em 1.05em;
 }
 
@@ -392,7 +392,7 @@ html[data-window="tray-menu"] #root {
   border-left: 3px solid var(--ui-accent);
   border-radius: 0 14px 14px 0;
   background: linear-gradient(90deg, color-mix(in srgb, var(--ui-accent) 8.5%, transparent), color-mix(in srgb, var(--ui-accent) 2.5%, transparent));
-  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--ui-accent) 12%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-accent) 9%, transparent);
 }
 
 [data-palette="dusk"] .prose-dsh blockquote {
@@ -637,7 +637,7 @@ html[data-window="tray-menu"] #root {
 
 /* Keyboard-only focus ring; mouse clicks stay ring-free. */
 :where(button, [role="button"], a, [tabindex]):focus-visible {
-  outline: 1.5px solid color-mix(in srgb, var(--ui-accent) 72%, var(--ui-text-primary));
+  outline: var(--ui-focus-ring);
   outline-offset: 2px;
 }
 
@@ -1851,23 +1851,23 @@ button.pragent-hero-card:focus-visible {
 
 /* Palette-specific bubble & surface materiality */
 [data-user-bubble] {
-  box-shadow: inset 0 0 0 0.5px var(--ui-border-subtle);
+  box-shadow: inset 0 0 0 1px var(--ui-border-divider);
 }
 
 [data-theme="dark"] [data-user-bubble] {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), inset 0 0 0 0.5px var(--ui-border-subtle);
+  box-shadow: inset 0 1px 0 var(--ui-bevel-top), inset 0 0 0 1px var(--ui-border-divider);
 }
 
 [data-palette="claude"] [data-user-bubble] {
-  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--ui-accent) 12%, var(--ui-border-subtle));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-accent) 9%, var(--ui-border-divider));
 }
 
 [data-theme="dark"][data-palette="claude"] [data-user-bubble] {
-  box-shadow: inset 0 1px 0 rgba(255, 240, 232, 0.055), inset 0 0 0 0.5px var(--ui-border-subtle);
+  box-shadow: inset 0 1px 0 var(--ui-bevel-top), inset 0 0 0 1px var(--ui-border-divider);
 }
 
 [data-palette="deepseek"] [data-user-bubble] {
-  box-shadow: inset 0 0 0 0.5px var(--ui-border-subtle), inset 2px 0 0 color-mix(in srgb, var(--ui-accent) 42%, transparent);
+  box-shadow: inset 0 0 0 1px var(--ui-border-divider), inset 2px 0 0 color-mix(in srgb, var(--ui-accent) 42%, transparent);
 }
 
 [data-palette="deepseek"] .md-code-block {
@@ -2090,7 +2090,7 @@ button.pragent-hero-card:focus-visible {
   --tbl-row-even: rgba(76, 110, 245, 0.022);
   --tbl-row-hover: rgba(76, 110, 245, 0.055);
   --tbl-code-bg: rgba(76, 110, 245, 0.075);
-  --tbl-code-shadow: inset 0 0 0 0.5px rgba(76, 110, 245, 0.12);
+  --tbl-code-shadow: inset 0 0 0 1px rgba(76, 110, 245, 0.09);
   --tbl-copy-border: rgba(68, 92, 160, 0.15);
   --tbl-copy-radius: 7px;
   --tbl-copy-bg: rgba(255, 255, 255, 0.80);
@@ -2129,7 +2129,7 @@ button.pragent-hero-card:focus-visible {
   --tbl-row-even: rgba(255, 255, 255, 0.024);
   --tbl-row-hover: rgba(125, 162, 255, 0.08);
   --tbl-code-bg: rgba(255, 255, 255, 0.075);
-  --tbl-code-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.10);
+  --tbl-code-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.075);
   --tbl-copy-border: rgba(255, 255, 255, 0.13);
   --tbl-copy-bg: rgba(28, 31, 40, 0.84);
   --tbl-copy-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 4px 12px rgba(0, 0, 0, 0.36);
@@ -2211,7 +2211,7 @@ button.pragent-hero-card:focus-visible {
   --tbl-row-hover-shadow: inset 2px 0 0 var(--ui-accent);
   --tbl-code-bg: rgba(77, 107, 254, 0.075);
   --tbl-code-radius: 4px;
-  --tbl-code-shadow: inset 0 0 0 0.5px rgba(77, 107, 254, 0.22);
+  --tbl-code-shadow: inset 0 0 0 1px rgba(77, 107, 254, 0.15);
   --tbl-copy-border: rgba(77, 107, 254, 0.28);
   --tbl-copy-radius: 4px;
   --tbl-copy-bg: rgba(251, 252, 255, 0.92);
@@ -2239,7 +2239,7 @@ button.pragent-hero-card:focus-visible {
   --tbl-row-even: rgba(77, 107, 254, 0.036);
   --tbl-row-hover: rgba(77, 107, 254, 0.12);
   --tbl-code-bg: rgba(77, 107, 254, 0.14);
-  --tbl-code-shadow: inset 0 0 0 0.5px rgba(117, 148, 253, 0.28);
+  --tbl-code-shadow: inset 0 0 0 1px rgba(117, 148, 253, 0.18);
   --tbl-copy-border: rgba(117, 148, 253, 0.30);
   --tbl-copy-bg: rgba(24, 30, 44, 0.90);
   --tbl-copy-color: #a9c0ff;
@@ -2272,7 +2272,7 @@ button.pragent-hero-card:focus-visible {
   --tbl-row-hover: rgba(63, 143, 111, 0.072);
   --tbl-code-bg: rgba(63, 143, 111, 0.085);
   --tbl-code-radius: 6px;
-  --tbl-code-shadow: inset 0 0 0 0.5px rgba(63, 143, 111, 0.16);
+  --tbl-code-shadow: inset 0 0 0 1px rgba(63, 143, 111, 0.11);
   --tbl-copy-border: rgba(63, 143, 111, 0.22);
   --tbl-copy-radius: 6px;
   --tbl-copy-bg: rgba(250, 254, 251, 0.86);
@@ -2299,7 +2299,7 @@ button.pragent-hero-card:focus-visible {
   --tbl-row-even: rgba(110, 218, 170, 0.026);
   --tbl-row-hover: rgba(110, 218, 170, 0.085);
   --tbl-code-bg: rgba(110, 218, 170, 0.10);
-  --tbl-code-shadow: inset 0 0 0 0.5px rgba(110, 218, 170, 0.18);
+  --tbl-code-shadow: inset 0 0 0 1px rgba(110, 218, 170, 0.13);
   --tbl-copy-border: rgba(110, 218, 170, 0.22);
   --tbl-copy-bg: rgba(26, 36, 31, 0.86);
   --tbl-copy-color: #9dd4b9;
@@ -2327,7 +2327,7 @@ button.pragent-hero-card:focus-visible {
   --tbl-row-even: rgba(138, 106, 230, 0.028);
   --tbl-row-hover: rgba(138, 106, 230, 0.07);
   --tbl-code-bg: rgba(138, 106, 230, 0.082);
-  --tbl-code-shadow: inset 0 0 0 0.5px rgba(138, 106, 230, 0.16);
+  --tbl-code-shadow: inset 0 0 0 1px rgba(138, 106, 230, 0.11);
   --tbl-copy-border: rgba(138, 106, 230, 0.22);
   --tbl-copy-radius: 6px;
   --tbl-copy-bg: rgba(252, 250, 255, 0.86);
@@ -2355,7 +2355,7 @@ button.pragent-hero-card:focus-visible {
   --tbl-row-even: rgba(169, 142, 255, 0.03);
   --tbl-row-hover: rgba(169, 142, 255, 0.10);
   --tbl-code-bg: rgba(182, 156, 255, 0.12);
-  --tbl-code-shadow: inset 0 0 0 0.5px rgba(186, 162, 255, 0.22);
+  --tbl-code-shadow: inset 0 0 0 1px rgba(186, 162, 255, 0.15);
   --tbl-copy-border: rgba(186, 162, 255, 0.24);
   --tbl-copy-bg: rgba(34, 30, 48, 0.88);
   --tbl-copy-color: #cfc0ff;
@@ -2387,7 +2387,7 @@ button.pragent-hero-card:focus-visible {
   --tbl-row-hover: rgba(184, 92, 117, 0.062);
   --tbl-code-bg: rgba(184, 92, 117, 0.08);
   --tbl-code-radius: 6px;
-  --tbl-code-shadow: inset 0 0 0 0.5px rgba(184, 92, 117, 0.15);
+  --tbl-code-shadow: inset 0 0 0 1px rgba(184, 92, 117, 0.11);
   --tbl-copy-border: rgba(184, 92, 117, 0.22);
   --tbl-copy-radius: 7px;
   --tbl-copy-bg: rgba(255, 251, 252, 0.88);
@@ -2414,7 +2414,7 @@ button.pragent-hero-card:focus-visible {
   --tbl-row-even: rgba(236, 160, 182, 0.025);
   --tbl-row-hover: rgba(224, 118, 152, 0.09);
   --tbl-code-bg: rgba(236, 160, 182, 0.11);
-  --tbl-code-shadow: inset 0 0 0 0.5px rgba(236, 160, 182, 0.20);
+  --tbl-code-shadow: inset 0 0 0 1px rgba(236, 160, 182, 0.14);
   --tbl-copy-border: rgba(236, 160, 182, 0.24);
   --tbl-copy-bg: rgba(42, 33, 38, 0.88);
   --tbl-copy-color: #eab8c7;
@@ -2434,15 +2434,15 @@ button.pragent-hero-card:focus-visible {
 }
 
 [data-palette="forest"] [data-user-bubble] {
-  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--ui-accent) 14%, var(--ui-border-subtle));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-accent) 10%, var(--ui-border-divider));
 }
 
 [data-theme="dark"][data-palette="forest"] [data-user-bubble] {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045), inset 0 0 0 0.5px color-mix(in srgb, var(--ui-accent) 16%, var(--ui-border-subtle));
+  box-shadow: inset 0 1px 0 var(--ui-bevel-top), inset 0 0 0 1px color-mix(in srgb, var(--ui-accent) 12%, var(--ui-border-divider));
 }
 
 [data-palette="dusk"] [data-user-bubble] {
-  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--ui-accent) 14%, var(--ui-border-subtle));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-accent) 10%, var(--ui-border-divider));
 }
 
 [data-theme="dark"][data-palette="dusk"] .md-code-block {
@@ -2450,11 +2450,11 @@ button.pragent-hero-card:focus-visible {
 }
 
 [data-palette="rose"] [data-user-bubble] {
-  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--ui-accent) 14%, var(--ui-border-subtle));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-accent) 10%, var(--ui-border-divider));
 }
 
 [data-theme="dark"][data-palette="rose"] [data-user-bubble] {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045), inset 0 0 0 0.5px color-mix(in srgb, var(--ui-accent) 16%, var(--ui-border-subtle));
+  box-shadow: inset 0 1px 0 var(--ui-bevel-top), inset 0 0 0 1px color-mix(in srgb, var(--ui-accent) 12%, var(--ui-border-divider));
 }
 
 [data-theme="light"][data-palette] [data-user-bubble] {
@@ -5359,12 +5359,12 @@ input:focus-visible + :is(.pragent-checkbox-box, .pragent-switch-track) {
 }
 
 .dsw-settings-nav-item:focus-visible {
-  outline: 2px solid var(--ui-accent);
+  outline: var(--ui-focus-ring);
   outline-offset: -2px;
 }
 
 .dsw-settings-segment:focus-visible {
-  outline: 2px solid var(--ui-accent);
+  outline: var(--ui-focus-ring);
   outline-offset: 1px;
 }
 
@@ -5595,7 +5595,7 @@ input:focus-visible + :is(.pragent-checkbox-box, .pragent-switch-track) {
 }
 [data-palette="aurora"] .pragent-heatmap-cell[data-level]:not([data-level="0"]) {
   border-radius: 3px;
-  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--ui-accent) 20%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-accent) 14%, transparent);
 }
 [data-palette="forest"] .pragent-heatmap-cell {
   border-radius: 3px;
@@ -5641,7 +5641,7 @@ input:focus-visible + :is(.pragent-checkbox-box, .pragent-switch-track) {
 }
 .pragent-turn-nav-mark:focus-visible {
   border-radius: 4px;
-  outline: 1px solid var(--ui-accent-ink);
+  outline: var(--ui-focus-ring);
   outline-offset: -2px;
 }
 .pragent-turn-nav-index { color: var(--ui-accent-ink); }
@@ -7663,7 +7663,7 @@ button.pragent-hero-card:active {
   background: color-mix(in srgb, var(--ui-accent) 12%, transparent);
 }
 .pragent-model-select:focus-visible {
-  outline: 2px solid var(--ui-accent);
+  outline: var(--ui-focus-ring);
   outline-offset: -2px;
 }
 .pragent-model-row[data-selected] {
@@ -7770,7 +7770,7 @@ button.pragent-hero-card:active {
   border: 1px solid var(--ui-accent-border);
 }
 [data-palette="dusk"] .pragent-bookmark-pill {
-  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--ui-accent) 32%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-accent) 22%, transparent);
 }
 
 /* 右侧后台进程与子智能体挂件：沿用输入框胶囊的表面、描边与高光质感。 */

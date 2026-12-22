@@ -1230,8 +1230,9 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
             )}
             {turnUsage && <TurnUsageBadge usage={turnUsage} />}
             {msgClock && (
-              <span className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity font-mono text-[11px] text-tx-muted tabular-nums select-none">
-                {msgClock}
+              <span className="inline-flex items-center gap-2 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity font-mono text-[11px] text-tx-muted tabular-nums select-none">
+                {turnUsage && <span aria-hidden="true" className="size-[2px] rounded-full bg-tx-muted/60" />}
+                <span>{msgClock}</span>
               </span>
             )}
           </div>
