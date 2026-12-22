@@ -1,5 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -747,6 +748,21 @@ describe("CI workflow guardrails", () => {
       assert.equal(JSON.parse(read(file)).license, "SEE LICENSE IN LICENSE");
     }
     assert.equal(JSON.parse(read("src-tauri/tauri.conf.json")).bundle.licenseFile, "../LICENSE");
+  });
+
+  it("Windows 安装包的许可协议只使用 ASCII 编码且能还原中文原文", t => {
+    const config = JSON.parse(fs.readFileSync(new URL("../src-tauri/tauri.windows.conf.json", import.meta.url)));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pragent-license-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const license = fs.readFileSync(new URL("../LICENSE", import.meta.url), "utf8").replaceAll("\r\n", "\n");
+    fs.writeFileSync(path.join(dir, "LICENSE"), license.replaceAll("\n", "\r\n"));
+    assert.equal(config.build.beforeBundleCommand, "node scripts/windows-license.mjs");
+    execFileSync(process.execPath, [path.join(import.meta.dirname, "../scripts/windows-license.mjs")], { cwd: dir });
+    const rtf = fs.readFileSync(path.join(dir, "src-tauri", config.bundle.licenseFile), "utf8");
+    assert.match(rtf, /^\{\\rtf1/);
+    assert.doesNotMatch(rtf, /[^\x20-\x7e]/);
+    const decoded = rtf.replace(/\\u(-?\d+)\?/g, (_, code) => String.fromCharCode(Number(code))).replaceAll("\\par ", "\n");
+    assert.ok(decoded.endsWith(`${license}}`));
   });
 
   it("documents the full local verification gate", () => {
