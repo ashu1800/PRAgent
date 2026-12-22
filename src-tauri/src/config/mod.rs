@@ -6,6 +6,7 @@ pub mod paths;
 pub mod pkce;
 pub mod pricing;
 pub mod project_trust;
+pub(crate) mod secrets;
 pub mod settings;
 pub mod ui_prefs;
 

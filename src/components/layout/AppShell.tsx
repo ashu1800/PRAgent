@@ -11,7 +11,7 @@ import { LeftSidebar } from "./LeftSidebar";
 import { MainViewHost } from "./MainViewHost";
 import { useCanvasScene } from "./useCanvasScene";
 import { useCanvasOutline } from "./useCanvasOutline";
-import { ChatView } from "@/components/chat/ChatView";
+import { ChatSurface } from "@/components/chat/ChatSurface";
 import { useBackgroundJobCallbacks } from "@/hooks/useBackgroundJobCallbacks";
 import { useFullscreenHotkey } from "@/hooks/useFullscreenHotkey";
 
@@ -352,7 +352,7 @@ export const AppShell: React.FC = () => {
               inert={activeMainView !== "chat"}
               className={`absolute inset-0 flex min-h-0 min-w-0 ${activeMainView === "chat" ? "" : "invisible"}`}
             >
-              <ChatView isHeroPhase={isHeroPhase} />
+              <ChatSurface isHeroPhase={isHeroPhase} />
             </div>
             <MainViewHost activeView={activeMainView} />
           </div>

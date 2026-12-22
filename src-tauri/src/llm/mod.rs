@@ -600,20 +600,8 @@ pub trait LlmProvider: Send + Sync {
 /// and the UI: proxy error pages can be megabytes, and some gateways echo credentials.
 pub fn sanitize_error_body(body: &str) -> String {
     const MAX_CHARS: usize = 2000;
-    static REDACT_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(
-            r#"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+|\b(?:sk-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{20,})|((?:x-api-key|api-key)["']?\s*[:=]\s*["']?)[A-Za-z0-9._~+/=-]{8,}"#,
-        )
-        .expect("valid redaction regex")
-    });
-    // Redact before truncating so a cut can never leave a partial REDACT_RE unmatched.
-    let redacted = REDACT_RE.replace_all(body, |c: &regex::Captures| match c.get(1) {
-        Some(prefix) => format!("{}[REDACTED]", prefix.as_str()),
-        None => match c.get(2) {
-            Some(header) => format!("{}[REDACTED]", header.as_str()),
-            None => "[REDACTED]".to_string(),
-        },
-    });
+    // 先脱敏再截断，避免只留下凭据前缀。
+    let redacted = crate::config::logging::redact_credentials(body);
     let mut out: String = redacted.chars().take(MAX_CHARS).collect();
     if redacted.chars().nth(MAX_CHARS).is_some() {
         out.push_str("… [truncated]");

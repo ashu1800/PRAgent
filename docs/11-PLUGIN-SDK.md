@@ -31,7 +31,7 @@ PRAgent 支持从本地 `.pragent-plugin` 文件或构建目录安装插件，�
 my-plugin/
   plugin.json          # 固定文件名，宿主校验并复制
   bundle.mjs           # 固定文件名，预打包入口，宿主复制
-  ui.html              # 声明富面板时需要，样式与脚本内联
+  ui.html              # 声明富面板时需要，样式与脚本内联（脚本按静态哈希放行）
   src/                 # 开发期源码，不随安装复制
   package.json         # 开发期依赖与构建脚本，不随安装复制
 ```
@@ -613,7 +613,7 @@ await runExtension(async ({ log, warn, error }) => {
 ## 8. 限制与不支持项
 
 - 一次性命令没有事件或宿主反向调用。需要这些能力时请使用 `service`；服务插件也只能通过宿主已支持的方法和钩子交互。
-- 富面板使用沙箱 iframe，不能直接访问 Tauri IPC 或加载外部脚本。
+- 富面板使用沙箱 iframe，不能直接访问 Tauri IPC 或加载外部脚本；页面中的内联脚本按静态哈希白名单放行，运行时插入的脚本与内联事件属性会被 CSP 拦截。
 - 不支持宿主代装 npm 依赖；插件必须自包含。
 - 命令结果中的 `prompt` 不自动发送：它只作为预览/草稿追加到 composer，由用户决定是否发送。manifest 的 `prompts[]` 不同：用户提交该斜杠命令时，模板会展开并作为用户消息发送。
 - 只接受用户选择的本地插件包或目录，不提供插件市场、自动更新或远程下载。
@@ -865,7 +865,7 @@ window.addEventListener("pagehide", () => panel.dispose());
 
 `createPanelBridge(options, win?)` 默认使用当前窗口，测试可注入只有父窗口和消息监听的 `PanelWindow`。RPC 失败可用 `/ui` 导出的 `PanelCallError` 判断，`method` 是桥接方法，`code` 为 `TIMEOUT`、`CLOSED`、`WRITE_FAILED` 或 `RPC_ERROR`。宿主只通过面板通道返回错误文本，不能把 `RPC_ERROR` 当成明确的权限拒绝。
 
-宿主通过自定义协议 `pragent-plugin` 加载已启用插件的 `ui.html`；iframe 带 `sandbox="allow-scripts allow-forms allow-downloads"`（禁止 same-origin），响应头 CSP 禁止外部网络与脚本资源。底层 `postMessage` 契约如下：
+宿主通过自定义协议 `pragent-plugin` 加载已启用插件的 `ui.html`；iframe 带 `sandbox="allow-scripts allow-forms allow-downloads"`（禁止 same-origin），响应头 CSP 禁止外部网络与脚本资源。脚本策略不使用 `'unsafe-inline'`：宿主按 HTML 解析规则提取页面中静态 `<script>` 元素的内联内容（统一换行并忽略带 `src` 属性的标签），为每个内容生成 `'sha256-…'` 哈希写入 `script-src`；页面没有内联脚本时使用 `script-src 'none'`。构建产物因此应保持样式与脚本自包含，例如 `pragent-plugin build` 会把面板脚本内联进 `ui.html`。运行时动态插入的内联脚本、内联事件处理器（如 `onclick`）、`javascript:` 地址和 `eval` 均被禁止，交互请使用 `addEventListener` 与桥接 API；样式仍允许内联（`style-src 'unsafe-inline'`）以兼容自包含页面与动态样式属性，网络连接保持 `connect-src 'none'`。底层 `postMessage` 契约如下：
 
 iframe → parent：
 

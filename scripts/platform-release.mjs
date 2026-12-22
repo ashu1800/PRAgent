@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
-  assertPromotionForward, compareSemver, fetchReleaseIfExists, fetchReleaseTextFile,
+  assertPromotionForward, cliAssetName, compareSemver, fetchReleaseIfExists, fetchReleaseTextFile,
   formatSha256Manifest, getLatestPublishedReleaseTag, normalizeTagName,
   RELEASE_CHECKSUM_ASSET, requiredReleasePlatforms, validateReleaseAssetSet,
 } from "./release.mjs";
@@ -21,7 +21,7 @@ const view = tag => fetchReleaseIfExists(root, tag);
 const read = (tag, name) => fetchReleaseTextFile(root, tag, name);
 
 // First installer is the fallback for clients that don't specify a bundle type.
-export function bundles(version, key) {
+function desktopBundles(version, key) {
   const app = `PRAgent_${version}`;
   switch (key) {
     case "windows-x86_64": return { msi: `${app}_x64_en-US.msi`, nsis: `${app}_x64-setup.exe` };
@@ -31,6 +31,29 @@ export function bundles(version, key) {
     case "darwin-aarch64": return { app: "PRAgent_aarch64.app.tar.gz", dmg: `${app}_aarch64.dmg` };
     case "darwin-x86_64": return { app: "PRAgent_x64.app.tar.gz", dmg: `${app}_x64.dmg` };
     default: throw new Error(`Unsupported updater target ${key}`);
+  }
+}
+
+export function bundles(version, key) {
+  return { ...desktopBundles(version, key), cli: cliAssetName(key) };
+}
+
+// A retry can reuse verified bytes on Linux without running native tools a
+// second time. Record the checks alongside the existing per-file digests.
+const codeSigning = {
+  "windows-x86_64": "Authenticode with timestamp",
+  "darwin-aarch64": "Developer ID with notarization",
+  "darwin-x86_64": "Developer ID with notarization",
+};
+
+function verifyCodeSigning(key, directory, names) {
+  const run = (cmd, ...args) => execFileSync(cmd, args, { cwd: root, stdio: "inherit" });
+  const file = type => path.join(directory, names[type]);
+  if (key === "windows-x86_64") {
+    run("pwsh", "-NoProfile", "-NonInteractive", "-File", "scripts/verify-windows-signing.ps1",
+      file("msi"), file("nsis"), file("cli"));
+  } else {
+    run("bash", "scripts/verify-macos-signing.sh", file("app"), file("dmg"), file("cli"));
   }
 }
 
@@ -82,6 +105,8 @@ export function stagePlatform(rel, key, paths, directory, publicKey) {
     if (type === "dmg") continue;
     const signature = stage(`${name}.sig`, `${source}.sig`).toString("utf8").trim();
     verifyBundle(bytes, signature, publicKey);
+    // CLI 仅作为独立下载文件，不能作为桌面更新包。
+    if (type === "cli") continue;
     const entry = { url: downloadUrl(rel, name), signature };
     platforms[key] ??= entry;
     platforms[`${key}-${type}`] = entry;
@@ -102,11 +127,17 @@ function checkDigest(rel, name, digest) {
 export function validatePlatform(rel, key, manifest) {
   const version = normalizeTagName(rel.tagName).slice(1);
   if (manifest.version !== version) throw new Error(`Wrong ${key} version`);
+  if (codeSigning[key] && manifest.codeSigning !== codeSigning[key]) {
+    throw new Error(`${key}: missing ${codeSigning[key]} verification for ${rel.tagName}`);
+  }
   const expected = new Set([key]);
   let first = true;
   for (const [type, name] of Object.entries(bundles(version, key))) {
     checkDigest(rel, name, manifest.sha256sums[name]);
     if (type === "dmg") continue;
+    const sig = `${name}.sig`;
+    checkDigest(rel, sig, manifest.sha256sums[sig]);
+    if (type === "cli") continue;
     const entry = manifest.platforms[`${key}-${type}`];
     const url = downloadUrl(rel, name);
     if (entry?.url !== url || !entry.signature?.trim() ||
@@ -115,8 +146,6 @@ export function validatePlatform(rel, key, manifest) {
     }
     first = false;
     expected.add(`${key}-${type}`);
-    const sig = `${name}.sig`;
-    checkDigest(rel, sig, manifest.sha256sums[sig]);
     if (!["", "\n", "\r\n"].some(end => sha256(entry.signature + end) === manifest.sha256sums[sig])) {
       throw new Error(`Signature mismatch for ${name}`);
     }
@@ -143,7 +172,7 @@ export function assemble(rel, manifests) {
 
 // The same release operations run against GitHub in Actions and an in-memory
 // release store in the integration tests.
-export function createPublisher({ gh, view, read, latestTag }) {
+export function createPublisher({ gh, view, read, latestTag, verifySigning = verifyCodeSigning }) {
   function uploadText(tag, name, text) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pragent-manifest-"));
     try {
@@ -161,6 +190,12 @@ export function createPublisher({ gh, view, read, latestTag }) {
     const text = read(rel.tagName, name);
     checkDigest(rel, name, sha256(text));
     return validatePlatform(rel, key, JSON.parse(text));
+  }
+
+  // Check the native signing records against GitHub's current asset digests
+  // before a manual promotion can change the draft's visibility.
+  function verifySigningRecords(rel) {
+    for (const key of requiredReleasePlatforms()) readPlatform(rel, key);
   }
 
   function ensureChannels() {
@@ -222,7 +257,9 @@ export function createPublisher({ gh, view, read, latestTag }) {
     const include = pending.map(key => {
       const target = key.startsWith("darwin-") ? `${key.slice(7)}-apple-darwin` : "";
       const platform = target ? "macos-latest" : key.startsWith("windows-") ? "windows-latest" : "ubuntu-latest";
-      return { key, platform, target, args: target ? `--target ${target}` : "" };
+      const args = platform === "windows-latest" ? "--config src-tauri/target/windows-signing.json"
+        : target ? `--target ${target}` : "";
+      return { key, platform, target, args };
     });
     return { include, stable };
   }
@@ -239,6 +276,10 @@ export function createPublisher({ gh, view, read, latestTag }) {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pragent-bundles-"));
       try {
         manifest = stagePlatform(rel, key, paths, dir, publicKey);
+        if (codeSigning[key]) {
+          verifySigning(key, dir, bundles(manifest.version, key));
+          manifest.codeSigning = codeSigning[key];
+        }
         gh("upload", tag, ...fs.readdirSync(dir).map(file => path.join(dir, file)), "--clobber");
         validatePlatform(view(tag), key, manifest);
         uploadText(tag, name, json(manifest));
@@ -273,11 +314,11 @@ export function createPublisher({ gh, view, read, latestTag }) {
     uploadText(tag, RELEASE_CHECKSUM_ASSET, checksumManifest);
   }
 
-  return { prepare, ship, finalize, publishAllChannels };
+  return { prepare, ship, finalize, verifySigningRecords, publishAllChannels };
 }
 
 const publisher = createPublisher({ gh, view, read, latestTag: () => getLatestPublishedReleaseTag(root) });
-export const { publishAllChannels } = publisher;
+export const { verifySigningRecords, publishAllChannels } = publisher;
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
   const tag = normalizeTagName(process.env.RELEASE_TAG);
@@ -293,7 +334,10 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
     }
     case "ship": {
       const config = JSON.parse(fs.readFileSync(path.join(root, "src-tauri/tauri.conf.json"), "utf8"));
-      publisher.ship(tag, publish, process.argv[3], JSON.parse(process.env.ARTIFACT_PATHS), config.plugins.updater.pubkey);
+      const key = process.argv[3];
+      const cli = path.join(root, "src-tauri/target", cliAssetName(key));
+      const paths = [...JSON.parse(process.env.ARTIFACT_PATHS), cli, `${cli}.sig`];
+      publisher.ship(tag, publish, key, paths, config.plugins.updater.pubkey);
       break;
     }
     case "finalize": publisher.finalize(tag, publish); break;

@@ -35,6 +35,10 @@ export function requiredReleasePlatforms() {
   return [...REQUIRED_RELEASE_PLATFORMS];
 }
 
+export function cliAssetName(key) {
+  return `pragent-cli-${key}${key.startsWith("windows-") ? ".exe" : ""}`;
+}
+
 /** SHA-256 manifest uploaded alongside every release asset set. */
 export const RELEASE_CHECKSUM_ASSET = "SHA256SUMS.txt";
 
@@ -52,7 +56,8 @@ const PLATFORM_ASSET_CHECKS = Object.freeze({
   "windows-x86_64": {
     description: "Windows x64 .exe/.msi installer",
     test: (name) =>
-      /\.(exe|msi)$/i.test(name) && /(?:^|[_.-])(?:x64|x86_64)(?:[_.-]|$)/i.test(name),
+      !name.startsWith("pragent-cli-") && /\.(exe|msi)$/i.test(name) &&
+      /(?:^|[_.-])(?:x64|x86_64)(?:[_.-]|$)/i.test(name),
   },
   "darwin-aarch64": {
     description: "macOS aarch64 .app.tar.gz/.dmg bundle",
@@ -822,6 +827,10 @@ export function validateReleaseAssetSet({ tag, assetNames, updaterManifest, chec
   const problems = [];
   const claimedAssets = new Map();
   for (const key of requiredPlatforms) {
+    const cli = cliAssetName(key);
+    for (const name of [cli, `${cli}.sig`]) {
+      if (!assetSet.has(name)) problems.push(`${key}: missing CLI asset ${name}`);
+    }
     const entry = platforms[key];
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
       problems.push(`${key}: platform entry is not an object`);
@@ -927,7 +936,7 @@ Options:
   --verify-tag-source <tag>  Verify manifests match the tag and the commit is in main/master history
   --write-checksums <dir>  Write SHA256SUMS.txt for every release asset in a directory
   --verify-checksums <dir>  Verify SHA256SUMS.txt against every release asset in a directory
-  --force                Allow promoting despite missing latest.json/checksums/assets (release ordering is always enforced)
+  --force                Skip completeness checks, preserving release ordering and OS signing checks
   -h, --help             Show this help message
 
 Workflow:
@@ -1281,27 +1290,26 @@ function fetchChecksumManifest(rootDir, tag) {
  * Downloads and verifies latest.json and the required platform artifacts for a
  * release. Used both by `--promote` and by the CI publish job.
  */
-function verifyReleaseAssets(
+async function verifyReleaseAssets(
   rootDir,
   tag,
   { force = false, release = null, assetNames = null } = {}
 ) {
   const normalizedTag = normalizeTagName(tag);
 
-  // Even --force may skip the asset completeness check, never release ordering.
+  // Even --force must preserve ordering and the native signing checks.
   assertPromotionForward(normalizedTag, getLatestPublishedReleaseTag(rootDir));
-
-  if (force) {
-    console.warn(
-      `\nWARNING: --force skips latest.json, ${RELEASE_CHECKSUM_ASSET} and platform asset verification for ${normalizedTag}.`
-    );
-    return { rel: release, assetNames };
-  }
-
   const fetched =
     release && Array.isArray(assetNames)
       ? { rel: release, assetNames }
       : fetchRelease(rootDir, normalizedTag);
+  const { verifySigningRecords } = await import("./platform-release.mjs");
+  verifySigningRecords(fetched.rel);
+
+  if (force) {
+    console.warn(`\nWARNING: --force skips latest.json and ${RELEASE_CHECKSUM_ASSET} verification for ${normalizedTag}.`);
+    return fetched;
+  }
   const updaterManifest = fetchUpdaterManifest(rootDir, normalizedTag);
   const checksumManifest = fetchChecksumManifest(rootDir, normalizedTag);
   verifyUploadedDigests(fetched.rel.assets, checksumManifest);
@@ -1428,7 +1436,7 @@ function verifyTagSource(rootDir, tag) {
   );
 }
 
-function promoteDraftToLatest(rootDir, tag, { force = false } = {}) {
+async function promoteDraftToLatest(rootDir, tag, { force = false } = {}) {
   const normalizedTag = normalizeTagName(tag);
   const latestPublishedTag = getLatestPublishedReleaseTag(rootDir);
   assertPromotionForward(normalizedTag, latestPublishedTag);
@@ -1445,21 +1453,7 @@ function promoteDraftToLatest(rootDir, tag, { force = false } = {}) {
     return;
   }
 
-  if (!force) {
-    const updaterManifest = fetchUpdaterManifest(rootDir, normalizedTag);
-    const checksumManifest = fetchChecksumManifest(rootDir, normalizedTag);
-    verifyUploadedDigests(rel.assets, checksumManifest);
-    validateReleaseAssetSet({
-      tag: normalizedTag,
-      assetNames,
-      updaterManifest,
-      checksumManifest,
-    });
-  } else {
-    console.warn(
-      `\nWARNING: --force skips latest.json, ${RELEASE_CHECKSUM_ASSET} and platform asset verification for ${normalizedTag}.`
-    );
-  }
+  await verifyReleaseAssets(rootDir, normalizedTag, { force, release: rel, assetNames });
 
   runInherit("gh", ["release", "edit", normalizedTag, "--draft=false", "--prerelease=false", "--latest"], rootDir);
   let after;
@@ -1570,7 +1564,7 @@ async function main() {
       console.log(`[dry-run] Would verify assets and promote GitHub Draft Release ${opts.promoteTag} to Latest.`);
       return;
     }
-    promoteDraftToLatest(rootDir, opts.promoteTag, { force: opts.force });
+    await promoteDraftToLatest(rootDir, opts.promoteTag, { force: opts.force });
     if (!opts.force) {
       const { publishAllChannels } = await import("./platform-release.mjs");
       publishAllChannels(opts.promoteTag);
@@ -1583,7 +1577,7 @@ async function main() {
       console.log(`[dry-run] Would verify latest.json, ${RELEASE_CHECKSUM_ASSET} and platform assets for ${opts.verifyTag}.`);
       return;
     }
-    verifyReleaseAssets(rootDir, opts.verifyTag, { force: opts.force });
+    await verifyReleaseAssets(rootDir, opts.verifyTag, { force: opts.force });
     return;
   }
 

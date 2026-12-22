@@ -31,7 +31,7 @@ async function openSource(page: Page, scenario: "enabled" | "missing" | "go" | "
   const filename = scenario === "go" ? "main.go" : scenario === "ts" ? "main.ts" : "main.rs";
   await page.getByRole("button", { name: filename, exact: true }).click();
   await page.getByRole("button", { name: "代码导航", exact: true }).click();
-  const preview = page.getByRole("textbox", { name: "只读源码" });
+  const preview = page.getByRole("textbox", { name: "源码预览（只读）" });
   await expect(preview).toBeFocused();
   await preview.evaluate((element: HTMLTextAreaElement) => {
     const position = element.value.indexOf("helper") + 1;
@@ -42,7 +42,7 @@ async function openSource(page: Page, scenario: "enabled" | "missing" | "go" | "
 
 test("definition and references use the UTF-16 caret and open the exact source line", async ({ page }) => {
   const navigation = await openSource(page, "enabled");
-  await expect(navigation.getByText(/以当前用户权限运行，不在沙箱中/)).toBeVisible();
+  await expect(navigation.getByText("要改动时，点“让 Agent 修改”", { exact: false })).toBeVisible();
   expect(await page.evaluate(() => window.__PRAGENT_MOCK__?.calls)).not.toContain("workspace_navigate");
   await navigation.getByRole("button", { name: "查找引用" }).click();
   await expect(navigation.getByRole("status")).toHaveText("工作区内的引用：1");
@@ -53,6 +53,12 @@ test("definition and references use the UTF-16 caret and open the exact source l
   await expect(navigation).toHaveCount(0);
 });
 
+test("source navigation sends the current file and line to the chat for a quick edit", async ({ page }) => {
+  const navigation = await openSource(page, "enabled");
+  await navigation.getByRole("button", { name: "让 Agent 修改" }).click();
+  await expect(page.locator("[data-composer-input]")).toContainText("@main.rs#L1");
+  await expect(navigation).toHaveCount(0);
+});
 test("missing Rust server leaves explicitly labelled text matching available", async ({ page }) => {
   const navigation = await openSource(page, "missing");
   await navigation.getByRole("button", { name: "跳转定义" }).click();
@@ -193,7 +199,7 @@ test("codeRefactor defaults off, is independent of codeStructure and persists", 
   await expect(refactor).not.toBeChecked();
   await expect(refactor).toBeEnabled();
   await settings.getByRole("button", { name: "代码重构工具说明", exact: true }).click();
-  await expect(settings.getByText("不依赖代码结构工具", { exact: false })).toBeVisible();
+  await expect(settings.getByText("依赖本机语言服务", { exact: false })).toBeVisible();
 
   await refactor.click();
   await expect(refactor).toBeChecked();

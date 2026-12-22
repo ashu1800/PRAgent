@@ -8,6 +8,8 @@
 
 让 Agent 改代码、跑测试。你可以先审方案，再逐轮核对文件差异和命令结果。
 
+**语言：** 简体中文 | [English](README.en.md)
+
 [**下载桌面版**](https://github.com/ashu1800/PRAgent/releases/latest) · [快速开始](#快速开始) · [使用指南](docs/12-WORKBENCH.md) · [CLI](#命令行) · [源码构建](#源码构建) · [个人免费，商用需授权](#许可与致谢)
 
 </div>
@@ -25,7 +27,7 @@
 
 | 系统 | 选择的文件 |
 | --- | --- |
-| Windows x64 | `.exe` 安装程序或 `.msi` |
+| Windows x64 | `-setup.exe` 安装程序或 `.msi` |
 | Linux x86_64 | `.AppImage`、`.deb` 或 `.rpm` |
 | macOS | Apple 芯片选 `aarch64.dmg`，Intel 选 `x64.dmg`。部分旧版本没有 macOS 安装包。 |
 
@@ -93,7 +95,25 @@ PRAgent 不内置模型服务。准备好服务商的 API 地址、协议和所�
 
 ## 命令行
 
-`pragent-cli` 与桌面版共用模型配置。将[构建好的 CLI](#源码构建) 加入 `PATH` 后，在项目目录中运行：
+从[对应版本的 Release](https://github.com/ashu1800/PRAgent/releases) 下载目标机器的 CLI 和 `SHA256SUMS.txt`，无需编译。`.sig` 是签名，不是可执行文件。旧版本可能没有独立 CLI。
+
+| 运行环境 | 下载文件 |
+| --- | --- |
+| Windows x64 | `pragent-cli-windows-x86_64.exe` |
+| Linux x64、WSL x64 | `pragent-cli-linux-x86_64` |
+| macOS Apple 芯片 / Intel | `pragent-cli-darwin-aarch64` / `pragent-cli-darwin-x86_64` |
+
+在下载目录校验后安装。Linux / WSL 示例（macOS 改为对应文件名，使用 `shasum -a 256` 代替 `sha256sum`）：
+
+```bash
+file=pragent-cli-linux-x86_64
+grep "  ${file}$" SHA256SUMS.txt | sha256sum -c - &&
+  mkdir -p "$HOME/.local/bin" && install -m 755 "$file" "$HOME/.local/bin/pragent-cli"
+```
+
+Windows 用 PowerShell 的 `Get-FileHash .\pragent-cli-windows-x86_64.exe -Algorithm SHA256` 对照校验，重命名为 `pragent-cli.exe`。将安装目录加入 `PATH`。Linux 版需要兼容的 glibc 和系统运行库；若启动报缺库，用 `ldd ~/.local/bin/pragent-cli` 检查缺失项。
+
+`pragent-cli` 和同一用户的本机桌面版共用模型配置。WSL、SSH 需在目标环境安装并配置，详见[远端工作区](docs/12-WORKBENCH.md#远端工作区)。在项目目录中运行：
 
 ```bash
 # 检查本机环境，不需要模型密钥
@@ -103,7 +123,7 @@ pragent-cli doctor --json
 pragent-cli -p --no-session --tools read,ls,find,grep "找出项目的测试入口，列出依据和运行命令。"
 ```
 
-脚本可用 `--mode json` 接收单次运行的事件流，或用 `--mode rpc` 通过标准输入输出双向交互。参见 [JSONL 协议与示例](docs/09-CLI-JSONL-PROTOCOL.md)。从 Pi 迁移时，请先[预检并导入会话副本](docs/12-WORKBENCH.md#导入-pi-会话)，不要直接续写原文件。
+脚本可用 `--mode json` 接收单次运行的事件流，或用 `--mode rpc` 通过标准输入输出双向交互。参见 [JSONL 协议与示例](docs/09-CLI-JSONL-PROTOCOL.md)（[English](docs/09-CLI-JSONL-PROTOCOL.en.md)）。从 Pi 迁移时，请先[预检并导入会话副本](docs/12-WORKBENCH.md#导入-pi-会话)，不要直接续写原文件。
 
 ## 源码构建
 
@@ -163,7 +183,7 @@ node scripts/cli-rpc-smoke.mjs
 
 ## 许可与致谢
 
-PRAgent 和插件 SDK 采用 [PRAgent 个人非商业使用许可协议](LICENSE)。个人可为非商业目的免费使用、修改和分享，分享时须保留版权声明、附上完整协议并标明修改。
+PRAgent 和插件 SDK 采用 [PRAgent 个人非商业使用许可协议](LICENSE)（[英文参考译文](LICENSE.en.md)）。个人可为非商业目的免费使用、修改和分享，分享时须保留版权声明、附上完整协议并标明修改。
 
 **商业使用须事先取得 [ashu1800](https://github.com/ashu1800) 本人的明确书面授权**，包括公司内部使用、个人有偿接单和集成到商业产品或服务中。组织用于非商业目的也须另行授权。可通过 [GitHub Issues](https://github.com/ashu1800/PRAgent/issues) 联系作者申请授权，请勿公开敏感信息。
 

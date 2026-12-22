@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ComponentType } from "react";
-import { AlertCircle, Crosshair, Info, List, Search, Type, Waypoints } from "lucide-react";
+import { AlertCircle, Crosshair, Info, List, MessageSquarePlus, Search, Type, Waypoints } from "lucide-react";
+import { appendComposerReference } from "@/lib/composerDraft";
 import { useI18n } from "@/lib/i18n";
 import { api } from "@/lib/tauri";
 import type { NavigationErrorStatus, NavigationLocation, NavigationMode, NavigationResult } from "@/types/ipc";
@@ -119,6 +120,10 @@ export function SourceNavigation({ cwd, path, revision, content, initialLine, on
     }
   };
 
+  const prepareEdit = () => {
+    appendComposerReference(`@${path}#L${position.line}`);
+  };
+
   const errorResult = result && isNavigationError(result) ? result : undefined;
   const successResult = result && !isNavigationError(result) ? result : undefined;
 
@@ -129,6 +134,9 @@ export function SourceNavigation({ cwd, path, revision, content, initialLine, on
         onSelect={() => setPosition(readPosition())}
         className="block min-h-32 w-full resize-y rounded-lg border border-bd-subtle bg-canvas p-3 font-mono text-[13px] leading-[20px] text-tx-primary focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent" />
       <div className="flex flex-wrap items-center gap-1.5">
+        <button type="button" className={buttonClass} onClick={prepareEdit}>
+          <MessageSquarePlus aria-hidden="true" className="size-3.5 shrink-0" />{t("navigation.prepareEdit")}
+        </button>
         {actions.map(([mode, Icon]) => (
           <button type="button" key={mode} className={buttonClass} disabled={Boolean(pending)} onClick={() => void navigate(mode)}>
             <Icon aria-hidden="true" className="size-3.5 shrink-0" />{t(`navigation.action.${mode}`)}

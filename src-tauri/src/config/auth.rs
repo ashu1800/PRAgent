@@ -4,157 +4,8 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::config::models::{ModelsConfig, ResolvedProvider};
+use crate::config::secrets::{is_protected, read_secret, remove_secret, SecretWrites};
 use crate::error::AppResult;
-
-const DPAPI_PREFIX: &str = "dpapi:v1:";
-
-#[cfg(windows)]
-mod dpapi {
-    use super::*;
-    use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-    use core::ffi::c_void;
-    use std::ptr;
-
-    #[repr(C)]
-    struct DataBlob {
-        cb_data: u32,
-        pb_data: *mut u8,
-    }
-
-    #[link(name = "crypt32")]
-    extern "system" {
-        fn CryptProtectData(
-            data_in: *const DataBlob,
-            data_descr: *const u16,
-            optional_entropy: *const DataBlob,
-            reserved: *mut c_void,
-            prompt_struct: *mut c_void,
-            flags: u32,
-            data_out: *mut DataBlob,
-        ) -> i32;
-
-        fn CryptUnprotectData(
-            data_in: *const DataBlob,
-            data_descr: *mut *mut u16,
-            optional_entropy: *const DataBlob,
-            reserved: *mut c_void,
-            prompt_struct: *mut c_void,
-            flags: u32,
-            data_out: *mut DataBlob,
-        ) -> i32;
-    }
-
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn LocalFree(hmem: *mut c_void) -> *mut c_void;
-    }
-
-    const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x1;
-
-    pub fn protect(plain: &str) -> std::io::Result<String> {
-        let mut bytes = plain.as_bytes().to_vec();
-        let input = DataBlob {
-            cb_data: u32::try_from(bytes.len()).map_err(std::io::Error::other)?,
-            pb_data: bytes.as_mut_ptr(),
-        };
-        let mut output = DataBlob {
-            cb_data: 0,
-            pb_data: ptr::null_mut(),
-        };
-        if unsafe {
-            CryptProtectData(
-                &input,
-                ptr::null(),
-                ptr::null(),
-                ptr::null_mut(),
-                ptr::null_mut(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut output,
-            )
-        } == 0
-        {
-            return Err(std::io::Error::last_os_error());
-        }
-        let cipher = unsafe { std::slice::from_raw_parts(output.pb_data, output.cb_data as usize) };
-        let encoded = format!("{DPAPI_PREFIX}{}", BASE64.encode(cipher));
-        unsafe { LocalFree(output.pb_data.cast()) };
-        Ok(encoded)
-    }
-
-    pub fn unprotect(encoded: &str) -> Option<String> {
-        let b64 = encoded.strip_prefix(DPAPI_PREFIX)?;
-        let mut cipher = BASE64.decode(b64).ok()?;
-        let in_blob = DataBlob {
-            cb_data: u32::try_from(cipher.len()).ok()?,
-            pb_data: cipher.as_mut_ptr(),
-        };
-        let mut out_blob = DataBlob {
-            cb_data: 0,
-            pb_data: ptr::null_mut(),
-        };
-        let ok = unsafe {
-            CryptUnprotectData(
-                &in_blob,
-                ptr::null_mut(),
-                ptr::null(),
-                ptr::null_mut(),
-                ptr::null_mut(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut out_blob,
-            )
-        };
-        if ok == 0 || out_blob.pb_data.is_null() {
-            return None;
-        }
-        let slice =
-            unsafe { std::slice::from_raw_parts(out_blob.pb_data, out_blob.cb_data as usize) };
-        let plain = String::from_utf8(slice.to_vec()).ok();
-        unsafe {
-            LocalFree(out_blob.pb_data.cast());
-        }
-        plain
-    }
-}
-
-pub(crate) fn protect_local_secret(value: &str) -> AppResult<String> {
-    #[cfg(windows)]
-    {
-        Ok(dpapi::protect(value)?)
-    }
-    #[cfg(not(windows))]
-    {
-        Ok(value.to_string())
-    }
-}
-
-pub(crate) fn read_local_secret(value: &str) -> Option<String> {
-    #[cfg(windows)]
-    {
-        dpapi::unprotect(value)
-    }
-    #[cfg(not(windows))]
-    {
-        is_usable_secret(value).then(|| value.to_owned())
-    }
-}
-
-fn unprotect_secret_from_disk(stored: &str) -> String {
-    if !stored.starts_with(DPAPI_PREFIX) {
-        return stored.to_string();
-    }
-    #[cfg(windows)]
-    if let Some(plain) = dpapi::unprotect(stored) {
-        return plain;
-    }
-    // Keep the ciphertext so the next save writes it back unchanged; clearing it here
-    // made any later save permanently destroy the credential. Resolution skips it.
-    tracing::warn!("Failed to decrypt DPAPI credential entry; keeping it unchanged (unusable on this machine).");
-    stored.to_string()
-}
-
-pub(crate) fn is_usable_secret(value: &str) -> bool {
-    !value.trim().is_empty() && !value.starts_with(DPAPI_PREFIX)
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -200,30 +51,97 @@ pub struct AuthStatusEntry {
 
 impl AuthStore {
     pub fn load(path: &Path) -> AppResult<Self> {
-        if !path.exists() {
-            return Ok(Self::default());
-        }
-        let content = std::fs::read_to_string(path)?;
+        let content = match std::fs::read_to_string(path) {
+            Ok(content) => content,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::default())
+            }
+            Err(error) => return Err(error.into()),
+        };
         if content.trim().is_empty() {
             return Ok(Self::default());
         }
-        let mut store: Self = serde_json::from_str(&content)?;
-        for cred in store.entries.values_mut() {
-            // Legacy OAuth entries are left untouched (including DPAPI ciphertext) so a later
-            // save never rewrites or migrates tokens from a format this build cannot use.
-            if let AuthCredential::ApiKey { key } = cred {
-                *key = unprotect_secret_from_disk(key);
-            }
+        Ok(serde_json::from_str(&content)?)
+    }
+
+    // 桌面和 CLI 串行修改同一份配置，避免覆盖更新或回收另一进程仍要写入的引用。
+    fn update(path: &Path, edit: impl FnOnce(&mut Self) -> AppResult<bool>) -> AppResult<bool> {
+        let lock_path = path.with_extension("lock");
+        if let Some(parent) = lock_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)?;
         }
-        Ok(store)
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(lock_path)?;
+        lock.lock()?;
+        let mut store = Self::load(path)?;
+        if !edit(&mut store)? {
+            return Ok(false);
+        }
+        store.save(path)?;
+        Ok(true)
+    }
+
+    pub fn set_api_key(path: &Path, provider: String, api_key: Option<String>) -> AppResult<bool> {
+        Self::update(path, |store| {
+            match api_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(key) if is_protected(key) => Err(crate::error::AppError::InvalidArg(
+                    "请输入实际 API Key，而不是保存后的凭据引用".into(),
+                )),
+                Some(key) => {
+                    store.entries.insert(
+                        provider,
+                        AuthCredential::ApiKey {
+                            key: key.to_owned(),
+                        },
+                    );
+                    Ok(true)
+                }
+                None => Ok(store.entries.remove(&provider).is_some()),
+            }
+        })
+    }
+
+    pub fn migrate_api_keys(path: &Path) -> AppResult<bool> {
+        Self::update(path, |store| {
+            Ok(store
+                .api_keys()
+                .any(|(_, key)| !key.trim().is_empty() && !is_protected(key)))
+        })
+    }
+
+    fn api_keys(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.entries
+            .iter()
+            .filter_map(|(provider, credential)| match credential {
+                AuthCredential::ApiKey { key } => Some((provider.as_str(), key.as_str())),
+                _ => None,
+            })
     }
 
     pub fn save(&self, path: &Path) -> AppResult<()> {
-        // auth.json is shared with native Pi, which expects plaintext API keys.
-        // The "dpapi:v1:" reader in `load` still migrates credentials written by
-        // older PRAgent builds back to that representation on the next save.
-        let json = serde_json::to_string_pretty(self)?;
+        let previous = Self::load(path)?;
+        let mut stored = self.clone();
+        let mut writes = SecretWrites::default();
+        for credential in stored.entries.values_mut() {
+            if let AuthCredential::ApiKey { key } = credential {
+                if !key.trim().is_empty() && !is_protected(key) {
+                    *key = writes.protect(key)?;
+                }
+            }
+        }
+        let json = serde_json::to_string_pretty(&stored)?;
         crate::config::write_file_atomic_private(path, json.as_bytes())?;
+        writes.commit();
+        for (provider, old) in previous.api_keys() {
+            if !matches!(stored.entries.get(provider), Some(AuthCredential::ApiKey { key }) if key == old)
+            {
+                remove_secret(old);
+            }
+        }
         Ok(())
     }
 
@@ -235,8 +153,8 @@ impl AuthStore {
         // 1. auth.json API keys only. Legacy OAuth entries are tolerated on disk but never
         // resolved as credentials, so an old token cannot silently keep a provider working.
         if let Some(AuthCredential::ApiKey { key }) = self.entries.get(provider) {
-            if is_usable_secret(key) {
-                return Some((key.clone(), "auth.json"));
+            if let Some(plain) = read_secret(key).filter(|value| !value.trim().is_empty()) {
+                return Some((plain, "auth.json"));
             }
         }
 
@@ -271,8 +189,8 @@ impl AuthStore {
     pub fn resolve_web_search_key(&self, engine: &str) -> Option<(String, &'static str)> {
         let store_key = format!("websearch:{engine}");
         if let Some(AuthCredential::ApiKey { key }) = self.entries.get(&store_key) {
-            if is_usable_secret(key) {
-                return Some((key.clone(), "auth.json"));
+            if let Some(plain) = read_secret(key).filter(|value| !value.trim().is_empty()) {
+                return Some((plain, "auth.json"));
             }
         }
         for env_name in env_vars_for_web_search(engine) {
@@ -400,6 +318,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn migrate_keeps_unreadable_entries_and_is_idempotent() {
+        let dir = std::env::temp_dir().join(format!("pragent-auth-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("auth.json");
+        std::fs::write(&path, r#"{"legacy":{"type":"api_key","key":"test-plain-key"},"unavailable":{"type":"api_key","key":"dpapi:v1:invalid"}}"#).unwrap();
+        assert!(AuthStore::migrate_api_keys(&path).unwrap());
+        assert!(!AuthStore::migrate_api_keys(&path).unwrap());
+        let disk = std::fs::read_to_string(&path).unwrap();
+        assert!(!disk.contains("test-plain-key"));
+        assert!(disk.contains("dpapi:v1:invalid"));
+        let store = AuthStore::load(&path).unwrap();
+        let models = ModelsConfig::default();
+        assert_eq!(
+            store.resolve_api_key("legacy", &models),
+            Some(("test-plain-key".into(), "auth.json"))
+        );
+        assert!(store.resolve_api_key("unavailable", &models).is_none());
+        AuthStore::set_api_key(&path, "legacy".into(), None).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn legacy_oauth_entries_are_tolerated_but_not_resolved() {
         let dir =
             std::env::temp_dir().join(format!("pragent_auth_compat_{}", uuid::Uuid::new_v4()));
@@ -438,7 +378,14 @@ mod tests {
         assert!(saved.contains("tok-old"));
         assert!(saved.contains("ref-old"));
         assert!(saved.contains("kept"));
-        assert!(!saved.contains(DPAPI_PREFIX));
+        assert!(!saved.contains("sk-live-key"));
+        assert_eq!(
+            AuthStore::load(&path)
+                .unwrap()
+                .resolve_api_key("acme", &ModelsConfig::default()),
+            Some(("sk-live-key".into(), "auth.json"))
+        );
+        AuthStore::set_api_key(&path, "acme".into(), None).unwrap();
 
         let _ = std::fs::remove_dir_all(&dir);
     }

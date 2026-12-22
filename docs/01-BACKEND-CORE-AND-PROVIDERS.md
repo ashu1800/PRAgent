@@ -11,7 +11,7 @@
 3. **关键文件/目录路径**：
    - `<agent_dir>/settings.json`（全局设置）与 `<cwd>/.pi/settings.json`（项目覆盖设置，合并时项目级字段覆盖全局字段；数组字段如 `enabledModels` 按项目级替换或根据设置语义合并）
    - `<agent_dir>/models.json`（自定义 Provider / 模型覆盖）
-   - `<agent_dir>/auth.json`（凭证存储；Unix 下新建/写入后设置 `0o600` 权限，Windows 使用默认用户权限）
+   - `<agent_dir>/auth.json`（凭据索引；Unix 下使用 `0o600`，已保护的 API Key 不以明文写入）
    - `<agent_dir>/sessions/`（JSONL 会话根目录；默认实际使用独立的 `~/.pragent/sessions/`，不与 Pi 会话库共享）
    - `<agent_dir>/skills/` 与 `<cwd>/.pi/skills/`（及兼容 `<cwd>/.agents/skills/`）
    - `<agent_dir>/prompts/` 与 `<cwd>/.pi/prompts/`
@@ -137,7 +137,11 @@ pub enum AuthCredential {
 3. 标准环境变量（`ANTHROPIC_API_KEY`、`OPENAI_API_KEY`、`GEMINI_API_KEY`、`DEEPSEEK_API_KEY`、`OPENROUTER_API_KEY`）
 4. `models.json` 中对应 Provider 的 `apiKey`（若以 `$` 开头则查环境变量，否则取字面量）
 
-旧 `auth.json` 中的 `oauth` 条目会被保留用于兼容读取与写回，但不会作为 Bearer Token 解析，也不会被迁移成 API Key。MCP OAuth 使用独立的 `mcp/oauth.rs` 与令牌存储。
+PRAgent 保存的模型和网页搜索 API Key，以及 MCP OAuth 令牌和客户端密钥，使用 Windows DPAPI、macOS 登录钥匙串或 Linux Secret Service。macOS/Linux 文件只保存凭据引用；仅复制这些文件不能恢复密钥。macOS 首次从另一个 PRAgent 可执行文件读取凭据时，系统可能要求授权；Linux 需要当前用户的 D-Bus 会话和已解锁的 Secret Service（如 GNOME Keyring 或 KWallet 的 Secret Service 接口）。服务不可用时，保存报错，不会改写成明文。无桌面 Linux 可通过环境变量提供 API Key。
+
+旧版明文 API Key 仍可读取；重新保存任何 API Key，或运行 `pragent-cli auth migrate`，会保护 PRAgent 的 `auth.json` 中仍为明文的 API Key。旧的 MCP OAuth 令牌在刷新或重新登录时替换；旧客户端密钥请在 MCP 设置中重新保存（然后重新授权）。不要把 `PRAGENT_AGENT_DIR` 指向仍由原生 Pi 使用的配置目录：Pi 不能读取 PRAgent 的受保护凭据。文件的历史备份不在迁移范围内；手写的 `models.json` 中的字面量 `apiKey` 仍是明文，建议改用 `$环境变量名` 或在 PRAgent 设置中保存。
+
+旧 `auth.json` 中的 `oauth` 条目会保留原样，且始终不会作为 Bearer Token 或 API Key 使用。不再需要时可用 `pragent-cli auth logout <provider>` 删除该条目。
 
 ---
 

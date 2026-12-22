@@ -8,7 +8,6 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
-  Upload,
   X,
 } from "lucide-react";
 import { useSessionLive, useSessionStore } from "@/stores/useSessionStore";
@@ -16,11 +15,11 @@ import { useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useGitChangeTotals } from "@/hooks/useGitChangeTotals";
-import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { api } from "@/lib/tauri";
+
+
 import { useI18n } from "@/lib/i18n";
-import { appendFilesToComposer, appendNativePathsToComposer } from "@/lib/imageAttachments";
-import { appToast } from "@/lib/toast";
+
+
 import { isBackgroundJobNoticeEntry, isInternalContinuationPrompt } from "@/lib/agentHelpers";
 import { groupEntriesIntoTurns, lastRetryablePromptEntry, windowTurnGroups, withSteeringTurns } from "@/lib/chatTurns";
 import { wheelTargetsNestedScroller } from "@/lib/scroll";
@@ -67,16 +66,17 @@ import { ActivityRail } from "./ActivityRail";
 import { AuroraWaveBackdrop } from "./AuroraWaveBackdrop";
 import { TurnNavigator } from "./TurnNavigator";
 import { ChatWidthResizeHandles } from "./ChatWidthResizeHandles";
-import { HeroView } from "./HeroView";
+
 import { StickyRunningStatus } from "./StickyRunningStatus";
-import { PlanReviewCard } from "./PlanReviewCard";
-import { ToolApprovalCard } from "./ToolApprovalCard";
-import { UserQuestionCard } from "./UserQuestionCard";
 import { GoalBanner } from "./GoalBanner";
 import { TodoDock } from "@/components/todo/TodoDock";
 import { PluginPanels } from "@/components/plugins/PluginPanels";
 import { Tooltip } from "@/components/ui/Tooltip";
 import type { ToolCardProps } from "@/components/tools/ToolCard";
+
+const PlanReviewCard = React.lazy(() => import("./PlanReviewCard").then((m) => ({ default: m.PlanReviewCard })));
+const ToolApprovalCard = React.lazy(() => import("./ToolApprovalCard").then((m) => ({ default: m.ToolApprovalCard })));
+const UserQuestionCard = React.lazy(() => import("./UserQuestionCard").then((m) => ({ default: m.UserQuestionCard })));
 
 // Keep the initial mount bounded for very long sessions; older entries are one click away.
 const MAX_RENDERED_ENTRIES = 300;
@@ -148,7 +148,9 @@ function extractTurnSearchText(entries: readonly import("@/types/ipc").DisplayEn
 }
 
 interface ChatViewProps {
-  isHeroPhase: boolean;
+  dropZoneHandlers: React.DOMAttributes<HTMLDivElement>;
+  dragOverlay: React.ReactNode;
+  worktreeNotice: React.ReactNode;
 }
 
 const EMPTY_STREAM_PARTS: readonly AssistantContentPart[] = [];
@@ -418,7 +420,7 @@ function pickReadingAnchor(content: HTMLElement | null, containerTop: number): H
 
 const UPWARD_SCROLL_KEYS = new Set(["ArrowUp", "PageUp", "Home"]);
 
-export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
+export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverlay, worktreeNotice }) => {
   const sessionId = useSessionStore((s) => s.current?.sessionId);
   const searchTarget = useAppStore((s) => s.sessionSearchTarget);
   const reducedEffects = useReducedEffects();
@@ -431,9 +433,6 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   const worktreeUnavailable = useSessionStore((s) => Boolean(s.current?.worktreeUnavailable));
   const hasPendingQuestion = useSessionStore((s) => Boolean(s.pendingUserQuestion));
   const [questionQueueHost, setQuestionQueueHost] = useState<HTMLDivElement | null>(null);
-  const worktreeBranch = useSessionStore((s) => s.current?.worktree?.branch);
-  const createNewSession = useSessionStore((s) => s.createNewSession);
-  const sessionCwd = useSessionStore((s) => s.current?.cwd);
   const isRunningInSession = useSessionStore((s) =>
     Boolean(s.isRunning && s.runningSessionId === s.current?.sessionId)
   );
@@ -463,7 +462,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   // 首页转场期间运行已开始，正文容器要等画布切换后才挂载。
-  useChatReveal(contentRef, chatRevealEnabled && !reducedEffects, isRunningInSession && !isHeroPhase);
+  useChatReveal(contentRef, chatRevealEnabled && !reducedEffects, isRunningInSession);
   const spacerRef = useRef<HTMLDivElement>(null);
   const bottomSpacerPxRef = useRef(0);
   const currentTurnRef = useRef<HTMLDivElement>(null);
@@ -511,76 +510,6 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   // The scroll position this code wrote last, so programmatic writes are never
   // mistaken for reader scroll-up gestures.
   const writtenScrollTopRef = useRef<number | null>(null);
-  const [isDragOver, setIsDragOver] = useState(false);
-  const dragDepthRef = useRef(0);
-  useEffect(() => {
-    if (!isDragOver) return;
-    const clearDrag = () => {
-      dragDepthRef.current = 0;
-      setIsDragOver(false);
-    };
-    window.addEventListener("dragend", clearDrag);
-    window.addEventListener("drop", clearDrag);
-    return () => {
-      window.removeEventListener("dragend", clearDrag);
-      window.removeEventListener("drop", clearDrag);
-    };
-  }, [isDragOver]);
-  useEffect(() => {
-    // Tauri intercepts native OS file drops (dragDropEnabled defaults to true on Windows/Linux),
-    // so HTML5 drop events never receive Explorer/Finder drags. Listen to the native event.
-    if (!("__TAURI_INTERNALS__" in window)) return;
-    // ChatView stays mounted (and inert) while other main views or modals are open, so
-    // native drops must only attach files when the chat is actually the active surface.
-    const canAcceptNativeDrop = () =>
-      useAppStore.getState().activeMainView === "chat" &&
-      !document.querySelector('[aria-modal="true"]');
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
-    void getCurrentWebview()
-      .onDragDropEvent((event) => {
-        const payload = event.payload;
-        if (payload.type === "enter") {
-          if (
-            canAcceptNativeDrop() &&
-            payload.paths.length > 0 &&
-            !useSessionStore.getState().current?.worktreeUnavailable
-          ) {
-            setIsDragOver(true);
-          }
-          return;
-        }
-        if (payload.type === "leave") {
-          dragDepthRef.current = 0;
-          setIsDragOver(false);
-          return;
-        }
-        if (payload.type === "drop") {
-          dragDepthRef.current = 0;
-          setIsDragOver(false);
-          if (!canAcceptNativeDrop()) return;
-          if (payload.paths.length === 0) return;
-          if (useSessionStore.getState().current?.worktreeUnavailable) return;
-          void appendNativePathsToComposer(payload.paths, {
-            onError: (msg) => appToast.error(msg),
-          });
-        }
-      })
-      .then((stop) => {
-        if (disposed) {
-          void stop();
-          return;
-        }
-        unlisten = () => {
-          void stop();
-        };
-      })
-      .catch(() => {});
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
-  }, []);
   const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
   const [history, setHistory] = useState<{ sessionId?: string; limit?: number; expanded?: boolean }>({ sessionId });
   const switching = history.sessionId !== sessionId;
@@ -676,7 +605,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     findComposingRef.current = false;
     appliedFindTermRef.current = "";
     userScrolledUpRef.current = false;
-  }, [sessionId, isHeroPhase, stopSlide, resetBottomSpacer, stopSmoothScroll, clearTurnJump]);
+  }, [sessionId, stopSlide, resetBottomSpacer, stopSmoothScroll, clearTurnJump]);
 
   useLayoutEffect(() => {
     recentAutoRunUntilRef.current = performance.now() + 700;
@@ -1403,7 +1332,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   // mode so automatic collapse spacer absorption stays intact.
   const landedSessionRef = useRef<string | null>(null);
   useLayoutEffect(() => {
-    if (isHeroPhase || !scrollRef.current) {
+    if (!scrollRef.current) {
       landedSessionRef.current = null;
       return;
     }
@@ -1437,7 +1366,6 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       setActiveTurnId(latestUserTurnId);
     }
   }, [
-    isHeroPhase,
     sessionId,
     latestUserTurnId,
     visibleTurnGroups,
@@ -1457,7 +1385,6 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   // tool group folding is local state in a child, so ChatView never re-renders
   // and only a size observer can catch the height change before paint.
   useEffect(() => {
-    if (isHeroPhase) return;
     if (typeof ResizeObserver === "undefined") return;
     const el = scrollRef.current;
     const content = contentRef.current;
@@ -1491,7 +1418,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
       observer.disconnect();
       mutations.disconnect();
     };
-  }, [isHeroPhase, sessionId]);
+  }, [sessionId]);
 
   const closeFind = () => {
     clearTurnJump();
@@ -1621,7 +1548,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
   }, [findOpen, findTerm, findMatches, handleJumpTurn, clearTurnJump]);
 
   useEffect(() => {
-    if (isHeroPhase || !sessionId) return;
+    if (!sessionId) return;
     const onFindKey = (e: KeyboardEvent) => {
       if (useAppStore.getState().activeMainView !== "chat") return;
       if (e.isComposing || e.keyCode === 229) return;
@@ -1639,7 +1566,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     };
     window.addEventListener("keydown", onFindKey);
     return () => window.removeEventListener("keydown", onFindKey);
-  }, [isHeroPhase, sessionId]);
+  }, [sessionId]);
 
   const stepFindMatch = (delta: 1 | -1) => {
     const count = findMatches.length;
@@ -1666,81 +1593,14 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
     const frame = requestAnimationFrame(() => {
       if (useAppStore.getState().sessionSearchTarget !== searchTarget) return;
       useAppStore.setState({ sessionSearchTarget: null });
-      if (isHeroPhase || searchTarget.sessionId !== sessionId) return;
+      if (searchTarget.sessionId !== sessionId) return;
       const turn = allTurnGroups.find((group) =>
         group.entries.some((entry) => entry.id === searchTarget.entryId)
       );
       if (turn) handleJumpTurn(turn.id);
     });
     return () => cancelAnimationFrame(frame);
-  }, [searchTarget, sessionId, isHeroPhase, allTurnGroups, handleJumpTurn]);
-
-  const handleOpenFolder = async (folder?: string) => {
-    try {
-      const target = folder || (await api.workspacePickDirectory());
-      if (!target) return;
-      await createNewSession(target);
-    } catch (err) {
-      appToast.error(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const hasFileDrag = (e: React.DragEvent) =>
-    !worktreeUnavailable && Array.from(e.dataTransfer?.types ?? []).includes("Files");
-
-  const dropZoneHandlers = {
-    onDragEnter: (e: React.DragEvent) => {
-      if (!hasFileDrag(e)) return;
-      e.preventDefault();
-      dragDepthRef.current += 1;
-      setIsDragOver(true);
-    },
-    onDragOver: (e: React.DragEvent) => {
-      if (!hasFileDrag(e)) return;
-      e.preventDefault();
-      e.dataTransfer.dropEffect = "copy";
-    },
-    onDragLeave: (e: React.DragEvent) => {
-      if (!hasFileDrag(e)) return;
-      e.preventDefault();
-      dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-      if (dragDepthRef.current === 0) setIsDragOver(false);
-    },
-    onDrop: (e: React.DragEvent) => {
-      dragDepthRef.current = 0;
-      setIsDragOver(false);
-      if (!hasFileDrag(e)) return;
-      e.preventDefault();
-      if (e.dataTransfer.files.length === 0) return;
-      appendFilesToComposer(e.dataTransfer.files, {
-        t,
-        allowFileReferences: true,
-        onError: (msg) => appToast.error(msg),
-      });
-    },
-  };
-
-  const dragOverlay = isDragOver ? <ChatDropOverlay /> : null;
-
-  const worktreeNotice = worktreeUnavailable ? (
-    <p role="alert" className="mb-3 break-words rounded-xl border border-warning/35 bg-warning-bg px-3 py-2 text-xs text-tx-primary">
-      {t("worktree.unavailable", { path: sessionCwd ?? "" })}
-    </p>
-  ) : null;
-
-  if (isHeroPhase) {
-    return (
-      <HeroView
-        dropZoneHandlers={dropZoneHandlers}
-        dragOverlay={dragOverlay}
-        worktreeBranch={worktreeBranch}
-        worktreeUnavailable={worktreeUnavailable}
-        sessionCwd={sessionCwd}
-        worktreeNotice={worktreeNotice}
-        handleOpenFolder={handleOpenFolder}
-      />
-    );
-  }
+  }, [searchTarget, sessionId, allTurnGroups, handleJumpTurn]);
 
   return (
     <div ref={chatRootRef} {...dropZoneHandlers} data-find-open={findOpen || undefined} className="pragent-chat-body relative flex-1 min-h-0 min-w-0 flex flex-col">
@@ -1965,7 +1825,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ isHeroPhase }) => {
               )}
             </div>
             <div className="relative z-10 empty:hidden">
-              <UserQuestionCard />
+              {hasPendingQuestion && <React.Suspense fallback={null}><UserQuestionCard /></React.Suspense>}
             </div>
           </div>
         </div>
@@ -1979,6 +1839,8 @@ const ChatStatusBanners: React.FC = memo(() => {
   const liveInlineBash = useSessionLive((s) => s.liveInlineBash);
   const isCompacting = useSessionStore((s) => s.isCompacting);
   const retryInfo = useSessionStore((s) => s.retryInfo);
+  const reviewing = useSessionStore((s) => Boolean(s.pendingPlanReview));
+  const approving = useSessionStore((s) => Boolean(s.pendingToolApproval));
   const lastRunId = useSessionStore((s) =>
     s.current ? s.runStates[s.current.sessionId]?.runId : null
   );
@@ -2024,8 +1886,10 @@ const ChatStatusBanners: React.FC = memo(() => {
         </div>
       )}
 
-      <PlanReviewCard />
-      <ToolApprovalCard />
+      <React.Suspense fallback={null}>
+        {reviewing && <PlanReviewCard />}
+        {approving && <ToolApprovalCard />}
+      </React.Suspense>
 
       {isCompacting && (
         <div role="status" className="pragent-run-notice my-3 inline-flex items-center gap-2 text-xs">
@@ -2160,16 +2024,3 @@ const ComposerGitBadge: React.FC = memo(() => {
   );
 });
 ComposerGitBadge.displayName = "ComposerGitBadge";
-
-const ChatDropOverlay: React.FC = () => {
-  const { t } = useI18n();
-  return (
-    <div className="pragent-animate-popover pointer-events-none absolute inset-3 z-40 flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-accent/60 bg-canvas/85 backdrop-blur-sm">
-      <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-accent-subtle text-accent mb-3">
-        <Upload className="h-6 w-6" />
-      </div>
-      <div className="text-sm font-medium text-tx-primary">{t("dropzone.title")}</div>
-      <div className="mt-1 text-xs text-tx-muted">{t("dropzone.subtitle")}</div>
-    </div>
-  );
-};

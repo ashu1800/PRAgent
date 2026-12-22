@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use tauri_plugin_dialog::DialogExt;
 
-use crate::config::auth::{AuthCredential, AuthStore};
+use crate::config::auth::AuthStore;
 use crate::config::models::{
     build_resolved_providers, load_models_config, save_models_config, ApiProtocol, ModelDefinition,
     ModelsConfig,
@@ -116,22 +116,11 @@ pub async fn config_save_models(models: ModelsConfig) -> AppResult<()> {
 
 #[tauri::command]
 pub async fn config_save_auth_key(provider: String, api_key: Option<String>) -> AppResult<()> {
-    let paths = PiPaths::resolve();
-    let mut store = AuthStore::load(&paths.auth_path())?;
-    match api_key {
-        Some(k) if !k.trim().is_empty() => {
-            store.entries.insert(
-                provider,
-                AuthCredential::ApiKey {
-                    key: k.trim().to_string(),
-                },
-            );
-        }
-        _ => {
-            store.entries.remove(&provider);
-        }
-    }
-    store.save(&paths.auth_path())
+    tokio::task::spawn_blocking(move || {
+        AuthStore::set_api_key(&PiPaths::resolve().auth_path(), provider, api_key).map(|_| ())
+    })
+    .await
+    .map_err(|error| AppError::Internal(error.to_string()))?
 }
 
 #[tauri::command]
@@ -748,10 +737,7 @@ pub async fn auth_logout(provider: String) -> AppResult<()> {
     if trimmed.is_empty() {
         return Err(AppError::InvalidArg("Provider ID is required.".to_string()));
     }
-    let paths = PiPaths::resolve();
-    let mut store = AuthStore::load(&paths.auth_path())?;
-    store.entries.remove(trimmed);
-    store.save(&paths.auth_path())
+    config_save_auth_key(trimmed.to_owned(), None).await
 }
 
 #[cfg(test)]

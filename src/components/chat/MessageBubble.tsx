@@ -234,7 +234,7 @@ const FoldableUserBubble: React.FC<{
         <div
           ref={bubbleRef}
           data-user-bubble
-          className={`max-w-[85%] rounded-[var(--ui-radius-user-bubble)] bg-user-bubble text-[length:var(--dsw-font-size-base)] leading-[calc(var(--dsw-font-size-base)+8px)] text-tx-primary ${
+          className={`${isImageOnly ? "w-fit " : ""}max-w-[85%] rounded-[var(--ui-radius-user-bubble)] bg-user-bubble text-[length:var(--dsw-font-size-base)] leading-[calc(var(--dsw-font-size-base)+8px)] text-tx-primary ${
             folded ? "dsh-message-fold-collapsed" : preFoldClamp ? "max-h-[360px] overflow-hidden" : ""
           }`}
         >

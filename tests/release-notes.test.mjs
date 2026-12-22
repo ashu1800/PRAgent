@@ -40,6 +40,11 @@ import {
   writeSha256Manifest,
 } from "../scripts/release.mjs";
 
+const cliFiles = [
+  "pragent-cli-windows-x86_64.exe", "pragent-cli-linux-x86_64",
+  "pragent-cli-darwin-aarch64", "pragent-cli-darwin-x86_64",
+].flatMap(name => [name, `${name}.sig`]);
+
 function checksumManifestFor(names) {
   const entries = new Map();
   let index = 1;
@@ -539,6 +544,7 @@ describe("release state classification", () => {
     "PRAgent_0.4.56_aarch64.app.tar.gz",
     "PRAgent_0.4.56_x64.app.tar.gz",
     "PRAgent_0.4.56_amd64.AppImage",
+    ...cliFiles,
     RELEASE_CHECKSUM_ASSET,
   ];
   const manifest = () => ({
@@ -782,6 +788,7 @@ describe("release asset verification", () => {
     "PRAgent_0.4.56_aarch64.app.tar.gz",
     "PRAgent_0.4.56_x64.app.tar.gz",
     "PRAgent_0.4.56_amd64.AppImage",
+    ...cliFiles,
     RELEASE_CHECKSUM_ASSET,
   ];
   const baseUrl = "https://github.com/ashu1800/PRAgent/releases/download/v0.4.56";
@@ -810,6 +817,7 @@ describe("release asset verification", () => {
     "latest.json",
     "PRAgent_0.4.56_x64-setup.exe",
     "PRAgent_0.4.56_amd64.AppImage",
+    ...cliFiles,
     RELEASE_CHECKSUM_ASSET,
   ];
   const baseManifest = () => {
@@ -840,6 +848,18 @@ describe("release asset verification", () => {
     );
   });
 
+  it("requires CLI assets separately from the desktop updater", () => {
+    const incomplete = assetNames.filter(name => name !== "pragent-cli-linux-x86_64.sig");
+    assert.throws(() => validateReleaseAssetSet({
+      tag, assetNames: incomplete, updaterManifest: manifest(), checksumManifest: checksumManifestFor(incomplete),
+    }), /missing CLI asset pragent-cli-linux-x86_64\.sig/);
+    const wrong = manifest();
+    wrong.platforms["windows-x86_64"].url = `${baseUrl}/pragent-cli-windows-x86_64.exe`;
+    assert.throws(() => validateReleaseAssetSet({
+      tag, assetNames, updaterManifest: wrong, checksumManifest: checksumManifestFor(assetNames),
+    }), /is not a Windows x64/);
+  });
+
   it("accepts the artifact naming produced by tauri-action", () => {
     const realNames = [
       "latest.json",
@@ -847,6 +867,7 @@ describe("release asset verification", () => {
       "PRAgent_aarch64.app.tar.gz",
       "PRAgent_x64.app.tar.gz",
       "PRAgent_0.4.56_amd64.AppImage",
+      ...cliFiles,
       RELEASE_CHECKSUM_ASSET,
     ];
     const realManifest = {

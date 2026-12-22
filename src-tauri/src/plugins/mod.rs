@@ -18,6 +18,7 @@ mod manifest;
 mod runtime;
 mod service;
 mod store;
+pub(crate) mod ui_csp;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

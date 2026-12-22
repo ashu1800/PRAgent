@@ -16,3 +16,6 @@ playwright-report/
 
 # Local handoff notes
 /HANDOFF.md
+
+# 个人启动配置
+/.claude/launch.json

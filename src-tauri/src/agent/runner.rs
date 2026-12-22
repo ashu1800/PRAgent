@@ -3273,6 +3273,7 @@ async fn run_loop(
                             .await;
                     if diagnostics_after_edit
                         && is_parallel_file_write_tool(&tc_name)
+                        && is_last_file_write_for_path(&tool_calls, tc_idx + offset, &cwd)
                         && !plan_mode_active(session_arc).await
                     {
                         let started = Instant::now();
@@ -3826,6 +3827,7 @@ async fn run_loop(
             };
             if diagnostics_after_edit
                 && is_parallel_file_write_tool(tc_name)
+                && is_last_file_write_for_path(&tool_calls, tc_idx, &cwd)
                 && !plan_mode_active(session_arc).await
             {
                 crate::tools::attach_diagnostics(&cwd, &paths, &mut tool_out, &handle.cancel).await;
@@ -4223,6 +4225,30 @@ fn normalized_batch_write_key(cwd: &Path, tc_args: &serde_json::Value) -> Option
     {
         Some(resolved)
     }
+}
+
+fn is_last_file_write_for_path(
+    calls: &[(String, String, serde_json::Value)],
+    index: usize,
+    cwd: &Path,
+) -> bool {
+    let Some((_, name, args)) = calls.get(index) else {
+        return true;
+    };
+    if !is_parallel_file_write_tool(name) {
+        return true;
+    }
+    let Some(path) = normalized_batch_write_key(cwd, args) else {
+        return true;
+    };
+    !calls
+        .iter()
+        .skip(index + 1)
+        .any(|(_, next_name, next_args)| {
+            is_parallel_file_write_tool(next_name)
+                && normalized_batch_write_key(cwd, next_args)
+                    .is_some_and(|next_path| next_path == path)
+        })
 }
 
 fn compute_parallel_batch(
@@ -6016,6 +6042,9 @@ mod tests {
         let (kind, len) = compute_parallel_batch(&calls, &cwd, true);
         assert!(matches!(kind, Some(ParallelBatchKind::FileWrite)));
         assert_eq!(len, 2, "must stop before second edit on src/a.rs");
+        assert!(!is_last_file_write_for_path(&calls, 0, &cwd));
+        assert!(is_last_file_write_for_path(&calls, 1, &cwd));
+        assert!(is_last_file_write_for_path(&calls, 2, &cwd));
 
         // Disabling parallel writes falls back to sequential execution.
         let (kind_disabled, len_disabled) = compute_parallel_batch(&calls, &cwd, false);

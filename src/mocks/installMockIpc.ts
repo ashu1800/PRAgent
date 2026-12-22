@@ -2471,7 +2471,7 @@ export function installMockIpc() {
               sessionName: session.name ?? null, entryId: entry.id, snippet: part.text,
               branchLeafId: entry === oldSearchEntry && session.activeLeafId !== oldSearchEntry.id ? oldSearchEntry.id : null }];
           }) : [];
-          return { hits: hits.slice(0, 30), limited: hits.length > 30 };
+          return { hits: hits.slice(0, 100), limited: hits.length > 100, limitReason: hits.length > 100 ? "hits" : undefined };
         }
         case "session_preview_file_rewind":
           if (!rewindScenario || p.sessionId !== session.sessionId || p.turnId !== "u1") throw new Error("Turn not recorded");
@@ -3274,6 +3274,19 @@ export function installMockIpc() {
             { id: "idea", name: "IntelliJ IDEA" },
             { id: "pycharm", name: "PyCharm" },
           ];
+        case "coding_tools_status":
+          return {
+            node: true,
+            go: false,
+            rustAnalyzer: true,
+            typescriptServer: true,
+            gopls: false,
+            pyrightLangserver: false,
+            astGrep: true,
+            python: true,
+            debugpy: false,
+            gh: false,
+          } satisfies import("@/types/ipc").CodingToolStatus;
         case "workspace_open_in_ide":
           probe.openedInIde = { path: p.path, ideId: p.ideId };
           return null;

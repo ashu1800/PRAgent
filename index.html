@@ -5,9 +5,20 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>PRAgent</title>
+    <style id="pragent-csp-nonce" nonce="__TAURI_STYLE_NONCE__"></style>
     <script>
       (function () {
         try {
+          var nonceStyle = document.getElementById("pragent-csp-nonce");
+          var styleNonce = nonceStyle && nonceStyle.nonce;
+          if (styleNonce) {
+            var createElement = document.createElement.bind(document);
+            document.createElement = function (tagName, options) {
+              var element = createElement(tagName, options);
+              if (String(tagName).toLowerCase() === "style") element.nonce = styleNonce;
+              return element;
+            };
+          }
           var pref = localStorage.getItem("pragent-theme") || "system";
           var resolved =
             pref === "system"

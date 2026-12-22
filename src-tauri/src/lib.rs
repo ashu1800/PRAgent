@@ -33,20 +33,20 @@ pub fn run() {
 pub fn run_with_startup(startup: Option<CliStartupOptions>) {
     config::logging::init_logging();
 
-    let runtime_state = Arc::new(AppRuntimeState::new());
-    let plugin_manager = plugins::attach_default_plugin_runtime(&runtime_state, None);
-    if let Some(opts) = startup {
-        runtime_state.set_startup_options(opts);
-    }
-    let terminal_mgr = Arc::new(TerminalManager::new());
-
     let exit_requested = Arc::new(AtomicBool::new(false));
     let exit_for_run = Arc::clone(&exit_requested);
-    let rt_for_exit = Arc::clone(&runtime_state);
-    let plugins_for_exit = Arc::clone(&plugin_manager);
-    let tm_for_exit = Arc::clone(&terminal_mgr);
 
-    tauri::Builder::default()
+    // 单实例插件必须第一个注册：第二次启动会在其余插件与 setup 之前退出，
+    // 避免重复初始化运行时状态和插件宿主。
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    let builder =
+        tauri::Builder::default().plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            tray::show_main_window(app);
+        }));
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    let builder = tauri::Builder::default();
+
+    builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
@@ -59,12 +59,9 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
                 .with_denylist(&[tray::TRAY_MENU_LABEL])
                 .build(),
         )
-        .manage(runtime_state)
-        .manage(terminal_mgr)
         .manage(workspace::remote::RemoteWorkspaceManager::default())
         .manage(tray::TrayExitState(exit_requested))
         .manage(commands::updater_cmd::PendingUpdateStore::default())
-        .manage(Arc::clone(&plugin_manager))
         .register_uri_scheme_protocol("pragent-plugin", move |ctx, request| {
             let plugin_id = request
                 .uri()
@@ -78,7 +75,11 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
                 .app_handle()
                 .try_state::<Arc<plugins::PluginManager>>()
                 .ok_or_else(|| "plugin manager is unavailable".to_string())
-                .and_then(|manager| manager.load_enabled_ui(&plugin_id).map_err(|error| error.to_string()));
+                .and_then(|manager| {
+                    manager
+                        .load_enabled_ui(&plugin_id)
+                        .map_err(|error| error.to_string())
+                });
             match result {
                 Ok(html) => tauri::http::Response::builder()
                     .status(200)
@@ -86,7 +87,7 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
                     .header("Cache-Control", "no-store")
                     .header(
                         "Content-Security-Policy",
-                        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none';",
+                        plugins::ui_csp::content_security_policy(&html),
                     )
                     .body(html.into_bytes())
                     .unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
@@ -98,7 +99,16 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             }
         })
         .setup(move |app| {
+            let runtime_state = Arc::new(AppRuntimeState::new());
+            let plugin_manager = plugins::attach_default_plugin_runtime(&runtime_state, None);
+            if let Some(opts) = startup {
+                runtime_state.set_startup_options(opts);
+            }
+            let terminal_mgr = Arc::new(TerminalManager::new());
             plugin_manager.set_app_handle(app.handle().clone());
+            app.manage(Arc::clone(&plugin_manager));
+            app.manage(runtime_state);
+            app.manage(terminal_mgr);
             tray::setup_tray(app.handle())?;
             Ok(())
         })
@@ -139,6 +149,7 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             commands::agent_cmd::agent_prompt,
             commands::agent_cmd::agent_retry,
             commands::clipboard_cmd::composer_clipboard_paths,
+            commands::coding_tools_cmd::coding_tools_status,
             commands::composer_cmd::composer_stage_paths,
             commands::composer_cmd::composer_stage_files,
             commands::clipboard_cmd::copy_image_to_clipboard,
@@ -303,14 +314,22 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
                 tray::show_main_window(app_handle);
             }
             tauri::RunEvent::Exit => {
-                let _ = app_handle;
-                for entry in rt_for_exit.active_runs.iter() {
-                    entry.value().cancel.cancel();
+                let runtime_state = app_handle.try_state::<Arc<AppRuntimeState>>();
+                if let Some(rt) = runtime_state.as_ref() {
+                    for entry in rt.active_runs.iter() {
+                        entry.value().cancel.cancel();
+                    }
                 }
-                tauri::async_runtime::block_on(plugins_for_exit.shutdown());
-                tauri::async_runtime::block_on(rt_for_exit.jobs.shutdown());
+                if let Some(plugins) = app_handle.try_state::<Arc<plugins::PluginManager>>() {
+                    tauri::async_runtime::block_on(plugins.shutdown());
+                }
+                if let Some(rt) = runtime_state.as_ref() {
+                    tauri::async_runtime::block_on(rt.jobs.shutdown());
+                }
                 tauri::async_runtime::block_on(workspace::navigation::shutdown());
-                tm_for_exit.kill_all();
+                if let Some(terminal_mgr) = app_handle.try_state::<Arc<TerminalManager>>() {
+                    terminal_mgr.kill_all();
+                }
             }
             _ => {}
         });
@@ -1678,8 +1697,12 @@ mod tests {
         store.save(&auth_path).unwrap();
 
         let raw_disk = std::fs::read_to_string(&auth_path).unwrap();
-        assert!(raw_disk.contains("sk-super-secret-value-123"));
-        assert!(!raw_disk.contains("dpapi:v1:"));
+        assert!(!raw_disk.contains("sk-super-secret-value-123"));
+        assert!(raw_disk.contains(if cfg!(windows) {
+            "dpapi:v1:"
+        } else {
+            "keyring:v1:"
+        }));
 
         let reloaded = AuthStore::load(&auth_path).unwrap();
         let (resolved_key, src) = reloaded

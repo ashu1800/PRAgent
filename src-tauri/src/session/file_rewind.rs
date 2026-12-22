@@ -18,7 +18,7 @@ use crate::workspace::format_display_path;
 const MAX_FILE_BYTES: u64 = 256 * 1024;
 const MAX_RECORD_BYTES: u64 = MAX_FILE_BYTES * 13;
 const MAX_OPERATIONS: usize = 32;
-const MAX_SESSION_RECORDS: usize = 256;
+const MAX_SESSION_RECORDS: usize = 512;
 const PATH_LOCK_SHARDS: usize = 64;
 
 /// 全局回滚写锁与按路径分段互斥锁：单文件修改仅持有读锁 + 对应路径分片锁，

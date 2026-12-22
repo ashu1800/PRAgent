@@ -104,7 +104,9 @@ pub(crate) fn commit(
                 + changes.len()
                 > MAX_SESSION_RECORDS
         {
-            return Err(AppError::Tool("会话回退记录不足，未写入文件。".into()));
+            return Err(AppError::Tool(format!(
+                "会话回退记录不足（每会话最多 {MAX_SESSION_RECORDS} 次），未写入文件。"
+            )));
         }
     }
     let mut written = Vec::new();

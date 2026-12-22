@@ -596,6 +596,7 @@ MODEL & EXECUTION OPTIONS:
 
 AUTH SUBCOMMANDS:
   pragent-cli auth status
+  pragent-cli auth migrate
   pragent-cli auth logout <provider>
 "#,
         ver = env!("CARGO_PKG_VERSION")
@@ -910,7 +911,7 @@ fn run_auth_subcommand(args: &[String]) -> AppResult<i32> {
     let paths = PiPaths::resolve();
     match sub {
         "help" | "-h" | "--help" => {
-            println!("Usage:\n  pragent-cli auth status\n  pragent-cli auth logout <provider>");
+            println!("Usage:\n  pragent-cli auth status\n  pragent-cli auth migrate\n  pragent-cli auth logout <provider>");
             Ok(0)
         }
         "status" => {
@@ -931,6 +932,14 @@ fn run_auth_subcommand(args: &[String]) -> AppResult<i32> {
             }
             Ok(0)
         }
+        "migrate" => {
+            if AuthStore::migrate_api_keys(&paths.auth_path())? {
+                println!("Migrated stored API keys to system credential protection.");
+            } else {
+                println!("No plaintext API keys to migrate.");
+            }
+            Ok(0)
+        }
         "logout" => {
             let provider = args
                 .get(1)
@@ -940,9 +949,7 @@ fn run_auth_subcommand(args: &[String]) -> AppResult<i32> {
                 .ok_or_else(|| {
                     AppError::InvalidArg("Usage: pragent-cli auth logout <provider>".to_string())
                 })?;
-            let mut store = AuthStore::load(&paths.auth_path())?;
-            if store.entries.remove(provider).is_some() {
-                store.save(&paths.auth_path())?;
+            if AuthStore::set_api_key(&paths.auth_path(), provider.to_owned(), None)? {
                 println!("Removed credentials for '{provider}'.");
             } else {
                 println!("No stored credentials found for '{provider}'.");
@@ -950,7 +957,7 @@ fn run_auth_subcommand(args: &[String]) -> AppResult<i32> {
             Ok(0)
         }
         other => Err(AppError::InvalidArg(format!(
-            "Unknown auth subcommand '{other}'. Expected: status, logout."
+            "Unknown auth subcommand '{other}'. Expected: status, migrate, logout."
         ))),
     }
 }

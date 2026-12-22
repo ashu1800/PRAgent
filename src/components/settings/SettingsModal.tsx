@@ -1301,6 +1301,7 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                   saving={saving}
                   updateGlobal={updateGlobal}
                   search={navSearch}
+                  cwd={cwd}
                 />
 
                 {/* Subagents */}

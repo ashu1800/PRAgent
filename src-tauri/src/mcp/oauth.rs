@@ -14,8 +14,8 @@ use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-use crate::config::auth::{protect_local_secret, read_local_secret};
 use crate::config::pkce::{compute_s256_challenge, generate_pkce_verifier};
+use crate::config::secrets::{is_protected, read_secret, remove_secret, SecretWrites};
 use crate::config::write_file_atomic_private;
 use crate::error::{AppError, AppResult};
 
@@ -168,7 +168,11 @@ fn protected_json<T: DeserializeOwned>(path: &Path, limit: u64) -> Option<T> {
         .take(limit)
         .read_to_string(&mut stored)
         .ok()?;
-    serde_json::from_str(&read_local_secret(&stored)?).ok()
+    #[cfg(windows)]
+    if !is_protected(&stored) {
+        return None;
+    }
+    serde_json::from_str(&read_secret(&stored)?).ok()
 }
 
 impl OAuthRoute {
@@ -268,6 +272,7 @@ impl OAuthRoute {
             ));
         }
         let path = self.credential_path.with_extension("client");
+        let mut writes = SecretWrites::default();
         let protected = value
             .map(|value| {
                 if !valid_client_secret(&value) {
@@ -277,19 +282,20 @@ impl OAuthRoute {
                     binding: self.client_binding.clone(),
                     value,
                 };
-                protect_local_secret(&serde_json::to_string(&stored)?)
+                writes.protect(&serde_json::to_string(&stored)?)
             })
             .transpose()?;
         self.remove_credential()?;
         match protected {
-            Some(value) => write_file_atomic_private(&path, value.as_bytes()),
+            Some(value) => write_credential(&path, &value, writes),
             None => forget_credential(&path),
         }
     }
 
     fn save(&self, credential: &Credential) -> AppResult<()> {
-        let value = protect_local_secret(&serde_json::to_string(credential)?)?;
-        write_file_atomic_private(&self.credential_path, value.as_bytes())
+        let mut writes = SecretWrites::default();
+        let value = writes.protect(&serde_json::to_string(credential)?)?;
+        write_credential(&self.credential_path, &value, writes)
     }
 
     fn remove_credential(&self) -> AppResult<()> {
@@ -543,9 +549,36 @@ pub(super) fn forget_client_for_server(config_path: &Path, id: &str) -> AppResul
     forget_credential(&credential_path(config_path, id).with_extension("client"))
 }
 
+fn prior_reference(path: &Path) -> Option<String> {
+    use std::io::Read as _;
+    let mut reference = String::new();
+    File::open(path)
+        .ok()?
+        .take(96)
+        .read_to_string(&mut reference)
+        .ok()?;
+    is_protected(&reference).then_some(reference)
+}
+
+fn write_credential(path: &Path, protected: &str, writes: SecretWrites) -> AppResult<()> {
+    let old = prior_reference(path);
+    write_file_atomic_private(path, protected.as_bytes())?;
+    writes.commit();
+    if let Some(old) = old {
+        remove_secret(&old);
+    }
+    Ok(())
+}
+
 fn forget_credential(path: &Path) -> AppResult<()> {
+    let old = prior_reference(path);
     match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            if let Some(old) = old {
+                remove_secret(&old);
+            }
+            Ok(())
+        }
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error.into()),
     }

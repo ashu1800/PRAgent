@@ -6,6 +6,7 @@ import type {
   BashJobRecovered,
   BashJobSnapshot,
   BashJobSummary,
+  CodingToolStatus,
   CliStartupOptions,
   ConfigBundle,
   DisplayEntry,
@@ -704,6 +705,9 @@ export const api = {
     return invokeWithChannel("remote_workspace_terminal", { connectionId, cols, rows }, "onData", onData);
   },
 
+  codingToolsStatus(cwd?: string): Promise<CodingToolStatus> {
+    return invoke("coding_tools_status", { cwd });
+  },
   workspacePickDirectory(): Promise<string | null> {
     return invoke("workspace_pick_directory");
   },

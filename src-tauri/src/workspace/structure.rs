@@ -15,6 +15,10 @@ use super::{ensure_within_workspace, MAX_TEXT_PREVIEW_BYTES};
 use crate::error::{AppError, AppResult};
 use crate::tools::truncate_utf8_prefix;
 
+pub(crate) fn ast_grep_available(project: &Path) -> bool {
+    parser::program(project).is_ok()
+}
+
 static SLOTS: Semaphore = Semaphore::const_new(2);
 const RESULT_BYTES: usize = 16 * 1024;
 

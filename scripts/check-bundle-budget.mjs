@@ -32,6 +32,7 @@ const failures = [];
 // 即使 gzip 仍有余量，也不能把完整的布局功能或非首屏面板静态打回入口。
 const assets = fs.readdirSync(path.join(distDir, "assets"));
 const lazyChunks = [
+  "ChatView", "PlanReviewCard", "ToolApprovalCard", "UserQuestionCard",
   "content.worker", "MarkdownRendererImpl", "vendor-shiki",
   "motionFeatures", "FileTreeTab", "ChangesDiffTab", "PlanPaneTab", "PluginsTab", "TerminalTab", "SettingsModal",
 ];

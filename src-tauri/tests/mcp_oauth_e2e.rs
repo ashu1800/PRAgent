@@ -343,6 +343,12 @@ async fn confidential_clients_exchange_refresh_and_keep_secrets_out_of_config_an
         }
         #[cfg(unix)]
         {
+            assert!(!std::fs::read_to_string(&client_file)
+                .unwrap()
+                .contains(CLIENT_SECRET));
+            assert!(std::fs::read_to_string(&client_file)
+                .unwrap()
+                .starts_with("keyring:v1:"));
             use std::os::unix::fs::PermissionsExt as _;
             assert_eq!(
                 std::fs::metadata(&client_file)
@@ -607,6 +613,8 @@ async fn mcp_oauth_discovers_registers_refreshes_and_never_replays_denied_calls(
     }
     #[cfg(unix)]
     {
+        let raw = std::fs::read_to_string(&token_file).unwrap();
+        assert!(raw.starts_with("keyring:v1:") && !raw.contains("mock-refresh"));
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(
             std::fs::metadata(&token_file).unwrap().permissions().mode() & 0o777,

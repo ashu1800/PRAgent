@@ -70,6 +70,17 @@ impl Language {
     }
 }
 
+pub(crate) fn language_server_available(project: &Path, language: &str) -> bool {
+    let language = match language {
+        "rust" => Language::Rust,
+        "typescript" => Language::TypeScript,
+        "go" => Language::Go,
+        "python" => Language::Python,
+        _ => return false,
+    };
+    language.resolve(project).is_some()
+}
+
 pub(super) fn supports_source(path: &Path) -> bool {
     Language::of(path).is_some()
 }

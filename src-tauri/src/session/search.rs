@@ -12,11 +12,11 @@ use crate::session::manager::SessionManager;
 use crate::session::schema::{SessionHeader, SessionPayload};
 
 const MAX_QUERY_CHARS: usize = 128;
-const MAX_HITS: usize = 30;
-const MAX_SESSIONS: usize = 100;
-const MAX_DIR_ENTRIES: usize = 4_096;
-const MAX_SESSION_BYTES: u64 = 8 * 1024 * 1024;
-const MAX_TOTAL_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_HITS: usize = 100;
+const MAX_SESSIONS: usize = 250;
+const MAX_DIR_ENTRIES: usize = 8_192;
+const MAX_SESSION_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_HEADER_BYTES: u64 = 64 * 1024;
 
 #[derive(Default, Deserialize)]
@@ -50,11 +50,27 @@ pub struct SessionSearchHit {
     snippet: String,
 }
 
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum SearchLimitReason {
+    Hits,
+    ScanBudget,
+    SessionCount,
+    DirectoryEntries,
+}
+
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionSearchResult {
     hits: Vec<SessionSearchHit>,
     limited: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    limit_reason: Option<SearchLimitReason>,
+}
+
+fn mark_limited(result: &mut SessionSearchResult, reason: SearchLimitReason) {
+    result.limited = true;
+    result.limit_reason.get_or_insert(reason);
 }
 
 pub fn search_sessions(
@@ -91,13 +107,13 @@ pub fn search_sessions(
             Ok(entries) => entries,
             Err(error) if top_level => return Err(error.into()),
             Err(_) => {
-                result.limited = true;
+                mark_limited(&mut result, SearchLimitReason::ScanBudget);
                 continue;
             }
         };
         for entry in entries {
             if seen == MAX_DIR_ENTRIES {
-                result.limited = true;
+                mark_limited(&mut result, SearchLimitReason::DirectoryEntries);
                 break 'listing;
             }
             seen += 1;
@@ -105,7 +121,7 @@ pub fn search_sessions(
                 let file_type = entry.file_type()?;
                 Ok((entry, file_type))
             }) else {
-                result.limited = true;
+                mark_limited(&mut result, SearchLimitReason::ScanBudget);
                 continue;
             };
             let path = entry.path();
@@ -120,7 +136,7 @@ pub fn search_sessions(
                 let modified = entry.metadata().and_then(|meta| meta.modified()).ok();
                 if let Some(since) = filters.updated_since {
                     let Some(modified) = modified else {
-                        result.limited = true;
+                        mark_limited(&mut result, SearchLimitReason::ScanBudget);
                         continue;
                     };
                     if chrono::DateTime::<chrono::Utc>::from(modified) < since {
@@ -138,26 +154,33 @@ pub fn search_sessions(
     let mut sessions = 0;
     for (_, path) in candidates {
         if budget == 0 || sessions == MAX_SESSIONS {
-            result.limited = true;
+            mark_limited(
+                &mut result,
+                if budget == 0 {
+                    SearchLimitReason::ScanBudget
+                } else {
+                    SearchLimitReason::SessionCount
+                },
+            );
             break;
         }
         let Ok(checked) = path.canonicalize() else {
-            result.limited = true;
+            mark_limited(&mut result, SearchLimitReason::ScanBudget);
             continue;
         };
         if checked != path || !checked.starts_with(&root) {
             continue;
         }
         let Ok(file) = File::open(&checked) else {
-            result.limited = true;
+            mark_limited(&mut result, SearchLimitReason::ScanBudget);
             continue;
         };
         let Ok(metadata) = file.metadata() else {
-            result.limited = true;
+            mark_limited(&mut result, SearchLimitReason::ScanBudget);
             continue;
         };
         if !metadata.is_file() {
-            result.limited = true;
+            mark_limited(&mut result, SearchLimitReason::ScanBudget);
             continue;
         }
         let cap = MAX_SESSION_BYTES.min(budget);
@@ -170,7 +193,7 @@ pub fn search_sessions(
         budget -= bytes.len() as u64;
         let Some(header) = header_read.ok().and_then(|_| parse_header(&bytes)) else {
             budget -= reader.buffer().len() as u64;
-            result.limited = true;
+            mark_limited(&mut result, SearchLimitReason::ScanBudget);
             continue;
         };
         if !matches_filters(&header, filters) {
@@ -180,30 +203,32 @@ pub fn search_sessions(
         sessions += 1;
         if metadata.len() >= cap {
             budget -= reader.buffer().len() as u64;
-            result.limited = true;
+            mark_limited(&mut result, SearchLimitReason::ScanBudget);
             continue;
         }
         let header_length = bytes.len();
         let read = reader.read_to_end(&mut bytes);
         budget -= (bytes.len() - header_length) as u64;
         if read.is_err() || bytes.len() as u64 == cap {
-            result.limited = true;
+            mark_limited(&mut result, SearchLimitReason::ScanBudget);
             continue;
         }
         let Some(manager) = std::str::from_utf8(&bytes)
             .ok()
             .and_then(|text| SessionManager::from_jsonl(&path, text).ok())
         else {
-            result.limited = true;
+            mark_limited(&mut result, SearchLimitReason::ScanBudget);
             continue;
         };
-        result.limited |= !manager.load_warnings.is_empty();
+        if !manager.load_warnings.is_empty() {
+            mark_limited(&mut result, SearchLimitReason::ScanBudget);
+        }
         let session_name = manager
             .session_name()
             .map(|name| name.chars().take(120).collect::<String>());
         let session_path = path.to_string_lossy();
         if session_path.len() > 4_096 || manager.header.id.len() > 128 {
-            result.limited = true;
+            mark_limited(&mut result, SearchLimitReason::ScanBudget);
             continue;
         }
         let cwd = manager
@@ -240,11 +265,11 @@ pub fn search_sessions(
             };
             if let Some(snippet) = find_message_text(message, &needle) {
                 if entry.id.len() > 128 || leaf.is_some_and(|leaf| leaf.len() > 128) {
-                    result.limited = true;
+                    mark_limited(&mut result, SearchLimitReason::ScanBudget);
                     continue;
                 }
                 if result.hits.len() == MAX_HITS {
-                    result.limited = true;
+                    mark_limited(&mut result, SearchLimitReason::Hits);
                     return Ok(result);
                 }
                 result.hits.push(SessionSearchHit {
@@ -500,6 +525,10 @@ mod tests {
         let limited = search_sessions(&root, "repeat-search", &filters).unwrap();
         fs::remove_dir_all(&root).unwrap();
         assert!(limited.limited);
+        assert!(matches!(
+            limited.limit_reason,
+            Some(SearchLimitReason::Hits)
+        ));
         assert_eq!(limited.hits.len(), MAX_HITS);
         assert!(!found.limited);
         assert_eq!(found.hits.len(), 2);

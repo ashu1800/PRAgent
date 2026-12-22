@@ -1,5 +1,7 @@
 # CLI JSONL 协议 v1
 
+**语言：** 简体中文 | [English](09-CLI-JSONL-PROTOCOL.en.md)
+
 PRAgent 的 `--mode json` 和 `--mode rpc` 使用 UTF-8 JSON Lines，每条记录占一行。字段名区分大小写；日志、参数解析失败和启动错误走 stderr，不是协议记录。`protocolVersion: 1` 是传输契约版本，与应用版本及会话 JSONL 的 `version: 3` 独立；桌面 IPC、Pi 导入和独立 CLI 子命令不使用此版本。
 
 v1 保留已有顶层字段，只增加 `protocolVersion`，不会再套一层 `event` 或 `response`。客户端应允许新增字段、忽略未知事件，按 `type` 分发；未知主版本应停止解析。旧版 PRAgent 不返回 `protocolVersion`，也不认识 `get_protocol`，不能当作 v1。协议不是 JSON-RPC 2.0，不接收批量数组，也不是 ACP。

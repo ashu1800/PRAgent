@@ -1693,7 +1693,19 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                   <Search aria-hidden="true" size={15} />
                   <span>
                     {t(messageSearch.hits.length ? "sidebar.searchMessages" : "sidebar.searchMessagesEmpty")}
-                    {messageSearch.limited && <span className="block">{t("sidebar.searchMessagesLimited")}</span>}
+                    {messageSearch.limited && (
+                      <span className="block">
+                        {messageSearch.limitReason === "hits"
+                          ? t("sidebar.searchMessagesLimitedHits")
+                          : messageSearch.limitReason === "scanBudget"
+                            ? t("sidebar.searchMessagesLimitedScanBudget")
+                            : messageSearch.limitReason === "sessionCount"
+                              ? t("sidebar.searchMessagesLimitedSessionCount")
+                              : messageSearch.limitReason === "directoryEntries"
+                                ? t("sidebar.searchMessagesLimitedDirectoryEntries")
+                                : t("sidebar.searchMessagesLimited")}
+                      </span>
+                    )}
                   </span>
                 </>
               )}

@@ -126,6 +126,14 @@ fn debugpy_dir(project: &Path) -> AppResult<PathBuf> {
     Ok(dir)
 }
 
+pub(crate) fn python_available(project: &Path) -> bool {
+    find_python(project).is_some()
+}
+
+pub(crate) fn debugpy_available(project: &Path) -> bool {
+    debugpy_dir(project).is_ok()
+}
+
 fn bounded(text: &str, max_bytes: usize) -> (String, bool) {
     if text.len() <= max_bytes {
         return (text.to_string(), false);

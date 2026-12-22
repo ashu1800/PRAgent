@@ -1221,6 +1221,7 @@ export interface SessionSearchFilters {
 export interface SessionSearchResult {
   hits: SessionSearchHit[];
   limited: boolean;
+  limitReason?: "hits" | "scanBudget" | "sessionCount" | "directoryEntries";
 }
 
 export interface SessionSummary {
@@ -1446,6 +1447,19 @@ export interface RemoteGitStatus {
   branch?: string | null;
   files: { path: string; index: string; worktree: string }[];
   omitted?: boolean;
+}
+
+export interface CodingToolStatus {
+  node: boolean;
+  go: boolean;
+  rustAnalyzer: boolean;
+  typescriptServer: boolean;
+  gopls: boolean;
+  pyrightLangserver: boolean;
+  astGrep: boolean;
+  python: boolean;
+  debugpy: boolean;
+  gh: boolean;
 }
 
 export interface InstalledIde {

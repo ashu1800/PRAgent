@@ -75,6 +75,39 @@ test("renders mixed images + text cleanly and styles user links as blue clickabl
   await expect(page.getByRole("dialog", { name: "预览图片" })).toBeVisible();
 });
 
+test("image-only user bubbles hug the attachment instead of reserving a full row", async ({ page }) => {
+  await page.goto("/?scenario=session&theme=light");
+  await expect(page.locator("[data-composer-input]")).toBeVisible();
+  const image = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 840;
+    canvas.height = 480;
+    return canvas.toDataURL("image/png").split(",")[1];
+  });
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "screenshot.png",
+    mimeType: "image/png",
+    buffer: Buffer.from(image, "base64"),
+  });
+  await expect(page.locator(".dsw-shadow-composer").getByRole("button", { name: "预览图片" })).toBeVisible();
+  await page.getByRole("button", { name: "发送消息", exact: true }).click();
+
+  const bubble = page.locator("[data-user-bubble]").last();
+  const gallery = page.locator("[data-user-image-gallery]").last();
+  await expect(bubble).toBeVisible();
+  await expect(gallery.locator("img")).toBeVisible();
+  const layout = await gallery.evaluate(async (node) => {
+    const image = node.querySelector("img")!;
+    await image.decode();
+    await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    return {
+      bubbleWidth: node.closest("[data-user-bubble]")!.getBoundingClientRect().width,
+      attachmentWidth: node.querySelector("button")!.getBoundingClientRect().width,
+    };
+  });
+  expect(layout.bubbleWidth - layout.attachmentWidth).toBeLessThanOrEqual(28);
+});
+
 test("composer seat backdrop never extends above the footer to fade body text", async ({ page }) => {
   await page.goto("/?scenario=long&theme=light");
   const seat = page.locator("#main-view-chat .dsw-composer-seat");
