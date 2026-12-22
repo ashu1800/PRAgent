@@ -360,7 +360,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
           </div>
         </div>
 
-        <div ref={availableRef} className="flex min-w-0 items-center justify-center pr-0.5">
+        <div ref={availableRef} className="flex min-w-0 items-center justify-end">
           <div
             className="inline-flex shrink-0"
             onMouseEnter={() => {

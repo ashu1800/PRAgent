@@ -1,5 +1,5 @@
 import { openSharedImage } from "@/lib/viewTransition";
-import React, { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
   Check,
@@ -158,43 +158,7 @@ export const Composer: React.FC<ComposerProps> = ({
   const bottomBarRef = useRef<HTMLDivElement>(null);
   const leftControlsRef = useRef<HTMLDivElement>(null);
   const rightControlsRef = useRef<HTMLDivElement>(null);
-  const [metricsAvailableWidth, setMetricsAvailableWidth] = useState<number | null>(null);
-  // 居中空间放不下最短的上下文读数时，改用底栏正常排版，避免覆盖模型按钮。
-  const centerMetrics = metricsAvailableWidth !== null && metricsAvailableWidth >= 64;
   const noticeTimerRef = useRef<number | null>(null);
-
-  useLayoutEffect(() => {
-    const bar = bottomBarRef.current;
-    const left = leftControlsRef.current;
-    const right = rightControlsRef.current;
-    if (!hasSession || !bar || !left || !right) {
-      setMetricsAvailableWidth(null);
-      return;
-    }
-    const measure = () => {
-      const barRect = bar.getBoundingClientRect();
-      const leftRect = left.getBoundingClientRect();
-      const rightRect = right.getBoundingClientRect();
-      const center = barRect.left + barRect.width / 2;
-      const clearance = 8;
-      const half = Math.max(
-        0,
-        Math.min(center - leftRect.right - clearance, rightRect.left - clearance - center)
-      );
-      const width = Math.max(0, Math.floor(half * 2));
-      setMetricsAvailableWidth((prev) => (prev === width ? prev : width));
-    };
-    measure();
-    if (typeof ResizeObserver === "undefined") {
-      window.addEventListener("resize", measure);
-      return () => window.removeEventListener("resize", measure);
-    }
-    const observer = new ResizeObserver(measure);
-    observer.observe(bar);
-    observer.observe(left);
-    observer.observe(right);
-    return () => observer.disconnect();
-  }, [hasSession]);
 
   useEffect(() => {
     return () => {
@@ -1030,8 +994,7 @@ export const Composer: React.FC<ComposerProps> = ({
 
             {hasSession && (
               <ComposerMetricsBar
-                className={centerMetrics ? "absolute left-1/2 z-10 -translate-x-1/2" : "ml-auto shrink-0"}
-                style={{ width: centerMetrics ? metricsAvailableWidth : 64 }}
+                className="ml-auto min-w-[60px] flex-1 basis-[60px] pr-1.5"
                 contextStats={contextStats}
                 model={displayModelObj}
                 unlistedModelId={hasSelectedProvider ? activeModelId?.trim() || undefined : undefined}
