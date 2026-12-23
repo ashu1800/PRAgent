@@ -17,7 +17,7 @@ PRAgent 支持从本地 `.pragent-plugin` 文件或构建目录安装插件，�
 
 ## 1. 分发与安装模型
 
-- 推荐以 **`.pragent-plugin` 单文件包**分发。用户在「设置 → 插件 → 选择插件包」中查看清单、版本和权限，确认后安装。原有「安装本地插件」仍可选择构建目录。
+- 推荐以 **`.pragent-plugin` 单文件包**分发。用户在「设置 → 插件管理 → 选择插件包」中查看清单、版本和权限，确认后安装。原有「安装本地插件」仍可选择构建目录。
 - 两种方式都只安装固定文件名的 `plugin.json` 和预先构建的 `bundle.mjs`，声明富面板时还会安装 `ui.html`。其余文件不打包、不复制。
 - 宿主不会执行 `npm install`、`pnpm install`，也不会在运行时解析 `node_modules`。所有业务依赖必须在构建时打进 `bundle.mjs`。
 - 插件安装后默认禁用，需用户显式启用；启用状态按插件记录。一次性命令超时、插件禁用或卸载时宿主会尽力终止对应进程树。
@@ -129,7 +129,7 @@ npx pragent-plugin check example.session-status-1.0.0.pragent-plugin --host-vers
 | `runtime` | string | `command`（默认）或 `service`。 |
 | `tools` / `agent` | array / object | 模型工具、系统提示与动态钩子，使用规则见第 11 节。 |
 
-外部安装或开发链接不能使用宿主内置的 `pragent.timeline`、`pragent.progress-rules` 两个插件 id。
+外部安装或开发链接不能使用宿主内置的 `pragent.progress-rules`、`pragent.instructions` 插件 id。
 
 `commands`、`prompts`、`panels`、`panels[].fields` 的 `id` 使用同一套规则：小写 ASCII，首字符 `[a-z0-9]`，其余 `[a-z0-9._-]`，≤64 字符，禁止连续点和首尾点。`commands` 与 `prompts` 是独立命名空间，允许同名。
 
@@ -207,6 +207,8 @@ npx pragent-plugin check example.session-status-1.0.0.pragent-plugin --host-vers
 | 服务 | `llm/complete` | 调用会话模型，可能产生费用 |
 | 服务 | `settings/get`、`settings/set` | 读取或保存插件私有设置、声明式配置 |
 | 服务 | `workspace/read-text` | 通过宿主读取工作区文本 |
+| 服务 | `instructions/get-overview` | 扫描当前生效的 AGENTS.md 指令链与全局文件槽位 |
+| 服务 | `instructions/save-global-file`、`instructions/delete-global-file` | 写入或删除全局 AGENTS.md / AGENTS.override.md |
 | 服务 | `ui/publish` | 向面板发布状态 |
 | 服务 | `event/notify` | 接收运行、回合和消息事件 |
 | `ui.html` 面板 | `session.sendPrompt` | 直接向当前会话发送提示 |
@@ -218,7 +220,7 @@ npx pragent-plugin check example.session-status-1.0.0.pragent-plugin --host-vers
 
 ### 2.6 声明式配置 `configuration[]`
 
-需要几个普通设置项时，不必开发 `ui.html`。在 `plugin.json` 中加入以下字段，启用后进入「设置 → 插件」，打开该插件的详情页即可编辑。表单和已有的 `placement: "settings"` 自定义面板可以同时使用。
+需要几个普通设置项时，不必开发 `ui.html`。在 `plugin.json` 中加入以下字段，启用后进入「设置 → 插件管理」，打开该插件的详情页即可编辑。表单和已有的 `placement: "settings"` 自定义面板可以同时使用。
 
 ```json
 {
@@ -670,7 +672,7 @@ npm run pack:dry    # npm pack --dry-run，检查发布内容
 | 宿主报“无合法响应” | 可能用了 `console.log`/第三方库写 stdout。改用 `ctx.log`/`console.error`，确保 stdout 只有一行 JSON。需要看 stderr 时设置 `PRAGENT_PLUGIN_DEBUG` 并查看应用日志。 |
 | 插件包内容摘要不匹配 | 用 `pragent-plugin check 文件.pragent-plugin` 复查；从可信来源重新获取完整文件，不要手动编辑包内容。 |
 | 插件安装状态已变化 | 预览后启停状态或已安装版本发生了变化，请重新选择包并审查新版信息。 |
-| 安装记录缺失或文件已变化 | 从可信来源重新检查插件。卸载旧副本并通过「设置 → 插件」重新安装，以建立新的安装摘要。 |
+| 安装记录缺失或文件已变化 | 从可信来源重新检查插件。卸载旧副本并通过「设置 → 插件管理」重新安装，以建立新的安装摘要。 |
 | 调用 30 秒后被杀 | 命令超时。缩小工作范围或拆分命令；不要启动常驻进程。 |
 | 返回 `插件执行失败` | 处理器抛错且 SDK 已隐藏细节。在处理器内 `try/catch` 后用 `ctx.error` 输出安全诊断，或按上一节的管道示例向 `node bundle.mjs` 传入一行请求。 |
 | `result.data` 报错 | 数据不是合法 JSON：去掉 `undefined`、函数、BigInt、循环引用或过深结构。 |
@@ -724,7 +726,7 @@ npm run pack:dry    # npm pack --dry-run，检查发布内容
 - `runtime`：`command`（缺省，一次性调用）或 `service`。声明 `tools`、`agent` 时需要 `service`。
 - `tools[]`：≤64 项，`name` 仅允许小写 ASCII、数字、`_`、`-`，不得与宿主内置工具冲突；`parameters` 是 JSON Schema 对象（≤64 KiB）；`scope` 为 `root`（缺省）、`subagent` 或 `all`。
 - `agent`：`systemPrompt` / `workerSystemPrompt` 追加到对应系统提示（各 ≤64 KiB）；`beforeTurn: true` 时每回合向插件请求动态提醒；`requestContext: true` 时每次模型请求前调用 `hook/requestContext`，可返回临时系统提示词段落与临时提醒；`afterStep: true` 时每个助手步骤结束后调用 `hook/afterStep`，可返回 `blockTools` 拦截该步骤待执行的整批工具调用。`requestContext` / `afterStep` 的“根智能体/子智能体是否生效”由插件依据 `isSubagent` 自行决定，宿主只做通用调度。
-- `panels[].ui`：目前仅支持固定文件名 `ui.html`；面板不再只渲染表单 schema，而是加载沙箱 iframe。`placement`：`workbench`（缺省，插件工作台）、`tool-tab`（通过 `ui: "ui.html"` 声明的工具标签，由宿主动态加入标题栏标签栏和添加菜单，并以整页 iframe 渲染）、`chat-dock`（聊天底部 Dock）、`settings`（设置页，从设置 → 插件中该插件的卡片进入）。安装时宿主会复制 `ui.html` 并把它计入摘要；`ui.html` ≤2 MiB。
+- `panels[].ui`：目前仅支持固定文件名 `ui.html`；面板不再只渲染表单 schema，而是加载沙箱 iframe。`placement`：`workbench`（缺省，插件工作台）、`tool-tab`（通过 `ui: "ui.html"` 声明的工具标签，由宿主动态加入标题栏标签栏和添加菜单，并以整页 iframe 渲染）、`chat-dock`（聊天底部 Dock）、`settings`（设置页，从「设置 → 插件管理」中该插件的卡片进入）。安装时宿主会复制 `ui.html` 并把它计入摘要；`ui.html` ≤2 MiB。
 
 ### 11.2 常驻进程与双向协议
 
@@ -752,6 +754,8 @@ npm run pack:dry    # npm pack --dry-run，检查发布内容
 - `ui/publish`（向指定面板发布状态并推送前端）
 - `settings/get`、`settings/set`：默认读写插件私有 JSON 设置。声明式配置使用 `settings/get {scope:"config"}`、`settings/set {scope:"config",patch:{...}}` 或 `settings/set {scope:"config",reset:true}`，结果为 `{config:完整配置}`，SDK 的 `host.config` 自动解包。
 - `workspace/read-text`（会话工作区边界内的只读文本读取）
+- `instructions/get-overview`（按传入的 `cwd`、`maxBytes`、`fallbackFilenames`、`codexGlobalEnabled` 扫描指令链，并受项目信任约束）
+- `instructions/save-global-file`、`instructions/delete-global-file`（写入或删除 PRAgent / Codex 全局 AGENTS.md 与 AGENTS.override.md）
 
 ### 11.3 SDK `runService`
 
@@ -798,7 +802,7 @@ await runService({
 });
 ```
 
-`context.host` 提供 `session`、`sessions`、`llm`、`ui`、`settings`、`config`、`workspace` 命名空间。服务并发处理请求，双向请求编号独立，回复次序不固定。事件包括 `run/started`、`run/finished`、`turn/started`、`message/end`。
+`context.host` 提供 `session`、`sessions`、`llm`、`ui`、`settings`、`config`、`workspace`、`instructions` 命名空间。服务并发处理请求，双向请求编号独立，回复次序不固定。事件包括 `run/started`、`run/finished`、`turn/started`、`message/end`。
 
 **服务生命周期**是 SDK 本地机制，无需在清单声明，也不会新增 RPC 方法。例如：
 
@@ -834,7 +838,7 @@ await runService({
 
 这是协作式取消，不能抢占同步循环，也不会撤回已提交的写入或反向调用。旧版插件可以忽略该通知，宿主会丢弃迟到的响应。一次性命令仍使用独立进程的终止机制。
 
-**恢复与运行诊断**：在「设置 → 插件」展开已启用插件的运行诊断。查看状态不会启动插件。可查看正在处理的请求数、最近一次调用耗时和最近错误类别；常驻服务还会显示退避时间、重启次数和最近重启时间。数据仅保留在本次启用期间的内存中，不包含参数、结果或 stderr。运行中表示进程已启动，不代表 `activate` 已完成。
+**恢复与运行诊断**：在「设置 → 插件管理」展开已启用插件的运行诊断。查看状态不会启动插件。可查看正在处理的请求数、最近一次调用耗时和最近错误类别；常驻服务还会显示退避时间、重启次数和最近重启时间。数据仅保留在本次启用期间的内存中，不包含参数、结果或 stderr。运行中表示进程已启动，不代表 `activate` 已完成。
 
 - 启动失败、意外退出、协议损坏或管道故障时，仅此服务进入退避。等待时间依次为 1、2、4、8、16、30 秒，之后保持 30 秒。稳定运行 60 秒后，再次失败从 1 秒开始。
 - 等待期内调用快速失败；到期后由下一次调用或已订阅事件重新拉起，不后台循环重启，**不重放失败操作**。普通处理器报错或单次请求超时不会重启整个进程。
@@ -844,7 +848,7 @@ await runService({
 - **失败处理**：`HostCallError` 提供 `method` 和 `code`，后者是宿主 JSON-RPC 数值错误码或 SDK 的 `TIMEOUT`、`CLOSED`、`INVALID_RESPONSE`、`WRITE_FAILED`。超时后忽略迟到响应，连接关闭时拒绝尚未完成的反向调用。服务结果超出单行上限时，SDK 改回一条短错误响应。
 - **升级提醒**：服务现在和一次性命令一样，不再直接转发普通异常的 `message`。允许用户看到的错误请显式 `throw new PluginError("请先选择会话")`（从 SDK 主入口导入），不要包装底层异常或令牌。
 
-钩子语义：`hook/requestContext` 每次模型请求前调用，返回的 `systemPrompt` 追加到该次请求的系统提示，`reminder` 作为临时用户上下文注入且不写入会话记录；宿主会清除并限制返回文本长度。`hook/afterStep` 在每个助手步骤保存后调用（即使没有工具调用），返回非空 `blockTools` 时该步骤的全部待执行工具调用不会运行，而是各自收到一条包含 `message` 的错误工具结果；是否只对根智能体生效由插件自行判断。旧版全局设置中的 `progressRules` 会在首次启动时迁移到内置插件 `pragent.progress-rules` 的私有设置，随后以插件设置为准。
+钩子语义：`hook/requestContext` 每次模型请求前调用，返回的 `systemPrompt` 追加到该次请求的系统提示，`reminder` 作为临时用户上下文注入且不写入会话记录；宿主会清除并限制返回文本长度。`hook/afterStep` 在每个助手步骤保存后调用（即使没有工具调用），返回非空 `blockTools` 时该步骤的全部待执行工具调用不会运行，而是各自收到一条包含 `message` 的错误工具结果；是否只对根智能体生效由插件自行判断。旧版全局设置中的 `progressRules` 会在首次启动时迁移到内置插件 `pragent.progress-rules` 的私有设置，随后以插件设置为准；旧的指令上限、回退文件名与 Codex 全局开关会迁移到 `pragent.instructions` 的私有设置，该插件默认停用。
 
 ### 11.4 插件 UI 桥接与沙箱
 
@@ -879,9 +883,9 @@ parent → iframe：
 - `{type:"pragent:init", pluginId, panelId, placement, sessionId, locale, theme, resolvedTheme, hasSession, isRunning, cwd, activeMainView, toolTabId}`
 - `{type:"pragent:state", payload}`：插件后端 `ui.publish` 的状态推送
 
-宿主 bridge RPC：`plugin.call`（转发到插件后端 `ui/call`）、`session.sendPrompt`、`shell.setMainView`（内置主视图或已启用的 `tool-tab` 插件标签 ID，如 `plugin:pragent.timeline:timeline`）、`shell.openSettings`、`shell.toast`、`host.getInit`。插件 UI 不能直接访问 Tauri IPC，所有副作用经宿主父容器转发。
+宿主 bridge RPC：`plugin.call`（转发到插件后端 `ui/call`）、`session.sendPrompt`、`shell.setMainView`（内置主视图或已启用的 `tool-tab` 插件标签 ID，如 `plugin:<plugin-id>:<panel-id>`）、`shell.openSettings`、`shell.toast`、`host.getInit`。插件 UI 不能直接访问 Tauri IPC，所有副作用经宿主父容器转发。
 
-内置的时间线插件（`pragent.timeline`）与过程纪律插件（`pragent.progress-rules`）均使用服务运行时、`ui.html` 和本节全部能力实现；过程纪律插件通过 `requestContext` / `afterStep` 钩子提供提示词段落、临时提醒与硬闸，并通过 `settings/get`、`settings/set` 保存私有设置。旧会话中的 `timeline_*` JSONL 条目可由 `session/entries` 回放兼容。
+内置的过程纪律插件（`pragent.progress-rules`）与自定义指令插件（`pragent.instructions`）均使用服务运行时、`ui.html` 和本节全部能力实现。过程纪律插件通过 `requestContext` / `afterStep` 钩子提供提示词段落、临时提醒与硬闸，并通过 `settings/get`、`settings/set` 保存私有设置。自定义指令插件默认停用，启用后通过 `requestContext` 注入 AGENTS.md 指令链，并通过 `instructions/*` 宿主 RPC 管理全局指令文件。
 
 ## 12. SDK 维护与候选版验收
 

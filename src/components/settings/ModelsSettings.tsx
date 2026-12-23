@@ -1,6 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Fingerprint, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
-import { useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
@@ -235,8 +234,6 @@ function FingerprintReferenceSettings() {
   const reference = useConfigStore((s) => s.fingerprintReference);
   const checking = useConfigStore((s) => s.checkingReference);
   const check = useConfigStore((s) => s.checkReference);
-  const automatic = useAppStore((s) => s.autoUpdateFingerprintReference);
-  const setAutomatic = useAppStore((s) => s.setAutoUpdateFingerprintReference);
   const recent = reference?.checkedAt && Date.now() - reference.checkedAt < 86_400_000;
   const status = checking ? t("settings.updates.checking")
     : reference?.failed ? t(reference.builtAt ? "fingerprint.keptLocal" : "fingerprint.syncFailed")
@@ -268,13 +265,6 @@ function FingerprintReferenceSettings() {
           <RefreshCw size={14} aria-hidden="true" className={checking ? "motion-safe:animate-spin" : ""} />
           {t("fingerprint.check")}
         </button>
-      </div>
-      <div className="pragent-setting-row">
-        <div>
-          <p className="text-[13px] font-medium text-tx-primary">{t("fingerprint.autoUpdate")}</p>
-          <p className="mt-1 text-xs text-tx-secondary">{t("fingerprint.autoHint")}</p>
-        </div>
-        <ToggleSwitch checked={automatic} onChange={setAutomatic} ariaLabel={t("fingerprint.autoUpdate")} />
       </div>
     </SettingsGroup>
   );

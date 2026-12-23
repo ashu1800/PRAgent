@@ -1,5 +1,4 @@
 import { expect, test } from "@playwright/test";
-import { setTimelineDockHeight } from "./main-view-helpers";
 
 test("dismisses the goal banner once the goal is complete", async ({ page }) => {
   await page.goto("/?scenario=session&goal=complete");
@@ -27,29 +26,22 @@ test("attaches the compact active goal bar to the composer without the bottom go
   await expect(bar.getByRole("button", { name: "清除目标", exact: true })).toBeVisible();
   await expect(bar.getByRole("button", { name: "标记完成", exact: true })).toHaveCount(0);
 
-  // The old rounds pill below the input is gone; the timeline dock card sits above the attached goal bar.
+  // The old rounds pill below the input is gone; the compact goal bar stays attached to the composer.
   await expect(page.getByText(/目标 \d+\/\d+/)).toHaveCount(0);
-  const tray = page.locator('[data-composer-context-tray="true"]');
-  await expect(tray.locator('[data-plugin-panel="dock"]')).toHaveCount(1);
-  await setTimelineDockHeight(page, 40);
-  await expect(tray).toBeVisible();
+  await expect(page.locator('[data-plugin-panel="dock"]')).toHaveCount(0);
 
   const geometry = await page.evaluate(() => {
     const goalBar = document.querySelector<HTMLElement>('[data-goal-bar="true"]');
     const shell = goalBar?.closest<HTMLElement>(".pragent-composer-shell");
     const composerBox = shell?.querySelector<HTMLElement>('[data-composer-box="true"]');
-    const trayEl = document.querySelector<HTMLElement>('[data-composer-context-tray="true"]');
-    if (!goalBar || !shell || !composerBox || !trayEl) return null;
+    if (!goalBar || !shell || !composerBox) return null;
     const barRect = goalBar.getBoundingClientRect();
     const shellRect = shell.getBoundingClientRect();
     const boxRect = composerBox.getBoundingClientRect();
-    const trayRect = trayEl.getBoundingClientRect();
     return {
       insideShell: shell.contains(goalBar),
       widthDelta: Math.abs(barRect.width - shellRect.width),
       gapBelowBar: Math.round(boxRect.top - barRect.bottom),
-      trayBottom: Math.round(trayRect.bottom),
-      goalTop: Math.round(barRect.top),
     };
   });
   expect(geometry).not.toBeNull();
@@ -57,7 +49,6 @@ test("attaches the compact active goal bar to the composer without the bottom go
   expect(geometry!.widthDelta).toBeLessThanOrEqual(3);
   expect(geometry!.gapBelowBar).toBeGreaterThanOrEqual(0);
   expect(geometry!.gapBelowBar).toBeLessThanOrEqual(1);
-  expect(geometry!.trayBottom).toBeLessThanOrEqual(geometry!.goalTop);
 });
 
 test("pauses and resumes the active-only goal timer visually", async ({ page }) => {

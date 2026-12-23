@@ -93,8 +93,8 @@ export const PluginsSettings: React.FC = () => {
   const pluginName = useCallback(
     (plugin: PluginInfo) => {
       const key = builtinPluginKey(plugin);
-      if (key === "timeline") return t("plugins.timelineName");
       if (key === "progressRules") return t("plugins.progressRulesName");
+      if (key === "instructions") return t("plugins.instructionsName");
       return plugin.name;
     },
     [t]
@@ -102,8 +102,8 @@ export const PluginsSettings: React.FC = () => {
   const pluginDescription = useCallback(
     (plugin: PluginInfo) => {
       const key = builtinPluginKey(plugin);
-      if (key === "timeline") return t("plugins.timelineDescription");
       if (key === "progressRules") return t("plugins.progressRulesDescription");
+      if (key === "instructions") return t("plugins.instructionsDescription");
       return plugin.description;
     },
     [t]

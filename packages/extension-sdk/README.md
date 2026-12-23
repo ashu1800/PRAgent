@@ -218,7 +218,7 @@ await runService({
 ```
 
 - `commands`、`tools` 按短 id / 工具名分派；`hooks` 支持 `beforeTurn`、`requestContext`、`afterStep`；`events.onEvent` 接收无响应的运行通知。
-- `context.host` 提供 `session`、`sessions`、`settings`、`config`、`workspace`、`llm`、`ui`。处理器可以并发执行；多会话状态应按会话隔离。
+- `context.host` 提供 `session`、`sessions`、`settings`、`config`、`workspace`、`instructions`、`llm`、`ui`。处理器可以并发执行；多会话状态应按会话隔离。
 - 可选 `activate(ctx)` 在首次分派前运行一次，支持 `await ctx.host.settings.get()`。服务断开时，SDK 拒绝在途宿主调用，中止服务及各请求的信号，再等待 `deactivate(ctx)` 清理本地资源。激活失败或尚未完成时跳过停用。正常停用、重载和退出时宿主给服务 750 毫秒退出，进程被强杀时不保证执行清理，不要等到停用才保存数据。
 - 每个命令、工具、钩子和面板请求都有独立的 `ctx.signal`。宿主取消该请求或等待超时时，SDK 只中止它的信号。把信号传给支持取消的异步操作，例如 `await readFile(path, { signal: ctx.signal })`，并在写入前调用 `ctx.signal.throwIfAborted()`。事件、激活和停用使用服务级信号。
 - 服务每行 ≤16 MiB。宿主等待钩子 5 秒，命令、工具、面板调用 30 秒。反向调用默认超时 30 秒，`host.llm.complete` 默认 95 秒；用 `runService(handlers, { hostCallTimeoutMs: 5000 })` 可以统一覆盖反向调用超时，不能延长宿主等待时间。超时不代表宿主已撤销操作。

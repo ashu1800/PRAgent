@@ -1,4 +1,4 @@
-// Assembles the self-contained Timeline plugin UI (inline CSS + script, no external assets).
+// Assembles the self-contained Custom instructions plugin UI (inline CSS + script, no external assets).
 import { readFileSync, writeFileSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,7 +7,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const outPath = resolve(here, "../../ui.html");
 
 const css = readFileSync(resolve(here, "styles.css"), "utf8");
-const js = ["i18n.js", "core.js", "app.js"]
+const js = ["i18n.js", "app.js"]
   .map((name) => readFileSync(resolve(here, name), "utf8"))
   .join("\n\n");
 
@@ -19,12 +19,12 @@ const html = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PRAgent Timeline</title>
+<title>PRAgent Custom instructions</title>
 <style>
 ${escapedCss}
 </style>
 </head>
-<body>
+<body data-panel="settings">
 <div id="root"></div>
 <script>
 (() => {

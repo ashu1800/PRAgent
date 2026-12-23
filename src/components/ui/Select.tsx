@@ -145,7 +145,7 @@ export const Select: React.FC<SelectProps> = ({
       MENU_MAX_HEIGHT,
       options.length * OPTION_ROW_HEIGHT + groupCount * GROUP_HEADER_HEIGHT + 12
     );
-    const menuWidth = Math.min(Math.max(rect.width, 200), viewportWidth - 16);
+    const menuWidth = Math.min(Math.max(rect.width, 128), viewportWidth - 16);
     const anchored = computeAnchoredMenuStyle(rect, {
       menuWidth,
       estimatedHeight,
@@ -158,7 +158,7 @@ export const Select: React.FC<SelectProps> = ({
     setPosition({
       ...anchored,
       maxHeight: Math.min(MENU_MAX_HEIGHT, anchored.maxHeight),
-      minWidth: Math.min(rect.width, available),
+      minWidth: Math.min(rect.width, 128, available),
       maxWidth: Math.min(Math.max(rect.width, Math.min(420, available)), available),
     });
   }, [groupCount, options.length]);

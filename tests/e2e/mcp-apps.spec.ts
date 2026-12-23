@@ -8,6 +8,7 @@ test("MCP App previews are opt-in, on demand, and inert", async ({ page }) => {
   });
   await page.goto("/?mcp=1");
   await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
+  await page.getByRole("button", { name: "扩展能力", exact: true }).click();
   await page.getByRole("button", { name: "MCP", exact: true }).click();
   const appPanel = page.getByText("MCP App 静态预览", { exact: true });
   const appsCheckbox = page.getByRole("checkbox", { name: "允许 MCP App 静态预览" });

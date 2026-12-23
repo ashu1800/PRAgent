@@ -26,7 +26,6 @@ export interface AutocompleteItem {
 const FILE_SEARCH_DELAY_MS = 130;
 
 const COMMAND_PREVIEWS: Record<string, string> = {
-  "/timeline": "@plan.timeline.json [--continue] [--copy]",
   "/logout": "[provider]",
   "/purge": "[on|off|mode|status]",
   "/code-review": "[low|medium|high|xhigh|max] [--fix] [--comment] [<pr#>|<branch>|<path>] [--max-findings <n>|all]",
@@ -143,11 +142,11 @@ export function useComposerAutocomplete({
         { id: "cmd-goal", label: "/goal", description: t("cmd.goalDesc"), insertText: "/goal ", kind: "command", group: "goals" },
         ...(isWindowsDesktop() ? [{ id: "cmd-computer", label: "/computer", description: t("cmd.computerDesc"), insertText: "/computer ", kind: "command" as const, group: "computer" as const }] : []),
         { id: "cmd-plan", label: "/plan", description: t("cmd.planDesc"), insertText: "/plan", kind: "command", group: "workflow" },
-        { id: "cmd-timeline", label: "/timeline", description: t("cmd.timelineDesc"), insertText: "/timeline ", kind: "command", group: "workflow" },
         { id: "cmd-compact", label: "/compact", description: t("cmd.compactDesc"), insertText: "/compact ", kind: "command", group: "sessions" },
         { id: "cmd-tree", label: "/tree", description: t("cmd.treeDesc"), insertText: "/tree", kind: "command", group: "sessions" },
         { id: "cmd-fork", label: "/fork", description: t("cmd.forkDesc"), insertText: "/fork", kind: "command", group: "sessions" },
         { id: "cmd-new", label: "/new", description: t("cmd.newDesc"), insertText: "/new", kind: "command", group: "sessions" },
+        { id: "cmd-clear", label: "/clear", description: t("cmd.clearDesc"), insertText: "/clear", kind: "command", group: "sessions" },
         { id: "cmd-export", label: "/export", description: t("cmd.exportDesc"), insertText: "/export", kind: "command", group: "sessions" },
         { id: "cmd-copy", label: "/copy", description: t("cmd.copyDesc"), insertText: "/copy", kind: "command", group: "sessions" },
         { id: "cmd-resume", label: "/resume", description: t("cmd.resumeDesc"), insertText: "/resume", kind: "command", group: "sessions" },
@@ -155,7 +154,6 @@ export function useComposerAutocomplete({
         { id: "cmd-session", label: "/session", description: t("cmd.sessionDesc"), insertText: "/session", kind: "command", group: "sessions" },
         { id: "cmd-hotkeys", label: "/hotkeys", description: t("cmd.hotkeysDesc"), insertText: "/hotkeys", kind: "command", group: "tools" },
         { id: "cmd-models", label: "/models", description: t("cmd.modelsDesc"), insertText: "/models", kind: "command", group: "tools" },
-        { id: "cmd-instructions", label: "/instructions", description: t("cmd.instructionsDesc"), insertText: "/instructions", kind: "command", group: "tools" },
         { id: "cmd-purge", label: "/purge", description: t("cmd.purgeDesc"), insertText: "/purge", kind: "command", group: "tools" },
         { id: "cmd-settings", label: "/settings", description: t("cmd.settingsDesc"), insertText: "/settings", kind: "command", group: "tools" },
         { id: "cmd-login", label: "/login", description: t("cmd.loginDesc"), insertText: "/login", kind: "command", group: "tools" },

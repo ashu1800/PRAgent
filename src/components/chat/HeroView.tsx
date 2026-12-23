@@ -366,7 +366,7 @@ export const HeroView: React.FC<HeroViewProps> = ({
       menuWidth: width, estimatedHeight: 280, align: "left", gap: 6, minHeight: 0,
       topInset: document.querySelector("[data-titlebar-chrome]")?.getBoundingClientRect().bottom,
     });
-    setWsMenuStyle({ ...pos, width, maxHeight: Math.min(280, pos.maxHeight) });
+    setWsMenuStyle({ ...pos, maxHeight: Math.min(280, pos.maxHeight) });
   };
   useEffect(() => {
     if (!wsMenuOpen) return;
@@ -657,49 +657,55 @@ export const HeroView: React.FC<HeroViewProps> = ({
     );
   }
 
-  // Classic Centered Hero Layout (DSH default)
-  const classicWorkspaceTray = (
-    <div className="pragent-workspace-tray flex items-center justify-between gap-2 rounded-b-[var(--ui-radius-hero-composer)] px-2 py-2 text-[12px]">
-      {workspaceTriggerButton}
-      {worktreeBranch && !worktreeUnavailable && (
-        <span title={sessionCwd} className="truncate font-mono text-[11px] text-tx-secondary">
-          {t("worktree.label")} · <code>{worktreeBranch}</code>
-        </span>
-      )}
-    </div>
-  );
-
+  // Classic Home Layout: centered headline with chat-style bottom-docked composer
   return (
     <div
       {...dropZoneHandlers}
-      className="ui-hero-grid pragent-classic-home relative flex flex-1 min-h-0 min-w-0 flex-col items-center overflow-y-auto px-4 sm:px-6"
+      className="ui-hero-grid pragent-classic-home relative flex flex-1 min-h-0 min-w-0 flex-col overflow-hidden"
     >
       <div aria-hidden="true" className="ui-hero-aura pointer-events-none absolute inset-0" />
       <HomeRippleCanvas enabled={homeRipple} />
       {dragOverlay}
 
-      <div className="relative z-10 my-auto w-full max-w-[var(--dsh-composer-card-max-width)] min-w-0 shrink-0 flex flex-col gap-3">
-        {/* Centered Headline + Responsive Logo */}
-        <h1 className="flex items-center justify-center gap-[0.4em] text-balance text-center text-[clamp(22px,2.4vw,34px)] leading-tight font-medium text-tx-primary mb-4">
-          <BrandLogo
-            variant="glyph"
-            size={36}
-            className="size-[1.15em] shrink-0 text-tx-primary"
-          />
-          <span style={{ fontFamily: "var(--ui-font-prose)" }}>{t("hero.headline")}</span>
-        </h1>
+      <div className="relative z-10 flex flex-1 min-h-0 flex-col items-center overflow-y-auto px-4 sm:px-6">
+        <div className="my-auto flex w-full max-w-[var(--dsh-composer-card-max-width)] min-w-0 flex-col items-center gap-4 py-6">
+          {/* Centered Headline + Responsive Logo */}
+          <h1 className="flex items-center justify-center gap-[0.4em] text-balance text-center text-[clamp(22px,2.4vw,34px)] leading-tight font-medium text-tx-primary">
+            <BrandLogo
+              variant="glyph"
+              size={36}
+              className="size-[1.15em] shrink-0 text-tx-primary"
+            />
+            <span style={{ fontFamily: "var(--ui-font-prose)" }}>{t("hero.headline")}</span>
+          </h1>
+          {worktreeNotice}
+        </div>
+      </div>
 
-        {worktreeNotice}
-        {worktreeUnavailable ? (
-          <><GoalBanner /><QueueBanner /></>
-        ) : (
-          <Composer
-            variant="card"
-            topSlot={<><GoalBanner attached /><QueueBanner /></>}
-            onPickWorkspace={() => handleOpenFolder()}
-            bottomTray={classicWorkspaceTray}
-          />
-        )}
+      {/* Bottom-docked Inline Composer matching chat view */}
+      <div className="relative z-10 mt-auto min-w-0 dsw-composer-seat pt-[44px] pb-3.5 px-4">
+        <AuroraWaveBackdrop />
+        <div className="mx-auto w-full max-w-[var(--dsh-composer-card-max-width)] space-y-2">
+          <div className="flex flex-wrap items-center gap-2 px-0.5 text-[12px]">
+            <div className="inline-flex min-w-0 items-center rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-elevated/90">
+              {workspaceTriggerButton}
+            </div>
+            {worktreeBranch && !worktreeUnavailable && (
+              <span title={sessionCwd} className="truncate font-mono text-[11px] text-tx-secondary">
+                {t("worktree.label")} · <code>{worktreeBranch}</code>
+              </span>
+            )}
+          </div>
+          {worktreeUnavailable ? (
+            <><GoalBanner /><QueueBanner /></>
+          ) : (
+            <Composer
+              variant="inline"
+              topSlot={<><GoalBanner attached /><QueueBanner /></>}
+              onPickWorkspace={() => handleOpenFolder()}
+            />
+          )}
+        </div>
       </div>
     </div>
   );

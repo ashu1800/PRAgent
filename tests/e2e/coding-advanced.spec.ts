@@ -4,7 +4,7 @@ test("编程工具默认收起，说明按需展开，开关计数与窄屏布�
   await page.goto("/?scenario=session");
   await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
-  await settings.getByRole("button", { name: "Agent", exact: true }).click();
+  await settings.getByRole("button", { name: "智能体", exact: true }).click();
   const header = settings.getByRole("button", { name: /^编程工具/ });
   const debug = settings.getByRole("switch", { name: "本机脚本调试" });
   const review = settings.getByRole("switch", { name: "独立代码审查" });
@@ -14,16 +14,16 @@ test("编程工具默认收起，说明按需展开，开关计数与窄屏布�
   await expect(debug).toBeHidden();
   await expect(settings.getByRole("combobox", { name: "命令转后台等待时间" })).toBeVisible();
   await header.press("Enter");
-  await expect(debug).toHaveAccessibleDescription(/无沙箱隔离/);
-  await expect(review).toHaveAccessibleDescription(/可能产生费用/);
+  await expect(debug).toHaveAccessibleDescription(/在本机单次暂停 Python 脚本/);
+  await expect(review).toHaveAccessibleDescription(/请模型再做一次代码复核/);
   await expect(details).toHaveAttribute("aria-expanded", "false");
   await details.press("Space");
-  await expect(settings.getByText(/PRAGENT_DEBUGPY/)).toBeVisible();
+  await expect(settings.getByText(/脚本会真实执行且没有沙箱/)).toBeVisible();
   await expect(debug).not.toBeChecked();
   await settings.getByRole("button", { name: "独立代码审查说明" }).click();
   await expect(details).toHaveAttribute("aria-expanded", "false");
-  await expect(settings.getByText(/PRAGENT_DEBUGPY/)).toBeHidden();
-  await expect(settings.getByText(/无工具独立审查/)).toBeVisible();
+  await expect(settings.getByText(/脚本会真实执行且没有沙箱/)).toBeHidden();
+  await expect(settings.getByText(/需要第二意见时请求一次独立复核/)).toBeVisible();
   await expect.poll(async () => (await review.boundingBox())?.y === (await debug.boundingBox())?.y).toBe(true);
   await page.setViewportSize({ width: 540, height: 930 });
   await expect.poll(async () => (await review.boundingBox())?.x === (await debug.boundingBox())?.x).toBe(true);
@@ -42,7 +42,7 @@ test("R6 高级编码开关默认关闭、可搜索并独立持久保存", async
   const openSettingsButton = page.locator("aside").first().getByRole("button", { name: /^软件设置/ });
   await openSettingsButton.click();
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
-  await settings.getByRole("button", { name: "Agent", exact: true }).click();
+  await settings.getByRole("button", { name: "智能体", exact: true }).click();
 
   const search = settings.getByPlaceholder(/搜索设置/);
   for (const keyword of [
@@ -62,7 +62,7 @@ test("R6 高级编码开关默认关闭、可搜索并独立持久保存", async
     "收据核验",
   ]) {
     await search.fill(keyword);
-    await expect(settings.getByRole("button", { name: "Agent", exact: true })).toBeVisible();
+    await expect(settings.getByRole("button", { name: "智能体", exact: true })).toBeVisible();
   }
   await expect(settings.getByRole("button", { name: /^编程工具/ })).toHaveAttribute("aria-expanded", "true");
   await search.fill("");
@@ -77,16 +77,16 @@ test("R6 高级编码开关默认关闭、可搜索并独立持久保存", async
   await expect(team).not.toBeChecked();
 
   await settings.getByRole("button", { name: "独立代码审查说明", exact: true }).click();
-  await expect(settings.getByText("无工具独立审查", { exact: false })).toBeVisible();
-  await expect(settings.getByText("最多额外请求模型一次", { exact: false })).toBeVisible();
+  await expect(settings.getByText("需要第二意见时请求一次独立复核", { exact: false })).toBeVisible();
+  await expect(settings.getByText("可能产生费用", { exact: false })).toBeVisible();
   await settings.getByRole("button", { name: "代码关系图说明", exact: true }).click();
-  await expect(settings.getByText("语义引用与声明关系", { exact: false })).toBeVisible();
+  await expect(settings.getByText("查看符号引用和声明关系", { exact: false })).toBeVisible();
   await settings.getByRole("button", { name: "本机脚本调试说明", exact: true }).click();
-  await expect(settings.getByText("单次断点暂停", { exact: false })).toBeVisible();
-  await expect(settings.getByText("不在沙箱中运行", { exact: false })).toBeVisible();
+  await expect(settings.getByText("在本机指定行暂停 Python 脚本", { exact: false })).toBeVisible();
+  await expect(settings.getByText("脚本会真实执行且没有沙箱", { exact: false })).toBeVisible();
   await settings.getByRole("button", { name: "团队协作建议说明", exact: true }).click();
-  await expect(settings.getByText("需已启用 Agent Team", { exact: false })).toBeVisible();
-  await expect(settings.getByText("只读建议可并行的任务", { exact: false })).toBeVisible();
+  await expect(settings.getByText("查看 Agent Team 的依赖和冲突", { exact: false })).toBeVisible();
+  await expect(settings.getByText("只读，不修改任务或文件", { exact: false })).toBeVisible();
 
   await advisor.click();
   await expect(advisor).toBeChecked();
@@ -104,7 +104,7 @@ test("R6 高级编码开关默认关闭、可搜索并独立持久保存", async
   await expect(settings).toHaveCount(0);
   await openSettingsButton.click();
   const reopened = page.getByRole("dialog", { name: "设置", exact: true });
-  await reopened.getByRole("button", { name: "Agent", exact: true }).click();
+  await reopened.getByRole("button", { name: "智能体", exact: true }).click();
   await reopened.getByRole("button", { name: /^编程工具/ }).click();
   await expect(reopened.getByRole("switch", { name: "独立代码审查", exact: true })).toBeChecked();
   await expect(reopened.getByRole("switch", { name: "代码关系图", exact: true })).not.toBeChecked();
@@ -120,7 +120,7 @@ test("R6 高级编码开关默认关闭、可搜索并独立持久保存", async
   await expect(settings).toHaveCount(0);
   await openSettingsButton.click();
   const final = page.getByRole("dialog", { name: "设置", exact: true });
-  await final.getByRole("button", { name: "Agent", exact: true }).click();
+  await final.getByRole("button", { name: "智能体", exact: true }).click();
   await final.getByRole("button", { name: /^编程工具/ }).click();
   await expect(final.getByRole("switch", { name: "独立代码审查", exact: true })).not.toBeChecked();
   await expect(final.getByRole("switch", { name: "代码关系图", exact: true })).toBeChecked();

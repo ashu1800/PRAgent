@@ -62,6 +62,7 @@ export interface SessionRunState {
   waitingForModel: boolean;
   lastRunStatus: "completed" | "aborted" | "error" | null;
   isCompacting: boolean;
+  compactionStartedAt: number | null;
   retryInfo: { attempt: number; maxAttempts: number; seconds: number } | null;
   lastError: string | null;
   steeringQueue: QueuedInput[];
@@ -85,6 +86,7 @@ export function createEmptyRunState(): SessionRunState {
     waitingForModel: false,
     lastRunStatus: null,
     isCompacting: false,
+    compactionStartedAt: null,
     retryInfo: null,
     lastError: null,
     steeringQueue: [],
@@ -111,6 +113,7 @@ export function projectRunState(sessionId: string | null | undefined, state?: Se
     lastRunStatus: active.lastRunStatus,
     runningSessionId: active.isRunning && sessionId ? sessionId : null,
     isCompacting: active.isCompacting,
+    compactionStartedAt: active.compactionStartedAt,
     retryInfo: active.retryInfo,
     lastError: active.lastError,
     steeringQueue: active.steeringQueue,

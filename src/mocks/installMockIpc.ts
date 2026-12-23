@@ -1342,7 +1342,7 @@ export function installMockIpc() {
   const mockPluginRuntime = new Map<string, PluginRuntimeStatus>();
   const pluginRuntimeIsService = (id: string): boolean => {
     if (id === pluginFixture.id) return pluginFixture.runtime === "service";
-    return id === "pragent.timeline" || id === "pragent.progress-rules";
+    return id === "pragent.progress-rules" || id === "pragent.instructions";
   };
   const mockPluginRuntimeStatus = (id: string): PluginRuntimeStatus => {
     const existing = mockPluginRuntime.get(id);
@@ -1636,6 +1636,7 @@ export function installMockIpc() {
   const mockJobSummary = ({ output: _output, outputTruncated: _truncated, error: _error, ...summary }: BashJobSnapshot) => summary;
   const addedSessions = new Map<string, SessionLoadedState>();
   const deletedSessionPaths = new Set<string>();
+  const clearedSessionIds = new Set<string>();
   const otherSessions = new Map<string, SessionLoadedState>();
   const loadedSession = (id: string) => id === session.sessionId
     ? session
@@ -2445,94 +2446,8 @@ export function installMockIpc() {
                 content: prompt.text, description: prompt.title, location: prompt.id, source: `plugin:${enabledPlugin.id}`,
               })) ?? []),
             ],
-            agentsMdFiles: ["AGENTS.md"],
           };
         }
-        case "instructions_get_overview": {
-          const basePath = `${MOCK_CWD}/AGENTS.md`;
-          return {
-            pragentDir: "C:/Users/demo/.pragent",
-            codexHomeDir: "C:/Users/demo/.codex",
-            codexGlobalEnabled: true,
-            maxBytes: 32768,
-            fallbackFilenames: ["CLAUDE.md"],
-            globalSlots: [
-              {
-                target: "pragent",
-                kind: "base",
-                filename: "AGENTS.md",
-                path: "C:/Users/demo/.pragent/AGENTS.md",
-                exists: false,
-                bytes: 0,
-                isActive: false,
-                content: "",
-              },
-              {
-                target: "pragent",
-                kind: "override",
-                filename: "AGENTS.override.md",
-                path: "C:/Users/demo/.pragent/AGENTS.override.md",
-                exists: false,
-                bytes: 0,
-                isActive: false,
-                content: "",
-              },
-              {
-                target: "codex",
-                kind: "override",
-                filename: "AGENTS.override.md",
-                path: "C:/Users/demo/.codex/AGENTS.override.md",
-                exists: false,
-                bytes: 0,
-                isActive: false,
-                content: "",
-              },
-              {
-                target: "codex",
-                kind: "base",
-                filename: "AGENTS.md",
-                path: "C:/Users/demo/.codex/AGENTS.md",
-                exists: true,
-                bytes: 42,
-                isActive: true,
-                content: "# Codex Global\nPrefer concise diffs.",
-              },
-            ],
-            discovery: {
-              files: [
-                {
-                  path: "C:/Users/demo/.codex/AGENTS.md",
-                  filename: "AGENTS.md",
-                  scope: "codexGlobal",
-                  isOverride: false,
-                  isFallback: false,
-                  bytes: 42,
-                  truncated: false,
-                  content: "# Codex Global\nPrefer concise diffs.",
-                },
-                {
-                  path: basePath,
-                  filename: "AGENTS.md",
-                  scope: "project",
-                  isOverride: false,
-                  isFallback: false,
-                  bytes: 28,
-                  truncated: false,
-                  content: "# Project Rules\nRun pnpm test.",
-                },
-              ],
-              totalBytes: 70,
-              maxBytes: 32768,
-              truncated: false,
-              skippedFiles: [],
-            },
-            projectDirectories: [MOCK_CWD],
-          };
-        }
-        case "instructions_save_global_file":
-          return `C:/Users/demo/.${String(p.target ?? "pragent")}/${p.kind === "override" ? "AGENTS.override.md" : "AGENTS.md"}`;
-        case "instructions_delete_global_file":
-          return null;
         case "purge_get_state":
           return buildMockPurgeOverview(resolveMockPurge(p.sessionId) ?? null);
         case "purge_update_settings": {
@@ -2746,6 +2661,11 @@ export function installMockIpc() {
           }), ...(scenario === "empty" ? [] : buildSessionList(scenario)), ...manySessions];
           return summaries
             .filter((item) => !deletedSessionPaths.has(item.sessionPath) && (!ids || ids.has(item.sessionId)))
+            .map((item) =>
+              clearedSessionIds.has(item.sessionId)
+                ? { ...item, name: undefined, previewText: "New session", entryCount: 0, hasUserMessage: false }
+                : item
+            )
             .slice(0, Number(p.limit ?? 100));
         }
         case "session_search": {
@@ -3007,6 +2927,57 @@ export function installMockIpc() {
         case "session_delete":
           deletedSessionPaths.add(String(p.sessionPath));
           return null;
+        case "session_clear": {
+          const sid = String(p.sessionId ?? "");
+          const target = loadedSession(sid);
+          if (!target) throw new Error("Session is not loaded");
+          if (probe.activeRuns > 0) throw new Error("Cannot clear a running session. Stop the run first.");
+          const base = buildSession("empty");
+          const clearedPurge = offPurge();
+          mockSessionPurge.set(sid, clearedPurge);
+          appendedEntries.delete(sid);
+          mockRecovered.delete(sid);
+          clearedSessionIds.add(sid);
+          const cleared: SessionLoadedState = {
+            ...base,
+            sessionId: target.sessionId,
+            sessionPath: target.sessionPath,
+            cwd: target.cwd,
+            worktree: target.worktree,
+            worktreeUnavailable: target.worktreeUnavailable,
+            name: undefined,
+            activeLeafId: null,
+            activeProvider: target.activeProvider,
+            activeModelId: target.activeModelId,
+            thinkingLevel: target.thinkingLevel,
+            planMode: false,
+            purge: clearedPurge,
+            goalState: null,
+            todoList: [],
+            timelineView: base.timelineView,
+            teamView: base.teamView,
+            linearEntries: [],
+            totalEntries: 0,
+            recoveredInputs: [],
+            hasUnknownToolOutcomes: false,
+            contextStats: {
+              ...base.contextStats,
+              contextWindow: target.contextStats.contextWindow,
+              compactionCount: 0,
+              messagesTokens: 0,
+              uncachedInputTokens: 0,
+              cacheReadTokens: 0,
+              cacheWriteTokens: 0,
+              outputTokens: 0,
+            },
+          };
+          if (addedSessions.has(target.sessionPath)) {
+            addedSessions.set(target.sessionPath, cleared);
+          } else if (sid === session.sessionId) {
+            Object.assign(session, cleared);
+          }
+          return cleared;
+        }
         case "subagent_list_tree": {
           const running = new URLSearchParams(window.location.search).get("subagents") === "running";
           const now = Date.now();
@@ -3589,8 +3560,7 @@ export function installMockIpc() {
         case "workspace_detect_ides":
           return [
             { id: "vscode", name: "VS Code" },
-            { id: "idea", name: "IntelliJ IDEA" },
-            { id: "pycharm", name: "PyCharm" },
+            { id: "visual-studio", name: "Visual Studio" },
           ];
         case "coding_tools_status":
           return {

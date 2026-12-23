@@ -3,6 +3,7 @@ import { expect, test } from "@playwright/test";
 test("MCP resource previews require opt-in, paginate, and display inert text", async ({ page }) => {
   await page.goto("/?mcp=1");
   await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
+  await page.getByRole("button", { name: "扩展能力", exact: true }).click();
   await page.getByRole("button", { name: "MCP", exact: true }).click();
   await expect(page.getByText("只读资源", { exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "编辑", exact: true }).click();

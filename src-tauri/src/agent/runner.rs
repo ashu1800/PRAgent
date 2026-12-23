@@ -56,7 +56,6 @@ use crate::mcp::discovery::{self, Discovery};
 use crate::mcp::manager::McpCatalogTool;
 use crate::mcp::resources::{self as mcp_resources, ResourceAction};
 use crate::mcp::{load_mcp_config, McpManager, McpToolExposure};
-use crate::plugins::BUILTIN_TIMELINE_PLUGIN_ID;
 use crate::session::compaction::{
     commit_compaction_summary, complete_text_once, execute_compaction_job, keep_recent_tokens,
     prepare_compaction_job_for_active_turn, should_auto_compact,
@@ -1830,11 +1829,7 @@ async fn run_loop(
             && !options.non_interactive
             && options.subagent_meta.is_none()
             && channel.is_tauri();
-        let timeline_plugin_enabled = state
-            .plugins()
-            .is_some_and(|plugins| plugins.is_enabled(BUILTIN_TIMELINE_PLUGIN_ID));
-        let todo_enabled =
-            allow_special_tools && options.subagent_meta.is_none() && !timeline_plugin_enabled;
+        let todo_enabled = allow_special_tools && options.subagent_meta.is_none();
         let mut turn_tools = if desktop_mode {
             Vec::new()
         } else {
@@ -4044,14 +4039,6 @@ async fn run_loop(
                 } else if options.subagent_meta.is_some() {
                     Ok(error_tool_output(
                         "The root agent owns the session todoList; report progress to your parent instead."
-                            .to_string(),
-                    ))
-                } else if state
-                    .plugins()
-                    .is_some_and(|plugins| plugins.is_enabled(BUILTIN_TIMELINE_PLUGIN_ID))
-                {
-                    Ok(error_tool_output(
-                        "`todo_write` is disabled while the Timeline plugin is enabled."
                             .to_string(),
                     ))
                 } else {

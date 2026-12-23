@@ -32,7 +32,7 @@ interface ConfigStoreState {
 let refreshSeq = 0;
 let resourcesSeq = 0;
 let modelsSaveQueue = Promise.resolve();
-const EMPTY_RESOURCES: ResourcesBundle = { skills: [], promptTemplates: [], agentsMdFiles: [] };
+const EMPTY_RESOURCES: ResourcesBundle = { skills: [], promptTemplates: [] };
 
 function effectiveConfigCwd(cwd?: string): string | undefined {
   if (cwd !== undefined) return cwd || undefined;

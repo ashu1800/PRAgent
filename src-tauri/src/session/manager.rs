@@ -488,6 +488,104 @@ impl SessionManager {
         Ok(mgr)
     }
 
+    /// Resets the session transcript in place to a fresh empty state while preserving
+    /// its identity (`id`, `cwd`, `worktree`, parentage) and selected model/thinking level.
+    pub fn reset_to_fresh(
+        &mut self,
+        default_provider: &str,
+        default_model: &str,
+        default_thinking: ThinkingLevel,
+    ) -> AppResult<()> {
+        let mut next_header = self.header.clone();
+        next_header.timestamp = Utc::now().to_rfc3339();
+
+        let mut next_entries = Vec::with_capacity(2);
+        let mut next_index = HashMap::with_capacity(2);
+        let mut parent_id: Option<String> = None;
+
+        let mut push_entry = |payload: SessionPayload| {
+            let id = short_id();
+            let entry = SessionLine {
+                id: id.clone(),
+                parent_id: parent_id.take(),
+                timestamp: Utc::now().to_rfc3339(),
+                payload,
+                raw_payload: None,
+            };
+            next_index.insert(id.clone(), next_entries.len());
+            parent_id = Some(id);
+            next_entries.push(entry);
+        };
+
+        if !default_provider.trim().is_empty() && !default_model.trim().is_empty() {
+            push_entry(SessionPayload::ModelChange {
+                provider: default_provider.to_string(),
+                model_id: default_model.to_string(),
+                thinking_level: None,
+            });
+        }
+        push_entry(SessionPayload::ThinkingLevelChange {
+            thinking_level: default_thinking,
+        });
+
+        let mut buf = format!("{}\n", serde_json::to_string(&next_header)?);
+        for entry in &next_entries {
+            buf.push_str(&serde_json::to_string(entry)?);
+            buf.push('\n');
+        }
+
+        let mut next_observed_len = 0u64;
+        if self.persist && !self.file_path.as_os_str().is_empty() {
+            if let Some(parent) = self.file_path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let mut file = OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .read(true)
+                .open(&self.file_path)?;
+            file.lock()?;
+            let write_result = (|| -> AppResult<u64> {
+                file.seek(SeekFrom::Start(0))?;
+                let mut original = Vec::new();
+                file.read_to_end(&mut original)?;
+                let result = (|| -> AppResult<u64> {
+                    file.set_len(0)?;
+                    file.seek(SeekFrom::Start(0))?;
+                    file.write_all(buf.as_bytes())?;
+                    file.sync_data()?;
+                    Ok(buf.len() as u64)
+                })();
+                if let Err(error) = result {
+                    if let Err(rollback) = (|| -> std::io::Result<()> {
+                        file.set_len(0)?;
+                        file.seek(SeekFrom::Start(0))?;
+                        file.write_all(&original)?;
+                        file.sync_data()
+                    })() {
+                        tracing::error!(
+                            "Failed to roll back an unsuccessful session clear: {rollback}"
+                        );
+                    }
+                    return Err(error);
+                }
+                result
+            })();
+            let _ = file.unlock();
+            next_observed_len = write_result?;
+        }
+
+        self.header = next_header;
+        self.entries = next_entries;
+        self.index_by_id = next_index;
+        self.active_leaf_id = parent_id;
+        self.load_warnings.clear();
+        self.observed_len = next_observed_len;
+        self.input_queue = SessionInputQueue::default();
+        Ok(())
+    }
+
     pub fn open(path: &Path) -> AppResult<Self> {
         if !path.exists() {
             return Err(AppError::NotFound(format!(
@@ -3592,6 +3690,76 @@ mod tests {
             memory.try_acquire_run_lease().unwrap().is_none(),
             "in-memory sessions have no lease"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reset_to_fresh_clears_history_and_tokens_while_preserving_identity() {
+        let dir = std::env::temp_dir().join(format!("pragent_reset_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut mgr = persistent_mgr(&dir);
+        let original_id = mgr.header.id.clone();
+        let original_cwd = mgr.header.cwd.clone();
+        mgr.append_payload(SessionPayload::SessionInfo {
+            name: Some("old title".to_string()),
+        })
+        .unwrap();
+        mgr.append_payload(SessionPayload::PlanModeChange { plan_mode: true })
+            .unwrap();
+        mgr.append_payload(SessionPayload::Message {
+            message: user("hello before clear"),
+        })
+        .unwrap();
+        mgr.append_payload(SessionPayload::Message {
+            message: AgentMessage::Assistant {
+                content: vec![AssistantContentPart::Text {
+                    text: "reply".to_string(),
+                }],
+                api: crate::config::models::ApiProtocol::default(),
+                provider: "mock".to_string(),
+                model: "mock-model".to_string(),
+                usage: Some(crate::llm::TokenUsage {
+                    input: 1200,
+                    output: 340,
+                    cache_read: 500,
+                    cache_write: 100,
+                    total_tokens: 2140,
+                    duration_ms: None,
+                    ttft_ms: None,
+                }),
+                stop_reason: Some(crate::llm::StopReason::Stop),
+                error_message: None,
+                timestamp: 1,
+            },
+        })
+        .unwrap();
+
+        mgr.reset_to_fresh("mock", "mock-model", ThinkingLevel::High)
+            .unwrap();
+
+        assert_eq!(mgr.header.id, original_id);
+        assert_eq!(mgr.header.cwd, original_cwd);
+        assert!(mgr.session_name().is_none());
+        assert!(!mgr.plan_mode_active());
+        assert_eq!(mgr.entries.len(), 2);
+
+        let reopened = SessionManager::open(&mgr.file_path).unwrap();
+        let state = reopened.to_loaded_state(&PiSettings::default(), 128_000);
+        assert_eq!(state.session_id, original_id);
+        assert!(state.name.is_none());
+        assert!(!state.plan_mode);
+        assert!(state.goal_state.is_none());
+        assert!(state.linear_entries.is_empty());
+        assert_eq!(state.active_provider, "mock");
+        assert_eq!(state.active_model_id, "mock-model");
+        assert_eq!(state.thinking_level, ThinkingLevel::High);
+        assert_eq!(state.context_stats.uncached_input_tokens, 0);
+        assert_eq!(state.context_stats.cache_read_tokens, 0);
+        assert_eq!(state.context_stats.cache_write_tokens, 0);
+        assert_eq!(state.context_stats.output_tokens, 0);
+        assert_eq!(state.context_stats.messages_tokens, 0);
+        assert_eq!(state.context_stats.compaction_count, 0);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

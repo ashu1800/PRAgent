@@ -2,9 +2,6 @@ import { create, createStore, useStore, type StoreApi } from "zustand";
 import { api } from "@/lib/tauri";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useAppStore } from "@/stores/useAppStore";
-import { translate } from "@/lib/i18n";
-import { appToast } from "@/lib/toast";
-import { TIMELINE_TOOL_TAB_ID } from "@/lib/plugins";
 import { useBashJobsStore } from "@/stores/useBashJobsStore";
 import { disposeBashJobPoller } from "@/hooks/useBashJobs";
 import { normalizeWorkspacePathKey, stripAttachedFilesXml } from "@/lib/agentHelpers";
@@ -190,6 +187,7 @@ interface SessionStoreState {
   lastRunStatus: "completed" | "aborted" | "error" | null;
   runningSessionId: string | null;
   isCompacting: boolean;
+  compactionStartedAt: number | null;
   retryInfo: { attempt: number; maxAttempts: number; seconds: number } | null;
   lastError: string | null;
   steeringQueue: QueuedInput[];
@@ -217,6 +215,7 @@ interface SessionStoreState {
   deletingArchived: SessionSummary[];
   deleteArchivedSessions: (sessions: SessionSummary[]) => Promise<{ deleted: number; failures: string[] }>;
   deleteSession: (sessionPath: string, options?: { sessionId: string; refresh: boolean }) => Promise<void>;
+  clearCurrentSession: () => Promise<SessionLoadedState | null>;
   renameSession: (name: string) => Promise<void>;
   setModel: (provider: string, modelId: string) => Promise<void>;
   setThinkingLevel: (level: ThinkingLevel) => Promise<void>;
@@ -512,6 +511,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   lastRunStatus: null,
   runningSessionId: null,
   isCompacting: false,
+  compactionStartedAt: null,
   retryInfo: null,
   lastError: null,
   steeringQueue: [],
@@ -815,6 +815,78 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     if (options?.refresh !== false) await get().loadSessionList();
   },
 
+  async clearCurrentSession() {
+    const before = get();
+    const cur = before.current;
+    if (!cur) {
+      set({
+        composerDraft: "",
+        composerImages: [],
+        draftPlanMode: false,
+        draftGoalObjective: null,
+      });
+      return null;
+    }
+    const sid = cur.sessionId;
+    const cleared = await api.sessionClear(sid);
+    // Avoid overwriting another session if the user switched while clearing.
+    if (get().current?.sessionId !== sid) {
+      void get().loadSessionList();
+      return cleared;
+    }
+    useAppStore.getState().clearSessionTabs(sid);
+    sessionDeltaBuffer.discard(sid);
+    useSubagentStore.getState().removeSession(sid);
+    historySeq += 1;
+    historyBySession.delete(sid);
+    disposeBashJobPoller(sid);
+    useBashJobsStore.getState().removeSession(sid);
+    const removedEntryIds = [
+      ...cur.linearEntries.map((e) => e.id),
+      ...(before.runStates[sid]?.pendingEntries ?? []).map((e) => e.id),
+    ];
+    set((s) => {
+      const nextRuns = { ...s.runStates };
+      const nextUnread = { ...s.unreadCounts };
+      const nextAttention = { ...s.taskAttention };
+      const nextActive = { ...s.activeRunSessionIds };
+      const nextDrafts = removeSessionDraft(s.draftsBySession, sid);
+      let nextThinkingDurations = s.thinkingDurationsByEntryId;
+      for (const entryId of removedEntryIds) {
+        if (nextThinkingDurations[entryId] !== undefined) {
+          if (nextThinkingDurations === s.thinkingDurationsByEntryId) {
+            nextThinkingDurations = { ...s.thinkingDurationsByEntryId };
+          }
+          delete nextThinkingDurations[entryId];
+        }
+      }
+      delete nextRuns[sid];
+      delete nextUnread[sid];
+      delete nextAttention[sid];
+      delete nextActive[sid];
+      return {
+        current: cleared,
+        runStates: nextRuns,
+        unreadCounts: nextUnread,
+        taskAttention: nextAttention,
+        activeRunSessionIds: nextActive,
+        draftsBySession: nextDrafts,
+        ...(nextThinkingDurations !== s.thinkingDurationsByEntryId
+          ? { thinkingDurationsByEntryId: nextThinkingDurations }
+          : {}),
+        composerDraft: "",
+        composerImages: [],
+        draftPlanMode: false,
+        draftGoalObjective: null,
+        sessionModifiedFiles: [],
+        ...projectRunState(sid, undefined),
+      };
+    });
+    useTimelineUiStore.getState().resetTimelineUi();
+    await get().loadSessionList();
+    return cleared;
+  },
+
   async renameSession(name) {
     const cur = get().current;
     if (!cur) return;
@@ -1015,6 +1087,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
               ...rs,
               isRunning: false,
               isCompacting: false,
+              compactionStartedAt: null,
               runStartedAt: null,
               waitingForModel: false,
               lastRunStatus: "error",
@@ -1164,6 +1237,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
             ...rs,
             isRunning: false,
             isCompacting: false,
+            compactionStartedAt: null,
             runStartedAt: null,
             waitingForModel: false,
             lastRunStatus: "error",
@@ -1311,6 +1385,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         ...rs,
         isRunning: false,
         isCompacting: false,
+        compactionStartedAt: null,
         waitingForModel: false,
         runStartedAt: null,
         lastRunStatus: "error",
@@ -1387,6 +1462,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       updateSessionRun(s, originSessionId, (rs) => ({
         ...rs,
         isCompacting: true,
+        compactionStartedAt: Date.now(),
         lastError: null,
       }))
     );
@@ -1402,14 +1478,13 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       markHistoryChanged(originSessionId);
       await reloadCurrentSession(originSessionId, get, set);
       if (deletedSessionIds.has(originSessionId)) return;
-      set((s) => updateSessionRun(s, originSessionId, (rs) => ({ ...rs, isCompacting: false })));
+      set((s) => updateSessionRun(s, originSessionId, (rs) => setSessionCompacting(rs, false)));
     } catch (e) {
       if (deletedSessionIds.has(originSessionId)) throw e;
       const msg = e instanceof Error ? e.message : String(e);
       set((s) =>
         updateSessionRun(s, originSessionId, (rs) => ({
-          ...rs,
-          isCompacting: false,
+          ...setSessionCompacting(rs, false),
           lastError: msg,
         }))
       );
@@ -1732,10 +1807,6 @@ function handleStreamEvent(
       }
       const updated = applySessionWorkspaceEvent(current, ev);
       set({ current: updated.current });
-      const { activeMainView, locale } = useAppStore.getState();
-      if (updated.tasksAppeared && activeMainView !== TIMELINE_TOOL_TAB_ID) {
-        appToast.info(translate(locale, "mainView.tasksAvailable"));
-      }
       break;
     }
 

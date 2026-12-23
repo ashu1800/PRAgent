@@ -1,5 +1,3 @@
-import { TIMELINE_TOOL_TAB_ID } from "../lib/plugins.ts";
-
 export interface TimelineUiState {
   treeId: string | null;
   tab: "tasks" | "reports";
@@ -15,7 +13,6 @@ export interface TimelineUiStoreState {
   timelineUi: TimelineUiState;
   setTimelineUi: (patch: Partial<TimelineUiState>) => void;
   resetTimelineUi: () => void;
-  openTimelineTask: (treeId: string, taskId?: string) => void;
   removeTimelineTree: (treeId: string) => void;
 }
 
@@ -31,8 +28,7 @@ type StoreSetter = (
   partial: Partial<TimelineUiStoreState> | ((state: TimelineUiStoreState) => Partial<TimelineUiStoreState>)
 ) => void;
 export function createTimelineUiActions(
-  set: StoreSetter,
-  setActiveMainView: (view: typeof TIMELINE_TOOL_TAB_ID) => void
+  set: StoreSetter
 ): Omit<TimelineUiStoreState, "timelineUi"> {
   return {
     setTimelineUi(patch) {
@@ -41,18 +37,6 @@ export function createTimelineUiActions(
 
     resetTimelineUi() {
       set({ timelineUi: { ...DEFAULT_TIMELINE_UI } });
-    },
-
-    openTimelineTask(treeId, taskId) {
-      set((state) => ({
-        timelineUi: {
-          ...state.timelineUi,
-          treeId,
-          tab: "tasks",
-          detail: taskId ? { kind: "task", tree: treeId, task: taskId } : null,
-        },
-      }));
-      setActiveMainView(TIMELINE_TOOL_TAB_ID);
     },
 
     removeTimelineTree(treeId) {

@@ -170,8 +170,8 @@ import {
 import { renameSessionInState } from "../src/stores/sessionRenameEvents.ts";
 import { createSessionTimelineActions } from "../src/stores/sessionTimelineActions.ts";
 import {
+  BUILTIN_INSTRUCTIONS_PLUGIN_ID,
   BUILTIN_PROGRESS_RULES_PLUGIN_ID,
-  BUILTIN_TIMELINE_PLUGIN_ID,
   builtinPluginKey,
   listBuiltinPlugins,
   listPluginToolTabs,
@@ -185,7 +185,6 @@ import {
   pluginCommandSyntax,
   pluginPromptSyntax,
   isPluginPromptInvocation,
-  TIMELINE_TOOL_TAB_ID,
 } from "../src/lib/plugins.ts";
 import { createSubagentActions, type SubagentStoreState } from "../src/stores/subagentActions.ts";
 import { createSessionModelActions } from "../src/stores/sessionModelActions.ts";
@@ -928,6 +927,7 @@ describe("session run state", () => {
       waitingForModel: false,
       lastRunStatus: null,
       isCompacting: false,
+      compactionStartedAt: null,
       retryInfo: null,
       lastError: null,
       steeringQueue: [],
@@ -1647,8 +1647,8 @@ describe("session rename events", () => {
   });
 });
 
-describe("built-in timeline plugin host", () => {
-  it("registers SDK timeline panels and persists its enabled state", () => {
+describe("built-in plugin host", () => {
+  it("registers the built-in progress-rules plugin and persists its enabled state", () => {
     const originalStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
     const values = new Map<string, string>();
     Object.defineProperty(globalThis, "localStorage", {
@@ -1659,20 +1659,7 @@ describe("built-in timeline plugin host", () => {
       },
     });
     try {
-      const plugin = listBuiltinPlugins().find((item) => item.id === BUILTIN_TIMELINE_PLUGIN_ID);
-      assert.ok(plugin);
-      assert.equal(plugin.isBuiltin, true);
-      assert.equal(plugin.runtime, "service");
-      assert.equal(plugin.panels?.length, 3);
-      assert.equal(plugin.panels?.[0]?.ui, "ui.html");
-      assert.equal(plugin.panels?.[0]?.placement, "tool-tab");
-      assert.deepEqual(listPluginToolTabs([plugin]).map((tab) => tab.id), [TIMELINE_TOOL_TAB_ID]);
-      assert.equal(plugin.panels?.[1]?.id, "dock");
-      assert.equal(plugin.panels?.[1]?.placement, "chat-dock");
-      assert.equal(setBuiltinPluginEnabled(BUILTIN_TIMELINE_PLUGIN_ID, false).enabled, false);
-      assert.equal(listBuiltinPlugins().find((item) => item.id === BUILTIN_TIMELINE_PLUGIN_ID)?.enabled, false);
-      assert.equal(setBuiltinPluginEnabled(BUILTIN_TIMELINE_PLUGIN_ID, true).enabled, true);
-
+      assert.equal(listBuiltinPlugins().length, 2);
       const progress = listBuiltinPlugins().find(
         (item) => item.id === BUILTIN_PROGRESS_RULES_PLUGIN_ID
       );
@@ -1684,10 +1671,36 @@ describe("built-in timeline plugin host", () => {
       assert.deepEqual(progress.panels?.map((panel) => panel.id), ["settings"]);
       assert.equal(progress.panels?.[0]?.placement, "settings");
       assert.equal(builtinPluginKey(progress), "progressRules");
+
+      const instructions = listBuiltinPlugins().find(
+        (item) => item.id === BUILTIN_INSTRUCTIONS_PLUGIN_ID
+      );
+      assert.ok(instructions);
+      assert.equal(instructions.isBuiltin, true);
+      assert.equal(instructions.enabled, false);
+      assert.equal(instructions.runtime, "service");
+      assert.equal(instructions.agent?.requestContext, true);
+      assert.equal(instructions.agent?.afterStep, undefined);
+      assert.deepEqual(instructions.panels?.map((panel) => panel.id), ["settings"]);
+      assert.equal(instructions.panels?.[0]?.placement, "settings");
+      assert.deepEqual(instructions.permissions, [
+        "session/info",
+        "settings/get",
+        "settings/set",
+        "instructions/get-overview",
+        "instructions/save-global-file",
+        "instructions/delete-global-file",
+      ]);
+      assert.equal(builtinPluginKey(instructions), "instructions");
       assert.equal(setBuiltinPluginEnabled(BUILTIN_PROGRESS_RULES_PLUGIN_ID, false).enabled, false);
       assert.equal(
         listBuiltinPlugins().find((item) => item.id === BUILTIN_PROGRESS_RULES_PLUGIN_ID)?.enabled,
         false
+      );
+      assert.equal(setBuiltinPluginEnabled(BUILTIN_INSTRUCTIONS_PLUGIN_ID, true).enabled, true);
+      assert.equal(
+        listBuiltinPlugins().find((item) => item.id === BUILTIN_INSTRUCTIONS_PLUGIN_ID)?.enabled,
+        true
       );
     } finally {
       if (originalStorage) {
@@ -1696,43 +1709,6 @@ describe("built-in timeline plugin host", () => {
         delete (globalThis as { localStorage?: Storage }).localStorage;
       }
     }
-  });
-
-  it("keeps a legacy plugin using the reserved timeline ID visible until it is uninstalled", () => {
-    const legacy = {
-      apiVersion: 1,
-      id: BUILTIN_TIMELINE_PLUGIN_ID,
-      name: "Legacy extension",
-      version: "0.1.0",
-      enabled: false,
-      commands: [],
-      prompts: [],
-      panels: [],
-    };
-
-    const merged = mergeBuiltinPlugins([legacy]);
-    assert.equal(merged.length, 2);
-    const timeline = merged.find((item) => item.id === BUILTIN_TIMELINE_PLUGIN_ID)!;
-    assert.equal(timeline.name, "Legacy extension");
-    assert.equal(timeline.legacyBuiltinIdConflict, true);
-    assert.ok(merged.some((item) => item.id === BUILTIN_PROGRESS_RULES_PLUGIN_ID && item.isBuiltin));
-    assert.equal(mergeBuiltinPlugins([])[0].isBuiltin, true);
-  });
-
-  it("restores host-owned built-in panels including the chat-dock panel", () => {
-    const canonical = listBuiltinPlugins().find(
-      (item) => item.id === BUILTIN_TIMELINE_PLUGIN_ID
-    )!;
-    const stale = {
-      ...canonical,
-      panels: (canonical.panels ?? []).filter((panel) => panel.id !== "dock"),
-    };
-
-    const merged = mergeBuiltinPlugins([stale]);
-    assert.equal(merged.length, 2);
-    const timeline = merged.find((item) => item.id === BUILTIN_TIMELINE_PLUGIN_ID)!;
-    assert.deepEqual(timeline.panels?.map((panel) => panel.id), ["timeline", "dock", "settings"]);
-    assert.equal(timeline.panels?.some((panel) => panel.placement === "chat-dock"), true);
   });
 
   it("keeps timeline results scoped to the session that initiated an action", async () => {
@@ -1918,7 +1894,7 @@ describe("plugin permissions and compatibility", () => {
       "shell.openSettings",
       "shell.toast",
     ];
-    assert.equal(Object.keys(PLUGIN_CAPABILITY_LABEL_KEYS).length, 17);
+    assert.equal(Object.keys(PLUGIN_CAPABILITY_LABEL_KEYS).length, 20);
     for (const method of controlled) {
       assert.equal(pluginAllowsHostMethod({}, method), true);
       assert.equal(pluginAllowsHostMethod({ permissions: [] }, method), false);
@@ -1966,30 +1942,32 @@ describe("plugin permissions and compatibility", () => {
   });
 
   it("declares builtin fallback capabilities and merges missing host declarations", () => {
-    const timeline = listBuiltinPlugins().find((item) => item.id === BUILTIN_TIMELINE_PLUGIN_ID);
-    assert.ok(timeline);
-    assert.equal(timeline.permissions?.length, 16);
-    assert.equal(new Set(timeline.permissions).size, 16);
-    assert.equal(timeline.permissions?.includes("shell.openSettings"), false);
-    assert.equal(timeline.permissions?.includes("session.sendPrompt"), true);
-    assert.equal(timeline.permissions?.includes("shell.toast"), true);
-
     const progress = listBuiltinPlugins().find((item) => item.id === BUILTIN_PROGRESS_RULES_PLUGIN_ID);
     assert.ok(progress);
     assert.deepEqual(progress.permissions, ["settings/get", "settings/set", "event/notify"]);
+    const instructions = listBuiltinPlugins().find((item) => item.id === BUILTIN_INSTRUCTIONS_PLUGIN_ID);
+    assert.ok(instructions);
+    assert.deepEqual(instructions.permissions, [
+      "session/info",
+      "settings/get",
+      "settings/set",
+      "instructions/get-overview",
+      "instructions/save-global-file",
+      "instructions/delete-global-file",
+    ]);
 
     const merged = mergeBuiltinPlugins([
       {
         apiVersion: 1,
-        id: BUILTIN_TIMELINE_PLUGIN_ID,
-        name: "Timeline",
+        id: BUILTIN_PROGRESS_RULES_PLUGIN_ID,
+        name: "Progress rules",
         version: "2.0.0",
         isBuiltin: true,
         enabled: true,
       },
     ]);
-    const restored = merged.find((item) => item.id === BUILTIN_TIMELINE_PLUGIN_ID);
-    assert.equal(restored?.permissions?.length, 16);
+    const restored = merged.find((item) => item.id === BUILTIN_PROGRESS_RULES_PLUGIN_ID);
+    assert.deepEqual(restored?.permissions, ["settings/get", "settings/set", "event/notify"]);
   });
 });
 
@@ -2103,7 +2081,6 @@ describe("timeline UI store", () => {
       timelineUi: { ...DEFAULT_TIMELINE_UI },
       setTimelineUi: () => {},
       resetTimelineUi: () => {},
-      openTimelineTask: () => {},
       removeTimelineTree: () => {},
     };
     const set = (
@@ -2114,33 +2091,21 @@ describe("timeline UI store", () => {
       const next = typeof partial === "function" ? partial(state) : partial;
       state = { ...state, ...next };
     };
-    const actions = createTimelineUiActions(set, (tab) => activeTabs.push(tab));
-    const activeTabs: string[] = [];
+    const actions = createTimelineUiActions(set);
     state = { ...state, ...actions };
     return {
       get: () => state,
-      activeTabs,
     };
   }
 
-  it("merges patches and opens a task in the task workbench", () => {
+  it("merges patches and resets navigation for a removed tree", () => {
     const harness = createStoreHarness();
-    harness.get().setTimelineUi({ collapsed: { tree: ["task-a"] }, historyOpen: true });
-    harness.get().openTimelineTask("tree", "task-b");
-
-    assert.deepEqual(harness.get().timelineUi, {
-      ...DEFAULT_TIMELINE_UI,
+    harness.get().setTimelineUi({
       collapsed: { tree: ["task-a"] },
       historyOpen: true,
       treeId: "tree",
       detail: { kind: "task", tree: "tree", task: "task-b" },
     });
-    assert.deepEqual(harness.activeTabs, [TIMELINE_TOOL_TAB_ID]);
-  });
-
-  it("resets navigation and clears selection for a removed tree", () => {
-    const harness = createStoreHarness();
-    harness.get().openTimelineTask("tree", "task");
     harness.get().removeTimelineTree("tree");
     assert.equal(harness.get().timelineUi.treeId, null);
     assert.equal(harness.get().timelineUi.detail, null);
@@ -7018,6 +6983,42 @@ describe("progress rules plugin contract", () => {
     assert.equal(modal.includes("ProgressRulesSettings"), false);
     const store = fs.readFileSync(path.join(ROOT, "src/stores/useAppStore.ts"), "utf8");
     assert.equal(store.includes('| "progressRules"'), false);
+  });
+
+  it("keeps the built-in instructions plugin manifest aligned and out of the settings nav", () => {
+    const pluginJson = JSON.parse(
+      fs.readFileSync(path.join(ROOT, "plugins/instructions/plugin.json"), "utf8")
+    ) as {
+      id: string;
+      version: string;
+      runtime: string;
+      permissions?: string[];
+      agent?: { requestContext?: boolean };
+      panels?: Array<{ id: string; placement?: string; ui?: string }>;
+    };
+    assert.equal(pluginJson.id, BUILTIN_INSTRUCTIONS_PLUGIN_ID);
+    assert.equal(pluginJson.runtime, "service");
+    assert.equal(pluginJson.agent?.requestContext, true);
+    assert.deepEqual(pluginJson.panels?.map((panel) => panel.id), ["settings"]);
+    assert.equal(pluginJson.panels?.[0]?.placement, "settings");
+    assert.equal(pluginJson.panels?.[0]?.ui, "ui.html");
+
+    const builtin = listBuiltinPlugins().find(
+      (item) => item.id === BUILTIN_INSTRUCTIONS_PLUGIN_ID
+    );
+    assert.ok(builtin);
+    assert.equal(builtin.version, pluginJson.version);
+    assert.equal(builtin.enabled, false);
+    assert.deepEqual(builtin.permissions, pluginJson.permissions);
+
+    const modal = fs.readFileSync(
+      path.join(ROOT, "src/components/settings/SettingsModal.tsx"),
+      "utf8"
+    );
+    assert.equal(modal.includes('id: "instructions"'), false);
+    assert.equal(modal.includes("InstructionsSettings"), false);
+    const store = fs.readFileSync(path.join(ROOT, "src/stores/useAppStore.ts"), "utf8");
+    assert.equal(store.includes('| "instructions"'), false);
   });
 });
 

@@ -1,99 +1,12 @@
 import { expect, test, type Page } from "@playwright/test";
 import { openMainView } from "./main-view-helpers";
 
-test("built-in timeline plugin opens its host panel and controls its visibility", async ({ page }) => {
-  await page.goto("/?scenario=session&taskEvidence=sample");
-  await openMainView(page, "插件");
-  const enabled = page.getByRole("navigation", { name: "已启用插件" });
-  await enabled.getByRole("button", { name: "时间线" }).click();
-  await expect(page.getByText("PRAgent 内置的任务树、批注与进度报告面板。", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "打开任务视图", exact: true }).click();
-  await expect(page.getByRole("tab", { name: "任务", exact: true })).toHaveAttribute("aria-selected", "true");
-  await expect(page.getByRole("region", { name: "Timeline", exact: true })).toBeVisible();
-  await expect(page.getByText("团队协作任务", { exact: true })).toHaveCount(0);
-
-  const settings = page.getByRole("dialog", { name: "设置" });
-  await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
-  await settings.getByRole("button", { name: "插件", exact: true }).click();
-  await expect(settings.getByRole("navigation").getByRole("button", { name: "时间线", exact: true })).toHaveCount(0);
-  const timelineCard = settings.getByRole("listitem").filter({ hasText: "pragent.timeline" });
-  await expect(timelineCard.getByText("内置插件", { exact: true })).toBeVisible();
-  await expect(settings.getByRole("button", { name: /卸载插件 时间线/ })).toHaveCount(0);
-
-  await expect(settings.getByRole("button", { name: "打开插件页面 时间线", exact: true })).toBeVisible();
-  await timelineCard.click();
-  await expect(settings.getByRole("heading", { name: "时间线", exact: true })).toBeVisible();
-  await expect(settings.getByRole("region", { name: "Timeline settings", exact: true })).toBeVisible();
-  await settings.getByRole("button", { name: "返回插件列表", exact: true }).click();
-
-  await settings.getByRole("switch", { name: "停用插件 时间线" }).click();
-  await expect(page.getByRole("region", { name: "Timeline", exact: true })).toHaveCount(0);
-  await expect(page.getByRole("tab", { name: "任务", exact: true })).toHaveCount(0);
-  await timelineCard.click();
-  await expect(settings.getByText("插件已停用。请启用插件后再查看此页面。", { exact: true })).toBeVisible();
-  await settings.getByRole("button", { name: "返回插件列表", exact: true }).click();
-
-  await settings.getByRole("switch", { name: "启用插件 时间线" }).click();
-  await page.keyboard.press("Escape");
-  await openMainView(page, "任务");
-  await expect(page.getByRole("region", { name: "Timeline", exact: true })).toBeVisible();
-});
-
-test("面板桥在执行受控操作前检查插件声明，基础接口仍可用", async ({ page }) => {
-  await page.goto("/?scenario=session&taskEvidence=sample");
-  await openMainView(page, "任务");
-  const frame = page.getByRole("region", { name: "Timeline", exact: true }).locator("iframe");
-  // mock 环境不提供桌面端自定义协议的页面，通过同一个沙箱 iframe 发送真实 RPC。
-  await frame.evaluate((element: HTMLIFrameElement) => {
-    element.srcdoc = `<body><script>
-      window.addEventListener('message', ({data}) => {
-        if (data.type === 'pragent:rpc-result' || data.type === 'pragent:rpc-error') {
-          document.body.append(data.id + ':' + data.type + ' ' + (data.error || ''));
-        }
-      });
-      for (const method of ['host.getInit', 'shell.toast', 'shell.openSettings']) {
-        parent.postMessage({type: 'pragent:rpc', id: method, method, params: {text: '面板测试'}}, '*');
-      }
-    </script></body>`;
-  });
-  const body = frame.contentFrame().locator("body");
-  await expect(body).toContainText("host.getInit:pragent:rpc-result");
-  await expect(body).toContainText("shell.toast:pragent:rpc-result");
-  await expect(body).toContainText("shell.openSettings:pragent:rpc-error");
-  await expect(page.getByRole("dialog", { name: "设置" })).toHaveCount(0);
-});
-
-test("built-in timeline plugin follows the English locale", async ({ page }) => {
-  await page.goto("/?scenario=session&taskEvidence=sample");
-  const settings = page.getByRole("dialog");
-  await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
-  await settings.getByRole("button", { name: "通用", exact: true }).click();
-  await settings.getByRole("button", { name: "English", exact: true }).click();
-  await expect(settings).toHaveAttribute("aria-label", "Settings");
-  await settings.getByRole("button", { name: "General", exact: true }).click();
-  await settings.getByRole("button", { name: "Plugins", exact: true }).click();
-  await expect(settings.getByRole("heading", { name: "Timeline", exact: true })).toBeVisible();
-  await expect(
-    settings.getByRole("listitem").filter({ hasText: "pragent.timeline" }).getByText("Built-in", { exact: true })
-  ).toBeVisible();
-  await settings.getByRole("button", { name: "Open plugin page Timeline", exact: true }).click();
-  await expect(settings.getByRole("region", { name: "Timeline settings", exact: true })).toBeVisible();
-  await settings.getByRole("button", { name: "Back to plugins", exact: true }).click();
-  await settings.getByRole("button", { name: "Dismiss", exact: true }).click();
-
-  await openMainView(page, "Plugins");
-  const enabled = page.getByRole("navigation", { name: "Enabled plugins" });
-  await enabled.getByRole("button", { name: "Timeline" }).click();
-  await expect(page.getByRole("heading", { name: "Timeline", exact: true })).toBeVisible();
-  await expect(page.getByText("PRAgent's built-in task trees, annotations, and progress reports.", { exact: true })).toBeVisible();
-});
-
 test("connects a development directory, shows debug output, and disconnects without deleting its source", async ({ page }) => {
   await page.goto("/?scenario=session&pluginFixture=1");
   const settings = page.getByRole("dialog", { name: "设置" });
   const openPlugins = async () => {
     await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
-    await settings.getByRole("button", { name: "插件", exact: true }).click();
+    await settings.getByRole("button", { name: "插件管理", exact: true }).click();
   };
 
   await openPlugins();
@@ -102,7 +15,8 @@ test("connects a development directory, shows debug output, and disconnects with
   await expect(settings.getByRole("region", { name: "开发插件目录预览" })).toContainText("后续保存和构建");
   await settings.getByRole("button", { name: "连接并保持停用", exact: true }).click();
   await expect(settings.getByText("开发链接", { exact: true })).toBeVisible();
-  await expect(settings.getByText("已停用", { exact: true })).toBeVisible();
+  const devCard = settings.getByRole("listitem").filter({ hasText: "test.fixture" });
+  await expect(devCard.getByText("已停用", { exact: true })).toBeVisible();
 
   await settings.getByRole("switch", { name: "启用插件 测试夹具" }).click();
   const enable = page.getByRole("alertdialog", { name: /启用插件/ });
@@ -132,7 +46,7 @@ test("connects a development directory, shows debug output, and disconnects with
   await expect(disconnect).toContainText("不会删除开发目录或源码");
   await disconnect.getByRole("button", { name: "断开", exact: true }).click();
   await expect(settings.getByText("test.fixture", { exact: true })).toHaveCount(0);
-  await expect(settings.getByRole("heading", { name: "时间线", exact: true })).toBeVisible();
+  await expect(settings.getByRole("heading", { name: "过程纪律", exact: true })).toBeVisible();
   expect(await page.evaluate(() => window.__PRAGENT_MOCK__?.calls.includes("plugin_uninstall"))).toBe(true);
 });
 
@@ -145,7 +59,7 @@ test("installs, enables, invokes, and removes a local extension through its publ
   const fixturePlugin = settings.getByRole("listitem").filter({ hasText: "test.fixture" });
   const openPlugins = async () => {
     await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
-    await settings.getByRole("button", { name: "插件", exact: true }).click();
+    await settings.getByRole("button", { name: "插件管理", exact: true }).click();
   };
   const calls = (command: string) => page.evaluate((id) =>
     window.__PRAGENT_MOCK__?.calls.filter((item) => item === id).length ?? 0, command);
@@ -157,7 +71,7 @@ test("installs, enables, invokes, and removes a local extension through its publ
   await expect(preview.getByText("读取插件设置", { exact: true })).toBeVisible();
   await expect(preview).toContainText(/最低宿主版本.*1\.0\.8/);
   await settings.getByRole("button", { name: "安装", exact: true }).click();
-  await expect(settings.getByText("已停用", { exact: true })).toBeVisible();
+  await expect(fixturePlugin.getByText("已停用", { exact: true })).toBeVisible();
   expect(await calls("plugin_invoke")).toBe(0);
 
   await settings.getByRole("switch", { name: "启用插件 测试夹具" }).click();
@@ -178,9 +92,9 @@ test("installs, enables, invokes, and removes a local extension through its publ
   await expect(enabled).toBeHidden();
   const picker = page.getByRole("combobox", { name: "已启用插件" });
   await picker.click();
-  await page.getByRole("option", { name: "时间线", exact: true }).click();
-  await expect(picker).toContainText("时间线");
-  await expect(page.getByText("PRAgent 内置的任务树、批注与进度报告面板。", { exact: true })).toBeVisible();
+  await page.getByRole("option", { name: "过程纪律", exact: true }).click();
+  await expect(picker).toContainText("过程纪律");
+  await expect(page.getByText("PRAgent 内置的过程纪律规则，在连续工具步骤之间提醒智能体通报进展。", { exact: true })).toBeVisible();
   await expect(page.getByLabel("夹具参数")).toHaveCount(0);
   await picker.click();
   await page.getByRole("option", { name: "测试夹具", exact: true }).click();
@@ -239,7 +153,7 @@ test("installs, enables, invokes, and removes a local extension through its publ
   await expect(page.getByText("/plugin:test.fixture:prompt:template", { exact: true })).toBeVisible();
   await openPlugins();
   await settings.getByRole("switch", { name: "停用插件 测试夹具" }).click();
-  await expect(settings.getByText("已停用", { exact: true })).toBeVisible();
+  await expect(fixturePlugin.getByText("已停用", { exact: true })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.getByText("夹具面板", { exact: true })).toHaveCount(0);
   await composer.fill("/plugin:test.fixture:verify 再次运行");
@@ -258,14 +172,14 @@ test("插件配置：增量保存、校验、同步外部修改和重置", async
   const settings = page.getByRole("dialog", { name: "设置" });
   const readConfigCalls = () => page.evaluate(() => window.__PRAGENT_MOCK__?.pluginConfigChanges ?? []);
   await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
-  await settings.getByRole("button", { name: "插件", exact: true }).click();
+  await settings.getByRole("button", { name: "插件管理", exact: true }).click();
   await settings.getByRole("button", { name: "安装本地插件", exact: true }).click();
   await expect(settings.getByText("测试夹具", { exact: true })).toBeVisible();
   await settings.getByRole("button", { name: "安装", exact: true }).click();
-  await expect(settings.getByText("已停用", { exact: true })).toBeVisible();
+  const fixtureCard = settings.getByRole("listitem").filter({ hasText: "test.fixture" });
+  await expect(fixtureCard.getByText("已停用", { exact: true })).toBeVisible();
   await settings.getByRole("switch", { name: "启用插件 测试夹具" }).click();
   await page.getByRole("alertdialog", { name: /启用插件/ }).getByRole("button", { name: "启用插件", exact: true }).click();
-  const fixtureCard = settings.getByRole("listitem").filter({ hasText: "test.fixture" });
   await expect(fixtureCard.getByText("已启用", { exact: true })).toBeVisible();
 
   await settings.getByRole("button", { name: "打开插件页面 测试夹具", exact: true }).click();
@@ -375,17 +289,17 @@ const mockCommandCalls = (page: Page, command: string) =>
 async function openPluginsWithFixture(page: Page) {
   const settings = page.getByRole("dialog", { name: "设置" });
   await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
-  await settings.getByRole("button", { name: "插件", exact: true }).click();
+  await settings.getByRole("button", { name: "插件管理", exact: true }).click();
   await settings.getByRole("button", { name: "安装本地插件", exact: true }).click();
   await expect(settings.getByText("测试夹具", { exact: true })).toBeVisible();
   await settings.getByRole("button", { name: "安装", exact: true }).click();
-  await expect(settings.getByText("已停用", { exact: true })).toBeVisible();
+  const fixtureCard = settings.getByRole("listitem").filter({ hasText: "test.fixture" });
+  await expect(fixtureCard.getByText("已停用", { exact: true })).toBeVisible();
   await settings.getByRole("switch", { name: "启用插件 测试夹具" }).click();
   await page
     .getByRole("alertdialog", { name: /启用插件/ })
     .getByRole("button", { name: "启用插件", exact: true })
     .click();
-  const fixtureCard = settings.getByRole("listitem").filter({ hasText: "test.fixture" });
   await expect(fixtureCard.getByText("已启用", { exact: true })).toBeVisible();
   return { settings, fixtureCard };
 }
@@ -496,7 +410,7 @@ test("插件运行诊断：一次性命令按需查询、避免重复并仅显�
 async function openPluginSettings(page: Page) {
   const settings = page.getByRole("dialog", { name: "设置" });
   await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
-  await settings.getByRole("button", { name: "插件", exact: true }).click();
+  await settings.getByRole("button", { name: "插件管理", exact: true }).click();
   return settings;
 }
 
@@ -627,4 +541,29 @@ test("插件包：无新增权限升级保留启用状态", async ({ page }) => 
   ).toBeVisible();
   await expect(fixtureCard.getByText("v2.0.0", { exact: true })).toBeVisible();
   await expect(fixtureCard.getByText("已启用", { exact: true })).toBeVisible();
+});
+
+test("内置自定义指令插件默认停用，启用状态可持久保存", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  const settings = page.getByRole("dialog", { name: "设置", exact: true });
+  const openPlugins = async () => {
+    await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
+    await settings.getByRole("button", { name: "插件管理", exact: true }).click();
+  };
+
+  await openPlugins();
+  const card = settings.getByRole("listitem").filter({ hasText: "pragent.instructions" });
+  await expect(card).toContainText("自定义指令");
+  await expect(card).toContainText("已停用");
+  const enable = card.getByRole("switch", { name: "启用插件 自定义指令" });
+  await expect(enable).not.toBeChecked();
+  await enable.click();
+  await expect(card).toContainText("已启用");
+  await expect(card.getByRole("switch", { name: "停用插件 自定义指令" })).toBeChecked();
+
+  await page.reload();
+  await openPlugins();
+  const reopened = settings.getByRole("listitem").filter({ hasText: "pragent.instructions" });
+  await expect(reopened).toContainText("已启用");
+  await expect(reopened.getByRole("switch", { name: "停用插件 自定义指令" })).toBeChecked();
 });

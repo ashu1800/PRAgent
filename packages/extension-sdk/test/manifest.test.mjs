@@ -55,8 +55,8 @@ async function writePlugin(dir, manifest, { bundle = "export {};\n", ui } = {}) 
 describe("validateManifest", () => {
   it("接受最小清单、完整清单与内置 id", () => {
     assert.deepEqual(validateManifest(validManifest()), []);
-    assert.deepEqual(validateManifest(validManifest({ id: "pragent.timeline" })), []);
     assert.deepEqual(validateManifest(validManifest({ id: "pragent.progress-rules" })), []);
+    assert.deepEqual(validateManifest(validManifest({ id: "pragent.instructions" })), []);
 
     assert.deepEqual(
       validateManifest(
@@ -101,7 +101,7 @@ describe("validateManifest", () => {
   });
 
   it("内置插件清单与多行描述符合 v1 规则", async () => {
-    for (const id of ["progress-rules", "timeline"]) {
+    for (const id of ["progress-rules", "instructions"]) {
       const file = new URL(`../../../plugins/${id}/plugin.json`, import.meta.url);
       const manifest = JSON.parse(await fs.readFile(file, "utf8"));
       assert.deepEqual(validateManifest(manifest), []);
@@ -196,7 +196,8 @@ describe("validateManifest", () => {
     const servicePermissions = [
       "session/info", "session/messages", "session/entries", "session/plugin-log", "session/plugin-append",
       "session/enqueue", "sessions/loaded", "llm/complete", "ui/publish", "settings/get", "settings/set",
-      "workspace/read-text", "event/notify"
+      "workspace/read-text", "instructions/get-overview", "instructions/save-global-file",
+      "instructions/delete-global-file", "event/notify"
     ];
     const panelPermissions = ["session.sendPrompt", "shell.setMainView", "shell.openSettings", "shell.toast"];
     const withUi = [{ id: "main", title: "Main", ui: "ui.html" }];
@@ -318,8 +319,8 @@ describe("validateManifest", () => {
   it("Schema 声明全部权限和版本约束", async () => {
     const schema = JSON.parse(await fs.readFile(new URL("../plugin.schema.json", import.meta.url), "utf8"));
     const permissions = schema.definitions.permission.enum;
-    assert.equal(permissions.length, 17);
-    assert.equal(new Set(permissions).size, 17);
+    assert.equal(permissions.length, 20);
+    assert.equal(new Set(permissions).size, 20);
     assert.equal(schema.properties.permissions.type, "array");
     assert.equal(schema.properties.permissions.uniqueItems, true);
     assert.deepEqual(schema.properties.permissions.items, { $ref: "#/definitions/permission" });
@@ -610,7 +611,7 @@ describe("checkPluginDirectory", () => {
   });
 
   it("外部安装拒绝内置插件 id", async () => {
-    for (const id of ["pragent.timeline", "pragent.progress-rules"]) {
+    for (const id of ["pragent.progress-rules", "pragent.instructions", "pragent.timeline"]) {
       assert.deepEqual(validateManifest(validManifest({ id })), []);
       await withTempDir(async (dir) => {
         await writePlugin(dir, validManifest({ id }));

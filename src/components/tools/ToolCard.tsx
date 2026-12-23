@@ -32,7 +32,6 @@ import { TODO_WRITE_TOOL_NAME, summarizeTodoList } from "@/lib/todoList";
 import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useSubagentStore } from "@/stores/useSubagentStore";
-import { BUILTIN_TIMELINE_PLUGIN_ID, pluginApi, TIMELINE_TOOL_TAB_ID } from "@/lib/plugins";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
 import { webSearchSources } from "@/lib/webSearch";
@@ -236,14 +235,6 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
     return child && { status: child.status, rootSessionId: child.rootSessionId };
   }));
   const openSubagentInspector = useSubagentStore((s) => s.openSubagentInspector);
-  const openTimelineTask = (treeId: string) => {
-    setActiveMainView(TIMELINE_TOOL_TAB_ID);
-    const sid = useSessionStore.getState().current?.sessionId;
-    if (!sid) return;
-    void pluginApi
-      .uiCall(BUILTIN_TIMELINE_PLUGIN_ID, sid, "focusTree", { sessionId: sid, treeId })
-      .catch(() => {});
-  };
   const [copiedField, setCopiedField] = useState<"cmd" | "out" | null>(null);
   const { t } = useI18n();
 
@@ -919,7 +910,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
             ) : isTimelineTaskTool(toolName) && details?.timeline && !isError ? (
               <div className="p-2 bg-canvas">
                 <React.Suspense fallback={<span role="status">{t("taskEvidence.loading")}</span>}>
-                  <TaskReceiptCard receipt={details.timeline} onOpenTask={openTimelineTask} />
+                  <TaskReceiptCard receipt={details.timeline} />
                 </React.Suspense>
               </div>
             ) : toolName === "web_search" && webSearch && !isError ? (

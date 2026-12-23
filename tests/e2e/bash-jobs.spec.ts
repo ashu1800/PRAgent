@@ -43,12 +43,10 @@ test("chat pins one icon per live activity and opens only the selected details t
   await waitForRailCentered(page, rail);
   const iconBox = (await process.boundingBox())!;
   expect(iconBox.x + iconBox.width).toBeCloseTo(chatBox.x + chatBox.width, 0);
-  const tabStyle = await process.locator(".pragent-activity-tab").evaluate((el) => {
+  const tabStyle = await process.locator(".pragent-activity-tab").evaluate((el, right) => {
     const style = getComputedStyle(el);
-    const edge = el.closest(".pragent-main-canvas")!.getBoundingClientRect().right;
     const tab = el.getBoundingClientRect();
     return {
-      coversCanvasBorder: document.elementFromPoint(edge - 0.5, tab.top + tab.height / 2) === el,
       topLeft: style.borderTopLeftRadius,
       topRight: style.borderTopRightRadius,
       bottomRight: style.borderBottomRightRadius,
@@ -56,14 +54,15 @@ test("chat pins one icon per live activity and opens only the selected details t
       borderRightWidth: style.borderRightWidth,
       upperArc: getComputedStyle(el, "::before").borderBottomRightRadius,
       lowerArc: getComputedStyle(el, "::after").borderBottomRightRadius,
+      rightGap: Math.abs(tab.right - right),
     };
-  });
+  }, chatBox.x + chatBox.width);
   expect(parseFloat(tabStyle.topLeft)).toBe(17);
   expect(parseFloat(tabStyle.bottomLeft)).toBe(17);
   expect(tabStyle.topRight).toBe("0px");
   expect(tabStyle.bottomRight).toBe("0px");
   expect(tabStyle.borderRightWidth).toBe("0px");
-  expect(tabStyle.coversCanvasBorder).toBe(true);
+  expect(tabStyle.rightGap).toBeLessThan(0.5);
   expect(tabStyle.upperArc).toBe("100%");
   expect(tabStyle.lowerArc).toBe("100%");
   const railBox = (await rail.boundingBox())!;

@@ -431,7 +431,7 @@ export const Composer: React.FC<ComposerProps> = ({
           <div
             role="menu"
             onClick={(e) => e.stopPropagation()}
-            className="dsw-composer-menu pragent-animate-popover absolute bottom-full left-0 z-40 mb-2 w-[244px] max-w-[100cqw] text-xs"
+            className="dsw-composer-menu pragent-animate-popover absolute bottom-full left-0 z-40 mb-2 text-xs"
           >
             <button
               type="button"
@@ -505,14 +505,21 @@ export const Composer: React.FC<ComposerProps> = ({
   );
 
   const imageRail = images.length > 0 && (
-    <div className="dsh-attachment-rail flex gap-3 overflow-x-auto overscroll-x-contain border-b border-bd-divider px-4 py-3">
+    <div
+      className={`dsh-attachment-rail flex gap-2 overflow-x-auto overscroll-x-contain border-b border-bd-divider px-4 ${
+        isInline ? "py-2" : "py-1.5"
+      }`}
+    >
       {images.map((im, idx) => {
         const sig = `${im.mimeType}:${im.name ?? ""}:${im.data.length}:${im.data.slice(0, 24)}`;
         const dupRank = images.slice(0, idx).filter(
           (prev) => `${prev.mimeType}:${prev.name ?? ""}:${prev.data.length}:${prev.data.slice(0, 24)}` === sig
         ).length;
         return (
-        <div key={`${sig}#${dupRank}`} className="relative shrink-0">
+        <div
+          key={`${sig}#${dupRank}`}
+          className="pragent-attachment-chip flex shrink-0 items-center"
+        >
           <Tooltip content={t("composer.previewImage")}>
             <button
               type="button"
@@ -521,17 +528,21 @@ export const Composer: React.FC<ComposerProps> = ({
                 openSharedImage(event.currentTarget, () => setPreviewGallery({ images, index: idx }));
               }}
               aria-label={t("composer.previewImage")}
-              className={`pragent-attachment-preview flex cursor-zoom-in flex-col overflow-hidden ${isInline ? "w-[88px]" : "w-[76px]"}`}
+              className="pragent-attachment-preview flex min-w-0 cursor-zoom-in items-center"
             >
               <img
                 src={toImageDataUrl(im)}
                 alt={im.name || "image"}
                 onContextMenu={copyImageOnContextMenu}
-                className={`w-full object-contain ${isInline ? "h-[56px]" : "h-[46px]"}`}
+                className={`shrink-0 border-r border-bd-divider object-contain ${
+                  isInline ? "h-[32px] w-[42px]" : "h-[32px] w-[40px]"
+                }`}
               />
               <span
                 aria-hidden="true"
-                className="w-full truncate border-t border-bd-divider px-1 text-center text-[11px] font-medium leading-[19px]"
+                className={`truncate px-2 text-left text-[12px] font-medium leading-tight ${
+                  isInline ? "max-w-[136px]" : "max-w-[120px]"
+                }`}
               >
                 {im.name || (im.mimeType.split("/")[1] || "img").toUpperCase()}
               </span>
@@ -544,7 +555,7 @@ export const Composer: React.FC<ComposerProps> = ({
                 event.stopPropagation();
                 setImages(images.filter((_, i) => i !== idx));
               }}
-              className="pragent-attachment-remove absolute grid size-[24px] cursor-pointer place-items-center rounded-full border"
+              className="pragent-attachment-remove mr-1 grid size-[24px] shrink-0 cursor-pointer place-items-center rounded-full"
               aria-label={t("composer.removeImage")}
             >
               <X className="size-[13px]" />

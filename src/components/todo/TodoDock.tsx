@@ -1,8 +1,6 @@
 import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, ListTodo, LocateFixed } from "lucide-react";
 import { useSessionStore } from "@/stores/useSessionStore";
-import { usePluginStore } from "@/stores/usePluginStore";
-import { BUILTIN_TIMELINE_PLUGIN_ID } from "@/lib/plugins";
 import { useI18n } from "@/lib/i18n";
 import { normalizeTodoText, summarizeTodoList, todoStatusI18nKey } from "@/lib/todoList";
 import { TodoChecklist } from "./TodoChecklist";
@@ -18,18 +16,10 @@ function revealCurrent(details: HTMLDivElement) {
   }
 }
 
-/** 未启用时间线时显示在输入框上方的只读待办栏。 */
+/** 显示在输入框上方的只读待办栏。 */
 export const TodoDock: React.FC = () => {
   const sessionId = useSessionStore((s) => s.current?.sessionId);
   const todos = useSessionStore((s) => s.current?.todoList);
-  const timelinePluginEnabled = usePluginStore((s) =>
-    s.plugins.some(
-      (plugin) =>
-        plugin.id === BUILTIN_TIMELINE_PLUGIN_ID &&
-        plugin.isBuiltin &&
-        plugin.enabled
-    )
-  );
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const [edges, setEdges] = useState({ up: false, down: false });
@@ -88,7 +78,7 @@ export const TodoDock: React.FC = () => {
     summary.allCompleted &&
     (hiddenSessionId === sessionId || sawIncompleteSessionRef.current !== sessionId);
 
-  const visible = !timelinePluginEnabled && items.length > 0 && !hiddenByCompletion;
+  const visible = items.length > 0 && !hiddenByCompletion;
 
   const syncEdges = () => {
     const details = detailsRef.current;

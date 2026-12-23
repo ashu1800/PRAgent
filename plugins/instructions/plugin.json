@@ -1,0 +1,27 @@
+{
+  "apiVersion": 1,
+  "id": "pragent.instructions",
+  "name": "Custom instructions",
+  "version": "1.0.0",
+  "description": "Codex-compatible AGENTS.md instruction chain as an SDK service plugin.",
+  "runtime": "service",
+  "permissions": [
+    "session/info",
+    "settings/get",
+    "settings/set",
+    "instructions/get-overview",
+    "instructions/save-global-file",
+    "instructions/delete-global-file"
+  ],
+  "agent": {
+    "requestContext": true
+  },
+  "panels": [
+    {
+      "id": "settings",
+      "title": "Custom instructions",
+      "placement": "settings",
+      "ui": "ui.html"
+    }
+  ]
+}

@@ -5,6 +5,7 @@ import App from "./App";
 import { MotionProvider } from "@/components/ui/MotionProvider";
 import { TrayMenuWindow } from "@/components/tray/TrayMenuWindow";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { installSegmentedThumb } from "@/lib/segmentedThumb";
 
 async function bootstrap() {
   // Browser-only UI work: replace the Tauri bridge before any component calls invoke().
@@ -16,6 +17,7 @@ async function bootstrap() {
 
   const view = new URLSearchParams(window.location.search).get("view");
   const isTrayMenu = view === "tray-menu";
+  if (!isTrayMenu) installSegmentedThumb();
 
   ReactDOM.createRoot(document.getElementById("root")!).render(
     <React.StrictMode>

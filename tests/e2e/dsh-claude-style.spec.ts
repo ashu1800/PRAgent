@@ -1,5 +1,4 @@
 import { expect, test } from "@playwright/test";
-import { setTimelineDockHeight } from "./main-view-helpers";
 
 test.describe("DSH + dsh-claude-style UI & interactions", () => {
   test("switches presets and studio home layout in Settings", async ({ page }) => {
@@ -14,7 +13,7 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     const dialog = page.getByRole("dialog", { name: /设置|Settings/i });
     await expect(dialog).toBeVisible();
 
-    await dialog.getByRole("button", { name: /DeepSeek/i }).click();
+    await dialog.getByRole("button", { name: /澄蓝网格|DeepSeek Blue/i }).click();
     await expect(page.locator("html")).toHaveAttribute("data-palette", "deepseek");
 
     await dialog.getByRole("button", { name: /外观预设与交互|Presets & Interaction/i }).click();
@@ -513,7 +512,7 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     await expect(page.getByRole("button", { name: /提示词已重写|Purge On/ })).toHaveCount(0);
   });
 
-  test("attaches the goal bar to the composer beneath the timeline dock card", async ({
+  test("attaches the goal bar to the composer without the removed timeline dock", async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
@@ -523,12 +522,7 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     await expect(page.locator('[data-goal-bar="true"]')).toHaveCount(0);
 
     await page.goto("/?scenario=session&dock=both&speed=slow");
-    const tray = page.locator('[data-composer-context-tray="true"]');
-    await expect(page.locator('[data-plugin-panel="dock"]')).toHaveCount(1);
-    // 插件 iframe 在 mock 环境不会加载，先保持折叠，模拟 dock 上报高度后再展开。
-    await expect(tray).toBeHidden();
-    await setTimelineDockHeight(page, 40);
-    await expect(tray).toBeVisible();
+    await expect(page.locator('[data-plugin-panel="dock"]')).toHaveCount(0);
     const goalBar = page.locator('[data-goal-bar="true"]');
     await expect(goalBar).toBeVisible();
     await expect(goalBar).toContainText("优化任务树与目标卡片的复合展示布局");
@@ -541,39 +535,26 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     const statusPill = page.locator('[role="status"][aria-live="polite"]').last();
     await expect(statusPill).toBeVisible();
     const geometry = await page.evaluate(() => {
-      const trayEl = document.querySelector<HTMLElement>('[data-composer-context-tray="true"]');
       const barEl = document.querySelector<HTMLElement>('[data-goal-bar="true"]');
       const shellEl = barEl?.closest<HTMLElement>(".pragent-composer-shell");
       const pillEl = Array.from(
         document.querySelectorAll<HTMLElement>('[role="status"][aria-live="polite"]')
       ).at(-1);
-      if (!trayEl || !barEl || !shellEl || !pillEl) return null;
-      const trayBox = trayEl.getBoundingClientRect();
+      if (!barEl || !shellEl || !pillEl) return null;
       const barBox = barEl.getBoundingClientRect();
       const shellBox = shellEl.getBoundingClientRect();
       const pillBox = pillEl.getBoundingClientRect();
       return {
-        trayTop: Math.round(trayBox.top),
-        trayBottom: Math.round(trayBox.bottom),
-        trayHeight: Math.round(trayBox.height),
         barWidth: Math.round(barBox.width),
-        barTop: Math.round(barBox.top),
         shellWidth: Math.round(shellBox.width),
         pillWidth: Math.round(pillBox.width),
-        pillBottom: Math.round(pillBox.bottom),
         attachedToShell: shellEl.contains(barEl),
       };
     });
     expect(geometry).not.toBeNull();
     expect(geometry!.attachedToShell).toBe(true);
-    expect(geometry!.trayBottom).toBeLessThanOrEqual(geometry!.barTop);
-    expect(geometry!.trayHeight).toBeLessThanOrEqual(80);
-    expect(geometry!.pillBottom).toBeLessThanOrEqual(geometry!.trayTop + 1);
     expect(Math.abs(geometry!.barWidth - geometry!.shellWidth)).toBeLessThanOrEqual(3);
     expect(geometry!.pillWidth).toBeLessThan(geometry!.shellWidth * 0.65);
-
-    await setTimelineDockHeight(page, 1);
-    await expect(tray).toBeHidden();
   });
 
   test("sidebar keeps new session at the top, opens projects from the workspace header and settings from the logo", async ({ page }) => {
@@ -591,8 +572,8 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
 
     await sidebar.getByRole("button", { name: /^软件设置/ }).click();
     const dialog = page.getByRole("dialog", { name: "设置", exact: true });
-    await expect(dialog.getByRole("button", { name: "通用", exact: true })).toHaveAttribute("aria-current", "page");
-    await dialog.getByRole("button", { name: "模型", exact: true }).click();
+    await expect(dialog.getByRole("button", { name: "通用设置", exact: true })).toHaveAttribute("aria-current", "page");
+    await dialog.getByRole("button", { name: "模型管理", exact: true }).click();
     await expect(dialog.getByText("工作区模型预设", { exact: true })).toHaveCount(0);
     await expect(dialog.getByText("工作区备用模型", { exact: true })).toHaveCount(0);
     await page.keyboard.press("Escape");
@@ -615,6 +596,10 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     const rail = page.locator("[data-turn-nav-rail]");
     await expect(rail).toBeVisible();
     await expect(rail).toHaveCSS("scrollbar-width", "none");
+    const spacing = await page.locator("[data-turn-nav-mark]").evaluateAll((marks) =>
+      marks[1].getBoundingClientRect().top - marks[0].getBoundingClientRect().top
+    );
+    expect(spacing).toBe(16);
 
     await page.locator('[data-turn-nav-mark="80"]').hover();
     const preview = page.locator("[data-turn-nav-preview]");

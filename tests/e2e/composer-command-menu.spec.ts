@@ -10,9 +10,9 @@ for (const theme of ["light", "dark"]) {
 
     await editor.fill("/");
     await expect(panel).toBeInViewport({ ratio: 1 });
-    await expect(panel.locator("kbd").filter({ hasText: "Enter" })).toBeInViewport({ ratio: 1 });
-    await expect(commands.getByRole("group", { name: "目标管理", exact: true })).toBeVisible();
-    await expect(commands.getByRole("group", { name: "计划与时间线", exact: true })).toBeVisible();
+    await expect(panel.getByRole("group")).toHaveCount(0);
+    await expect(panel.locator("kbd")).toHaveCount(0);
+    await expect(commands.getByRole("option", { name: "/clear", exact: true })).toBeVisible();
     const [menuBox, editorBox, titleBarBox] = await Promise.all([
       panel.boundingBox(), editor.boundingBox(), page.locator("[data-titlebar-chrome]").boundingBox(),
     ]);
@@ -66,9 +66,9 @@ for (const theme of ["light", "dark"]) {
     await expect(editor).toBeFocused();
     expect(await page.evaluate(() => window.__PRAGENT_MOCK__?.calls)).not.toContain("agent_prompt");
 
-    await editor.fill("/timeli");
-    await commands.getByRole("option", { name: "/timeline", exact: true }).click();
-    await expect(editor).toHaveText("/timeline");
+    await editor.fill("/clea");
+    await commands.getByRole("option", { name: "/clear", exact: true }).click();
+    await expect(editor).toHaveText("/clear");
     await expect(panel).toBeHidden();
     await expect(editor).toBeFocused();
 

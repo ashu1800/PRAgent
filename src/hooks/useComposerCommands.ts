@@ -7,7 +7,7 @@ import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useAppStore } from "@/stores/useAppStore";
 import { usePurgeStore } from "@/stores/usePurgeStore";
 import { api } from "@/lib/tauri";
-import { BUILTIN_TIMELINE_PLUGIN_ID, isPluginPromptInvocation, pluginApi, TIMELINE_TOOL_TAB_ID } from "@/lib/plugins";
+import { isPluginPromptInvocation } from "@/lib/plugins";
 import { usePluginStore } from "@/stores/usePluginStore";
 import { computeSessionMetrics, extractUserPromptText, formatCacheHitRate } from "@/lib/agentHelpers";
 import { computerUseIssue, isComputerCommand, isWindowsDesktop } from "@/lib/computerTool";
@@ -96,7 +96,7 @@ export function useComposerCommands({
     const {
       current, sessions, composerDraft: text, isRunning, runStates, draftPlanMode,
       sendPrompt, runInlineBash, setPlanMode, togglePlanMode, runGoalAction, compactNow,
-      createNewSession, openSession, loadSessionList, renameSession, forkFrom,
+      createNewSession, clearCurrentSession, openSession, loadSessionList, renameSession, forkFrom,
     } = useSessionStore.getState();
     const { refreshConfig, refreshResources } = useConfigStore.getState();
     const {
@@ -196,11 +196,6 @@ export function useComposerCommands({
       if (raw === "/models") {
         setText("");
         openSettings("models");
-        return;
-      }
-      if (raw === "/instructions") {
-        setText("");
-        openSettings("instructions");
         return;
       }
       if (raw === "/purge" || raw.startsWith("/purge ")) {
@@ -389,6 +384,21 @@ export function useComposerCommands({
         await createNewSession(cwd);
         return;
       }
+      if (raw === "/clear") {
+        if (isRunning) {
+          flashNotice(t("composer.clearBusyNotice"), true);
+          return;
+        }
+        clearDraftNow();
+        await clearCurrentSession();
+        sentHistoryRef.current = [];
+        historyIdxRef.current = -1;
+        draftBeforeHistoryRef.current = "";
+        promptHistoryRef.current = [];
+        flashNotice(t("composer.clearedNotice"));
+        appToast.success(t("composer.clearedNotice"));
+        return;
+      }
       if (raw === "/plan") {
         clearDraftNow();
         const next = await togglePlanMode();
@@ -486,89 +496,6 @@ export function useComposerCommands({
         } else {
           setText("");
           flashNotice(t("goal.noneNotice"));
-        }
-        return;
-      }
-      if (raw === "/timeline" || raw.startsWith("/timeline ")) {
-        const timelinePlugin = usePluginStore
-          .getState()
-          .plugins.find((plugin) => plugin.id === BUILTIN_TIMELINE_PLUGIN_ID);
-        if (!timelinePlugin?.enabled) {
-          flashNotice(t("plugins.timelineDisabled"), true);
-          return;
-        }
-        const rest = raw.slice("/timeline".length).trim();
-        if (!rest) {
-          setText("");
-          setActiveMainView(TIMELINE_TOOL_TAB_ID);
-          flashNotice(t("tl.usage"));
-          return;
-        }
-        const refMatch = /^@(?:"([^"\r\n]+)"|([^\s"]+))(?=\s|$)/u.exec(rest);
-        if (!refMatch) {
-          flashNotice(t("tl.usage"), true);
-          return;
-        }
-        const relPath = refMatch[1] ?? refMatch[2] ?? "";
-        const flags = rest.slice(refMatch[0].length).trim().split(/\s+/u).filter(Boolean);
-        if (
-          flags.some((f) => f !== "--continue" && f !== "--copy") ||
-          new Set(flags).size !== flags.length
-        ) {
-          flashNotice(t("tl.usage"), true);
-          return;
-        }
-        if (isRunning) {
-          flashNotice(t("tl.importIdleRequired"), true);
-          return;
-        }
-        if (!current) {
-          const created = await createNewSession(cwd);
-          if (!created || useSessionStore.getState().current?.sessionId !== created.sessionId) return;
-          expectedSessionId = created.sessionId;
-        } else if (useSessionStore.getState().current?.sessionId !== originSessionId) {
-          return;
-        }
-        const targetSessionId = useSessionStore.getState().current?.sessionId ?? expectedSessionId;
-        if (!targetSessionId) return;
-        clearDraftNow();
-        try {
-          const res = (await pluginApi.uiCall(
-            BUILTIN_TIMELINE_PLUGIN_ID,
-            targetSessionId,
-            "importFromPath",
-            {
-              sessionId: targetSessionId,
-              path: relPath,
-              copy: flags.includes("--copy"),
-              shouldContinue: flags.includes("--continue"),
-            }
-          )) as {
-            treeId?: string | null;
-            reused?: boolean;
-            notified?: boolean;
-            promptToSend?: string | null;
-          };
-          if (res.treeId) {
-            await pluginApi
-              .uiCall(BUILTIN_TIMELINE_PLUGIN_ID, targetSessionId, "focusTree", {
-                sessionId: targetSessionId,
-                treeId: res.treeId,
-              })
-              .catch(() => {});
-          }
-          if (res.promptToSend && !res.notified) {
-            await sendPrompt(res.promptToSend, [], "normal");
-          }
-          setActiveMainView(TIMELINE_TOOL_TAB_ID);
-          const msg = res.reused
-            ? t("tl.importReused", { tree: res.treeId ?? "" })
-            : t("tl.importSuccess", { tree: res.treeId ?? "" });
-          flashNotice(
-            flags.includes("--continue") ? `${msg} ${t("tl.importContinue")}` : msg
-          );
-        } catch (err) {
-          flashNotice(err instanceof Error ? err.message : String(err), true);
         }
         return;
       }

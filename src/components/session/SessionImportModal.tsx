@@ -250,7 +250,7 @@ export const SessionImportModal: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-bd-divider px-5 py-2.5">
-          <div role="tablist" className="inline-flex rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-canvas p-0.5">
+          <div role="tablist" className="pragent-segmented inline-flex rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-canvas p-0.5">
             {SOURCES.map((item) => (
               <button
                 key={item.id}

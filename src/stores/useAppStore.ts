@@ -20,10 +20,8 @@ export type SettingsSection =
   | "agent"
   | "models"
   | "usage"
-  | "instructions"
-  | "skills"
+  | "extensions"
   | "hotkeys"
-  | "mcp"
   | "plugins"
   | "archived";
 
@@ -162,11 +160,11 @@ interface AppStoreState {
 
 // Last-resort copy of tokens.css --ui-font-fallback-* (read at runtime below); keep the mono stack monospace-only.
 const FALLBACK_FONT_SANS =
-  '"Claude Style Inter", "Claude Style Symbols", "Noto Sans SC", "Source Han Sans SC", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif';
+  '"Claude Style Inter", "Claude Style Symbols", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", "Source Han Sans SC", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Arial, sans-serif';
 const FALLBACK_FONT_SERIF =
-  '"Claude Style Noto Serif", "Noto Serif SC", "Claude Style Symbols", "Noto Sans SC", "Source Han Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", Georgia, serif';
+  '"Claude Style Noto Serif", "Claude Style Symbols", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Serif SC", "Noto Sans SC", "Source Han Sans SC", Georgia, serif';
 const FALLBACK_FONT_MONO =
-  '"JetBrains Mono", ui-monospace, "SF Mono", "Fira Code", "Cascadia Mono", Consolas, Menlo, "Source Han Sans SC", "Noto Sans SC", "Microsoft YaHei", monospace';
+  '"JetBrains Mono", ui-monospace, "SF Mono", "Fira Code", "Cascadia Mono", Consolas, Menlo, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", "Source Han Sans SC", "Noto Sans SC", monospace';
 
 function readCssFontFallback(name: string, hardCoded: string): string {
   const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -211,17 +209,19 @@ function applyDomFonts(
 ): void {
   if (typeof document !== "undefined") {
     const root = document.documentElement.style;
+    // Prefer bundled variable fonts (full 100–900 weights) over OS-local Anthropic TTFs,
+    // which are often Regular-only static files and trigger blurry faux-bold on Windows DirectWrite.
     root.setProperty(
       "--ui-font-sans",
       buildFontStack(
         customSans,
-        preferLocal ? "Anthropic Sans Web Text" : null,
+        null,
         readCssFontFallback("--ui-font-fallback-sans", FALLBACK_FONT_SANS)
       )
     );
     const serifStack = buildFontStack(
       "",
-      preferLocal ? "Anthropic Serif Web Text" : null,
+      null,
       readCssFontFallback("--ui-font-fallback-serif", FALLBACK_FONT_SERIF)
     );
     root.setProperty("--ui-font-serif", serifStack);
@@ -229,7 +229,7 @@ function applyDomFonts(
       "--ui-font-mono",
       buildFontStack(
         customMono,
-        preferLocal ? "Anthropic Mono Variable" : null,
+        null,
         readCssFontFallback("--ui-font-fallback-mono", FALLBACK_FONT_MONO)
       )
     );
@@ -240,7 +240,7 @@ function applyDomFonts(
 }
 
 function initialPreferLocalFonts(): boolean {
-  return readStorageItem("pragent-prefer-local-fonts") !== "0";
+  return readStorageItem("pragent-prefer-local-fonts") === "1";
 }
 
 function initialFontSans(): string {
@@ -445,7 +445,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     const theme = prefs.theme === "dark" ? "dark" : "light";
     const resolved = applyDomTheme(theme, effectiveFontSize);
     const sidebarWidth = applyDomSidebarWidth(prefs.sidebarWidth);
-    const preferLocalAnthropicFonts = prefs.preferLocalAnthropicFonts ?? true;
+    const preferLocalAnthropicFonts = prefs.preferLocalAnthropicFonts ?? false;
     const fontFamilySans = hasPendingDebounce ? cur.fontFamilySans : (prefs.fontFamilySans ?? "");
     const fontFamilyMono = hasPendingDebounce ? cur.fontFamilyMono : (prefs.fontFamilyMono ?? "");
     applyDomFonts(preferLocalAnthropicFonts, fontFamilySans, fontFamilyMono);

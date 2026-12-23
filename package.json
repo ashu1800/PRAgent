@@ -2,7 +2,7 @@
   "name": "pragent",
   "private": true,
   "license": "SEE LICENSE IN LICENSE",
-  "version": "1.0.18",
+  "version": "1.0.19",
   "packageManager": "pnpm@10.0.0",
   "engines": {
     "node": ">=22.6.0"
@@ -22,7 +22,7 @@
     "bench:pce:verification": "node scripts/pce/verification.mjs",
     "bench:pce:advanced": "node scripts/pce/advanced.mjs",
     "lint": "tsc --noEmit && tsc --noEmit --strict --module nodenext --target es2022 packages/extension-sdk/test/types.mts",
-    "test": "node --experimental-strip-types --test --test-concurrency=1 tests/frontend.test.ts tests/content-worker.test.ts tests/highlight.test.ts tests/markdown-blocks.test.ts tests/markdown-engine.test.ts tests/backdrop-performance.test.ts tests/release-notes.test.mjs tests/platform-release.test.mjs packages/extension-sdk/test/api.test.mjs packages/extension-sdk/test/sdk.test.mjs packages/extension-sdk/test/manifest.test.mjs packages/extension-sdk/test/pack.test.mjs packages/extension-sdk/test/ui.test.mjs packages/extension-sdk/test/dev.test.mjs packages/extension-sdk/test/testing.test.mjs packages/extension-sdk/test/project.test.mjs plugins/progress-rules/test/progress-rules.test.mjs plugins/timeline/test/timeline.test.mjs",
+    "test": "node --experimental-strip-types --test --test-concurrency=1 tests/frontend.test.ts tests/content-worker.test.ts tests/highlight.test.ts tests/markdown-blocks.test.ts tests/markdown-engine.test.ts tests/backdrop-performance.test.ts tests/release-notes.test.mjs tests/platform-release.test.mjs packages/extension-sdk/test/api.test.mjs packages/extension-sdk/test/sdk.test.mjs packages/extension-sdk/test/manifest.test.mjs packages/extension-sdk/test/pack.test.mjs packages/extension-sdk/test/ui.test.mjs packages/extension-sdk/test/dev.test.mjs packages/extension-sdk/test/testing.test.mjs packages/extension-sdk/test/project.test.mjs plugins/progress-rules/test/progress-rules.test.mjs plugins/instructions/test/instructions.test.mjs",
     "test:coverage": "node --experimental-strip-types --experimental-test-coverage --test-coverage-include=\"src/**\" --test-coverage-lines=85 --test-coverage-branches=80 --test-coverage-functions=80 --test --test-concurrency=1 tests/frontend.test.ts tests/content-worker.test.ts tests/highlight.test.ts tests/markdown-blocks.test.ts tests/markdown-engine.test.ts",
     "test:e2e": "playwright test tests/e2e",
     "test:visual": "playwright test tests/visual",

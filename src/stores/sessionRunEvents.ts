@@ -108,5 +108,13 @@ export function setSessionCompacting(
   state: SessionRunState,
   isCompacting: boolean,
 ): SessionRunState {
-  return { ...state, isCompacting };
+  return {
+    ...state,
+    isCompacting,
+    compactionStartedAt: isCompacting
+      ? state.isCompacting && state.compactionStartedAt !== null
+        ? state.compactionStartedAt
+        : Date.now()
+      : null,
+  };
 }

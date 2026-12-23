@@ -26,7 +26,6 @@ import type {
   InstalledIde,
   ImportSkillsParams,
   ImportSkillsResult,
-  InstructionsOverview,
   JobWakeAck,
   McpResourcePage,
   McpResourceRead,
@@ -412,6 +411,10 @@ export const api = {
     return invoke("session_delete", { sessionPath });
   },
 
+  sessionClear(sessionId: string): Promise<SessionLoadedState> {
+    return invoke("session_clear", { sessionId });
+  },
+
   sessionExportHtml(sessionId: string, outPath: string): Promise<string> {
     return invoke("session_export_html", { sessionId, outPath });
   },
@@ -565,26 +568,6 @@ export const api = {
 
   resourcesList(cwd: string): Promise<ResourcesBundle> {
     return invoke("resources_list", { cwd });
-  },
-
-  // Custom Instructions (AGENTS.md / AGENTS.override.md)
-  instructionsGetOverview(cwd?: string): Promise<InstructionsOverview> {
-    return invoke("instructions_get_overview", { cwd });
-  },
-
-  instructionsSaveGlobalFile(
-    target: "pragent" | "codex",
-    kind: "base" | "override",
-    content: string
-  ): Promise<string> {
-    return invoke("instructions_save_global_file", { target, kind, content });
-  },
-
-  instructionsDeleteGlobalFile(
-    target: "pragent" | "codex",
-    kind: "base" | "override"
-  ): Promise<void> {
-    return invoke("instructions_delete_global_file", { target, kind });
   },
 
   // Session-Scoped Prompt Purge (pi-purge port)

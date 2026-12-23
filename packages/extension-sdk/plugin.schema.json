@@ -22,7 +22,7 @@
       "description": "清单元数据版本；目前仅支持整数 1。"
     },
     "id": {
-      "description": "插件唯一 ID。小写 ASCII，以字母或数字开头，可含点、连字符、下划线；不能以点结尾或含连续点，不能是 state.json 或 Windows 保留设备名。外部安装或开发链接还不能使用宿主内置 ID（pragent.timeline、pragent.progress-rules），详见 CLI check。",
+      "description": "插件唯一 ID。小写 ASCII，以字母或数字开头，可含点、连字符、下划线；不能以点结尾或含连续点，不能是 state.json 或 Windows 保留设备名。外部安装或开发链接还不能使用宿主内置 ID（pragent.progress-rules、pragent.instructions），详见 CLI check。",
       "allOf": [
         {
           "$ref": "#/definitions/identifier"
@@ -327,13 +327,16 @@
         "settings/get",
         "settings/set",
         "workspace/read-text",
+        "instructions/get-overview",
+        "instructions/save-global-file",
+        "instructions/delete-global-file",
         "event/notify",
         "session.sendPrompt",
         "shell.setMainView",
         "shell.openSettings",
         "shell.toast"
       ],
-      "description": "精确 RPC 方法名。前 13 项为服务权限（仅 runtime: \"service\"）；后 4 项为面板权限（仅声明面板 ui: \"ui.html\" 的清单）。"
+      "description": "精确 RPC 方法名。前 16 项为服务权限（仅 runtime: \"service\"）；后 4 项为面板权限（仅声明面板 ui: \"ui.html\" 的清单）。"
     },
     "singleLineText": {
       "title": "单行文本",

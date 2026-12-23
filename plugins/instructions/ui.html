@@ -1,0 +1,2016 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PRAgent Custom instructions</title>
+<style>
+:root {
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei", "Noto Sans SC", sans-serif;
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Cascadia Mono", monospace;
+}
+
+:root,
+:root[data-theme="light"] {
+  color-scheme: light;
+  --tx-primary: #161616;
+  --tx-secondary: #5c5557;
+  --tx-muted: #7a7274;
+  --tx-tertiary: #9a9293;
+  --bg-canvas: #ffffff;
+  --bg-surface: #f9f8f6;
+  --bg-card: #ffffff;
+  --bg-composer: #ffffff;
+  --hover: rgba(6, 6, 6, 0.055);
+  --border: #e9e9e9;
+  --border-subtle: #efeeee;
+  --border-strong: #dcdcdc;
+  --accent: #b45332;
+  --accent-hover: #9f4527;
+  --accent-subtle: rgba(180, 83, 50, 0.1);
+  --accent-ink: #8f3f24;
+  --warn: #b26a00;
+  --warn-bg: rgba(202, 138, 4, 0.13);
+  --danger: #ba2723;
+  --danger-bg: rgba(220, 60, 61, 0.12);
+  --success: #2f855a;
+  --track: #ebeae9;
+  --card-shadow: 0 1px 2px rgba(20, 20, 19, 0.03);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --tx-primary: #ececec;
+  --tx-secondary: #b9b4b6;
+  --tx-muted: #8d8789;
+  --tx-tertiary: #6f696b;
+  --bg-canvas: #1c1c1c;
+  --bg-surface: #222222;
+  --bg-card: #222222;
+  --bg-composer: #141414;
+  --hover: rgba(255, 255, 255, 0.065);
+  --border: rgba(255, 255, 255, 0.1);
+  --border-subtle: rgba(255, 255, 255, 0.07);
+  --border-strong: rgba(255, 255, 255, 0.18);
+  --accent: #d97757;
+  --accent-hover: #eb9170;
+  --accent-subtle: rgba(217, 119, 87, 0.16);
+  --accent-ink: #f0a587;
+  --warn: #e3b341;
+  --warn-bg: rgba(227, 179, 65, 0.14);
+  --danger: #f08a86;
+  --danger-bg: rgba(220, 60, 61, 0.2);
+  --success: #6fcf97;
+  --track: #3a3737;
+  --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+}
+
+body {
+  font-family: var(--sans);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--tx-primary);
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+
+#root {
+  min-height: 1px;
+  width: 100%;
+}
+
+button,
+input,
+textarea {
+  font-family: inherit;
+}
+
+button {
+  color: inherit;
+}
+
+button:focus-visible,
+textarea:focus-visible,
+input:focus-visible {
+  outline: 1.5px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.ci {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  max-width: 720px;
+  min-width: 0;
+  padding: 0 0 4px;
+  font-size: 12px;
+}
+
+.ci h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--tx-primary);
+}
+
+.hint {
+  margin: 3px 0 0;
+  color: var(--tx-muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.muted-text {
+  color: var(--tx-muted);
+  font-size: 11px;
+  margin: 0;
+}
+
+.danger-text {
+  color: var(--danger);
+}
+
+.ci-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-shadow: var(--card-shadow);
+  min-width: 0;
+}
+
+.guide {
+  background: var(--bg-surface);
+}
+
+.steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--tx-secondary);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.loading-card {
+  align-items: flex-start;
+}
+
+.banner,
+.notice,
+.warn-bar,
+.confirm-bar {
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: 9px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.banner {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.notice {
+  background: rgba(47, 133, 90, 0.12);
+  color: var(--success);
+}
+
+.warn-bar {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+.confirm-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--warn-bg);
+  color: var(--tx-primary);
+}
+
+.row-between {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+
+.row-gap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.row-gap.wrap {
+  flex-wrap: wrap;
+  flex-shrink: 1;
+}
+
+.heading-block {
+  min-width: 0;
+  flex: 1;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  padding: 6px 10px;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  background: transparent;
+  color: var(--tx-secondary);
+  white-space: nowrap;
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--tx-primary);
+}
+
+.btn.small {
+  padding: 4px 8px;
+  font-size: 11px;
+}
+
+.btn.ghost.danger-text {
+  color: var(--danger);
+}
+
+.btn.ghost.danger-text:hover:not(:disabled) {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+  padding: 6px 12px;
+}
+
+.btn.primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+  color: #ffffff;
+}
+
+.btn.danger {
+  background: var(--danger-bg);
+  border-color: transparent;
+  color: var(--danger);
+}
+
+.btn:disabled,
+.segment:disabled,
+.chip:disabled,
+.template-card:disabled,
+.switch:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.ic {
+  display: inline-block;
+  vertical-align: middle;
+  flex-shrink: 0;
+}
+
+.segmented {
+  display: inline-flex;
+  align-self: flex-start;
+  flex-wrap: wrap;
+  padding: 2px;
+  gap: 2px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  max-width: 100%;
+}
+
+.segment {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  border-radius: 7px;
+  padding: 4px 9px;
+  font-size: 11px;
+  color: var(--tx-secondary);
+  cursor: pointer;
+}
+
+.segment:hover:not(:disabled) {
+  color: var(--tx-primary);
+}
+
+.segment[data-active="true"] {
+  background: var(--bg-card);
+  border-color: var(--border);
+  color: var(--tx-primary);
+  font-weight: 500;
+  box-shadow: var(--card-shadow);
+}
+
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.dot.active {
+  background: var(--success);
+}
+
+.dot.exists {
+  background: var(--tx-tertiary);
+}
+
+.path-line {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--tx-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.templates {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.templates-label {
+  font-size: 11px;
+  color: var(--tx-muted);
+}
+
+.template-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 6px;
+}
+
+.template-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  text-align: left;
+  padding: 7px 9px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-composer);
+  cursor: pointer;
+  min-width: 0;
+}
+
+.template-card:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent-subtle);
+}
+
+.template-title {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--tx-primary);
+}
+
+.template-card:hover:not(:disabled) .template-title {
+  color: var(--accent-ink);
+}
+
+.template-desc {
+  font-size: 10.5px;
+  color: var(--tx-muted);
+  line-height: 1.4;
+}
+
+.input {
+  font-family: inherit;
+  color: var(--tx-primary);
+  background: var(--bg-composer);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 6px 8px;
+  font-size: 11.5px;
+  outline: none;
+  min-width: 0;
+}
+
+.input:focus {
+  border-color: var(--accent);
+}
+
+.input:disabled {
+  opacity: 0.55;
+}
+
+.input.draft {
+  width: 100%;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.55;
+  padding: 9px 10px;
+  resize: vertical;
+  min-height: 150px;
+}
+
+.input.num-input {
+  width: 92px;
+  text-align: right;
+  font-family: var(--mono);
+}
+
+.input.full {
+  width: 100%;
+}
+
+.unit-text {
+  font-size: 11px;
+  color: var(--tx-muted);
+}
+
+.editor-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.editor-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.editor-status {
+  font-size: 11px;
+  color: var(--tx-muted);
+}
+
+.editor-status.dirty {
+  color: var(--warn);
+  font-weight: 500;
+}
+
+.budget {
+  font-family: var(--mono);
+  font-size: 11px;
+  white-space: nowrap;
+  padding-top: 2px;
+}
+
+.progress {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--track);
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.2s ease;
+}
+
+.progress-fill.caution {
+  background: var(--warn);
+}
+
+.progress-fill.warn {
+  background: var(--danger);
+}
+
+.summary-line {
+  margin-top: -4px;
+}
+
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 14px 10px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 10px;
+  text-align: center;
+}
+
+.empty-title {
+  margin: 0;
+  color: var(--tx-secondary);
+  font-size: 11.5px;
+}
+
+.chain-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.chain-item {
+  border: 1px solid var(--border-subtle);
+  border-radius: 9px;
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.chain-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+}
+
+.chain-row:hover {
+  background: var(--hover);
+}
+
+.chain-index {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--tx-tertiary);
+  flex-shrink: 0;
+}
+
+.chain-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.chain-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--hover);
+  color: var(--tx-secondary);
+  font-size: 10px;
+  font-weight: 500;
+}
+
+.badge.accent {
+  background: var(--accent-subtle);
+  color: var(--accent-ink);
+}
+
+.badge.warn {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+.chain-path {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--tx-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chain-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--tx-muted);
+}
+
+.chain-row .ic {
+  transition: transform 0.15s ease;
+}
+
+.chain-row[aria-expanded="true"] .ic {
+  transform: rotate(180deg);
+}
+
+.chain-preview,
+.merged-preview {
+  margin: 0;
+  padding: 10px 12px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-composer);
+  color: var(--tx-secondary);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 260px;
+  overflow: auto;
+}
+
+.merged-preview {
+  border: 1px solid var(--border-subtle);
+  border-radius: 9px;
+}
+
+.merged-toggle-row {
+  align-items: center;
+}
+
+.advanced {
+  padding: 0;
+  gap: 0;
+}
+
+.advanced-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 12px 16px;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+}
+
+.advanced-head:hover {
+  background: var(--hover);
+}
+
+.advanced-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--tx-primary);
+}
+
+.advanced-side {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--tx-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.chevron {
+  display: inline-flex;
+  transition: transform 0.15s ease;
+}
+
+.chevron.open {
+  transform: rotate(180deg);
+}
+
+.advanced-body {
+  padding: 2px 16px 14px;
+  display: flex;
+  flex-direction: column;
+}
+
+.advanced-body .setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 10px 0;
+}
+
+.advanced-body .setting-row + .setting-row {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.advanced-body .setting-row.column {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.setting-text {
+  min-width: 0;
+  flex: 1;
+}
+
+.setting-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--tx-primary);
+}
+
+.setting-hint {
+  margin-top: 2px;
+  font-size: 10.5px;
+  color: var(--tx-muted);
+  line-height: 1.45;
+}
+
+.chip {
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-composer);
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--tx-secondary);
+  cursor: pointer;
+}
+
+.chip:hover:not(:disabled) {
+  color: var(--tx-primary);
+  border-color: var(--border-strong);
+}
+
+.chip.active {
+  border-color: var(--accent);
+  background: var(--accent-subtle);
+  color: var(--accent-ink);
+  font-weight: 500;
+}
+
+.advanced-footer {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.switch {
+  position: relative;
+  width: 34px;
+  height: 20px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--track);
+  padding: 0;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  transition: transform 0.15s ease;
+}
+
+.switch[aria-checked="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.switch[aria-checked="true"]::after {
+  transform: translateX(14px);
+}
+
+.footer-tip {
+  margin: 0;
+  color: var(--tx-muted);
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+
+</style>
+</head>
+<body data-panel="settings">
+<div id="root"></div>
+<script>
+(() => {
+"use strict";
+"use strict";
+
+const I18N = {
+  zh: {
+    "ci.guideTitle": "三步开始使用自定义指令",
+    "ci.guideStep1": "① 写一份全局默认指令，所有项目都会生效",
+    "ci.guideStep2": "② 需要项目专属规则时，在项目根目录放一份 AGENTS.md",
+    "ci.guideStep3": "③ 保存后，下一次发送消息时智能体会自动遵守",
+    "ci.guidePrecedence":
+      "合并顺序：Codex 全局 → PRAgent 全局 → 项目根目录 → 当前目录；同一目录里 AGENTS.override.md 优先于 AGENTS.md，越靠后优先级越高。",
+    "ci.refresh": "刷新",
+    "ci.loading": "正在读取指令…",
+    "ci.loadFailed": "读取指令失败",
+    "ci.workspaceTitle": "当前生效的指令",
+    "ci.workspaceNone": "未选择工作区，当前只检查全局指令。",
+    "ci.workspaceSummary": "{count} 个文件生效中，共 {bytes}",
+    "ci.disabledLimit": "指令总字节上限为 0，已暂停加载指令文件。可在下方「高级设置」中调整。",
+    "ci.chainTitle": "生效顺序（从上到下依次拼接，越靠后优先级越高）",
+    "ci.chainEmpty": "当前没有找到非空的 AGENTS.md / AGENTS.override.md / 回退文件。",
+    "ci.emptyStartHint": "可以从下面的模板开始，或在项目根目录新建 AGENTS.md。",
+    "ci.mergedShow": "查看合并后的提示词",
+    "ci.mergedHide": "收起合并预览",
+    "ci.chainTruncated": "指令总大小已达到 {maxBytes} 上限，后续内容已截断（另有 {skipped} 个文件未载入）。",
+    "ci.scopeCodex": "Codex 全局",
+    "ci.scopeGlobal": "PRAgent 全局",
+    "ci.scopeProject": "项目",
+    "ci.active": "当前生效",
+    "ci.badgeOverride": "覆盖优先",
+    "ci.badgeFallback": "回退文件",
+    "ci.badgeTruncated": "已截断",
+    "ci.editorTitle": "全局默认指令",
+    "ci.editorDesc": "对所有项目生效，保存后下一次对话立即生效。",
+    "ci.targetPragent": "PRAgent 全局 (~/.pragent)",
+    "ci.targetCodex": "Codex 全局 (~/.codex)",
+    "ci.kindBase": "AGENTS.md（常规）",
+    "ci.kindOverride": "AGENTS.override.md（覆盖优先）",
+    "ci.codexDisabledHint": "已关闭「读取 Codex 全局指令」；这里仍可编辑文件，但运行时不会生效。",
+    "ci.templatesLabel": "从模板开始：",
+    "ci.templateInserted": "已插入模板，记得点击「保存文件」。",
+    "ci.placeholder": "在这里输入 Markdown 格式的指令，例如：\n- 修改代码前先阅读相关文件\n- 完成后运行测试并报告结果",
+    "ci.unsaved": "有未保存修改",
+    "ci.saved": "已保存到磁盘",
+    "ci.notCreated": "尚未创建，保存后会生成文件",
+    "ci.save": "保存文件",
+    "ci.saving": "正在保存…",
+    "ci.delete": "删除文件",
+    "ci.confirmDelete": "确认删除？",
+    "ci.cancel": "取消",
+    "ci.savedNotice": "已保存 {file}",
+    "ci.deletedNotice": "已删除 {file}",
+    "ci.saveFailed": "保存失败",
+    "ci.deleteFailed": "删除失败",
+    "ci.settingsSaveFailed": "保存设置失败",
+    "ci.switchPrompt": "当前文件有未保存修改，切换后会丢失这些修改。",
+    "ci.discardSwitch": "放弃修改并切换",
+    "ci.keepEditing": "继续编辑",
+    "ci.advancedTitle": "高级设置",
+    "ci.advancedHint": "一般保持默认即可。",
+    "ci.codexToggle": "读取 Codex 全局指令",
+    "ci.codexHint": "同时读取 ~/.codex/AGENTS.md，方便和 Codex 共享同一份规则。",
+    "ci.maxBytesTitle": "指令总字节上限",
+    "ci.maxBytesHint": "所有指令文件合计最多注入多少内容；超出会截断。设为 0 可暂停加载。",
+    "ci.maxBytesPause": "暂停加载",
+    "ci.fallbackTitle": "回退文件名",
+    "ci.fallbackHint": "目录里没有 AGENTS.md 时，按顺序尝试这些文件，用逗号分隔，例如 CLAUDE.md。",
+    "ci.resetDefaults": "恢复默认设置",
+    "ci.footerTip": "提示：指令文件会拼接后作为系统提示发送给模型，请不要写入密钥、令牌等敏感信息。",
+    "ci.adjusted": "设置已保存",
+    "ci.templateWorkingTitle": "全局工作约定",
+    "ci.templateWorkingDesc": "先读代码、最小改动、改完跑测试",
+    "ci.templateReviewTitle": "审查与安全规范",
+    "ci.templateReviewDesc": "检查边界条件，不提交密钥与私有路径",
+    "ci.templateOverrideTitle": "临时覆盖指令",
+    "ci.templateOverrideDesc": "高优先级临时要求，适合当前阶段",
+    "ci.templateChineseTitle": "始终使用中文回复",
+    "ci.templateChineseDesc": "固定回复语言，代码和命令保持原样"
+  },
+  en: {
+    "ci.guideTitle": "Get started in three steps",
+    "ci.guideStep1": "① Write global default instructions for every project",
+    "ci.guideStep2": "② Add AGENTS.md to a project root for project-specific rules",
+    "ci.guideStep3": "③ Save and the agent follows them on the next message",
+    "ci.guidePrecedence":
+      "Merge order: Codex global → PRAgent global → project root → working directory. Within a directory, AGENTS.override.md wins over AGENTS.md, and later files take precedence.",
+    "ci.refresh": "Refresh",
+    "ci.loading": "Loading instructions…",
+    "ci.loadFailed": "Failed to load instructions",
+    "ci.workspaceTitle": "Active instructions",
+    "ci.workspaceNone": "No workspace selected — checking global instructions only.",
+    "ci.workspaceSummary": "{count} file(s) active, {bytes} total",
+    "ci.disabledLimit": "The instruction byte limit is 0, so loading is paused. Change it under Advanced settings below.",
+    "ci.chainTitle": "Effective order (merged top to bottom, later files take precedence)",
+    "ci.chainEmpty": "No non-empty AGENTS.md, AGENTS.override.md, or fallback files found.",
+    "ci.emptyStartHint": "Start from a template below, or add AGENTS.md at your project root.",
+    "ci.mergedShow": "Show merged prompt",
+    "ci.mergedHide": "Hide merged preview",
+    "ci.chainTruncated": "Instructions reached the {maxBytes} cap; remaining content was truncated ({skipped} file(s) omitted).",
+    "ci.scopeCodex": "Codex global",
+    "ci.scopeGlobal": "PRAgent global",
+    "ci.scopeProject": "Project",
+    "ci.active": "Active now",
+    "ci.badgeOverride": "Override",
+    "ci.badgeFallback": "Fallback",
+    "ci.badgeTruncated": "Truncated",
+    "ci.editorTitle": "Global default instructions",
+    "ci.editorDesc": "Applies to every project and takes effect on the next conversation turn after saving.",
+    "ci.targetPragent": "PRAgent global (~/.pragent)",
+    "ci.targetCodex": "Codex global (~/.codex)",
+    "ci.kindBase": "AGENTS.md (base)",
+    "ci.kindOverride": "AGENTS.override.md (override)",
+    "ci.codexDisabledHint": "Codex global reading is disabled below; this file can still be edited but is not used at runtime.",
+    "ci.templatesLabel": "Start from a template:",
+    "ci.templateInserted": "Template inserted — remember to save the file.",
+    "ci.placeholder": "Write Markdown instructions here, for example:\n- Read related files before editing\n- Run tests when done and report results",
+    "ci.unsaved": "Unsaved changes",
+    "ci.saved": "Saved on disk",
+    "ci.notCreated": "Not created yet — saving will create the file",
+    "ci.save": "Save file",
+    "ci.saving": "Saving…",
+    "ci.delete": "Delete file",
+    "ci.confirmDelete": "Confirm delete?",
+    "ci.cancel": "Cancel",
+    "ci.savedNotice": "Saved {file}",
+    "ci.deletedNotice": "Deleted {file}",
+    "ci.saveFailed": "Save failed",
+    "ci.deleteFailed": "Delete failed",
+    "ci.settingsSaveFailed": "Failed to save settings",
+    "ci.switchPrompt": "The current file has unsaved changes that will be lost if you switch.",
+    "ci.discardSwitch": "Discard and switch",
+    "ci.keepEditing": "Keep editing",
+    "ci.advancedTitle": "Advanced settings",
+    "ci.advancedHint": "Defaults work for most people.",
+    "ci.codexToggle": "Read Codex global instructions",
+    "ci.codexHint": "Also read ~/.codex/AGENTS.md to share rules with Codex.",
+    "ci.maxBytesTitle": "Total byte limit",
+    "ci.maxBytesHint": "Maximum bytes injected from all instruction files; overflow is truncated. Set to 0 to pause loading.",
+    "ci.maxBytesPause": "Paused",
+    "ci.fallbackTitle": "Fallback filenames",
+    "ci.fallbackHint": "Checked in order when AGENTS.md is missing, comma-separated, for example CLAUDE.md.",
+    "ci.resetDefaults": "Reset to defaults",
+    "ci.footerTip": "Tip: instructions are merged into the system prompt. Never put secrets or tokens in these files.",
+    "ci.adjusted": "Settings saved",
+    "ci.templateWorkingTitle": "Working agreements",
+    "ci.templateWorkingDesc": "Read first, keep edits small, run tests",
+    "ci.templateReviewTitle": "Review & safety",
+    "ci.templateReviewDesc": "Check edge cases and never commit secrets",
+    "ci.templateOverrideTitle": "Temporary override",
+    "ci.templateOverrideDesc": "Higher-priority focus rules for this phase",
+    "ci.templateChineseTitle": "Always reply in Chinese",
+    "ci.templateChineseDesc": "Fix reply language while keeping code intact"
+  }
+};
+
+const TEMPLATES = {
+  zh: [
+    {
+      id: "working",
+      titleKey: "ci.templateWorkingTitle",
+      descKey: "ci.templateWorkingDesc",
+      body:
+        "# 全局工作约定\n\n" +
+        "- 修改代码前先阅读相关文件和调用方。\n" +
+        "- 保持改动最小，并遵循项目现有代码风格。\n" +
+        "- 完成后运行相关测试，并报告实际结果。\n"
+    },
+    {
+      id: "review",
+      titleKey: "ci.templateReviewTitle",
+      descKey: "ci.templateReviewDesc",
+      body:
+        "# 代码审查与安全规范\n\n" +
+        "- 检查边界条件、错误处理与并发问题。\n" +
+        "- 不提交密钥、令牌或本机私有路径。\n" +
+        "- 指出风险时给出具体文件路径与修改建议。\n"
+    },
+    {
+      id: "override",
+      titleKey: "ci.templateOverrideTitle",
+      descKey: "ci.templateOverrideDesc",
+      body:
+        "# 临时覆盖指令（优先级高于普通指令）\n\n" +
+        "- 当前阶段只完成核心修复，不做无关重构。\n" +
+        "- 输出保持简洁，直接给出结论与验证方式。\n"
+    },
+    {
+      id: "chinese",
+      titleKey: "ci.templateChineseTitle",
+      descKey: "ci.templateChineseDesc",
+      body:
+        "# 回复语言\n\n" +
+        "- 始终使用简体中文回复。\n" +
+        "- 代码标识符、命令和文件路径保持原样。\n"
+    }
+  ],
+  en: [
+    {
+      id: "working",
+      titleKey: "ci.templateWorkingTitle",
+      descKey: "ci.templateWorkingDesc",
+      body:
+        "# Working agreements\n\n" +
+        "- Read related files and callers before editing code.\n" +
+        "- Keep changes focused and follow existing project conventions.\n" +
+        "- Run relevant tests afterwards and report actual results.\n"
+    },
+    {
+      id: "review",
+      titleKey: "ci.templateReviewTitle",
+      descKey: "ci.templateReviewDesc",
+      body:
+        "# Review & safety rules\n\n" +
+        "- Check edge cases, error handling, and concurrency issues.\n" +
+        "- Never commit secrets, tokens, or machine-specific paths.\n" +
+        "- Point out risks with exact file paths and suggested fixes.\n"
+    },
+    {
+      id: "override",
+      titleKey: "ci.templateOverrideTitle",
+      descKey: "ci.templateOverrideDesc",
+      body:
+        "# Temporary override (takes precedence)\n\n" +
+        "- Focus on the core fix for this phase without unrelated refactoring.\n" +
+        "- Keep replies concise with clear conclusions and verification.\n"
+    },
+    {
+      id: "chinese",
+      titleKey: "ci.templateChineseTitle",
+      descKey: "ci.templateChineseDesc",
+      body:
+        "# Reply language\n\n" +
+        "- Always reply in Simplified Chinese.\n" +
+        "- Keep code identifiers, commands, and file paths unchanged.\n"
+    }
+  ]
+};
+
+function translate(lang, key, vars) {
+  const table = I18N[lang] || I18N.zh;
+  let text = table[key] ?? I18N.zh[key] ?? key;
+  if (vars) {
+    for (const [name, value] of Object.entries(vars)) {
+      text = text.replaceAll(`{${name}}`, String(value));
+    }
+  }
+  return text;
+}
+
+
+"use strict";
+
+const root = document.getElementById("root");
+const MAX_MAX_BYTES = 1048576;
+const BYTE_PRESETS = [16384, 32768, 65536, 131072, 0];
+
+const S = {
+  init: null,
+  loaded: false,
+  loading: false,
+  loadStarted: false,
+  busy: false,
+  error: null,
+  notice: null,
+  settings: null,
+  overview: null,
+  cwd: "",
+  target: "pragent",
+  kind: "base",
+  draft: "",
+  dirty: false,
+  pendingSwitch: null,
+  pendingDelete: false,
+  expanded: null,
+  showMerged: false,
+  advancedOpen: false
+};
+
+function uiLang() {
+  const loc = (S.init && S.init.locale) || navigator.language || "en";
+  return String(loc).toLowerCase().startsWith("zh") ? "zh" : "en";
+}
+
+function t(key, vars) {
+  return translate(uiLang(), key, vars);
+}
+
+function templates() {
+  return TEMPLATES[uiLang()] || TEMPLATES.zh;
+}
+
+function applyTheme(theme) {
+  const dark =
+    theme === "dark"
+      ? true
+      : theme === "light"
+        ? false
+        : Boolean(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  document.documentElement.style.colorScheme = dark ? "dark" : "light";
+}
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function errorMessage(err) {
+  if (err instanceof Error) return err.message;
+  try {
+    return JSON.stringify(err);
+  } catch {
+    return String(err);
+  }
+}
+
+function byteLength(text) {
+  try {
+    return new TextEncoder().encode(String(text ?? "")).length;
+  } catch {
+    return String(text ?? "").length;
+  }
+}
+
+function formatBytes(bytes) {
+  const n = Math.max(0, Number(bytes) || 0);
+  if (n < 1024) return `${n} B`;
+  const kb = n / 1024;
+  return `${kb >= 100 ? kb.toFixed(0) : kb.toFixed(1)} KB`;
+}
+
+function fileFor(target, kind) {
+  return kind === "override" ? "AGENTS.override.md" : "AGENTS.md";
+}
+
+function scopeLabel(scope) {
+  if (scope === "codexGlobal") return t("ci.scopeCodex");
+  if (scope === "global") return t("ci.scopeGlobal");
+  return t("ci.scopeProject");
+}
+
+/* ---------- host bridge ---------- */
+
+let rpcSeq = 1;
+const pendingRpc = new Map();
+
+function rpc(method, params) {
+  return new Promise((resolve, reject) => {
+    const id = rpcSeq++;
+    const timer = setTimeout(() => {
+      if (pendingRpc.has(id)) {
+        pendingRpc.delete(id);
+        reject(new Error(`RPC timeout: ${method}`));
+      }
+    }, 60000);
+    pendingRpc.set(id, {
+      resolve: (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      reject: (error) => {
+        clearTimeout(timer);
+        reject(error);
+      }
+    });
+    try {
+      window.parent.postMessage(
+        { type: "pragent:rpc", id, method, params: params || {} },
+        "*"
+      );
+    } catch (err) {
+      clearTimeout(timer);
+      pendingRpc.delete(id);
+      reject(err);
+    }
+  });
+}
+
+function callPlugin(method, params) {
+  return rpc("plugin.call", { method, params: params || {} });
+}
+
+function sendReady() {
+  window.parent.postMessage({ type: "pragent:ready" }, "*");
+}
+
+let resizeTimer = null;
+let lastHeight = -1;
+
+function scheduleResize() {
+  if (resizeTimer) return;
+  resizeTimer = setTimeout(() => {
+    resizeTimer = null;
+    const height = Math.max(1, Math.ceil(root.getBoundingClientRect().height));
+    if (height === lastHeight) return;
+    lastHeight = height;
+    try {
+      window.parent.postMessage({ type: "pragent:resize", height }, "*");
+    } catch {
+      // Host channel unavailable (standalone preview).
+    }
+  }, 60);
+}
+
+/* ---------- data helpers ---------- */
+
+function currentSlot() {
+  const slots = Array.isArray(S.overview?.globalSlots) ? S.overview.globalSlots : [];
+  return slots.find((slot) => slot.target === S.target && slot.kind === S.kind) || null;
+}
+
+function syncDraft(force) {
+  const slot = currentSlot();
+  if (force || !S.dirty) {
+    S.draft = typeof slot?.content === "string" ? slot.content : "";
+    S.dirty = false;
+  }
+}
+
+function discoveryFiles() {
+  return Array.isArray(S.overview?.discovery?.files) ? S.overview.discovery.files : [];
+}
+
+function mergedPrompt() {
+  const files = discoveryFiles();
+  if (!files.length) return "";
+  const discovery = S.overview.discovery;
+  let text = "# Project Context\n";
+  for (const file of files) {
+    text += `\n## ${file.path}\n${file.content}\n`;
+  }
+  if (discovery.truncated) {
+    text += `\n[Note: Custom instruction discovery reached the ${discovery.maxBytes} byte limit (${discovery.totalBytes} bytes loaded); remaining instructions were truncated or omitted.]\n`;
+  }
+  return text;
+}
+
+function setNotice(text) {
+  S.notice = text;
+  S.error = null;
+}
+
+async function loadState() {
+  if (S.loading) return;
+  S.loading = true;
+  S.error = null;
+  render();
+  try {
+    const res = await callPlugin("getState", { cwd: S.cwd });
+    if (res && typeof res === "object") {
+      if (res.settings) S.settings = res.settings;
+      if (res.overview) S.overview = res.overview;
+    }
+    if (!S.settings || !S.overview) throw new Error("missing state response");
+    syncDraft(false);
+    S.loaded = true;
+  } catch (error) {
+    S.error = `${t("ci.loadFailed")}: ${errorMessage(error)}`;
+  } finally {
+    S.loading = false;
+    render();
+  }
+}
+
+async function refreshOverview() {
+  if (!S.settings) return;
+  try {
+    const res = await callPlugin("getOverview", { cwd: S.cwd });
+    if (res && res.overview) {
+      S.overview = res.overview;
+      syncDraft(false);
+    }
+    S.error = null;
+  } catch (error) {
+    S.error = `${t("ci.loadFailed")}: ${errorMessage(error)}`;
+  }
+  render();
+}
+
+let writeQueue = Promise.resolve();
+
+function updateSettings(patch) {
+  const run = writeQueue.then(async () => {
+    S.busy = true;
+    S.error = null;
+    S.notice = null;
+    render();
+    try {
+      const res = await callPlugin("saveSettings", { settings: patch });
+      if (res && res.settings) S.settings = res.settings;
+      const ov = await callPlugin("getOverview", { cwd: S.cwd });
+      if (ov && ov.overview) {
+        S.overview = ov.overview;
+        syncDraft(false);
+      }
+      S.notice = t("ci.adjusted");
+    } catch (error) {
+      S.error = `${t("ci.settingsSaveFailed")}: ${errorMessage(error)}`;
+      S.notice = null;
+    }
+    S.busy = false;
+    render();
+  });
+  writeQueue = run.catch(() => {});
+  return run;
+}
+
+async function saveFile() {
+  if (S.busy || !S.settings || !S.overview) return;
+  S.busy = true;
+  S.error = null;
+  S.notice = null;
+  S.pendingDelete = false;
+  render();
+  try {
+    await callPlugin("saveGlobalFile", {
+      target: S.target,
+      kind: S.kind,
+      content: S.draft
+    });
+    const ov = await callPlugin("getOverview", { cwd: S.cwd });
+    if (ov && ov.overview) S.overview = ov.overview;
+    S.dirty = false;
+    const slot = currentSlot();
+    if (slot && typeof slot.content === "string") S.draft = slot.content;
+    S.notice = t("ci.savedNotice", { file: fileFor(S.target, S.kind) });
+  } catch (error) {
+    S.error = `${t("ci.saveFailed")}: ${errorMessage(error)}`;
+  }
+  S.busy = false;
+  render();
+}
+
+async function deleteFile() {
+  if (S.busy || !S.settings || !S.overview) return;
+  S.busy = true;
+  S.error = null;
+  S.notice = null;
+  S.pendingDelete = false;
+  render();
+  try {
+    await callPlugin("deleteGlobalFile", { target: S.target, kind: S.kind });
+    const ov = await callPlugin("getOverview", { cwd: S.cwd });
+    if (ov && ov.overview) S.overview = ov.overview;
+    S.draft = "";
+    S.dirty = false;
+    S.notice = t("ci.deletedNotice", { file: fileFor(S.target, S.kind) });
+  } catch (error) {
+    S.error = `${t("ci.deleteFailed")}: ${errorMessage(error)}`;
+  }
+  S.busy = false;
+  render();
+}
+
+function applySwitch(next) {
+  if (!next) return;
+  S.target = next.target;
+  S.kind = next.kind;
+  S.pendingSwitch = null;
+  S.pendingDelete = false;
+  syncDraft(true);
+  render();
+}
+
+function requestSwitch(target, kind) {
+  if (target === S.target && kind === S.kind) return;
+  if (S.dirty) {
+    S.pendingSwitch = { target, kind };
+    S.pendingDelete = false;
+    render();
+    return;
+  }
+  applySwitch({ target, kind });
+}
+
+function insertTemplate(id) {
+  const tpl = templates().find((item) => item.id === id);
+  if (!tpl) return;
+  S.draft = S.draft.trim() ? `${S.draft.trimEnd()}\n\n${tpl.body}` : tpl.body;
+  S.dirty = S.draft !== (currentSlot()?.content ?? "");
+  setNotice(t("ci.templateInserted"));
+  render();
+}
+
+function updateDirtyDom() {
+  const slot = currentSlot();
+  const status = root.querySelector('[data-role="status"]');
+  if (status) {
+    status.textContent = S.dirty
+      ? t("ci.unsaved")
+      : slot?.exists
+        ? t("ci.saved")
+        : t("ci.notCreated");
+    status.classList.toggle("dirty", S.dirty);
+  }
+  const bytes = root.querySelector('[data-role="draft-bytes"]');
+  if (bytes) bytes.textContent = formatBytes(byteLength(S.draft));
+}
+
+/* ---------- render ---------- */
+
+function icon(name, size) {
+  const px = size || 12;
+  const paths = {
+    refresh:
+      '<path d="M21 12a9 9 0 0 0-2.6-6.4L21 8"/><path d="M21 3v5h-5"/><path d="M3 12a9 9 0 0 0 2.6 6.4L3 16"/><path d="M3 21v-5h5"/>',
+    save: '<path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2Z"/><path d="M17 21v-8H7v8"/><path d="M7 3v5h8"/>',
+    trash:
+      '<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/>',
+    sparkles:
+      '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3Z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15Z"/>',
+    chevron: '<path d="m6 9 6 6 6-6"/>',
+    file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/>'
+  };
+  return `<svg class="ic" width="${px}" height="${px}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] || ""}</svg>`;
+}
+
+function renderBanners() {
+  const parts = [];
+  if (S.error) {
+    parts.push(`<p class="banner" role="alert">${escapeHtml(S.error)}</p>`);
+  }
+  if (S.notice && !S.error) {
+    parts.push(`<p class="notice" role="status">${escapeHtml(S.notice)}</p>`);
+  }
+  return parts.join("");
+}
+
+function renderGuide() {
+  return `<section class="ci-card guide">
+  <div class="row-between">
+    <div>
+      <h2>${escapeHtml(t("ci.guideTitle"))}</h2>
+      <p class="hint">${escapeHtml(t("ci.guidePrecedence"))}</p>
+    </div>
+    <button type="button" class="btn ghost small" data-action="refresh" aria-label="${escapeHtml(
+      t("ci.refresh")
+    )}"${S.loading ? " disabled" : ""}>${icon("refresh", 13)}<span>${escapeHtml(
+      t("ci.refresh")
+    )}</span></button>
+  </div>
+  <ol class="steps">
+    <li>${escapeHtml(t("ci.guideStep1"))}</li>
+    <li>${escapeHtml(t("ci.guideStep2"))}</li>
+    <li>${escapeHtml(t("ci.guideStep3"))}</li>
+  </ol>
+</section>`;
+}
+
+function renderTemplates(disabled) {
+  const buttons = templates()
+    .map(
+      (tpl) => `<button type="button" class="template-card" data-action="template" data-template="${escapeHtml(
+        tpl.id
+      )}"${disabled ? " disabled" : ""}>
+        <span class="template-title">${escapeHtml(t(tpl.titleKey))}</span>
+        <span class="template-desc">${escapeHtml(t(tpl.descKey))}</span>
+      </button>`
+    )
+    .join("");
+  return `<div class="templates"><span class="templates-label">${escapeHtml(
+    t("ci.templatesLabel")
+  )}</span><div class="template-grid">${buttons}</div></div>`;
+}
+
+function renderEditor() {
+  const slot = currentSlot();
+  const disabled = S.busy || S.loading;
+  const targets = [
+    { value: "pragent", label: t("ci.targetPragent") },
+    { value: "codex", label: t("ci.targetCodex") }
+  ];
+  const kinds = [
+    { value: "base", label: t("ci.kindBase") },
+    { value: "override", label: t("ci.kindOverride") }
+  ];
+  const targetButtons = targets
+    .map((item) => {
+      const active = S.target === item.value;
+      return `<button type="button" class="segment" aria-pressed="${active ? "true" : "false"}" data-action="switch-target" data-value="${item.value}"${
+        active ? ' data-active="true"' : ""
+      }${disabled ? " disabled" : ""}>${escapeHtml(item.label)}</button>`;
+    })
+    .join("");
+  const kindButtons = kinds
+    .map((item) => {
+      const active = S.kind === item.value;
+      const itemSlot = (S.overview?.globalSlots || []).find(
+        (entry) => entry.target === S.target && entry.kind === item.value
+      );
+      const dot = itemSlot?.isActive
+        ? `<span class="dot active" title="${escapeHtml(t("ci.active"))}"></span>`
+        : itemSlot?.exists
+          ? `<span class="dot exists"></span>`
+          : "";
+      return `<button type="button" class="segment" aria-pressed="${active ? "true" : "false"}" data-action="switch-kind" data-value="${item.value}"${
+        active ? ' data-active="true"' : ""
+      }${disabled ? " disabled" : ""}>${escapeHtml(item.label)}${dot}</button>`;
+    })
+    .join("");
+  const statusText = S.dirty
+    ? t("ci.unsaved")
+    : slot?.exists
+      ? t("ci.saved")
+      : t("ci.notCreated");
+  const switchConfirm = S.pendingSwitch
+    ? `<div class="confirm-bar" role="alert">
+        <span>${escapeHtml(t("ci.switchPrompt"))}</span>
+        <div class="row-gap">
+          <button type="button" class="btn ghost small" data-action="cancel-switch">${escapeHtml(
+            t("ci.keepEditing")
+          )}</button>
+          <button type="button" class="btn danger small" data-action="confirm-switch">${escapeHtml(
+            t("ci.discardSwitch")
+          )}</button>
+        </div>
+      </div>`
+    : "";
+  const deleteControls = slot?.exists
+    ? S.pendingDelete
+      ? `<button type="button" class="btn danger small" data-action="delete"${
+          disabled ? " disabled" : ""
+        }>${escapeHtml(t("ci.confirmDelete"))}</button>
+        <button type="button" class="btn ghost small" data-action="cancel-delete"${
+          disabled ? " disabled" : ""
+        }>${escapeHtml(t("ci.cancel"))}</button>`
+      : `<button type="button" class="btn ghost danger-text small" data-action="delete"${
+          disabled ? " disabled" : ""
+        }>${icon("trash", 12)}<span>${escapeHtml(t("ci.delete"))}</span></button>`
+    : "";
+  return `<section class="ci-card">
+    <div class="heading-block">
+      <h2>${escapeHtml(t("ci.editorTitle"))}</h2>
+      <p class="hint">${escapeHtml(t("ci.editorDesc"))}</p>
+    </div>
+    <div class="segmented" role="group" aria-label="${escapeHtml(t("ci.editorTitle"))}">${targetButtons}</div>
+    <div class="segmented" role="group" aria-label="${escapeHtml(t("ci.editorDesc"))}">${kindButtons}</div>
+    ${
+      slot
+        ? `<div class="path-line" title="${escapeHtml(slot.path)}">${escapeHtml(slot.path)} · ${formatBytes(
+            slot.bytes
+          )}</div>`
+        : ""
+    }
+    ${
+      S.target === "codex" && S.overview && !S.overview.codexGlobalEnabled
+        ? `<div class="warn-bar">${escapeHtml(t("ci.codexDisabledHint"))}</div>`
+        : ""
+    }
+    ${renderTemplates(disabled)}
+    <textarea class="input draft" rows="10" spellcheck="false" data-field="draft" aria-label="${escapeHtml(
+      t("ci.editorTitle")
+    )}" placeholder="${escapeHtml(t("ci.placeholder"))}"${disabled ? " disabled" : ""}>${escapeHtml(
+      S.draft
+    )}</textarea>
+    <div class="editor-footer">
+      <div class="editor-meta">
+        <span class="editor-status${S.dirty ? " dirty" : ""}" data-role="status">${escapeHtml(
+          statusText
+        )}</span>
+        <span class="muted-text" data-role="draft-bytes">${escapeHtml(formatBytes(byteLength(S.draft)))}</span>
+      </div>
+      <div class="row-gap">
+        ${deleteControls}
+        <button type="button" class="btn primary small" data-action="save"${disabled ? " disabled" : ""}>${icon(
+          "save",
+          12
+        )}<span>${escapeHtml(S.busy ? t("ci.saving") : t("ci.save"))}</span></button>
+      </div>
+    </div>
+    ${switchConfirm}
+  </section>`;
+}
+
+function renderChain() {
+  const discovery = S.overview?.discovery;
+  const files = discoveryFiles();
+  const maxBytes = discovery?.maxBytes ?? S.settings?.maxBytes ?? 0;
+  const totalBytes = discovery?.totalBytes ?? 0;
+  const usagePct = maxBytes > 0 ? Math.min(100, Math.round((totalBytes / maxBytes) * 100)) : 0;
+  const workspaceText = S.cwd
+    ? `${t("ci.workspaceTitle")} · ${S.cwd}`
+    : t("ci.workspaceNone");
+  const summary = maxBytes === 0
+    ? t("ci.disabledLimit")
+    : t("ci.workspaceSummary", {
+        count: files.length,
+        bytes: formatBytes(totalBytes)
+      });
+  const truncatedWarning = discovery?.truncated
+    ? `<div class="warn-bar">${escapeHtml(
+        t("ci.chainTruncated", {
+          maxBytes: formatBytes(maxBytes),
+          skipped: Array.isArray(discovery.skippedFiles) ? discovery.skippedFiles.length : 0
+        })
+      )}</div>`
+    : "";
+  const rows = files
+    .map((file, index) => {
+      const expanded = S.expanded === file.path;
+      const badges = [
+        `<span class="badge">${escapeHtml(scopeLabel(file.scope))}</span>`,
+        file.isOverride ? `<span class="badge accent">${escapeHtml(t("ci.badgeOverride"))}</span>` : "",
+        file.isFallback ? `<span class="badge warn">${escapeHtml(t("ci.badgeFallback"))}</span>` : "",
+        file.truncated ? `<span class="badge warn">${escapeHtml(t("ci.badgeTruncated"))}</span>` : ""
+      ]
+        .filter(Boolean)
+        .join("");
+      return `<div class="chain-item">
+        <button type="button" class="chain-row" aria-expanded="${
+          expanded ? "true" : "false"
+        }" data-action="toggle-chain" data-path="${escapeHtml(file.path)}">
+          <span class="chain-index">#${index + 1}</span>
+          <span class="chain-main">
+            <span class="chain-badges">${badges}</span>
+            <span class="chain-path" title="${escapeHtml(file.path)}">${escapeHtml(file.path)}</span>
+          </span>
+          <span class="chain-meta">${formatBytes(file.bytes)} ${icon(
+            "chevron",
+            12
+          )}</span>
+        </button>
+        ${
+          expanded
+            ? `<pre class="chain-preview">${escapeHtml(file.content)}</pre>`
+            : ""
+        }
+      </div>`;
+    })
+    .join("");
+  const empty = files.length === 0
+    ? `<div class="empty">
+        <p class="empty-title">${escapeHtml(t(maxBytes === 0 ? "ci.disabledLimit" : "ci.chainEmpty"))}</p>
+        ${maxBytes === 0 ? "" : `<p class="muted-text">${escapeHtml(t("ci.emptyStartHint"))}</p>`}
+      </div>`
+    : `<div class="chain-list">${rows}</div>`;
+  const merged = S.showMerged && files.length > 0
+    ? `<pre class="merged-preview">${escapeHtml(mergedPrompt())}</pre>`
+    : "";
+  return `<section class="ci-card">
+    <div class="row-between">
+      <div class="heading-block">
+        <h2>${escapeHtml(t("ci.chainTitle"))}</h2>
+        <p class="hint">${escapeHtml(workspaceText)}</p>
+      </div>
+      <div class="budget">
+        <span class="${discovery?.truncated ? "danger-text" : ""}">${escapeHtml(formatBytes(totalBytes))}</span>
+        <span class="muted-text"> / ${escapeHtml(formatBytes(maxBytes))}</span>
+      </div>
+    </div>
+    <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${usagePct}">
+      <div class="progress-fill${discovery?.truncated ? " warn" : usagePct >= 80 ? " caution" : ""}" style="width:${usagePct}%"></div>
+    </div>
+    ${truncatedWarning}
+    ${empty}
+    ${
+      files.length > 0
+        ? `<div class="row-between merged-toggle-row">
+            <span class="muted-text">${escapeHtml(summary)}</span>
+            <button type="button" class="btn ghost small" data-action="toggle-merged">${escapeHtml(
+              t(S.showMerged ? "ci.mergedHide" : "ci.mergedShow")
+            )}</button>
+          </div>${merged}`
+        : ""
+    }
+  </section>`;
+}
+
+function renderAdvanced() {
+  const settings = S.settings;
+  const disabled = S.busy || S.loading;
+  const summary = `${formatBytes(settings.maxBytes)} · ${
+    settings.fallbackFilenames.length ? settings.fallbackFilenames.join(", ") : "—"
+  } · ${settings.codexGlobalEnabled ? "Codex ON" : "Codex OFF"}`;
+  const presets = BYTE_PRESETS.map((bytes) => {
+    const active = settings.maxBytes === bytes;
+    const label = bytes === 0 ? t("ci.maxBytesPause") : `${bytes / 1024} KB`;
+    return `<button type="button" class="chip${active ? " active" : ""}" aria-pressed="${
+      active ? "true" : "false"
+    }" data-action="preset" data-bytes="${bytes}"${disabled ? " disabled" : ""}>${escapeHtml(label)}</button>`;
+  }).join("");
+  const body = !S.advancedOpen
+    ? ""
+    : `<div class="advanced-body">
+        <div class="setting-row">
+          <div class="setting-text">
+            <div class="setting-label">${escapeHtml(t("ci.codexToggle"))}</div>
+            <div class="setting-hint">${escapeHtml(t("ci.codexHint"))}</div>
+          </div>
+          <button type="button" class="switch" role="switch" aria-checked="${
+            settings.codexGlobalEnabled ? "true" : "false"
+          }" aria-label="${escapeHtml(t("ci.codexToggle"))}" data-action="toggle-codex"${
+            disabled ? " disabled" : ""
+          }></button>
+        </div>
+        <div class="setting-row column">
+          <div class="setting-text">
+            <div class="setting-label">${escapeHtml(t("ci.maxBytesTitle"))}</div>
+            <div class="setting-hint">${escapeHtml(t("ci.maxBytesHint"))}</div>
+          </div>
+          <div class="row-gap wrap">
+            ${presets}
+            <input class="input num-input" type="number" min="0" max="${MAX_MAX_BYTES}" step="1024" aria-label="${escapeHtml(
+              t("ci.maxBytesTitle")
+            )}" data-field="maxBytes" value="${escapeHtml(settings.maxBytes)}"${
+            disabled ? " disabled" : ""
+          }/>
+          <span class="unit-text">B</span>
+          </div>
+        </div>
+        <div class="setting-row column">
+          <div class="setting-text">
+            <div class="setting-label">${escapeHtml(t("ci.fallbackTitle"))}</div>
+            <div class="setting-hint">${escapeHtml(t("ci.fallbackHint"))}</div>
+          </div>
+          <input class="input full" type="text" aria-label="${escapeHtml(
+            t("ci.fallbackTitle")
+          )}" data-field="fallback" value="${escapeHtml(
+            settings.fallbackFilenames.join(", ")
+          )}" placeholder="CLAUDE.md"${disabled ? " disabled" : ""}/>
+        </div>
+        <div class="advanced-footer">
+          <button type="button" class="btn ghost small" data-action="reset-defaults"${
+            disabled ? " disabled" : ""
+          }>${escapeHtml(t("ci.resetDefaults"))}</button>
+        </div>
+      </div>`;
+  return `<section class="ci-card advanced">
+    <button type="button" class="advanced-head" aria-expanded="${
+      S.advancedOpen ? "true" : "false"
+    }" data-action="toggle-advanced">
+      <span class="advanced-title">${escapeHtml(t("ci.advancedTitle"))}
+        <span class="muted-text">· ${escapeHtml(summary)}</span>
+      </span>
+      <span class="advanced-side">${escapeHtml(t("ci.advancedHint"))} <span class="chevron${
+        S.advancedOpen ? " open" : ""
+      }">${icon("chevron", 14)}</span></span>
+    </button>
+    ${body}
+  </section>`;
+}
+
+function render() {
+  if (!S.settings || !S.overview) {
+    root.innerHTML = `<div class="ci">
+      ${renderBanners()}
+      <section class="ci-card loading-card">
+        <p class="muted-text">${escapeHtml(
+          S.error ? t("ci.loadFailed") : t("ci.loading")
+        )}</p>
+        ${
+          S.error
+            ? `<button type="button" class="btn ghost small" data-action="refresh">${icon(
+                "refresh",
+                13
+              )}<span>${escapeHtml(t("ci.refresh"))}</span></button>`
+            : ""
+        }
+      </section>
+    </div>`;
+    scheduleResize();
+    return;
+  }
+  root.innerHTML = `<div class="ci">
+    ${renderBanners()}
+    ${renderGuide()}
+    ${renderEditor()}
+    ${renderChain()}
+    ${renderAdvanced()}
+    <p class="footer-tip">${escapeHtml(t("ci.footerTip"))}</p>
+  </div>`;
+  scheduleResize();
+}
+
+/* ---------- events ---------- */
+
+function onClick(event) {
+  const target = event.target && event.target.closest ? event.target.closest("[data-action]") : null;
+  if (!target || target.hasAttribute("disabled")) return;
+  const action = target.getAttribute("data-action");
+  if (action === "refresh") {
+    if (S.settings && S.overview) void refreshOverview();
+    else void loadState();
+    return;
+  }
+  if (action === "switch-target") {
+    requestSwitch(target.getAttribute("data-value"), S.kind);
+    return;
+  }
+  if (action === "switch-kind") {
+    requestSwitch(S.target, target.getAttribute("data-value"));
+    return;
+  }
+  if (action === "confirm-switch") {
+    const next = S.pendingSwitch;
+    applySwitch(next);
+    return;
+  }
+  if (action === "cancel-switch") {
+    S.pendingSwitch = null;
+    render();
+    return;
+  }
+  if (action === "save") {
+    void saveFile();
+    return;
+  }
+  if (action === "delete") {
+    if (!S.pendingDelete) {
+      S.pendingDelete = true;
+      render();
+    } else {
+      void deleteFile();
+    }
+    return;
+  }
+  if (action === "cancel-delete") {
+    S.pendingDelete = false;
+    render();
+    return;
+  }
+  if (action === "template") {
+    insertTemplate(target.getAttribute("data-template"));
+    return;
+  }
+  if (action === "toggle-merged") {
+    S.showMerged = !S.showMerged;
+    render();
+    return;
+  }
+  if (action === "toggle-advanced") {
+    S.advancedOpen = !S.advancedOpen;
+    render();
+    return;
+  }
+  if (action === "toggle-codex" && S.settings) {
+    void updateSettings({ codexGlobalEnabled: !S.settings.codexGlobalEnabled });
+    return;
+  }
+  if (action === "preset" && S.settings) {
+    const bytes = Number(target.getAttribute("data-bytes"));
+    if (Number.isFinite(bytes) && bytes !== S.settings.maxBytes) {
+      void updateSettings({ maxBytes: bytes });
+    }
+    return;
+  }
+  if (action === "reset-defaults" && S.settings) {
+    void updateSettings({
+      maxBytes: null,
+      fallbackFilenames: null,
+      codexGlobalEnabled: null
+    });
+    return;
+  }
+  if (action === "toggle-chain") {
+    const path = target.getAttribute("data-path");
+    S.expanded = S.expanded === path ? null : path;
+    render();
+  }
+}
+
+function onInput(event) {
+  const target = event.target;
+  if (!target || target.getAttribute("data-field") !== "draft") return;
+  S.draft = target.value;
+  S.dirty = S.draft !== (currentSlot()?.content ?? "");
+  updateDirtyDom();
+}
+
+function onChange(event) {
+  const target = event.target;
+  if (!target || !S.settings || S.busy) return;
+  const field = target.getAttribute("data-field");
+  if (field === "maxBytes") {
+    const parsed = Number.parseInt(String(target.value).trim(), 10);
+    if (!Number.isFinite(parsed)) {
+      render();
+      return;
+    }
+    const value = Math.min(MAX_MAX_BYTES, Math.max(0, parsed));
+    if (value === S.settings.maxBytes) {
+      render();
+      return;
+    }
+    void updateSettings({ maxBytes: value });
+    return;
+  }
+  if (field === "fallback") {
+    const list = String(target.value)
+      .split(",")
+      .map((item) => item.trim())
+      .filter(Boolean);
+    const previous = S.settings.fallbackFilenames.join(",");
+    if (list.join(",") === previous) {
+      render();
+      return;
+    }
+    void updateSettings({ fallbackFilenames: list });
+  }
+}
+
+function applyInit(init) {
+  const previousLocale = uiLang();
+  S.init = { ...(S.init || {}), ...(init || {}) };
+  const lang = uiLang();
+  document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+  applyTheme(S.init.resolvedTheme || S.init.theme);
+  const nextCwd = typeof S.init.cwd === "string" ? S.init.cwd : "";
+  if (!S.loadStarted) {
+    S.loadStarted = true;
+    S.cwd = nextCwd;
+    void loadState();
+    return;
+  }
+  if (nextCwd !== S.cwd) {
+    S.cwd = nextCwd;
+    void refreshOverview();
+    return;
+  }
+  if (lang !== previousLocale) render();
+}
+
+function onMessage(event) {
+  if (event.source !== window.parent) return;
+  const data = event.data;
+  if (!data || typeof data !== "object") return;
+  if (data.type === "pragent:rpc-result") {
+    const pending = pendingRpc.get(data.id);
+    if (pending) {
+      pendingRpc.delete(data.id);
+      pending.resolve(data.result);
+    }
+    return;
+  }
+  if (data.type === "pragent:rpc-error") {
+    const pending = pendingRpc.get(data.id);
+    if (pending) {
+      pendingRpc.delete(data.id);
+      pending.reject(new Error(String(data.error || "RPC failed")));
+    }
+    return;
+  }
+  if (data.type === "pragent:init") {
+    applyInit(data);
+  }
+}
+
+applyTheme(
+  window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches
+    ? "dark"
+    : "light"
+);
+root.addEventListener("click", onClick);
+root.addEventListener("input", onInput);
+root.addEventListener("change", onChange);
+window.addEventListener("message", onMessage);
+window.addEventListener("resize", scheduleResize);
+if (typeof ResizeObserver !== "undefined") {
+  const observer = new ResizeObserver(() => scheduleResize());
+  observer.observe(root);
+  observer.observe(document.body);
+}
+window.addEventListener("error", (event) => {
+  try {
+    window.parent.postMessage(
+      { type: "pragent:error", message: String(event.message || "UI error") },
+      "*"
+    );
+  } catch {
+    // Ignore host channel failures.
+  }
+});
+
+render();
+scheduleResize();
+sendReady();
+
+})();
+</script>
+</body>
+</html>

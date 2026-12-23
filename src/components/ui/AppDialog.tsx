@@ -237,6 +237,7 @@ export const AppDialogHost: React.FC = () => {
   if (!active) return null;
 
   const compact = Boolean(anchor);
+  const actionsOnly = compact && !active.message;
   const cancelButton = active.kind !== "alert" && (
     <button
       ref={cancelBtnRef}
@@ -276,10 +277,12 @@ export const AppDialogHost: React.FC = () => {
         ref={dialogRef}
         role={active.kind === "prompt" ? "dialog" : "alertdialog"}
         aria-modal={pending ? true : undefined}
-        aria-labelledby="app-dialog-title"
+        aria-label={actionsOnly ? active.title : undefined}
+        aria-labelledby={actionsOnly ? undefined : "app-dialog-title"}
         aria-describedby={active.message ? "app-dialog-message" : undefined}
         onClick={(e) => e.stopPropagation()}
         data-compact={compact || undefined}
+        data-actions-only={actionsOnly || undefined}
         data-destructive={destructive || undefined}
         initial={motionEnabled ? "hidden" : false}
         animate={motionEnabled ? (pending ? "enter" : "exit") : "enter"}
@@ -296,22 +299,24 @@ export const AppDialogHost: React.FC = () => {
         }}
         className="pragent-dialog-card dsw-shadow-popover"
       >
-        <div className="pragent-dialog-header">
-          <h2 id="app-dialog-title" className="flex min-w-0 items-center gap-2 font-semibold text-tx-primary">
-            {destructive && <AlertTriangle aria-hidden="true" className="size-4 shrink-0 text-danger" />}
-            <span>{active.title}</span>
-          </h2>
-          {!compact && (
-            <button
-              type="button"
-              aria-label={t("chat.dismiss")}
-              onClick={dismiss}
-              className="pragent-dismiss"
-            >
-              <X aria-hidden="true" size={15} />
-            </button>
-          )}
-        </div>
+        {!actionsOnly && (
+          <div className="pragent-dialog-header">
+            <h2 id="app-dialog-title" className="flex min-w-0 items-center gap-2 font-semibold text-tx-primary">
+              {destructive && <AlertTriangle aria-hidden="true" className="size-4 shrink-0 text-danger" />}
+              <span>{active.title}</span>
+            </h2>
+            {!compact && (
+              <button
+                type="button"
+                aria-label={t("chat.dismiss")}
+                onClick={dismiss}
+                className="pragent-dismiss"
+              >
+                <X aria-hidden="true" size={15} />
+              </button>
+            )}
+          </div>
+        )}
 
         <div className="pragent-dialog-body">
           {active.message && (

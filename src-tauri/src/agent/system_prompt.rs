@@ -3,7 +3,7 @@ use std::path::Path;
 use chrono::Local;
 
 use crate::config::{paths::PiPaths, project_trust::ProjectTrust};
-use crate::resources::agents_md::{discover_agents_md_for_trust, load_global_system_override};
+use crate::resources::agents_md::load_global_system_override;
 use crate::resources::skills::{discover_skills_for_trust, format_skills_xml};
 use crate::session::goal::{GoalPhase, GoalState};
 use crate::tools::bash::detect_shell;
@@ -97,28 +97,6 @@ pub fn build_system_prompt_with_options(cwd: &Path, opts: SystemPromptOptions<'_
     build_system_prompt_for_trust(&paths, cwd, trust.as_ref(), opts)
 }
 
-fn push_discovered_agents_md(
-    parts: &mut Vec<String>,
-    paths: &PiPaths,
-    cwd: &Path,
-    trust: Option<&ProjectTrust>,
-) {
-    let agents_result = discover_agents_md_for_trust(paths, cwd, trust);
-    if !agents_result.files.is_empty() {
-        let mut ctx_buf = String::from("# Project Context\n");
-        for af in &agents_result.files {
-            ctx_buf.push_str(&format!("\n## {}\n{}\n", af.path, af.content));
-        }
-        if agents_result.truncated {
-            ctx_buf.push_str(&format!(
-                "\n[Note: Custom instruction discovery reached the {} byte limit ({} bytes loaded); remaining instructions were truncated or omitted.]\n",
-                agents_result.max_bytes, agents_result.total_bytes
-            ));
-        }
-        parts.push(ctx_buf);
-    }
-}
-
 pub(crate) fn build_system_prompt_for_trust(
     paths: &PiPaths,
     cwd: &Path,
@@ -145,8 +123,6 @@ pub(crate) fn build_system_prompt_for_trust(
 
     // Session-scoped prompt purge is applied last, at request time (see `agent::purge`),
     // so the host prompt here always stays the native one.
-    push_discovered_agents_md(&mut parts, paths, cwd, trust);
-
     let skills = discover_skills_for_trust(paths, cwd, trust);
     if !skills.is_empty() {
         let xml = format_skills_xml(&skills);

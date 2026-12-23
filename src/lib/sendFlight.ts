@@ -30,19 +30,18 @@
 
 import { isMotionReduced } from "./motion";
 import {
-  computeSendFlightArch,
-  computeSendFlightControlPoint,
-  computeSendFlightGeometry,
+  computeArrowLaunchOrigin,
   FlightRect,
+  sampleArrowFlight,
   SEND_FLIGHT_CROSSFADE_AT,
   SEND_FLIGHT_CROSSFADE_MS,
   SEND_FLIGHT_DURATION_MS,
   SEND_FLIGHT_FADE_IN_MS,
-  sendFlightCurvePoint,
 } from "./sendFlightGeometry";
 
 interface FlightSourceSnapshot {
   rect: FlightRect;
+  composerRect: FlightRect;
   capturedAt: number;
 }
 
@@ -51,6 +50,9 @@ interface FlightRibbon {
   glow: SVGPathElement;
   main: SVGPathElement;
   gradient: SVGLinearGradientElement;
+  bowstring: SVGPathElement;
+  bowGradient: SVGLinearGradientElement;
+  notch: SVGCircleElement;
 }
 
 interface ActiveFlight {
@@ -92,7 +94,7 @@ function appendSheen(ghost: HTMLDivElement, aurora: boolean): void {
       { transform: "translateX(180%) skewX(-18deg)", opacity: 0.55, offset: 0.62 },
       { transform: "translateX(360%) skewX(-18deg)", opacity: 0 },
     ],
-    { duration: 300, delay: 20, easing: "cubic-bezier(0.22, 0.61, 0.36, 1)", fill: "none" }
+    { duration: 280, delay: 36, easing: "cubic-bezier(0.22, 0.61, 0.36, 1)", fill: "none" }
   );
 }
 
@@ -153,26 +155,74 @@ function createRibbon(startX: number, startY: number, aurora: boolean): FlightRi
     defs.appendChild(mask);
     main.setAttribute("mask", `url(#${mask.id})`);
   }
+  const bowGradient = document.createElementNS(SVG_NS, "linearGradient");
+  const bowGradId = `${gradientId}-bow`;
+  bowGradient.setAttribute("id", bowGradId);
+  bowGradient.setAttribute("gradientUnits", "userSpaceOnUse");
+  bowGradient.setAttribute("x1", String(startX - 48));
+  bowGradient.setAttribute("y1", String(startY));
+  bowGradient.setAttribute("x2", String(startX + 48));
+  bowGradient.setAttribute("y2", String(startY));
+  (
+    [
+      ["0", "0"],
+      ["0.28", "0.75"],
+      ["0.5", "1"],
+      ["0.72", "0.75"],
+      ["1", "0"],
+    ] as const
+  ).forEach(([offset, opacity]) => {
+    const stop = document.createElementNS(SVG_NS, "stop");
+    stop.setAttribute("offset", offset);
+    stop.setAttribute("stop-color", "currentColor");
+    stop.setAttribute("stop-opacity", opacity);
+    bowGradient.appendChild(stop);
+  });
+  defs.appendChild(bowGradient);
+
+  const bowstring = document.createElementNS(SVG_NS, "path");
+  bowstring.setAttribute("fill", "none");
+  bowstring.setAttribute("stroke", `url(#${bowGradId})`);
+  bowstring.setAttribute("stroke-width", "1.75");
+  bowstring.setAttribute("stroke-linecap", "round");
+  bowstring.setAttribute("stroke-opacity", "0.9");
+
+  const notch = document.createElementNS(SVG_NS, "circle");
+  notch.setAttribute("cx", String(startX));
+  notch.setAttribute("cy", String(startY));
+  notch.setAttribute("r", "0");
+  notch.setAttribute("fill", "currentColor");
+  notch.setAttribute("opacity", "0");
+
   svg.appendChild(glow);
   svg.appendChild(main);
+  svg.appendChild(bowstring);
+  svg.appendChild(notch);
   document.body.appendChild(svg);
-  return { svg, glow, main, gradient };
+  return { svg, glow, main, gradient, bowstring, bowGradient, notch };
 }
 
 function updateRibbon(
   ribbon: FlightRibbon,
-  startX: number,
-  startY: number,
-  control: { x: number; y: number },
-  end: FlightRect,
+  anchorX: number,
+  anchorY: number,
+  bowHalfSpan: number,
+  bowDeflection: number,
+  notchPulse: number,
+  tipX: number,
+  tipY: number,
   head: number,
   tail: number,
-  opacity: number
+  opacity: number,
+  bowOpacity: number
 ): void {
-  const d = `M ${startX} ${startY} Q ${control.x} ${control.y} ${end.left} ${end.top}`;
-  // 起点固定，只有终点随滚动中的气泡移动。
-  ribbon.gradient.setAttribute("x2", String(end.left));
-  ribbon.gradient.setAttribute("y2", String(end.top));
+  const controlX = (anchorX + tipX) / 2;
+  const controlY = (anchorY + tipY) / 2;
+  const d = `M ${anchorX} ${anchorY} Q ${controlX} ${controlY} ${tipX} ${tipY}`;
+  ribbon.gradient.setAttribute("x1", String(anchorX));
+  ribbon.gradient.setAttribute("y1", String(anchorY));
+  ribbon.gradient.setAttribute("x2", String(tipX));
+  ribbon.gradient.setAttribute("y2", String(tipY));
   const length = Math.max(0, head - tail);
   const dash = `${length.toFixed(4)} 2`;
   const offset = (-tail).toFixed(4);
@@ -181,10 +231,25 @@ function updateRibbon(
     path.setAttribute("stroke-dasharray", dash);
     path.setAttribute("stroke-dashoffset", offset);
   }
+  const bowLeft = anchorX - bowHalfSpan;
+  const bowRight = anchorX + bowHalfSpan;
+  ribbon.bowGradient.setAttribute("x1", String(bowLeft));
+  ribbon.bowGradient.setAttribute("y1", String(anchorY));
+  ribbon.bowGradient.setAttribute("x2", String(bowRight));
+  ribbon.bowGradient.setAttribute("y2", String(anchorY));
+  ribbon.bowstring.setAttribute(
+    "d",
+    `M ${bowLeft} ${anchorY} Q ${anchorX} ${anchorY + bowDeflection} ${bowRight} ${anchorY}`
+  );
+  ribbon.bowstring.setAttribute("stroke-opacity", bowOpacity.toFixed(3));
+  ribbon.notch.setAttribute("cx", String(anchorX));
+  ribbon.notch.setAttribute("cy", String(anchorY + bowDeflection));
+  ribbon.notch.setAttribute("r", (notchPulse * 3.2).toFixed(2));
+  ribbon.notch.setAttribute("opacity", (notchPulse * 0.72).toFixed(3));
   ribbon.svg.style.opacity = opacity.toFixed(3);
 }
 
-function spawnLandingEffects(rect: FlightRect, targetEl: HTMLElement): void {
+function spawnLandingEffects(rect: FlightRect): void {
   if (isMotionReduced()) return;
   const ring = document.createElement("div");
   ring.setAttribute("aria-hidden", "true");
@@ -193,22 +258,18 @@ function spawnLandingEffects(rect: FlightRect, targetEl: HTMLElement): void {
   document.body.appendChild(ring);
   const ringAnimation = ring.animate(
     [
-      { opacity: 0, transform: "scale(0.985)" },
-      { opacity: 0.55, transform: "scale(1.004)", offset: 0.24 },
-      { opacity: 0, transform: "scale(1.028)" },
+      { opacity: 0, transform: "scale(0.992)" },
+      { opacity: 0.52, transform: "scale(1.004)", offset: 0.18 },
+      { opacity: 0, transform: "scale(1.022)" },
     ],
-    { duration: LANDING_RING_MS, easing: "cubic-bezier(0.22, 0.61, 0.36, 1)" }
+    { duration: Math.min(280, LANDING_RING_MS), easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
   );
-  const settle = targetEl.animate(
-    [{ transform: "scale(1.012)" }, { transform: "scale(1)" }],
-    { duration: Math.min(260, LANDING_RING_MS), easing: "cubic-bezier(0.22, 0.61, 0.36, 1)" }
-  );
+  // The damped arrow spring already cushions into place; keep the target bubble flat on hand-off.
   const removeRing = () => {
     window.clearTimeout(timer);
     ringAnimation.onfinish = null;
     ringAnimation.oncancel = null;
     ringAnimation.cancel();
-    settle.cancel();
     ring.remove();
     if (cancelLanding === removeRing) cancelLanding = undefined;
   };
@@ -250,21 +311,23 @@ export function captureSendFlightSource(text: string): void {
   cancelSendFlight();
   if (typeof document === "undefined" || document.hidden || isMotionReduced() || !text.trim()) return;
 
-  // Prefer the text area: the composer chrome (toolbar, attachments) is not part of the
-  // message, so lifting it would put the card somewhere the user never typed.
+  // Prefer the text area for validity checks while recording the composer box top rim
+  // so the arrow launches straight up from directly beneath the destination bubble.
   const input =
     document.querySelector<HTMLElement>("[data-composer-input]") ??
     document.querySelector<HTMLElement>('[data-composer-box="true"]');
-  if (!input) {
+  const composerBox = document.querySelector<HTMLElement>('[data-composer-box="true"]') ?? input;
+  if (!input || !composerBox) {
     pendingFlight = null;
     return;
   }
   const rect = input.getBoundingClientRect();
-  if (rect.width <= 0 || rect.height <= 0) {
+  const composerRect = composerBox.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0 || composerRect.width <= 0 || composerRect.height <= 0) {
     pendingFlight = null;
     return;
   }
-  pendingFlight = { rect, capturedAt: performance.now() };
+  pendingFlight = { rect, composerRect, capturedAt: performance.now() };
   flightLockUntil = performance.now() + SEND_FLIGHT_DURATION_MS + 80;
 }
 
@@ -327,13 +390,9 @@ export function launchSendFlight(targetEl: HTMLElement | null): (() => void) | v
         return;
       }
 
-      const computed = getComputedStyle(targetEl);
-      const padLeft = Number.parseFloat(computed.paddingLeft) || 0;
-      const padTop = Number.parseFloat(computed.paddingTop) || 0;
-      const geometry = computeSendFlightGeometry(
-        source.rect,
+      const origin = computeArrowLaunchOrigin(
+        source.composerRect,
         target,
-        { left: padLeft, top: padTop },
         { width: window.innerWidth, height: window.innerHeight }
       );
 
@@ -344,8 +403,8 @@ export function launchSendFlight(targetEl: HTMLElement | null): (() => void) | v
       ghost.setAttribute("data-send-flight-ghost", "true");
       ghost.classList.remove("dsh-bubble-enter-grow");
       ghost.style.position = "fixed";
-      ghost.style.left = `${geometry.startLeft}px`;
-      ghost.style.top = `${geometry.startTop}px`;
+      ghost.style.left = `${origin.startLeft}px`;
+      ghost.style.top = `${origin.startTop}px`;
       ghost.style.width = `${target.width}px`;
       ghost.style.height = `${target.height}px`;
       ghost.style.maxWidth = "none";
@@ -353,7 +412,7 @@ export function launchSendFlight(targetEl: HTMLElement | null): (() => void) | v
       ghost.style.margin = "0";
       ghost.style.flexShrink = "0";
       ghost.style.overflow = "hidden";
-      ghost.style.transformOrigin = "top left";
+      ghost.style.transformOrigin = "center center";
       ghost.style.pointerEvents = "none";
       ghost.style.zIndex = "45";
       ghost.style.opacity = "0";
@@ -365,13 +424,12 @@ export function launchSendFlight(targetEl: HTMLElement | null): (() => void) | v
       document.body.appendChild(ghost);
       flight.ghost = ghost;
 
-      const ribbon = createRibbon(geometry.startLeft, geometry.startTop, aurora);
+      const ribbon = createRibbon(origin.anchorX, origin.anchorY, aurora);
       flight.ribbon = ribbon;
+      const bowHalfSpan = Math.min(72, Math.max(36, target.width * 0.62));
 
-      // Drive the card and guide ribbon from rAF instead of one WAAPI keyframe run: the
-      // transcript can still grow (the reply starts streaming) or scroll while the card is
-      // airborne, and the curved landing must follow the bubble wherever it ends up. The
-      // card's text never reflows because only its transform changes.
+      // Drive the arrow card, vertical guide trail, and composer bowstring from rAF so
+      // the overshoot rebound still tracks the live bubble position if the transcript scrolls.
       const startedAt = performance.now();
       const easeOutCubic = (t: number) => 1 - Math.pow(1 - t, 3);
       const easeInOutCubic = (t: number) =>
@@ -380,7 +438,6 @@ export function launchSendFlight(targetEl: HTMLElement | null): (() => void) | v
         const t = Math.min(1, Math.max(0, (value - edge0) / (edge1 - edge0)));
         return t * t * (3 - 2 * t);
       };
-      const arch = computeSendFlightArch(geometry.dx, geometry.dy);
       const frame = (now: number) => {
         if (activeFlight !== flight || !flight.ghost) return;
         // The entry can be replaced by its persisted version mid-flight; stop instead of
@@ -390,43 +447,44 @@ export function launchSendFlight(targetEl: HTMLElement | null): (() => void) | v
           return;
         }
         const raw = Math.min(1, (now - startedAt) / SEND_FLIGHT_DURATION_MS);
-        const eased = easeOutCubic(raw);
         const live = targetEl.getBoundingClientRect();
-        const control = computeSendFlightControlPoint(
-          geometry.startLeft,
-          geometry.startTop,
-          live.left,
-          live.top,
-          arch
-        );
-        const point = sendFlightCurvePoint(
-          geometry.startLeft,
-          geometry.startTop,
-          control,
-          live.left,
-          live.top,
-          eased
-        );
-        ghost.style.transform = `translate3d(${point.x - geometry.startLeft}px, ${point.y - geometry.startTop}px, 0)`;
+        const distanceY = origin.startTop - live.top;
+        const sample = sampleArrowFlight(raw, distanceY);
+        const curX = live.left + (origin.startLeft - live.left) * (1 - sample.progress);
+        const curY = live.top + sample.offsetY;
+        ghost.style.transform = `translate3d(${curX - origin.startLeft}px, ${curY - origin.startTop}px, 0)`;
         ghost.style.opacity = String(
           Math.min(1, (now - startedAt) / Math.max(1, SEND_FLIGHT_FADE_IN_MS))
         );
 
-        const drawHead = easeOutCubic(Math.min(1, raw / 0.42));
-        const head = Math.max(drawHead, Math.min(1, eased + 0.04));
+        const head = easeOutCubic(Math.min(1, Math.max(0, (raw - 0.10) / 0.28)));
         const tail = Math.min(
           head,
-          easeInOutCubic(Math.min(1, Math.max(0, (raw - 0.16) / 0.72)))
+          easeInOutCubic(Math.min(1, Math.max(0, (raw - 0.22) / 0.54)))
         );
-        const ribbonOpacity = 1 - smoothstep(0.82, 1, raw);
-        updateRibbon(ribbon, geometry.startLeft, geometry.startTop, control, live, head, tail, ribbonOpacity);
+        const ribbonOpacity = raw < 0.11 ? 0.72 : 1 - smoothstep(0.68, 0.94, raw);
+        const bowOpacity = raw < 0.11 ? 0.92 : (1 - smoothstep(0.32, 0.66, raw)) * 0.92;
+        updateRibbon(
+          ribbon,
+          origin.anchorX,
+          origin.anchorY,
+          bowHalfSpan,
+          sample.bowDeflection,
+          sample.notchPulse,
+          curX + live.width / 2,
+          curY + live.height,
+          head,
+          tail,
+          ribbonOpacity,
+          bowOpacity
+        );
 
         if (raw < 1) {
           flight.frame = window.requestAnimationFrame(frame);
           return;
         }
         finishFlight(flight);
-        spawnLandingEffects(live, targetEl);
+        spawnLandingEffects(live);
       };
       flight.frame = window.requestAnimationFrame(frame);
 

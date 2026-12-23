@@ -6,7 +6,35 @@ use serde::{Deserialize, Serialize};
 use crate::config::paths::PiPaths;
 use crate::config::project_trust::{contained_path, ProjectTrust};
 use crate::config::settings::{load_settings, DEFAULT_PROJECT_DOC_MAX_BYTES};
+use crate::config::write_file_atomic;
+use crate::error::{AppError, AppResult};
 use crate::tools::truncate_utf8_prefix;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalInstructionSlot {
+    pub target: String,   // "pragent" | "codex"
+    pub kind: String,     // "base" | "override"
+    pub filename: String, // "AGENTS.md" | "AGENTS.override.md"
+    pub path: String,
+    pub exists: bool,
+    pub bytes: usize,
+    pub is_active: bool,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstructionsOverview {
+    pub pragent_dir: String,
+    pub codex_home_dir: String,
+    pub codex_global_enabled: bool,
+    pub max_bytes: usize,
+    pub fallback_filenames: Vec<String>,
+    pub global_slots: Vec<GlobalInstructionSlot>,
+    pub discovery: AgentsMdDiscoveryResult,
+    pub project_directories: Vec<String>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -81,6 +109,155 @@ pub fn discover_agents_md_detailed(cwd: &Path) -> AgentsMdDiscoveryResult {
     let paths = PiPaths::resolve();
     let trust = ProjectTrust::inspect(&paths, cwd).ok();
     discover_agents_md_for_trust(&paths, cwd, trust.as_ref())
+}
+
+/// Builds the plugin-facing instruction overview for an explicit set of discovery options.
+pub fn collect_instructions_overview_with_paths(
+    paths: &PiPaths,
+    cwd: Option<&Path>,
+    max_bytes: usize,
+    fallback_filenames: Vec<String>,
+    codex_global_enabled: bool,
+) -> AppResult<InstructionsOverview> {
+    let clean_cwd = cwd.filter(|dir| dir.is_dir());
+    let opts = AgentsMdDiscoveryOptions {
+        global_dir: paths.agent_dir.clone(),
+        codex_home_dir: codex_global_enabled.then(|| paths.codex_home_dir()),
+        max_bytes,
+        fallback_filenames: normalize_fallback_filenames(&fallback_filenames),
+    };
+    let trust = clean_cwd.and_then(|dir| ProjectTrust::inspect(paths, dir).ok());
+    let (discovery, project_directories) = match clean_cwd {
+        Some(dir) => (
+            discover_agents_md_with_options(
+                dir,
+                &opts,
+                trust.as_ref().and_then(ProjectTrust::trusted_root),
+            ),
+            collect_project_directories(dir)
+                .into_iter()
+                .map(|path| path.to_string_lossy().to_string())
+                .collect(),
+        ),
+        None => (
+            discover_agents_md_with_options(&paths.agent_dir, &opts, None),
+            Vec::new(),
+        ),
+    };
+
+    let active_paths: HashSet<PathBuf> = discovery
+        .files
+        .iter()
+        .map(|file| canonical_key(Path::new(&file.path)))
+        .collect();
+
+    let mut global_slots = Vec::with_capacity(4);
+    for (target, kind) in [
+        ("pragent", "base"),
+        ("pragent", "override"),
+        ("codex", "base"),
+        ("codex", "override"),
+    ] {
+        let (path, filename) = resolve_global_slot_path(paths, target, kind)?;
+        let (exists, content) = if path.is_file() {
+            match std::fs::read_to_string(&path) {
+                Ok(text) => (true, text),
+                Err(_) => (true, String::new()),
+            }
+        } else {
+            (false, String::new())
+        };
+        let bytes = content.trim_end().len();
+        global_slots.push(GlobalInstructionSlot {
+            target: target.to_string(),
+            kind: kind.to_string(),
+            filename: filename.to_string(),
+            path: path.to_string_lossy().to_string(),
+            exists,
+            bytes,
+            is_active: active_paths.contains(&canonical_key(&path)),
+            content,
+        });
+    }
+
+    Ok(InstructionsOverview {
+        pragent_dir: paths.agent_dir.to_string_lossy().to_string(),
+        codex_home_dir: paths.codex_home_dir().to_string_lossy().to_string(),
+        codex_global_enabled,
+        max_bytes: opts.max_bytes,
+        fallback_filenames: opts.fallback_filenames,
+        global_slots,
+        discovery,
+        project_directories,
+    })
+}
+
+pub fn normalize_fallback_filenames(list: &[String]) -> Vec<String> {
+    const MAX_FALLBACK_FILES: usize = 32;
+    const MAX_FILENAME_CHARS: usize = 120;
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for item in list {
+        let trimmed = item.trim();
+        if trimmed.is_empty()
+            || trimmed == "AGENTS.md"
+            || trimmed == "AGENTS.override.md"
+            || trimmed == "."
+            || trimmed == ".."
+            || trimmed.contains(['/', '\\'])
+            || trimmed.chars().count() > MAX_FILENAME_CHARS
+        {
+            continue;
+        }
+        if seen.insert(trimmed.to_string()) {
+            out.push(trimmed.to_string());
+            if out.len() >= MAX_FALLBACK_FILES {
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn resolve_global_slot_path(
+    paths: &PiPaths,
+    target: &str,
+    kind: &str,
+) -> AppResult<(PathBuf, &'static str)> {
+    match (target, kind) {
+        ("pragent", "base") => Ok((paths.global_agents_md_path(), "AGENTS.md")),
+        ("pragent", "override") => {
+            Ok((paths.global_agents_override_md_path(), "AGENTS.override.md"))
+        }
+        ("codex", "base") => Ok((paths.codex_agents_md_path(), "AGENTS.md")),
+        ("codex", "override") => Ok((paths.codex_agents_override_md_path(), "AGENTS.override.md")),
+        _ => Err(AppError::InvalidArg(format!(
+            "Invalid global instruction slot: target={target}, kind={kind}"
+        ))),
+    }
+}
+
+fn canonical_key(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+pub fn save_global_instruction_file(
+    paths: &PiPaths,
+    target: &str,
+    kind: &str,
+    content: &str,
+) -> AppResult<String> {
+    let (path, _) = resolve_global_slot_path(paths, target.trim(), kind.trim())?;
+    write_file_atomic(&path, content.as_bytes())?;
+    Ok(path.to_string_lossy().to_string())
+}
+
+pub fn delete_global_instruction_file(paths: &PiPaths, target: &str, kind: &str) -> AppResult<()> {
+    let (path, _) = resolve_global_slot_path(paths, target.trim(), kind.trim())?;
+    if path.is_file() {
+        std::fs::remove_file(&path)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn discover_agents_md_for_trust(
@@ -431,6 +608,25 @@ mod tests {
         assert!(res.files[2].is_override);
         assert_eq!(res.files[2].content, "Sub override guidance");
         assert!(!res.truncated);
+    }
+
+    #[test]
+    fn fallback_filename_normalization_limits_entries_and_length() {
+        let mut items = vec![
+            "AGENTS.md".to_string(),
+            "../escape".to_string(),
+            "CLAUDE.md".to_string(),
+            "a".repeat(121),
+        ];
+        for index in 0..40 {
+            items.push(format!("FALLBACK_{index}.md"));
+        }
+        let out = normalize_fallback_filenames(&items);
+        assert_eq!(out.len(), 32);
+        assert_eq!(out[0], "CLAUDE.md");
+        assert!(out
+            .iter()
+            .all(|name| name != "AGENTS.md" && name.chars().count() <= 120));
     }
 
     #[test]

@@ -120,7 +120,7 @@ test("diagnosticsAfterEdit defaults off and saves from Agent settings", async ({
   const openSettingsButton = page.locator("aside").first().getByRole("button", { name: /^软件设置/ });
   await openSettingsButton.click();
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
-  await settings.getByRole("button", { name: "Agent", exact: true }).click();
+  await settings.getByRole("button", { name: "智能体", exact: true }).click();
   await settings.getByRole("button", { name: /^编程工具/ }).click();
   const toggle = settings.getByRole("switch", { name: "编辑后自动诊断", exact: true });
   await expect(toggle).not.toBeChecked();
@@ -133,7 +133,7 @@ test("diagnosticsAfterEdit defaults off and saves from Agent settings", async ({
   await expect(settings).toHaveCount(0);
   await openSettingsButton.click();
   const reopened = page.getByRole("dialog", { name: "设置", exact: true });
-  await reopened.getByRole("button", { name: "Agent", exact: true }).click();
+  await reopened.getByRole("button", { name: "智能体", exact: true }).click();
   await reopened.getByRole("button", { name: /^编程工具/ }).click();
   await expect(reopened.getByRole("switch", { name: "编辑后自动诊断", exact: true })).toBeChecked();
 });
@@ -143,7 +143,7 @@ test("codeStructure and codeStructureIndex default off, honor dependency and per
   const openSettingsButton = page.locator("aside").first().getByRole("button", { name: /^软件设置/ });
   await openSettingsButton.click();
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
-  await settings.getByRole("button", { name: "Agent", exact: true }).click();
+  await settings.getByRole("button", { name: "智能体", exact: true }).click();
   await settings.getByRole("button", { name: /^编程工具/ }).click();
 
   const structure = settings.getByRole("switch", { name: "代码结构工具", exact: true });
@@ -165,7 +165,7 @@ test("codeStructure and codeStructureIndex default off, honor dependency and per
   await expect(settings).toHaveCount(0);
   await openSettingsButton.click();
   const reopened = page.getByRole("dialog", { name: "设置", exact: true });
-  await reopened.getByRole("button", { name: "Agent", exact: true }).click();
+  await reopened.getByRole("button", { name: "智能体", exact: true }).click();
   await reopened.getByRole("button", { name: /^编程工具/ }).click();
   const reopenedStructure = reopened.getByRole("switch", { name: "代码结构工具", exact: true });
   const reopenedIndex = reopened.getByRole("switch", { name: "代码结构声明索引", exact: true });
@@ -183,13 +183,13 @@ test("codeRefactor defaults off, is independent of codeStructure and persists", 
   const openSettingsButton = page.locator("aside").first().getByRole("button", { name: /^软件设置/ });
   await openSettingsButton.click();
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
-  await settings.getByRole("button", { name: "Agent", exact: true }).click();
+  await settings.getByRole("button", { name: "智能体", exact: true }).click();
 
   const search = settings.getByPlaceholder(/搜索设置/);
   await search.fill("code_refactor");
-  await expect(settings.getByRole("button", { name: "Agent", exact: true })).toBeVisible();
+  await expect(settings.getByRole("button", { name: "智能体", exact: true })).toBeVisible();
   await search.fill("重构");
-  await expect(settings.getByRole("button", { name: "Agent", exact: true })).toBeVisible();
+  await expect(settings.getByRole("button", { name: "智能体", exact: true })).toBeVisible();
   await expect(settings.getByRole("button", { name: /^编程工具/ })).toHaveAttribute("aria-expanded", "true");
   await search.fill("");
 
@@ -212,7 +212,7 @@ test("codeRefactor defaults off, is independent of codeStructure and persists", 
   await expect(settings).toHaveCount(0);
   await openSettingsButton.click();
   const reopened = page.getByRole("dialog", { name: "设置", exact: true });
-  await reopened.getByRole("button", { name: "Agent", exact: true }).click();
+  await reopened.getByRole("button", { name: "智能体", exact: true }).click();
   await reopened.getByRole("button", { name: /^编程工具/ }).click();
   const reopenedStructure = reopened.getByRole("switch", { name: "代码结构工具", exact: true });
   const reopenedRefactor = reopened.getByRole("switch", { name: "代码重构工具", exact: true });

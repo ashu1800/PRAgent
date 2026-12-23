@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { lazy, Suspense, useEffect, useLayoutEffect, useState } from "react";
 import { DEFAULT_HOTKEYS, type HotkeyAction, useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useSessionLive, useSessionStore } from "@/stores/useSessionStore";
@@ -10,7 +10,6 @@ import { TitleBar } from "./TitleBar";
 import { LeftSidebar } from "./LeftSidebar";
 import { MainViewHost } from "./MainViewHost";
 import { useCanvasScene } from "./useCanvasScene";
-import { useCanvasOutline } from "./useCanvasOutline";
 import { ChatSurface } from "@/components/chat/ChatSurface";
 import { useBackgroundJobCallbacks } from "@/hooks/useBackgroundJobCallbacks";
 import { useFullscreenHotkey } from "@/hooks/useFullscreenHotkey";
@@ -44,9 +43,6 @@ function matchesHotkey(e: KeyboardEvent, combo: string): boolean {
 
 export const AppShell: React.FC = () => {
   const [remoteWorkspace, setRemoteWorkspace] = useState<"ssh" | "wsl">();
-  const canvasRef = useRef<HTMLDivElement>(null);
-  const outlineRef = useRef<SVGPathElement>(null);
-  useCanvasOutline(canvasRef, outlineRef);
   // Detached background jobs call the model back from here, regardless of which
   // conversation is on screen (the run updates its own session and unread badge).
   useBackgroundJobCallbacks();
@@ -300,11 +296,7 @@ export const AppShell: React.FC = () => {
   const { view: activeMainView, home: isHeroPhase } = useCanvasScene(requestedView, isEmptySession);
 
   return (
-    <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-sidebar text-tx-primary">
-      <svg aria-hidden="true" className="pragent-canvas-outline pointer-events-none absolute inset-0 h-full w-full">
-        <path ref={outlineRef} strokeWidth={1} />
-      </svg>
-      {/* Frameless Custom Titlebar (40px) */}
+    <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-canvas text-tx-primary">
       <TitleBar />
       {sessionSettingsOpen && <Suspense fallback={null}><SessionSettingsDialog /></Suspense>}
       {remoteWorkspace && (
@@ -318,7 +310,7 @@ export const AppShell: React.FC = () => {
       )}
 
       {/* Main Body */}
-      <div className="relative flex flex-1 min-h-0 overflow-hidden">
+      <div className="relative flex flex-1 min-h-0">
         {/* Desktop Left Sidebar */}
         <div className="pragent-desktop-sidebar relative z-10 hidden md:flex shrink-0">
           <LeftSidebar onOpenRemoteWorkspace={setRemoteWorkspace} />
@@ -341,21 +333,18 @@ export const AppShell: React.FC = () => {
           </div>
         )}
 
-        {/* Center Canvas: inset card floating on the app backdrop (gutter + rounded corners + hairline border) */}
-        <div className="relative flex flex-1 min-w-0 flex-col p-2 pt-0">
-          <div ref={canvasRef} className="pragent-main-canvas relative flex flex-1 min-h-0 min-w-0 flex-col overflow-hidden rounded-[var(--ui-radius-canvas)] border border-transparent">
-            {/* 保留实际尺寸，避免隐藏时滚动锚点和输入框被重新测量为零。 */}
-            <div
-              id="main-view-chat"
-              role="tabpanel"
-              aria-labelledby="main-tab-chat"
-              inert={activeMainView !== "chat"}
-              className={`absolute inset-0 flex min-h-0 min-w-0 ${activeMainView === "chat" ? "" : "invisible"}`}
-            >
-              <ChatSurface isHeroPhase={isHeroPhase} />
-            </div>
-            <MainViewHost activeView={activeMainView} />
+        <div className="pragent-main-canvas relative flex flex-1 min-h-0 min-w-0 flex-col overflow-hidden border-t border-bd-strong">
+          {/* 保留实际尺寸，避免隐藏时滚动锚点和输入框被重新测量为零。 */}
+          <div
+            id="main-view-chat"
+            role="tabpanel"
+            aria-labelledby="main-tab-chat"
+            inert={activeMainView !== "chat"}
+            className={`absolute inset-0 flex min-h-0 min-w-0 ${activeMainView === "chat" ? "" : "invisible"}`}
+          >
+            <ChatSurface isHeroPhase={isHeroPhase} />
           </div>
+          <MainViewHost activeView={activeMainView} />
         </div>
       </div>
     </div>

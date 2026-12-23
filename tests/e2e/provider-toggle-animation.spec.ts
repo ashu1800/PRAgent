@@ -40,7 +40,7 @@ test("provider cards animate to their new positions when toggling enabled", asyn
   await page.goto("/?scenario=session&theme=light&multiProviders");
   await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
-  await settings.getByRole("button", { name: "模型", exact: true }).click();
+  await settings.getByRole("button", { name: "模型管理", exact: true }).click();
 
   const cards = settings.locator("[data-provider-card]");
   await expect(cards).toHaveCount(3);

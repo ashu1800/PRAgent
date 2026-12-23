@@ -1947,7 +1947,8 @@ async fn e2e_project_trust_checks_rpc_prompt_expansion_and_model_context() {
     assert_eq!(requests.len(), 3);
     assert!(!requests[0].to_string().contains("PROJECT_GUIDANCE_MARKER"));
     assert!(requests[0].to_string().contains("/review step-0"));
-    assert!(requests[1].to_string().contains("PROJECT_GUIDANCE_MARKER"));
+    // AGENTS.md injection is owned by the built-in instructions plugin, which starts disabled.
+    assert!(!requests[1].to_string().contains("PROJECT_GUIDANCE_MARKER"));
     assert!(requests[1]
         .to_string()
         .contains("PROJECT_TEMPLATE_MARKER step-1"));

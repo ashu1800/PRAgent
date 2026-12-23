@@ -52,6 +52,7 @@ import {
 import { isSupersededSessionPath } from "@/lib/revisionHistory";
 import { shouldShowSidebarSessionFold, splitSidebarSessions } from "@/lib/sidebarSessions";
 import { useI18n, fileManagerLabelKey, type I18nKey } from "@/lib/i18n";
+import { FileManagerIcon, IdeIcon } from "@/components/ui/AppIcons";
 import { appAlert, appConfirm, appPrompt } from "@/components/ui/AppDialog";
 import { appToast } from "@/lib/toast";
 import { BrandLogo } from "@/components/ui/BrandLogo";
@@ -79,8 +80,17 @@ interface RowMenu {
   style: AnchoredMenuStyle;
 }
 
-const rowMenuWidth = 188;
+const rowMenuMaxWidth = 188;
 const rowMenuClass = "pragent-nav-menu pragent-animate-popover fixed z-50 overflow-y-auto text-tx-secondary dsw-shadow-popover";
+
+function rowMenuStyle(menu: RowMenu): React.CSSProperties {
+  return {
+    ...menu.style,
+    left: "auto",
+    right: Math.max(8, window.innerWidth - menu.trigger.getBoundingClientRect().right),
+    maxWidth: `min(${rowMenuMaxWidth}px, calc(100vw - 16px))`,
+  };
+}
 
 function WorkspaceStatusBadges({ sessions }: { sessions: SessionSummary[] }) {
   const { t } = useI18n();
@@ -286,7 +296,6 @@ interface SessionRowProps {
   onCloseMenu: () => void;
   onTogglePin: (sessionId: string, nextPinned: boolean) => void;
   onRename: (sessionId: string, sessionPath: string, name: string) => void;
-  onOpenInIde: (cwd: string, ideId: string) => void;
   onArchive: (sessionId: string, trigger: HTMLButtonElement) => void;
 }
 
@@ -309,110 +318,11 @@ const SessionRow: React.FC<SessionRowProps> = memo(
     onCloseMenu,
     onTogglePin,
     onRename,
-    onOpenInIde,
     onArchive,
   }) => {
     const { t } = useI18n();
     const isPresent = useIsPresent();
     const menuOpen = Boolean(menu);
-    const appMenuButtonRef = useRef<HTMLButtonElement>(null);
-    const appSubmenuRef = useRef<HTMLDivElement>(null);
-    const submenuCloseTimerRef = useRef<number | null>(null);
-    const [appSubmenuOpen, setAppSubmenuOpen] = useState(false);
-    const focusSubmenu = useRef(false);
-    const [installedIdes, setInstalledIdes] = useState<InstalledIde[] | null>(null);
-    const [idesLoading, setIdesLoading] = useState(false);
-    const [idesError, setIdesError] = useState(false);
-
-    useEffect(() => {
-      if (!menuOpen) {
-        setAppSubmenuOpen(false);
-        focusSubmenu.current = false;
-        return;
-      }
-      let cancelled = false;
-      setInstalledIdes(null);
-      setIdesLoading(true);
-      setIdesError(false);
-      api
-        .workspaceDetectIdes()
-        .then((ides) => {
-          if (!cancelled) setInstalledIdes(ides);
-        })
-        .catch(() => {
-          if (!cancelled) setIdesError(true);
-        })
-        .finally(() => {
-          if (!cancelled) setIdesLoading(false);
-        });
-      return () => {
-        cancelled = true;
-      };
-    }, [menuOpen]);
-
-    useEffect(() => {
-      return () => {
-        if (submenuCloseTimerRef.current !== null) {
-          window.clearTimeout(submenuCloseTimerRef.current);
-        }
-      };
-    }, []);
-
-    const clearSubmenuCloseTimer = () => {
-      if (submenuCloseTimerRef.current !== null) {
-        window.clearTimeout(submenuCloseTimerRef.current);
-        submenuCloseTimerRef.current = null;
-      }
-    };
-
-    const openAppSubmenu = (keyboard: boolean) => {
-      clearSubmenuCloseTimer();
-      focusSubmenu.current = keyboard;
-      setAppSubmenuOpen(true);
-      if (keyboard) appSubmenuRef.current?.querySelector("button")?.focus();
-    };
-
-    // 按主菜单的布局边界定位，避免快速按键时把入场动画的缩放、位移算进间距。
-    useLayoutEffect(() => {
-      const panel = appSubmenuRef.current;
-      if (!panel) return;
-      const trigger = appMenuButtonRef.current!;
-      const parent = trigger.parentElement!;
-      const anchor = new DOMRect(parent.offsetLeft, parent.offsetTop, parent.offsetWidth, parent.offsetHeight);
-      const width = panel.offsetWidth;
-      const right = anchor.right + 4;
-      const left = anchor.left - width - 4;
-      if (right + width > window.innerWidth - 8 && left < 8) {
-        const pos = computeAnchoredMenuStyle(anchor, {
-          menuWidth: width, estimatedHeight: panel.scrollHeight, minHeight: 0,
-        });
-        panel.style.left = `${pos.left}px`;
-        panel.style.maxHeight = `${pos.maxHeight}px`;
-        panel.style.top = pos.top == null ? "auto" : `${pos.top}px`;
-        panel.style.bottom = pos.bottom == null ? "auto" : `${pos.bottom}px`;
-      } else {
-        panel.style.left = `${right + width <= window.innerWidth - 8 ? right : left}px`;
-        const itemTop = anchor.top + trigger.offsetTop - parent.scrollTop - parseFloat(getComputedStyle(parent).paddingTop);
-        panel.style.top = `${Math.max(8, Math.min(itemTop, window.innerHeight - panel.offsetHeight - 8))}px`;
-      }
-      if (focusSubmenu.current && document.activeElement === trigger) panel.querySelector("button")?.focus();
-    }, [appSubmenuOpen, idesLoading, installedIdes]);
-
-    const closeAppSubmenu = (event: React.KeyboardEvent) => {
-      event.preventDefault();
-      event.stopPropagation();
-      clearSubmenuCloseTimer();
-      setAppSubmenuOpen(false);
-      appMenuButtonRef.current?.focus();
-    };
-
-    const scheduleCloseAppSubmenu = () => {
-      clearSubmenuCloseTimer();
-      submenuCloseTimerRef.current = window.setTimeout(() => {
-        if (!appSubmenuRef.current?.matches(":focus-within")) setAppSubmenuOpen(false);
-        submenuCloseTimerRef.current = null;
-      }, 140);
-    };
 
     const isRunningBadge = useSessionStore((s) => Boolean(s.activeRunSessionIds[sessionId]));
     const run = useSessionStore((s) => s.runStates[sessionId]);
@@ -494,114 +404,39 @@ const SessionRow: React.FC<SessionRowProps> = memo(
         </Tooltip>
 
         {menu && isPresent && createPortal(
-          <>
-            <div
-              data-sidebar-menu="true"
-              role="menu"
-              aria-label={t("sidebar.moreActions")}
-              style={{ ...menu.style, width: rowMenuWidth }}
-              className={rowMenuClass}
-              onKeyDown={(e) => {
-                if (appSubmenuOpen && (e.key === "Escape" || e.key === "ArrowLeft")) {
-                  closeAppSubmenu(e);
-                  return;
-                }
-                handleMenuKeyDown(e, menu.trigger, onCloseMenu);
+          <div
+            data-sidebar-menu="true"
+            role="menu"
+            aria-label={t("sidebar.moreActions")}
+            style={rowMenuStyle(menu)}
+            className={rowMenuClass}
+            onKeyDown={(e) => handleMenuKeyDown(e, menu.trigger, onCloseMenu)}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              role="menuitem"
+              autoFocus
+              onClick={() => {
+                menu.trigger.focus({ preventScroll: true });
+                onTogglePin(sessionId, !isPinned);
               }}
-              onClick={(e) => e.stopPropagation()}
             >
-              <button
-                type="button"
-                role="menuitem"
-                autoFocus
-                onClick={() => {
-                  menu.trigger.focus({ preventScroll: true });
-                  onTogglePin(sessionId, !isPinned);
-                }}
-              >
-                {isPinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
-                <span>{isPinned ? t("sidebar.unpinSession") : t("sidebar.pinSession")}</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  menu.trigger.focus({ preventScroll: true });
-                  onRename(sessionId, sessionPath, name);
-                }}
-              >
-                <Pencil className="w-3.5 h-3.5" />
-                <span>{t("sidebar.renameSession")}</span>
-              </button>
-              <button
-                ref={appMenuButtonRef}
-                type="button"
-                role="menuitem"
-                aria-haspopup="menu"
-                aria-expanded={appSubmenuOpen}
-                onMouseEnter={() => openAppSubmenu(false)}
-                onMouseLeave={scheduleCloseAppSubmenu}
-                onClick={(e) => openAppSubmenu(e.detail === 0)}
-                onKeyDown={(e) => {
-                  if (e.key === "ArrowRight") {
-                    e.preventDefault();
-                    openAppSubmenu(true);
-                  }
-                }}
-              >
-                <Code2 className="w-3.5 h-3.5" />
-                <span className="flex-1">{t("sidebar.openInApp")}</span>
-                <ChevronRight className="w-3.5 h-3.5 shrink-0" />
-              </button>
-            </div>
-            {appSubmenuOpen && (
-              <div
-                ref={appSubmenuRef}
-                data-sidebar-menu="true"
-                role="menu"
-                aria-label={t("sidebar.openInApp")}
-                style={{ width: rowMenuWidth, maxHeight: "calc(100dvh - 16px)" }}
-                className={rowMenuClass}
-                onClick={(e) => e.stopPropagation()}
-                onMouseEnter={clearSubmenuCloseTimer}
-                onMouseLeave={scheduleCloseAppSubmenu}
-                onKeyDown={(e) => {
-                  if (e.key === "ArrowLeft" || e.key === "Escape") closeAppSubmenu(e);
-                  else handleMenuKeyDown(e, menu.trigger, onCloseMenu);
-                }}
-              >
-                {idesLoading && (
-                  <div className="flex items-center gap-2 px-2.5 py-1.5 text-tx-tertiary">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>{t("sidebar.openInAppLoading")}</span>
-                  </div>
-                )}
-                {!idesLoading && (idesError || installedIdes?.length === 0) && (
-                  <div className="px-2.5 py-1.5 text-tx-tertiary">
-                    {idesError ? t("sidebar.openInAppError") : t("sidebar.openInAppEmpty")}
-                  </div>
-                )}
-                {!idesLoading &&
-                  !idesError &&
-                  installedIdes?.map((ide) => (
-                    <button
-                      key={ide.id}
-                      type="button"
-                      role="menuitem"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        menu.trigger.focus({ preventScroll: true });
-                        setAppSubmenuOpen(false);
-                        onOpenInIde(cwd, ide.id);
-                      }}
-                    >
-                      <Code2 className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate">{ide.name}</span>
-                    </button>
-                  ))}
-              </div>
-            )}
-          </>,
+              {isPinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
+              <span>{isPinned ? t("sidebar.unpinSession") : t("sidebar.pinSession")}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                menu.trigger.focus({ preventScroll: true });
+                onRename(sessionId, sessionPath, name);
+              }}
+            >
+              <Pencil className="w-3.5 h-3.5" />
+              <span>{t("sidebar.renameSession")}</span>
+            </button>
+          </div>,
           document.body
         )}
       </div>
@@ -755,8 +590,17 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   // Per-workspace "show all sessions" override; the preview folds everything past the newest few.
   const [expandedSessionLists, setExpandedSessionLists] = useState<Record<string, boolean>>({});
   const [rowMenu, setRowMenu] = useState<RowMenu | null>(null);
-  const menuWorkspaceKey = rowMenu?.kind === "workspace" ? rowMenu.key : null;
+  const workspaceMenu = rowMenu?.kind === "workspace" ? rowMenu : null;
+  const menuWorkspaceKey = workspaceMenu?.key ?? null;
   const closeRowMenu = useCallback(() => setRowMenu(null), []);
+  const appMenuButtonRef = useRef<HTMLButtonElement>(null);
+  const appSubmenuRef = useRef<HTMLDivElement>(null);
+  const submenuCloseTimerRef = useRef<number | null>(null);
+  const focusSubmenu = useRef(false);
+  const [appSubmenuOpen, setAppSubmenuOpen] = useState(false);
+  const [installedIdes, setInstalledIdes] = useState<InstalledIde[] | null>(null);
+  const [idesLoading, setIdesLoading] = useState(false);
+  const [idesError, setIdesError] = useState(false);
   const [dragWsKey, setDragWsKey] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<WorkspaceDropTarget | null>(null);
   const [, setRelativeTimeTick] = useState(0);
@@ -818,6 +662,69 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       window.removeEventListener("resize", closeRowMenu);
     };
   }, [rowMenu, closeRowMenu]);
+
+  useEffect(() => {
+    if (!workspaceMenu) {
+      if (submenuCloseTimerRef.current !== null) {
+        window.clearTimeout(submenuCloseTimerRef.current);
+        submenuCloseTimerRef.current = null;
+      }
+      setAppSubmenuOpen(false);
+      focusSubmenu.current = false;
+      return;
+    }
+    let cancelled = false;
+    setInstalledIdes(null);
+    setIdesLoading(true);
+    setIdesError(false);
+    api
+      .workspaceDetectIdes()
+      .then((ides) => {
+        if (!cancelled) setInstalledIdes(ides);
+      })
+      .catch(() => {
+        if (!cancelled) setIdesError(true);
+      })
+      .finally(() => {
+        if (!cancelled) setIdesLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceMenu]);
+
+  useEffect(() => () => {
+    if (submenuCloseTimerRef.current !== null) {
+      window.clearTimeout(submenuCloseTimerRef.current);
+    }
+  }, []);
+
+  // 按主菜单的布局边界定位，避免快速按键时把入场动画的缩放、位移算进间距。
+  useLayoutEffect(() => {
+    const panel = appSubmenuRef.current;
+    if (!panel) return;
+    const trigger = appMenuButtonRef.current;
+    if (!trigger) return;
+    const parent = trigger.parentElement!;
+    const anchor = new DOMRect(parent.offsetLeft, parent.offsetTop, parent.offsetWidth, parent.offsetHeight);
+    const width = panel.offsetWidth;
+    const right = anchor.right + 4;
+    const left = anchor.left - width - 4;
+    if (right + width > window.innerWidth - 8 && left < 8) {
+      const pos = computeAnchoredMenuStyle(anchor, {
+        menuWidth: width, estimatedHeight: panel.scrollHeight, minHeight: 0,
+      });
+      panel.style.left = `${pos.left}px`;
+      panel.style.maxHeight = `${pos.maxHeight}px`;
+      panel.style.top = pos.top == null ? "auto" : `${pos.top}px`;
+      panel.style.bottom = pos.bottom == null ? "auto" : `${pos.bottom}px`;
+    } else {
+      panel.style.left = `${right + width <= window.innerWidth - 8 ? right : left}px`;
+      const itemTop = anchor.top + trigger.offsetTop - parent.scrollTop - parseFloat(getComputedStyle(parent).paddingTop);
+      panel.style.top = `${Math.max(8, Math.min(itemTop, window.innerHeight - panel.offsetHeight - 8))}px`;
+    }
+    if (focusSubmenu.current && document.activeElement === trigger) panel.querySelector("button")?.focus();
+  }, [appSubmenuOpen, idesLoading, installedIdes]);
 
   const onResizePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
@@ -1339,7 +1246,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       }
       const confirmed = await appConfirm({
         title: t("sidebar.archiveSession"),
-        message: t("sidebar.archiveConfirm"),
         confirmLabel: t("sidebar.archiveConfirmAction"),
         anchorRect: trigger.getBoundingClientRect(),
       });
@@ -1378,9 +1284,38 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     }
   }, []);
 
+  const clearSubmenuCloseTimer = () => {
+    if (submenuCloseTimerRef.current !== null) {
+      window.clearTimeout(submenuCloseTimerRef.current);
+      submenuCloseTimerRef.current = null;
+    }
+  };
+
+  const openAppSubmenu = (keyboard: boolean) => {
+    clearSubmenuCloseTimer();
+    focusSubmenu.current = keyboard;
+    setAppSubmenuOpen(true);
+  };
+
+  const closeAppSubmenu = (event: React.KeyboardEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    clearSubmenuCloseTimer();
+    setAppSubmenuOpen(false);
+    appMenuButtonRef.current?.focus();
+  };
+
+  const scheduleCloseAppSubmenu = () => {
+    clearSubmenuCloseTimer();
+    submenuCloseTimerRef.current = window.setTimeout(() => {
+      if (!appSubmenuRef.current?.matches(":focus-within")) setAppSubmenuOpen(false);
+      submenuCloseTimerRef.current = null;
+    }, 140);
+  };
+
   const toggleRowMenu = useCallback((kind: RowMenu["kind"], key: string, trigger: HTMLButtonElement) => {
     const style = computeAnchoredMenuStyle(trigger.getBoundingClientRect(), {
-      menuWidth: rowMenuWidth,
+      menuWidth: rowMenuMaxWidth,
       estimatedHeight: 128,
       minHeight: 0,
       gap: 6,
@@ -1519,7 +1454,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                 role="menu"
                 aria-label={t("sidebar.addWorkspace")}
                 onKeyDown={(e) => handleMenuKeyDown(e, addWorkspaceButtonRef.current!, () => setAddWorkspaceMenuOpen(false))}
-                className="pragent-nav-menu pragent-animate-popover absolute right-0 top-full z-50 mt-[6px] w-[180px] text-tx-secondary dsw-shadow-popover"
+                className="pragent-nav-menu pragent-animate-popover absolute right-0 top-full z-50 mt-[6px] text-tx-secondary dsw-shadow-popover"
               >
                 <button
                   type="button"
@@ -1784,7 +1719,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                   onCloseMenu={closeRowMenu}
                   onTogglePin={handleTogglePin}
                   onRename={handleRenameFromMenu}
-                  onOpenInIde={handleOpenInIde}
                   onArchive={handleArchiveSession}
                 />
               );
@@ -1907,13 +1841,20 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                   </div>
 
                   {rowMenu && menuWorkspaceKey === group.wsKey && createPortal(
+                      <>
                       <div
                         data-sidebar-menu="true"
                         role="menu"
                         aria-label={t("sidebar.workspaceMore")}
-                        style={{ ...rowMenu.style, width: rowMenuWidth }}
+                        style={rowMenuStyle(rowMenu)}
                         className={rowMenuClass}
-                        onKeyDown={(e) => handleMenuKeyDown(e, rowMenu.trigger, closeRowMenu)}
+                        onKeyDown={(e) => {
+                          if (appSubmenuOpen && (e.key === "Escape" || e.key === "ArrowLeft")) {
+                            closeAppSubmenu(e);
+                            return;
+                          }
+                          handleMenuKeyDown(e, rowMenu.trigger, closeRowMenu);
+                        }}
                         onPointerDown={(e) => e.stopPropagation()}
                         onClick={(e) => e.stopPropagation()}
                       >
@@ -1928,12 +1869,24 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                         </button>
                         {group.wsKey !== "__default__" && (
                           <button
+                            ref={appMenuButtonRef}
                             type="button"
                             role="menuitem"
-                            onClick={() => handleRevealWorkspace(group.wsPath)}
+                            aria-haspopup="menu"
+                            aria-expanded={appSubmenuOpen}
+                            onMouseEnter={() => openAppSubmenu(false)}
+                            onMouseLeave={scheduleCloseAppSubmenu}
+                            onClick={(e) => openAppSubmenu(e.detail === 0)}
+                            onKeyDown={(e) => {
+                              if (e.key === "ArrowRight") {
+                                e.preventDefault();
+                                openAppSubmenu(true);
+                              }
+                            }}
                           >
-                            <FolderOpen className="w-3.5 h-3.5" />
-                            <span>{t(fileManagerLabelKey())}</span>
+                            <Code2 className="w-3.5 h-3.5" />
+                            <span className="flex-1">{t("sidebar.openInApp")}</span>
+                            <ChevronRight className="w-3.5 h-3.5 shrink-0" />
                           </button>
                         )}
                         <div className="my-1 h-[0.5px] bg-bd-subtle" />
@@ -1946,9 +1899,68 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                           <Trash2 className="w-3.5 h-3.5" />
                           <span>{t("sidebar.deleteWorkspace")}</span>
                         </button>
-                      </div>,
-                    document.body
-                  )}
+                      </div>
+                      {appSubmenuOpen && group.wsKey !== "__default__" && (
+                        <div
+                          ref={appSubmenuRef}
+                          data-sidebar-menu="true"
+                          role="menu"
+                          aria-label={t("sidebar.openInApp")}
+                          style={{ maxHeight: "calc(100dvh - 16px)", maxWidth: `min(${rowMenuMaxWidth}px, calc(100vw - 16px))` }}
+                          className={rowMenuClass}
+                          onClick={(e) => e.stopPropagation()}
+                          onMouseEnter={clearSubmenuCloseTimer}
+                          onMouseLeave={scheduleCloseAppSubmenu}
+                          onKeyDown={(e) => {
+                            if (e.key === "ArrowLeft" || e.key === "Escape") closeAppSubmenu(e);
+                            else handleMenuKeyDown(e, rowMenu.trigger, closeRowMenu);
+                          }}
+                        >
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleRevealWorkspace(group.wsPath);
+                            }}
+                          >
+                            <FileManagerIcon className="h-3.5 w-3.5 shrink-0" />
+                            <span>{t(fileManagerLabelKey())}</span>
+                          </button>
+                          {idesLoading && (
+                            <div className="flex items-center gap-2 px-2.5 py-1.5 text-tx-tertiary">
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              <span>{t("sidebar.openInAppLoading")}</span>
+                            </div>
+                          )}
+                          {!idesLoading && (idesError || installedIdes?.length === 0) && (
+                            <div className="px-2.5 py-1.5 text-tx-tertiary">
+                              {idesError ? t("sidebar.openInAppError") : t("sidebar.openInAppEmpty")}
+                            </div>
+                          )}
+                          {!idesLoading &&
+                            !idesError &&
+                            installedIdes?.map((ide) => (
+                              <button
+                                key={ide.id}
+                                type="button"
+                                role="menuitem"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  rowMenu.trigger.focus({ preventScroll: true });
+                                  setAppSubmenuOpen(false);
+                                  handleOpenInIde(group.wsPath, ide.id);
+                                }}
+                              >
+                                <IdeIcon id={ide.id} className="h-3.5 w-3.5 shrink-0 object-contain" />
+                                <span className="truncate">{ide.name}</span>
+                              </button>
+                            ))}
+                        </div>
+                      )}
+                      </>,
+                      document.body
+                    )}
                 </div>
 
                 {/* Nested Sessions under Workspace */}

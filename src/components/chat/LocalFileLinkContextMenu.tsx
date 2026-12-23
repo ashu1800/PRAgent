@@ -217,7 +217,7 @@ export function LocalFileLinkContextMenu() {
         event.stopPropagation();
       }}
       onKeyDown={(event) => handleMenuKeyDown(event, menu.trigger, () => setMenu(null))}
-      className="pragent-nav-menu pragent-animate-popover fixed z-[120] max-h-[calc(100dvh-16px)] w-max min-w-[min(216px,calc(100vw-16px))] max-w-[calc(100vw-16px)] overflow-y-auto text-tx-primary dsw-shadow-popover"
+      className="pragent-nav-menu pragent-animate-popover fixed z-[120] max-h-[calc(100dvh-16px)] overflow-y-auto text-tx-primary dsw-shadow-popover"
     >
       {items.map((item) => {
         const Icon = item.icon;

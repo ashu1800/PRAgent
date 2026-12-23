@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import * as m from "motion/react-m";
 import {
-  Compass, FileDiff, FolderTree, ListTree, MessageSquareText, Plus, Puzzle, Terminal, X,
+  Compass, FileDiff, FolderTree, MessageSquareText, Plus, Puzzle, Terminal, X,
 } from "lucide-react";
 import { Kbd } from "@/components/ui/Kbd";
 import { Tooltip } from "@/components/ui/Tooltip";
@@ -9,7 +9,6 @@ import { UserFileReferenceText } from "@/components/ui/UserFileReference";
 import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
 import { useI18n } from "@/lib/i18n";
 import {
-  builtinPluginKey,
   isPluginToolTabId,
   listPluginToolTabs,
   pluginToolTabLabel,
@@ -48,11 +47,9 @@ function focusTab(view: MainView) {
 
 interface MainViewTabsProps {
   title: string;
-  renaming: boolean;
-  children: ReactNode;
 }
 
-export function MainViewTabs({ title, renaming, children }: MainViewTabsProps) {
+export function MainViewTabs({ title }: MainViewTabsProps) {
   const { t } = useI18n();
   const active = useAppStore((s) => s.activeMainView);
   const storedTabs = useAppStore((s) => s.toolTabsBySession[s.currentSessionId ?? ""]?.order) ?? EMPTY_TABS;
@@ -95,9 +92,11 @@ export function MainViewTabs({ title, renaming, children }: MainViewTabsProps) {
       const slots = Math.max(1, Math.floor(width / minWidth));
       if (slots >= tabs.length) {
         strip.style.removeProperty("--tab-slot-width");
+        delete strip.dataset.tabCompact;
         return;
       }
       strip.style.setProperty("--tab-slot-width", `${100 / slots}%`);
+      strip.dataset.tabCompact = "true";
 
       // 缩放后原有滚动位置可能落在标签中间。对齐最近的边界，同时保留选中项。
       const step = width / slots;
@@ -112,15 +111,14 @@ export function MainViewTabs({ title, renaming, children }: MainViewTabsProps) {
   const labelFor = (view: ToolMainView): string => {
     if (isPluginToolTabId(view)) {
       const tab = pluginTabById.get(view);
-      return tab ? pluginToolTabLabel(tab.plugin, tab.panel, t) : view;
+      return tab ? pluginToolTabLabel(tab.plugin, tab.panel) : view;
     }
     return t(`wb.tab.${view as BuiltinToolView}`);
   };
 
   const iconFor = (view: ToolMainView): typeof Terminal => {
     if (isPluginToolTabId(view)) {
-      const tab = pluginTabById.get(view);
-      return tab && builtinPluginKey(tab.plugin) === "timeline" ? ListTree : Puzzle;
+      return Puzzle;
     }
     return TOOL_ICONS[view as BuiltinToolView];
   };
@@ -132,7 +130,7 @@ export function MainViewTabs({ title, renaming, children }: MainViewTabsProps) {
         <span
           aria-hidden="true"
           data-count={count}
-          className="pragent-tab-count px-1 font-mono tabular-nums after:content-[attr(data-count)] @max-[120px]/tab:hidden"
+          className="pragent-tab-count px-1 font-mono tabular-nums after:content-[attr(data-count)]"
         />
       );
     }
@@ -149,8 +147,8 @@ export function MainViewTabs({ title, renaming, children }: MainViewTabsProps) {
     }));
   const pluginOptions: ToolTabOption[] = pluginTabs.map((tab) => ({
     id: tab.id,
-    label: pluginToolTabLabel(tab.plugin, tab.panel, t),
-    Icon: builtinPluginKey(tab.plugin) === "timeline" ? ListTree : Puzzle,
+    label: pluginToolTabLabel(tab.plugin, tab.panel),
+    Icon: Puzzle,
   }));
   const pluginsIndex = builtinOptions.findIndex((option) => option.id === "plugins");
   const allOptions = [...builtinOptions.slice(0, pluginsIndex), ...pluginOptions, ...builtinOptions.slice(pluginsIndex)];
@@ -206,9 +204,30 @@ export function MainViewTabs({ title, renaming, children }: MainViewTabsProps) {
     const delta = event.clientX + strip.scrollLeft - press.current.start;
     if (!press.current.moved && Math.abs(delta) < 5) return null;
     press.current.moved = true;
-    const width = event.currentTarget.parentElement!.getBoundingClientRect().width;
-    const offset = Math.max(-from * width, Math.min((tabs.length - 1 - from) * width, delta));
-    return { from, to: from + Math.round(offset / width), offset, step: width };
+    const widths = Array.from(strip.children, (child) => child.getBoundingClientRect().width);
+    const step = widths[from];
+    let minOffset = 0;
+    for (let i = 0; i < from; i += 1) minOffset -= widths[i];
+    let maxOffset = 0;
+    for (let i = from + 1; i < widths.length; i += 1) maxOffset += widths[i];
+    const offset = Math.max(minOffset, Math.min(maxOffset, delta));
+    let to = from;
+    if (offset > 0) {
+      let remaining = offset;
+      for (let i = from + 1; i < widths.length; i += 1) {
+        if (remaining < widths[i] / 2) break;
+        to = i;
+        remaining -= widths[i];
+      }
+    } else if (offset < 0) {
+      let remaining = -offset;
+      for (let i = from - 1; i >= 0; i -= 1) {
+        if (remaining < widths[i] / 2) break;
+        to = i;
+        remaining -= widths[i];
+      }
+    }
+    return { from, to, offset, step };
   };
 
   // 非拖动标签由 Motion 弹簧补位，拖动标签的位移为 0 时长以保证跟手。
@@ -223,9 +242,8 @@ export function MainViewTabs({ title, renaming, children }: MainViewTabsProps) {
   return (
     <div className="pragent-title-tabs flex h-full min-w-0 items-center" data-tauri-drag-region="false">
       <div className="flex h-full min-w-0 items-center gap-0.5">
-        {children}
         <div
-          className={renaming ? "hidden" : "pragent-main-tab pragent-chat-tab"}
+          className="pragent-main-tab pragent-chat-tab"
           data-active={active === "chat" || undefined}
         >
           {/* 工具区独立滚动；只把标签归入 tablist。 */}
@@ -235,7 +253,7 @@ export function MainViewTabs({ title, renaming, children }: MainViewTabsProps) {
             aria-owns={tabs.length ? tabs.map((view) => `main-tab-${view}`).join(" ") : undefined}
             className="flex h-full min-w-0 flex-1 rounded-[inherit]"
           >
-            <Tooltip content={stripUserFileReferences(title, "path")} side="bottom" disabled={renaming}>
+            <Tooltip content={stripUserFileReferences(title, "path")} side="bottom">
               <button
                 type="button"
                 {...tabProps("chat")}
@@ -271,7 +289,7 @@ export function MainViewTabs({ title, renaming, children }: MainViewTabsProps) {
                   animate={motionEnabled ? { x } : undefined}
                   transition={dragging ? { duration: 0 } : springs.snappy}
                   style={motionEnabled || x === 0 ? undefined : { transform: `translateX(${x}px)` }}
-                  className="pragent-main-tab @container/tab"
+                  className="pragent-main-tab"
                   data-active={active === view || undefined}
                   data-dragging={dragging || undefined}
                 >
@@ -391,7 +409,7 @@ function AddTabButton({ options }: { options: ToolTabOption[] }) {
         </button>
       </Tooltip>
       {open && (
-        <div className="pragent-nav-menu pragent-animate-popover absolute right-0 top-full z-50 mt-[6px] flex w-[228px] flex-col text-tx-primary dsw-shadow-popover">
+        <div className="pragent-nav-menu pragent-animate-popover absolute right-0 top-full z-50 mt-[6px] flex flex-col text-tx-primary dsw-shadow-popover">
           <div
             ref={listRef}
             id="main-view-options"

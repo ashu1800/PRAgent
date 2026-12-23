@@ -52,15 +52,17 @@ const MAX_CONCURRENT_INVOCATIONS: usize = 4;
 const MAX_CONCURRENT_PER_PLUGIN: usize = 2;
 /// 等待并发配额的上限；真正执行仍受 runtime 的 30 秒总预算约束。
 const SEMAPHORE_WAIT: Duration = Duration::from_secs(10);
+/// requestContext 单项 systemPrompt 的默认注入上限（字符）。
+const REQUEST_CONTEXT_PROMPT_CHARS: usize = 64 * 1024;
+/// 内置指令插件允许配置到 1 MiB 字节，并为文件标题等包装内容保留余量。
+const INSTRUCTIONS_CONTEXT_PROMPT_CHARS: usize = 2 * 1024 * 1024;
 
-pub(crate) const BUILTIN_TIMELINE_PLUGIN_ID: &str = "pragent.timeline";
 pub(crate) const BUILTIN_PROGRESS_RULES_PLUGIN_ID: &str = "pragent.progress-rules";
+pub(crate) const BUILTIN_INSTRUCTIONS_PLUGIN_ID: &str = "pragent.instructions";
+const RETIRED_TIMELINE_PLUGIN_ID: &str = "pragent.timeline";
 
 pub(crate) fn is_builtin_plugin_id(id: &str) -> bool {
-    matches!(
-        id,
-        BUILTIN_TIMELINE_PLUGIN_ID | BUILTIN_PROGRESS_RULES_PLUGIN_ID
-    )
+    id == BUILTIN_PROGRESS_RULES_PLUGIN_ID || id == BUILTIN_INSTRUCTIONS_PLUGIN_ID
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -355,10 +357,39 @@ impl PluginManager {
 
     pub(crate) fn ensure_builtin_plugins(&self) -> AppResult<()> {
         self.checked_root()?;
+        self.retire_removed_builtin_plugin(RETIRED_TIMELINE_PLUGIN_ID);
         for plugin in builtin::builtin_plugins() {
             self.ensure_builtin_plugin(plugin)?;
         }
         Ok(())
+    }
+
+    fn retire_removed_builtin_plugin(&self, id: &str) {
+        let mut state = lock(&self.state);
+        if let Some(entry) = state.plugins.get(id) {
+            if entry.development_path.is_some() {
+                return;
+            }
+            let mut updated = state.clone();
+            updated.plugins.remove(id);
+            if let Err(error) = save_state(&self.root, &updated) {
+                tracing::warn!(
+                    "Could not remove retired built-in plugin `{id}` from state: {error}"
+                );
+                return;
+            }
+            *state = updated;
+        }
+        drop(state);
+        let dir = self.root.join(id);
+        if dir.exists() && ensure_plain_directory(&dir, "retired built-in plugin directory").is_ok()
+        {
+            if let Err(error) = std::fs::remove_dir_all(&dir) {
+                tracing::warn!(
+                    "Could not remove retired built-in plugin directory `{id}`: {error}"
+                );
+            }
+        }
     }
 
     fn ensure_builtin_plugin(&self, plugin: builtin::BuiltinPlugin) -> AppResult<()> {
@@ -377,6 +408,9 @@ impl PluginManager {
         }
         let legacy_enabled = if plugin.id == BUILTIN_PROGRESS_RULES_PLUGIN_ID {
             migrate_legacy_progress_rules(&self.root)
+        } else if plugin.id == BUILTIN_INSTRUCTIONS_PLUGIN_ID {
+            migrate_legacy_instructions(&self.root);
+            None
         } else {
             None
         };
@@ -410,7 +444,7 @@ impl PluginManager {
         let enabled = existing
             .as_ref()
             .map(|entry| entry.enabled)
-            .unwrap_or_else(|| legacy_enabled.unwrap_or(true));
+            .unwrap_or_else(|| legacy_enabled.unwrap_or(plugin.default_enabled));
         let mut updated = state.clone();
         updated.plugins.insert(
             plugin.id.to_string(),
@@ -544,6 +578,7 @@ impl PluginManager {
         Ok(info)
     }
 
+    #[cfg(test)]
     pub(crate) fn is_enabled(&self, id: &str) -> bool {
         enabled_entry(&lock(&self.state), id).is_ok()
     }
@@ -1179,9 +1214,14 @@ impl PluginManager {
             if let Some(prompt) = value.get("systemPrompt").and_then(Value::as_str) {
                 let trimmed = prompt.trim();
                 if !trimmed.is_empty() {
+                    let prompt_limit = if id == BUILTIN_INSTRUCTIONS_PLUGIN_ID {
+                        INSTRUCTIONS_CONTEXT_PROMPT_CHARS
+                    } else {
+                        REQUEST_CONTEXT_PROMPT_CHARS
+                    };
                     context
                         .system_prompts
-                        .push(trimmed.chars().take(64 * 1024).collect());
+                        .push(trimmed.chars().take(prompt_limit).collect());
                 }
             }
             if let Some(reminder) = value.get("reminder").and_then(Value::as_str) {
@@ -1587,6 +1627,78 @@ fn migrate_legacy_progress_rules(root: &Path) -> Option<bool> {
         );
     }
     Some(enabled)
+}
+
+/// One-time migration of the old host-owned instruction settings into the
+/// built-in instructions plugin's private data file. The plugin starts disabled.
+fn migrate_legacy_instructions(root: &Path) {
+    let data_dir = root.join(".data");
+    let target = data_dir.join(format!("{BUILTIN_INSTRUCTIONS_PLUGIN_ID}.json"));
+    if std::fs::symlink_metadata(&target).is_ok() {
+        return;
+    }
+    let Some(settings_path) = root
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .map(|path| path.join("settings.json"))
+    else {
+        return;
+    };
+    let Ok(raw) = std::fs::read_to_string(&settings_path) else {
+        return;
+    };
+    let text = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    let Ok(document) = serde_json::from_str::<Value>(text) else {
+        return;
+    };
+    let Some(legacy) = document.as_object() else {
+        return;
+    };
+    let mut migrated = serde_json::Map::new();
+    for (from, to) in [
+        ("projectDocMaxBytes", "maxBytes"),
+        ("projectDocFallbackFilenames", "fallbackFilenames"),
+        ("enableCodexGlobalGuidance", "codexGlobalEnabled"),
+    ] {
+        if let Some(value) = legacy.get(from).filter(|value| !value.is_null()) {
+            migrated.insert(to.to_string(), value.clone());
+        }
+    }
+    if migrated.is_empty() {
+        return;
+    }
+    match std::fs::symlink_metadata(&data_dir) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => return,
+        Err(_) => {
+            if std::fs::create_dir_all(&data_dir).is_err() {
+                return;
+            }
+        }
+        Ok(_) => {}
+    }
+    let bytes = match serde_json::to_vec_pretty(&Value::Object(migrated)) {
+        Ok(bytes) => bytes,
+        Err(_) => return,
+    };
+    if let Err(error) = crate::config::write_file_atomic(&target, &bytes) {
+        tracing::warn!(
+            target: "plugins",
+            "failed to migrate legacy instruction settings: {error}"
+        );
+        return;
+    }
+    if let Err(error) = crate::config::settings::update_global_settings(&settings_path, |_| {
+        serde_json::json!({
+            "projectDocMaxBytes": null,
+            "projectDocFallbackFilenames": null,
+            "enableCodexGlobalGuidance": null,
+        })
+    }) {
+        tracing::warn!(
+            target: "plugins",
+            "failed to remove legacy instruction settings: {error}"
+        );
+    }
 }
 
 fn bump_generation(generations: &mut HashMap<String, u64>, id: &str) {
@@ -3023,56 +3135,128 @@ reader.on("close", () => process.exit(0));
     }
 
     #[test]
-    fn embedded_timeline_plugin_installs_and_loads_ui() {
-        let root = TempRoot::new("builtin-timeline");
+    fn embedded_instructions_plugin_installs_disabled_and_migrates_legacy_settings() {
+        let root = TempRoot::new("builtin-instructions");
         let plugins = root.0.join("plugins");
+        let settings = root.0.join("settings.json");
+        write_file(
+            &settings,
+            br#"{
+  "projectDocMaxBytes": 65536,
+  "projectDocFallbackFilenames": ["CLAUDE.md", "TEAM.md"],
+  "enableCodexGlobalGuidance": false,
+  "permissionMode": "readOnly"
+}"#,
+        );
+        let manager = PluginManager::new(plugins.clone());
+        manager.ensure_builtin_plugins().unwrap();
+
+        let listed = manager.list().unwrap();
+        let instructions = listed
+            .iter()
+            .find(|plugin| plugin.id == BUILTIN_INSTRUCTIONS_PLUGIN_ID)
+            .expect("bundled instructions plugin");
+        assert!(instructions.is_builtin);
+        assert!(
+            !instructions.enabled,
+            "instructions plugin must default to disabled"
+        );
+        assert_eq!(instructions.version, "1.0.0");
+        assert_eq!(instructions.runtime, PluginRuntime::Service);
+        assert!(instructions.agent.request_context);
+        assert!(!instructions.agent.after_step);
+        assert_eq!(instructions.panels.len(), 1);
+        assert_eq!(
+            instructions.panels[0].placement,
+            PluginPanelPlacement::Settings
+        );
+        assert_eq!(instructions.panels[0].ui.as_deref(), Some("ui.html"));
+        assert!(manager.uninstall(BUILTIN_INSTRUCTIONS_PLUGIN_ID).is_err());
+
+        let plugin_data: Value = serde_json::from_str(
+            &std::fs::read_to_string(
+                plugins
+                    .join(".data")
+                    .join(format!("{BUILTIN_INSTRUCTIONS_PLUGIN_ID}.json")),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(plugin_data["maxBytes"], 65536);
+        assert_eq!(
+            plugin_data["fallbackFilenames"],
+            serde_json::json!(["CLAUDE.md", "TEAM.md"])
+        );
+        assert_eq!(plugin_data["codexGlobalEnabled"], false);
+
+        let saved_settings: Value =
+            serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+        assert!(saved_settings.get("projectDocMaxBytes").is_none());
+        assert!(saved_settings.get("projectDocFallbackFilenames").is_none());
+        assert!(saved_settings.get("enableCodexGlobalGuidance").is_none());
+        assert_eq!(saved_settings["permissionMode"], "readOnly");
+
+        let enabled = manager
+            .set_enabled(BUILTIN_INSTRUCTIONS_PLUGIN_ID, true)
+            .unwrap();
+        assert!(enabled.enabled);
+        assert!(manager
+            .load_enabled_ui(BUILTIN_INSTRUCTIONS_PLUGIN_ID)
+            .is_ok());
+        manager.ensure_builtin_plugins().unwrap();
+        assert!(manager.is_enabled(BUILTIN_INSTRUCTIONS_PLUGIN_ID));
+
+        // Re-running startup keeps migrated data instead of re-reading legacy keys.
+        write_file(
+            &plugins
+                .join(".data")
+                .join(format!("{BUILTIN_INSTRUCTIONS_PLUGIN_ID}.json")),
+            br#"{"maxBytes": 1024}"#,
+        );
+        write_file(&settings, br#"{"projectDocMaxBytes": 2048}"#);
+        manager.ensure_builtin_plugins().unwrap();
+        let kept: Value = serde_json::from_str(
+            &std::fs::read_to_string(
+                plugins
+                    .join(".data")
+                    .join(format!("{BUILTIN_INSTRUCTIONS_PLUGIN_ID}.json")),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(kept["maxBytes"], 1024);
+    }
+
+    #[test]
+    fn retires_removed_builtin_timeline_plugin_on_startup() {
+        let root = TempRoot::new("retire-builtin-timeline");
+        let plugins = root.0.join("plugins");
+        let legacy_dir = plugins.join(RETIRED_TIMELINE_PLUGIN_ID);
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+        std::fs::write(legacy_dir.join("plugin.json"), b"{}").unwrap();
+        let mut initial = PluginsState::default();
+        initial.plugins.insert(
+            RETIRED_TIMELINE_PLUGIN_ID.to_string(),
+            PluginStateEntry {
+                development_path: None,
+                enabled: true,
+                digest: Some("old-digest".to_string()),
+            },
+        );
+        save_state(&plugins, &initial).unwrap();
+
         let manager = PluginManager::new(plugins);
         manager.ensure_builtin_plugins().unwrap();
-        let listed = manager.list().unwrap();
-        let timeline = listed
-            .iter()
-            .find(|plugin| plugin.id == "pragent.timeline")
-            .expect("bundled timeline plugin");
-        assert!(timeline.is_builtin);
-        assert!(timeline.enabled);
-        assert_eq!(timeline.version, "2.0.0");
-        assert_eq!(timeline.runtime, PluginRuntime::Service);
-        assert_eq!(timeline.tools.len(), 6);
-        assert!(timeline.agent.before_turn);
-        assert!(timeline
-            .agent
-            .system_prompt
-            .as_deref()
-            .is_some_and(|text| text.contains("Timeline")));
-        assert_eq!(timeline.panels.len(), 3);
-        assert!(timeline.panels.iter().any(|panel| {
-            panel.id == "timeline"
-                && panel.placement == PluginPanelPlacement::ToolTab
-                && panel.ui.as_deref() == Some("ui.html")
-        }));
-        assert!(timeline.panels.iter().any(|panel| {
-            panel.id == "dock"
-                && panel.placement == PluginPanelPlacement::ChatDock
-                && panel.ui.as_deref() == Some("ui.html")
-        }));
-        let html = manager.load_enabled_ui("pragent.timeline").unwrap();
-        assert!(html.contains("PRAgent Timeline"));
-        assert!(manager.is_enabled("pragent.timeline"));
-        assert!(manager.uninstall("pragent.timeline").is_err());
 
-        // 再次启动不应覆盖用户禁用状态，也不重复改写已匹配的摘要。
-        manager.set_enabled("pragent.timeline", false).unwrap();
-        assert!(!manager.is_enabled("pragent.timeline"));
-        manager.ensure_builtin_plugins().unwrap();
-        assert!(!manager.is_enabled("pragent.timeline"));
-        let disabled = manager
-            .list()
-            .unwrap()
-            .into_iter()
-            .find(|plugin| plugin.id == "pragent.timeline")
-            .unwrap();
-        assert!(!disabled.enabled);
-        assert!(disabled.error.is_none());
+        assert!(!legacy_dir.exists());
+        assert!(!manager.is_enabled(RETIRED_TIMELINE_PLUGIN_ID));
+        let listed = manager.list().unwrap();
+        assert!(!listed
+            .iter()
+            .any(|plugin| plugin.id == RETIRED_TIMELINE_PLUGIN_ID));
+        assert!(listed
+            .iter()
+            .any(|plugin| plugin.id == BUILTIN_PROGRESS_RULES_PLUGIN_ID && plugin.is_builtin));
     }
 
     #[test]

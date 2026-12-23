@@ -27,7 +27,7 @@ test("F11 works while typing in the composer and with a dialog open", async ({ p
   await expect.poll(() => fullscreenRequests(page)).toEqual(["fullscreen:true"]);
 
   await page.getByRole("button", { name: /设置|Settings/i }).first().click();
-  await page.getByRole("dialog").getByRole("button", { name: "Agent", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "智能体", exact: true }).click();
   await page.keyboard.press("F11");
   await expect.poll(() => fullscreenRequests(page)).toEqual(["fullscreen:true", "fullscreen:false"]);
 });

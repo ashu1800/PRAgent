@@ -253,7 +253,7 @@ test("模型指纹只在 V4.1 Flash 通用 ID 满血时显示对应快照，悬�
   await expect(menu.getByRole("menuitemradio", { name: /deepseek-v4.1-flash/ })).toContainText("1017");
 });
 
-test("参考库可手动同步、保留旧评级，关闭自动更新后重启仍生效", async ({ page }) => {
+test("参考库可手动同步并保留旧评级，自动更新保持内置开启", async ({ page }) => {
   await page.goto("/?scenario=session");
   await expect(page.getByRole("tab", { name: "修复 formatDuration" })).toBeVisible();
   const calls = () => page.evaluate(() => window.__PRAGENT_MOCK__!.calls);
@@ -269,14 +269,11 @@ test("参考库可手动同步、保留旧评级，关闭自动更新后重启�
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
   const openModels = async () => {
     await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
-    await settings.getByRole("button", { name: "模型", exact: true }).click();
+    await settings.getByRole("button", { name: "模型管理", exact: true }).click();
   };
   await openModels();
-  const toggle = settings.getByRole("switch", { name: "自动更新参考库" });
   const check = settings.getByRole("button", { name: "检查参考库更新", exact: true });
-  await expect(toggle).toBeChecked();
-  await toggle.click();
-  await expect(toggle).not.toBeChecked();
+  await expect(settings.getByRole("switch", { name: "自动更新参考库" })).toHaveCount(0);
   await expect(settings.getByText("84 个模型", { exact: true })).toBeVisible();
   await page.evaluate(() => { window.__PRAGENT_MOCK__!.referenceOutcome = "updated"; });
   await check.click();
@@ -294,8 +291,4 @@ test("参考库可手动同步、保留旧评级，关闭自动更新后重启�
   await button.hover();
   await expect(page.getByRole("tooltip")).toContainText("基于旧版参考库，建议重新测试");
   expect((await calls()).filter((c) => c === "test_model_fingerprint")).toHaveLength(1);
-  await page.reload();
-  await openModels();
-  await expect(toggle).not.toBeChecked();
-  expect(await calls()).not.toContain("reference:automatic");
 });

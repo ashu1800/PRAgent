@@ -27,16 +27,132 @@ export interface SendFlightPoint {
   y: number;
 }
 
-/** Short enough to feel instant, long enough to read as a deliberate glide. */
+/** Short enough to feel instant, long enough to read as a crisp bow launch + rebound. */
 export const SEND_FLIGHT_DURATION_MS = durations.page;
-/** How long the destination bubble takes to fade in under the flying card. */
-export const SEND_FLIGHT_CROSSFADE_MS = 170;
+/** Fast reveal right inside the damped cushion before final lock. */
+export const SEND_FLIGHT_CROSSFADE_MS = 72;
 /** The card is opaque almost immediately; the fade only softens its first frame. */
 export const SEND_FLIGHT_FADE_IN_MS = durations.fast;
-/** Where the copy stops following the pointer and starts settling into the slot. */
-export const SEND_FLIGHT_CROSSFADE_AT = 0.4;
+/** Reveal only after the card peaks past the target and rebounds into its slot. */
+export const SEND_FLIGHT_CROSSFADE_AT = 0.78;
 
 const FLIGHT_VIEWPORT_MARGIN_PX = 8;
+
+export interface ArrowLaunchOrigin {
+  startLeft: number;
+  startTop: number;
+  /** Horizontal center on the composer top rim where the bowstring pulls and releases. */
+  anchorX: number;
+  /** Top edge Y of the composer box. */
+  anchorY: number;
+}
+
+export interface ArrowOffsetSample {
+  /** Vertical offset relative to the live destination top edge (negative = overshot upward). */
+  offsetY: number;
+  /** Normalized progress along the vertical chord (`0` at start, `1` at target, `>1` past target). */
+  progress: number;
+  /** Bowstring deflection in px (positive = pulled downward, negative = snapped upward). */
+  bowDeflection: number;
+  /** `0..1` release flash intensity at the bowstring notch right on launch. */
+  notchPulse: number;
+}
+
+/**
+ * Computes the straight-up arrow launch origin from the composer's top edge,
+ * horizontally aligned with the destination user bubble.
+ */
+export function computeArrowLaunchOrigin(
+  composer: FlightRect,
+  target: FlightRect,
+  viewport: { width: number; height: number }
+): ArrowLaunchOrigin {
+  const maxLeft = Math.max(
+    FLIGHT_VIEWPORT_MARGIN_PX,
+    viewport.width - target.width - FLIGHT_VIEWPORT_MARGIN_PX
+  );
+  const maxTop = Math.max(
+    FLIGHT_VIEWPORT_MARGIN_PX,
+    viewport.height - target.height - FLIGHT_VIEWPORT_MARGIN_PX
+  );
+  const startLeft = Math.min(maxLeft, Math.max(FLIGHT_VIEWPORT_MARGIN_PX, target.left));
+  const startTop = Math.min(maxTop, Math.max(FLIGHT_VIEWPORT_MARGIN_PX, composer.top - target.height * 0.25));
+  return {
+    startLeft,
+    startTop,
+    anchorX: startLeft + target.width / 2,
+    anchorY: composer.top,
+  };
+}
+
+/**
+ * Samples an analytical underdamped bow-and-arrow spring curve at `raw` (`0..1`):
+ * - `0.00..0.11`: taut smooth draw-back pulling slightly below the launch rim
+ * - `0.11..1.00`: crisp high-velocity release that whips cleanly past the target,
+ *   hits one sharp peak with zero flat plateau, rebounds with a tiny damped cushion,
+ *   and locks onto exact rest (`0px`). Overshoot is bounded for both short and long hops.
+ */
+export function sampleArrowFlight(
+  raw: number,
+  distanceY: number
+): ArrowOffsetSample {
+  const t = Math.min(1, Math.max(0, raw));
+  const drawRatio = 0.11;
+  const drawBackPx = distanceY > 12 ? Math.min(9, Math.max(5, distanceY * 0.048)) : 0;
+
+  if (distanceY <= 12) {
+    const ease = 1 - Math.pow(1 - t, 3);
+    return {
+      offsetY: distanceY * (1 - ease),
+      progress: ease,
+      bowDeflection: 0,
+      notchPulse: 0,
+    };
+  }
+
+  if (t <= drawRatio) {
+    const p = t / drawRatio;
+    const pull = p * p * (3 - 2 * p);
+    return {
+      offsetY: distanceY + drawBackPx * pull,
+      progress: 0,
+      bowDeflection: drawBackPx * 1.35 * pull,
+      notchPulse: p * 0.65,
+    };
+  }
+
+  const u = (t - drawRatio) / (1 - drawRatio);
+  const zeta = 0.57;
+  const omega = 10.6;
+  const sq = Math.sqrt(1 - zeta * zeta);
+  const wd = omega * sq;
+  const env = Math.exp(-zeta * omega * u);
+  const envEnd = Math.exp(-zeta * omega);
+  const resp = 1 - env * (Math.cos(wd * u) + (zeta / sq) * Math.sin(wd * u));
+  const respEnd = 1 - envEnd * (Math.cos(wd) + (zeta / sq) * Math.sin(wd));
+  const rawNorm = resp / respEnd;
+
+  // Bound peak overshoot to a crisp 10..24px window regardless of viewport height.
+  const naturalPeak = Math.exp((-Math.PI * zeta) / sq);
+  const startOffset = distanceY + drawBackPx;
+  const desiredOvershoot = Math.min(24, Math.max(10, distanceY * 0.095));
+  const overshootScale =
+    naturalPeak * startOffset > desiredOvershoot
+      ? desiredOvershoot / (naturalPeak * startOffset)
+      : 1;
+  const shaped = rawNorm > 1 ? 1 + (rawNorm - 1) * overshootScale : rawNorm;
+
+  const offsetY = startOffset * (1 - shaped);
+  const bowDeflection = drawBackPx * 1.35 * Math.exp(-5.6 * u) * Math.cos(u * Math.PI * 5.2);
+  const notchPulse = u < 0.22 ? 1 - u / 0.22 : 0;
+
+  return {
+    offsetY,
+    progress: Math.min(1, shaped),
+    bowDeflection,
+    notchPulse,
+  };
+}
 
 /**
  * Computes where the flying card starts and how far it must travel.

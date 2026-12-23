@@ -168,17 +168,6 @@ export const ExperienceSettingsSection: React.FC = () => {
           <ToggleSwitch checked={exp.messageFoldEnabled} onChange={(checked) => setExperiencePrefs({ messageFoldEnabled: checked })} />
         </label>
       </div>
-      <div className="pragent-settings-panel mt-3 py-3">
-        <h3 className="mb-2">{t("settings.experience.toggles")}</h3>
-        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,240px),1fr))] gap-x-7">
-          {(["homeRipple", "sendFlightEnabled", "chatRevealEnabled", "reasoningStepped", "smoothCaretEnabled", "composerMarkdownEnabled"] as const).map((key) => (
-            <label key={key} className="flex min-h-[40px] items-center justify-between gap-3 text-tx-primary">
-              <span>{t(`exp.toggle.${key}`)}</span>
-              <ToggleSwitch checked={exp[key]} onChange={(checked) => setExperiencePrefs({ [key]: checked })} />
-            </label>
-          ))}
-        </div>
-      </div>
     </>
   );
 };

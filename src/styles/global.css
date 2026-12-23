@@ -139,14 +139,14 @@ html[data-window="tray-menu"] #root {
   font-family: var(--ui-font-sans);
 }
 
-/* 让浅色正文比标题柔和，保留链接和代码自己的墨色。 */
+/* 保持正文、表格与气泡主墨色清晰，避免低 DPI 下发灰发虚；保留链接和代码自己的墨色。 */
 [data-theme="light"] :is(.prose-dsh, .pragent-md-table td, [data-user-bubble]) {
-  color: color-mix(in srgb, var(--ui-text-primary) 80%, var(--ui-text-secondary));
+  color: var(--ui-text-primary);
 }
 
-/* 深色下正文比强调文字柔和一级，不改变语法高亮和链接。 */
+/* 深色下略微收敛至 92% 主墨色，避免纯白刺眼同时保持笔画边缘清晰。 */
 [data-theme="dark"] :is(.prose-dsh, .pragent-md-table td, [data-user-bubble]) {
-  color: color-mix(in srgb, var(--ui-text-primary) 72%, var(--ui-text-secondary));
+  color: color-mix(in srgb, var(--ui-text-primary) 92%, var(--ui-text-secondary));
 }
 
 .prose-dsh p {
@@ -504,7 +504,7 @@ html[data-window="tray-menu"] #root {
 }
 
 .pragent-table-scroll {
-  --table-action-width: 96px;
+  --table-action-width: 28px;
   display: grid;
   grid-template-columns: minmax(max-content, 1fr);
   overflow-x: auto;
@@ -517,7 +517,7 @@ html[data-window="tray-menu"] #root {
   place-self: start end;
   z-index: 1;
   width: var(--table-action-width);
-  height: 26px;
+  height: 28px;
   margin: 5px 6px 0 0;
   font-family: var(--ui-font-sans);
   white-space: nowrap;
@@ -610,8 +610,6 @@ html[data-window="tray-menu"] #root {
 }
 
 @container md-table (max-width: 560px) {
-  .pragent-table-scroll { --table-action-width: 26px; }
-  .pragent-table-copy-btn > span { display: none; }
   .pragent-md-table tr > :is(th, td) { padding-inline: 6px; }
   .pragent-md-table tr > :first-child { padding-left: 10px; }
   .pragent-md-table td { font-size: max(12px, calc(var(--dsw-font-size-base) - 1.5px)); }
@@ -666,7 +664,6 @@ html[data-window="tray-menu"] #root {
 /* WebView2 直接交给系统拖动，避免 tao 在拖动中断后卡住。其他平台仍用 Tauri 的 drag region。 */
 [data-titlebar-chrome="true"] {
   --tab-curve: 9px;
-  --tab-inset: 5px;
   app-region: drag;
 }
 
@@ -675,20 +672,35 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
   app-region: no-drag;
 }
 
+/* 借用侧栏实际宽度，把底色和竖线延伸到标题栏，收放和拖宽时不会错位。 */
+.pragent-desktop-sidebar::before,
+.pragent-desktop-sidebar::after {
+  content: "";
+  position: absolute;
+  top: calc(-1 * var(--ui-titlebar-h));
+  right: 0;
+  pointer-events: none;
+}
+.pragent-desktop-sidebar::before {
+  bottom: 100%;
+  left: 0;
+  background-color: var(--ui-bg-sidebar);
+}
+.pragent-desktop-sidebar::after {
+  bottom: 0;
+  width: min(1px, 100%);
+  background-color: var(--ui-border-strong);
+}
+
 .pragent-chat-tab {
   width: max-content;
   min-width: 168px;
   max-width: clamp(256px, 32vw, 380px);
 }
-.pragent-chat-tab:has(+ .pragent-tool-tabs) {
-  width: 256px;
-  min-width: 128px;
-}
 /* 不能让右侧窗口控制区与固定会话争用同一段宽度。 */
 @media (max-width: 719px) {
   :root { --title-tabs-extra: 36px; }
   [data-titlebar-chrome="true"] {
-    --tab-inset: 3px;
     height: calc(var(--ui-titlebar-h) + var(--title-tabs-extra));
     padding-bottom: var(--title-tabs-extra);
   }
@@ -704,6 +716,7 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
     max-width: calc(100vw - 88px);
   }
   .pragent-chat-tab:has(+ .pragent-tool-tabs) {
+    min-width: 128px;
     max-width: 38vw;
   }
   .pragent-window-controls button {
@@ -727,7 +740,7 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
   }
 }
 
-/* 首尾标签的外弧留在滚动区内，不与固定会话和加号重叠。 */
+/* 滚动区两侧留白，工具标签不贴住会话标题和加号。 */
 .pragent-tool-tabs {
   --tab-min-width: 96px;
   /* 先压缩工具标签，尽量保留会话标题。 */
@@ -737,17 +750,21 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
   scroll-padding-inline: var(--tab-curve);
 }
 .pragent-tool-tabs > .pragent-main-tab {
-  width: 136px;
+  width: max-content;
+  max-width: 180px;
   min-width: var(--tab-slot-width, var(--tab-min-width));
+}
+.pragent-tool-tabs > .pragent-main-tab [role="tab"] {
+  flex: 1 1 auto;
 }
 .pragent-main-tab {
   position: relative;
   display: flex;
-  align-self: flex-end;
-  height: calc(100% - var(--tab-inset));
+  height: var(--ui-control-h-sm);
   align-items: center;
-  padding: 0 4px calc(var(--tab-inset) - 2px) 0;
-  border-radius: var(--tab-curve);
+  padding-right: 4px;
+  border: 1px solid transparent;
+  border-radius: 9999px;
   color: var(--ui-text-secondary);
   transition: background-color var(--ui-dur-snap), color var(--ui-dur-snap);
 }
@@ -755,29 +772,14 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
   background-color: color-mix(in srgb, var(--ui-accent) 5%, var(--ui-bg-hover));
   color: var(--ui-text-primary);
 }
-.pragent-canvas-outline {
-  fill: var(--ui-bg-canvas);
-}
-/* 顶部与活动标签共用 SVG 轮廓，阴影只落在面板两侧和底边。 */
-[data-theme="light"] .pragent-main-canvas {
-  box-shadow: 0 3px 8px -4px rgb(var(--ui-shade-rgb) / 18%);
-}
-[data-theme="light"] :is(.pragent-sidebar-surface, .pragent-settings-side) {
-  background-image:
-    radial-gradient(ellipse 140% 38% at 0 24%, rgb(255 255 255 / 44%), transparent),
-    radial-gradient(ellipse 115% 32% at 98% 69%, color-mix(in srgb, var(--pragent-prism-3) 5%, transparent), transparent);
-}
+/* 浅色侧栏保持纯实色基底，避免顶底柔光晕散。 */
 
 .pragent-main-tab[data-active] {
   z-index: 1;
-  background: var(--ui-bg-canvas);
+  border-color: var(--ui-border-strong);
+  background: var(--ui-bg-surface);
   color: var(--ui-text-primary);
   transition: none;
-}
-[data-canvas-tab-joined] .pragent-main-tab[data-active]:not([data-dragging]) {
-  border-radius: var(--tab-curve) var(--tab-curve) 0 0;
-  /* 仅在顶边铺色，下面露出画布自身的填充和连接弧。 */
-  background: linear-gradient(to bottom, color-mix(in srgb, var(--ui-accent) 6%, transparent), transparent 92%);
 }
 .pragent-main-tab[data-dragging] {
   z-index: 2;
@@ -789,6 +791,14 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
   content: "";
   position: absolute;
   right: 0;
+  height: 16px;
+  width: 1px;
+  background: var(--ui-border-strong);
+}
+.pragent-chat-tab:not([data-active], :hover):has(+ .pragent-tool-tabs > .pragent-main-tab:first-child:not([data-active], :hover))::after {
+  content: "";
+  position: absolute;
+  right: calc(0px - var(--tab-curve) - 2px);
   height: 16px;
   width: 1px;
   background: var(--ui-border-strong);
@@ -819,13 +829,10 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
   padding: 3px;
   border-radius: 7px;
 }
-.pragent-chat-tab [aria-selected="true"] > svg {
-  background-color: var(--ui-accent-subtle);
-}
 .pragent-main-tab [role="tab"]:focus-visible {
   outline: 2px solid var(--ui-accent-ink);
   outline-offset: -3px;
-  border-radius: var(--menu-item-radius);
+  border-radius: inherit;
 }
 .pragent-main-tab [aria-selected="true"] > svg {
   color: var(--ui-accent-ink);
@@ -844,6 +851,9 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
   background: var(--ui-accent-subtle);
   color: color-mix(in srgb, var(--ui-accent-ink) 65%, var(--ui-text-primary));
 }
+.pragent-tool-tabs[data-tab-compact="true"] .pragent-tab-count {
+  display: none;
+}
 .pragent-main-tab[data-dragging] [role="tab"] {
   cursor: grabbing;
 }
@@ -861,44 +871,26 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
 .pragent-main-tab[data-active] .pragent-tab-action {
   color: var(--ui-text-secondary);
 }
-.pragent-tab-add,
-.pragent-session-menu-btn {
+/* 标题栏按钮复用输入框胶囊按钮的圆形材质，尺寸与图标位置单独定义。 */
+.pragent-tab-add {
   display: grid;
   place-items: center;
   width: 28px;
   height: 28px;
   flex: none;
-  border-radius: 8px;
-  color: var(--ui-text-secondary);
-  background-color: color-mix(in srgb, var(--ui-text-primary) 5%, transparent);
   cursor: pointer;
-  transition: background-color var(--ui-dur-snap), color var(--ui-dur-snap);
 }
-.pragent-tab-add:enabled:hover,
-.pragent-session-menu-btn:hover {
-  background-color: color-mix(in srgb, var(--ui-text-primary) 10%, transparent);
-  color: var(--ui-text-primary);
-}
-.pragent-session-menu-btn[aria-expanded="true"],
-.pragent-tab-add:is([aria-expanded="true"], :enabled:active) {
-  background: var(--ui-accent-subtle);
-  color: var(--ui-accent-ink);
-}
-:is(.pragent-tab-action, .pragent-tab-add, .pragent-session-menu-btn):focus-visible {
+:is(.pragent-tab-action, .pragent-tab-add):focus-visible {
   outline: 2px solid var(--ui-accent-ink);
   outline-offset: -2px;
 }
-.pragent-session-menu-btn svg,
 .pragent-nav-menu [aria-haspopup] > svg:last-child {
   transition: transform 140ms var(--ui-ease-out);
-}
-.pragent-session-menu-btn[aria-expanded="true"] svg {
-  transform: rotate(180deg);
 }
 [data-titlebar-chrome] .pragent-nav-menu [aria-expanded="true"] > svg:last-child {
   transform: rotate(90deg);
 }
-/* 普通菜单与模型菜单共用主题顶边；不透明底色隔开下方的正文。 */
+/* 普通菜单与模型菜单使用不透明实色底与 1px 清晰边框，去掉顶缘渐变条。 */
 .pragent-nav-menu,
 .pragent-tray-menu,
 .pragent-select-menu,
@@ -906,10 +898,9 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
 .pragent-file-options,
 .pragent-metrics-panel,
 .pragent-model-popover {
-  border: 1px solid var(--card-border);
+  border: 1px solid var(--ui-border-strong);
   border-radius: var(--menu-radius);
-  background: var(--card-tray-bg);
-  background-color: var(--ui-bg-popover);
+  background: var(--ui-bg-popover);
 }
 .pragent-nav-menu,
 .pragent-tray-menu {
@@ -918,6 +909,11 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
   font-size: 13px;
   line-height: 18px;
   overscroll-behavior: contain;
+}
+.pragent-nav-menu {
+  width: max-content;
+  min-width: min(128px, calc(100vw - 16px));
+  max-width: min(320px, calc(100vw - 16px));
 }
 
 /* 托盘使用独立的透明窗口。阴影收在窗口边缘内，行高平分剩余空间。 */
@@ -1048,11 +1044,12 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
   text-align: left;
   cursor: pointer;
 }
-.pragent-nav-menu [role="menuitem"] svg {
+.pragent-nav-menu [role="menuitem"] :is(svg, img) {
   flex: none;
   width: 15px;
   height: 15px;
 }
+.pragent-nav-menu [role="menuitem"] img { object-fit: contain; }
 .pragent-nav-menu [role="menuitem"]:not(.text-danger, :disabled):is(:focus-visible, :hover, [aria-expanded="true"]),
 .pragent-command-option[aria-selected="false"]:is(:hover, :focus-visible),
 .pragent-select-menu [aria-selected="false"]:enabled:is(:hover, :focus-visible) {
@@ -1577,7 +1574,7 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
   z-index: 15;
 }
 
-/* 正文区已是带描边的卡片，桌面侧栏不再向画布投影（移动端抽屉仍需要这道边缘）。 */
+/* 桌面侧栏用贯穿竖线分隔，移动端抽屉保留投影。 */
 .pragent-desktop-sidebar .dsw-shadow-sidebar::after {
   display: none;
 }
@@ -1667,9 +1664,9 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
   position: relative;
 }
 
-/* 高度足够时由 auto 外边距居中；短窗内容从顶部排起，标题和托盘都能滚动到。 */
+/* 经典首页：标语在上方画布内居中，输入框与对话页一样停靠底部。 */
 .pragent-classic-home {
-  padding-block: 16px clamp(16px, 12vh - 40px, 56px);
+  padding-block: 0;
   scroll-padding-block: 12px;
 }
 @media (max-height: 520px) {
@@ -1849,43 +1846,48 @@ button.pragent-hero-card:focus-visible {
   --ui-border-card: color-mix(in srgb, var(--ui-accent) 14%, var(--ui-border-subtle));
 }
 
-/* Palette-specific bubble & surface materiality */
+/* Palette-specific bubble & surface materiality (flat solid surfaces + crisp 1px borders) */
 [data-user-bubble] {
-  box-shadow: inset 0 0 0 1px var(--ui-border-divider);
+  border: 1px solid var(--ui-border-subtle);
+  box-shadow: none;
 }
 
 [data-theme="dark"] [data-user-bubble] {
-  box-shadow: inset 0 1px 0 var(--ui-bevel-top), inset 0 0 0 1px var(--ui-border-divider);
+  border-color: var(--ui-border-subtle);
+  box-shadow: none;
 }
 
 [data-palette="claude"] [data-user-bubble] {
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-accent) 9%, var(--ui-border-divider));
+  border-color: color-mix(in srgb, var(--ui-accent) 14%, var(--ui-border-subtle));
+  box-shadow: none;
 }
 
 [data-theme="dark"][data-palette="claude"] [data-user-bubble] {
-  box-shadow: inset 0 1px 0 var(--ui-bevel-top), inset 0 0 0 1px var(--ui-border-divider);
+  border-color: var(--ui-border-subtle);
+  box-shadow: none;
 }
 
 [data-palette="deepseek"] [data-user-bubble] {
-  box-shadow: inset 0 0 0 1px var(--ui-border-divider), inset 2px 0 0 color-mix(in srgb, var(--ui-accent) 42%, transparent);
+  border-color: var(--ui-border-subtle);
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--ui-accent) 52%, transparent);
 }
 
 [data-palette="deepseek"] .md-code-block {
-  border-color: color-mix(in srgb, var(--ui-accent) 18%, var(--ui-border-subtle));
+  border-color: color-mix(in srgb, var(--ui-accent) 20%, var(--ui-border-subtle));
 }
 
 [data-theme="light"] .md-code-block {
   border-color: var(--ui-border-subtle);
-  box-shadow: var(--ui-shadow-card-outer);
+  box-shadow: none;
 }
 [data-theme="light"] .pragent-code-header {
-  box-shadow: inset 0 1px 0 #fff;
+  box-shadow: none;
 }
 
 .pragent-code-header {
   padding: 4px 8px 4px 14px;
-  background: linear-gradient(100deg, color-mix(in srgb, var(--pragent-prism-core) 8%, var(--ui-bg-elevated)), var(--ui-bg-elevated) 65%);
-  border-bottom-color: color-mix(in srgb, var(--pragent-prism-core) 10%, var(--ui-border-divider));
+  background: var(--ui-bg-surface);
+  border-bottom-color: var(--ui-border-divider);
 }
 .pragent-code-lang { color: var(--ui-accent-ink); }
 .pragent-code-actions { gap: 4px; }
@@ -1910,10 +1912,7 @@ button.pragent-hero-card:focus-visible {
 }
 .pragent-code-actions .pragent-code-copy {
   position: relative;
-  width: 70px;
-  gap: 5px;
   margin-left: 4px;
-  font-weight: 500;
 }
 .pragent-code-actions .pragent-code-copy::before {
   content: "";
@@ -1925,7 +1924,7 @@ button.pragent-hero-card:focus-visible {
 @container code (max-width: 380px) {
   .pragent-code-header { padding-inline: 9px 5px; gap: 4px; }
   .pragent-code-actions { gap: 2px; }
-  .pragent-code-actions .pragent-code-copy { margin-left: 1px; width: 65px; }
+  .pragent-code-actions .pragent-code-copy { margin-left: 1px; }
   .md-code-block .pragent-code-lines { --code-pad: 9px; --code-gap: 8px; }
 }
 @container code (max-width: 270px) {
@@ -2000,10 +1999,10 @@ button.pragent-hero-card:focus-visible {
   border-width: var(--tbl-border-width, 1px);
   border-color: var(--tbl-border, var(--ui-border-subtle));
   border-radius: var(--tbl-radius, var(--ui-radius-card));
-  background: var(--tbl-bg, var(--ui-bg-surface));
-  backdrop-filter: var(--tbl-blur, none);
-  -webkit-backdrop-filter: var(--tbl-blur, none);
-  box-shadow: var(--tbl-shadow, var(--ui-shadow-card-outer));
+  background: var(--tbl-bg, var(--ui-bg-elevated));
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
 }
 [data-palette] .pragent-table-shell[data-scroll-left="true"]::before {
   background: linear-gradient(90deg, var(--tbl-fade, var(--ui-bg-canvas)) 0%, transparent 100%);
@@ -2017,7 +2016,7 @@ button.pragent-hero-card:focus-visible {
 [data-palette] .pragent-md-table th {
   font-family: var(--tbl-head-font, var(--ui-font-sans));
   font-size: var(--tbl-head-size, calc(var(--dsw-font-size-base) - 1.5px));
-  font-weight: var(--tbl-head-weight, 550);
+  font-weight: var(--tbl-head-weight, 500);
   letter-spacing: var(--tbl-head-tracking, 0.01em);
   color: var(--tbl-head-color, var(--ui-text-secondary));
   border-bottom: var(--tbl-head-border, 1px solid var(--ui-border-strong));
@@ -2042,15 +2041,14 @@ button.pragent-hero-card:focus-visible {
   border-radius: var(--tbl-copy-radius, 7px);
   background: var(--tbl-copy-bg, var(--ui-bg-elevated));
   color: var(--tbl-copy-color, var(--ui-text-secondary));
-  backdrop-filter: var(--tbl-copy-blur, none);
-  -webkit-backdrop-filter: var(--tbl-copy-blur, none);
-  box-shadow: var(--tbl-copy-shadow, none);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
   transition:
     opacity var(--ui-dur-fast) ease,
     background-color var(--ui-dur-fast) ease,
     border-color var(--ui-dur-fast) ease,
-    color var(--ui-dur-fast) ease,
-    box-shadow var(--ui-dur-fast) ease;
+    color var(--ui-dur-fast) ease;
 }
 [data-palette] .pragent-table-copy-btn:is(:hover, :focus-visible) {
   background: var(--tbl-copy-hover-bg, var(--ui-bg-hover-solid));
@@ -2059,390 +2057,328 @@ button.pragent-hero-card:focus-visible {
   box-shadow: var(--tbl-copy-hover-shadow, var(--tbl-copy-shadow, none));
 }
 
-/* 1. 极光磨砂 (Aurora Glass)：冰霜玻璃 + 极淡棱镜刃缘与表头洗色 */
+/* 1. 极光磨砂 (Aurora Glass)：暖白实色分层 + 克制细框 */
 [data-palette="aurora"] {
   --tbl-radius: 12px;
-  --tbl-border: rgba(68, 92, 160, 0.13);
-  --tbl-bg:
-    linear-gradient(
-      90deg,
-      rgba(96, 165, 250, 0.34) 0%,
-      rgba(129, 140, 248, 0.32) 48%,
-      rgba(244, 155, 184, 0.40) 80%,
-      rgba(253, 186, 116, 0.42) 100%
-    ) top / 100% 1px no-repeat,
-    linear-gradient(180deg, rgba(255, 255, 255, 0.86) 0%, rgba(255, 255, 255, 0.86) 100%) 0 1px / 100% 1px no-repeat,
-    linear-gradient(180deg, rgba(255, 255, 255, 0.80) 0%, rgba(248, 250, 255, 0.68) 100%);
-  --tbl-blur: blur(14px) saturate(140%);
-  --tbl-fade: rgba(252, 253, 255, 0.92);
-  --tbl-head-bg:
-    linear-gradient(
-      90deg,
-      rgba(96, 165, 250, 0.075) 0%,
-      rgba(99, 102, 241, 0.055) 50%,
-      rgba(244, 155, 184, 0.065) 100%
-    ),
-    rgba(255, 255, 255, 0.36);
-  --tbl-head-weight: 600;
+  --tbl-border: var(--ui-border-subtle);
+  --tbl-bg: var(--ui-bg-elevated);
+  --tbl-blur: none;
+  --tbl-fade: var(--ui-bg-elevated);
+  --tbl-head-bg: var(--ui-table-head);
+  --tbl-head-weight: 500;
   --tbl-head-color: var(--ui-text-primary);
-  --tbl-head-border: 1px solid rgba(68, 92, 160, 0.11);
-  --tbl-row-border: rgba(68, 92, 160, 0.075);
-  --tbl-row-even: rgba(76, 110, 245, 0.022);
-  --tbl-row-hover: rgba(76, 110, 245, 0.055);
-  --tbl-code-bg: rgba(76, 110, 245, 0.075);
-  --tbl-code-shadow: inset 0 0 0 1px rgba(76, 110, 245, 0.09);
-  --tbl-copy-border: rgba(68, 92, 160, 0.15);
+  --tbl-head-border: 1px solid var(--ui-border-subtle);
+  --tbl-row-border: var(--ui-border-divider);
+  --tbl-row-even: rgb(var(--ui-shade-rgb) / 1.8%);
+  --tbl-row-hover: rgb(var(--ui-shade-rgb) / 4%);
+  --tbl-code-bg: rgb(var(--ui-shade-rgb) / 5.5%);
+  --tbl-code-shadow: none;
+  --tbl-copy-border: var(--ui-border-strong);
   --tbl-copy-radius: 7px;
-  --tbl-copy-bg: rgba(255, 255, 255, 0.80);
-  --tbl-copy-blur: blur(12px) saturate(140%);
-  --tbl-copy-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.94), 0 2px 8px rgba(68, 92, 160, 0.08);
-  --tbl-copy-hover-bg: rgba(255, 255, 255, 0.94);
-  --tbl-copy-hover-border: rgba(76, 110, 245, 0.28);
+  --tbl-copy-bg: var(--ui-bg-elevated);
+  --tbl-copy-blur: none;
+  --tbl-copy-shadow: none;
+  --tbl-copy-hover-bg: var(--ui-bg-hover-solid);
+  --tbl-copy-hover-border: color-mix(in srgb, var(--ui-accent) 28%, var(--ui-border-strong));
 }
 [data-theme="dark"][data-palette="aurora"] {
-  --tbl-border: rgba(255, 255, 255, 0.10);
-  --tbl-bg:
-    linear-gradient(
-      90deg,
-      rgba(56, 189, 248, 0.28) 0%,
-      rgba(129, 140, 248, 0.34) 44%,
-      rgba(244, 114, 182, 0.40) 76%,
-      rgba(251, 146, 60, 0.56) 100%
-    ) top / 100% 1px no-repeat,
-    linear-gradient(180deg, rgba(255, 255, 255, 0.055) 0%, rgba(255, 255, 255, 0.055) 100%) 0 1px / 100% 1px no-repeat,
-    linear-gradient(180deg, rgba(26, 29, 38, 0.72) 0%, rgba(17, 19, 25, 0.78) 100%);
-  --tbl-blur: blur(16px) saturate(145%);
-  --tbl-shadow: 0 8px 26px rgba(0, 0, 0, 0.34), 0 1px 4px rgba(0, 0, 0, 0.22);
-  --tbl-fade: rgba(21, 23, 30, 0.92);
-  --tbl-head-bg:
-    linear-gradient(
-      90deg,
-      rgba(56, 189, 248, 0.075) 0%,
-      rgba(129, 140, 248, 0.07) 50%,
-      rgba(244, 114, 182, 0.06) 82%,
-      rgba(251, 146, 60, 0.055) 100%
-    ),
-    rgba(255, 255, 255, 0.03);
-  --tbl-head-color: rgba(236, 238, 244, 0.76);
-  --tbl-head-border: 1px solid rgba(255, 255, 255, 0.10);
-  --tbl-row-border: rgba(255, 255, 255, 0.06);
-  --tbl-row-even: rgba(255, 255, 255, 0.024);
-  --tbl-row-hover: rgba(125, 162, 255, 0.08);
-  --tbl-code-bg: rgba(255, 255, 255, 0.075);
-  --tbl-code-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.075);
-  --tbl-copy-border: rgba(255, 255, 255, 0.13);
-  --tbl-copy-bg: rgba(28, 31, 40, 0.84);
-  --tbl-copy-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 4px 12px rgba(0, 0, 0, 0.36);
-  --tbl-copy-hover-bg: rgba(38, 42, 54, 0.92);
+  --tbl-border: var(--ui-border-subtle);
+  --tbl-bg: var(--ui-bg-card);
+  --tbl-blur: none;
+  --tbl-shadow: none;
+  --tbl-fade: var(--ui-bg-card);
+  --tbl-head-bg: var(--ui-table-head);
+  --tbl-head-color: var(--ui-text-secondary);
+  --tbl-head-border: 1px solid var(--ui-border-subtle);
+  --tbl-row-border: var(--ui-border-divider);
+  --tbl-row-even: rgba(255, 255, 255, 0.02);
+  --tbl-row-hover: rgba(125, 162, 255, 0.07);
+  --tbl-code-bg: rgba(255, 255, 255, 0.07);
+  --tbl-code-shadow: none;
+  --tbl-copy-border: var(--ui-border-strong);
+  --tbl-copy-bg: var(--ui-bg-elevated);
+  --tbl-copy-shadow: none;
+  --tbl-copy-hover-bg: var(--ui-bg-hover-solid);
   --tbl-copy-hover-border: rgba(125, 162, 255, 0.36);
 }
 
-/* 2. Claude 暖陶 (Claude Editorial)：温润社论纸感表（圆角细框 + 暖陶顶缘 + 衬线表头，无斑马纹） */
+/* 2. Claude 暖陶 (Claude Editorial)：温润社论纸感表 */
 [data-palette="claude"] {
   --tbl-radius: var(--ui-radius-card);
-  --tbl-border: rgba(110, 72, 52, 0.16);
-  --tbl-bg:
-    linear-gradient(90deg, rgba(180, 83, 50, 0.56) 0%, rgba(217, 119, 87, 0.42) 62%, rgba(232, 179, 111, 0.28) 100%) top / 100% 1.5px no-repeat,
-    rgba(253, 250, 246, 0.58);
+  --tbl-border: rgba(110, 72, 52, 0.18);
+  --tbl-bg: var(--ui-bg-elevated);
   --tbl-shadow: none;
-  --tbl-fade: rgba(253, 250, 246, 0.92);
-  --tbl-head-bg: rgba(217, 119, 87, 0.045);
+  --tbl-fade: var(--ui-bg-elevated);
+  --tbl-head-bg: var(--ui-table-head);
   --tbl-head-font: var(--ui-font-serif);
-  --tbl-head-weight: 600;
+  --tbl-head-weight: 500;
   --tbl-head-tracking: 0.025em;
   --tbl-head-color: #3f3028;
   --tbl-head-border: 1px solid rgba(110, 72, 52, 0.18);
   --tbl-row-border: rgba(110, 72, 52, 0.10);
   --tbl-row-even: transparent;
-  --tbl-row-hover: rgba(217, 119, 87, 0.055);
+  --tbl-row-hover: rgba(217, 119, 87, 0.05);
   --tbl-row-hover-shadow: inset 2px 0 0 rgba(180, 83, 50, 0.68);
   --tbl-code-bg: rgba(180, 83, 50, 0.068);
   --tbl-code-radius: 4px;
   --tbl-copy-border: rgba(140, 84, 58, 0.22);
   --tbl-copy-radius: 6px;
-  --tbl-copy-bg: rgba(253, 250, 246, 0.94);
+  --tbl-copy-bg: var(--ui-bg-elevated);
   --tbl-copy-color: #6b4e40;
   --tbl-copy-shadow: none;
-  --tbl-copy-hover-bg: rgba(217, 119, 87, 0.09);
+  --tbl-copy-hover-bg: var(--ui-bg-hover-solid);
   --tbl-copy-hover-border: rgba(180, 83, 50, 0.42);
 }
 [data-palette="claude"] .pragent-md-table tr > :first-child {
   padding-left: 14px;
 }
 [data-theme="dark"][data-palette="claude"] {
-  --tbl-border: rgba(255, 232, 212, 0.12);
-  --tbl-bg:
-    linear-gradient(90deg, rgba(235, 145, 112, 0.54) 0%, rgba(217, 119, 87, 0.36) 62%, rgba(160, 92, 68, 0.20) 100%) top / 100% 1.5px no-repeat,
-    rgba(255, 240, 226, 0.025);
-  --tbl-fade: rgba(30, 28, 26, 0.94);
-  --tbl-head-bg: rgba(217, 119, 87, 0.07);
+  --tbl-border: var(--ui-border-subtle);
+  --tbl-bg: var(--ui-bg-card);
+  --tbl-fade: var(--ui-bg-card);
+  --tbl-head-bg: var(--ui-table-head);
   --tbl-head-color: #ead7cb;
   --tbl-head-border: 1px solid rgba(235, 196, 172, 0.16);
-  --tbl-row-border: rgba(255, 232, 212, 0.08);
-  --tbl-row-hover: rgba(217, 119, 87, 0.085);
+  --tbl-row-border: var(--ui-border-divider);
+  --tbl-row-hover: rgba(217, 119, 87, 0.08);
   --tbl-row-hover-shadow: inset 2px 0 0 rgba(235, 145, 112, 0.72);
   --tbl-code-bg: rgba(255, 235, 215, 0.075);
-  --tbl-copy-border: rgba(235, 190, 162, 0.22);
-  --tbl-copy-bg: rgba(38, 34, 31, 0.92);
+  --tbl-copy-border: var(--ui-border-strong);
+  --tbl-copy-bg: var(--ui-bg-elevated);
   --tbl-copy-color: #d6c3b7;
-  --tbl-copy-hover-bg: rgba(217, 119, 87, 0.16);
+  --tbl-copy-hover-bg: var(--ui-bg-hover-solid);
   --tbl-copy-hover-border: rgba(235, 145, 112, 0.48);
 }
 
-/* 3. DeepSeek 澄蓝 (DeepSeek Blue)：精密工程规格表（锐角 + 纵横细网格 + 顶部信号线 + 左侧游标） */
+/* 3. DeepSeek 澄蓝 (DeepSeek Blue)：锐角工程规格表 */
 [data-palette="deepseek"] {
   --tbl-radius: 6px;
-  --tbl-border: rgba(77, 107, 254, 0.18);
-  --tbl-bg:
-    linear-gradient(90deg, rgba(14, 165, 233, 0.78) 0%, rgba(77, 107, 254, 0.82) 56%, rgba(45, 212, 191, 0.72) 100%) top / 100% 1.5px no-repeat,
-    rgba(249, 251, 255, 0.84);
-  --tbl-blur: blur(10px) saturate(125%);
-  --tbl-fade: rgba(249, 251, 255, 0.94);
-  --tbl-head-bg:
-    linear-gradient(180deg, rgba(77, 107, 254, 0.085) 0%, rgba(14, 165, 233, 0.04) 100%);
+  --tbl-border: rgba(77, 107, 254, 0.20);
+  --tbl-bg: var(--ui-bg-elevated);
+  --tbl-blur: none;
+  --tbl-fade: var(--ui-bg-elevated);
+  --tbl-head-bg: var(--ui-table-head);
   --tbl-head-size: calc(var(--dsw-font-size-base) - 2px);
-  --tbl-head-weight: 600;
+  --tbl-head-weight: 500;
   --tbl-head-tracking: 0.03em;
   --tbl-head-color: #243678;
   --tbl-head-border: 1px solid rgba(77, 107, 254, 0.22);
-  --tbl-row-border: rgba(77, 107, 254, 0.09);
-  --tbl-row-even: rgba(77, 107, 254, 0.028);
-  --tbl-row-hover: rgba(77, 107, 254, 0.075);
+  --tbl-row-border: rgba(77, 107, 254, 0.10);
+  --tbl-row-even: rgba(77, 107, 254, 0.025);
+  --tbl-row-hover: rgba(77, 107, 254, 0.065);
   --tbl-row-hover-shadow: inset 2px 0 0 var(--ui-accent);
   --tbl-code-bg: rgba(77, 107, 254, 0.075);
   --tbl-code-radius: 4px;
-  --tbl-code-shadow: inset 0 0 0 1px rgba(77, 107, 254, 0.15);
+  --tbl-code-shadow: none;
   --tbl-copy-border: rgba(77, 107, 254, 0.28);
   --tbl-copy-radius: 4px;
-  --tbl-copy-bg: rgba(251, 252, 255, 0.92);
+  --tbl-copy-bg: var(--ui-bg-elevated);
   --tbl-copy-color: #344a9e;
   --tbl-copy-shadow: none;
-  --tbl-copy-hover-bg: rgba(77, 107, 254, 0.10);
+  --tbl-copy-hover-bg: var(--ui-bg-hover-solid);
   --tbl-copy-hover-border: rgba(77, 107, 254, 0.48);
 }
 [data-palette="deepseek"] .pragent-md-table :is(th, td):not(:last-child) {
-  border-right: 1px solid rgba(77, 107, 254, 0.08);
+  border-right: 1px solid rgba(77, 107, 254, 0.09);
 }
 [data-theme="dark"][data-palette="deepseek"] {
-  --tbl-border: rgba(117, 148, 253, 0.19);
-  --tbl-bg:
-    linear-gradient(90deg, rgba(56, 189, 248, 0.80) 0%, rgba(77, 107, 254, 0.88) 54%, rgba(45, 212, 191, 0.72) 100%) top / 100% 1.5px no-repeat,
-    rgba(19, 24, 35, 0.80);
-  --tbl-blur: blur(12px) saturate(135%);
-  --tbl-shadow: 0 4px 16px rgba(0, 0, 0, 0.34);
-  --tbl-fade: rgba(19, 24, 35, 0.94);
-  --tbl-head-bg:
-    linear-gradient(180deg, rgba(77, 107, 254, 0.14) 0%, rgba(56, 189, 248, 0.055) 100%);
+  --tbl-border: rgba(117, 148, 253, 0.20);
+  --tbl-bg: var(--ui-bg-card);
+  --tbl-blur: none;
+  --tbl-shadow: none;
+  --tbl-fade: var(--ui-bg-card);
+  --tbl-head-bg: var(--ui-table-head);
   --tbl-head-color: #a9c0ff;
   --tbl-head-border: 1px solid rgba(117, 148, 253, 0.24);
-  --tbl-row-border: rgba(117, 148, 253, 0.10);
-  --tbl-row-even: rgba(77, 107, 254, 0.036);
-  --tbl-row-hover: rgba(77, 107, 254, 0.12);
+  --tbl-row-border: rgba(117, 148, 253, 0.11);
+  --tbl-row-even: rgba(77, 107, 254, 0.03);
+  --tbl-row-hover: rgba(77, 107, 254, 0.10);
   --tbl-code-bg: rgba(77, 107, 254, 0.14);
-  --tbl-code-shadow: inset 0 0 0 1px rgba(117, 148, 253, 0.18);
+  --tbl-code-shadow: none;
   --tbl-copy-border: rgba(117, 148, 253, 0.30);
-  --tbl-copy-bg: rgba(24, 30, 44, 0.90);
+  --tbl-copy-bg: var(--ui-bg-elevated);
   --tbl-copy-color: #a9c0ff;
-  --tbl-copy-hover-bg: rgba(77, 107, 254, 0.22);
+  --tbl-copy-hover-bg: var(--ui-bg-hover-solid);
   --tbl-copy-hover-border: rgba(117, 148, 253, 0.56);
 }
 [data-theme="dark"][data-palette="deepseek"] .pragent-md-table :is(th, td):not(:last-child) {
-  border-right-color: rgba(117, 148, 253, 0.09);
+  border-right-color: rgba(117, 148, 253, 0.10);
 }
 
-/* 4. 森野苔绿 (Forest Sage)：植物标本册柔和圆角卡片 + 晨露苔绿渐变 + 叶片胶囊按钮 */
+/* 4. 森野苔绿 (Forest Sage)：植物标本册实色圆角表 */
 [data-palette="forest"] {
   --tbl-radius: 12px;
-  --tbl-border: rgba(63, 143, 111, 0.18);
-  --tbl-bg:
-    linear-gradient(90deg, rgba(45, 152, 136, 0.30) 0%, rgba(63, 143, 111, 0.34) 54%, rgba(122, 184, 78, 0.42) 100%) top / 100% 1px no-repeat,
-    linear-gradient(180deg, rgba(255, 255, 255, 0.72) 0%, rgba(255, 255, 255, 0.72) 100%) 0 1px / 100% 1px no-repeat,
-    linear-gradient(180deg, rgba(250, 253, 250, 0.84) 0%, rgba(240, 248, 242, 0.74) 100%);
-  --tbl-blur: blur(12px) saturate(130%);
-  --tbl-fade: rgba(247, 252, 248, 0.94);
-  --tbl-head-bg:
-    linear-gradient(90deg, rgba(45, 152, 136, 0.065) 0%, rgba(63, 143, 111, 0.085) 56%, rgba(122, 184, 78, 0.07) 100%);
+  --tbl-border: rgba(63, 143, 111, 0.20);
+  --tbl-bg: var(--ui-bg-elevated);
+  --tbl-blur: none;
+  --tbl-fade: var(--ui-bg-elevated);
+  --tbl-head-bg: var(--ui-table-head);
   --tbl-head-font: var(--ui-font-serif);
-  --tbl-head-weight: 600;
+  --tbl-head-weight: 500;
   --tbl-head-tracking: 0.02em;
   --tbl-head-color: #21523e;
-  --tbl-head-border: 1px solid rgba(63, 143, 111, 0.16);
-  --tbl-row-border: rgba(63, 143, 111, 0.09);
-  --tbl-row-even: rgba(63, 143, 111, 0.028);
-  --tbl-row-hover: rgba(63, 143, 111, 0.072);
+  --tbl-head-border: 1px solid rgba(63, 143, 111, 0.18);
+  --tbl-row-border: rgba(63, 143, 111, 0.10);
+  --tbl-row-even: rgba(63, 143, 111, 0.025);
+  --tbl-row-hover: rgba(63, 143, 111, 0.065);
   --tbl-code-bg: rgba(63, 143, 111, 0.085);
   --tbl-code-radius: 6px;
-  --tbl-code-shadow: inset 0 0 0 1px rgba(63, 143, 111, 0.11);
+  --tbl-code-shadow: none;
   --tbl-copy-border: rgba(63, 143, 111, 0.22);
   --tbl-copy-radius: 6px;
-  --tbl-copy-bg: rgba(250, 254, 251, 0.86);
+  --tbl-copy-bg: var(--ui-bg-elevated);
   --tbl-copy-color: #2d6a50;
-  --tbl-copy-blur: blur(10px);
-  --tbl-copy-shadow: inset 0 1px 0 var(--ui-bevel-top), 0 1px 3px rgba(36, 104, 76, 0.06);
-  --tbl-copy-hover-bg: rgba(63, 143, 111, 0.10);
+  --tbl-copy-blur: none;
+  --tbl-copy-shadow: none;
+  --tbl-copy-hover-bg: var(--ui-bg-hover-solid);
   --tbl-copy-hover-border: rgba(63, 143, 111, 0.36);
 }
 [data-theme="dark"][data-palette="forest"] {
-  --tbl-border: rgba(110, 218, 170, 0.14);
-  --tbl-bg:
-    linear-gradient(90deg, rgba(45, 152, 136, 0.30) 0%, rgba(82, 196, 146, 0.38) 54%, rgba(163, 224, 118, 0.46) 100%) top / 100% 1px no-repeat,
-    linear-gradient(180deg, rgba(190, 242, 214, 0.06) 0%, rgba(190, 242, 214, 0.06) 100%) 0 1px / 100% 1px no-repeat,
-    linear-gradient(180deg, rgba(25, 34, 29, 0.78) 0%, rgba(18, 25, 21, 0.84) 100%);
-  --tbl-blur: blur(14px) saturate(135%);
-  --tbl-shadow: 0 6px 22px rgba(0, 0, 0, 0.32);
-  --tbl-fade: rgba(23, 30, 26, 0.94);
-  --tbl-head-bg:
-    linear-gradient(90deg, rgba(45, 152, 136, 0.09) 0%, rgba(82, 196, 146, 0.10) 56%, rgba(163, 224, 118, 0.075) 100%);
+  --tbl-border: var(--ui-border-subtle);
+  --tbl-bg: var(--ui-bg-card);
+  --tbl-blur: none;
+  --tbl-shadow: none;
+  --tbl-fade: var(--ui-bg-card);
+  --tbl-head-bg: var(--ui-table-head);
   --tbl-head-color: #a4dfc3;
-  --tbl-head-border: 1px solid rgba(110, 218, 170, 0.15);
-  --tbl-row-border: rgba(190, 242, 214, 0.07);
-  --tbl-row-even: rgba(110, 218, 170, 0.026);
-  --tbl-row-hover: rgba(110, 218, 170, 0.085);
+  --tbl-head-border: 1px solid rgba(110, 218, 170, 0.16);
+  --tbl-row-border: var(--ui-border-divider);
+  --tbl-row-even: rgba(110, 218, 170, 0.024);
+  --tbl-row-hover: rgba(110, 218, 170, 0.075);
   --tbl-code-bg: rgba(110, 218, 170, 0.10);
-  --tbl-code-shadow: inset 0 0 0 1px rgba(110, 218, 170, 0.13);
-  --tbl-copy-border: rgba(110, 218, 170, 0.22);
-  --tbl-copy-bg: rgba(26, 36, 31, 0.86);
+  --tbl-code-shadow: none;
+  --tbl-copy-border: var(--ui-border-strong);
+  --tbl-copy-bg: var(--ui-bg-elevated);
   --tbl-copy-color: #9dd4b9;
-  --tbl-copy-shadow: inset 0 1px 0 rgba(190, 242, 214, 0.08), 0 3px 10px rgba(0, 0, 0, 0.30);
-  --tbl-copy-hover-bg: rgba(63, 143, 111, 0.22);
+  --tbl-copy-shadow: none;
+  --tbl-copy-hover-bg: var(--ui-bg-hover-solid);
   --tbl-copy-hover-border: rgba(110, 218, 170, 0.42);
 }
 
-/* 5. 暮紫微光 (Dusk Violet)：暗房星雾微光玻璃 + 紫罗兰星云刃缘 */
+/* 5. 暮紫微光 (Dusk Violet)：实色紫灰表格 */
 [data-palette="dusk"] {
   --tbl-radius: 10px;
-  --tbl-border: rgba(138, 106, 230, 0.19);
-  --tbl-bg:
-    linear-gradient(90deg, rgba(104, 126, 242, 0.34) 0%, rgba(138, 106, 230, 0.38) 52%, rgba(192, 92, 188, 0.42) 100%) top / 100% 1px no-repeat,
-    linear-gradient(180deg, rgba(255, 255, 255, 0.80) 0%, rgba(255, 255, 255, 0.80) 100%) 0 1px / 100% 1px no-repeat,
-    linear-gradient(180deg, rgba(252, 250, 255, 0.82) 0%, rgba(244, 240, 253, 0.72) 100%);
-  --tbl-blur: blur(14px) saturate(142%);
-  --tbl-fade: rgba(250, 247, 255, 0.94);
-  --tbl-head-bg:
-    linear-gradient(90deg, rgba(104, 126, 242, 0.075) 0%, rgba(138, 106, 230, 0.085) 54%, rgba(192, 92, 188, 0.07) 100%);
-  --tbl-head-weight: 560;
+  --tbl-border: rgba(138, 106, 230, 0.20);
+  --tbl-bg: var(--ui-bg-elevated);
+  --tbl-blur: none;
+  --tbl-fade: var(--ui-bg-elevated);
+  --tbl-head-bg: var(--ui-table-head);
+  --tbl-head-weight: 500;
   --tbl-head-color: #46327e;
-  --tbl-head-border: 1px solid rgba(138, 106, 230, 0.16);
-  --tbl-row-border: rgba(138, 106, 230, 0.09);
-  --tbl-row-even: rgba(138, 106, 230, 0.028);
-  --tbl-row-hover: rgba(138, 106, 230, 0.07);
-  --tbl-code-bg: rgba(138, 106, 230, 0.082);
-  --tbl-code-shadow: inset 0 0 0 1px rgba(138, 106, 230, 0.11);
+  --tbl-head-border: 1px solid rgba(138, 106, 230, 0.17);
+  --tbl-row-border: rgba(138, 106, 230, 0.10);
+  --tbl-row-even: rgba(138, 106, 230, 0.025);
+  --tbl-row-hover: rgba(138, 106, 230, 0.065);
+  --tbl-code-bg: rgba(138, 106, 230, 0.08);
+  --tbl-code-shadow: none;
   --tbl-copy-border: rgba(138, 106, 230, 0.22);
   --tbl-copy-radius: 6px;
-  --tbl-copy-bg: rgba(252, 250, 255, 0.86);
+  --tbl-copy-bg: var(--ui-bg-elevated);
   --tbl-copy-color: #5c43a3;
-  --tbl-copy-blur: blur(12px) saturate(140%);
-  --tbl-copy-shadow: inset 0 1px 0 var(--ui-bevel-top), 0 1px 3px rgba(96, 68, 180, 0.07);
-  --tbl-copy-hover-bg: rgba(255, 255, 255, 0.95);
+  --tbl-copy-blur: none;
+  --tbl-copy-shadow: none;
+  --tbl-copy-hover-bg: var(--ui-bg-hover-solid);
   --tbl-copy-hover-border: rgba(138, 106, 230, 0.38);
   --tbl-copy-hover-shadow: none;
 }
 [data-theme="dark"][data-palette="dusk"] {
-  --tbl-border: rgba(186, 162, 255, 0.16);
-  --tbl-bg:
-    linear-gradient(90deg, rgba(129, 140, 248, 0.34) 0%, rgba(162, 124, 252, 0.42) 48%, rgba(232, 134, 212, 0.48) 100%) top / 100% 1px no-repeat,
-    linear-gradient(180deg, rgba(212, 198, 255, 0.065) 0%, rgba(212, 198, 255, 0.065) 100%) 0 1px / 100% 1px no-repeat,
-    linear-gradient(180deg, rgba(32, 28, 45, 0.78) 0%, rgba(22, 19, 32, 0.84) 100%);
-  --tbl-blur: blur(16px) saturate(145%);
-  --tbl-shadow: 0 8px 24px rgba(8, 6, 18, 0.38);
-  --tbl-fade: rgba(27, 24, 38, 0.94);
-  --tbl-head-bg:
-    linear-gradient(90deg, rgba(129, 140, 248, 0.10) 0%, rgba(162, 124, 252, 0.10) 52%, rgba(232, 134, 212, 0.085) 100%);
+  --tbl-border: var(--ui-border-subtle);
+  --tbl-bg: var(--ui-bg-card);
+  --tbl-blur: none;
+  --tbl-shadow: none;
+  --tbl-fade: var(--ui-bg-card);
+  --tbl-head-bg: var(--ui-table-head);
   --tbl-head-color: #d6caff;
-  --tbl-head-border: 1px solid rgba(186, 162, 255, 0.16);
-  --tbl-row-border: rgba(212, 198, 255, 0.075);
-  --tbl-row-even: rgba(169, 142, 255, 0.03);
-  --tbl-row-hover: rgba(169, 142, 255, 0.10);
+  --tbl-head-border: 1px solid rgba(186, 162, 255, 0.17);
+  --tbl-row-border: var(--ui-border-divider);
+  --tbl-row-even: rgba(169, 142, 255, 0.028);
+  --tbl-row-hover: rgba(169, 142, 255, 0.09);
   --tbl-code-bg: rgba(182, 156, 255, 0.12);
-  --tbl-code-shadow: inset 0 0 0 1px rgba(186, 162, 255, 0.15);
-  --tbl-copy-border: rgba(186, 162, 255, 0.24);
-  --tbl-copy-bg: rgba(34, 30, 48, 0.88);
+  --tbl-code-shadow: none;
+  --tbl-copy-border: var(--ui-border-strong);
+  --tbl-copy-bg: var(--ui-bg-elevated);
   --tbl-copy-color: #cfc0ff;
-  --tbl-copy-shadow: inset 0 1px 0 var(--ui-bevel-top), 0 2px 8px rgba(8, 6, 18, 0.32);
-  --tbl-copy-hover-bg: rgba(48, 42, 68, 0.94);
+  --tbl-copy-shadow: none;
+  --tbl-copy-hover-bg: var(--ui-bg-hover-solid);
   --tbl-copy-hover-border: rgba(186, 162, 255, 0.44);
   --tbl-copy-hover-shadow: none;
 }
 
-/* 6. 蔷薇绯红 (Rose Ink)：法式烟粉精装画册 + 香槟玫瑰金顶缘 + 衬线表头 + 丝缎胶囊 */
+/* 6. 蔷薇绯红 (Rose Ink)：法式烟粉实色表格 */
 [data-palette="rose"] {
   --tbl-radius: 14px;
-  --tbl-border: rgba(184, 92, 117, 0.17);
-  --tbl-bg:
-    linear-gradient(90deg, rgba(184, 92, 117, 0.30) 0%, rgba(206, 102, 134, 0.36) 50%, rgba(226, 162, 124, 0.46) 100%) top / 100% 1px no-repeat,
-    linear-gradient(180deg, rgba(255, 252, 253, 0.86) 0%, rgba(255, 252, 253, 0.86) 100%) 0 1px / 100% 1px no-repeat,
-    linear-gradient(180deg, rgba(255, 251, 252, 0.86) 0%, rgba(247, 239, 242, 0.75) 100%);
-  --tbl-blur: blur(12px) saturate(135%);
-  --tbl-fade: rgba(252, 247, 249, 0.94);
-  --tbl-head-bg:
-    linear-gradient(90deg, rgba(206, 102, 134, 0.07) 0%, rgba(184, 92, 117, 0.055) 54%, rgba(226, 162, 124, 0.075) 100%);
+  --tbl-border: rgba(184, 92, 117, 0.19);
+  --tbl-bg: var(--ui-bg-elevated);
+  --tbl-blur: none;
+  --tbl-fade: var(--ui-bg-elevated);
+  --tbl-head-bg: var(--ui-table-head);
   --tbl-head-font: var(--ui-font-serif);
-  --tbl-head-weight: 600;
+  --tbl-head-weight: 500;
   --tbl-head-tracking: 0.025em;
   --tbl-head-color: #6d2d41;
-  --tbl-head-border: 1px solid rgba(184, 92, 117, 0.16);
-  --tbl-row-border: rgba(184, 92, 117, 0.085);
-  --tbl-row-even: rgba(184, 92, 117, 0.024);
-  --tbl-row-hover: rgba(184, 92, 117, 0.062);
+  --tbl-head-border: 1px solid rgba(184, 92, 117, 0.17);
+  --tbl-row-border: rgba(184, 92, 117, 0.095);
+  --tbl-row-even: rgba(184, 92, 117, 0.022);
+  --tbl-row-hover: rgba(184, 92, 117, 0.058);
   --tbl-code-bg: rgba(184, 92, 117, 0.08);
   --tbl-code-radius: 6px;
-  --tbl-code-shadow: inset 0 0 0 1px rgba(184, 92, 117, 0.11);
+  --tbl-code-shadow: none;
   --tbl-copy-border: rgba(184, 92, 117, 0.22);
   --tbl-copy-radius: 7px;
-  --tbl-copy-bg: rgba(255, 251, 252, 0.88);
+  --tbl-copy-bg: var(--ui-bg-elevated);
   --tbl-copy-color: #873e55;
-  --tbl-copy-blur: blur(10px);
-  --tbl-copy-shadow: inset 0 1px 0 var(--ui-bevel-top), 0 1px 3px rgba(154, 66, 92, 0.06);
-  --tbl-copy-hover-bg: rgba(184, 92, 117, 0.09);
+  --tbl-copy-blur: none;
+  --tbl-copy-shadow: none;
+  --tbl-copy-hover-bg: var(--ui-bg-hover-solid);
   --tbl-copy-hover-border: rgba(184, 92, 117, 0.36);
 }
 [data-theme="dark"][data-palette="rose"] {
-  --tbl-border: rgba(236, 160, 182, 0.15);
-  --tbl-bg:
-    linear-gradient(90deg, rgba(208, 108, 136, 0.32) 0%, rgba(224, 118, 152, 0.40) 50%, rgba(242, 194, 152, 0.50) 100%) top / 100% 1px no-repeat,
-    linear-gradient(180deg, rgba(252, 218, 228, 0.06) 0%, rgba(252, 218, 228, 0.06) 100%) 0 1px / 100% 1px no-repeat,
-    linear-gradient(180deg, rgba(39, 30, 35, 0.78) 0%, rgba(27, 21, 24, 0.84) 100%);
-  --tbl-blur: blur(14px) saturate(140%);
-  --tbl-shadow: 0 7px 24px rgba(0, 0, 0, 0.32);
-  --tbl-fade: rgba(33, 26, 30, 0.94);
-  --tbl-head-bg:
-    linear-gradient(90deg, rgba(224, 118, 152, 0.10) 0%, rgba(201, 111, 136, 0.08) 54%, rgba(242, 194, 152, 0.085) 100%);
+  --tbl-border: var(--ui-border-subtle);
+  --tbl-bg: var(--ui-bg-card);
+  --tbl-blur: none;
+  --tbl-shadow: none;
+  --tbl-fade: var(--ui-bg-card);
+  --tbl-head-bg: var(--ui-table-head);
   --tbl-head-color: #f2c2d0;
-  --tbl-head-border: 1px solid rgba(236, 160, 182, 0.16);
-  --tbl-row-border: rgba(252, 218, 228, 0.075);
-  --tbl-row-even: rgba(236, 160, 182, 0.025);
-  --tbl-row-hover: rgba(224, 118, 152, 0.09);
+  --tbl-head-border: 1px solid rgba(236, 160, 182, 0.17);
+  --tbl-row-border: var(--ui-border-divider);
+  --tbl-row-even: rgba(236, 160, 182, 0.024);
+  --tbl-row-hover: rgba(224, 118, 152, 0.085);
   --tbl-code-bg: rgba(236, 160, 182, 0.11);
-  --tbl-code-shadow: inset 0 0 0 1px rgba(236, 160, 182, 0.14);
-  --tbl-copy-border: rgba(236, 160, 182, 0.24);
-  --tbl-copy-bg: rgba(42, 33, 38, 0.88);
+  --tbl-code-shadow: none;
+  --tbl-copy-border: var(--ui-border-strong);
+  --tbl-copy-bg: var(--ui-bg-elevated);
   --tbl-copy-color: #eab8c7;
-  --tbl-copy-shadow: inset 0 1px 0 rgba(252, 218, 228, 0.08), 0 3px 10px rgba(0, 0, 0, 0.30);
-  --tbl-copy-hover-bg: rgba(201, 111, 136, 0.22);
+  --tbl-copy-shadow: none;
+  --tbl-copy-hover-bg: var(--ui-bg-hover-solid);
   --tbl-copy-hover-border: rgba(236, 160, 182, 0.44);
 }
 
 [data-palette="aurora"] [data-user-bubble] {
   background: color-mix(in srgb, var(--ui-accent) 4%, var(--ui-bg-user-bubble));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-accent) 12%, transparent);
+  border-color: color-mix(in srgb, var(--ui-accent) 16%, var(--ui-border-subtle));
+  box-shadow: none;
 }
 
 [data-theme="dark"][data-palette="aurora"] [data-user-bubble] {
   background: color-mix(in srgb, var(--ui-accent) 9%, var(--ui-bg-elevated));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-accent) 18%, transparent);
+  border-color: color-mix(in srgb, var(--ui-accent) 20%, var(--ui-border-subtle));
+  box-shadow: none;
 }
 
 [data-palette="forest"] [data-user-bubble] {
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-accent) 10%, var(--ui-border-divider));
+  border-color: color-mix(in srgb, var(--ui-accent) 14%, var(--ui-border-subtle));
+  box-shadow: none;
 }
 
 [data-theme="dark"][data-palette="forest"] [data-user-bubble] {
-  box-shadow: inset 0 1px 0 var(--ui-bevel-top), inset 0 0 0 1px color-mix(in srgb, var(--ui-accent) 12%, var(--ui-border-divider));
+  border-color: color-mix(in srgb, var(--ui-accent) 15%, var(--ui-border-subtle));
+  box-shadow: none;
 }
 
 [data-palette="dusk"] [data-user-bubble] {
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-accent) 10%, var(--ui-border-divider));
+  border-color: color-mix(in srgb, var(--ui-accent) 14%, var(--ui-border-subtle));
+  box-shadow: none;
 }
 
 [data-theme="dark"][data-palette="dusk"] .md-code-block {
@@ -2450,25 +2386,23 @@ button.pragent-hero-card:focus-visible {
 }
 
 [data-palette="rose"] [data-user-bubble] {
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-accent) 10%, var(--ui-border-divider));
+  border-color: color-mix(in srgb, var(--ui-accent) 14%, var(--ui-border-subtle));
+  box-shadow: none;
 }
 
 [data-theme="dark"][data-palette="rose"] [data-user-bubble] {
-  box-shadow: inset 0 1px 0 var(--ui-bevel-top), inset 0 0 0 1px color-mix(in srgb, var(--ui-accent) 12%, var(--ui-border-divider));
+  border-color: color-mix(in srgb, var(--ui-accent) 15%, var(--ui-border-subtle));
+  box-shadow: none;
 }
 
 [data-theme="light"][data-palette] [data-user-bubble] {
-  background: linear-gradient(165deg, rgb(255 255 255 / 30%), transparent 85%) var(--ui-bg-user-bubble);
-  box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, var(--ui-accent) 15%, transparent),
-    inset 0 2px 0 rgb(255 255 255 / 50%),
-    0 1px 2px rgb(var(--ui-shade-rgb) / 5%);
+  background: var(--ui-bg-user-bubble);
+  border-color: color-mix(in srgb, var(--ui-accent) 16%, var(--ui-border-subtle));
+  box-shadow: none;
 }
 [data-theme="light"][data-palette="deepseek"] [data-user-bubble] {
-  box-shadow:
-    inset 2px 0 color-mix(in srgb, var(--ui-accent) 55%, transparent),
-    inset 0 0 0 1px var(--ui-border-subtle),
-    0 1px 2px rgb(var(--ui-shade-rgb) / 5%);
+  border-color: var(--ui-border-subtle);
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--ui-accent) 55%, transparent);
 }
 
 /* Scrollbar styling matching dsh-claude-style (slim 6px quiet rail) */
@@ -2617,8 +2551,9 @@ pre.pragent-tool-io:focus-visible,
   white-space: nowrap;
 }
 .pragent-tool-status {
+  border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
   border-radius: min(7px, var(--menu-item-radius));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 13%, transparent);
+  line-height: 18px;
   font-variant-numeric: tabular-nums;
 }
 .pragent-tool-status[data-tone="running"],
@@ -2642,9 +2577,9 @@ pre.pragent-tool-io:focus-visible,
 }
 
 .pragent-tool-detail {
-  border: 1px solid color-mix(in srgb, var(--ui-text-primary) 5%, var(--ui-border-subtle));
+  border: 1px solid var(--ui-border-subtle);
   border-radius: var(--ui-radius-card);
-  background: color-mix(in srgb, var(--ui-bg-elevated) 72%, var(--ui-bg-code));
+  background: var(--ui-bg-code);
 }
 .dsh-process-column-item .pragent-tool-detail {
   border-radius: var(--menu-item-radius);
@@ -2666,9 +2601,10 @@ pre.pragent-tool-io:focus-visible,
 .pragent-tool-io-label {
   grid-area: 1 / 1;
   margin-top: 2px;
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
   font-size: 11px;
+  line-height: 18px;
   letter-spacing: 0.04em;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 16%, transparent);
   user-select: none;
 }
 .pragent-tool-stream {
@@ -3036,7 +2972,6 @@ pre.pragent-tool-stream { max-height: 12lh; }
 [data-motion="reduced"] .dsh-icon-live-think .dsh-thinking-spark,
 [data-motion="reduced"] .dsh-icon-live-edit,
 [data-motion="reduced"] .dsh-icon-live-pulse,
-[data-motion="reduced"] .dsh-icon-live-halo,
 [data-motion="reduced"] .dsh-bubble-enter-grow {
   animation: none !important;
 }
@@ -3048,7 +2983,7 @@ pre.pragent-tool-stream { max-height: 12lh; }
   animation: none !important;
 }
 
-[data-motion="reduced"] :is(.pragent-main-tab, .pragent-tab-action, .pragent-session-menu-btn, .pragent-session-menu-btn svg, .pragent-nav-menu button, .pragent-nav-menu svg, .pragent-new-session, .pragent-session-row, .pragent-sidebar-action),
+[data-motion="reduced"] :is(.pragent-main-tab, .pragent-tab-action, .pragent-nav-menu button, .pragent-nav-menu svg, .pragent-new-session, .pragent-session-row, .pragent-sidebar-action),
 [data-motion="reduced"] :is(.pragent-code-actions button, .pragent-composer-pill, .pragent-send-btn, .pragent-stop-btn, .pragent-task-toggle),
 [data-motion="reduced"] :is(.pragent-nav-menu [role="option"], .pragent-select-menu [role="option"], .pragent-palette-option, .pragent-dialog-card button, .pragent-dialog-card input),
 [data-motion="reduced"] :is(.pragent-composer-input, .pragent-command-option, .pragent-draft-tools button, .pragent-thinking-copy),
@@ -3371,7 +3306,7 @@ html:not([data-palette]) .pragent-effort-motif-aurora {
   --composer-room: calc(100dvh - var(--ui-titlebar-h) - var(--title-tabs-extra, 0px));
   --draft-space: calc(var(--composer-room) - 228px - var(--rail-height, 0px) - var(--preview-height, 0px));
 }
-.pragent-composer-root:has(.dsh-attachment-rail) { --rail-height: 104px; }
+.pragent-composer-root:has(.dsh-attachment-rail) { --rail-height: 52px; }
 .pragent-composer-root:has(> .pragent-draft-preview) { --preview-height: min(132px, 16dvh); }
 .pragent-draft-preview { max-height: var(--preview-height); }
 /* 空间不足时覆盖预览区，至少留出一行候选，避免菜单钻到标题栏后面。 */
@@ -3380,11 +3315,11 @@ html:not([data-palette]) .pragent-effort-motif-aurora {
   max-height: clamp(48px, var(--composer-room) - 100% - 38px, 240px);
 }
 @media (max-height: 480px) {
-  .pragent-composer-root:has(.dsh-attachment-rail) { --rail-height: 76px; }
+  .pragent-composer-root:has(.dsh-attachment-rail) { --rail-height: 44px; }
   .pragent-composer-root:has(> .pragent-draft-preview) { --preview-height: 40px; }
   .pragent-draft-preview { padding-block: 6px; }
-  .dsh-attachment-rail { padding-block: 10px 6px; }
-  .pragent-attachment-preview img { height: 34px; }
+  .dsh-attachment-rail { padding-block: 6px; }
+  .pragent-attachment-preview img { height: 28px; }
 }
 .pragent-draft-tools { color: var(--ui-text-secondary); }
 .pragent-draft-tools svg { width: 14px; height: 14px; }
@@ -3400,28 +3335,34 @@ html:not([data-palette]) .pragent-effort-motif-aurora {
   scroll-padding-inline: 14px;
   border-color: color-mix(in srgb, var(--ui-accent) 10%, var(--ui-border-divider));
 }
-.pragent-attachment-preview,
-.pragent-attachment-remove {
+.pragent-attachment-chip {
   background-color: var(--ui-bg-elevated);
-  color: var(--ui-text-secondary);
   border: 1px solid var(--ui-border-strong);
-  transition: background-color var(--ui-dur-snap), border-color var(--ui-dur-snap), color var(--ui-dur-snap);
+  border-radius: var(--ui-radius-pill);
+  transition: border-color var(--ui-dur-snap), background-color var(--ui-dur-snap);
 }
-.pragent-attachment-preview { border-radius: var(--ui-radius-card); }
-.pragent-attachment-preview img { background-color: var(--ui-bg-surface); }
-.pragent-attachment-preview:is(:hover, :focus-visible) {
+.pragent-attachment-chip:has(.pragent-attachment-preview:is(:hover, :focus-visible)) {
   border-color: var(--ui-accent);
+}
+.pragent-attachment-preview {
+  color: var(--ui-text-secondary);
+  border-radius: calc(var(--ui-radius-pill) - 1px) 0 0 calc(var(--ui-radius-pill) - 1px);
+  transition: color var(--ui-dur-snap);
+}
+.pragent-attachment-preview img {
+  background-color: var(--ui-bg-surface);
+  border-radius: calc(var(--ui-radius-pill) - 1px) 0 0 calc(var(--ui-radius-pill) - 1px);
+}
+.pragent-attachment-preview:is(:hover, :focus-visible) {
   color: var(--ui-text-primary);
 }
 .pragent-attachment-remove {
-  top: -6px;
-  right: -6px;
-  box-shadow: 0 1px 3px rgb(0 0 0 / 10%);
+  color: var(--ui-text-secondary);
+  transition: background-color var(--ui-dur-snap), color var(--ui-dur-snap);
 }
 .pragent-attachment-remove:is(:hover, :focus-visible) {
   color: var(--ui-danger);
-  border-color: currentColor;
-  background-color: var(--ui-bg-elevated);
+  background-color: color-mix(in srgb, var(--ui-danger) 10%, transparent);
 }
 .pragent-composer-shell :is(.pragent-composer-pill, .pragent-metrics-trigger, .pragent-draft-tools button, .dsh-attachment-rail button, .pragent-send-btn, .pragent-stop-btn):focus-visible {
   outline: 2px solid var(--ui-accent-ink);
@@ -3482,6 +3423,28 @@ html:not([data-palette]) .pragent-effort-motif-aurora {
   max-height: calc(var(--composer-room) - 110px);
   align-items: flex-start;
   color: var(--ui-text-secondary);
+  transform-origin: bottom right;
+}
+.pragent-metrics-panel[data-state="open"] {
+  animation: pragent-metrics-in 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.pragent-metrics-panel[data-state="closing"] {
+  pointer-events: none;
+  animation: pragent-metrics-out 140ms cubic-bezier(0.4, 0, 1, 1) both;
+}
+@keyframes pragent-metrics-in {
+  from { opacity: 0; transform: translate3d(0, 8px, 0) scale(0.96); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes pragent-metrics-out {
+  from { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  to { opacity: 0; transform: translate3d(0, 6px, 0) scale(0.97); }
+}
+[data-motion="reduced"] .pragent-metrics-panel {
+  animation: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .pragent-metrics-panel { animation: none !important; }
 }
 .pragent-metrics-panel .pragent-test-tube-col {
   position: sticky;
@@ -3524,7 +3487,7 @@ html:not([data-palette]) .pragent-effort-motif-aurora {
 }
 
 /* 默认材质只提供底色，悬停、展开和权限状态不依赖主题规则的顺序。 */
-.pragent-composer-pill {
+:is(.pragent-composer-pill, .pragent-tab-add) {
   border: 1px solid var(--pill-edge, color-mix(in srgb, var(--ui-border-strong) 82%, transparent));
   border-radius: 9999px;
   background-color: var(--pill-face, color-mix(in srgb, var(--ui-bg-surface) 88%, var(--ui-bg-elevated)));
@@ -3534,40 +3497,53 @@ html:not([data-palette]) .pragent-effort-motif-aurora {
   transition-duration: var(--ui-dur-snap);
   transition-timing-function: var(--ui-ease-out);
 }
-[data-theme="dark"] .pragent-composer-pill {
+[data-theme="dark"] :is(.pragent-composer-pill, .pragent-tab-add) {
   --pill-edge: color-mix(in srgb, var(--ui-text-primary) 13%, transparent);
   --pill-face: color-mix(in srgb, var(--ui-text-primary) 5.5%, var(--ui-bg-composer));
   --pill-sheen: rgb(255 255 255 / 6.5%);
 }
-[data-theme="light"] .pragent-composer-pill {
+[data-theme="light"] :is(.pragent-composer-pill, .pragent-tab-add) {
   --pill-face: color-mix(in srgb, var(--ui-bg-elevated) 82%, var(--ui-bg-surface));
   --pill-edge: rgb(var(--ui-shade-rgb) / 16%);
   --pill-sheen: white;
 }
 
-[data-theme="dark"][data-palette="aurora"] .pragent-composer-pill {
+[data-theme="dark"][data-palette="aurora"] :is(.pragent-composer-pill, .pragent-tab-add) {
   --pill-face: rgb(255 255 255 / 4.5%);
   --pill-sheen: rgb(255 255 255 / 6.5%);
 }
-[data-theme="dark"][data-palette="dusk"] .pragent-composer-pill {
+[data-theme="dark"][data-palette="dusk"] :is(.pragent-composer-pill, .pragent-tab-add) {
   --pill-sheen: rgb(195 175 255 / 8.5%);
 }
-.pragent-composer-pill:where(:enabled):hover {
+:is(.pragent-composer-pill, .pragent-tab-add):where(:enabled):hover {
   border-color: color-mix(in srgb, var(--ui-accent) 34%, var(--ui-border-strong));
   background-color: var(--ui-bg-elevated);
   color: var(--ui-text-primary);
 }
-.pragent-composer-pill:is([data-active="true"], [aria-expanded="true"]) {
+:is(.pragent-composer-pill, .pragent-tab-add):is([data-active="true"], [aria-expanded="true"]) {
   border-color: color-mix(in srgb, var(--ui-accent) 60%, var(--ui-border-strong));
   background-color: color-mix(in srgb, var(--ui-accent) 6%, var(--ui-bg-elevated));
   color: var(--ui-text-primary);
   box-shadow: inset 0 1px 2px color-mix(in srgb, var(--ui-accent) 12%, transparent);
 }
-.pragent-composer-pill:enabled:active {
+:is(.pragent-composer-pill, .pragent-tab-add):enabled:active {
   box-shadow: inset 0 1px 3px rgb(0 0 0 / 14%);
 }
-[data-motion="full"] .pragent-composer-pill:enabled:active {
+[data-motion="full"] :is(.pragent-composer-pill, .pragent-tab-add):enabled:active {
   transform: scale(0.98);
+}
+/* 标题栏加号独立保持实色平面材质，不修改输入框内部胶囊按钮效果。 */
+.pragent-tab-add {
+  border-color: var(--ui-border-strong);
+  background-color: var(--ui-bg-surface);
+  box-shadow: none;
+}
+.pragent-tab-add:is([data-active="true"], [aria-expanded="true"]) {
+  box-shadow: none;
+}
+.pragent-tab-add:enabled:active {
+  background-color: var(--ui-bg-hover-solid);
+  box-shadow: none;
 }
 
 .pragent-composer-pill.pragent-plan-mode-pill,
@@ -3718,6 +3694,9 @@ html:not([data-palette]) .pragent-effort-motif-aurora {
 }
 
 .dsw-composer-menu {
+  width: max-content;
+  min-width: min(128px, calc(100vw - 16px));
+  max-width: min(260px, 100cqw, calc(100vw - 16px));
   padding: 5px;
   border: 1px solid var(--ui-border-subtle);
   border-radius: var(--ui-radius-popover);
@@ -4584,9 +4563,6 @@ a.pragent-file-chip code.pragent-file-chip > svg {
 [data-theme="light"] .pragent-settings-backdrop {
   background-color: color-mix(in srgb, var(--ui-text-primary) calc(30% * var(--settings-shade, 1)), transparent);
 }
-[data-theme="light"] .pragent-settings-dialog {
-  box-shadow: var(--ui-shadow-popover), 0 24px 64px -18px rgb(var(--ui-shade-rgb) / 20%);
-}
 
 /* 设置弹窗：字号影响正文，不再挤压导航、控件与关闭按钮。 */
 .pragent-settings-side {
@@ -4600,8 +4576,8 @@ a.pragent-file-chip code.pragent-file-chip > svg {
   scrollbar-width: thin;
 }
 .pragent-settings-version > div button {
-  width: 30px;
-  height: 28px;
+  width: 24px;
+  height: 24px;
   cursor: pointer;
 }
 .pragent-settings-scroll {
@@ -4638,14 +4614,8 @@ a.pragent-file-chip code.pragent-file-chip > svg {
   .pragent-settings-index > div > div:last-child { flex-direction: row; }
   .pragent-settings-index .dsw-settings-nav-item { width: auto; gap: 6px; }
   .pragent-settings-version {
-    display: flex;
-    align-items: center;
-    padding: 0;
-    border: none;
-    background: transparent;
+    padding: 6px 8px;
   }
-  .pragent-settings-version > button { padding: 2px 6px; }
-  .pragent-settings-version > div { border: none; padding: 0; }
   .pragent-settings-scroll { padding: 18px 16px 24px; }
 }
 
@@ -4718,9 +4688,9 @@ a.pragent-file-chip code.pragent-file-chip > svg {
   flex: none;
   width: 36px;
   height: 36px;
-  border: 1px solid color-mix(in srgb, var(--ui-accent) 14%, var(--ui-border-card));
+  border: 1px solid var(--ui-border-subtle);
   border-radius: var(--ui-radius-card);
-  background: var(--pragent-finish) var(--ui-bg-surface);
+  background: var(--ui-bg-surface);
   color: var(--ui-accent-ink);
 }
 .pragent-extension-icon svg { width: 17px; height: 17px; }
@@ -4914,8 +4884,8 @@ a.pragent-file-chip code.pragent-file-chip > svg {
 }
 .pragent-plugin-link:hover { background-color: var(--ui-bg-hover); color: var(--ui-text-primary); }
 .pragent-plugin-link[aria-pressed="true"] {
-  background: var(--pragent-finish) var(--ui-bg-elevated);
-  box-shadow: inset 2.5px 0 var(--pragent-prism-core);
+  background: var(--ui-bg-elevated);
+  box-shadow: inset 2.5px 0 0 var(--pragent-prism-core);
   color: var(--ui-text-primary);
   font-weight: 500;
 }
@@ -4971,15 +4941,15 @@ a.pragent-file-chip code.pragent-file-chip > svg {
 
 .pragent-settings-panel {
   padding-inline: clamp(12px, 1.4vw, 18px);
-  border: 1px solid color-mix(in srgb, var(--pragent-prism-core) 8%, var(--ui-border-subtle));
+  border: 1px solid var(--ui-border-card);
   border-radius: var(--ui-radius-card);
-  background: color-mix(in srgb, var(--ui-bg-surface) 58%, var(--ui-bg-canvas));
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--pragent-prism-3) 6%, transparent);
+  background: var(--ui-bg-card);
+  box-shadow: none;
 }
 [data-theme="light"] .pragent-settings-panel {
-  background: linear-gradient(165deg, var(--ui-bg-card), color-mix(in srgb, var(--ui-bg-card) 70%, var(--ui-bg-surface)));
-  border-color: var(--ui-border-subtle);
-  box-shadow: var(--ui-shadow-card);
+  background: var(--ui-bg-card);
+  border-color: var(--ui-border-card);
+  box-shadow: none;
 }
 /* 归档列表与设置正文同宽，滚动时保留搜索和批量操作。 */
 .pragent-archive-page > header {
@@ -5251,7 +5221,7 @@ a.pragent-file-chip code.pragent-file-chip > svg {
 }
 :where([data-theme="light"]) .pragent-settings-preset {
   background: var(--ui-bg-card);
-  box-shadow: var(--ui-shadow-card);
+  box-shadow: none;
 }
 .pragent-settings-preset:hover { background: var(--ui-bg-surface); border-color: var(--ui-accent); }
 .pragent-settings-preset[aria-pressed="true"] {
@@ -5348,14 +5318,14 @@ input:focus-visible + :is(.pragent-checkbox-box, .pragent-switch-track) {
 }
 
 .dsw-settings-nav-item[data-active="true"] {
-  background: var(--pragent-finish) var(--ui-bg-elevated);
-  box-shadow: inset 2.5px 0 0 var(--pragent-prism-core), 0 1px 3px rgb(0 0 0 / 5%);
+  background: var(--ui-bg-elevated);
+  box-shadow: inset 0 0 0 1px var(--ui-border-subtle), inset 2.5px 0 0 var(--pragent-prism-core);
   color: var(--ui-text-primary);
   font-weight: 500;
 }
 
 [data-theme="light"] .dsw-settings-nav-item[data-active="true"] {
-  box-shadow: inset 2.5px 0 var(--pragent-prism-core), var(--ui-shadow-card);
+  box-shadow: inset 0 0 0 1px var(--ui-border-subtle), inset 2.5px 0 0 var(--pragent-prism-core);
 }
 
 .dsw-settings-nav-item:focus-visible {
@@ -5380,12 +5350,12 @@ input:focus-visible + :is(.pragent-checkbox-box, .pragent-switch-track) {
 
 [data-theme="light"] .dsw-settings-segmented {
   background: var(--ui-chip);
-  box-shadow: inset 0 1px 2px rgb(var(--ui-shade-rgb) / 6%);
+  box-shadow: none;
 }
 
 [data-theme="dark"] .dsw-settings-segmented {
-  border-color: color-mix(in srgb, var(--ui-border-strong) 65%, transparent);
-  background: color-mix(in srgb, #000000 32%, var(--ui-bg-canvas));
+  border-color: var(--ui-border-subtle);
+  background: var(--ui-bg-sidebar);
 }
 
 .dsw-settings-segment {
@@ -5414,19 +5384,74 @@ input:focus-visible + :is(.pragent-checkbox-box, .pragent-switch-track) {
 .dsw-settings-segment[data-active="true"] {
   background: var(--ui-bg-elevated);
   color: var(--ui-text-primary);
-  box-shadow:
-    0 1px 2px rgba(0, 0, 0, 0.09),
-    0 0 0 0.5px color-mix(in srgb, var(--ui-border-strong) 75%, transparent);
+  box-shadow: 0 0 0 1px var(--ui-border-strong);
   font-weight: 500;
 }
 
 [data-theme="dark"] .dsw-settings-segment[data-active="true"] {
-  background: color-mix(in srgb, var(--ui-text-primary) 13%, var(--ui-bg-surface));
+  background: var(--ui-bg-selector);
   color: var(--ui-text-primary);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.1),
-    0 0 0 0.5px color-mix(in srgb, var(--ui-text-primary) 18%, transparent),
-    0 1px 3px rgba(0, 0, 0, 0.36);
+  box-shadow: 0 0 0 1px var(--ui-border-strong);
+}
+
+/* Unified sliding pill indicator for all segmented toggle groups (settings, composer steer/queue, usage, modals). */
+:is(.dsw-settings-segmented, .pragent-send-mode, .pragent-segmented) {
+  position: relative;
+}
+:is(.dsw-settings-segmented, .pragent-send-mode, .pragent-segmented) > :not(.pragent-seg-thumb) {
+  position: relative;
+  z-index: 1;
+}
+.pragent-seg-thumb {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  pointer-events: none;
+  background: var(--ui-bg-elevated);
+  box-shadow: 0 0 0 1px var(--ui-border-strong);
+  will-change: transform, width, height;
+  transition:
+    transform var(--ui-dur-layout) var(--ui-ease-snap),
+    width var(--ui-dur-layout) var(--ui-ease-snap),
+    height var(--ui-dur-layout) var(--ui-ease-snap);
+}
+[data-theme="dark"] :is(.dsw-settings-segmented, .pragent-segmented) > .pragent-seg-thumb {
+  background: var(--ui-bg-selector);
+}
+.pragent-segmented > .pragent-seg-thumb {
+  box-shadow: 0 0 0 1px var(--ui-border-subtle);
+}
+.pragent-send-mode > .pragent-seg-thumb {
+  background: color-mix(in srgb, var(--ui-accent) 10%, var(--ui-bg-elevated));
+  box-shadow: inset 0 0 0 1px var(--ui-accent-border);
+}
+:is(.dsw-settings-segmented, .pragent-segmented)[data-seg-ready="true"]
+  :is(button, [role="tab"]):is([data-active="true"], [aria-pressed="true"], [aria-selected="true"]),
+.pragent-send-mode[data-seg-ready="true"] button[aria-pressed="true"] {
+  background: transparent;
+  box-shadow: none;
+}
+:is(.dsw-settings-segmented, .pragent-segmented)[data-seg-ready="true"]
+  :is(button, [role="tab"]):is([data-active="true"], [aria-pressed="true"], [aria-selected="true"]):hover {
+  background: transparent;
+}
+.pragent-send-mode button {
+  transition: color var(--ui-dur-base) var(--ui-ease-snap);
+}
+[data-motion="reduced"] .pragent-seg-thumb {
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .pragent-seg-thumb { transition: none; }
+}
+@media (forced-colors: active) {
+  .pragent-seg-thumb { display: none; }
+  :is(.dsw-settings-segmented, .pragent-segmented, .pragent-send-mode)[data-seg-ready="true"]
+    :is(button, [role="tab"]):is([data-active="true"], [aria-pressed="true"], [aria-selected="true"]) {
+    background: Highlight;
+    color: HighlightText;
+  }
 }
 
 /* Dynamic scroll edge fade for lists & palettes */
@@ -5486,13 +5511,13 @@ input:focus-visible + :is(.pragent-checkbox-box, .pragent-switch-track) {
 
 .pragent-input {
   border-radius: var(--ui-radius-pill);
-  border: 1px solid var(--ui-border-subtle);
-  background: color-mix(in srgb, var(--ui-bg-surface) 72%, var(--ui-bg-canvas));
+  border: 1px solid var(--ui-border-strong);
+  background: var(--ui-bg-elevated);
   outline: none;
   transition: border-color var(--ui-dur-snap), background-color var(--ui-dur-snap), box-shadow var(--ui-dur-snap);
 }
 [data-theme="light"] :is(.pragent-input, .pragent-search-field):not(:focus-within) {
-  box-shadow: inset 0 1px 2px rgb(var(--ui-shade-rgb) / 5%);
+  box-shadow: none;
 }
 
 .pragent-input::placeholder { color: var(--ui-text-secondary); }
@@ -5611,7 +5636,7 @@ input:focus-visible + :is(.pragent-checkbox-box, .pragent-switch-track) {
   border-radius: 3px;
 }
 .pragent-model-bar {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
+  box-shadow: none;
 }
 
 /* 刻度以长度区分普通轮次、搜索命中和当前阅读位置。 */
@@ -5879,14 +5904,14 @@ input:focus-visible + :is(.pragent-checkbox-box, .pragent-switch-track) {
   border-color: var(--card-border, var(--ui-border-subtle));
   border-radius: var(--menu-radius, var(--card-radius, var(--ui-radius-popover)));
   background: var(--card-tray-bg, var(--card-bg-question, var(--ui-bg-popover)));
-  box-shadow: var(--card-shadow, var(--ui-shadow-popover));
+  box-shadow: var(--ui-shadow-popover);
 }
 [data-palette] .dsw-composer-menu {
   background-color: var(--ui-bg-popover);
 }
 [data-palette] .pragent-draft-shelf {
-  backdrop-filter: var(--card-blur, none);
-  -webkit-backdrop-filter: var(--card-blur, none);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   padding-top: 1px;
 }
 [data-palette] .dsw-composer-menu-item {
@@ -6107,9 +6132,9 @@ body:has(#main-tab-files[aria-selected="true"]) .pragent-toast-stack {
   min-height: 48px;
   max-height: 260px;
   padding: 9px 8px 9px 14px;
-  border: 1px solid color-mix(in srgb, var(--toast-color) 20%, var(--ui-border-strong));
+  border: 1px solid color-mix(in srgb, var(--toast-color) 28%, var(--ui-border-strong));
   border-radius: var(--ui-radius-popover);
-  background: linear-gradient(100deg, color-mix(in srgb, var(--toast-color) 7%, transparent), transparent 64%) var(--ui-bg-elevated);
+  background: var(--ui-bg-elevated);
   pointer-events: auto;
   overflow: hidden;
   font-size: 13px;
@@ -6150,10 +6175,10 @@ body:has(#main-tab-files[aria-selected="true"]) .pragent-toast-stack {
 }
 [data-palette="aurora"] .pragent-toast-card {
   border-radius: var(--ui-radius-popover);
-  box-shadow: inset 0 1px 0 var(--ui-bevel-top), var(--dsw-shadow-popover);
+  box-shadow: var(--dsw-shadow-popover);
 }
 [data-theme="dark"][data-palette="aurora"] .pragent-toast-card {
-  box-shadow: inset 0 1px 0 var(--ui-bevel-top), var(--dsw-shadow-popover);
+  box-shadow: var(--dsw-shadow-popover);
 }
 [data-palette="dusk"] .pragent-toast-card {
   border-radius: var(--ui-radius-popover);
@@ -6162,12 +6187,12 @@ body:has(#main-tab-files[aria-selected="true"]) .pragent-toast-stack {
   box-shadow: var(--dsw-shadow-popover);
 }
 [data-palette="dusk"] .pragent-toast-card[data-toast-tone="info"] .pragent-toast-bar {
-  background: linear-gradient(90deg, var(--ui-accent), #6366f1);
+  background: var(--ui-accent);
 }
 [data-palette="forest"] .pragent-toast-card,
 [data-palette="rose"] .pragent-toast-card {
   border-radius: var(--ui-radius-popover);
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--ui-accent) 14%, transparent), var(--dsw-shadow-popover);
+  box-shadow: var(--dsw-shadow-popover);
 }
 
 /* CommandPalette spotlight dialog & keyboard keycaps */
@@ -6180,7 +6205,7 @@ body:has(#main-tab-files[aria-selected="true"]) .pragent-toast-stack {
   flex: none;
   min-height: 56px;
   padding-block: 12px;
-  background: var(--pragent-finish);
+  background: var(--ui-bg-elevated);
 }
 .pragent-palette-header:focus-within { border-color: color-mix(in srgb, var(--ui-accent) 36%, var(--ui-border-subtle)); }
 .pragent-palette-header:focus-within > svg { color: var(--ui-accent-ink); }
@@ -6202,7 +6227,7 @@ body:has(#main-tab-files[aria-selected="true"]) .pragent-toast-stack {
   color: var(--menu-head-color, var(--ui-text-secondary));
   font-weight: 600;
 }
-.pragent-command-header { background: var(--pragent-finish); }
+.pragent-command-header { background: var(--ui-bg-elevated); }
 .pragent-command-option { color: var(--ui-text-primary); }
 .pragent-command-option[aria-selected="true"] .text-tx-secondary,
 .pragent-palette-option[aria-selected="true"] .text-tx-secondary {
@@ -6219,6 +6244,9 @@ body:has(#main-tab-files[aria-selected="true"]) .pragent-toast-stack {
   height: 18px;
   border-radius: 0 3px 3px 0;
   background: var(--ui-accent);
+}
+.pragent-command-menu .pragent-command-option[aria-selected="true"]::before {
+  height: 14px;
 }
 
 .pragent-palette-dialog .pragent-kbd,
@@ -6240,13 +6268,13 @@ body:has(#main-tab-files[aria-selected="true"]) .pragent-toast-stack {
   border-radius: 5px;
   border-style: solid;
   border-width: 1px;
-  border-color: color-mix(in srgb, var(--ui-border-subtle) 95%, transparent);
+  border-color: var(--ui-border-strong);
   background: var(--ui-bg-elevated);
-  box-shadow: 0 1px 1px rgba(23, 26, 33, 0.04);
+  box-shadow: none;
 }
 [data-palette="dusk"] .pragent-kbd {
   border-radius: 5px;
-  box-shadow: inset 0 1px 0 var(--ui-bevel-top);
+  box-shadow: none;
 }
 [data-palette="forest"] .pragent-kbd,
 [data-palette="rose"] .pragent-kbd {
@@ -6304,28 +6332,27 @@ body:has(#main-tab-files[aria-selected="true"]) .pragent-toast-stack {
 /* 数据面保持安静，主题纹理和按压反馈留给可进入的最近会话。 */
 div.pragent-hero-card {
   padding: clamp(12px, 1rem, 16px);
-  background: color-mix(in srgb, var(--ui-bg-card) 96%, transparent);
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--pragent-prism-core) 8%, transparent),
-              0 2px 5px rgb(0 0 0 / 4%);
+  background: var(--ui-bg-card);
+  box-shadow: none;
 }
 [data-palette="deepseek"] div.pragent-hero-card {
   border-top-color: color-mix(in srgb, var(--ui-accent) 36%, var(--ui-border-card));
 }
 button.pragent-hero-card {
   background: var(--ui-bg-surface);
-  transition: border-color var(--ui-dur-snap), background-color var(--ui-dur-snap), box-shadow var(--ui-dur-snap);
+  transition: border-color var(--ui-dur-snap), background-color var(--ui-dur-snap);
 }
 button.pragent-hero-card:is(:hover, :focus-visible) {
-  background: var(--pragent-finish) var(--ui-bg-elevated);
+  background: var(--ui-bg-elevated);
   border-color: color-mix(in srgb, var(--ui-accent) 44%, var(--ui-border-strong));
-  box-shadow: 0 2px 6px color-mix(in srgb, var(--pragent-prism-core) 10%, transparent);
+  box-shadow: none;
 }
 button.pragent-hero-card:is(:hover, :focus-visible) svg {
   color: var(--ui-accent-ink);
 }
 button.pragent-hero-card:active {
   background-color: var(--ui-bg-hover-solid);
-  box-shadow: inset 0 1px 3px rgb(0 0 0 / 9%);
+  box-shadow: none;
 }
 [data-motion="full"] button.pragent-hero-card:active {
   transform: scale(0.985);
@@ -6367,55 +6394,55 @@ button.pragent-hero-card:active {
   border-radius: 5px;
 }
 [data-palette="dusk"] .pragent-switch-track[data-checked="true"] {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  box-shadow: none;
 }
 [data-palette="deepseek"] .pragent-switch-track[data-checked="true"] {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  box-shadow: none;
 }
 [data-palette="forest"] .pragent-switch-track[data-checked="true"] .pragent-switch-thumb,
 [data-palette="rose"] .pragent-switch-track[data-checked="true"] .pragent-switch-thumb {
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.20), inset 0 1px 0 rgba(255, 255, 255, 0.6);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
 }
 
 /* TurnReceipt archival / telemetry framing */
 [data-palette="deepseek"] .pragent-turn-receipt {
-  border-color: color-mix(in srgb, var(--ui-accent) 20%, var(--ui-border-subtle));
+  border-color: color-mix(in srgb, var(--ui-accent) 22%, var(--ui-border-subtle));
   box-shadow: inset 0 1.5px 0 color-mix(in srgb, var(--ui-accent) 42%, transparent);
 }
 [data-palette="aurora"] .pragent-turn-receipt {
-  border-color: color-mix(in srgb, var(--ui-accent) 16%, var(--ui-border-subtle));
-  box-shadow: inset 0 1px 0 var(--ui-bevel-top), 0 1px 3px rgba(68, 92, 160, 0.04);
+  border-color: var(--ui-border-subtle);
+  box-shadow: none;
 }
 [data-theme="dark"][data-palette="aurora"] .pragent-turn-receipt {
-  box-shadow: inset 0 1px 0 var(--ui-bevel-top);
+  box-shadow: none;
 }
 [data-theme="dark"][data-palette="dusk"] .pragent-turn-receipt {
-  box-shadow: inset 0 1px 0 var(--ui-bevel-top);
+  box-shadow: none;
 }
 [data-palette="forest"] .pragent-turn-receipt,
 [data-palette="rose"] .pragent-turn-receipt {
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--ui-accent) 12%, transparent);
+  box-shadow: none;
 }
 
 [data-theme="light"] .pragent-turn-receipt {
-  background: linear-gradient(110deg, color-mix(in srgb, var(--ui-accent) 5%, var(--ui-bg-card)), var(--ui-bg-card) 60%);
+  background: var(--ui-bg-card);
   border-color: var(--ui-border-subtle);
-  box-shadow: var(--ui-shadow-card);
+  box-shadow: none;
 }
 
 /* Workbench PlanPaneTab identity */
 [data-palette="deepseek"] .pragent-plan-medallion {
   border-radius: 10px;
   border-color: color-mix(in srgb, var(--ui-accent) 32%, var(--ui-border-subtle));
-  background: color-mix(in srgb, var(--ui-accent) 7%, var(--ui-bg-surface));
+  background: color-mix(in srgb, var(--ui-accent) 8%, var(--ui-bg-surface));
   color: var(--ui-accent);
-  box-shadow: inset 0 0 0 3px var(--ui-bg-canvas);
+  box-shadow: none;
 }
 [data-palette="aurora"] .pragent-plan-medallion {
-  border-color: color-mix(in srgb, var(--ui-accent) 26%, transparent);
-  background: radial-gradient(circle, rgba(147, 197, 253, 0.18), rgba(196, 181, 253, 0.10) 60%, transparent 78%);
+  border-color: color-mix(in srgb, var(--ui-accent) 26%, var(--ui-border-subtle));
+  background: color-mix(in srgb, var(--ui-accent) 8%, var(--ui-bg-surface));
   color: var(--ui-accent);
-  box-shadow: 0 0 12px -4px color-mix(in srgb, var(--ui-accent) 26%, transparent);
+  box-shadow: none;
 }
 [data-palette="dusk"] .pragent-plan-medallion {
   border-color: color-mix(in srgb, var(--ui-accent) 30%, var(--ui-border-subtle));
@@ -6440,9 +6467,9 @@ button.pragent-hero-card:active {
   border-color: var(--card-border, var(--ui-border-strong));
   border-radius: var(--card-radius, 14px);
   background: var(--card-bg, var(--ui-bg-elevated));
-  backdrop-filter: var(--card-blur, none);
-  -webkit-backdrop-filter: var(--card-blur, none);
-  box-shadow: var(--card-shadow, var(--dsw-shadow-popover));
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: var(--card-shadow, none);
 }
 [data-palette] .pragent-question-card {
   background: var(--card-bg-question, var(--card-bg, var(--ui-bg-elevated)));
@@ -6543,10 +6570,10 @@ button.pragent-hero-card:active {
   border-top: 1px solid var(--card-divider, var(--ui-border-subtle));
 }
 [data-palette] .pragent-plan-pane-bar {
-  background: var(--card-footer-bg, color-mix(in srgb, var(--ui-bg-sidebar) 45%, transparent));
+  background: var(--card-footer-bg, var(--ui-bg-surface));
   border-top: 1px solid var(--card-divider, var(--ui-border-subtle));
-  backdrop-filter: var(--card-blur, none);
-  -webkit-backdrop-filter: var(--card-blur, none);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 [data-palette] .pragent-card-btn-secondary {
@@ -6581,9 +6608,9 @@ button.pragent-hero-card:active {
   border-color: var(--card-tray-border, var(--card-border, var(--ui-border-strong)));
   border-radius: var(--card-tray-radius, var(--ui-radius-composer));
   background: var(--card-tray-bg, var(--ui-bg-elevated));
-  backdrop-filter: var(--card-blur, none);
-  -webkit-backdrop-filter: var(--card-blur, none);
-  box-shadow: var(--card-tray-shadow, var(--dsw-shadow-card));
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: var(--card-tray-shadow, none);
 }
 [data-palette] .pragent-todo-track {
   height: var(--card-progress-h, 4px);
@@ -6596,153 +6623,125 @@ button.pragent-hero-card:active {
 }
 [data-palette] .pragent-todo-details {
   border-top-color: var(--card-divider, var(--ui-border-subtle));
-  background: var(--card-todo-details-bg, color-mix(in srgb, var(--ui-bg-canvas) 35%, transparent));
+  background: var(--card-todo-details-bg, var(--ui-bg-canvas));
 }
 [data-palette] .pragent-goal-card {
   border-width: 1px;
   border-color: var(--card-tray-border, var(--card-border, var(--ui-border-strong)));
   border-radius: var(--card-tray-radius, var(--ui-radius-composer));
   background: var(--card-tray-bg, var(--ui-bg-elevated));
-  backdrop-filter: var(--card-blur, none);
-  -webkit-backdrop-filter: var(--card-blur, none);
-  box-shadow: var(--card-tray-shadow, var(--dsw-shadow-card));
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: var(--card-tray-shadow, none);
 }
 [data-palette] .pragent-goal-strip {
   background: var(--card-goal-strip-bg, transparent);
   border-bottom-color: var(--card-divider, var(--ui-border-divider));
 }
 
-/* 1. 极光磨砂 (Aurora Glass)：冰霜玻璃 + 右上聚光棱镜顶缘 + 蓝靛渐变操作 */
+/* 1. 极光磨砂 (Aurora Glass)：实色卡片 + 清晰蓝灰 1px 描边 */
 [data-palette="aurora"] {
   --card-radius: 14px;
-  --card-border: rgba(68, 92, 160, 0.14);
-  --card-bg-question:
-    linear-gradient(90deg, rgba(96, 165, 250, 0.42) 0%, rgba(129, 140, 248, 0.38) 48%, rgba(244, 155, 184, 0.44) 80%, rgba(253, 186, 116, 0.46) 100%) top / 100% 1px no-repeat,
-    linear-gradient(180deg, rgba(255, 255, 255, 0.90) 0%, rgba(255, 255, 255, 0.90) 100%) 0 1px / 100% 1px no-repeat,
-    linear-gradient(180deg, rgba(255, 255, 255, 0.88) 0%, rgba(248, 250, 255, 0.82) 100%);
-  --card-bg-plan:
-    linear-gradient(90deg, rgba(56, 189, 248, 0.46) 0%, rgba(99, 102, 241, 0.42) 48%, rgba(244, 155, 184, 0.40) 78%, rgba(251, 146, 60, 0.50) 100%) top / 100% 1px no-repeat,
-    linear-gradient(180deg, rgba(255, 255, 255, 0.90) 0%, rgba(255, 255, 255, 0.90) 100%) 0 1px / 100% 1px no-repeat,
-    linear-gradient(180deg, rgba(255, 255, 255, 0.88) 0%, rgba(248, 250, 255, 0.82) 100%);
-  --card-blur: blur(18px) saturate(150%);
-  --card-shadow: 0 12px 34px rgba(68, 92, 160, 0.11), 0 2px 8px rgba(23, 26, 33, 0.045);
-  --card-divider: rgba(68, 92, 160, 0.10);
-  --card-head-question-bg:
-    linear-gradient(90deg, rgba(96, 165, 250, 0.08) 0%, rgba(99, 102, 241, 0.06) 54%, rgba(244, 155, 184, 0.06) 100%),
-    rgba(255, 255, 255, 0.35);
-  --card-head-plan-bg:
-    linear-gradient(90deg, rgba(56, 189, 248, 0.08) 0%, rgba(99, 102, 241, 0.065) 52%, rgba(251, 146, 60, 0.07) 100%),
-    rgba(255, 255, 255, 0.35);
+  --card-border: rgba(68, 92, 160, 0.18);
+  --card-bg-question: var(--ui-bg-elevated);
+  --card-bg-plan: var(--ui-bg-elevated);
+  --card-blur: none;
+  --card-shadow: 0 1px 2px rgb(var(--ui-shade-rgb) / 5%);
+  --card-divider: rgba(68, 92, 160, 0.12);
+  --card-head-question-bg: var(--ui-bg-surface);
+  --card-head-plan-bg: var(--ui-bg-surface);
   --card-plan-accent: #4c6ef5;
-  --card-badge-border: rgba(76, 110, 245, 0.22);
+  --card-badge-border: rgba(76, 110, 245, 0.24);
   --card-badge-radius: 999px;
   --card-badge-bg: rgba(76, 110, 245, 0.09);
   --card-badge-color: #2f4ec0;
-  --card-plan-badge-border: rgba(217, 119, 6, 0.24);
-  --card-plan-badge-bg: linear-gradient(90deg, rgba(76, 110, 245, 0.09), rgba(251, 146, 60, 0.12));
+  --card-plan-badge-border: rgba(217, 119, 6, 0.26);
+  --card-plan-badge-bg: rgba(217, 119, 6, 0.09);
   --card-plan-badge-color: #9a520c;
-  --card-options-border: rgba(68, 92, 160, 0.12);
+  --card-options-border: rgba(68, 92, 160, 0.15);
   --card-options-radius: 11px;
-  --card-options-bg: rgba(255, 255, 255, 0.72);
+  --card-options-bg: var(--ui-bg-canvas);
   --card-option-hover: rgba(76, 110, 245, 0.05);
-  --card-option-selected-bg: linear-gradient(90deg, rgba(76, 110, 245, 0.10), rgba(129, 140, 248, 0.05));
+  --card-option-selected-bg: rgba(76, 110, 245, 0.09);
   --card-option-selected-shadow: inset 2.5px 0 0 #3f63e0;
-  --card-kbd-border: rgba(68, 92, 160, 0.15);
+  --card-kbd-border: rgba(68, 92, 160, 0.18);
   --card-kbd-radius: 5px;
-  --card-kbd-bg: rgba(255, 255, 255, 0.85);
-  --card-kbd-color: #6d7688;
-  --card-input-border: rgba(68, 92, 160, 0.16);
+  --card-kbd-bg: var(--ui-bg-surface);
+  --card-kbd-color: #5b657a;
+  --card-input-border: rgba(68, 92, 160, 0.20);
   --card-input-radius: 10px;
-  --card-input-bg: rgba(255, 255, 255, 0.82);
-  --card-footer-bg: linear-gradient(180deg, rgba(246, 248, 254, 0.65), rgba(241, 245, 253, 0.78));
+  --card-input-bg: var(--ui-bg-canvas);
+  --card-footer-bg: var(--ui-bg-surface);
   --card-btn-radius: 8px;
-  --card-btn-sec-border: rgba(68, 92, 160, 0.16);
-  --card-btn-sec-bg: rgba(255, 255, 255, 0.82);
-  --card-btn-sec-hover-bg: rgba(255, 255, 255, 0.96);
-  --card-btn-sec-hover-border: rgba(76, 110, 245, 0.30);
-  --card-btn-pri-bg: linear-gradient(135deg, #4f73f0 0%, #3b5bdb 100%);
-  --card-btn-pri-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 2px 8px rgba(63, 99, 224, 0.24);
-  --card-btn-pri-hover-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32), 0 4px 12px rgba(63, 99, 224, 0.32);
-  --card-tray-border: rgba(68, 92, 160, 0.14);
-  --card-tray-bg:
-    linear-gradient(90deg, rgba(96, 165, 250, 0.30) 0%, rgba(129, 140, 248, 0.26) 50%, rgba(244, 155, 184, 0.30) 100%) top / 100% 1px no-repeat,
-    linear-gradient(180deg, rgba(255, 255, 255, 0.82) 0%, rgba(246, 248, 254, 0.72) 100%);
-  --card-tray-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.82), 0 6px 20px rgba(68, 92, 160, 0.08);
-  --card-progress-track: rgba(68, 92, 160, 0.12);
-  --card-progress-fill: linear-gradient(90deg, #38bdf8, #4f6ef5 60%, #818cf8);
-  --card-todo-details-bg: rgba(255, 255, 255, 0.45);
-  --card-goal-strip-bg: linear-gradient(90deg, rgba(96, 165, 250, 0.06), rgba(129, 140, 248, 0.04) 55%, rgba(244, 155, 184, 0.05));
+  --card-btn-sec-border: rgba(68, 92, 160, 0.20);
+  --card-btn-sec-bg: var(--ui-bg-elevated);
+  --card-btn-sec-hover-bg: var(--ui-bg-hover-solid);
+  --card-btn-sec-hover-border: rgba(76, 110, 245, 0.34);
+  --card-btn-pri-bg: var(--ui-accent);
+  --card-btn-pri-shadow: none;
+  --card-btn-pri-hover-shadow: none;
+  --card-tray-border: rgba(68, 92, 160, 0.18);
+  --card-tray-bg: var(--ui-bg-elevated);
+  --card-tray-shadow: none;
+  --card-progress-track: rgba(68, 92, 160, 0.13);
+  --card-progress-fill: var(--ui-accent);
+  --card-todo-details-bg: var(--ui-bg-canvas);
+  --card-goal-strip-bg: var(--ui-bg-surface);
 }
 [data-theme="dark"][data-palette="aurora"] {
-  --card-border: rgba(255, 255, 255, 0.11);
-  --card-bg-question:
-    linear-gradient(90deg, rgba(56, 189, 248, 0.32) 0%, rgba(129, 140, 248, 0.38) 44%, rgba(244, 114, 182, 0.44) 76%, rgba(251, 146, 60, 0.62) 100%) top / 100% 1px no-repeat,
-    linear-gradient(180deg, rgba(255, 255, 255, 0.06) 0%, rgba(255, 255, 255, 0.06) 100%) 0 1px / 100% 1px no-repeat,
-    linear-gradient(180deg, rgba(26, 29, 38, 0.86) 0%, rgba(17, 19, 25, 0.90) 100%);
-  --card-bg-plan:
-    linear-gradient(90deg, rgba(56, 189, 248, 0.38) 0%, rgba(129, 140, 248, 0.42) 44%, rgba(244, 114, 182, 0.40) 74%, rgba(251, 146, 60, 0.68) 100%) top / 100% 1px no-repeat,
-    linear-gradient(180deg, rgba(255, 255, 255, 0.06) 0%, rgba(255, 255, 255, 0.06) 100%) 0 1px / 100% 1px no-repeat,
-    linear-gradient(180deg, rgba(26, 29, 38, 0.86) 0%, rgba(17, 19, 25, 0.90) 100%);
-  --card-shadow: 0 16px 42px rgba(0, 0, 0, 0.50), 0 2px 10px rgba(0, 0, 0, 0.30);
-  --card-divider: rgba(255, 255, 255, 0.08);
-  --card-head-question-bg:
-    linear-gradient(90deg, rgba(56, 189, 248, 0.08) 0%, rgba(129, 140, 248, 0.08) 52%, rgba(244, 114, 182, 0.065) 84%, rgba(251, 146, 60, 0.055) 100%),
-    rgba(255, 255, 255, 0.025);
-  --card-head-plan-bg:
-    linear-gradient(90deg, rgba(56, 189, 248, 0.085) 0%, rgba(129, 140, 248, 0.08) 50%, rgba(251, 146, 60, 0.09) 100%),
-    rgba(255, 255, 255, 0.025);
+  --card-border: var(--ui-border-strong);
+  --card-bg-question: var(--ui-bg-card);
+  --card-bg-plan: var(--ui-bg-card);
+  --card-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+  --card-divider: var(--ui-border-subtle);
+  --card-head-question-bg: var(--ui-bg-elevated);
+  --card-head-plan-bg: var(--ui-bg-elevated);
   --card-plan-accent: #8fb0ff;
   --card-badge-border: rgba(125, 162, 255, 0.28);
   --card-badge-bg: rgba(125, 162, 255, 0.14);
   --card-badge-color: #b4c8ff;
   --card-plan-badge-border: rgba(251, 146, 60, 0.30);
-  --card-plan-badge-bg: linear-gradient(90deg, rgba(125, 162, 255, 0.14), rgba(251, 146, 60, 0.16));
+  --card-plan-badge-bg: rgba(251, 146, 60, 0.14);
   --card-plan-badge-color: #fdba74;
-  --card-options-border: rgba(255, 255, 255, 0.09);
-  --card-options-bg: rgba(255, 255, 255, 0.03);
-  --card-option-hover: rgba(125, 162, 255, 0.075);
-  --card-option-selected-bg: linear-gradient(90deg, rgba(125, 162, 255, 0.16), rgba(129, 140, 248, 0.05));
+  --card-options-border: var(--ui-border-subtle);
+  --card-options-bg: var(--ui-bg-canvas);
+  --card-option-hover: rgba(125, 162, 255, 0.08);
+  --card-option-selected-bg: rgba(125, 162, 255, 0.14);
   --card-option-selected-shadow: inset 2.5px 0 0 #7da2ff;
-  --card-kbd-border: rgba(255, 255, 255, 0.13);
-  --card-kbd-bg: rgba(255, 255, 255, 0.06);
-  --card-kbd-color: #9ba3b6;
-  --card-input-border: rgba(255, 255, 255, 0.12);
-  --card-input-bg: rgba(12, 14, 19, 0.68);
-  --card-footer-bg: rgba(14, 16, 22, 0.56);
-  --card-btn-sec-border: rgba(255, 255, 255, 0.13);
-  --card-btn-sec-bg: rgba(255, 255, 255, 0.05);
-  --card-btn-sec-hover-bg: rgba(255, 255, 255, 0.10);
-  --card-btn-sec-hover-border: rgba(125, 162, 255, 0.34);
-  --card-btn-pri-bg: linear-gradient(135deg, #6384fa 0%, #4f6ef5 100%);
-  --card-btn-pri-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 2px 10px rgba(99, 132, 250, 0.28);
-  --card-tray-border: rgba(255, 255, 255, 0.10);
-  --card-tray-bg:
-    linear-gradient(90deg, rgba(56, 189, 248, 0.24) 0%, rgba(129, 140, 248, 0.28) 50%, rgba(251, 146, 60, 0.32) 100%) top / 100% 1px no-repeat,
-    linear-gradient(180deg, rgba(24, 26, 34, 0.80) 0%, rgba(15, 17, 23, 0.86) 100%);
-  --card-tray-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 10px 28px rgba(0, 0, 0, 0.44);
-  --card-progress-track: rgba(255, 255, 255, 0.10);
-  --card-progress-fill: linear-gradient(90deg, #38bdf8, #818cf8 60%, #f472b6);
-  --card-todo-details-bg: rgba(10, 12, 16, 0.40);
-  --card-goal-strip-bg: linear-gradient(90deg, rgba(56, 189, 248, 0.05), rgba(129, 140, 248, 0.05) 55%, rgba(251, 146, 60, 0.05));
+  --card-kbd-border: var(--ui-border-strong);
+  --card-kbd-bg: var(--ui-bg-selector);
+  --card-kbd-color: #a9b2c7;
+  --card-input-border: var(--ui-border-strong);
+  --card-input-bg: var(--ui-bg-canvas);
+  --card-footer-bg: var(--ui-bg-elevated);
+  --card-btn-sec-border: var(--ui-border-strong);
+  --card-btn-sec-bg: var(--ui-bg-elevated);
+  --card-btn-sec-hover-bg: var(--ui-bg-hover-solid);
+  --card-btn-sec-hover-border: rgba(125, 162, 255, 0.38);
+  --card-btn-pri-bg: var(--ui-brand);
+  --card-btn-pri-shadow: none;
+  --card-tray-border: var(--ui-border-strong);
+  --card-tray-bg: var(--ui-bg-card);
+  --card-tray-shadow: none;
+  --card-progress-track: rgba(255, 255, 255, 0.12);
+  --card-progress-fill: var(--ui-accent);
+  --card-todo-details-bg: var(--ui-bg-canvas);
+  --card-goal-strip-bg: var(--ui-bg-elevated);
 }
 
-/* 2. Claude 暖陶 (Claude Editorial)：人文社论纸感卡片 + 顶缘暖陶墨线 + 衬线标题 */
+/* 2. Claude 暖陶 (Claude Editorial)：温润社论纸感卡片 */
 [data-palette="claude"] {
   --card-radius: 8px;
-  --card-border: rgba(110, 72, 52, 0.18);
-  --card-bg-question:
-    linear-gradient(90deg, rgba(180, 83, 50, 0.72), rgba(217, 119, 87, 0.62) 65%, rgba(232, 179, 111, 0.48)) top / 100% 2px no-repeat,
-    #fcfaf7;
-  --card-bg-plan:
-    linear-gradient(90deg, rgba(154, 65, 38, 0.82), rgba(217, 119, 87, 0.68) 60%, rgba(196, 134, 62, 0.56)) top / 100% 2px no-repeat,
-    #fcfaf7;
-  --card-shadow: 0 6px 20px rgba(72, 42, 26, 0.07), 0 1px 3px rgba(22, 22, 22, 0.035);
-  --card-divider: rgba(110, 72, 52, 0.12);
+  --card-border: rgba(110, 72, 52, 0.20);
+  --card-bg-question: var(--ui-bg-elevated);
+  --card-bg-plan: var(--ui-bg-elevated);
+  --card-shadow: 0 1px 2px rgb(var(--ui-shade-rgb) / 5%);
+  --card-divider: rgba(110, 72, 52, 0.13);
   --card-title-font: var(--ui-font-serif);
   --card-title-tracking: 0.02em;
   --card-plan-title-size: 13.5px;
-  --card-head-question-bg: rgba(217, 119, 87, 0.045);
-  --card-head-plan-bg: rgba(217, 119, 87, 0.065);
+  --card-head-question-bg: var(--ui-bg-surface);
+  --card-head-plan-bg: var(--ui-bg-surface);
   --card-plan-accent: #b45332;
   --card-badge-border: rgba(180, 83, 50, 0.24);
   --card-badge-radius: 4px;
@@ -6751,51 +6750,45 @@ button.pragent-hero-card:active {
   --card-plan-badge-border: rgba(180, 83, 50, 0.28);
   --card-plan-badge-bg: rgba(217, 119, 87, 0.11);
   --card-plan-badge-color: #8f3a1e;
-  --card-options-border: rgba(110, 72, 52, 0.14);
+  --card-options-border: rgba(110, 72, 52, 0.16);
   --card-options-radius: 6px;
-  --card-options-bg: #ffffff;
+  --card-options-bg: var(--ui-bg-canvas);
   --card-option-hover: rgba(217, 119, 87, 0.055);
   --card-option-selected-bg: rgba(217, 119, 87, 0.09);
   --card-option-selected-shadow: inset 2.5px 0 0 #b45332;
   --card-kbd-border: rgba(110, 72, 52, 0.20);
   --card-kbd-radius: 3px;
-  --card-kbd-bg: #f6f2ed;
+  --card-kbd-bg: var(--ui-bg-surface);
   --card-kbd-color: #6b5346;
-  --card-input-border: rgba(110, 72, 52, 0.20);
+  --card-input-border: rgba(110, 72, 52, 0.22);
   --card-input-radius: 6px;
-  --card-input-bg: #ffffff;
-  --card-footer-bg: #f7f3ee;
+  --card-input-bg: var(--ui-bg-canvas);
+  --card-footer-bg: var(--ui-bg-surface);
   --card-btn-radius: 6px;
   --card-btn-sec-border: rgba(110, 72, 52, 0.22);
-  --card-btn-sec-bg: #fcfaf7;
-  --card-btn-sec-hover-bg: rgba(217, 119, 87, 0.08);
+  --card-btn-sec-bg: var(--ui-bg-elevated);
+  --card-btn-sec-hover-bg: var(--ui-bg-hover-solid);
   --card-btn-sec-hover-border: rgba(180, 83, 50, 0.42);
   --card-btn-pri-bg: #b45332;
   --card-btn-pri-shadow: none;
-  --card-tray-border: rgba(110, 72, 52, 0.18);
-  --card-tray-bg:
-    linear-gradient(90deg, rgba(180, 83, 50, 0.56), rgba(232, 179, 111, 0.42)) top / 100% 1.5px no-repeat,
-    #fbf8f4;
-  --card-tray-shadow: 0 3px 12px rgba(72, 42, 26, 0.05);
+  --card-tray-border: rgba(110, 72, 52, 0.20);
+  --card-tray-bg: var(--ui-bg-elevated);
+  --card-tray-shadow: none;
   --card-progress-h: 3px;
   --card-progress-radius: 2px;
-  --card-progress-track: rgba(110, 72, 52, 0.12);
+  --card-progress-track: rgba(110, 72, 52, 0.13);
   --card-progress-fill: #b45332;
-  --card-todo-details-bg: rgba(255, 253, 250, 0.72);
-  --card-goal-strip-bg: rgba(217, 119, 87, 0.04);
+  --card-todo-details-bg: var(--ui-bg-canvas);
+  --card-goal-strip-bg: var(--ui-bg-surface);
 }
 [data-theme="dark"][data-palette="claude"] {
-  --card-border: rgba(255, 232, 212, 0.13);
-  --card-bg-question:
-    linear-gradient(90deg, rgba(235, 145, 112, 0.76), rgba(217, 119, 87, 0.56) 65%, rgba(160, 92, 68, 0.36)) top / 100% 2px no-repeat,
-    #24211e;
-  --card-bg-plan:
-    linear-gradient(90deg, rgba(240, 178, 122, 0.80), rgba(217, 119, 87, 0.62) 60%, rgba(160, 92, 68, 0.36)) top / 100% 2px no-repeat,
-    #24211e;
-  --card-shadow: 0 12px 32px rgba(0, 0, 0, 0.44);
-  --card-divider: rgba(255, 232, 212, 0.09);
-  --card-head-question-bg: rgba(217, 119, 87, 0.08);
-  --card-head-plan-bg: rgba(217, 119, 87, 0.105);
+  --card-border: var(--ui-border-strong);
+  --card-bg-question: var(--ui-bg-card);
+  --card-bg-plan: var(--ui-bg-card);
+  --card-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+  --card-divider: var(--ui-border-subtle);
+  --card-head-question-bg: var(--ui-bg-elevated);
+  --card-head-plan-bg: var(--ui-bg-elevated);
   --card-plan-accent: #f0a87e;
   --card-badge-border: rgba(235, 145, 112, 0.28);
   --card-badge-bg: rgba(217, 119, 87, 0.16);
@@ -6803,49 +6796,43 @@ button.pragent-hero-card:active {
   --card-plan-badge-border: rgba(240, 178, 122, 0.30);
   --card-plan-badge-bg: rgba(217, 119, 87, 0.18);
   --card-plan-badge-color: #f6c89d;
-  --card-options-border: rgba(255, 232, 212, 0.11);
-  --card-options-bg: #1e1c1a;
+  --card-options-border: var(--ui-border-subtle);
+  --card-options-bg: var(--ui-bg-canvas);
   --card-option-hover: rgba(217, 119, 87, 0.08);
   --card-option-selected-bg: rgba(217, 119, 87, 0.15);
   --card-option-selected-shadow: inset 2.5px 0 0 #eb9170;
-  --card-kbd-border: rgba(255, 232, 212, 0.16);
-  --card-kbd-bg: #2c2824;
+  --card-kbd-border: var(--ui-border-strong);
+  --card-kbd-bg: var(--ui-bg-selector);
   --card-kbd-color: #c8b6ab;
-  --card-input-border: rgba(255, 232, 212, 0.15);
-  --card-input-bg: #1b1917;
-  --card-footer-bg: #1f1c19;
-  --card-btn-sec-border: rgba(255, 232, 212, 0.16);
-  --card-btn-sec-bg: #292522;
-  --card-btn-sec-hover-bg: rgba(217, 119, 87, 0.15);
+  --card-input-border: var(--ui-border-strong);
+  --card-input-bg: var(--ui-bg-canvas);
+  --card-footer-bg: var(--ui-bg-elevated);
+  --card-btn-sec-border: var(--ui-border-strong);
+  --card-btn-sec-bg: var(--ui-bg-elevated);
+  --card-btn-sec-hover-bg: var(--ui-bg-hover-solid);
   --card-btn-sec-hover-border: rgba(235, 145, 112, 0.42);
   --card-btn-pri-bg: #c66240;
-  --card-tray-border: rgba(255, 232, 212, 0.13);
-  --card-tray-bg:
-    linear-gradient(90deg, rgba(235, 145, 112, 0.62), rgba(217, 119, 87, 0.36)) top / 100% 1.5px no-repeat,
-    #23201d;
-  --card-tray-shadow: 0 6px 20px rgba(0, 0, 0, 0.36);
+  --card-tray-border: var(--ui-border-strong);
+  --card-tray-bg: var(--ui-bg-card);
+  --card-tray-shadow: none;
   --card-progress-track: rgba(255, 232, 212, 0.12);
   --card-progress-fill: #eb9170;
-  --card-todo-details-bg: rgba(20, 18, 16, 0.45);
-  --card-goal-strip-bg: rgba(217, 119, 87, 0.06);
+  --card-todo-details-bg: var(--ui-bg-canvas);
+  --card-goal-strip-bg: var(--ui-bg-elevated);
 }
 
-/* 3. DeepSeek 澄蓝 (DeepSeek Blue)：锐角工程规格卡 + 青蓝信号顶线 + 游标高亮 */
+/* 3. DeepSeek 澄蓝 (DeepSeek Blue)：锐角工程规格卡 */
 [data-palette="deepseek"] {
   --card-radius: 6px;
   --card-border: rgba(77, 107, 254, 0.24);
-  --card-bg-question:
-    linear-gradient(90deg, rgba(14, 165, 233, 0.85) 0%, rgba(77, 107, 254, 0.88) 58%, rgba(45, 212, 191, 0.72) 100%) top / 100% 2px no-repeat,
-    rgba(250, 252, 255, 0.90);
-  --card-bg-plan:
-    linear-gradient(90deg, rgba(45, 212, 191, 0.82) 0%, rgba(77, 107, 254, 0.90) 52%, rgba(14, 165, 233, 0.84) 100%) top / 100% 2px no-repeat,
-    rgba(250, 252, 255, 0.90);
-  --card-blur: blur(12px) saturate(130%);
-  --card-shadow: 0 6px 20px rgba(45, 84, 245, 0.08), 0 1px 3px rgba(13, 18, 30, 0.04);
-  --card-divider: rgba(77, 107, 254, 0.13);
+  --card-bg-question: var(--ui-bg-elevated);
+  --card-bg-plan: var(--ui-bg-elevated);
+  --card-blur: none;
+  --card-shadow: 0 1px 2px rgb(var(--ui-shade-rgb) / 5%);
+  --card-divider: rgba(77, 107, 254, 0.14);
   --card-title-tracking: 0.02em;
-  --card-head-question-bg: linear-gradient(180deg, rgba(77, 107, 254, 0.08), rgba(14, 165, 233, 0.035));
-  --card-head-plan-bg: linear-gradient(180deg, rgba(14, 165, 233, 0.085), rgba(77, 107, 254, 0.04));
+  --card-head-question-bg: var(--ui-bg-surface);
+  --card-head-plan-bg: var(--ui-bg-surface);
   --card-plan-accent: #0284c7;
   --card-badge-border: rgba(77, 107, 254, 0.28);
   --card-badge-radius: 4px;
@@ -6856,49 +6843,43 @@ button.pragent-hero-card:active {
   --card-plan-badge-color: #0369a1;
   --card-options-border: rgba(77, 107, 254, 0.18);
   --card-options-radius: 5px;
-  --card-options-bg: #ffffff;
+  --card-options-bg: var(--ui-bg-canvas);
   --card-option-hover: rgba(77, 107, 254, 0.055);
   --card-option-selected-bg: rgba(77, 107, 254, 0.10);
   --card-option-selected-shadow: inset 2.5px 0 0 #4d6bfe;
   --card-kbd-border: rgba(77, 107, 254, 0.24);
   --card-kbd-radius: 3px;
-  --card-kbd-bg: #f2f5ff;
+  --card-kbd-bg: var(--ui-bg-surface);
   --card-kbd-color: #3a51b0;
-  --card-input-border: rgba(77, 107, 254, 0.22);
+  --card-input-border: rgba(77, 107, 254, 0.24);
   --card-input-radius: 5px;
-  --card-input-bg: #ffffff;
-  --card-footer-bg: rgba(240, 244, 255, 0.72);
+  --card-input-bg: var(--ui-bg-canvas);
+  --card-footer-bg: var(--ui-bg-surface);
   --card-btn-radius: 4px;
   --card-btn-sec-border: rgba(77, 107, 254, 0.26);
-  --card-btn-sec-bg: #fcfdff;
-  --card-btn-sec-hover-bg: rgba(77, 107, 254, 0.09);
+  --card-btn-sec-bg: var(--ui-bg-elevated);
+  --card-btn-sec-hover-bg: var(--ui-bg-hover-solid);
   --card-btn-sec-hover-border: rgba(77, 107, 254, 0.48);
   --card-btn-pri-bg: var(--ui-brand);
   --card-btn-pri-shadow: none;
   --card-tray-border: rgba(77, 107, 254, 0.22);
-  --card-tray-bg:
-    linear-gradient(90deg, rgba(14, 165, 233, 0.72), rgba(77, 107, 254, 0.76), rgba(45, 212, 191, 0.60)) top / 100% 1.5px no-repeat,
-    rgba(248, 251, 255, 0.88);
-  --card-tray-shadow: 0 4px 14px rgba(45, 84, 245, 0.07);
+  --card-tray-bg: var(--ui-bg-elevated);
+  --card-tray-shadow: none;
   --card-progress-h: 3px;
   --card-progress-radius: 1px;
   --card-progress-track: rgba(77, 107, 254, 0.14);
-  --card-progress-fill: linear-gradient(90deg, #0ea5e9, #4d6bfe);
-  --card-todo-details-bg: rgba(255, 255, 255, 0.68);
-  --card-goal-strip-bg: rgba(77, 107, 254, 0.045);
+  --card-progress-fill: var(--ui-accent);
+  --card-todo-details-bg: var(--ui-bg-canvas);
+  --card-goal-strip-bg: var(--ui-bg-surface);
 }
 [data-theme="dark"][data-palette="deepseek"] {
   --card-border: rgba(117, 148, 253, 0.24);
-  --card-bg-question:
-    linear-gradient(90deg, rgba(56, 189, 248, 0.85) 0%, rgba(77, 107, 254, 0.90) 56%, rgba(45, 212, 191, 0.76) 100%) top / 100% 2px no-repeat,
-    rgba(19, 24, 35, 0.88);
-  --card-bg-plan:
-    linear-gradient(90deg, rgba(45, 212, 191, 0.86) 0%, rgba(77, 107, 254, 0.90) 50%, rgba(56, 189, 248, 0.86) 100%) top / 100% 2px no-repeat,
-    rgba(19, 24, 35, 0.88);
-  --card-shadow: 0 12px 32px rgba(0, 0, 0, 0.48), 0 0 0 0.5px rgba(77, 107, 254, 0.14);
-  --card-divider: rgba(117, 148, 253, 0.14);
-  --card-head-question-bg: linear-gradient(180deg, rgba(77, 107, 254, 0.15), rgba(56, 189, 248, 0.05));
-  --card-head-plan-bg: linear-gradient(180deg, rgba(56, 189, 248, 0.14), rgba(77, 107, 254, 0.06));
+  --card-bg-question: var(--ui-bg-card);
+  --card-bg-plan: var(--ui-bg-card);
+  --card-shadow: 0 1px 3px rgba(0, 0, 0, 0.30);
+  --card-divider: rgba(117, 148, 253, 0.15);
+  --card-head-question-bg: var(--ui-bg-elevated);
+  --card-head-plan-bg: var(--ui-bg-elevated);
   --card-plan-accent: #38bdf8;
   --card-badge-border: rgba(117, 148, 253, 0.32);
   --card-badge-bg: rgba(77, 107, 254, 0.18);
@@ -6907,337 +6888,299 @@ button.pragent-hero-card:active {
   --card-plan-badge-bg: rgba(56, 189, 248, 0.15);
   --card-plan-badge-color: #7dd3fc;
   --card-options-border: rgba(117, 148, 253, 0.18);
-  --card-options-bg: rgba(12, 16, 24, 0.72);
+  --card-options-bg: var(--ui-bg-canvas);
   --card-option-hover: rgba(77, 107, 254, 0.10);
   --card-option-selected-bg: rgba(77, 107, 254, 0.18);
   --card-option-selected-shadow: inset 2.5px 0 0 #6a84ff;
   --card-kbd-border: rgba(117, 148, 253, 0.26);
-  --card-kbd-bg: rgba(77, 107, 254, 0.14);
+  --card-kbd-bg: var(--ui-bg-selector);
   --card-kbd-color: #9db6ff;
   --card-input-border: rgba(117, 148, 253, 0.22);
-  --card-input-bg: rgba(11, 15, 23, 0.80);
-  --card-footer-bg: rgba(14, 18, 28, 0.76);
+  --card-input-bg: var(--ui-bg-canvas);
+  --card-footer-bg: var(--ui-bg-elevated);
   --card-btn-sec-border: rgba(117, 148, 253, 0.28);
-  --card-btn-sec-bg: rgba(24, 30, 44, 0.90);
-  --card-btn-sec-hover-bg: rgba(77, 107, 254, 0.20);
+  --card-btn-sec-bg: var(--ui-bg-elevated);
+  --card-btn-sec-hover-bg: var(--ui-bg-hover-solid);
   --card-btn-sec-hover-border: rgba(117, 148, 253, 0.52);
   --card-btn-pri-bg: var(--ui-brand);
   --card-tray-border: rgba(117, 148, 253, 0.22);
-  --card-tray-bg:
-    linear-gradient(90deg, rgba(56, 189, 248, 0.72), rgba(77, 107, 254, 0.78), rgba(45, 212, 191, 0.62)) top / 100% 1.5px no-repeat,
-    rgba(18, 22, 32, 0.86);
-  --card-tray-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+  --card-tray-bg: var(--ui-bg-card);
+  --card-tray-shadow: none;
   --card-progress-track: rgba(117, 148, 253, 0.16);
-  --card-progress-fill: linear-gradient(90deg, #38bdf8, #4d6bfe);
-  --card-todo-details-bg: rgba(12, 16, 24, 0.50);
-  --card-goal-strip-bg: rgba(77, 107, 254, 0.08);
+  --card-progress-fill: var(--ui-accent);
+  --card-todo-details-bg: var(--ui-bg-canvas);
+  --card-goal-strip-bg: var(--ui-bg-elevated);
 }
 
-/* 4. 森野苔绿 (Forest Sage)：植物标本册磨砂卡 + 翡翠晨露顶缘 + 衬线标题 + 叶片胶囊 */
+/* 4. 森野苔绿 (Forest Sage)：植物标本册实色卡 */
 [data-palette="forest"] {
   --card-radius: 12px;
-  --card-border: rgba(63, 143, 111, 0.20);
-  --card-bg-question:
-    linear-gradient(90deg, rgba(45, 152, 136, 0.36) 0%, rgba(63, 143, 111, 0.44) 54%, rgba(122, 184, 78, 0.52) 100%) top / 100% 1.5px no-repeat,
-    linear-gradient(180deg, rgba(251, 254, 251, 0.90) 0%, rgba(240, 248, 242, 0.82) 100%);
-  --card-bg-plan:
-    linear-gradient(90deg, rgba(63, 143, 111, 0.42) 0%, rgba(122, 184, 78, 0.48) 58%, rgba(184, 146, 56, 0.46) 100%) top / 100% 1.5px no-repeat,
-    linear-gradient(180deg, rgba(251, 254, 251, 0.90) 0%, rgba(240, 248, 242, 0.82) 100%);
-  --card-blur: blur(14px) saturate(135%);
-  --card-shadow: 0 10px 28px rgba(36, 104, 76, 0.09), 0 2px 6px rgba(16, 24, 18, 0.03);
-  --card-divider: rgba(63, 143, 111, 0.12);
+  --card-border: rgba(63, 143, 111, 0.22);
+  --card-bg-question: var(--ui-bg-elevated);
+  --card-bg-plan: var(--ui-bg-elevated);
+  --card-blur: none;
+  --card-shadow: 0 1px 2px rgb(var(--ui-shade-rgb) / 5%);
+  --card-divider: rgba(63, 143, 111, 0.13);
   --card-title-font: var(--ui-font-serif);
   --card-title-tracking: 0.015em;
   --card-plan-title-size: 13.5px;
-  --card-head-question-bg: linear-gradient(90deg, rgba(45, 152, 136, 0.07), rgba(63, 143, 111, 0.085) 56%, rgba(122, 184, 78, 0.07));
-  --card-head-plan-bg: linear-gradient(90deg, rgba(63, 143, 111, 0.08), rgba(122, 184, 78, 0.08) 58%, rgba(184, 146, 56, 0.075));
+  --card-head-question-bg: var(--ui-bg-surface);
+  --card-head-plan-bg: var(--ui-bg-surface);
   --card-plan-accent: #2f7f5e;
   --card-badge-border: rgba(63, 143, 111, 0.24);
   --card-badge-radius: 5px;
   --card-badge-bg: rgba(63, 143, 111, 0.10);
   --card-badge-color: #215a43;
   --card-plan-badge-border: rgba(160, 128, 36, 0.26);
-  --card-plan-badge-bg: linear-gradient(90deg, rgba(63, 143, 111, 0.09), rgba(184, 146, 56, 0.12));
+  --card-plan-badge-bg: rgba(160, 128, 36, 0.10);
   --card-plan-badge-color: #7c5f12;
-  --card-options-border: rgba(63, 143, 111, 0.15);
+  --card-options-border: rgba(63, 143, 111, 0.16);
   --card-options-radius: 8px;
-  --card-options-bg: rgba(255, 255, 255, 0.72);
+  --card-options-bg: var(--ui-bg-canvas);
   --card-option-hover: rgba(63, 143, 111, 0.06);
   --card-option-selected-bg: rgba(63, 143, 111, 0.11);
   --card-option-selected-shadow: inset 2.5px 0 0 #3f8f6f;
-  --card-kbd-border: rgba(63, 143, 111, 0.20);
+  --card-kbd-border: rgba(63, 143, 111, 0.22);
   --card-kbd-radius: 4px;
-  --card-kbd-bg: rgba(244, 250, 245, 0.90);
+  --card-kbd-bg: var(--ui-bg-surface);
   --card-kbd-color: #3a6b55;
-  --card-input-border: rgba(63, 143, 111, 0.18);
+  --card-input-border: rgba(63, 143, 111, 0.20);
   --card-input-radius: 7px;
-  --card-input-bg: rgba(255, 255, 255, 0.80);
-  --card-footer-bg: rgba(235, 245, 238, 0.72);
+  --card-input-bg: var(--ui-bg-canvas);
+  --card-footer-bg: var(--ui-bg-surface);
   --card-btn-radius: 7px;
-  --card-btn-sec-border: rgba(63, 143, 111, 0.22);
-  --card-btn-sec-bg: rgba(252, 255, 252, 0.86);
-  --card-btn-sec-hover-bg: rgba(63, 143, 111, 0.10);
+  --card-btn-sec-border: rgba(63, 143, 111, 0.24);
+  --card-btn-sec-bg: var(--ui-bg-elevated);
+  --card-btn-sec-hover-bg: var(--ui-bg-hover-solid);
   --card-btn-sec-hover-border: rgba(63, 143, 111, 0.38);
   --card-btn-pri-bg: var(--ui-brand);
   --card-btn-pri-shadow: none;
-  --card-tray-border: rgba(63, 143, 111, 0.18);
-  --card-tray-bg:
-    linear-gradient(90deg, rgba(45, 152, 136, 0.32), rgba(122, 184, 78, 0.38)) top / 100% 1px no-repeat,
-    linear-gradient(180deg, rgba(250, 254, 251, 0.86) 0%, rgba(239, 247, 241, 0.78) 100%);
-  --card-tray-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.82), 0 5px 18px rgba(36, 104, 76, 0.07);
+  --card-tray-border: rgba(63, 143, 111, 0.20);
+  --card-tray-bg: var(--ui-bg-elevated);
+  --card-tray-shadow: none;
   --card-progress-track: rgba(63, 143, 111, 0.14);
-  --card-progress-fill: linear-gradient(90deg, #3f8f6f, #7ab84e);
-  --card-todo-details-bg: rgba(255, 255, 255, 0.45);
-  --card-goal-strip-bg: linear-gradient(90deg, rgba(63, 143, 111, 0.06), rgba(122, 184, 78, 0.05));
+  --card-progress-fill: var(--ui-accent);
+  --card-todo-details-bg: var(--ui-bg-canvas);
+  --card-goal-strip-bg: var(--ui-bg-surface);
 }
 [data-theme="dark"][data-palette="forest"] {
-  --card-border: rgba(110, 218, 170, 0.16);
-  --card-bg-question:
-    linear-gradient(90deg, rgba(45, 152, 136, 0.38) 0%, rgba(82, 196, 146, 0.48) 54%, rgba(163, 224, 118, 0.54) 100%) top / 100% 1.5px no-repeat,
-    linear-gradient(180deg, rgba(25, 34, 29, 0.88) 0%, rgba(17, 24, 20, 0.92) 100%);
-  --card-bg-plan:
-    linear-gradient(90deg, rgba(82, 196, 146, 0.44) 0%, rgba(163, 224, 118, 0.48) 56%, rgba(223, 180, 86, 0.48) 100%) top / 100% 1.5px no-repeat,
-    linear-gradient(180deg, rgba(25, 34, 29, 0.88) 0%, rgba(17, 24, 20, 0.92) 100%);
-  --card-shadow: 0 14px 36px rgba(0, 0, 0, 0.46);
-  --card-divider: rgba(190, 242, 214, 0.09);
-  --card-head-question-bg: linear-gradient(90deg, rgba(45, 152, 136, 0.10), rgba(82, 196, 146, 0.11) 56%, rgba(163, 224, 118, 0.075));
-  --card-head-plan-bg: linear-gradient(90deg, rgba(82, 196, 146, 0.10), rgba(163, 224, 118, 0.085) 56%, rgba(223, 180, 86, 0.085));
+  --card-border: var(--ui-border-strong);
+  --card-bg-question: var(--ui-bg-card);
+  --card-bg-plan: var(--ui-bg-card);
+  --card-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+  --card-divider: var(--ui-border-subtle);
+  --card-head-question-bg: var(--ui-bg-elevated);
+  --card-head-plan-bg: var(--ui-bg-elevated);
   --card-plan-accent: #7fcfae;
   --card-badge-border: rgba(110, 218, 170, 0.28);
   --card-badge-bg: rgba(82, 196, 146, 0.15);
   --card-badge-color: #a4dfc3;
   --card-plan-badge-border: rgba(223, 180, 86, 0.30);
-  --card-plan-badge-bg: linear-gradient(90deg, rgba(82, 196, 146, 0.12), rgba(223, 180, 86, 0.16));
+  --card-plan-badge-bg: rgba(223, 180, 86, 0.14);
   --card-plan-badge-color: #ebd096;
-  --card-options-border: rgba(110, 218, 170, 0.13);
-  --card-options-bg: rgba(16, 22, 19, 0.65);
+  --card-options-border: var(--ui-border-subtle);
+  --card-options-bg: var(--ui-bg-canvas);
   --card-option-hover: rgba(110, 218, 170, 0.075);
   --card-option-selected-bg: rgba(82, 196, 146, 0.15);
   --card-option-selected-shadow: inset 2.5px 0 0 #66d4a8;
-  --card-kbd-border: rgba(110, 218, 170, 0.22);
-  --card-kbd-bg: rgba(82, 196, 146, 0.10);
+  --card-kbd-border: var(--ui-border-strong);
+  --card-kbd-bg: var(--ui-bg-selector);
   --card-kbd-color: #9dd4b9;
-  --card-input-border: rgba(110, 218, 170, 0.18);
-  --card-input-bg: rgba(14, 19, 16, 0.72);
-  --card-footer-bg: rgba(15, 21, 18, 0.64);
-  --card-btn-sec-border: rgba(110, 218, 170, 0.22);
-  --card-btn-sec-bg: rgba(26, 36, 31, 0.86);
-  --card-btn-sec-hover-bg: rgba(63, 143, 111, 0.22);
+  --card-input-border: var(--ui-border-strong);
+  --card-input-bg: var(--ui-bg-canvas);
+  --card-footer-bg: var(--ui-bg-elevated);
+  --card-btn-sec-border: var(--ui-border-strong);
+  --card-btn-sec-bg: var(--ui-bg-elevated);
+  --card-btn-sec-hover-bg: var(--ui-bg-hover-solid);
   --card-btn-sec-hover-border: rgba(110, 218, 170, 0.42);
   --card-btn-pri-bg: var(--ui-brand);
-  --card-tray-border: rgba(110, 218, 170, 0.14);
-  --card-tray-bg:
-    linear-gradient(90deg, rgba(45, 152, 136, 0.34), rgba(163, 224, 118, 0.40)) top / 100% 1px no-repeat,
-    linear-gradient(180deg, rgba(24, 32, 27, 0.84) 0%, rgba(17, 23, 19, 0.88) 100%);
-  --card-tray-shadow: 0 8px 24px rgba(0, 0, 0, 0.38);
+  --card-tray-border: var(--ui-border-strong);
+  --card-tray-bg: var(--ui-bg-card);
+  --card-tray-shadow: none;
   --card-progress-track: rgba(190, 242, 214, 0.12);
-  --card-progress-fill: linear-gradient(90deg, #4dc494, #a3e076);
-  --card-todo-details-bg: rgba(12, 17, 14, 0.42);
-  --card-goal-strip-bg: rgba(82, 196, 146, 0.065);
+  --card-progress-fill: var(--ui-accent);
+  --card-todo-details-bg: var(--ui-bg-canvas);
+  --card-goal-strip-bg: var(--ui-bg-elevated);
 }
 
-/* 5. 暮紫微光 (Dusk Violet)：暗房星雾微光玻璃 + 紫罗兰星云刃缘 */
+/* 5. 暮紫微光 (Dusk Violet)：实色紫灰卡片 */
 [data-palette="dusk"] {
   --card-radius: 12px;
-  --card-border: rgba(138, 106, 230, 0.20);
-  --card-bg-question:
-    linear-gradient(90deg, rgba(104, 126, 242, 0.42) 0%, rgba(138, 106, 230, 0.46) 52%, rgba(192, 92, 188, 0.48) 100%) top / 100% 1.5px no-repeat,
-    linear-gradient(180deg, rgba(252, 250, 255, 0.90) 0%, rgba(244, 240, 253, 0.82) 100%);
-  --card-bg-plan:
-    linear-gradient(90deg, rgba(138, 106, 230, 0.46) 0%, rgba(192, 92, 188, 0.44) 56%, rgba(232, 162, 108, 0.48) 100%) top / 100% 1.5px no-repeat,
-    linear-gradient(180deg, rgba(252, 250, 255, 0.90) 0%, rgba(244, 240, 253, 0.82) 100%);
-  --card-blur: blur(16px) saturate(146%);
-  --card-shadow: 0 12px 32px rgba(96, 68, 180, 0.11), 0 2px 6px rgba(20, 16, 36, 0.04);
-  --card-divider: rgba(138, 106, 230, 0.12);
-  --card-head-question-bg: linear-gradient(90deg, rgba(104, 126, 242, 0.08), rgba(138, 106, 230, 0.09) 54%, rgba(192, 92, 188, 0.07));
-  --card-head-plan-bg: linear-gradient(90deg, rgba(138, 106, 230, 0.09), rgba(192, 92, 188, 0.07) 56%, rgba(232, 162, 108, 0.08));
+  --card-border: rgba(138, 106, 230, 0.22);
+  --card-bg-question: var(--ui-bg-elevated);
+  --card-bg-plan: var(--ui-bg-elevated);
+  --card-blur: none;
+  --card-shadow: 0 1px 2px rgb(var(--ui-shade-rgb) / 5%);
+  --card-divider: rgba(138, 106, 230, 0.13);
+  --card-head-question-bg: var(--ui-bg-surface);
+  --card-head-plan-bg: var(--ui-bg-surface);
   --card-plan-accent: #7856d1;
   --card-badge-border: rgba(138, 106, 230, 0.25);
   --card-badge-radius: 8px;
   --card-badge-bg: rgba(138, 106, 230, 0.10);
   --card-badge-color: #5b3fc4;
   --card-plan-badge-border: rgba(192, 92, 188, 0.25);
-  --card-plan-badge-bg: linear-gradient(90deg, rgba(138, 106, 230, 0.10), rgba(232, 146, 108, 0.12));
+  --card-plan-badge-bg: rgba(192, 92, 188, 0.10);
   --card-plan-badge-color: #7a3e8f;
-  --card-options-border: rgba(138, 106, 230, 0.15);
+  --card-options-border: rgba(138, 106, 230, 0.16);
   --card-options-radius: 10px;
-  --card-options-bg: rgba(255, 255, 255, 0.72);
+  --card-options-bg: var(--ui-bg-canvas);
   --card-option-hover: rgba(138, 106, 230, 0.06);
-  --card-option-selected-bg: linear-gradient(90deg, rgba(138, 106, 230, 0.12), rgba(192, 92, 188, 0.05));
+  --card-option-selected-bg: rgba(138, 106, 230, 0.12);
   --card-option-selected-shadow: inset 2.5px 0 0 #8a6ae6;
-  --card-kbd-border: rgba(138, 106, 230, 0.20);
+  --card-kbd-border: rgba(138, 106, 230, 0.22);
   --card-kbd-radius: 5px;
-  --card-kbd-bg: rgba(248, 244, 255, 0.90);
+  --card-kbd-bg: var(--ui-bg-surface);
   --card-kbd-color: #6750ab;
-  --card-input-border: rgba(138, 106, 230, 0.20);
+  --card-input-border: rgba(138, 106, 230, 0.22);
   --card-input-radius: 9px;
-  --card-input-bg: rgba(255, 255, 255, 0.80);
-  --card-footer-bg: rgba(241, 236, 252, 0.74);
+  --card-input-bg: var(--ui-bg-canvas);
+  --card-footer-bg: var(--ui-bg-surface);
   --card-btn-radius: 8px;
-  --card-btn-sec-border: rgba(138, 106, 230, 0.22);
-  --card-btn-sec-bg: rgba(252, 250, 255, 0.86);
-  --card-btn-sec-hover-bg: rgba(138, 106, 230, 0.10);
+  --card-btn-sec-border: rgba(138, 106, 230, 0.24);
+  --card-btn-sec-bg: var(--ui-bg-elevated);
+  --card-btn-sec-hover-bg: var(--ui-bg-hover-solid);
   --card-btn-sec-hover-border: rgba(138, 106, 230, 0.40);
-  --card-btn-pri-bg: linear-gradient(135deg, #8a6ae6 0%, #6d52d4 100%);
-  --card-btn-pri-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 2px 10px rgba(124, 90, 224, 0.24);
-  --card-tray-border: rgba(138, 106, 230, 0.18);
-  --card-tray-bg:
-    linear-gradient(90deg, rgba(104, 126, 242, 0.34), rgba(138, 106, 230, 0.38), rgba(192, 92, 188, 0.34)) top / 100% 1px no-repeat,
-    linear-gradient(180deg, rgba(252, 250, 255, 0.85) 0%, rgba(242, 238, 252, 0.76) 100%);
-  --card-tray-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.82), 0 6px 20px rgba(96, 68, 180, 0.08);
+  --card-btn-pri-bg: var(--ui-brand);
+  --card-btn-pri-shadow: none;
+  --card-tray-border: rgba(138, 106, 230, 0.20);
+  --card-tray-bg: var(--ui-bg-elevated);
+  --card-tray-shadow: none;
   --card-progress-track: rgba(138, 106, 230, 0.14);
-  --card-progress-fill: linear-gradient(90deg, #687ef2, #8a6ae6 58%, #d966c4);
-  --card-todo-details-bg: rgba(255, 255, 255, 0.44);
-  --card-goal-strip-bg: linear-gradient(90deg, rgba(104, 126, 242, 0.06), rgba(138, 106, 230, 0.06));
+  --card-progress-fill: var(--ui-accent);
+  --card-todo-details-bg: var(--ui-bg-canvas);
+  --card-goal-strip-bg: var(--ui-bg-surface);
 }
 [data-theme="dark"][data-palette="dusk"] {
-  --card-border: rgba(186, 162, 255, 0.18);
-  --card-bg-question:
-    linear-gradient(90deg, rgba(129, 140, 248, 0.40) 0%, rgba(162, 124, 252, 0.50) 48%, rgba(232, 134, 212, 0.56) 100%) top / 100% 1.5px no-repeat,
-    linear-gradient(180deg, rgba(32, 28, 45, 0.88) 0%, rgba(21, 18, 31, 0.92) 100%);
-  --card-bg-plan:
-    linear-gradient(90deg, rgba(162, 124, 252, 0.48) 0%, rgba(232, 134, 212, 0.48) 54%, rgba(246, 176, 124, 0.52) 100%) top / 100% 1.5px no-repeat,
-    linear-gradient(180deg, rgba(32, 28, 45, 0.88) 0%, rgba(21, 18, 31, 0.92) 100%);
-  --card-shadow: 0 14px 36px rgba(8, 6, 18, 0.50);
-  --card-divider: rgba(212, 198, 255, 0.095);
-  --card-head-question-bg: linear-gradient(90deg, rgba(129, 140, 248, 0.11), rgba(162, 124, 252, 0.11) 52%, rgba(232, 134, 212, 0.085));
-  --card-head-plan-bg: linear-gradient(90deg, rgba(162, 124, 252, 0.11), rgba(232, 134, 212, 0.085) 56%, rgba(246, 176, 124, 0.085));
+  --card-border: var(--ui-border-strong);
+  --card-bg-question: var(--ui-bg-card);
+  --card-bg-plan: var(--ui-bg-card);
+  --card-shadow: 0 1px 3px rgba(0, 0, 0, 0.30);
+  --card-divider: var(--ui-border-subtle);
+  --card-head-question-bg: var(--ui-bg-elevated);
+  --card-head-plan-bg: var(--ui-bg-elevated);
   --card-plan-accent: #b39dff;
   --card-badge-border: rgba(186, 162, 255, 0.30);
   --card-badge-bg: rgba(162, 124, 252, 0.16);
   --card-badge-color: #d6caff;
   --card-plan-badge-border: rgba(232, 134, 212, 0.32);
-  --card-plan-badge-bg: linear-gradient(90deg, rgba(162, 124, 252, 0.16), rgba(246, 176, 124, 0.15));
+  --card-plan-badge-bg: rgba(232, 134, 212, 0.14);
   --card-plan-badge-color: #f4c6e8;
-  --card-options-border: rgba(186, 162, 255, 0.14);
-  --card-options-bg: rgba(18, 15, 27, 0.68);
+  --card-options-border: var(--ui-border-subtle);
+  --card-options-bg: var(--ui-bg-canvas);
   --card-option-hover: rgba(169, 142, 255, 0.085);
-  --card-option-selected-bg: linear-gradient(90deg, rgba(169, 142, 255, 0.18), rgba(232, 134, 212, 0.06));
+  --card-option-selected-bg: rgba(169, 142, 255, 0.17);
   --card-option-selected-shadow: inset 2.5px 0 0 #a98eff;
-  --card-kbd-border: rgba(186, 162, 255, 0.22);
-  --card-kbd-bg: rgba(162, 124, 252, 0.12);
+  --card-kbd-border: var(--ui-border-strong);
+  --card-kbd-bg: var(--ui-bg-selector);
   --card-kbd-color: #cfc0ff;
-  --card-input-border: rgba(186, 162, 255, 0.20);
-  --card-input-bg: rgba(16, 13, 24, 0.78);
-  --card-footer-bg: rgba(18, 15, 27, 0.68);
-  --card-btn-sec-border: rgba(186, 162, 255, 0.24);
-  --card-btn-sec-bg: rgba(34, 30, 48, 0.88);
-  --card-btn-sec-hover-bg: rgba(162, 124, 252, 0.22);
+  --card-input-border: var(--ui-border-strong);
+  --card-input-bg: var(--ui-bg-canvas);
+  --card-footer-bg: var(--ui-bg-elevated);
+  --card-btn-sec-border: var(--ui-border-strong);
+  --card-btn-sec-bg: var(--ui-bg-elevated);
+  --card-btn-sec-hover-bg: var(--ui-bg-hover-solid);
   --card-btn-sec-hover-border: rgba(186, 162, 255, 0.44);
   --card-btn-pri-bg: var(--ui-brand);
-  --card-btn-pri-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
-  --card-tray-border: rgba(186, 162, 255, 0.16);
-  --card-tray-bg:
-    linear-gradient(90deg, rgba(129, 140, 248, 0.32), rgba(162, 124, 252, 0.36), rgba(232, 134, 212, 0.32)) top / 100% 1px no-repeat,
-    linear-gradient(180deg, rgba(30, 27, 42, 0.88) 0%, rgba(20, 17, 29, 0.92) 100%);
-  --card-tray-shadow: 0 10px 26px rgba(8, 6, 18, 0.44);
+  --card-btn-pri-shadow: none;
+  --card-tray-border: var(--ui-border-strong);
+  --card-tray-bg: var(--ui-bg-card);
+  --card-tray-shadow: none;
   --card-progress-track: rgba(212, 198, 255, 0.12);
-  --card-progress-fill: linear-gradient(90deg, #818cf8, #a98eff 55%, #f472b6);
-  --card-todo-details-bg: rgba(14, 12, 22, 0.44);
-  --card-goal-strip-bg: linear-gradient(90deg, rgba(129, 140, 248, 0.07), rgba(162, 124, 252, 0.07));
+  --card-progress-fill: var(--ui-accent);
+  --card-todo-details-bg: var(--ui-bg-canvas);
+  --card-goal-strip-bg: var(--ui-bg-elevated);
 }
 
-/* 6. 蔷薇绯红 (Rose Ink)：烟粉精装画册 + 香槟玫瑰金顶缘 + 衬线标题 + 丝缎胶囊 */
+/* 6. 蔷薇绯红 (Rose Ink)：法式烟粉实色卡片 */
 [data-palette="rose"] {
   --card-radius: 13px;
-  --card-border: rgba(184, 92, 117, 0.19);
-  --card-bg-question:
-    linear-gradient(90deg, rgba(184, 92, 117, 0.36) 0%, rgba(206, 102, 134, 0.42) 50%, rgba(226, 162, 124, 0.54) 100%) top / 100% 1.5px no-repeat,
-    linear-gradient(180deg, rgba(255, 251, 252, 0.92) 0%, rgba(247, 239, 242, 0.84) 100%);
-  --card-bg-plan:
-    linear-gradient(90deg, rgba(206, 102, 134, 0.42) 0%, rgba(226, 162, 124, 0.56) 60%, rgba(212, 152, 92, 0.50) 100%) top / 100% 1.5px no-repeat,
-    linear-gradient(180deg, rgba(255, 251, 252, 0.92) 0%, rgba(247, 239, 242, 0.84) 100%);
-  --card-blur: blur(14px) saturate(140%);
-  --card-shadow: 0 10px 28px rgba(154, 66, 92, 0.085), 0 2px 6px rgba(32, 18, 22, 0.03);
-  --card-divider: rgba(184, 92, 117, 0.11);
+  --card-border: rgba(184, 92, 117, 0.21);
+  --card-bg-question: var(--ui-bg-elevated);
+  --card-bg-plan: var(--ui-bg-elevated);
+  --card-blur: none;
+  --card-shadow: 0 1px 2px rgb(var(--ui-shade-rgb) / 5%);
+  --card-divider: rgba(184, 92, 117, 0.12);
   --card-title-font: var(--ui-font-serif);
   --card-title-tracking: 0.02em;
   --card-plan-title-size: 13.5px;
-  --card-head-question-bg: linear-gradient(90deg, rgba(206, 102, 134, 0.075), rgba(184, 92, 117, 0.06) 54%, rgba(226, 162, 124, 0.075));
-  --card-head-plan-bg: linear-gradient(90deg, rgba(206, 102, 134, 0.07), rgba(226, 162, 124, 0.10));
+  --card-head-question-bg: var(--ui-bg-surface);
+  --card-head-plan-bg: var(--ui-bg-surface);
   --card-plan-accent: #b85c75;
   --card-badge-border: rgba(184, 92, 117, 0.24);
   --card-badge-radius: 5px;
   --card-badge-bg: rgba(184, 92, 117, 0.09);
   --card-badge-color: #933c55;
   --card-plan-badge-border: rgba(196, 122, 86, 0.28);
-  --card-plan-badge-bg: linear-gradient(90deg, rgba(206, 102, 134, 0.10), rgba(226, 162, 124, 0.16));
+  --card-plan-badge-bg: rgba(196, 122, 86, 0.10);
   --card-plan-badge-color: #8f472d;
-  --card-options-border: rgba(184, 92, 117, 0.14);
+  --card-options-border: rgba(184, 92, 117, 0.16);
   --card-options-radius: 9px;
-  --card-options-bg: rgba(255, 255, 255, 0.76);
+  --card-options-bg: var(--ui-bg-canvas);
   --card-option-hover: rgba(184, 92, 117, 0.055);
-  --card-option-selected-bg: linear-gradient(90deg, rgba(184, 92, 117, 0.10), rgba(226, 162, 124, 0.06));
+  --card-option-selected-bg: rgba(184, 92, 117, 0.10);
   --card-option-selected-shadow: inset 2.5px 0 0 #b85c75;
-  --card-kbd-border: rgba(184, 92, 117, 0.18);
+  --card-kbd-border: rgba(184, 92, 117, 0.20);
   --card-kbd-radius: 4px;
-  --card-kbd-bg: rgba(252, 245, 247, 0.92);
+  --card-kbd-bg: var(--ui-bg-surface);
   --card-kbd-color: #8f5062;
-  --card-input-border: rgba(184, 92, 117, 0.18);
+  --card-input-border: rgba(184, 92, 117, 0.20);
   --card-input-radius: 8px;
-  --card-input-bg: rgba(255, 255, 255, 0.82);
-  --card-footer-bg: rgba(246, 237, 240, 0.74);
+  --card-input-bg: var(--ui-bg-canvas);
+  --card-footer-bg: var(--ui-bg-surface);
   --card-btn-radius: 7px;
-  --card-btn-sec-border: rgba(184, 92, 117, 0.22);
-  --card-btn-sec-bg: rgba(255, 251, 252, 0.88);
-  --card-btn-sec-hover-bg: rgba(184, 92, 117, 0.09);
+  --card-btn-sec-border: rgba(184, 92, 117, 0.24);
+  --card-btn-sec-bg: var(--ui-bg-elevated);
+  --card-btn-sec-hover-bg: var(--ui-bg-hover-solid);
   --card-btn-sec-hover-border: rgba(184, 92, 117, 0.38);
   --card-btn-pri-bg: var(--ui-brand);
   --card-btn-pri-shadow: none;
-  --card-tray-border: rgba(184, 92, 117, 0.17);
-  --card-tray-bg:
-    linear-gradient(90deg, rgba(184, 92, 117, 0.32), rgba(226, 162, 124, 0.42)) top / 100% 1px no-repeat,
-    linear-gradient(180deg, rgba(255, 251, 252, 0.88) 0%, rgba(247, 239, 242, 0.80) 100%);
-  --card-tray-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.88), 0 5px 18px rgba(154, 66, 92, 0.07);
+  --card-tray-border: rgba(184, 92, 117, 0.19);
+  --card-tray-bg: var(--ui-bg-elevated);
+  --card-tray-shadow: none;
   --card-progress-track: rgba(184, 92, 117, 0.13);
-  --card-progress-fill: linear-gradient(90deg, #b85c75, #e2a27c);
-  --card-todo-details-bg: rgba(255, 252, 253, 0.48);
-  --card-goal-strip-bg: linear-gradient(90deg, rgba(206, 102, 134, 0.055), rgba(226, 162, 124, 0.06));
+  --card-progress-fill: var(--ui-accent);
+  --card-todo-details-bg: var(--ui-bg-canvas);
+  --card-goal-strip-bg: var(--ui-bg-surface);
 }
 [data-theme="dark"][data-palette="rose"] {
-  --card-border: rgba(236, 160, 182, 0.16);
-  --card-bg-question:
-    linear-gradient(90deg, rgba(208, 108, 136, 0.40) 0%, rgba(224, 118, 152, 0.48) 50%, rgba(242, 194, 152, 0.56) 100%) top / 100% 1.5px no-repeat,
-    linear-gradient(180deg, rgba(39, 30, 35, 0.88) 0%, rgba(26, 20, 23, 0.92) 100%);
-  --card-bg-plan:
-    linear-gradient(90deg, rgba(224, 118, 152, 0.46) 0%, rgba(242, 194, 152, 0.56) 60%, rgba(224, 162, 118, 0.48) 100%) top / 100% 1.5px no-repeat,
-    linear-gradient(180deg, rgba(39, 30, 35, 0.88) 0%, rgba(26, 20, 23, 0.92) 100%);
-  --card-shadow: 0 14px 36px rgba(0, 0, 0, 0.46);
-  --card-divider: rgba(252, 218, 228, 0.095);
-  --card-head-question-bg: linear-gradient(90deg, rgba(224, 118, 152, 0.11), rgba(201, 111, 136, 0.085) 54%, rgba(242, 194, 152, 0.085));
-  --card-head-plan-bg: linear-gradient(90deg, rgba(224, 118, 152, 0.10), rgba(242, 194, 152, 0.11));
+  --card-border: var(--ui-border-strong);
+  --card-bg-question: var(--ui-bg-card);
+  --card-bg-plan: var(--ui-bg-card);
+  --card-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+  --card-divider: var(--ui-border-subtle);
+  --card-head-question-bg: var(--ui-bg-elevated);
+  --card-head-plan-bg: var(--ui-bg-elevated);
   --card-plan-accent: #f2a5bc;
   --card-badge-border: rgba(236, 160, 182, 0.28);
   --card-badge-bg: rgba(201, 111, 136, 0.18);
   --card-badge-color: #f2c2d0;
   --card-plan-badge-border: rgba(242, 194, 152, 0.30);
-  --card-plan-badge-bg: linear-gradient(90deg, rgba(224, 118, 152, 0.15), rgba(242, 194, 152, 0.18));
+  --card-plan-badge-bg: rgba(242, 194, 152, 0.14);
   --card-plan-badge-color: #f6d1ad;
-  --card-options-border: rgba(236, 160, 182, 0.14);
-  --card-options-bg: rgba(24, 18, 21, 0.68);
+  --card-options-border: var(--ui-border-subtle);
+  --card-options-bg: var(--ui-bg-canvas);
   --card-option-hover: rgba(224, 118, 152, 0.08);
-  --card-option-selected-bg: linear-gradient(90deg, rgba(224, 118, 152, 0.16), rgba(242, 194, 152, 0.06));
+  --card-option-selected-bg: rgba(224, 118, 152, 0.15);
   --card-option-selected-shadow: inset 2.5px 0 0 #d8839a;
-  --card-kbd-border: rgba(236, 160, 182, 0.22);
-  --card-kbd-bg: rgba(201, 111, 136, 0.14);
+  --card-kbd-border: var(--ui-border-strong);
+  --card-kbd-bg: var(--ui-bg-selector);
   --card-kbd-color: #eab8c7;
-  --card-input-border: rgba(236, 160, 182, 0.18);
-  --card-input-bg: rgba(21, 16, 19, 0.76);
-  --card-footer-bg: rgba(24, 18, 21, 0.68);
-  --card-btn-sec-border: rgba(236, 160, 182, 0.24);
-  --card-btn-sec-bg: rgba(42, 33, 38, 0.88);
-  --card-btn-sec-hover-bg: rgba(201, 111, 136, 0.22);
+  --card-input-border: var(--ui-border-strong);
+  --card-input-bg: var(--ui-bg-canvas);
+  --card-footer-bg: var(--ui-bg-elevated);
+  --card-btn-sec-border: var(--ui-border-strong);
+  --card-btn-sec-bg: var(--ui-bg-elevated);
+  --card-btn-sec-hover-bg: var(--ui-bg-hover-solid);
   --card-btn-sec-hover-border: rgba(236, 160, 182, 0.44);
   --card-btn-pri-bg: var(--ui-brand);
-  --card-tray-border: rgba(236, 160, 182, 0.15);
-  --card-tray-bg:
-    linear-gradient(90deg, rgba(208, 108, 136, 0.34), rgba(242, 194, 152, 0.44)) top / 100% 1px no-repeat,
-    linear-gradient(180deg, rgba(37, 29, 33, 0.84) 0%, rgba(25, 19, 22, 0.88) 100%);
-  --card-tray-shadow: 0 8px 24px rgba(0, 0, 0, 0.38);
+  --card-tray-border: var(--ui-border-strong);
+  --card-tray-bg: var(--ui-bg-card);
+  --card-tray-shadow: none;
   --card-progress-track: rgba(252, 218, 228, 0.12);
-  --card-progress-fill: linear-gradient(90deg, #e07a98, #f2c298);
-  --card-todo-details-bg: rgba(20, 15, 18, 0.44);
-  --card-goal-strip-bg: linear-gradient(90deg, rgba(224, 118, 152, 0.07), rgba(242, 194, 152, 0.065));
+  --card-progress-fill: var(--ui-accent);
+  --card-todo-details-bg: var(--ui-bg-canvas);
+  --card-goal-strip-bg: var(--ui-bg-elevated);
 }
 
 /* 分支、运行提示与回到底部共用一行；按输入框实际宽度切换，不依赖窗口宽度。 */
@@ -7368,10 +7311,10 @@ button.pragent-hero-card:active {
   border-color: color-mix(in srgb, var(--ui-accent) 24%, var(--ui-border-strong));
 }
 [data-palette="aurora"] .pragent-usage-popover {
-  box-shadow: inset 0 1px 0 var(--ui-bevel-top), var(--dsw-shadow-popover);
+  box-shadow: var(--dsw-shadow-popover);
 }
 [data-theme="dark"][data-palette="aurora"] .pragent-usage-popover {
-  box-shadow: inset 0 1px 0 var(--ui-bevel-top), var(--dsw-shadow-popover);
+  box-shadow: var(--dsw-shadow-popover);
 }
 [data-theme="dark"][data-palette="dusk"] .pragent-usage-popover {
   box-shadow: var(--dsw-shadow-popover);
@@ -7443,6 +7386,10 @@ button.pragent-hero-card:active {
   max-height: calc(100dvh - 16px);
   border-radius: var(--ui-radius-popover);
 }
+.pragent-dialog-card[data-actions-only] {
+  width: fit-content;
+  max-width: calc(100vw - 16px);
+}
 .pragent-dialog-header,
 .pragent-dialog-actions {
   display: flex;
@@ -7460,11 +7407,11 @@ button.pragent-hero-card:active {
   padding-block: 12px;
   border-start-start-radius: inherit;
   border-start-end-radius: inherit;
-  background: var(--pragent-finish);
+  background: var(--ui-bg-surface);
   border-bottom: 1px solid var(--ui-border-divider);
 }
 .pragent-dialog-card[data-destructive]:not([data-compact]) .pragent-dialog-header {
-  background: linear-gradient(105deg, var(--ui-danger-bg), transparent 75%);
+  background: var(--ui-danger-bg);
 }
 .pragent-dialog-header .pragent-dismiss { margin-right: -6px; }
 .pragent-dialog-body {
@@ -7522,7 +7469,7 @@ button.pragent-hero-card:active {
   background: color-mix(in srgb, var(--confirm-tone) 88%, var(--ui-text-primary));
   color: var(--ui-bg-elevated);
   font-weight: 600;
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 14%), 0 1px 3px color-mix(in srgb, var(--confirm-tone) 18%, transparent);
+  box-shadow: none;
 }
 .pragent-dialog-card[data-destructive] .pragent-dialog-confirm { --confirm-tone: var(--ui-danger); }
 .pragent-dialog-confirm:enabled:hover { background: color-mix(in srgb, var(--confirm-tone) 76%, var(--ui-text-primary)); }
@@ -7534,21 +7481,21 @@ button.pragent-hero-card:active {
 /* AppDialog & Tooltip chrome per palette */
 [data-palette="deepseek"] .pragent-dialog-card {
   border-color: color-mix(in srgb, var(--ui-accent) 26%, var(--ui-border-strong));
-  box-shadow: inset 0 1.5px 0 color-mix(in srgb, var(--ui-accent) 45%, transparent), var(--dsw-shadow-popover);
+  box-shadow: var(--dsw-shadow-popover);
 }
 [data-palette="aurora"] .pragent-dialog-card {
-  border-color: color-mix(in srgb, var(--ui-accent) 16%, var(--ui-border-subtle));
-  box-shadow: inset 0 1px 0 var(--ui-bevel-top), var(--dsw-shadow-popover);
+  border-color: var(--ui-border-strong);
+  box-shadow: var(--dsw-shadow-popover);
 }
 [data-theme="dark"][data-palette="aurora"] .pragent-dialog-card {
-  box-shadow: inset 0 1px 0 var(--ui-bevel-top), var(--dsw-shadow-popover);
+  box-shadow: var(--dsw-shadow-popover);
 }
 [data-theme="dark"][data-palette="dusk"] .pragent-dialog-card {
   box-shadow: var(--dsw-shadow-popover);
 }
 [data-palette="forest"] .pragent-dialog-card,
 [data-palette="rose"] .pragent-dialog-card {
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--ui-accent) 16%, transparent), var(--dsw-shadow-popover);
+  box-shadow: var(--dsw-shadow-popover);
 }
 
 .pragent-tooltip {
@@ -7812,34 +7759,20 @@ button.pragent-hero-card:active {
   opacity: 0;
 }
 
-/* 让活动标签越过滚动区和画布的裁剪边缘，盖住贴边处的 1px 描边。 */
-.pragent-main-canvas:has(#main-view-chat:not([inert]) [data-activity-rail]) {
-  overflow: clip;
-  overflow-clip-margin: 1px;
-}
-
-[data-activity-rail] > [role="group"] {
-  margin-right: -1px;
-  padding-right: 1px;
-}
-
 .pragent-activity-tab {
-  --activity-tab-bg: color-mix(in srgb, var(--ui-bg-surface) 88%, var(--ui-bg-elevated));
+  --activity-tab-bg: var(--ui-bg-surface);
   position: relative;
   display: flex;
   height: 34px;
   width: 39px;
-  margin-right: -1px;
   align-items: center;
   padding-left: 3px;
-  border: 1px solid color-mix(in srgb, var(--ui-border-strong) 82%, transparent);
+  border: 1px solid var(--ui-border-strong);
   border-right-width: 0;
   border-radius: 17px 0 0 17px;
   background: var(--activity-tab-bg);
   color: var(--ui-text-secondary);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.72),
-    -1px 1px 3px color-mix(in srgb, var(--ui-text-primary) 5%, transparent);
+  box-shadow: -1px 1px 2px rgba(0, 0, 0, 0.05);
   transition:
     width var(--ui-dur-snap) var(--ui-ease-snap),
     border-color var(--ui-dur-snap) ease,
@@ -7879,9 +7812,7 @@ button.pragent-hero-card:active {
   width: 43px;
   border-color: var(--ui-accent);
   color: var(--ui-text-primary);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.8),
-    0 0 0 1px color-mix(in srgb, var(--ui-accent) 45%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ui-accent) 45%, transparent);
 }
 
 .group[aria-expanded="true"] .pragent-activity-tab,
@@ -7890,77 +7821,67 @@ button.pragent-hero-card:active {
   width: 43px;
   border-color: color-mix(in srgb, var(--ui-accent) 44%, var(--ui-border-strong));
   color: var(--ui-text-primary);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.8),
-    -1px 2px 6px color-mix(in srgb, var(--ui-accent) 12%, transparent);
+  box-shadow: -1px 1px 2px rgba(0, 0, 0, 0.06);
 }
 
 [data-theme="dark"] .pragent-activity-tab {
-  --activity-tab-bg: color-mix(in srgb, var(--ui-text-primary) 5.5%, var(--ui-bg-composer));
-  border-color: color-mix(in srgb, var(--ui-text-primary) 13%, transparent);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.065),
-    -1px 1px 3px rgba(0, 0, 0, 0.25);
+  --activity-tab-bg: var(--ui-bg-elevated);
+  border-color: var(--ui-border-subtle);
+  box-shadow: -1px 1px 2px rgba(0, 0, 0, 0.24);
 }
 
 [data-theme="dark"] .group:hover .pragent-activity-tab {
-  --activity-tab-bg: color-mix(in srgb, var(--ui-text-primary) 9%, var(--ui-bg-composer));
-  border-color: color-mix(in srgb, var(--ui-accent) 38%, color-mix(in srgb, var(--ui-text-primary) 18%, transparent));
+  --activity-tab-bg: var(--ui-bg-selector);
+  border-color: color-mix(in srgb, var(--ui-accent) 38%, var(--ui-border-strong));
   color: var(--ui-text-primary);
 }
 
 [data-theme="dark"] .group:focus-visible .pragent-activity-tab {
-  --activity-tab-bg: color-mix(in srgb, var(--ui-text-primary) 9%, var(--ui-bg-composer));
+  --activity-tab-bg: var(--ui-bg-selector);
   border-color: var(--ui-accent);
   color: var(--ui-text-primary);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.09),
-    0 0 0 1px color-mix(in srgb, var(--ui-accent) 50%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ui-accent) 50%, transparent);
 }
 
 [data-theme="dark"] .group[aria-expanded="true"] .pragent-activity-tab,
 [data-theme="dark"] .pragent-activity-trigger[data-activity-motion="reorder"] .pragent-activity-tab {
-  --activity-tab-bg: color-mix(in srgb, var(--ui-text-primary) 9%, var(--ui-bg-composer));
-  border-color: color-mix(in srgb, var(--ui-accent) 46%, color-mix(in srgb, var(--ui-text-primary) 18%, transparent));
+  --activity-tab-bg: var(--ui-bg-selector);
+  border-color: color-mix(in srgb, var(--ui-accent) 46%, var(--ui-border-strong));
   color: var(--ui-text-primary);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.09),
-    -1px 2px 6px color-mix(in srgb, var(--ui-accent) 18%, rgba(0, 0, 0, 0.36));
+  box-shadow: -1px 1px 3px rgba(0, 0, 0, 0.30);
 }
 
 [data-palette="deepseek"] .pragent-activity-tab {
-  border-color: color-mix(in srgb, var(--ui-accent) 18%, var(--ui-border-subtle));
+  border-color: color-mix(in srgb, var(--ui-accent) 20%, var(--ui-border-subtle));
 }
 
 [data-palette="aurora"] .pragent-activity-tab {
-  --activity-tab-bg: #fcfdff;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), -1px 2px 6px rgba(68, 92, 160, 0.08);
+  --activity-tab-bg: var(--ui-bg-elevated);
+  box-shadow: -1px 1px 2px rgb(var(--ui-shade-rgb) / 6%);
 }
 
 [data-theme="dark"][data-palette="aurora"] .pragent-activity-tab {
-  --activity-tab-bg: #181a21;
-  border-color: rgba(255, 255, 255, 0.11);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), -1px 2px 8px rgba(0, 0, 0, 0.38);
+  --activity-tab-bg: var(--ui-bg-elevated);
+  border-color: var(--ui-border-subtle);
+  box-shadow: -1px 1px 2px rgba(0, 0, 0, 0.30);
 }
 
 [data-theme="dark"][data-palette="aurora"] .group:hover .pragent-activity-tab,
 [data-theme="dark"][data-palette="aurora"] .group:focus-visible .pragent-activity-tab,
 [data-theme="dark"][data-palette="aurora"] .group[aria-expanded="true"] .pragent-activity-tab,
 [data-theme="dark"][data-palette="aurora"] .pragent-activity-trigger[data-activity-motion="reorder"] .pragent-activity-tab {
-  --activity-tab-bg: #1f222b;
+  --activity-tab-bg: var(--ui-bg-selector);
 }
 
 [data-theme="dark"][data-palette="dusk"] .pragent-activity-tab {
-  box-shadow: inset 0 1px 0 var(--ui-bevel-top), -1px 1px 3px rgba(0, 0, 0, 0.28);
+  box-shadow: -1px 1px 2px rgba(0, 0, 0, 0.28);
 }
 
 [data-theme="dark"][data-palette="dusk"] .group[aria-expanded="true"] .pragent-activity-tab {
-  box-shadow:
-    inset 0 1px 0 var(--ui-bevel-top),
-    -1px 2px 6px rgba(0, 0, 0, 0.36);
+  box-shadow: -1px 1px 3px rgba(0, 0, 0, 0.32);
 }
 
-/* 内嵌圆形图标徽章：呼应输入框指标胶囊中的 .pragent-ctx-chip。 */
+/* 内嵌圆形图标徽章：实色浅阶 + 1px 细框。 */
 .pragent-activity-badge {
   position: relative;
   display: grid;
@@ -7969,10 +7890,10 @@ button.pragent-hero-card:active {
   flex-shrink: 0;
   place-items: center;
   border-radius: 9999px;
-  border: 1px solid color-mix(in srgb, var(--ui-border-subtle) 92%, transparent);
+  border: 1px solid var(--ui-border-subtle);
   background: var(--ui-bg-elevated);
   color: var(--ui-text-primary);
-  box-shadow: 0 1px 1.5px color-mix(in srgb, var(--ui-text-primary) 5%, transparent);
+  box-shadow: none;
   transition: border-color var(--ui-dur-snap) ease, background-color var(--ui-dur-snap) ease, color var(--ui-dur-snap) ease;
 }
 
@@ -7980,9 +7901,7 @@ button.pragent-hero-card:active {
   border-color: color-mix(in srgb, var(--ui-accent) 32%, transparent);
   background: color-mix(in srgb, var(--ui-accent-subtle) 84%, var(--ui-bg-elevated));
   color: var(--ui-accent-ink);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.58),
-    0 1px 1.5px color-mix(in srgb, var(--ui-text-primary) 4%, transparent);
+  box-shadow: none;
 }
 
 .group:hover .pragent-activity-badge[data-kind="subagent"],
@@ -7992,17 +7911,17 @@ button.pragent-hero-card:active {
 }
 
 [data-theme="dark"] .pragent-activity-badge {
-  border-color: color-mix(in srgb, var(--ui-text-primary) 18%, transparent);
-  background: color-mix(in srgb, var(--ui-text-primary) 9%, var(--ui-bg-composer));
+  border-color: var(--ui-border-strong);
+  background: var(--ui-bg-selector);
   color: var(--ui-text-primary);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 1px 2px rgba(0, 0, 0, 0.28);
+  box-shadow: none;
 }
 
 [data-theme="dark"] .pragent-activity-badge[data-kind="subagent"] {
   border-color: color-mix(in srgb, var(--ui-accent) 40%, transparent);
   background: color-mix(in srgb, var(--ui-accent-subtle) 92%, var(--ui-bg-composer));
   color: var(--ui-accent-ink);
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--ui-accent) 16%, transparent), 0 1px 2px rgba(0, 0, 0, 0.28);
+  box-shadow: none;
 }
 
 [data-theme="dark"] .group:hover .pragent-activity-badge[data-kind="subagent"],
@@ -8093,11 +8012,11 @@ button.pragent-hero-card:active {
   color: var(--ui-accent-ink);
 }
 
-/* 渐隐留在正文内侧，不覆盖圆角，也不拦截滚动或点击。 */
+/* 渐隐只留在正文内侧，不盖住标题栏分割线或拦截滚动。 */
 .pragent-chat-body[data-chat-scrolled]:not([data-find-open])::after {
   content: "";
   position: absolute;
-  inset: 0 var(--ui-radius-canvas) auto;
+  inset: 0 0 auto;
   z-index: 15;
   height: 36px;
   background: linear-gradient(to bottom, var(--ui-bg-canvas), transparent);
@@ -8238,12 +8157,11 @@ button.pragent-hero-card:active {
   pointer-events: none;
   padding: 4px 10px;
   border-radius: var(--ui-radius-pill);
-  border: 1px solid var(--ui-border-subtle);
-  background: color-mix(in srgb, var(--ui-bg-elevated) 92%, transparent);
+  border: 1px solid var(--ui-border-strong);
+  background: var(--ui-bg-elevated);
   color: var(--ui-text-primary);
   font-size: 11px;
   line-height: 1.3;
-  backdrop-filter: blur(10px);
   box-shadow: var(--dsw-shadow-popover);
 }
 
@@ -8323,8 +8241,7 @@ html[data-composer-resizing="true"] *::after {
   animation: dsh-process-icon-in 220ms var(--ui-ease-out);
 }
 
-.dsh-icon-live-think .dsh-thinking-spark,
-.dsh-icon-live-halo {
+.dsh-icon-live-think .dsh-thinking-spark {
   animation: dsh-icon-live-think 2.2s ease-in-out infinite;
 }
 
@@ -8416,7 +8333,7 @@ html[data-composer-resizing="true"] *::after {
 .pragent-file-emblem {
   border-color: color-mix(in srgb, var(--ui-accent) 24%, var(--ui-border-subtle));
   border-radius: var(--ui-radius-card);
-  background: var(--pragent-finish) var(--ui-bg-surface);
+  background: var(--ui-bg-surface);
 }
 .pragent-files-sidebar .pragent-wb-row[aria-current] { font-weight: 600; }
 .pragent-file-children {
@@ -8515,7 +8432,7 @@ html[data-composer-resizing="true"] *::after {
 .pragent-wb-action.pragent-commit:enabled:hover { background: color-mix(in srgb, var(--ui-brand) 68%, black); }
 .pragent-wb-action.pragent-commit:focus-visible { outline-offset: 2px; }
 .pragent-file-preview-pane > .pragent-wb-bar, .pragent-term-bar, .pragent-changes-bar {
-  background: var(--pragent-finish) var(--ui-bg-canvas);
+  background: var(--ui-bg-canvas);
 }
 .pragent-wb-state {
   display: flex;
@@ -9027,22 +8944,22 @@ html[data-composer-resizing="true"] *::after {
 }
 
 .pragent-new-session {
-  background: var(--pragent-finish) var(--ui-bg-elevated);
-  border-color: color-mix(in srgb, var(--pragent-prism-core) 22%, var(--ui-border-subtle));
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 8%), 0 1px 2px rgb(0 0 0 / 5%);
-  transition: border-color var(--ui-dur-snap), background-color var(--ui-dur-snap), box-shadow var(--ui-dur-snap);
+  background: var(--ui-bg-elevated);
+  border-color: var(--ui-border-strong);
+  box-shadow: none;
+  transition: border-color var(--ui-dur-snap), background-color var(--ui-dur-snap);
 }
 [data-theme="light"] .pragent-new-session {
-  box-shadow: var(--ui-shadow-card);
+  box-shadow: none;
 }
 
 .pragent-new-session:hover {
   border-color: color-mix(in srgb, var(--pragent-prism-core) 48%, var(--ui-border-strong));
-  box-shadow: 0 2px 8px color-mix(in srgb, var(--pragent-prism-core) 14%, transparent);
+  box-shadow: none;
 }
 .pragent-new-session:active {
   background-color: var(--ui-bg-hover-solid);
-  box-shadow: inset 0 1px 3px rgb(0 0 0 / 9%);
+  box-shadow: none;
 }
 [data-motion="full"] .pragent-new-session:active {
   transform: scale(0.985);
@@ -9096,7 +9013,7 @@ html[data-composer-resizing="true"] *::after {
 }
 
 [data-theme="light"] .pragent-session-row[data-active="true"] {
-  box-shadow: var(--ui-shadow-card);
+  box-shadow: none;
 }
 
 .pragent-sidebar-indicator {
@@ -9106,34 +9023,16 @@ html[data-composer-resizing="true"] *::after {
   background-image: linear-gradient(180deg, var(--pragent-prism-1) 0%, var(--pragent-prism-2) 100%);
 }
 
-/* 1. 极光磨砂：专属多色棱镜浮卡 + 流动彩虹竖条 + 模糊彩虹光环 */
+/* 1. 极光磨砂：保留动态棱镜竖条与运行球动画，选中行改为实色平面 + 1px 细框 */
 [data-palette="aurora"] .pragent-session-row[data-active="true"] {
   border-radius: 10px;
   background-color: var(--ui-bg-elevated);
-  background-image:
-    radial-gradient(
-      90px 42px at 0% 18%,
-      color-mix(in srgb, var(--pragent-prism-1) var(--pragent-prism-wash-alpha), transparent),
-      transparent 72%
-    ),
-    radial-gradient(
-      96px 42px at 0% 88%,
-      color-mix(in srgb, var(--pragent-prism-3) var(--pragent-prism-wash-alpha), transparent),
-      transparent 74%
-    ),
-    linear-gradient(
-      90deg,
-      color-mix(in srgb, var(--pragent-prism-2) calc(var(--pragent-prism-wash-alpha) * 0.55), transparent) 0%,
-      transparent 34%
-    );
-  border: 1px solid color-mix(in srgb, var(--ui-border-subtle) 95%, transparent);
+  border: 1px solid var(--ui-border-strong);
 }
 [data-theme="dark"][data-palette="aurora"] .pragent-session-row[data-active="true"] {
-  background-color: color-mix(in srgb, var(--ui-bg-elevated) 92%, var(--ui-bg-canvas));
-  border-color: color-mix(in srgb, var(--ui-text-primary) 13%, transparent);
-  box-shadow:
-    inset 0 1px 0 var(--ui-bevel-top),
-    0 2px 4px rgba(0, 0, 0, 0.18);
+  background-color: var(--ui-bg-elevated);
+  border-color: var(--ui-border-strong);
+  box-shadow: none;
 }
 [data-palette="aurora"] .pragent-sidebar-indicator {
   width: 3px;
@@ -9157,13 +9056,12 @@ html[data-composer-resizing="true"] *::after {
 /* 2. Claude 暖陶：温润社论纸卡 + 暖陶书签竖条（无彩虹光晕） */
 [data-palette="claude"] .pragent-session-row[data-active="true"] {
   border-radius: var(--ui-radius-pill);
-  background-image: linear-gradient(90deg, color-mix(in srgb, var(--ui-accent) 9%, transparent) 0%, var(--ui-bg-elevated) 48%);
   border: 1px solid color-mix(in srgb, var(--ui-accent) 16%, var(--ui-border-subtle));
 }
 [data-theme="dark"][data-palette="claude"] .pragent-session-row[data-active="true"] {
-  background: linear-gradient(90deg, color-mix(in srgb, var(--ui-accent) 14%, transparent) 0%, color-mix(in srgb, var(--ui-bg-elevated) 94%, var(--ui-bg-canvas)) 50%);
+  background-color: var(--ui-bg-elevated);
   border-color: var(--ui-border-strong);
-  box-shadow: inset 0 1px 0 var(--ui-bevel-top), 0 2px 6px rgba(0, 0, 0, 0.24);
+  box-shadow: none;
 }
 [data-palette="claude"] .pragent-sidebar-indicator {
   width: 2.5px;
@@ -9176,13 +9074,12 @@ html[data-composer-resizing="true"] *::after {
 /* 3. DeepSeek 澄蓝：锐角工程选区 + 直角钴蓝游标 */
 [data-palette="deepseek"] .pragent-session-row[data-active="true"] {
   border-radius: var(--ui-radius-pill);
-  background-image: linear-gradient(90deg, color-mix(in srgb, var(--ui-accent) 10%, transparent) 0%, var(--ui-bg-elevated) 60%);
   border: 1px solid color-mix(in srgb, var(--ui-accent) 22%, var(--ui-border-subtle));
 }
 [data-theme="dark"][data-palette="deepseek"] .pragent-session-row[data-active="true"] {
-  background: linear-gradient(90deg, color-mix(in srgb, var(--ui-accent) 18%, transparent) 0%, color-mix(in srgb, var(--ui-bg-elevated) 94%, var(--ui-bg-canvas)) 64%);
-  border-color: color-mix(in srgb, var(--ui-accent) 26%, var(--ui-border-subtle));
-  box-shadow: inset 0 1px 0 var(--ui-bevel-top), 0 2px 6px rgba(0, 0, 0, 0.28);
+  background-color: var(--ui-bg-elevated);
+  border-color: color-mix(in srgb, var(--ui-accent) 28%, var(--ui-border-subtle));
+  box-shadow: none;
 }
 [data-palette="deepseek"] .pragent-sidebar-indicator {
   width: 2.5px;
@@ -9195,13 +9092,12 @@ html[data-composer-resizing="true"] *::after {
 /* 4. 森野苔绿：柔雾薄荷软卡 + 翠绿短叶竖签 */
 [data-palette="forest"] .pragent-session-row[data-active="true"] {
   border-radius: var(--ui-radius);
-  background-image: linear-gradient(90deg, color-mix(in srgb, var(--ui-accent) 11%, transparent) 0%, var(--ui-bg-elevated) 60%);
   border: 1px solid color-mix(in srgb, var(--ui-accent) 20%, var(--ui-border-subtle));
 }
 [data-theme="dark"][data-palette="forest"] .pragent-session-row[data-active="true"] {
-  background: linear-gradient(90deg, color-mix(in srgb, var(--ui-accent) 16%, transparent) 0%, color-mix(in srgb, var(--ui-bg-elevated) 94%, var(--ui-bg-canvas)) 64%);
-  border-color: color-mix(in srgb, var(--ui-accent) 22%, var(--ui-border-subtle));
-  box-shadow: inset 0 1px 0 var(--ui-bevel-top), 0 2px 8px rgba(0, 0, 0, 0.28);
+  background-color: var(--ui-bg-elevated);
+  border-color: color-mix(in srgb, var(--ui-accent) 24%, var(--ui-border-subtle));
+  box-shadow: none;
 }
 [data-palette="forest"] .pragent-sidebar-indicator {
   width: 3px;
@@ -9214,15 +9110,12 @@ html[data-composer-resizing="true"] *::after {
 /* 5. 暮紫微光：星雾紫罗兰卡片 + 克制紫竖线 */
 [data-palette="dusk"] .pragent-session-row[data-active="true"] {
   border-radius: var(--ui-radius);
-  background-image: linear-gradient(90deg, color-mix(in srgb, var(--ui-accent) 11%, transparent) 0%, var(--ui-bg-elevated) 62%);
   border: 1px solid color-mix(in srgb, var(--ui-accent) 20%, var(--ui-border-subtle));
 }
 [data-theme="dark"][data-palette="dusk"] .pragent-session-row[data-active="true"] {
-  background: linear-gradient(90deg, color-mix(in srgb, var(--ui-accent) 16%, transparent) 0%, color-mix(in srgb, var(--ui-bg-elevated) 94%, var(--ui-bg-canvas)) 66%);
-  border-color: color-mix(in srgb, var(--ui-accent) 22%, var(--ui-border-subtle));
-  box-shadow:
-    inset 0 1px 0 var(--ui-bevel-top),
-    0 2px 8px rgba(8, 6, 18, 0.30);
+  background-color: var(--ui-bg-elevated);
+  border-color: color-mix(in srgb, var(--ui-accent) 24%, var(--ui-border-subtle));
+  box-shadow: none;
 }
 [data-palette="dusk"] .pragent-sidebar-indicator {
   width: 2.5px;
@@ -9235,13 +9128,12 @@ html[data-composer-resizing="true"] *::after {
 /* 6. 蔷薇绯红：法式烟粉丝缎卡片 + 玫瑰金细签 */
 [data-palette="rose"] .pragent-session-row[data-active="true"] {
   border-radius: var(--ui-radius);
-  background-image: linear-gradient(90deg, color-mix(in srgb, var(--ui-accent) 10%, transparent) 0%, var(--ui-bg-elevated) 62%);
   border: 1px solid color-mix(in srgb, var(--ui-accent) 18%, var(--ui-border-subtle));
 }
 [data-theme="dark"][data-palette="rose"] .pragent-session-row[data-active="true"] {
-  background: linear-gradient(90deg, color-mix(in srgb, var(--ui-accent) 16%, transparent) 0%, color-mix(in srgb, var(--ui-bg-elevated) 94%, var(--ui-bg-canvas)) 64%);
-  border-color: color-mix(in srgb, var(--ui-accent) 22%, var(--ui-border-subtle));
-  box-shadow: inset 0 1px 0 var(--ui-bevel-top), 0 2px 8px rgba(0, 0, 0, 0.28);
+  background-color: var(--ui-bg-elevated);
+  border-color: color-mix(in srgb, var(--ui-accent) 24%, var(--ui-border-subtle));
+  box-shadow: none;
 }
 [data-palette="rose"] .pragent-sidebar-indicator {
   width: 2.5px;

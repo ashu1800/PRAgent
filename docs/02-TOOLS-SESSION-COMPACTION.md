@@ -60,7 +60,7 @@ Pi 的核心约束：**所有工具返回给模型的文本上限为 `2000 行` 
 
 ### 1.4 `edit` 工具 (`tools/edit.rs`、`tools/edit/snapshot.rs`)
 
-在「设置 → Agent → 文件编辑方式」选择全局模式。全局 `settings.json` 示例：
+在「设置 → 智能体 → 文件编辑方式」选择全局模式。全局 `settings.json` 示例：
 
 ```json
 {
@@ -173,7 +173,7 @@ pnpm bench:pce:semantic --group rust --json
 
 ### 1.7 `code_structure` 只读结构查询
 
-在「软件设置 → Agent」打开**代码结构工具**（全局 `codeStructure: true`，默认关闭）。只在本地受信项目、完全权限、非计划、非桌面控制的轮次可用。显式指定 `defaultTools` 或 CLI `--tools` 时，还必须包含 `code_structure`。项目设置不能开启它。
+在「软件设置 → 智能体」打开**代码结构工具**（全局 `codeStructure: true`，默认关闭）。只在本地受信项目、完全权限、非计划、非桌面控制的轮次可用。显式指定 `defaultTools` 或 CLI `--tools` 时，还必须包含 `code_structure`。项目设置不能开启它。
 
 需要预先安装工作区外的原生 `ast-grep` 程序（实测 0.41.1），放入 `PATH` 或将 `PRAGENT_AST_GREP` 设为它的绝对路径。PRAgent 只通过标准输入传入当前文件，用空配置运行 Tree-sitter 查询，不读取项目 `sgconfig.yml`，不安装依赖、不传改写参数。缺少程序时返回工具错误，不会用文本匹配冒充语法结果。
 
@@ -192,7 +192,7 @@ pnpm bench:pce:semantic --group rust --json
 
 ### 1.8 `code_refactor` 影响查询与多文件重构
 
-在「软件设置 → Agent」单独启用**代码重构工具**（全局 `codeRefactor: true`，默认关闭）。仅限本地受信项目、完全权限主会话，不支持子代理、计划模式、桌面控制或远端只读工作区。指定 `defaultTools` 或 CLI `--tools` 时必须包含 `code_refactor`。项目设置不能开启此工具，不需要同时开启 `codeStructure`。
+在「软件设置 → 智能体」单独启用**代码重构工具**（全局 `codeRefactor: true`，默认关闭）。仅限本地受信项目、完全权限主会话，不支持子代理、计划模式、桌面控制或远端只读工作区。指定 `defaultTools` 或 CLI `--tools` 时必须包含 `code_refactor`。项目设置不能开启此工具，不需要同时开启 `codeStructure`。
 
 | 模式 | 示例 | 行为 |
 | --- | --- | --- |
@@ -211,7 +211,7 @@ pnpm bench:pce:semantic --group rust --json
 
 ### 1.9 验证与纠错（`verificationLoop`）
 
-在「软件设置 → Agent」单独开启，默认关闭。仅在本地受信项目的完全权限主会话、非计划、非桌面控制模式生效，且必须同时提供 `bash` 和 `record_verification`。项目设置不能开启。关闭或不在适用范围时保留原有自述记录行为。
+在「软件设置 → 智能体」单独开启，默认关闭。仅在本地受信项目的完全权限主会话、非计划、非桌面控制模式生效，且必须同时提供 `bash` 和 `record_verification`。项目设置不能开启。关闭或不在适用范围时保留原有自述记录行为。
 
 1. 用 `bash` 在工作区根目录**单独**运行测试，例如 `node --test test.mjs`、`cargo test --offline`、`pnpm test` 或 `pnpm exec playwright test tests/e2e/example.spec.ts`。不拼接其他命令、不使用管道。只识别常见直接测试命令；列出用例、打印帮助、仅编译等不作为通过凭据。
 2. `bash` 的 `details.verificationRun` 给出本轮同一命令的次数 `attempt`、结果 `status` 和处理提示 `action`。正常退出码 0 才是 `passed/verified`。非零退出为 `failed`，本轮前两次失败提示 `repair`，建议定位原因、最小修改、原命令复测；此后为 `stop`，提示停止自动重试并说明阻塞。**提示不是执行器**：不另发模型请求、不自动运行命令、不拦截用户指定的重跑。超时、取消、中断和没有终态的任务均不能证明通过。后台任务须在本轮用其真实 `job_id` 查询到结束。
@@ -224,7 +224,7 @@ pnpm bench:pce:semantic --group rust --json
 
 ### 1.10 高级编程工具
 
-在「软件设置 → Agent」按需启用。四个开关**相互独立、默认关闭**，项目配置不能开启。只在本地受信项目的完全权限主会话可用；子代理、计划模式、桌面控制、远端只读工作区都不可用。若指定了 `defaultTools` 或 CLI `--tools`，还需列出相应工具名。工具调用和结果仍遵循普通会话的历史与上下文规则。
+在「软件设置 → 智能体」按需启用。四个开关**相互独立、默认关闭**，项目配置不能开启。只在本地受信项目的完全权限主会话可用；子代理、计划模式、桌面控制、远端只读工作区都不可用。若指定了 `defaultTools` 或 CLI `--tools`，还需列出相应工具名。工具调用和结果仍遵循普通会话的历史与上下文规则。
 
 | 全局开关 | 工具与参数示例 | 使用边界 |
 | --- | --- | --- |

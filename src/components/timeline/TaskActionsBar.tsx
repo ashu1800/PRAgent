@@ -229,7 +229,7 @@ export const TaskActionsBar: React.FC<TaskActionsBarProps> = ({
                       left: menuStyle.left,
                       maxHeight: menuStyle.maxHeight,
                     }}
-                    className="fixed z-50 w-40 overflow-y-auto rounded-xl border border-bd-strong bg-elevated p-1 text-[11px] dsw-shadow-popover"
+                    className="fixed z-50 w-max min-w-[min(128px,calc(100vw-16px))] max-w-[min(200px,calc(100vw-16px))] overflow-y-auto rounded-xl border border-bd-strong bg-elevated p-1 text-[11px] dsw-shadow-popover"
                   >
                     {PRIORITIES.map((p) => {
                       const labelKey = `tl.priority${p}` as

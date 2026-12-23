@@ -771,7 +771,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
                 {moreOpen && (
                   <div
                     role="menu"
-                    className="dsw-composer-menu pragent-animate-popover absolute bottom-full left-0 z-30 mb-1.5 w-48 text-xs"
+                    className="dsw-composer-menu pragent-animate-popover absolute bottom-full left-0 z-30 mb-1.5 text-xs"
                   >
                     <button
                       type="button"

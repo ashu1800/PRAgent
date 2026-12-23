@@ -4,16 +4,23 @@ import { expect, test, type Page } from "@playwright/test";
 
 const projectRow = (page: Page) => page.locator("aside").first();
 
-test("workspace menu drops isolated-session creation and uses the platform file manager label", async ({ page }) => {
+test("workspace menu keeps rename and moves the platform file manager into the open-in-app submenu", async ({ page }) => {
   await page.goto("/?scenario=session");
   const workspace = projectRow(page).getByRole("button", { name: "pragent-sample", exact: true });
   await workspace.locator("xpath=..").getByRole("button", { name: "更多工作区操作" }).click();
-  const menu = page.getByRole("menu");
+  const menu = page.getByRole("menu", { name: "更多工作区操作" });
   await expect(menu.getByRole("menuitem", { name: "新建独立会话" })).toHaveCount(0);
+  const rename = menu.getByRole("menuitem", { name: "工作重命名", exact: true });
+  await expect(rename).toBeVisible();
+  const openInApp = menu.getByRole("menuitem", { name: "应用中打开", exact: true });
+  await expect(openInApp).toBeVisible();
+  await openInApp.hover();
+  const submenu = page.getByRole("menu", { name: "应用中打开", exact: true });
   const label = process.platform === "win32" ? "资源管理器" : process.platform === "darwin" ? "访达" : "文件管理器";
-  const explorer = menu.getByRole("menuitem", { name: label, exact: true });
-  await expect(explorer).toBeVisible();
-  await expect(explorer.locator("svg.lucide-folder-open")).toBeVisible();
+  const explorer = submenu.getByRole("menuitem").first();
+  await expect(explorer).toHaveAccessibleName(label);
+  await expect(explorer.locator('svg[data-app-icon="file-manager"]')).toBeVisible();
+  await expect(explorer.locator("svg.lucide-folder-open")).toHaveCount(0);
 });
 
 async function openWorktreeFork(page: Page) {

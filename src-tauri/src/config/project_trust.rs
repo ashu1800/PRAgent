@@ -318,14 +318,31 @@ mod tests {
             .skills
             .iter()
             .any(|skill| skill.description.contains("project-description-marker")));
+        let overview = crate::resources::agents_md::collect_instructions_overview_with_paths(
+            &paths,
+            Some(&cwd),
+            crate::config::settings::DEFAULT_PROJECT_DOC_MAX_BYTES,
+            vec!["CLAUDE.md".to_string()],
+            true,
+        )
+        .unwrap();
+        let chain: Vec<&str> = overview
+            .discovery
+            .files
+            .iter()
+            .map(|file| file.content.as_str())
+            .collect();
+        assert!(chain.contains(&"global-instruction-marker"));
+        assert!(chain.contains(&"project-instruction-marker"));
+
         let prompt = build_system_prompt_for_trust(
             &paths,
             &cwd,
             Some(&candidate),
             SystemPromptOptions::default(),
         );
-        assert!(prompt.contains("global-instruction-marker"));
-        assert!(prompt.contains("project-instruction-marker"));
+        assert!(!prompt.contains("global-instruction-marker"));
+        assert!(!prompt.contains("project-instruction-marker"));
         assert!(prompt.contains("project-description-marker"));
         assert!(!prompt.contains("disallowed-override-marker"));
 
@@ -341,6 +358,19 @@ mod tests {
         );
         assert!(load_project_settings(&paths, &cwd).unwrap().is_none());
         assert!(expand_resource_prompt(&paths, &cwd, "/skill:project-skill check").is_none());
+        let untrusted = crate::resources::agents_md::collect_instructions_overview_with_paths(
+            &paths,
+            Some(&cwd),
+            crate::config::settings::DEFAULT_PROJECT_DOC_MAX_BYTES,
+            vec!["CLAUDE.md".to_string()],
+            true,
+        )
+        .unwrap();
+        assert!(!untrusted
+            .discovery
+            .files
+            .iter()
+            .any(|file| file.content.contains("project-instruction-marker")));
 
         let allowed = set_project_trust(&paths, &cwd, &reopened.status().revision, true).unwrap();
         assert!(allowed.trusted);
@@ -438,10 +468,19 @@ mod tests {
             std::os::unix::fs::symlink(fixture.0.join("outside/private.md"), cwd.join("AGENTS.md"))
                 .unwrap();
             set_project_trust(&paths, &cwd, &inspection.status().revision, true).unwrap();
-            assert!(load_resources_with_paths(&paths, &cwd)
-                .agents_md_files
+            let overview = crate::resources::agents_md::collect_instructions_overview_with_paths(
+                &paths,
+                Some(&cwd),
+                crate::config::settings::DEFAULT_PROJECT_DOC_MAX_BYTES,
+                vec!["CLAUDE.md".to_string()],
+                true,
+            )
+            .unwrap();
+            assert!(overview
+                .discovery
+                .files
                 .iter()
-                .all(|path| !path.ends_with("private.md")));
+                .all(|file| !file.path.ends_with("private.md")));
         }
         set_project_trust(&paths, &cwd, &inspection.status().revision, false).unwrap();
         assert!(

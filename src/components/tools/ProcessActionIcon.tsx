@@ -100,7 +100,6 @@ export const ProcessActionIcon: React.FC<ProcessActionIconProps> = memo(
     const { previous, gen } = useValueSwap(kind);
     const CurrIcon = ICON_COMPONENTS[kind];
     const OldIcon = previous ? ICON_COMPONENTS[previous] : null;
-    const isThinkingActive = active && kind === "thinking";
 
     return (
       <span
@@ -109,9 +108,6 @@ export const ProcessActionIcon: React.FC<ProcessActionIconProps> = memo(
         aria-hidden="true"
         className={`relative inline-flex h-4 w-4 shrink-0 items-center justify-center ${iconColorClass(kind, active)} transition-colors duration-150 ${className}`}
       >
-        {isThinkingActive && (
-          <span className="dsh-icon-live-halo pointer-events-none absolute inset-[-1px] rounded-full bg-accent/14" />
-        )}
         {OldIcon && (
           <span
             key={`out-${gen}`}

@@ -17,8 +17,9 @@ pub(crate) const API_VERSION: u32 = 1;
 
 const MAX_ID_LEN: usize = 64;
 const MAX_TOOL_NAME_LEN: usize = 64;
-const BUILTIN_TIMELINE_PLUGIN_ID: &str = "pragent.timeline";
 const BUILTIN_PROGRESS_RULES_PLUGIN_ID: &str = "pragent.progress-rules";
+const BUILTIN_INSTRUCTIONS_PLUGIN_ID: &str = "pragent.instructions";
+const RETIRED_TIMELINE_PLUGIN_ID: &str = "pragent.timeline";
 const MAX_NAME_CHARS: usize = 120;
 const MAX_VERSION_CHARS: usize = 64;
 const MAX_DESCRIPTION_CHARS: usize = 4096;
@@ -48,6 +49,9 @@ const SERVICE_PERMISSIONS: &[&str] = &[
     "settings/get",
     "settings/set",
     "workspace/read-text",
+    "instructions/get-overview",
+    "instructions/save-global-file",
+    "instructions/delete-global-file",
     "event/notify",
 ];
 const PANEL_PERMISSIONS: &[&str] = &[
@@ -57,8 +61,12 @@ const PANEL_PERMISSIONS: &[&str] = &[
     "shell.toast",
 ];
 
+/// 未声明权限的旧插件不自动获得新增的全局指令读写权限；这些权限必须显式声明。
 pub(crate) fn allows(permissions: Option<&[String]>, method: &str) -> bool {
-    permissions.is_none_or(|list| list.iter().any(|permission| permission == method))
+    match permissions {
+        Some(list) => list.iter().any(|permission| permission == method),
+        None => !method.starts_with("instructions/"),
+    }
 }
 
 /// 通过校验的清单，已经转换成对外序列化的扁平结构。
@@ -792,7 +800,10 @@ pub(crate) fn validate_plugin_id(id: &str) -> Result<(), String> {
 
 pub(crate) fn validate_installable_plugin_id(id: &str) -> Result<(), String> {
     validate_plugin_id(id)?;
-    if id == BUILTIN_TIMELINE_PLUGIN_ID || id == BUILTIN_PROGRESS_RULES_PLUGIN_ID {
+    if id == BUILTIN_PROGRESS_RULES_PLUGIN_ID
+        || id == BUILTIN_INSTRUCTIONS_PLUGIN_ID
+        || id == RETIRED_TIMELINE_PLUGIN_ID
+    {
         return Err(format!("plugin id `{id}` is reserved by the host"));
     }
     Ok(())
@@ -933,6 +944,15 @@ mod tests {
         let parse = |v: &serde_json::Value| manifest(&v.to_string());
         let legacy = parse(&value).unwrap();
         assert!(allows(legacy.permissions.as_deref(), "settings/set"));
+        assert!(!allows(
+            legacy.permissions.as_deref(),
+            "instructions/get-overview"
+        ));
+        assert!(!allows(None, "instructions/save-global-file"));
+        assert!(allows(
+            Some(&["instructions/save-global-file".to_string()]),
+            "instructions/save-global-file"
+        ));
         value["permissions"] = serde_json::json!([]);
         let empty = parse(&value).unwrap().into_info();
         assert!(!allows(empty.permissions.as_deref(), "settings/get"));
@@ -1042,10 +1062,11 @@ mod tests {
 
     #[test]
     fn rejects_reserved_builtin_id_for_new_plugins() {
-        assert!(validate_installable_plugin_id(BUILTIN_TIMELINE_PLUGIN_ID).is_err());
         assert!(validate_installable_plugin_id(BUILTIN_PROGRESS_RULES_PLUGIN_ID).is_err());
-        assert!(validate_plugin_id(BUILTIN_TIMELINE_PLUGIN_ID).is_ok());
+        assert!(validate_installable_plugin_id(BUILTIN_INSTRUCTIONS_PLUGIN_ID).is_err());
+        assert!(validate_installable_plugin_id(RETIRED_TIMELINE_PLUGIN_ID).is_err());
         assert!(validate_plugin_id(BUILTIN_PROGRESS_RULES_PLUGIN_ID).is_ok());
+        assert!(validate_plugin_id(BUILTIN_INSTRUCTIONS_PLUGIN_ID).is_ok());
     }
 
     #[test]

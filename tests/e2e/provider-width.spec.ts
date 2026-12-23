@@ -5,7 +5,7 @@ test("provider cards fill the available models settings width", async ({ page })
   await page.goto("/?scenario=session&theme=light");
   await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
-  await settings.getByRole("button", { name: "模型", exact: true }).click();
+  await settings.getByRole("button", { name: "模型管理", exact: true }).click();
   const card = settings.getByText("Mock", { exact: true }).locator("xpath=ancestor::div[contains(@class, 'rounded-[14px]')]");
   const widths = await card.evaluate((element) => {
     const cardRect = element.getBoundingClientRect();

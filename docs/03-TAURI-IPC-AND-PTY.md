@@ -87,7 +87,7 @@ export interface SessionLoadedState {
 | `config_save_models` | `models: ModelsConfig` | `Promise<void>` | 写回 `~/.pi/agent/models.json` |
 | `config_save_auth_key` | `provider: string`, `apiKey: string \| null` | `Promise<void>` | 新增/更新/删除 `auth.json` 中的 `api_key`（保留其他 provider 条目；旧 `oauth` 条目原样写回但不解析） |
 | `config_save_ui_prefs` | `prefs: UiPreferences` | `Promise<void>` | 写回 `dsh-ui.json`（主题、字体大小、最近打开的 CWD 列表等） |
-| `resources_list` | `cwd: string` | `Promise<ResourcesBundle>` | 扫描返回可用 `skills`（名称/描述/路径）、`promptTemplates`（命令名/描述/内容）、`agentsMdFiles`（路径列表） |
+| `resources_list` | `cwd: string` | `Promise<ResourcesBundle>` | 扫描返回可用 `skills`（名称/描述/路径）与 `promptTemplates`（命令名/描述/内容） |
 
 ### 2.4 工作区文件树、Diff 与 Git (`commands/workspace_cmd.rs`)
 | Command 名 | 参数 | 返回值 | 说明 |

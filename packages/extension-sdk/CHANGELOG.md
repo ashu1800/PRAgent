@@ -12,6 +12,7 @@
 
 - **预检与配置**：提供离线 Schema、`/manifest` 静态预检、宿主及 SDK 最低版本检查、显式权限和声明式设置。省略权限的旧插件保留 v1 行为。
 - **分发**：`pack` 仅收集固定文件，`check` 支持目录与 `.pragent-plugin`。包与原地升级要求稳定版本号，旧目录仍可运行。内容摘要不验证作者身份。
+- **指令宿主接口**：服务可通过 `host.instructions.overview` 读取 AGENTS.md 指令链，并通过 `saveGlobalFile` / `deleteGlobalFile` 维护全局 AGENTS.md 与 AGENTS.override.md；对应权限为 `instructions/get-overview`、`instructions/save-global-file`、`instructions/delete-global-file`。
 
 ### 开发工具
 

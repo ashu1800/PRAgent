@@ -52,7 +52,6 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
 
   const [searxngDraft, setSearxngDraft] = useState(ws.searxngUrl ?? "");
   const [proxyDraft, setProxyDraft] = useState(ws.proxyUrl ?? "");
-  const [timeoutDraft, setTimeoutDraft] = useState(String(ws.timeoutSecs ?? 15));
 
   const [selectedKeyEngine, setSelectedKeyEngine] = useState<string>("tavily");
   const [apiKeyDraft, setApiKeyDraft] = useState("");
@@ -70,25 +69,18 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
   }, [ws.proxyUrl]);
 
   useEffect(() => {
-    setTimeoutDraft(String(ws.timeoutSecs ?? 15));
-  }, [ws.timeoutSecs]);
-
-  useEffect(() => {
     const dirty =
       searxngDraft.trim() !== (ws.searxngUrl ?? "").trim() ||
       proxyDraft.trim() !== (ws.proxyUrl ?? "").trim() ||
-      timeoutDraft.trim() !== String(ws.timeoutSecs ?? 15) ||
       Boolean(apiKeyDraft.trim());
     onDirtyChange?.(dirty);
     return () => onDirtyChange?.(false);
   }, [
     searxngDraft,
     proxyDraft,
-    timeoutDraft,
     apiKeyDraft,
     ws.searxngUrl,
     ws.proxyUrl,
-    ws.timeoutSecs,
     onDirtyChange,
   ]);
 
@@ -159,16 +151,12 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
     setTesting(true);
     setTestReport(null);
     try {
-      const parsedTimeout = Number.parseInt(timeoutDraft.trim(), 10);
       const report = await api.configTestWebSearch({
         engine,
         searxngUrl: searxngDraft.trim() || undefined,
         apiKey: selectedKeyEngine === engine ? apiKeyDraft.trim() || undefined : undefined,
         fallbackEnabled,
-        timeoutSecs:
-          Number.isFinite(parsedTimeout) && parsedTimeout >= 3
-            ? Math.min(60, parsedTimeout)
-            : 15,
+        timeoutSecs: ws.timeoutSecs ?? 15,
         proxyUrl: proxyDraft.trim() || undefined,
       });
       setTestReport(report);
@@ -185,10 +173,10 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
   };
 
   return (
-    <section className="rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)] p-4">
-      <div className="flex items-center justify-between gap-4">
-        <div className="flex min-w-0 items-center gap-1.5 font-medium text-tx-primary">
-          <Globe className="h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
+    <section className="rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)] px-4">
+      <div className="flex min-h-[56px] items-center justify-between gap-4 py-2">
+        <div className="flex min-w-0 items-center gap-2.5 text-[14px] font-medium leading-5 text-tx-primary">
+          <Globe className="size-4 shrink-0 text-accent" aria-hidden="true" />
           <span>{t("settings.webSearch")}</span>
         </div>
         <div className="flex shrink-0 items-center gap-2">
@@ -217,7 +205,7 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
       </div>
 
       <div id={detailsId} hidden={!showDetails}>
-        <div className="mt-3.5 space-y-3 border-t border-bd-subtle pt-3">
+        <div className="space-y-3 border-t border-bd-subtle pb-4 pt-3">
           <p className="text-[11px] leading-relaxed text-tx-muted">
             {t("settings.webSearchDesc")}
           </p>
@@ -276,23 +264,6 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
               </optgroup>
             </Select>
           </div>
-
-          {/* Fallback toggle */}
-          <label className="flex items-center justify-between gap-3 cursor-pointer">
-            <div className="min-w-0">
-              <div className="text-[12.5px] font-medium text-tx-primary">
-                {t("settings.webSearchFallback")}
-              </div>
-              <p className="mt-1 text-[11px] leading-relaxed text-tx-muted">
-                {t("settings.webSearchFallbackDesc")}
-              </p>
-            </div>
-            <ToggleSwitch
-              checked={fallbackEnabled}
-              disabled={saving}
-              onChange={(checked) => void patchWebSearch({ fallbackEnabled: checked })}
-            />
-          </label>
 
           {/* API Key manager */}
           <div className="rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-canvas/60 p-3 space-y-2.5">
@@ -409,30 +380,8 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
             </div>
           </div>
 
-          {/* Timeout, Proxy & Connectivity Test */}
-          <div className="grid grid-cols-1 sm:grid-cols-[120px_1fr_auto] gap-2 items-center">
-            <div className="flex items-center gap-1.5">
-              <span className="text-[11.5px] text-tx-secondary shrink-0">
-                {t("settings.webSearchTimeout")}
-              </span>
-              <input
-                type="number"
-                min={3}
-                max={60}
-                aria-label={t("settings.webSearchTimeout")}
-                value={timeoutDraft}
-                onChange={(e) => setTimeoutDraft(e.target.value)}
-                onBlur={() => {
-                  const parsed = Number.parseInt(timeoutDraft.trim(), 10);
-                  const val = Number.isFinite(parsed) ? Math.max(3, Math.min(60, parsed)) : 15;
-                  setTimeoutDraft(String(val));
-                  if (val === (ws.timeoutSecs ?? 15)) return;
-                  void patchWebSearch({ timeoutSecs: val });
-                }}
-                className="w-16 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2 py-1 text-right font-mono text-[12px] text-tx-primary outline-none focus:border-accent"
-              />
-            </div>
-
+          {/* Proxy & Connectivity Test */}
+          <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2 items-center">
             <input
               type="text"
               aria-label={t("settings.webSearchProxyPlaceholder")}
@@ -456,10 +405,6 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
               {testing && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               <span>{testing ? t("settings.webSearchTesting") : t("settings.webSearchTest")}</span>
             </button>
-
-            <p className="text-[11px] leading-relaxed text-tx-muted sm:col-span-3">
-              {t("settings.webSearchTimeoutHint")}
-            </p>
           </div>
 
           {testReport && (

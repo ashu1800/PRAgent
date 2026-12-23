@@ -14,6 +14,31 @@ test("the pinned session and six unique tool tabs preserve the chat draft", asyn
   const add = page.getByRole("button", { name: "添加标签" });
   await expect(add).toHaveCSS("app-region", "no-drag");
   await expect(tabs.getByRole("tab").first()).toHaveCSS("app-region", "no-drag");
+  const pillStyle = (name: string) =>
+    page.getByRole("button", { name, exact: true }).evaluate((el) => {
+      const style = getComputedStyle(el);
+      return [
+        style.width,
+        style.height,
+        style.borderRadius,
+        style.borderTopWidth,
+        style.borderTopColor,
+        style.backgroundColor,
+        style.boxShadow,
+      ];
+    });
+  const composerPlus = await pillStyle("快捷输入与模式");
+  expect(await pillStyle("添加标签")).toEqual(composerPlus);
+  const chatTab = tabs.locator(".pragent-main-tab.pragent-chat-tab");
+  const modelTrigger = page.getByRole("button", { name: /Mock Sonnet/ }).first();
+  await expect.poll(async () => {
+    const [tabRadius, modelRadius] = await Promise.all([
+      chatTab.evaluate((el) => getComputedStyle(el).borderRadius),
+      modelTrigger.evaluate((el) => getComputedStyle(el).borderRadius),
+    ]);
+    return tabRadius === modelRadius;
+  }).toBe(true);
+  await expect(chatTab.locator('[aria-selected="true"] > svg')).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   const options = page.getByRole("listbox", { name: "添加标签" });
 
   const views = [
@@ -21,7 +46,6 @@ test("the pinned session and six unique tool tabs preserve the chat draft", asyn
     ["变更", "#main-view-changes"],
     ["终端", "#main-view-terminal"],
     ["计划", "#main-view-plan"],
-    ["任务", '[id="main-view-plugin:pragent.timeline:timeline"]'],
     ["插件", "#main-view-plugins"],
   ] as const;
   for (const [index, [label, selector]] of views.entries()) {
@@ -41,14 +65,21 @@ test("the pinned session and six unique tool tabs preserve the chat draft", asyn
   await expect(tabs.getByRole("tab").first()).toBeInViewport({ ratio: 1 });
   await expect(tabs.getByRole("tab").last()).toBeInViewport({ ratio: 1 });
   await expect(add).toBeInViewport({ ratio: 1 });
-  await tabs.getByRole("button", { name: "会话菜单" }).click();
-  await expect(tabs.getByRole("menuitem", { name: "重命名" })).toBeVisible();
-  await page.keyboard.press("Escape");
+  await expect(tabs.getByRole("button", { name: "会话菜单" })).toHaveCount(0);
   await expect(tabs.getByRole("tab", { selected: true })).toHaveAccessibleName("插件");
   await openView(page, "对话");
   await expect(composer).toBeVisible();
   await expect.poll(() => composer.evaluate((element) => element.textContent)).toBe("切换视图后保留的草稿");
   await expect(page.locator(".pragent-wb-tab, [id^='wb-panel-']")).toHaveCount(0);
+});
+
+test("session tab omits the dropdown button and menu", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  const bar = page.locator("[data-titlebar-chrome]");
+  await expect(bar.getByRole("button", { name: "会话菜单" })).toHaveCount(0);
+  await expect(bar.locator(".pragent-session-menu-btn")).toHaveCount(0);
+  await expect(bar.getByRole("menu")).toHaveCount(0);
+  await expect(bar.locator(".pragent-main-tab.pragent-chat-tab")).toBeVisible();
 });
 
 test("compact titlebar keeps the active tab, window controls and add menu reachable", async ({ page }) => {
@@ -101,32 +132,25 @@ test("session titles show in-app tooltips on hover and keyboard focus", async ({
   await page.mouse.move(0, 0);
   await expect(tooltip).toHaveCount(0);
 
-  await page.getByRole("button", { name: "会话菜单", exact: true }).press("Tab");
-  await expect(page.getByRole("tab", { name: "修复 formatDuration", exact: true })).toBeFocused();
+  await page.getByRole("tab", { name: "修复 formatDuration", exact: true }).focus();
   await expect(tooltip).toHaveText("修复 formatDuration");
   await page.keyboard.press("Escape");
   await expect(tooltip).toHaveCount(0);
 });
 
-test("title and recent session menus return keyboard focus one level at a time", async ({ page }) => {
+test("recent session menu returns keyboard focus one level at a time", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 290 });
   await page.goto("/?scenario=session");
   const bar = page.locator("[data-titlebar-chrome]");
-  const title = bar.getByRole("button", { name: "会话菜单" });
-  await title.press("ArrowDown");
-  const items = bar.getByRole("menuitem");
-  await expect(items.first()).toBeFocused();
-  await page.keyboard.press("ArrowRight");
-  await expect(items.nth(1)).toBeFocused();
-  await page.keyboard.press("Escape");
-  await expect(items.first()).toBeFocused();
-  await page.keyboard.press("End");
-  await expect(items.last()).toBeFocused();
-  await page.keyboard.press("Escape");
-  await expect(title).toBeFocused();
+  await expect(bar.getByRole("button", { name: "会话菜单" })).toHaveCount(0);
+  const chatBox = (await bar.locator(".pragent-main-tab.pragent-chat-tab").boundingBox())!;
+  const addBox = (await bar.getByRole("button", { name: "添加标签" }).boundingBox())!;
+  expect(chatBox.x + chatBox.width).toBeLessThanOrEqual(addBox.x);
   const recent = bar.getByRole("button", { name: "最近会话" });
   await recent.press("Enter");
   await expect(bar.getByRole("menu")).toBeInViewport({ ratio: 1 });
+  const items = bar.getByRole("menuitem");
+  await expect(items.first()).toBeFocused();
   await page.keyboard.press("ArrowUp");
   await expect(items.last()).toBeFocused();
   await page.keyboard.press("Escape");
@@ -137,16 +161,16 @@ test("closing a tool selects its right then left neighbor without closing the se
   await page.goto("/?scenario=session");
   const tabs = page.locator("[data-titlebar-chrome]");
   const selected = tabs.getByRole("tab", { selected: true });
-  for (const name of ["文件", "任务", "计划", "插件", "任务"]) await openView(page, name);
+  for (const name of ["文件", "变更", "计划", "插件", "变更"]) await openView(page, name);
   await expect(tabs.getByRole("tab")).toHaveCount(5);
-  await tabs.getByRole("button", { name: "关闭任务标签" }).click();
+  await tabs.getByRole("button", { name: "关闭变更标签" }).click();
   await expect(selected).toHaveAccessibleName("计划");
   await tabs.getByRole("button", { name: "关闭插件标签" }).click();
   await expect(selected).toHaveAccessibleName("计划");
   await tabs.getByRole("button", { name: "关闭计划标签" }).click();
   await expect(selected).toHaveAccessibleName("文件");
-  await openView(page, "任务");
-  await expect(tabs.getByRole("tab").last()).toHaveAccessibleName("任务");
+  await openView(page, "变更");
+  await expect(tabs.getByRole("tab").last()).toHaveAccessibleName("变更");
   await selected.press("Delete");
   await expect(selected).toHaveAccessibleName("文件");
   await selected.press("Delete");
@@ -156,13 +180,72 @@ test("closing a tool selects its right then left neighbor without closing the se
   await expect(page.locator("#main-view-chat")).toBeVisible();
 });
 
+test("chat tab keeps a divider before the first tool tab", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  const bar = page.locator("[data-titlebar-chrome]");
+  for (const name of ["文件", "终端"]) await openView(page, name);
+  const chatTab = bar.locator(".pragent-main-tab.pragent-chat-tab");
+  const divider = () =>
+    chatTab.evaluate((el) => {
+      const style = getComputedStyle(el, "::after");
+      return { content: style.content, width: style.width, height: style.height };
+    });
+  await expect.poll(divider).toEqual({ content: '""', width: "1px", height: "16px" });
+  await bar.getByRole("tab", { name: "文件", exact: true }).hover();
+  await expect.poll(async () => (await divider()).content).toBe("none");
+  await bar.locator("#main-tab-chat").click();
+  await expect.poll(async () => (await divider()).content).toBe("none");
+});
+
+test("session tab keeps its width when a tool tab is added or closed", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  const bar = page.locator("[data-titlebar-chrome]");
+  const chatTab = bar.locator(".pragent-main-tab.pragent-chat-tab");
+  const initial = (await chatTab.boundingBox())!.width;
+
+  await openView(page, "文件");
+  await expect.poll(async () => Math.abs((await chatTab.boundingBox())!.width - initial)).toBeLessThanOrEqual(0.5);
+
+  await bar.getByRole("button", { name: "关闭文件标签" }).click();
+  await expect.poll(async () => Math.abs((await chatTab.boundingBox())!.width - initial)).toBeLessThanOrEqual(0.5);
+});
+
+test("tool tabs fit their titles instead of keeping a fixed width", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  const bar = page.locator("[data-titlebar-chrome]");
+  for (const name of ["文件", "变更"]) await openView(page, name);
+  const tabs = bar.locator(".pragent-tool-tabs > .pragent-main-tab");
+  await expect(tabs).toHaveCount(2);
+  for (const width of await tabs.evaluateAll((els) => els.map((el) => el.getBoundingClientRect().width))) {
+    expect(width).toBeGreaterThanOrEqual(95.5);
+    expect(width).toBeLessThan(110);
+  }
+
+  const settings = page.getByRole("dialog");
+  await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
+  await settings.getByRole("button", { name: "通用设置", exact: true }).click();
+  await settings.getByRole("button", { name: "English", exact: true }).click();
+  await settings.getByRole("button", { name: "Dismiss", exact: true }).click();
+  await openView(page, "Terminal");
+  const layout = await tabs.evaluateAll((els) =>
+    Object.fromEntries(
+      els.map((el) => [
+        el.querySelector<HTMLElement>('[role="tab"]')!.getAttribute("aria-label")!,
+        el.getBoundingClientRect().width,
+      ])
+    )
+  );
+  expect(layout.Terminal).toBeGreaterThan(layout.Files + 10);
+  expect(layout.Terminal).toBeLessThan(150);
+});
+
 test("tool tab order follows the session but not a reload", async ({ page }) => {
   await page.goto("/?scenario=session");
   const tabs = page.locator("[data-titlebar-chrome]").getByRole("tab");
   const sidebar = page.locator("aside").first();
-  for (const name of ["文件", "任务", "计划"]) await openView(page, name);
+  for (const name of ["文件", "变更", "计划"]) await openView(page, name);
   await tabs.nth(3).dragTo(tabs.nth(1));
-  const order = ["修复 formatDuration", "计划", "文件", "任务"];
+  const order = ["修复 formatDuration", "计划", "文件", "变更"];
   await expect(tabs).toHaveText(order);
   await sidebar.getByRole("button", { name: /重构侧边栏分组/ }).click();
   await expect(tabs).toHaveText(["重构侧边栏分组"]);

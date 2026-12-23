@@ -7,14 +7,12 @@ test("composer unified metrics capsule collapses groups in priority order as wid
 
   const trigger = metrics.locator("button.pragent-metrics-trigger");
   const triggerBox = await trigger.boundingBox();
-  const composerBox = await page.locator('[data-composer-box="true"]').boundingBox();
+  const actionsBox = await page.locator(".pragent-composer-actions").boundingBox();
   expect(triggerBox).not.toBeNull();
-  expect(composerBox).not.toBeNull();
-  expect(
-    Math.abs(
-      triggerBox!.x + triggerBox!.width / 2 - (composerBox!.x + composerBox!.width / 2)
-    )
-  ).toBeLessThanOrEqual(2);
+  expect(actionsBox).not.toBeNull();
+  const triggerRight = triggerBox!.x + triggerBox!.width;
+  expect(triggerRight).toBeLessThanOrEqual(actionsBox!.x);
+  expect(actionsBox!.x - triggerRight).toBeLessThanOrEqual(20);
   const getRequiredWidths = () =>
     metrics.evaluate((element) => ({
       full: element.querySelector(".dsw-metrics-measure-full")!.getBoundingClientRect().width,
@@ -124,7 +122,7 @@ test("composer metrics follow the display language when switched to English", as
   await page.goto("/?scenario=session");
   const settings = page.getByRole("dialog", { name: /^(设置|Settings)$/ });
   await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
-  await settings.getByRole("button", { name: "通用", exact: true }).click();
+  await settings.getByRole("button", { name: "通用设置", exact: true }).click();
   await settings.getByRole("button", { name: "English", exact: true }).click();
   await settings.getByRole("button", { name: "Dismiss", exact: true }).click();
 

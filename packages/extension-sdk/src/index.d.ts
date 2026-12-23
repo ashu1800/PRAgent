@@ -176,6 +176,9 @@ export type PluginPermission =
   | "settings/get"
   | "settings/set"
   | "workspace/read-text"
+  | "instructions/get-overview"
+  | "instructions/save-global-file"
+  | "instructions/delete-global-file"
   | "event/notify"
   | "session.sendPrompt"
   | "shell.setMainView"
@@ -336,6 +339,58 @@ export interface ServiceHostApi {
       path: string,
       maxBytes?: number
     ): Promise<{ path: string; text: string }>;
+  };
+  instructions: {
+    /** 扫描当前指令链并返回全局文件槽位；cwd 省略时仅计算全局指令。 */
+    overview(options?: {
+      cwd?: string;
+      maxBytes?: number;
+      fallbackFilenames?: string[];
+      codexGlobalEnabled?: boolean;
+    }): Promise<{
+      pragentDir: string;
+      codexHomeDir: string;
+      codexGlobalEnabled: boolean;
+      maxBytes: number;
+      fallbackFilenames: string[];
+      globalSlots: Array<{
+        target: "pragent" | "codex";
+        kind: "base" | "override";
+        filename: string;
+        path: string;
+        exists: boolean;
+        bytes: number;
+        isActive: boolean;
+        content: string;
+      }>;
+      discovery: {
+        files: Array<{
+          path: string;
+          filename: string;
+          scope: "codexGlobal" | "global" | "project";
+          isOverride: boolean;
+          isFallback: boolean;
+          bytes: number;
+          truncated: boolean;
+          content: string;
+        }>;
+        totalBytes: number;
+        maxBytes: number;
+        truncated: boolean;
+        skippedFiles: string[];
+      };
+      projectDirectories: string[];
+    }>;
+    /** 写入全局 AGENTS.md / AGENTS.override.md，返回实际路径。 */
+    saveGlobalFile(
+      target: "pragent" | "codex",
+      kind: "base" | "override",
+      content: string
+    ): Promise<{ path: string }>;
+    deleteGlobalFile(
+      target: "pragent" | "codex",
+      kind: "base" | "override"
+    ): Promise<{ ok: boolean }>;
   };
 }
 

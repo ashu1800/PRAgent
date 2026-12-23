@@ -802,6 +802,13 @@ function createHostApi(callHost) {
     workspace: {
       readText: (sessionId, path, maxBytes) =>
         callHost("workspace/read-text", { sessionId, path, maxBytes })
+    },
+    instructions: {
+      overview: (params = {}) => callHost("instructions/get-overview", params),
+      saveGlobalFile: (target, kind, content) =>
+        callHost("instructions/save-global-file", { target, kind, content }),
+      deleteGlobalFile: (target, kind) =>
+        callHost("instructions/delete-global-file", { target, kind })
     }
   };
 }

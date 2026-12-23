@@ -12,39 +12,11 @@ import type { PiSettings, SmartContextMode } from "@/types/ipc";
 interface SmartContextSettingsProps {
   saving: boolean;
   updateGlobal: (patch: Partial<PiSettings>) => Promise<void>;
-  onDirtyChange?: (dirty: boolean) => void;
 }
-
-const MIN_CACHE_MB = 16;
-const MAX_CACHE_MB = 4096;
-const DEFAULT_CACHE_MB = 500;
-const MIN_RETENTION_DAYS = 1;
-const MAX_RETENTION_DAYS = 90;
-const DEFAULT_RETENTION_DAYS = 7;
-
-type SmartContextSourceKey = "bash" | "grep" | "webFetch" | "mcp" | "read";
-
-const SOURCE_ROWS: ReadonlyArray<{
-  key: SmartContextSourceKey;
-  labelKey:
-    | "settings.smartContextSource.bash"
-    | "settings.smartContextSource.grep"
-    | "settings.smartContextSource.webFetch"
-    | "settings.smartContextSource.mcp"
-    | "settings.smartContextSource.read";
-  defaultOn: boolean;
-}> = [
-  { key: "bash", labelKey: "settings.smartContextSource.bash", defaultOn: true },
-  { key: "grep", labelKey: "settings.smartContextSource.grep", defaultOn: true },
-  { key: "webFetch", labelKey: "settings.smartContextSource.webFetch", defaultOn: true },
-  { key: "mcp", labelKey: "settings.smartContextSource.mcp", defaultOn: true },
-  { key: "read", labelKey: "settings.smartContextSource.read", defaultOn: false },
-];
 
 export const SmartContextSettings: React.FC<SmartContextSettingsProps> = ({
   saving,
   updateGlobal,
-  onDirtyChange,
 }) => {
   const bundle = useConfigStore((s) => s.bundle);
   const { t } = useI18n();
@@ -67,50 +39,10 @@ export const SmartContextSettings: React.FC<SmartContextSettingsProps> = ({
   const showDetails = detailsExpanded;
   const detailsLabel = t(showDetails ? "settings.smartContextCollapse" : "settings.smartContextExpand");
 
-  const [cacheDraft, setCacheDraft] = useState(String(sc.maxCacheMb ?? DEFAULT_CACHE_MB));
-  const [retentionDraft, setRetentionDraft] = useState(String(sc.retentionDays ?? DEFAULT_RETENTION_DAYS));
   const [clearing, setClearing] = useState(false);
-
-  useEffect(() => {
-    setCacheDraft(String(sc.maxCacheMb ?? DEFAULT_CACHE_MB));
-  }, [sc.maxCacheMb]);
-
-  useEffect(() => {
-    setRetentionDraft(String(sc.retentionDays ?? DEFAULT_RETENTION_DAYS));
-  }, [sc.retentionDays]);
-
-  useEffect(() => {
-    const dirty =
-      cacheDraft.trim() !== String(sc.maxCacheMb ?? DEFAULT_CACHE_MB) ||
-      retentionDraft.trim() !== String(sc.retentionDays ?? DEFAULT_RETENTION_DAYS);
-    onDirtyChange?.(dirty);
-    return () => onDirtyChange?.(false);
-  }, [cacheDraft, retentionDraft, sc.maxCacheMb, sc.retentionDays, onDirtyChange]);
 
   const patchSmartContext = (patch: Partial<NonNullable<PiSettings["smartContext"]>>) =>
     updateGlobal({ smartContext: patch });
-
-  const handleSourceToggle = (key: SmartContextSourceKey, checked: boolean) => {
-    void patchSmartContext({ [key]: checked } as Partial<NonNullable<PiSettings["smartContext"]>>);
-  };
-
-  const commitCache = () => {
-    const parsed = Number.parseInt(cacheDraft.trim(), 10);
-    const clamped = Number.isFinite(parsed)
-      ? Math.min(MAX_CACHE_MB, Math.max(MIN_CACHE_MB, parsed))
-      : DEFAULT_CACHE_MB;
-    setCacheDraft(String(clamped));
-    if (clamped !== (sc.maxCacheMb ?? DEFAULT_CACHE_MB)) void patchSmartContext({ maxCacheMb: clamped });
-  };
-
-  const commitRetention = () => {
-    const parsed = Number.parseInt(retentionDraft.trim(), 10);
-    const clamped = Number.isFinite(parsed)
-      ? Math.min(MAX_RETENTION_DAYS, Math.max(MIN_RETENTION_DAYS, parsed))
-      : DEFAULT_RETENTION_DAYS;
-    setRetentionDraft(String(clamped));
-    if (clamped !== (sc.retentionDays ?? DEFAULT_RETENTION_DAYS)) void patchSmartContext({ retentionDays: clamped });
-  };
 
   const handleClearCache = async () => {
     if (clearing) return;
@@ -133,10 +65,10 @@ export const SmartContextSettings: React.FC<SmartContextSettingsProps> = ({
   };
 
   return (
-    <section className="rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)] p-4">
-      <div className="flex items-center justify-between gap-4">
-        <div className="flex min-w-0 items-center gap-1.5 font-medium text-tx-primary">
-          <Database className="h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
+    <section className="rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)] px-4">
+      <div className="flex min-h-[56px] items-center justify-between gap-4 py-2">
+        <div className="flex min-w-0 items-center gap-2.5 text-[14px] font-medium leading-5 text-tx-primary">
+          <Database className="size-4 shrink-0 text-accent" aria-hidden="true" />
           <span>{t("settings.smartContext")}</span>
         </div>
         <div className="flex shrink-0 items-center gap-2">
@@ -163,12 +95,11 @@ export const SmartContextSettings: React.FC<SmartContextSettingsProps> = ({
         </div>
       </div>
 
-      <p className="mt-1.5 text-[12px] leading-[18px] text-tx-secondary">
-        {t("settings.smartContextDesc")}
-      </p>
-
       <div id={detailsId} hidden={!showDetails}>
-        <div className="mt-3.5 space-y-3 border-t border-bd-subtle pt-3">
+        <div className="space-y-3 border-t border-bd-subtle pb-4 pt-3">
+          <p className="text-[12px] leading-[18px] text-tx-secondary">
+            {t("settings.smartContextDesc")}
+          </p>
           {/* Mode */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0">
@@ -194,69 +125,6 @@ export const SmartContextSettings: React.FC<SmartContextSettingsProps> = ({
               <option value="full">{t("settings.smartContextMode.full")}</option>
               <option value="off">{t("settings.smartContextMode.off")}</option>
             </Select>
-          </div>
-
-          {/* Sources */}
-          <div className="rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-canvas/60 p-3 space-y-2">
-            <span className="text-[12px] font-medium text-tx-primary">
-              {t("settings.smartContextSources")}
-            </span>
-            {SOURCE_ROWS.map(({ key, labelKey, defaultOn }) => (
-              <label key={key} className="flex items-center justify-between gap-3 cursor-pointer">
-                <span className="text-[12px] text-tx-secondary">{t(labelKey)}</span>
-                <ToggleSwitch
-                  checked={sc[key] ?? defaultOn}
-                  disabled={saving}
-                  onChange={(checked) => handleSourceToggle(key, checked)}
-                />
-              </label>
-            ))}
-          </div>
-
-          {/* Cache limit */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="min-w-0">
-              <div className="text-[12.5px] font-medium text-tx-primary">
-                {t("settings.smartContextCacheLimit")}
-              </div>
-              <div className="mt-0.5 text-[11.5px] text-tx-secondary">
-                {t("settings.smartContextCacheLimitDesc")}
-              </div>
-            </div>
-            <input
-              type="number"
-              aria-label={t("settings.smartContextCacheLimit")}
-              min={MIN_CACHE_MB}
-              max={MAX_CACHE_MB}
-              value={cacheDraft}
-              disabled={saving}
-              onChange={(e) => setCacheDraft(e.target.value)}
-              onBlur={commitCache}
-              className="w-24 shrink-0 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-right text-[12px] text-tx-primary outline-none focus:border-accent disabled:opacity-60"
-            />
-          </div>
-
-          {/* Retention */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="min-w-0">
-              <div className="text-[12.5px] font-medium text-tx-primary">
-                {t("settings.smartContextRetention")}
-              </div>
-              <div className="mt-0.5 text-[11.5px] text-tx-secondary">
-                {t("settings.smartContextRetentionDesc")}
-              </div>
-            </div>
-            <input
-              type="number"
-              aria-label={t("settings.smartContextRetention")}
-              min={MIN_RETENTION_DAYS}
-              max={MAX_RETENTION_DAYS}
-              value={retentionDraft}
-              disabled={saving}
-              onChange={(e) => setRetentionDraft(e.target.value)}
-              onBlur={commitRetention}
-              className="w-24 shrink-0 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1.5 text-right text-[12px] text-tx-primary outline-none focus:border-accent disabled:opacity-60"
-            />
           </div>
 
           {/* Clear cache */}

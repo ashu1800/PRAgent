@@ -8,7 +8,7 @@ import type { TimelineTaskReceipt, TimelineTaskStatus } from "@/types/ipc";
 
 interface TaskReceiptCardProps {
   receipt: TimelineTaskReceipt;
-  onOpenTask: (treeId: string, taskId?: string) => void;
+  onOpenTask?: (treeId: string, taskId?: string) => void;
 }
 
 const STATUS_BADGE_CLASS: Partial<Record<TimelineTaskStatus, string>> = {
@@ -64,16 +64,18 @@ export const TaskReceiptCard: React.FC<TaskReceiptCardProps> = ({
           <span className={receipt.after > receipt.before ? "text-success" : "text-accent"}>
             {pct(receipt.after)}
           </span>
-          <Tooltip content={t("tl.openTaskTree")}>
-            <button
-              type="button"
-              onClick={() => onOpenTask(receipt.tree)}
-              aria-label={t("tl.openTaskTree")}
-              className="ml-1 flex h-5 w-5 items-center justify-center rounded-md text-tx-muted hover:bg-hover hover:text-tx-primary cursor-pointer"
-            >
-              <ArrowUpRight className="h-3.5 w-3.5" />
-            </button>
-          </Tooltip>
+          {onOpenTask && (
+            <Tooltip content={t("tl.openTaskTree")}>
+              <button
+                type="button"
+                onClick={() => onOpenTask(receipt.tree)}
+                aria-label={t("tl.openTaskTree")}
+                className="ml-1 flex h-5 w-5 items-center justify-center rounded-md text-tx-muted hover:bg-hover hover:text-tx-primary cursor-pointer"
+              >
+                <ArrowUpRight className="h-3.5 w-3.5" />
+              </button>
+            </Tooltip>
+          )}
         </div>
       </header>
 
@@ -96,8 +98,11 @@ export const TaskReceiptCard: React.FC<TaskReceiptCardProps> = ({
             <li key={task.id}>
               <button
                 type="button"
-                onClick={() => onOpenTask(receipt.tree, task.id)}
-                className="flex w-full items-center gap-2 rounded-lg bg-surface/70 px-2.5 py-1.5 text-left hover:bg-hover transition-colors cursor-pointer"
+                disabled={!onOpenTask}
+                onClick={onOpenTask ? () => onOpenTask(receipt.tree, task.id) : undefined}
+                className={`flex w-full items-center gap-2 rounded-lg bg-surface/70 px-2.5 py-1.5 text-left transition-colors ${
+                  onOpenTask ? "hover:bg-hover cursor-pointer" : "cursor-default"
+                }`}
               >
                 <span className="flex h-4 w-4 shrink-0 items-center justify-center">
                   {task.status === "done" ? (
@@ -142,7 +147,7 @@ export const TaskReceiptCard: React.FC<TaskReceiptCardProps> = ({
         })}
       </ul>
 
-      {receipt.total > receipt.tasks.length && (
+      {receipt.total > receipt.tasks.length && onOpenTask && (
         <button
           type="button"
           onClick={() => onOpenTask(receipt.tree)}

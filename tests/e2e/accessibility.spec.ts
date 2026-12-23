@@ -98,10 +98,14 @@ for (const theme of THEMES) {
     await settings.getByRole("button", { name: "外观预设与交互" }).click();
     await expect(settings.locator(".prose-dsh pre code")).toBeVisible();
     await expectNoAxeViolations(page, `settings-typography-${theme}`);
-    await settings.getByRole("button", { name: "Agent", exact: true }).click();
+    await settings.getByRole("button", { name: "智能体", exact: true }).click();
+    await settings.getByRole("button", { name: "高级运行时", exact: true }).click();
     const select = settings.getByRole("combobox", { name: "压缩模型" });
     await select.press("ArrowDown");
     await expect(page.getByRole("option", { selected: true })).toBeFocused();
+    await expect.poll(() =>
+      page.locator(".pragent-select-menu").evaluate((el) => getComputedStyle(el).opacity)
+    ).toBe("1");
     await expectNoAxeViolations(page, `settings-options-${theme}`);
     await page.keyboard.press("Escape");
     await expect(select).toBeFocused();
@@ -112,7 +116,7 @@ for (const theme of THEMES) {
     await expect(page.locator("[data-turn-id]").first()).toBeVisible();
     await page.keyboard.press("Control+Comma");
     const settings = page.getByRole("dialog", { name: "设置", exact: true });
-    await settings.getByRole("button", { name: "Skills", exact: true }).click();
+    await settings.getByRole("button", { name: "扩展能力", exact: true }).click();
     await settings.getByRole("button", { name: /\/skill:code-review/ }).click();
     await expectNoAxeViolations(page, `skills-${theme}`);
     await settings.getByRole("button", { name: "编辑 code-review" }).click();
@@ -141,7 +145,7 @@ for (const theme of THEMES) {
     await expect(dialog.getByRole("listbox")).toBeVisible();
   });
 
-  test(`session prompt and destructive confirmation pass WCAG A/AA axe checks (${theme})`, async ({ page }) => {
+  test(`session prompt and workspace destructive confirmation pass WCAG A/AA axe checks (${theme})`, async ({ page }) => {
     await page.goto(`/?scenario=session&theme=${theme}`);
     const composer = page.locator("[data-composer-input]");
     await composer.fill("/name");
@@ -153,14 +157,16 @@ for (const theme of THEMES) {
     await expectNoAxeViolations(page, `prompt-${theme}`);
     await input.press("Escape");
     await expect(input).toBeHidden();
-    await page.locator("[data-titlebar-chrome]").getByRole("button", { name: "会话菜单" }).click();
-    await page.getByRole("menuitem", { name: "删除会话" }).click();
-    const confirm = page.getByRole("alertdialog", { name: "删除会话" });
+    const workspace = page.locator("aside").first().getByRole("button", { name: "pragent-sample", exact: true });
+    const workspaceMore = workspace.locator("xpath=..").getByRole("button", { name: "更多工作区操作" });
+    await workspaceMore.click();
+    await page.getByRole("menuitem", { name: "删除工作区", exact: true }).click();
+    const confirm = page.getByRole("alertdialog", { name: "删除工作区" });
     await expect(confirm.getByRole("button", { name: "取消" })).toBeFocused();
     await expectNoAxeViolations(page, `delete-confirm-${theme}`);
     await page.keyboard.press("Escape");
     await expect(confirm).toBeHidden();
-    await expect(page.locator("[data-titlebar-chrome]").getByRole("button", { name: "会话菜单" })).toBeFocused();
+    await expect(workspaceMore).toBeFocused();
   });
 
   test(`user question card passes WCAG A/AA axe checks (${theme})`, async ({ page }) => {

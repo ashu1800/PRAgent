@@ -60,6 +60,9 @@ pub(crate) async fn handle_host_call(
         "settings/get" => plugin_settings_get(shared, plugin_id),
         "settings/set" => plugin_settings_set(shared, plugin_id, &params),
         "workspace/read-text" => workspace_read_text(shared, &params).await,
+        "instructions/get-overview" => instructions_get_overview(shared, &params),
+        "instructions/save-global-file" => instructions_save_global_file(shared, &params),
+        "instructions/delete-global-file" => instructions_delete_global_file(shared, &params),
         other => Err(format!("unknown host method `{other}`")),
     }
 }
@@ -595,6 +598,97 @@ fn plugin_settings_set(
     let path = plugin_data_path(shared, plugin_id)?;
     crate::config::write_file_atomic(&path, &bytes).map_err(|error| error.to_string())?;
     Ok(json!({ "settings": settings }))
+}
+
+fn plugin_paths(shared: &PluginHostShared) -> PiPaths {
+    shared
+        .root
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .map(|dir| PiPaths::resolve_with_dir(Some(dir)))
+        .unwrap_or_else(PiPaths::resolve)
+}
+
+fn instructions_get_overview(shared: &PluginHostShared, params: &Value) -> Result<Value, String> {
+    let paths = plugin_paths(shared);
+    let settings = load_settings(&paths.global_settings_path()).unwrap_or_default();
+    let cwd = params
+        .get("cwd")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    let max_bytes = match params.get("maxBytes") {
+        Some(value) => value
+            .as_u64()
+            .ok_or_else(|| "`maxBytes` must be a non-negative integer".to_string())?
+            .min(1_048_576) as usize,
+        None => settings.effective_project_doc_max_bytes(),
+    };
+    let fallback_filenames = match params.get("fallbackFilenames") {
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| {
+                item.as_str()
+                    .map(str::to_string)
+                    .ok_or_else(|| "`fallbackFilenames` must contain strings".to_string())
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        Some(_) => return Err("`fallbackFilenames` must be an array of strings".to_string()),
+        None => settings.effective_project_doc_fallback_filenames(),
+    };
+    let fallback_filenames =
+        crate::resources::agents_md::normalize_fallback_filenames(&fallback_filenames);
+    let codex_global_enabled = match params.get("codexGlobalEnabled") {
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| "`codexGlobalEnabled` must be a boolean".to_string())?,
+        None => settings.effective_enable_codex_global_guidance(),
+    };
+    let overview = crate::resources::agents_md::collect_instructions_overview_with_paths(
+        &paths,
+        cwd.as_deref(),
+        max_bytes,
+        fallback_filenames,
+        codex_global_enabled,
+    )
+    .map_err(|error| error.to_string())?;
+    serde_json::to_value(overview).map_err(|error| error.to_string())
+}
+
+fn instructions_save_global_file(
+    shared: &PluginHostShared,
+    params: &Value,
+) -> Result<Value, String> {
+    let target = required_str(params, "target")?;
+    let kind = required_str(params, "kind")?;
+    let content = params
+        .get("content")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "missing string parameter `content`".to_string())?;
+    let path = crate::resources::agents_md::save_global_instruction_file(
+        &plugin_paths(shared),
+        target,
+        kind,
+        content,
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(json!({ "path": path }))
+}
+
+fn instructions_delete_global_file(
+    shared: &PluginHostShared,
+    params: &Value,
+) -> Result<Value, String> {
+    let target = required_str(params, "target")?;
+    let kind = required_str(params, "kind")?;
+    crate::resources::agents_md::delete_global_instruction_file(
+        &plugin_paths(shared),
+        target,
+        kind,
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(json!({ "ok": true }))
 }
 
 async fn workspace_read_text(shared: &PluginHostShared, params: &Value) -> Result<Value, String> {

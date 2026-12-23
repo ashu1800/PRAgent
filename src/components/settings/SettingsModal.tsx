@@ -15,12 +15,12 @@ import {
   Bot,
   Cpu,
   BarChart3,
-  FileText,
   Sparkles,
-  Plug,
   Keyboard,
   Archive,
   Puzzle,
+  Monitor,
+  Users,
 } from "lucide-react";
 import {
   DEFAULT_HOTKEYS,
@@ -44,13 +44,10 @@ import { Kbd } from "@/components/ui/Kbd";
 import { api } from "@/lib/tauri";
 import { ensureNotificationPermission } from "@/lib/notifications";
 import { ModelsSettings } from "./ModelsSettings";
-import { McpSettings } from "./McpSettings";
-import { InstructionsSettings } from "./InstructionsSettings";
-import { SkillsSettings } from "./SkillsSettings";
+import { ExtensionsSettings } from "./ExtensionsSettings";
 import { PluginsSettings } from "./PluginsSettings";
 import { UsageSettings } from "./UsageSettings";
 import { ArchivedSessionsSettings } from "./ArchivedSessionsSettings";
-import { ProjectMcpSettings } from "./ProjectMcpSettings";
 import { WebSearchSettings } from "./WebSearchSettings";
 import { CodingSettings, matchesCodingSettings } from "./CodingSettings";
 import { ComputerUseProbe } from "./ComputerUseProbe";
@@ -73,10 +70,8 @@ interface NavItem {
     | "settings.nav.agent"
     | "settings.nav.models"
     | "settings.nav.usage"
-    | "settings.nav.instructions"
-    | "settings.nav.skills"
+    | "settings.nav.extensions"
     | "settings.nav.hotkeys"
-    | "settings.nav.mcp"
     | "settings.nav.plugins"
     | "settings.nav.archived";
   keywords: string;
@@ -87,9 +82,7 @@ const SETTINGS_NAV_ICONS: Record<SettingsSection, React.FC<{ className?: string;
   agent: Bot,
   models: Cpu,
   usage: BarChart3,
-  instructions: FileText,
-  skills: Sparkles,
-  mcp: Plug,
+  extensions: Sparkles,
   plugins: Puzzle,
   hotkeys: Keyboard,
   archived: Archive,
@@ -108,13 +101,13 @@ const SETTINGS_NAV_GROUPS: ReadonlyArray<{
       {
         id: "general",
         labelKey: "settings.nav.general",
-        keywords: "general language theme appearance palette font size ligatures layout width motion notifications thinking update github release version context menu right click 通用 语言 主题 外观 字体 字号 排版 连字 布局 正文 宽度 动效 通知 思考 更新 版本 检查更新 自动更新 自动下载 基础设置 外观预设与交互 对话与行为 关于与更新 右键 菜单",
+        keywords: "general language theme appearance palette font size ligatures layout width motion notifications thinking update github release version 通用 语言 主题 外观 字体 字号 排版 连字 布局 正文 宽度 动效 通知 思考 更新 版本 检查更新 自动更新 自动下载 基础设置 外观预设与交互 对话与行为 关于与更新",
       },
       {
         id: "agent",
         labelKey: "settings.nav.agent",
         keywords:
-          "agent compaction tools subagent shell project web search web_search web_fetch auto background computer use computerUse vision screenshot desktop smart context smartContext context_search cache economy full off bash grep read mcp 后台 命令转后台 正文 压缩 工具 子代理 搜索 自动后台 桌面 电脑 视觉 截图 智能上下文 上下文管理 缓存 清理缓存 经济 完整 关闭",
+          "agent compaction tools subagent shell project web search web_search web_fetch auto background computer use computerUse vision screenshot desktop smart context smartContext context_search cache economy full off bash grep read mcp 后台 命令转后台 正文 压缩 高级运行时 工具 子代理 并发 子智能体 搜索 自动后台 桌面 电脑 视觉 截图 智能上下文 上下文管理 清理缓存 经济 完整 关闭",
       },
       {
         id: "models",
@@ -132,19 +125,10 @@ const SETTINGS_NAV_GROUPS: ReadonlyArray<{
     groupKey: "settings.group.system",
     items: [
       {
-        id: "instructions",
-        labelKey: "settings.nav.instructions",
-        keywords: "custom instructions agents.md override codex claude.md guidance rules prompt 自定义指令 全局指令 覆盖",
-      },
-      {
-        id: "skills",
-        labelKey: "settings.nav.skills",
-        keywords: "skills 管理 skill import claude codex cursor antigravity agent prompt 技能 导入 启用 禁用 添加 删除",
-      },
-      {
-        id: "mcp",
-        labelKey: "settings.nav.mcp",
-        keywords: "mcp servers connectors 工具 MCP 服务器",
+        id: "extensions",
+        labelKey: "settings.nav.extensions",
+        keywords:
+          "extensions skills 管理 skill import claude codex cursor antigravity agent prompt 技能 导入 启用 禁用 添加 删除 mcp servers connectors 工具 MCP 服务器 扩展能力",
       },
       {
         id: "plugins",
@@ -170,6 +154,24 @@ const SETTINGS_NAV_GROUPS: ReadonlyArray<{
     ],
   },
 ];
+
+function matchesSectionQuery(query: string, keywords: readonly string[]): boolean {
+  const q = query.trim().toLowerCase();
+  return Boolean(q) && keywords.some((kw) => kw.includes(q) || q.includes(kw));
+}
+
+const COMPUTER_USE_SEARCH_KEYWORDS = [
+  "computer use", "computeruse", "desktop", "screenshot", "vision", "observation", "recipient",
+  "桌面", "桌面自动化", "电脑", "视觉", "截图", "持续观察", "数据接收方", "高速候选",
+] as const;
+
+const COMPACTION_SEARCH_KEYWORDS = [
+  "compaction", "threshold", "高级运行时", "自动压缩", "压缩", "压缩阈值", "压缩模型", "overflow",
+] as const;
+
+const SUBAGENT_SEARCH_KEYWORDS = [
+  "subagent", "team", "delegate", "concurrent", "concurrency", "子智能体", "子代理", "团队", "委派", "并发", "并发上限",
+] as const;
 
 function formatComboFromKeyEvent(e: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">): string | null {
   const key = e.key;
@@ -223,8 +225,6 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
   const setFontFamilySans = useAppStore((s) => s.setFontFamilySans);
   const fontFamilyMono = useAppStore((s) => s.fontFamilyMono);
   const setFontFamilyMono = useAppStore((s) => s.setFontFamilyMono);
-  const preferLocalAnthropicFonts = useAppStore((s) => s.preferLocalAnthropicFonts);
-  const setPreferLocalAnthropicFonts = useAppStore((s) => s.setPreferLocalAnthropicFonts);
   const motionMode = useAppStore((s) => s.motionMode);
   const setMotionMode = useAppStore((s) => s.setMotionMode);
   const groupToolCalls = useAppStore((s) => s.groupToolCalls);
@@ -234,8 +234,6 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
   const resetHotkeys = useAppStore((s) => s.resetHotkeys);
   const autoCheckUpdates = useAppStore((s) => s.autoCheckUpdates);
   const setAutoCheckUpdates = useAppStore((s) => s.setAutoCheckUpdates);
-  const enableContextMenu = useAppStore((s) => s.enableContextMenu);
-  const setEnableContextMenu = useAppStore((s) => s.setEnableContextMenu);
   const systemNotifications = useAppStore((s) => s.systemNotifications);
   const setSystemNotifications = useAppStore((s) => s.setSystemNotifications);
 
@@ -422,15 +420,6 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
   const [compactionThresholdDraft, setCompactionThresholdDraft] = useState(
     String(globalSettings.compaction?.thresholdPercent ?? 90)
   );
-  const [keepRecentDraft, setKeepRecentDraft] = useState(
-    String(globalSettings.compaction?.keepRecentTokens ?? 20000)
-  );
-  const [maxGoalRoundsDraft, setMaxGoalRoundsDraft] = useState(
-    String(globalSettings.defaultMaxGoalRounds ?? 256)
-  );
-  const [subagentMaxDepthDraft, setSubagentMaxDepthDraft] = useState(
-    String(globalSettings.subagent?.maxDepth ?? 1)
-  );
   const [subagentMaxActiveDraft, setSubagentMaxActiveDraft] = useState(
     String(globalSettings.subagent?.maxActiveSubagents ?? 8)
   );
@@ -441,7 +430,6 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
   const overlayPressRef = useRef(false);
   const setSettingsDirty = useAppStore((s) => s.setSettingsDirty);
   const [webSearchDirty, setWebSearchDirty] = useState(false);
-  const [smartContextDirty, setSmartContextDirty] = useState(false);
 
   const shellPresetIds = useMemo(
     () => new Set(availableShells.map((s) => s.id.toLowerCase())),
@@ -452,21 +440,6 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
     if (!open) return;
     setCompactionThresholdDraft(String(globalSettings.compaction?.thresholdPercent ?? 90));
   }, [open, globalSettings.compaction?.thresholdPercent]);
-
-  useEffect(() => {
-    if (!open) return;
-    setKeepRecentDraft(String(globalSettings.compaction?.keepRecentTokens ?? 20000));
-  }, [open, globalSettings.compaction?.keepRecentTokens]);
-
-  useEffect(() => {
-    if (!open) return;
-    setMaxGoalRoundsDraft(String(globalSettings.defaultMaxGoalRounds ?? 256));
-  }, [open, globalSettings.defaultMaxGoalRounds]);
-
-  useEffect(() => {
-    if (!open) return;
-    setSubagentMaxDepthDraft(String(globalSettings.subagent?.maxDepth ?? 1));
-  }, [open, globalSettings.subagent?.maxDepth]);
 
   useEffect(() => {
     if (!open) return;
@@ -541,30 +514,20 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
     const agentDraftsDirty =
       compactionThresholdDraft.trim() !==
         String(globalSettings.compaction?.thresholdPercent ?? 90) ||
-      keepRecentDraft.trim() !== String(globalSettings.compaction?.keepRecentTokens ?? 20000) ||
-      maxGoalRoundsDraft.trim() !== String(globalSettings.defaultMaxGoalRounds ?? 256) ||
-      subagentMaxDepthDraft.trim() !== String(globalSettings.subagent?.maxDepth ?? 1) ||
       subagentMaxActiveDraft.trim() !== String(globalSettings.subagent?.maxActiveSubagents ?? 8) ||
       shellPathDraft.trim() !== (globalSettings.shellPath || "").trim();
-    setSettingsDirty(agentDraftsDirty || webSearchDirty || smartContextDirty);
+    setSettingsDirty(agentDraftsDirty || webSearchDirty);
     return () => setSettingsDirty(false);
   }, [
     open,
     section,
     compactionThresholdDraft,
-    keepRecentDraft,
-    maxGoalRoundsDraft,
-    subagentMaxDepthDraft,
     subagentMaxActiveDraft,
     shellPathDraft,
     globalSettings.compaction?.thresholdPercent,
-    globalSettings.compaction?.keepRecentTokens,
-    globalSettings.defaultMaxGoalRounds,
-    globalSettings.subagent?.maxDepth,
     globalSettings.subagent?.maxActiveSubagents,
     globalSettings.shellPath,
     webSearchDirty,
-    smartContextDirty,
     setSettingsDirty,
   ]);
 
@@ -733,35 +696,31 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
             ))}
           </m.nav>
 
-          <div className="pragent-settings-version shrink-0 rounded-[12px] border border-bd-subtle bg-canvas/65 p-[6px]">
+          <div className="pragent-settings-version relative grid shrink-0 grid-cols-[28px_minmax(0,1fr)_auto] items-center gap-x-[8px] gap-y-[1px] rounded-[12px] border border-bd-subtle bg-canvas/65 p-[8px]">
             <button
               type="button"
               data-testid="settings-about-update-card"
+              aria-label={`PRAgent v${currentVersion} · ${updateStatusLabel}${
+                updateStatus === "downloading"
+                  ? ` · ${downloadingVersion ? `v${downloadingVersion} · ` : ""}${updateProgressPct}%`
+                  : ""
+              }${updateStatus === "ready" && downloadedVersion ? ` · v${downloadedVersion}` : ""}`}
               onClick={openUpdateModal}
-              className="flex w-full min-w-0 items-center cursor-pointer gap-[9px] rounded-lg p-[6px] text-left transition-colors hover:bg-hover/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
-            >
-              <BrandLogo variant="badge" size={28} className="rounded-[7px]" />
-              <span className="min-w-0 flex-1">
-                <span className="flex min-w-0 items-center gap-1.5">
-                  <span className="truncate text-[12.5px] font-medium leading-4 text-tx-primary">PRAgent</span>
-                  <span className="shrink-0 font-mono text-[11px] leading-4 text-tx-secondary">v{currentVersion}</span>
-                </span>
-                <span className={`mt-[2px] block truncate text-[11.5px] leading-[16px] ${updateStatusClass}`}>
-                  {updateStatusLabel}
-                  {updateStatus === "downloading" ? ` · ${downloadingVersion ? `v${downloadingVersion} · ` : ""}${updateProgressPct}%` : ""}
-                  {updateStatus === "ready" && downloadedVersion ? ` · v${downloadedVersion}` : ""}
-                </span>
-              </span>
-            </button>
-            <div className="flex shrink-0 items-center justify-between gap-[6px] border-t border-bd-subtle px-[2px] pt-[4px]">
+              className="absolute inset-0 cursor-pointer rounded-[11px] transition-colors hover:bg-hover/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+            />
+            <BrandLogo variant="badge" size={28} className="pointer-events-none relative row-span-2 shrink-0 rounded-[7px]" />
+            <span className="pointer-events-none relative min-w-0 truncate text-[12.5px] font-medium leading-[18px] text-tx-primary">
+              PRAgent
+            </span>
+            <div className="relative z-10 flex shrink-0 items-center gap-[2px]">
               <button
                 type="button"
                 aria-label="GitHub"
                 title="GitHub"
                 onClick={() => openUrl(PROJECT_HOME_URL).catch(() => {})}
-                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-tx-muted transition-colors hover:bg-hover hover:text-tx-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+                className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-tx-muted transition-colors hover:bg-hover hover:text-tx-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
               >
-                <Github className="h-3.5 w-3.5" strokeWidth={1.75} />
+                <Github className="size-3.5" strokeWidth={1.75} />
               </button>
               <button
                 type="button"
@@ -777,19 +736,28 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                     if (result?.available) openUpdateModal();
                   });
                 }}
-                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
+                className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
               >
                 {updateStatus === "checking" || updateStatus === "downloading" ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <Loader2 className="size-3.5 animate-spin" />
                 ) : updateStatus === "ready" || updateStatus === "installing" ? (
-                  <RefreshCw className={`h-3.5 w-3.5 ${updateStatus === "installing" ? "animate-spin" : ""}`} />
+                  <RefreshCw className={`size-3.5 ${updateStatus === "installing" ? "animate-spin" : ""}`} />
                 ) : updateStatus === "error" ? (
-                  <AlertCircle className="h-3.5 w-3.5" />
+                  <AlertCircle className="size-3.5" />
                 ) : (
-                  <RefreshCw className="h-3.5 w-3.5" />
+                  <RefreshCw className="size-3.5" />
                 )}
               </button>
             </div>
+            <span className="pointer-events-none relative col-span-2 flex min-w-0 items-center gap-1 text-[11px] leading-[15px]">
+              <span className="shrink-0 font-mono text-tx-secondary">v{currentVersion}</span>
+              <span aria-hidden="true" className="shrink-0 text-tx-muted">·</span>
+              <span className={`truncate ${updateStatusClass}`}>
+                {updateStatusLabel}
+                {updateStatus === "downloading" ? ` ${updateProgressPct}%` : ""}
+                {updateStatus === "ready" && downloadedVersion ? ` v${downloadedVersion}` : ""}
+              </span>
+            </span>
           </div>
         </aside>
 
@@ -944,6 +912,7 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
 
                 <SettingsGroup
                   title={t("settings.experience.title")}
+                  icon={<SlidersHorizontal className="size-4" />}
                   collapsible
                   frameless
                   defaultOpen={false}
@@ -951,12 +920,6 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                 >
                   <div className="pragent-settings-panel">
                     <TypographySettings />
-                    <SettingRow asLabel title={t("settings.preferLocalAnthropicFonts")}>
-                      <ToggleSwitch
-                        checked={preferLocalAnthropicFonts}
-                        onChange={setPreferLocalAnthropicFonts}
-                      />
-                    </SettingRow>
                     <SettingRow title={t("settings.customSansFont")}>
                       <input
                         type="text"
@@ -1008,16 +971,6 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
 
                   <SettingRow
                     asLabel
-                    title={t("settings.enableContextMenu")}
-                  >
-                    <ToggleSwitch
-                      checked={enableContextMenu}
-                      onChange={(checked) => setEnableContextMenu(checked)}
-                    />
-                  </SettingRow>
-
-                  <SettingRow
-                    asLabel
                     title={t("settings.systemNotifications")}
                   >
                     <ToggleSwitch
@@ -1050,318 +1003,6 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                   forceOpen={Boolean(navSearch.trim())}
                 >
                   <div>
-                    <SettingRow
-                      title={t("settings.compactionThreshold")}
-                    >
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          type="number"
-                          min={10}
-                          max={99}
-                          aria-label={t("settings.compactionThreshold")}
-                          value={compactionThresholdDraft}
-                          onChange={(e) => setCompactionThresholdDraft(e.target.value)}
-                          onBlur={() => {
-                            const parsed = Number.parseInt(compactionThresholdDraft.trim(), 10);
-                            const val = Number.isFinite(parsed)
-                              ? Math.max(10, Math.min(99, parsed))
-                              : 90;
-                            setCompactionThresholdDraft(String(val));
-                            if (val === (globalSettings.compaction?.thresholdPercent ?? 90)) return;
-                            void updateGlobal({
-                              compaction: {
-                                thresholdPercent: val,
-                              },
-                            });
-                          }}
-                          className="pragent-input w-20 px-2.5 py-1.5 text-right font-mono text-[12px] text-tx-primary"
-                        />
-                        <span className="text-[12px] text-tx-muted">%</span>
-                      </div>
-                    </SettingRow>
-
-                    <SettingRow
-                      title={t("settings.compactionModel")}
-                      status={t("settings.compactionModelDesc")}
-                    >
-                      <Select
-                        ariaLabel={t("settings.compactionModel")}
-                        value={compactionModelValue}
-                        onChange={(value) => {
-                          const selected = modelOptions.find(
-                            (option) => option.value === value
-                          );
-                          void updateGlobal({
-                            compaction: {
-                              modelProvider: selected?.provider,
-                              modelId: selected?.modelId,
-                            },
-                          });
-                        }}
-                        optionClassName="pragent-settings-option"
-                        className="pragent-input w-[256px] px-3 text-[13px] text-tx-primary disabled:opacity-60"
-                      >
-                        <option value="">{t("settings.compactionModelInherit")}</option>
-                        {hasConfiguredCompactionModel && !compactionModelIsAvailable && (
-                          <option value={compactionModelValue}>
-                            {t(
-                              compactionProviderIsAvailable && configuredCompactionModelId
-                                ? "settings.compactionModelNotListed"
-                                : "settings.compactionModelUnavailable",
-                              {
-                                model: [configuredCompactionProvider, configuredCompactionModelId]
-                                  .filter(Boolean)
-                                  .join("/"),
-                              }
-                            )}
-                          </option>
-                        )}
-                        {modelOptions.map((option) => (
-                          <option key={option.value} value={option.value}>
-                            {option.label}
-                          </option>
-                        ))}
-                      </Select>
-                    </SettingRow>
-
-                    {isWindowsDesktop() && (
-                      <SettingRow
-                        title={t("settings.computerUseMode")}
-                        status={computerUseMode === "standard" ? t("settings.computerUseStandardHint") : (
-                          <>
-                            {t("settings.computerUseAutoHint")}
-                            <ComputerUseProbe key={computerUseModelValue} disabled={saving} />
-                          </>
-                        )}
-                      >
-                        <Select
-                          ariaLabel={t("settings.computerUseMode")}
-                          value={computerUseMode}
-                          onChange={(value) => void updateGlobal({ computerUse: { mode: value === "standard" ? "standard" : "auto" } })}
-                          optionClassName="pragent-settings-option"
-                          className="pragent-input w-[256px] px-3 text-[13px] text-tx-primary disabled:opacity-60"
-                        >
-                          <option value="auto">{t("settings.computerUseAuto")}</option>
-                          <option value="standard">{t("settings.computerUseStandard")}</option>
-                        </Select>
-                      </SettingRow>
-                    )}
-
-                    {isWindowsDesktop() && (
-                      <SettingRow
-                        title={t("settings.computerUseModel")}
-                        status={
-                          <>
-                            <div>{t("settings.computerUseModelDesc")}</div>
-                            {selectedComputerUseOption && (
-                              <div className="mt-[2px] text-tx-secondary">
-                                {selectedComputerUseOption.supportsImage
-                                  ? t(selectedComputerUseOption.desktopProfile === "pixels" ? "models.desktopPixels"
-                                    : selectedComputerUseOption.desktopProfile === "relative1000" ? "models.desktopRelative"
-                                    : "models.desktopReadOnly")
-                                  : t("settings.computerUseModelTextOnlyHint")}
-                              </div>
-                            )}
-                          </>
-                        }
-                      >
-                        <Select
-                          ariaLabel={t("settings.computerUseModel")}
-                          value={computerUseModelValue}
-                          onChange={(value) => void computerUseRecipientPatch(value)}
-                          optionClassName="pragent-settings-option"
-                          className="pragent-input w-[256px] px-3 text-[13px] text-tx-primary disabled:opacity-60"
-                        >
-                          <option value="">{t("settings.compactionModelInherit")}</option>
-                          {hasConfiguredComputerUseModel && !selectedComputerUseOption && (
-                            <option value={computerUseModelValue}>
-                              {t("settings.computerUseModelUnavailable", {
-                                model: [configuredComputerUseProvider, configuredComputerUseModelId]
-                                  .filter(Boolean)
-                                  .join("/"),
-                              })}
-                            </option>
-                          )}
-                          {modelOptions.map((option) => (
-                            <option key={option.value} value={option.value}>
-                              {`${option.label} · ${
-                                option.supportsImage
-                                  ? t("settings.computerUseModelVision")
-                                  : t("settings.computerUseModelTextOnly")
-                              }`}
-                            </option>
-                          ))}
-                        </Select>
-                      </SettingRow>
-                    )}
-
-                    {isWindowsDesktop() && (
-                      <SettingRow
-                        title={t("settings.computerUseRecipient")}
-                        status={
-                          <>
-                            <div>{t("settings.computerUseRecipientDesc")}</div>
-                            {computerUseRecipient ? (
-                              <div className="mt-[4px] space-y-[2px]">
-                                {!computerUseRecipient.available && (
-                                  <div className="text-warning">
-                                    {t("settings.computerUseRecipientUnavailable")}
-                                  </div>
-                                )}
-                                <div>
-                                  {t("settings.computerUseRecipientProvider", {
-                                    provider:
-                                      computerUseRecipient.providerName ||
-                                      computerUseRecipient.provider ||
-                                      "—",
-                                    id: computerUseRecipient.provider || "—",
-                                  })}
-                                </div>
-                                <div>
-                                  {t("settings.computerUseRecipientModel", {
-                                    model:
-                                      computerUseRecipient.modelName ||
-                                      computerUseRecipient.modelId ||
-                                      "—",
-                                    id: computerUseRecipient.modelId || "—",
-                                  })}
-                                </div>
-                                <div className="break-all">
-                                  {t("settings.computerUseRecipientEndpoint", {
-                                    endpoint:
-                                      computerUseRecipient.endpoint ||
-                                      t("settings.computerUseRecipientEndpointMissing"),
-                                  })}
-                                </div>
-                                <div>
-                                  {computerUseRecipient.supportsImage
-                                    ? t("settings.computerUseRecipientCapabilityImage", {
-                                        profile: t(
-                                          computerUseRecipient.desktopProfile === "pixels"
-                                            ? "models.desktopPixels"
-                                            : computerUseRecipient.desktopProfile === "relative1000"
-                                              ? "models.desktopRelative"
-                                              : "models.desktopReadOnly"
-                                        ),
-                                      })
-                                    : t("settings.computerUseRecipientCapabilityReadOnly")}
-                                </div>
-                                <div>{t("settings.computerUseRecipientCost")}</div>
-                                <div>{t("settings.computerUseRecipientStop")}</div>
-                              </div>
-                            ) : (
-                              <div className="mt-[4px]">
-                                {t("settings.computerUseRecipientUnavailable")}
-                              </div>
-                            )}
-                          </>
-                        }
-                      >
-                        <span className="inline-flex max-w-[256px] items-center rounded-lg border border-bd-subtle bg-canvas px-2.5 py-1 text-[12px] text-tx-secondary">
-                          {computerUseRecipient?.available
-                            ? computerUseRecipient.supportsImage
-                              ? `${t("settings.computerUseModelVision")} · ${t(
-                                  computerUseRecipient.desktopProfile === "pixels"
-                                    ? "models.desktopPixels"
-                                    : computerUseRecipient.desktopProfile === "relative1000"
-                                      ? "models.desktopRelative"
-                                      : "models.desktopReadOnly"
-                                )}`
-                              : t("settings.computerUseModelTextOnly")
-                            : "—"}
-                        </span>
-                      </SettingRow>
-                    )}
-
-                    {isWindowsDesktop() && (
-                      <SettingRow
-                        title={t("settings.computerUseScreenshots")}
-                        status={t("settings.computerUseScreenshotsHint")}
-                      >
-                        <Select
-                          ariaLabel={t("settings.computerUseScreenshots")}
-                          value={computerUseScreenshots}
-                          onChange={(value) =>
-                            void updateGlobal({
-                              computerUse: { screenshots: value === "never" ? "never" : "onDemand" },
-                            })
-                          }
-                          optionClassName="pragent-settings-option"
-                          className="pragent-input w-[256px] px-3 text-[13px] text-tx-primary disabled:opacity-60"
-                        >
-                          <option value="onDemand">{t("settings.computerUseScreenshotsOnDemand")}</option>
-                          <option value="never">{t("settings.computerUseScreenshotsNever")}</option>
-                        </Select>
-                      </SettingRow>
-                    )}
-
-                    {isWindowsDesktop() && (
-                      <SettingRow
-                        title={t("settings.computerUseObservation")}
-                        status={t("settings.computerUseObservationHint")}
-                      >
-                        <Select
-                          ariaLabel={t("settings.computerUseObservation")}
-                          value={computerUseObservation}
-                          onChange={(value) =>
-                            void updateGlobal({
-                              computerUse: {
-                                continuousObservation: value === "never" ? "never" : "ask",
-                              },
-                            })
-                          }
-                          optionClassName="pragent-settings-option"
-                          className="pragent-input w-[256px] px-3 text-[13px] text-tx-primary disabled:opacity-60"
-                        >
-                          <option value="ask">{t("settings.computerUseObservationAsk")}</option>
-                          <option value="never">{t("settings.computerUseObservationNever")}</option>
-                        </Select>
-                      </SettingRow>
-                    )}
-
-                    <SettingRow title={t("settings.keepRecent")}>
-                      <input
-                        type="number"
-                        min={0}
-                        aria-label={t("settings.keepRecent")}
-                        value={keepRecentDraft}
-                        onChange={(e) => setKeepRecentDraft(e.target.value)}
-                        onBlur={() => {
-                          const parsed = Number.parseInt(keepRecentDraft.trim(), 10);
-                          const val = Number.isFinite(parsed) && parsed >= 0 ? parsed : 20000;
-                          setKeepRecentDraft(String(val));
-                          if (val === (globalSettings.compaction?.keepRecentTokens ?? 20000)) return;
-                          void updateGlobal({
-                            compaction: {
-                              keepRecentTokens: val,
-                            },
-                          });
-                        }}
-                        className="pragent-input w-32 px-2.5 py-1.5 text-right font-mono text-[12px] text-tx-primary"
-                      />
-                    </SettingRow>
-
-                    <SettingRow title={t("settings.maxGoalRounds")}>
-                      <input
-                        type="number"
-                        min={1}
-                        max={2000}
-                        aria-label={t("settings.maxGoalRounds")}
-                        value={maxGoalRoundsDraft}
-                        onChange={(e) => setMaxGoalRoundsDraft(e.target.value)}
-                        onBlur={() => {
-                          const parsed = Number.parseInt(maxGoalRoundsDraft.trim(), 10);
-                          const val = Number.isFinite(parsed)
-                            ? Math.max(1, Math.min(2000, parsed))
-                            : 256;
-                          setMaxGoalRoundsDraft(String(val));
-                          if (val === (globalSettings.defaultMaxGoalRounds ?? 256)) return;
-                          void updateGlobal({ defaultMaxGoalRounds: val });
-                        }}
-                        className="pragent-input w-32 px-2.5 py-1.5 text-right font-mono text-[12px] text-tx-primary"
-                      />
-                    </SettingRow>
-
                     <SettingRow title={t("settings.bashAutoBackground")}>
                       <Select
                         ariaLabel={t("settings.bashAutoBackground")}
@@ -1487,7 +1128,211 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                 </SettingsGroup>
 
                 <WebSearchSettings saving={saving} updateGlobal={updateGlobal} onDirtyChange={setWebSearchDirty} />
-                <SmartContextSettings saving={saving} updateGlobal={updateGlobal} onDirtyChange={setSmartContextDirty} />
+                <SmartContextSettings saving={saving} updateGlobal={updateGlobal} />
+
+                {isWindowsDesktop() && (
+                  <SettingsGroup
+                    title={t("settings.computerUse")}
+                    icon={<Monitor className="size-4" />}
+                    summary={
+                      <>
+                        {t(computerUseMode === "standard" ? "settings.computerUseStandard" : "settings.computerUseAuto")}
+                        {computerUseRecipient?.available
+                          ? ` · ${computerUseRecipient.modelName || computerUseRecipient.modelId}`
+                          : ""}
+                      </>
+                    }
+                    collapsible
+                    defaultOpen={false}
+                    forceOpen={matchesSectionQuery(navSearch, COMPUTER_USE_SEARCH_KEYWORDS)}
+                  >
+                    <SettingRow
+                      title={t("settings.computerUseMode")}
+                      status={computerUseMode === "standard" ? t("settings.computerUseStandardHint") : (
+                        <>
+                          {t("settings.computerUseAutoHint")}
+                          <ComputerUseProbe key={computerUseModelValue} disabled={saving} />
+                        </>
+                      )}
+                    >
+                      <Select
+                        ariaLabel={t("settings.computerUseMode")}
+                        value={computerUseMode}
+                        onChange={(value) => void updateGlobal({ computerUse: { mode: value === "standard" ? "standard" : "auto" } })}
+                        optionClassName="pragent-settings-option"
+                        className="pragent-input w-[256px] px-3 text-[13px] text-tx-primary disabled:opacity-60"
+                      >
+                        <option value="auto">{t("settings.computerUseAuto")}</option>
+                        <option value="standard">{t("settings.computerUseStandard")}</option>
+                      </Select>
+                    </SettingRow>
+
+                    <SettingRow
+                      title={t("settings.computerUseModel")}
+                      status={
+                        <>
+                          <div>{t("settings.computerUseModelDesc")}</div>
+                          {selectedComputerUseOption && (
+                            <div className="mt-[2px] text-tx-secondary">
+                              {selectedComputerUseOption.supportsImage
+                                ? t(selectedComputerUseOption.desktopProfile === "pixels" ? "models.desktopPixels"
+                                  : selectedComputerUseOption.desktopProfile === "relative1000" ? "models.desktopRelative"
+                                  : "models.desktopReadOnly")
+                                : t("settings.computerUseModelTextOnlyHint")}
+                            </div>
+                          )}
+                        </>
+                      }
+                    >
+                      <Select
+                        ariaLabel={t("settings.computerUseModel")}
+                        value={computerUseModelValue}
+                        onChange={(value) => void computerUseRecipientPatch(value)}
+                        optionClassName="pragent-settings-option"
+                        className="pragent-input w-[256px] px-3 text-[13px] text-tx-primary disabled:opacity-60"
+                      >
+                        <option value="">{t("settings.compactionModelInherit")}</option>
+                        {hasConfiguredComputerUseModel && !selectedComputerUseOption && (
+                          <option value={computerUseModelValue}>
+                            {t("settings.computerUseModelUnavailable", {
+                              model: [configuredComputerUseProvider, configuredComputerUseModelId]
+                                .filter(Boolean)
+                                .join("/"),
+                            })}
+                          </option>
+                        )}
+                        {modelOptions.map((option) => (
+                          <option key={option.value} value={option.value}>
+                            {`${option.label} · ${
+                              option.supportsImage
+                                ? t("settings.computerUseModelVision")
+                                : t("settings.computerUseModelTextOnly")
+                            }`}
+                          </option>
+                        ))}
+                      </Select>
+                    </SettingRow>
+
+                    <SettingRow
+                      title={t("settings.computerUseRecipient")}
+                      status={
+                        <>
+                          <div>{t("settings.computerUseRecipientDesc")}</div>
+                          {computerUseRecipient ? (
+                            <div className="mt-[4px] space-y-[2px]">
+                              {!computerUseRecipient.available && (
+                                <div className="text-warning">
+                                  {t("settings.computerUseRecipientUnavailable")}
+                                </div>
+                              )}
+                              <div>
+                                {t("settings.computerUseRecipientProvider", {
+                                  provider:
+                                    computerUseRecipient.providerName ||
+                                    computerUseRecipient.provider ||
+                                    "—",
+                                  id: computerUseRecipient.provider || "—",
+                                })}
+                              </div>
+                              <div>
+                                {t("settings.computerUseRecipientModel", {
+                                  model:
+                                    computerUseRecipient.modelName ||
+                                    computerUseRecipient.modelId ||
+                                    "—",
+                                  id: computerUseRecipient.modelId || "—",
+                                })}
+                              </div>
+                              <div className="break-all">
+                                {t("settings.computerUseRecipientEndpoint", {
+                                  endpoint:
+                                    computerUseRecipient.endpoint ||
+                                    t("settings.computerUseRecipientEndpointMissing"),
+                                })}
+                              </div>
+                              <div>
+                                {computerUseRecipient.supportsImage
+                                  ? t("settings.computerUseRecipientCapabilityImage", {
+                                      profile: t(
+                                        computerUseRecipient.desktopProfile === "pixels"
+                                          ? "models.desktopPixels"
+                                          : computerUseRecipient.desktopProfile === "relative1000"
+                                            ? "models.desktopRelative"
+                                            : "models.desktopReadOnly"
+                                      ),
+                                    })
+                                  : t("settings.computerUseRecipientCapabilityReadOnly")}
+                              </div>
+                              <div>{t("settings.computerUseRecipientCost")}</div>
+                              <div>{t("settings.computerUseRecipientStop")}</div>
+                            </div>
+                          ) : (
+                            <div className="mt-[4px]">
+                              {t("settings.computerUseRecipientUnavailable")}
+                            </div>
+                          )}
+                        </>
+                      }
+                    >
+                      <span className="inline-flex max-w-[256px] items-center rounded-lg border border-bd-subtle bg-canvas px-2.5 py-1 text-[12px] text-tx-secondary">
+                        {computerUseRecipient?.available
+                          ? computerUseRecipient.supportsImage
+                            ? `${t("settings.computerUseModelVision")} · ${t(
+                                computerUseRecipient.desktopProfile === "pixels"
+                                  ? "models.desktopPixels"
+                                  : computerUseRecipient.desktopProfile === "relative1000"
+                                    ? "models.desktopRelative"
+                                    : "models.desktopReadOnly"
+                              )}`
+                            : t("settings.computerUseModelTextOnly")
+                          : "—"}
+                      </span>
+                    </SettingRow>
+
+                    <SettingRow
+                      title={t("settings.computerUseScreenshots")}
+                      status={t("settings.computerUseScreenshotsHint")}
+                    >
+                      <Select
+                        ariaLabel={t("settings.computerUseScreenshots")}
+                        value={computerUseScreenshots}
+                        onChange={(value) =>
+                          void updateGlobal({
+                            computerUse: { screenshots: value === "never" ? "never" : "onDemand" },
+                          })
+                        }
+                        optionClassName="pragent-settings-option"
+                        className="pragent-input w-[256px] px-3 text-[13px] text-tx-primary disabled:opacity-60"
+                      >
+                        <option value="onDemand">{t("settings.computerUseScreenshotsOnDemand")}</option>
+                        <option value="never">{t("settings.computerUseScreenshotsNever")}</option>
+                      </Select>
+                    </SettingRow>
+
+                    <SettingRow
+                      title={t("settings.computerUseObservation")}
+                      status={t("settings.computerUseObservationHint")}
+                    >
+                      <Select
+                        ariaLabel={t("settings.computerUseObservation")}
+                        value={computerUseObservation}
+                        onChange={(value) =>
+                          void updateGlobal({
+                            computerUse: {
+                              continuousObservation: value === "never" ? "never" : "ask",
+                            },
+                          })
+                        }
+                        optionClassName="pragent-settings-option"
+                        className="pragent-input w-[256px] px-3 text-[13px] text-tx-primary disabled:opacity-60"
+                      >
+                        <option value="ask">{t("settings.computerUseObservationAsk")}</option>
+                        <option value="never">{t("settings.computerUseObservationNever")}</option>
+                      </Select>
+                    </SettingRow>
+                  </SettingsGroup>
+                )}
+
                 <CodingSettings
                   settings={globalSettings}
                   saving={saving}
@@ -1499,9 +1344,10 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                 {/* Subagents */}
                 <SettingsGroup
                   title={t("settings.subagent")}
+                  icon={<Users className="size-4" />}
                   collapsible
                   defaultOpen={false}
-                  forceOpen={Boolean(navSearch.trim())}
+                  forceOpen={matchesSectionQuery(navSearch, SUBAGENT_SEARCH_KEYWORDS)}
                 >
 
                   <SettingRow asLabel title={t("settings.subagentEnabled")}>
@@ -1628,46 +1474,6 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                     </Select>
                   </SettingRow>
 
-                  <SettingRow asLabel title={t("settings.subagentModelSelection")}>
-                    <ToggleSwitch
-                      checked={globalSettings.subagent?.modelSelection ?? true}
-                      disabled={saving}
-                      onChange={(checked) =>
-                        void updateGlobal({
-                          subagent: {
-                            modelSelection: checked,
-                          },
-                        })
-                      }
-                    />
-                  </SettingRow>
-
-                  <SettingRow title={t("settings.subagentMaxDepth")}>
-                    <input
-                      type="number"
-                      min={0}
-                      max={4}
-                      aria-label={t("settings.subagentMaxDepth")}
-                      value={subagentMaxDepthDraft}
-                      disabled={saving}
-                      onChange={(e) => setSubagentMaxDepthDraft(e.target.value)}
-                      onBlur={() => {
-                        const parsed = Number.parseInt(subagentMaxDepthDraft.trim(), 10);
-                        const val = Number.isFinite(parsed)
-                          ? Math.max(0, Math.min(4, parsed))
-                          : 1;
-                        setSubagentMaxDepthDraft(String(val));
-                        if (val === (globalSettings.subagent?.maxDepth ?? 1)) return;
-                        void updateGlobal({
-                          subagent: {
-                            maxDepth: val,
-                          },
-                        });
-                      }}
-                      className="w-24 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1 text-right font-mono text-[12px] text-tx-primary outline-none focus:border-accent"
-                    />
-                  </SettingRow>
-
                   <SettingRow title={t("settings.subagentMaxActive")}>
                     <input
                       type="number"
@@ -1692,6 +1498,86 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                       }}
                       className="w-24 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1 text-right font-mono text-[12px] text-tx-primary outline-none focus:border-accent"
                     />
+                  </SettingRow>
+                </SettingsGroup>
+
+                <SettingsGroup
+                  title={t("settings.group.agentAdvancedRuntime")}
+                  icon={<Cpu className="size-4" />}
+                  collapsible
+                  defaultOpen={false}
+                  forceOpen={matchesSectionQuery(navSearch, COMPACTION_SEARCH_KEYWORDS)}
+                >
+                  <SettingRow title={t("settings.compactionThreshold")}>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        min={10}
+                        max={99}
+                        aria-label={t("settings.compactionThreshold")}
+                        value={compactionThresholdDraft}
+                        onChange={(e) => setCompactionThresholdDraft(e.target.value)}
+                        onBlur={() => {
+                          const parsed = Number.parseInt(compactionThresholdDraft.trim(), 10);
+                          const val = Number.isFinite(parsed)
+                            ? Math.max(10, Math.min(99, parsed))
+                            : 90;
+                          setCompactionThresholdDraft(String(val));
+                          if (val === (globalSettings.compaction?.thresholdPercent ?? 90)) return;
+                          void updateGlobal({
+                            compaction: {
+                              thresholdPercent: val,
+                            },
+                          });
+                        }}
+                        className="pragent-input w-20 px-2.5 py-1.5 text-right font-mono text-[12px] text-tx-primary"
+                      />
+                      <span className="text-[12px] text-tx-muted">%</span>
+                    </div>
+                  </SettingRow>
+
+                  <SettingRow
+                    title={t("settings.compactionModel")}
+                    status={t("settings.compactionModelDesc")}
+                  >
+                    <Select
+                      ariaLabel={t("settings.compactionModel")}
+                      value={compactionModelValue}
+                      onChange={(value) => {
+                        const selected = modelOptions.find(
+                          (option) => option.value === value
+                        );
+                        void updateGlobal({
+                          compaction: {
+                            modelProvider: selected?.provider,
+                            modelId: selected?.modelId,
+                          },
+                        });
+                      }}
+                      optionClassName="pragent-settings-option"
+                      className="pragent-input w-[256px] px-3 text-[13px] text-tx-primary disabled:opacity-60"
+                    >
+                      <option value="">{t("settings.compactionModelInherit")}</option>
+                      {hasConfiguredCompactionModel && !compactionModelIsAvailable && (
+                        <option value={compactionModelValue}>
+                          {t(
+                            compactionProviderIsAvailable && configuredCompactionModelId
+                              ? "settings.compactionModelNotListed"
+                              : "settings.compactionModelUnavailable",
+                            {
+                              model: [configuredCompactionProvider, configuredCompactionModelId]
+                                .filter(Boolean)
+                                .join("/"),
+                            }
+                          )}
+                        </option>
+                      )}
+                      {modelOptions.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </Select>
                   </SettingRow>
                 </SettingsGroup>
               </div>
@@ -1762,20 +1648,9 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                 <ModelsSettings />
               </div>
             )}
-            {section === "instructions" && (
-              <div className="max-w-[760px]">
-                <InstructionsSettings />
-              </div>
-            )}
-            {section === "skills" && (
+            {section === "extensions" && (
               <div className="max-w-[720px]">
-                <SkillsSettings />
-              </div>
-            )}
-            {section === "mcp" && (
-              <div className="max-w-[720px] space-y-4">
-                <McpSettings />
-                {cwd && <ProjectMcpSettings key={cwd} cwd={cwd} />}
+                <ExtensionsSettings initialTab={/mcp/i.test(navSearch) ? "mcp" : "skills"} />
               </div>
             )}
             {section === "plugins" && (

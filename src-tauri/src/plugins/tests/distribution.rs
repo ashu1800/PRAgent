@@ -41,7 +41,7 @@ fn package_rejects_invalid_structure_and_content_before_installing() {
     let mut extra = valid.clone();
     extra.push(0);
     let mut builtin = demo("1.0.0");
-    builtin["id"] = json!(BUILTIN_TIMELINE_PLUGIN_ID);
+    builtin["id"] = json!(BUILTIN_PROGRESS_RULES_PLUGIN_ID);
     for bad in [
         invalid,
         oversized,

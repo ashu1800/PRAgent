@@ -1,23 +1,14 @@
 import { expect, test, type Page } from "@playwright/test";
 
-const disableTimelinePlugin = (page: Page) =>
-  page.addInitScript(() => {
-    localStorage.setItem(
-      "pragent-builtin-plugin-state",
-      JSON.stringify({ "pragent.timeline": false })
-    );
-  });
-
 const composer = (page: Page) => page.locator("[data-composer-input]");
 
 const waitForRunToFinish = async (page: Page) => {
   await expect(page.locator('.pragent-composer-shell[data-running="true"]')).toHaveCount(0);
 };
 
-test("shows the built-in todo dock above the composer when Timeline is disabled", async ({
+test("shows the built-in todo dock above the composer", async ({
   page,
 }) => {
-  await disableTimelinePlugin(page);
   await page.goto("/?scenario=session&todo=sample");
 
   const dock = page.locator('[data-todo-dock="true"]');
@@ -79,7 +70,6 @@ test("shows the built-in todo dock above the composer when Timeline is disabled"
 
 test("长清单只滚动明细，展开时定位当前项，更新时保留手动浏览位置", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 720 });
-  await disableTimelinePlugin(page);
   await page.goto("/?scenario=session&todo=sample");
   const dock = page.locator("[data-todo-dock]");
   await expect(dock).toBeVisible();
@@ -131,33 +121,6 @@ test("长清单只滚动明细，展开时定位当前项，更新时保留手�
   await expect(toggle).toBeFocused();
 });
 
-test("hides the todo dock while Timeline is enabled and restores it after disabling", async ({
-  page,
-}) => {
-  const settings = page.getByRole("dialog", { name: "设置" });
-  const openPlugins = async () => {
-    await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
-    await settings.getByRole("button", { name: "插件", exact: true }).click();
-  };
-
-  await page.goto("/?scenario=session&todo=sample");
-  const dock = page.locator('[data-todo-dock="true"]');
-  await expect(dock).toHaveCount(0);
-
-  await openPlugins();
-  await settings.getByRole("switch", { name: "停用插件 时间线" }).click();
-  await page.keyboard.press("Escape");
-  await expect(settings).toHaveCount(0);
-  await expect(dock).toBeVisible();
-  await expect(dock).toHaveAttribute("data-todo-progress", "1/3");
-
-  await openPlugins();
-  await settings.getByRole("switch", { name: "启用插件 时间线" }).click();
-  await page.keyboard.press("Escape");
-  await expect(settings).toHaveCount(0);
-  await expect(dock).toHaveCount(0);
-});
-
 test("renders the todo_write tool card as a read-only checklist", async ({ page }) => {
   await page.goto("/?scenario=session&todo=sample");
 
@@ -180,7 +143,6 @@ test("renders the todo_write tool card as a read-only checklist", async ({ page 
 test("updates the todo dock live from tool events and hides it after an empty update", async ({
   page,
 }) => {
-  await disableTimelinePlugin(page);
   await page.goto("/?scenario=session");
 
   const dock = page.locator('[data-todo-dock="true"]');
@@ -202,7 +164,6 @@ test("updates the todo dock live from tool events and hides it after an empty up
 test("hides the todo dock after all items complete and restores it for new work", async ({
   page,
 }) => {
-  await disableTimelinePlugin(page);
   await page.goto("/?scenario=session");
 
   const dock = page.locator('[data-todo-dock="true"]');

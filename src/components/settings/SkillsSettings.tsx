@@ -687,7 +687,7 @@ export const SkillsSettings: React.FC = () => {
 
           {/* Import Tabs + Target Scope */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-bd-subtle pb-2.5">
-            <div role="tablist" aria-label={t("skills.importModal.title")} className="inline-flex max-w-full rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-canvas p-0.5">
+            <div role="tablist" aria-label={t("skills.importModal.title")} className="pragent-segmented inline-flex max-w-full rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-canvas p-0.5">
               <button
                 type="button"
                 role="tab"

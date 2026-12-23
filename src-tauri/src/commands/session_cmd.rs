@@ -1023,6 +1023,89 @@ pub async fn session_delete(
     Ok(())
 }
 
+#[tauri::command]
+pub async fn session_clear(
+    state: State<'_, Arc<AppRuntimeState>>,
+    session_id: String,
+) -> AppResult<SessionLoadedState> {
+    let session_arc = state
+        .sessions
+        .get(&session_id)
+        .map(|entry| Arc::clone(entry.value()))
+        .ok_or_else(|| AppError::NotFound("Session is not loaded".to_string()))?;
+    if state.is_running(&session_id) {
+        return Err(AppError::Session(
+            "Cannot clear a running session. Stop the run first.".to_string(),
+        ));
+    }
+    if !state.try_begin_branch_switch(&session_id) {
+        return Err(AppError::Session(
+            "Another operation is changing this session".to_string(),
+        ));
+    }
+    let _operation = BranchSwitchGuard::new(&state, session_id.clone());
+    let mut mgr = session_arc.lock().await;
+    if state.is_running(&session_id) {
+        return Err(AppError::Session(
+            "Cannot clear a running session. Stop the run first.".to_string(),
+        ));
+    }
+    let _lease = mgr.try_acquire_run_lease()?;
+    mgr.refresh_from_disk()?;
+    let paths = PiPaths::resolve();
+    let settings = load_effective_settings_for_cwd(Path::new(&mgr.header.cwd))?;
+    let models_cfg = load_models_config(&paths.models_path()).unwrap_or_default();
+    let providers = build_resolved_providers(&models_cfg);
+    let prev = mgr.build_llm_context(&settings);
+    let resolved = resolve_session_model(&providers, &prev.active_provider, &prev.active_model_id);
+    let thinking_level = resolved
+        .as_ref()
+        .map(|model| model.clamp_thinking_level(prev.thinking_level))
+        .unwrap_or(prev.thinking_level);
+    let queue_to_remove = if mgr.persist && !mgr.file_path.as_os_str().is_empty() {
+        let canon = std::fs::canonicalize(&mgr.file_path).unwrap_or_else(|_| mgr.file_path.clone());
+        Some(crate::session::queue_path(&canon))
+    } else {
+        None
+    };
+    let keys = vec![session_id.clone()];
+    state.jobs.remove_sessions(&keys, || {
+        mgr.reset_to_fresh(&prev.active_provider, &prev.active_model_id, thinking_level)?;
+        if let Some(queue_path) = queue_to_remove.as_ref() {
+            if let Err(err) = std::fs::remove_file(queue_path) {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    tracing::warn!("Could not remove local input queue: {err}");
+                }
+            }
+        }
+        Ok(())
+    })?;
+    state.run_reports.remove(&session_id);
+    if let Err(err) = crate::tools::jobs::remove_receipts(&paths.job_receipts_dir(), &session_id) {
+        tracing::warn!("Could not remove local job receipts: {err}");
+    }
+    if let Err(err) = crate::tools::jobs::remove_journal(&paths.job_receipts_dir(), &session_id) {
+        tracing::warn!("Could not remove local job journal: {err}");
+    }
+    if let Err(err) =
+        crate::session::file_rewind::remove_session_records(&paths.file_rewind_dir(), &session_id)
+    {
+        tracing::warn!("Could not remove local file-undo records: {err}");
+    }
+    let root = paths.agent_dir;
+    let sid_cleanup = session_id.clone();
+    if let Err(err) = tokio::task::spawn_blocking(move || {
+        if let Err(err) = crate::context::store::Store::remove_session(&root, &sid_cleanup) {
+            tracing::warn!("Could not remove saved tool results: {err}");
+        }
+    })
+    .await
+    {
+        tracing::warn!("Result cleanup interrupted: {err}");
+    }
+    Ok(build_loaded_with_queue(&state, &mgr, &settings))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -144,6 +144,9 @@ export const PLUGIN_CAPABILITY_LABEL_KEYS = {
   "settings/get": "plugins.capability.settingsGet",
   "settings/set": "plugins.capability.settingsSet",
   "workspace/read-text": "plugins.capability.workspaceReadText",
+  "instructions/get-overview": "plugins.capability.instructionsOverview",
+  "instructions/save-global-file": "plugins.capability.instructionsSaveGlobalFile",
+  "instructions/delete-global-file": "plugins.capability.instructionsDeleteGlobalFile",
   "event/notify": "plugins.capability.eventNotify",
   "session.sendPrompt": "plugins.capability.sessionSendPrompt",
   "shell.setMainView": "plugins.capability.shellSetMainView",
@@ -198,51 +201,26 @@ export function pluginMinHostVersionLabel(
     : null;
 }
 
-export const BUILTIN_TIMELINE_PLUGIN_ID = "pragent.timeline";
 export const BUILTIN_PROGRESS_RULES_PLUGIN_ID = "pragent.progress-rules";
+export const BUILTIN_INSTRUCTIONS_PLUGIN_ID = "pragent.instructions";
 const BUILTIN_PLUGIN_STATE_KEY = "pragent-builtin-plugin-state";
 
-const TIMELINE_CAPABILITIES: PluginCapability[] = [
-  "session/info",
-  "session/messages",
-  "session/entries",
-  "session/plugin-log",
-  "session/plugin-append",
-  "session/enqueue",
-  "sessions/loaded",
-  "llm/complete",
-  "ui/publish",
-  "settings/get",
-  "settings/set",
-  "workspace/read-text",
-  "event/notify",
-  "session.sendPrompt",
-  "shell.setMainView",
-  "shell.toast",
-];
 const PROGRESS_RULES_CAPABILITIES: PluginCapability[] = [
   "settings/get",
   "settings/set",
   "event/notify",
 ];
 
+const INSTRUCTIONS_CAPABILITIES: PluginCapability[] = [
+  "session/info",
+  "settings/get",
+  "settings/set",
+  "instructions/get-overview",
+  "instructions/save-global-file",
+  "instructions/delete-global-file",
+];
+
 export const BUILTIN_PLUGINS: PluginInfo[] = [
-  {
-    apiVersion: 1,
-    id: BUILTIN_TIMELINE_PLUGIN_ID,
-    name: "Timeline",
-    version: "2.0.0",
-    description: "PRAgent's task trees, annotations, and progress reports SDK plugin.",
-    runtime: "service",
-    isBuiltin: true,
-    enabled: true,
-    permissions: TIMELINE_CAPABILITIES,
-    panels: [
-      { id: "timeline", title: "Timeline", actions: [], placement: "tool-tab", ui: "ui.html" },
-      { id: "dock", title: "Task dock", actions: [], placement: "chat-dock", ui: "ui.html" },
-      { id: "settings", title: "Timeline settings", actions: [], placement: "settings", ui: "ui.html" },
-    ],
-  },
   {
     apiVersion: 1,
     id: BUILTIN_PROGRESS_RULES_PLUGIN_ID,
@@ -256,6 +234,21 @@ export const BUILTIN_PLUGINS: PluginInfo[] = [
     agent: { requestContext: true, afterStep: true },
     panels: [
       { id: "settings", title: "Progress rules", actions: [], placement: "settings", ui: "ui.html" },
+    ],
+  },
+  {
+    apiVersion: 1,
+    id: BUILTIN_INSTRUCTIONS_PLUGIN_ID,
+    name: "Custom instructions",
+    version: "1.0.0",
+    description: "Codex-compatible AGENTS.md instruction chain as an SDK service plugin.",
+    runtime: "service",
+    isBuiltin: true,
+    enabled: false,
+    permissions: INSTRUCTIONS_CAPABILITIES,
+    agent: { requestContext: true },
+    panels: [
+      { id: "settings", title: "Custom instructions", actions: [], placement: "settings", ui: "ui.html" },
     ],
   },
 ];
@@ -281,8 +274,6 @@ export function parsePluginToolTabId(value: string): { pluginId: string; panelId
 export function isPluginToolTabId(value: string): value is PluginToolTabId {
   return parsePluginToolTabId(value) !== null;
 }
-
-export const TIMELINE_TOOL_TAB_ID = pluginToolTabId(BUILTIN_TIMELINE_PLUGIN_ID, "timeline");
 
 export interface PluginToolTabInfo {
   id: PluginToolTabId;
@@ -311,20 +302,18 @@ export function pluginToolTabIdForPanel(
 }
 
 export function pluginToolTabLabel(
-  plugin: PluginInfo,
+  _plugin: PluginInfo,
   panel: PluginPanelInfo,
-  translate: (key: "plugins.timelineTabTitle") => string
 ): string {
-  const key = builtinPluginKey(plugin);
-  return key === "timeline" && panel.id === "timeline" ? translate("plugins.timelineTabTitle") : panel.title;
+  return panel.title;
 }
 
-export type BuiltinPluginKey = "timeline" | "progressRules";
+export type BuiltinPluginKey = "progressRules" | "instructions";
 
 export function builtinPluginKey(plugin: PluginInfo): BuiltinPluginKey | null {
   if (!plugin.isBuiltin) return null;
-  if (plugin.id === BUILTIN_TIMELINE_PLUGIN_ID) return "timeline";
   if (plugin.id === BUILTIN_PROGRESS_RULES_PLUGIN_ID) return "progressRules";
+  if (plugin.id === BUILTIN_INSTRUCTIONS_PLUGIN_ID) return "instructions";
   return null;
 }
 

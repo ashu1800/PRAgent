@@ -320,8 +320,8 @@ mod tests {
     #[test]
     fn builtin_plugin_ui_scripts_are_allowlisted_by_hash() {
         for html in [
-            include_str!("../../../plugins/timeline/ui.html"),
             include_str!("../../../plugins/progress-rules/ui.html"),
+            include_str!("../../../plugins/instructions/ui.html"),
         ] {
             let start = html.find("<script>").expect("script start") + "<script>".len();
             let end = html.rfind("</script>").expect("script end");

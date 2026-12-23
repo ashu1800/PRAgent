@@ -203,7 +203,8 @@ test("普通会话直接执行命令，输入框和 Agent 设置不再提供权�
 
   await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
-  await settings.getByRole("button", { name: "Agent", exact: true }).click();
+  await settings.getByRole("button", { name: "智能体", exact: true }).click();
+  await settings.getByRole("button", { name: "高级运行时", exact: true }).click();
   await expect(settings.getByRole("combobox", { name: "压缩模型", exact: true })).toBeVisible();
   await expect(settings.getByText(/执行权限|完全权限|审批确认|只读模式/)).toHaveCount(0);
   expect(await savedSettings(page)).not.toHaveProperty("permissionMode");
@@ -557,10 +558,11 @@ test.describe("non-Windows platform", () => {
     await open(page, "scenario=session&computerUseModels");
     await page.keyboard.press("Control+Comma");
     const settings = page.getByRole("dialog", { name: "设置", exact: true });
-    await settings.getByRole("button", { name: "Agent", exact: true }).click();
+    await settings.getByRole("button", { name: "智能体", exact: true }).click();
     await expect(settings.getByRole("combobox", { name: "Computer Use 模式", exact: true })).toHaveCount(0);
     await expect(settings.getByRole("combobox", { name: "Computer Use 模型", exact: true })).toHaveCount(0);
     await expect(settings.getByText("Computer Use 模型", { exact: true })).toHaveCount(0);
+    await settings.getByRole("button", { name: "高级运行时", exact: true }).click();
     await expect(settings.getByRole("combobox", { name: "压缩模型", exact: true })).toBeVisible();
   });
 });
@@ -585,7 +587,7 @@ test("桌面制式跟随模型保存，更换模型 ID 不继承输入能力", a
   await open(page, "scenario=session&computerUseModels");
   await page.keyboard.press("Control+Comma");
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
-  await settings.getByRole("button", { name: "模型", exact: true }).click();
+  await settings.getByRole("button", { name: "模型管理", exact: true }).click();
   const editor = page.getByRole("dialog", { name: "编辑提供商 Mock", exact: true });
   const edit = async () => {
     await settings.getByRole("button", { name: "编辑", exact: true }).click();
@@ -613,7 +615,8 @@ test("Computer Use model classifies vision and text-only options, saves separate
   await open(page, "scenario=session&computerUseModels");
   await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
-  await settings.getByRole("button", { name: "Agent", exact: true }).click();
+  await settings.getByRole("button", { name: "智能体", exact: true }).click();
+  await settings.getByRole("button", { name: /^桌面自动化 \(Computer Use\)/ }).click();
 
   const model = settings.getByRole("combobox", { name: "Computer Use 模型", exact: true });
   await expect(model).toHaveAttribute("data-value", "");
@@ -664,7 +667,8 @@ test("Computer Use 仅标准偏好独立于模型，验证候选需要确认接�
   await open(page, "scenario=session&computerUseModels&computerUseCandidate");
   await page.keyboard.press("Control+Comma");
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
-  await settings.getByRole("button", { name: "Agent", exact: true }).click();
+  await settings.getByRole("button", { name: "智能体", exact: true }).click();
+  await settings.getByRole("button", { name: /^桌面自动化 \(Computer Use\)/ }).click();
   const mode = settings.getByRole("combobox", { name: "Computer Use 模式" });
   const model = settings.getByRole("combobox", { name: "Computer Use 模型" });
   const check = settings.getByRole("button", { name: "验证高速候选" });
@@ -703,7 +707,8 @@ test("取消进行中的合成图验证，不启动桌面任务", async ({ page 
   await open(page, "scenario=session&computerUseCandidate&computerUseSlowProbe");
   await page.keyboard.press("Control+Comma");
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
-  await settings.getByRole("button", { name: "Agent", exact: true }).click();
+  await settings.getByRole("button", { name: "智能体", exact: true }).click();
+  await settings.getByRole("button", { name: /^桌面自动化 \(Computer Use\)/ }).click();
   await settings.getByRole("button", { name: "验证高速候选" }).click();
   await page.getByRole("button", { name: "开始验证" }).click();
   await settings.getByRole("button", { name: "取消", exact: true }).click();
@@ -767,7 +772,8 @@ test("Computer Use 设置展示接收方与停止方式，偏好独立保存并�
   await open(page, "scenario=session&computerUseModels&computerUseSecretEndpoint");
   await page.keyboard.press("Control+Comma");
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
-  await settings.getByRole("button", { name: "Agent", exact: true }).click();
+  await settings.getByRole("button", { name: "智能体", exact: true }).click();
+  await settings.getByRole("button", { name: /^桌面自动化 \(Computer Use\)/ }).click();
 
   const recipientRow = settings.locator(".pragent-setting-row").filter({ hasText: "数据接收方" });
   await expect(recipientRow).toContainText("供应商：Mock（mock）");

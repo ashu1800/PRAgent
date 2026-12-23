@@ -59,7 +59,10 @@ const handlers: ServiceHandlers = {
       const config: PluginConfig = await host.config.get();
       const updated: PluginConfig = await host.config.update({ onlyRunning: true, limit: 2 });
       const reset: PluginConfig = await host.config.reset();
-      void config; void updated; void reset;
+      const overview = await host.instructions.overview({ cwd: "/repo", maxBytes: 32768, fallbackFilenames: ["CLAUDE.md"], codexGlobalEnabled: true });
+      const savedFile = await host.instructions.saveGlobalFile("pragent", "base", overview.globalSlots[0]?.content ?? "");
+      const deleted = await host.instructions.deleteGlobalFile("codex", "override");
+      void config; void updated; void reset; void savedFile.path; void deleted.ok;
     }
   },
   deactivate({ log }) { log("服务已停止"); },

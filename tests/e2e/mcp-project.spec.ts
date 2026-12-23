@@ -3,7 +3,10 @@ import { expect, test } from "@playwright/test";
 test("project MCP approval is independent and can be revoked", async ({ page }) => {
   await page.goto("/?scenario=session&mcp=1&projectMcp=1");
   const openSettings = () => page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
-  const openMcp = () => page.getByRole("button", { name: "MCP", exact: true }).click();
+  const openMcp = async () => {
+    await page.getByRole("button", { name: "扩展能力", exact: true }).click();
+    await page.getByRole("button", { name: "MCP", exact: true }).click();
+  };
   const project = page.getByRole("region", { name: "项目 MCP 配置" });
   const approvalButton = project.getByRole("button", { name: "批准此版本" });
   const approvalDialog = page.getByRole("alertdialog", { name: "批准这份项目 MCP 配置？" });

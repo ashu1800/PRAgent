@@ -5,7 +5,7 @@ async function openMockModel(page: Page) {
   await expect(page.locator("[data-composer-input]")).toBeVisible();
   await page.keyboard.press("Control+Comma");
   const settings = page.getByRole("dialog", { name: "设置" });
-  await settings.getByRole("button", { name: "模型", exact: true }).click();
+  await settings.getByRole("button", { name: "模型管理", exact: true }).click();
   await settings.getByRole("button", { name: "编辑", exact: true }).click();
   const editor = page.getByRole("dialog", { name: "编辑提供商 Mock", exact: true });
   await editor.getByRole("button", { name: "Mock Sonnet", exact: true }).click();

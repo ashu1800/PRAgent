@@ -631,7 +631,7 @@ test("新增模型按 ID 匹配图片与推理档位，手动选择只锁定对�
   await page.goto("/?scenario=session");
   await page.getByRole("button", { name: /软件设置|App Settings/i }).first().click();
   const settings = page.getByRole("dialog", { name: "设置" });
-  await settings.getByRole("button", { name: "模型", exact: true }).click();
+  await settings.getByRole("button", { name: "模型管理", exact: true }).click();
   await settings.getByRole("button", { name: "编辑", exact: true }).first().click();
   const editor = page.getByRole("dialog", { name: "编辑提供商 Mock", exact: true });
   await editor.getByRole("button", { name: "添加模型", exact: true }).click();
@@ -694,6 +694,7 @@ test("multi-step MCP tool calls merge live streaming step into one single row an
       maxAnalyzingButtonsWhileThinking: number;
       maxSeparateExecButtonsWhileThinking: number;
       sawThinkingIconDuringThinking: boolean;
+      sawThinkingIconBackground: boolean;
     }>((resolve) => {
       const prevTurn = Array.from(document.querySelectorAll<HTMLElement>(".prose-dsh p")).at(-1) ?? null;
       const content = document.querySelector<HTMLElement>('[data-bottom-spacer="true"]')?.previousElementSibling as HTMLElement | null;
@@ -704,6 +705,7 @@ test("multi-step MCP tool calls merge live streaming step into one single row an
       let maxAnalyzingButtonsWhileThinking = 0;
       let maxSeparateExecButtonsWhileThinking = 0;
       let sawThinkingIconDuringThinking = false;
+      let sawThinkingIconBackground = false;
       const start = performance.now();
       const tick = () => {
         const thinkingEl = document.querySelector(".dsh-thinking-scroll");
@@ -721,6 +723,13 @@ test("multi-step MCP tool calls merge live streaming step into one single row an
             )
           ) {
             sawThinkingIconDuringThinking = true;
+            const activeIcon = analyzingBtns
+              .map((btn) => btn.querySelector('[data-process-icon="thinking"][data-process-icon-active="true"]'))
+              .find(Boolean);
+            const iconParts = activeIcon ? [activeIcon, ...activeIcon.querySelectorAll("*")] : [];
+            if (iconParts.some((el) => getComputedStyle(el).backgroundColor !== "rgba(0, 0, 0, 0)")) {
+              sawThinkingIconBackground = true;
+            }
           }
           maxSeparateExecButtonsWhileThinking = Math.max(
             maxSeparateExecButtonsWhileThinking,
@@ -748,6 +757,7 @@ test("multi-step MCP tool calls merge live streaming step into one single row an
             maxAnalyzingButtonsWhileThinking,
             maxSeparateExecButtonsWhileThinking,
             sawThinkingIconDuringThinking,
+            sawThinkingIconBackground,
           });
           return;
         }
@@ -782,6 +792,7 @@ test("multi-step MCP tool calls merge live streaming step into one single row an
   expect(drift.maxAnalyzingButtonsWhileThinking).toBe(1);
   expect(drift.maxSeparateExecButtonsWhileThinking).toBe(0);
   expect(drift.sawThinkingIconDuringThinking).toBe(true);
+  expect(drift.sawThinkingIconBackground).toBe(false);
   expect(drift.maxLayoutDrift, JSON.stringify(drift)).toBeLessThanOrEqual(4);
   expect(drift.maxTransformSpike, JSON.stringify(drift)).toBeLessThanOrEqual(4);
 

@@ -584,10 +584,9 @@ const TableScrollFrame: React.FC<{ children: React.ReactNode }> = memo(({ childr
           onClick={handleCopyTsv}
           title={copied ? t("table.copied") : t("table.copyTsv")}
           aria-label={copied ? t("table.copied") : t("table.copyTsv")}
-          className="pragent-table-copy-btn inline-flex cursor-pointer items-center justify-center gap-1 border text-[11.5px] font-medium leading-4"
+          className="pragent-table-copy-btn inline-flex cursor-pointer items-center justify-center border"
         >
           {copied ? <Check className="size-3.5 text-success" /> : <Copy className="size-3.5" />}
-          <span>{copied ? t("table.copied") : t("table.copyTsv")}</span>
         </button>
         <table ref={tableRef} className="pragent-md-table">{children}</table>
       </div>
@@ -756,10 +755,11 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = memo(({ lang, code }
           <button
             type="button"
             onClick={handleCopy}
+            title={copied ? t("code.copied") : t("code.copy")}
+            aria-label={copied ? t("code.copied") : t("code.copy")}
             className="pragent-code-copy transition-colors"
           >
             {copied ? <Check className="w-3 h-3 text-success" /> : <Copy className="w-3 h-3" />}
-            <span>{copied ? t("code.copied") : t("code.copy")}</span>
           </button>
         </div>
       </div>

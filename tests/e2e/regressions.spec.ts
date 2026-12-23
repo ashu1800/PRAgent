@@ -1,4 +1,4 @@
-import { openMainView, setTimelineDockHeight } from "./main-view-helpers";
+import { openMainView } from "./main-view-helpers";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { pickOption } from "./select-helpers";
 
@@ -1666,13 +1666,22 @@ test("sidebar row menus are exclusive and restore keyboard focus through the IDE
   const workspace = page.locator("[data-workspace-group]").filter({ has: page.locator("[data-session-row][data-active]") });
   const actions = workspace.getByRole("button", { name: "更多工作区操作" });
   await more.press("ArrowDown");
-  const menu = page.getByRole("menu", { name: "更多会话操作" });
+  const sessionMenu = page.getByRole("menu", { name: "更多会话操作" });
+  await expect(sessionMenu.getByRole("menuitem").first()).toBeFocused();
+  await expect(sessionMenu.getByRole("menuitem")).toHaveCount(2);
+  await expect(sessionMenu.getByRole("menuitem", { name: "打开应用", exact: true })).toHaveCount(0);
+  await expect(sessionMenu.getByRole("menuitem", { name: "应用中打开", exact: true })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(more).toBeFocused();
+
+  await actions.press("ArrowDown");
+  const menu = page.getByRole("menu", { name: "更多工作区操作" });
   await expect(menu.getByRole("menuitem").first()).toBeFocused();
-  await page.keyboard.press("End");
-  const openIn = menu.getByRole("menuitem", { name: "在应用中打开" });
+  await page.keyboard.press("ArrowDown");
+  const openIn = menu.getByRole("menuitem", { name: "应用中打开" });
   await expect(openIn).toBeFocused();
   await page.keyboard.press("ArrowRight");
-  const submenu = page.getByRole("menu", { name: "在应用中打开" });
+  const submenu = page.getByRole("menu", { name: "应用中打开" });
   await expect(submenu.getByRole("menuitem").first()).toBeFocused();
   await page.keyboard.press("ArrowUp");
   await expect(submenu.getByRole("menuitem").last()).toBeFocused();
@@ -1680,14 +1689,19 @@ test("sidebar row menus are exclusive and restore keyboard focus through the IDE
   await expect(submenu).toBeHidden();
   await expect(openIn).toBeFocused();
   await page.keyboard.press("Escape");
-  await expect(more).toBeFocused();
-  await more.press("Enter");
-  await openIn.hover();
-  await expect(submenu).toBeVisible();
+  await expect(actions).toBeFocused();
+  await more.press("ArrowDown");
+  await expect(sessionMenu).toBeVisible();
   await actions.click();
   await expect(page.getByRole("menu")).toHaveCount(1);
   await expect(page.getByRole("menu", { name: "更多工作区操作" })).toBeVisible();
+  await openIn.hover();
+  await expect(submenu).toBeVisible();
   await page.keyboard.press("Escape");
+  await expect(submenu).toBeHidden();
+  await expect(openIn).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
   await expect(actions).toBeFocused();
 });
 
@@ -1697,15 +1711,14 @@ test("sidebar drawer keeps the IDE submenu separate and inside the viewport", as
     await page.setViewportSize({ width, height });
     await open(page, "scenario=session");
     await page.getByRole("button", { name: "展开侧边栏" }).click();
-    const row = page.locator("aside:visible [data-session-row][data-active]");
-    await row.hover();
-    const more = row.getByRole("button", { name: "更多会话操作" });
-    await more.press("ArrowDown");
-    const menu = page.getByRole("menu", { name: "更多会话操作" });
+    const workspace = page.locator("aside:visible [data-workspace-group]").filter({ has: page.locator("[data-session-row][data-active]") });
+    const actions = workspace.getByRole("button", { name: "更多工作区操作" });
+    await actions.press("ArrowDown");
+    const menu = page.getByRole("menu", { name: "更多工作区操作" });
     await menu.getByRole("menuitem").first().press("End");
-    const openIn = menu.getByRole("menuitem", { name: "在应用中打开" });
+    const openIn = menu.getByRole("menuitem", { name: "应用中打开" });
     await openIn.press("ArrowRight");
-    const submenu = page.getByRole("menu", { name: "在应用中打开" });
+    const submenu = page.getByRole("menu", { name: "应用中打开" });
     await expect(submenu.getByRole("menuitem").first()).toBeFocused();
     await submenu.evaluate(async (el) => {
       await Promise.all(el.getAnimations().map((animation) => animation.finished));
@@ -1721,7 +1734,7 @@ test("sidebar drawer keeps the IDE submenu separate and inside the viewport", as
     await page.keyboard.press("Escape");
     await expect(openIn).toBeFocused();
     await page.keyboard.press("Escape");
-    await expect(more).toBeFocused();
+    await expect(actions).toBeFocused();
   }
 });
 
@@ -1755,9 +1768,9 @@ test("session archive confirmation keeps its primary action near the trigger", a
   )).toBeLessThan(72);
   const dialogBox = (await dialog.boundingBox())!;
   expect(dialogBox.x).toBeGreaterThanOrEqual(archiveBox!.x + archiveBox!.width);
-  expect(dialogBox.width).toBeLessThanOrEqual(240);
-  expect(dialogBox.height).toBeLessThanOrEqual(112);
-  await expect(dialog.getByText("可在「归档会话」中恢复。")).toBeVisible();
+  expect(dialogBox.width).toBeLessThanOrEqual(176);
+  expect(dialogBox.height).toBeLessThanOrEqual(64);
+  await expect(dialog).toHaveText(/^归档\s*取消$/);
   await dialog.getByRole("button", { name: "取消", exact: true }).click();
   await expect(row).toBeVisible();
   await expect(archive).toBeFocused();
@@ -2050,10 +2063,11 @@ for (const command of ["session_load", "session_switch_branch"]) {
     }
     await response.waitForCapture();
 
-    await page.getByRole("button", { name: "会话菜单", exact: true }).click();
-    await page.getByRole("menuitem", { name: "删除会话" }).click();
-    const dialog = page.getByRole("alertdialog", { name: "删除会话" });
-    await dialog.getByRole("button", { name: "确定", exact: true }).click();
+    await page.evaluate(async () => {
+      const { useSessionStore } = await import("/src/stores/useSessionStore.ts");
+      const current = useSessionStore.getState().current;
+      if (current) await useSessionStore.getState().deleteSession(current.sessionPath);
+    });
     await expect(turn).toHaveCount(0);
     await response.release();
     await expect(turn).toHaveCount(0);
@@ -2349,19 +2363,19 @@ test("Ctrl+/ opens shortcut cheatsheet and links to hotkey settings", async ({ p
   await expect(page.getByRole("dialog", { name: /设置|Settings/i })).toBeHidden();
 });
 
-test("font preferences toggle local Anthropic stack and custom fonts live", async ({ page }) => {
+test("font preferences use bundled variable fonts and apply custom fonts live", async ({ page }) => {
   await open(page, "scenario=session&theme=dark");
   const root = page.locator("html");
   const prose = page.locator(".prose-dsh").first();
   await expect(root).toHaveAttribute("data-palette", "aurora");
   await expect(root).toHaveAttribute("data-prose-font", "auto");
-  await expect(prose).toHaveCSS("font-family", /Anthropic Sans Web Text/);
+  await expect(prose).toHaveCSS("font-family", /Claude Style Inter/);
 
-  // 极光默认使用无衬线；切换到暖陶后，再验证衬线字体随本机字体偏好实时变化。
+  // 极光默认使用无衬线；切换到暖陶后，验证衬线变量字体生效且不再暴露本机字体开关。
   await page.keyboard.press("Control+Comma");
   const settings = page.getByRole("dialog", { name: /设置|Settings/i });
   await expect(settings).toBeVisible();
-  await settings.getByRole("button", { name: /Claude 暖陶|Claude Editorial/ }).click();
+  await settings.getByRole("button", { name: /暖陶纸韵|Claude Editorial/ }).click();
   await expect(root).toHaveAttribute("data-palette", "claude");
   const initialFonts = await page.evaluate(() => {
     const rootStyle = getComputedStyle(document.documentElement);
@@ -2372,26 +2386,13 @@ test("font preferences toggle local Anthropic stack and custom fonts live", asyn
       proseFamily: proseEl ? getComputedStyle(proseEl).fontFamily : "",
     };
   });
-  expect(initialFonts.sans).toContain("Anthropic Sans Web Text");
-  expect(initialFonts.serif).toContain("Anthropic Serif Web Text");
-  expect(initialFonts.proseFamily).toContain("Anthropic Serif Web Text");
+  expect(initialFonts.sans).toContain("Claude Style Inter");
+  expect(initialFonts.serif).toContain("Claude Style Noto Serif");
+  expect(initialFonts.proseFamily).toContain("Claude Style Noto Serif");
 
   await settings.getByRole("button", { name: /外观预设与交互|Presets & Interaction/i }).click();
-  await expect(settings.locator(".prose-dsh")).toHaveCSS("font-family", /Anthropic Serif Web Text/);
-  await settings.getByText(/优先使用本机已安装的 Anthropic 字体|Prefer locally installed Anthropic fonts/i).click();
-  await expect(settings.locator(".prose-dsh")).toHaveCSS("font-family", /Noto Serif SC/);
-  const toggledFonts = await page.evaluate(() => {
-    const rootStyle = getComputedStyle(document.documentElement);
-    const proseEl = document.querySelector(".prose-dsh");
-    return {
-      sans: rootStyle.getPropertyValue("--ui-font-sans"),
-      proseFamily: proseEl ? getComputedStyle(proseEl).fontFamily : "",
-    };
-  });
-  expect(toggledFonts.sans).not.toContain("Anthropic Sans Web Text");
-  expect(toggledFonts.sans).toContain("Noto Sans SC");
-  expect(toggledFonts.proseFamily).not.toContain("Anthropic Serif Web Text");
-  expect(toggledFonts.proseFamily).toContain("Noto Serif SC");
+  await expect(settings.locator(".prose-dsh")).toHaveCSS("font-family", /Claude Style Noto Serif/);
+  await expect(settings.getByText(/优先使用本机已安装的 Anthropic 字体|Prefer locally installed Anthropic fonts/i)).toHaveCount(0);
 
   await settings.getByPlaceholder(/JetBrains Mono/i).fill("Fira Code");
   const customMono = await page.evaluate(() =>
@@ -2461,7 +2462,7 @@ test("narrow settings keep navigation, presets and switches usable across font s
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
   const nav = settings.getByRole("navigation");
   const body = settings.locator(".pragent-settings-scroll");
-  await expect(nav.getByRole("button", { name: "通用" })).toBeInViewport();
+  await expect(nav.getByRole("button", { name: "通用设置" })).toBeInViewport();
   await expect(settings.locator(".pragent-settings-preset")).toHaveCount(6);
   const size = settings.getByRole("slider", { name: "基础字号" });
   for (const [key, value] of [["Home", "12"], ["End", "17"]] as const) {
@@ -2510,7 +2511,7 @@ test("settings release shortcut recording on blur and restore search focus after
   const original = await record.innerText();
   await record.click();
   await expect(record).toHaveAttribute("aria-pressed", "true");
-  await nav.getByRole("button", { name: "通用" }).click();
+  await nav.getByRole("button", { name: "通用设置" }).click();
   const search = settings.getByPlaceholder(/搜索设置/);
   await search.pressSequentially("mcp");
   await expect(search).toHaveValue("mcp");
@@ -2532,14 +2533,12 @@ test("settings pages render a single page-level heading", async ({ page }) => {
   await expect(settings).toBeVisible();
 
   for (const [nav, title] of [
-    ["通用", "通用"],
-    ["Agent", "Agent"],
-    ["模型", "模型"],
-    ["用量", "用量统计"],
-    ["指令", "自定义指令"],
-    ["Skills", "Skills 管理"],
-    ["MCP", "MCP 服务器"],
-    ["插件", "插件"],
+    ["通用设置", "通用设置"],
+    ["智能体", "智能体"],
+    ["模型管理", "模型"],
+    ["用量统计", "用量统计"],
+    ["扩展能力", "Skills 管理"],
+    ["插件管理", "插件"],
     ["快捷键", "快捷键"],
     ["归档会话", "归档会话"],
   ] as const) {
@@ -2547,12 +2546,8 @@ test("settings pages render a single page-level heading", async ({ page }) => {
     const heading = settings.getByRole("heading", { level: 1 });
     await expect(heading).toHaveCount(1);
     await expect(heading).toHaveText(title);
-    if (nav === "指令") {
-      // 文件名属于编辑区的选择按钮，不是页标题的一部分。
-      await expect(settings.getByRole("button", { name: /^AGENTS\.md\b/ })).toHaveAttribute("aria-pressed", "true");
-      await expect(settings.getByRole("button", { name: /^AGENTS\.override\.md\b/ })).toHaveAttribute("aria-pressed", "false");
-    }
   }
+  await expect(settings.getByRole("button", { name: "指令", exact: true })).toHaveCount(0);
 });
 
 test("settings keep palette presets visible while secondary options are folded", async ({ page }) => {
@@ -2562,7 +2557,7 @@ test("settings keep palette presets visible while secondary options are folded",
   await expect(settings).toBeVisible();
 
   const presets = settings.getByRole("button", { name: /外观预设与交互|Presets & Interaction/i });
-  const deepSeek = settings.getByRole("button", { name: /DeepSeek 澄蓝|DeepSeek Blue/i });
+  const deepSeek = settings.getByRole("button", { name: /澄蓝网格|DeepSeek Blue/i });
   await expect(presets).toHaveAttribute("aria-expanded", "false");
   await expect(settings.getByRole("heading", { name: /色彩主题预设|Color & Typography Preset/i })).toBeVisible();
   await expect(deepSeek).toBeVisible();
@@ -2589,7 +2584,7 @@ test("reasoning levels hide redundant API values and save explicit mappings", as
   await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
   const editor = page.getByRole("dialog", { name: "编辑提供商 Mock", exact: true });
-  await settings.getByRole("button", { name: "模型", exact: true }).click();
+  await settings.getByRole("button", { name: "模型管理", exact: true }).click();
   const openModel = async () => {
     await settings.getByRole("button", { name: "编辑", exact: true }).click();
     await editor.getByRole("button", { name: "Mock Sonnet", exact: true }).click();
@@ -2736,15 +2731,16 @@ test("in-app prompt and confirm dialogs replace native window.prompt/confirm", a
   await expect(renamed).toBeVisible();
   await expect(renamed).toHaveText("自定义名称会话");
 
-  const menuButton = titlebar.getByRole("button", { name: "会话菜单", exact: true });
-  await menuButton.click();
-  await titlebar.getByRole("menuitem", { name: /删除会话|Delete/i }).click();
-  const confirmDialog = page.getByRole("alertdialog", { name: /删除会话|Delete session/i });
+  const workspace = page.locator("aside").first().getByRole("button", { name: "pragent-sample", exact: true });
+  const workspaceMore = workspace.locator("xpath=..").getByRole("button", { name: "更多工作区操作" });
+  await workspaceMore.click();
+  await page.getByRole("menuitem", { name: /删除工作区|Delete workspace/i }).click();
+  const confirmDialog = page.getByRole("alertdialog", { name: /删除工作区|Delete workspace/i });
   await expect(confirmDialog).toBeVisible();
-  await expect(confirmDialog.getByRole("button", { name: "取消" })).toBeFocused();
+  await expect(confirmDialog.getByRole("button", { name: /取消|Cancel/ })).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(confirmDialog).toBeHidden();
-  await expect(menuButton).toBeFocused();
+  await expect(workspaceMore).toBeFocused();
   await page.keyboard.press("Control+k");
   await expect(page.getByRole("dialog", { name: "命令面板" })).toBeVisible();
   expect(nativeDialogFired).toBe(false);
@@ -2942,7 +2938,7 @@ test("Skills 列表可检索长描述和路径，编辑后回到原条目", asyn
   }, description);
   await page.keyboard.press("Control+Comma");
   const dialog = page.getByRole("dialog", { name: "设置", exact: true });
-  await dialog.getByRole("button", { name: "Skills", exact: true }).click();
+  await dialog.getByRole("button", { name: "扩展能力", exact: true }).click();
   const search = dialog.getByRole("searchbox");
   const item = dialog.getByRole("listitem", { name: /regional-format/ });
   const details = item.getByRole("button", { name: /\/skill:regional-format/ });
@@ -2990,7 +2986,7 @@ test("Settings Skills management toggles, creates, imports from other agents, an
 
   await page.getByRole("button", { name: /设置|Settings/i }).first().click();
   const dialog = page.getByRole("dialog");
-  await dialog.getByRole("button", { name: /Skills/i }).click();
+  await dialog.getByRole("button", { name: "扩展能力", exact: true }).click();
 
   await expect(dialog.getByText("/skill:code-review")).toBeVisible();
   await expect(dialog.getByText("/skill:format-helper")).toBeVisible();
@@ -3031,7 +3027,7 @@ test("Settings Agent shell selector prioritizes PowerShell 7 and supports preset
   await open(page, "scenario=session&theme=dark");
   await page.getByRole("button", { name: /设置|Settings/i }).first().click();
   const dialog = page.getByRole("dialog");
-  await dialog.getByRole("button", { name: "Agent", exact: true }).click();
+  await dialog.getByRole("button", { name: "智能体", exact: true }).click();
 
   const shellSelect = dialog.getByRole("combobox", { name: /命令执行工具|Command Execution Shell/i });
   await expect(shellSelect).toBeVisible();
@@ -3066,15 +3062,7 @@ test("Right-click context menu is disabled by default and toggleable in Settings
   await page.getByRole("button", { name: /设置|Settings/i }).first().click();
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("button", { name: /通用|General/i }).click();
-  const toggle = dialog.getByRole("switch", { name: /启用鼠标右键菜单|Enable Right-Click Context Menu/i });
-  await expect(toggle).not.toBeChecked();
-
-  await toggle.click();
-  await expect(toggle).toBeChecked();
-  expect(await dispatchContextMenu()).toBe(false);
-
-  await toggle.click();
-  await expect(toggle).not.toBeChecked();
+  await expect(dialog.getByRole("switch", { name: /启用鼠标右键菜单|Enable Right-Click Context Menu/i })).toHaveCount(0);
   expect(await dispatchContextMenu()).toBe(true);
 });
 
@@ -3083,7 +3071,7 @@ test("Settings usage dashboard renders activity, models, and token breakdown", a
 
   await page.getByRole("button", { name: /软件设置|App Settings/i }).first().click();
   const dialog = page.getByRole("dialog");
-  await dialog.getByRole("button", { name: /^用量$|^Usage$/i }).click();
+  await dialog.getByRole("button", { name: /^用量统计$|^Usage$/i }).click();
   await expect(dialog).toBeVisible();
   await expect(dialog.getByText(/活跃热力图|Activity Heatmap/i)).toHaveCount(0);
   await expect(dialog.getByText(/^(模型分布|Model Distribution)$/i)).toBeVisible();
@@ -3115,7 +3103,7 @@ test("Settings Agent tab configures multi-engine Web Search and runs connectivit
 
   await page.getByRole("button", { name: /设置|Settings/i }).first().click();
   const dialog = page.getByRole("dialog");
-  await dialog.getByRole("button", { name: "Agent", exact: true }).click();
+  await dialog.getByRole("button", { name: "智能体", exact: true }).click();
 
   const searchSwitch = dialog.getByRole("switch", { name: /联网搜索|Web Search & Fetch/i });
   const expand = dialog.getByRole("button", { name: /展开联网搜索设置|Expand web search settings/i });
@@ -3168,9 +3156,9 @@ test("Settings Agent tab configures the auto-background threshold", async ({ pag
 
   await page.getByRole("button", { name: /设置|Settings/i }).first().click();
   const dialog = page.getByRole("dialog");
-  await dialog.getByRole("button", { name: "Agent", exact: true }).click();
+  await dialog.getByRole("button", { name: "智能体", exact: true }).click();
 
-  const autoBgSelect = dialog.getByRole("combobox", { name: /短前台命令自动转后台阈值|Auto-background long foreground commands/i });
+  const autoBgSelect = dialog.getByRole("combobox", { name: /命令转后台等待时间|Auto-background long foreground commands/i });
   await expect(autoBgSelect).toBeVisible();
   await expect(autoBgSelect).toHaveAttribute("data-value", "60");
   await pickOption(page, autoBgSelect, "5");
@@ -3181,7 +3169,8 @@ test("Agent settings use a percentage auto-compaction threshold without a toggle
   await open(page, "scenario=session&theme=dark");
   await page.keyboard.press("Control+Comma");
   const settings = page.getByRole("dialog", { name: /设置|Settings/i });
-  await settings.getByRole("button", { name: "Agent", exact: true }).click();
+  await settings.getByRole("button", { name: "智能体", exact: true }).click();
+  await settings.getByRole("button", { name: /高级运行时|Advanced Runtime/i }).click();
 
   await expect(settings.getByText(/自动上下文压缩|Auto-Compaction/i)).toHaveCount(0);
 
@@ -3189,10 +3178,10 @@ test("Agent settings use a percentage auto-compaction threshold without a toggle
   await expect(threshold).toHaveValue("90");
   await expect(
     settings.getByLabel(/保留最近对话 Token 数|Keep recent conversation tokens/i)
-  ).toHaveValue("20000");
+  ).toHaveCount(0);
   await expect(
     settings.getByLabel(/目标模式最大续跑轮数|Max goal continuation rounds/i)
-  ).toHaveValue("256");
+  ).toHaveCount(0);
   await expect(settings.getByText(/reserveTokens|keepRecentTokens|defaultMaxGoalRounds/)).toHaveCount(0);
 
   await threshold.fill("75");
@@ -3281,7 +3270,7 @@ test("reasoning slider keeps xhigh and max as distinct selectable stops when bot
   await open(page, "scenario=session&theme=light");
   await page.keyboard.press("Control+Comma");
   const settings = page.getByRole("dialog", { name: "设置" });
-  await settings.getByRole("button", { name: "模型", exact: true }).click();
+  await settings.getByRole("button", { name: "模型管理", exact: true }).click();
   await settings.getByRole("button", { name: "编辑", exact: true }).click();
   const editor = page.getByRole("dialog", { name: "编辑提供商 Mock", exact: true });
   await editor.getByRole("button", { name: "Mock Sonnet", exact: true }).click();
@@ -3771,31 +3760,11 @@ test("stalled model shows the wait hint only after a long silence and clears on 
   await expect(hint).toHaveCount(0, { timeout: 15_000 });
 });
 
-test("restores the timeline dock card above the goal card while the tasks view keeps the timeline panel", async ({ page }) => {
-  await open(page, "scenario=session&theme=dark&dock=both");
-  const tray = page.locator('[data-composer-context-tray="true"]');
-  await expect(tray).toBeHidden();
-  await setTimelineDockHeight(page, 40);
-  await expect(tray).toBeVisible();
-  await expect(page.locator('[data-goal-bar="true"]')).toBeVisible();
-  const order = await page.evaluate(() => {
-    const trayEl = document.querySelector<HTMLElement>('[data-composer-context-tray="true"]');
-    const goalEl = document.querySelector<HTMLElement>('[data-goal-bar="true"]');
-    if (!trayEl || !goalEl) return null;
-    return {
-      trayBottom: Math.round(trayEl.getBoundingClientRect().bottom),
-      goalTop: Math.round(goalEl.getBoundingClientRect().top),
-    };
-  });
-  expect(order).not.toBeNull();
-  expect(order!.trayBottom).toBeLessThanOrEqual(order!.goalTop);
-
-  await openMainView(page, "任务");
-  await expect(page.getByRole("region", { name: "Timeline", exact: true })).toBeVisible();
-});
 
 test("frameless titlebar drags from empty space while controls and popovers stay out", async ({ page }) => {
   await open(page, "scenario=session&theme=dark");
+  // 收起侧栏后用标题栏的最近会话菜单验证内嵌浮层的拖动边界。
+  await page.getByRole("button", { name: /^收起侧边栏/ }).click();
 
   // Mirrors tauri's window/scripts/drag.js isDragRegion() so this fails if the titlebar
   // stops being a deep drag region or an inline popup forgets to opt out of dragging.
@@ -3859,10 +3828,8 @@ test("frameless titlebar drags from empty space while controls and popovers stay
   await expect(appMenu).toHaveAttribute("data-tauri-drag-region", "false");
 
   await expect(appMenu).toHaveCSS("app-region", "no-drag");
-  await appMenu.getByRole("menuitem", { name: /重命名|Rename/ }).click();
-  const rename = titlebar.getByRole("textbox");
-  await expect(rename).toHaveCSS("app-region", "no-drag");
-  await rename.press("Escape");
+  await page.keyboard.press("Escape");
+  await expect(titleMenuButton).toBeFocused();
 
   await page.keyboard.press("Control+k");
   await expect(page.locator('[aria-modal="true"]')).toBeVisible();
@@ -3876,7 +3843,7 @@ test("titlebar dragging stays disabled until the last nested dialog closes", asy
   const titlebar = page.locator("[data-titlebar-chrome]");
   await page.keyboard.press("Control+Comma");
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
-  await settings.getByRole("button", { name: "模型", exact: true }).click();
+  await settings.getByRole("button", { name: "模型管理", exact: true }).click();
   await settings.getByRole("button", { name: "编辑", exact: true }).click();
   const editor = page.getByRole("dialog", { name: "编辑提供商 Mock", exact: true });
   await expect(editor).toBeVisible();
@@ -3899,7 +3866,7 @@ test("progress rules opens as a built-in plugin page from its plugin card", asyn
   await expect(
     settings.getByRole("navigation").getByRole("button", { name: /过程纪律|Progress rules/, exact: true })
   ).toHaveCount(0);
-  await settings.getByRole("button", { name: "插件", exact: true }).click();
+  await settings.getByRole("button", { name: "插件管理", exact: true }).click();
   await expect(settings.getByRole("heading", { name: "过程纪律", exact: true })).toBeVisible();
   await settings.getByRole("button", { name: "打开插件页面 过程纪律", exact: true }).click();
   await expect(settings.getByRole("heading", { name: "过程纪律", exact: true })).toBeVisible();
@@ -4045,30 +4012,52 @@ test("streaming thinking block keeps clearance above StickyRunningStatus and com
   await expect.poll(async () => (await probe(page)).activeRuns, { timeout: 60_000 }).toBe(0);
 });
 
-test("open in app shows a hover submenu of installed IDEs and launches the selected IDE", async ({ page }) => {
+test("workspace open-in-app submenu lists the file manager first, then installed IDEs, and launches the selected IDE", async ({ page }) => {
   await open(page, "scenario=session&theme=dark");
   const sidebar = page.locator("aside").first();
-  const row = sidebar.locator("[data-session-row]").filter({ hasText: "长会话压力测试" }).first();
-  await expect(row).toBeVisible();
-  await row.hover();
-  await row.getByRole("button", { name: "更多会话操作", exact: true }).click();
+  const workspace = sidebar.locator("[data-workspace-group]").filter({ has: page.locator("[data-session-row][data-active]") });
+  await workspace.getByRole("button", { name: "更多工作区操作", exact: true }).click();
   const callsBefore = (await probe(page)).calls.length;
 
-  const openInApp = page.getByRole("menuitem", { name: "在应用中打开", exact: true });
+  await expect(page.getByRole("menuitem", { name: "工作重命名", exact: true })).toBeVisible();
+  const openInApp = page.getByRole("menuitem", { name: "应用中打开", exact: true });
   await expect(openInApp).toBeVisible();
   await openInApp.hover();
 
-  const submenu = page.getByRole("menu", { name: "在应用中打开", exact: true });
+  const submenu = page.getByRole("menu", { name: "应用中打开", exact: true });
   await expect(submenu).toBeVisible();
-  await expect(submenu.getByRole("menuitem", { name: "VS Code", exact: true })).toBeVisible();
-  await expect(submenu.getByRole("menuitem", { name: "IntelliJ IDEA", exact: true })).toBeVisible();
-  await expect(submenu.getByRole("menuitem", { name: "PyCharm", exact: true })).toBeVisible();
+  await expect(submenu.getByRole("menuitem")).toHaveCount(3);
+  const fileManagerLabel = process.platform === "win32" ? "资源管理器" : process.platform === "darwin" ? "访达" : "文件管理器";
+  const fileManager = submenu.getByRole("menuitem").first();
+  await expect(fileManager).toHaveAccessibleName(fileManagerLabel);
+  await expect(fileManager.locator('svg[data-app-icon="file-manager"]')).toBeVisible();
+  for (const name of ["VS Code", "Visual Studio"]) {
+    const item = submenu.getByRole("menuitem", { name, exact: true });
+    await expect(item).toBeVisible();
+    await expect(item.locator("[data-app-icon]")).toBeVisible();
+  }
+  await expect(submenu.getByRole("menuitem", { name: "VS Code", exact: true }).locator('[data-app-icon="vscode"]')).toBeVisible();
+  await expect(submenu.getByRole("menuitem", { name: "Visual Studio", exact: true }).locator('[data-app-icon="visual-studio"]')).toBeVisible();
 
-  await submenu.getByRole("menuitem", { name: "PyCharm", exact: true }).click();
+  await fileManager.click();
+  await expect.poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.calls.includes("workspace_open_dir") ?? false)).toBe(true);
+  const explorerCalls = (await probe(page)).calls.slice(callsBefore);
+  expect(explorerCalls).toContain("workspace_open_dir");
+  expect(explorerCalls).not.toContain("workspace_open_in_ide");
+  await expect(page.locator('[role="menu"]:visible')).toHaveCount(0);
+
+  const ideCallsBefore = (await probe(page)).calls.length;
+  await workspace.getByRole("button", { name: "更多工作区操作", exact: true }).click();
+  const openInAgain = page.getByRole("menuitem", { name: "应用中打开", exact: true });
+  await expect(openInAgain).toBeVisible();
+  await openInAgain.hover();
+  const ideSubmenu = page.getByRole("menu", { name: "应用中打开", exact: true });
+  await expect(ideSubmenu).toBeVisible();
+  await ideSubmenu.getByRole("menuitem", { name: "Visual Studio", exact: true }).click();
   await expect
     .poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.openedInIde ?? null))
-    .toMatchObject({ ideId: "pycharm" });
-  const callsAfter = (await probe(page)).calls.slice(callsBefore);
+    .toMatchObject({ ideId: "visual-studio" });
+  const callsAfter = (await probe(page)).calls.slice(ideCallsBefore);
   expect(callsAfter).toContain("workspace_open_in_ide");
   expect(callsAfter).not.toContain("workspace_open_dir");
   await expect(page.locator('[role="menu"]:visible')).toHaveCount(0);

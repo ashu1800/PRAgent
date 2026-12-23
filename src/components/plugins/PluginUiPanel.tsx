@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { MAIN_VIEWS, useAppStore, type MainView } from "@/stores/useAppStore";
+import { MAIN_VIEWS, useAppStore, type MainView, type SettingsSection } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
+import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { usePluginStore } from "@/stores/usePluginStore";
 import {
   listPluginToolTabs,
@@ -42,6 +43,31 @@ function isHostView(value: unknown): value is MainView {
   if ((MAIN_VIEWS as readonly string[]).includes(value)) return true;
   if (!parsePluginToolTabId(value)) return false;
   return listPluginToolTabs(usePluginStore.getState().plugins).some((tab) => tab.id === value);
+}
+
+const SETTINGS_SECTIONS: readonly SettingsSection[] = [
+  "general",
+  "agent",
+  "models",
+  "usage",
+  "extensions",
+  "hotkeys",
+  "plugins",
+  "archived",
+];
+const LEGACY_SETTINGS_SECTIONS: Record<string, SettingsSection> = {
+  skills: "extensions",
+  mcp: "extensions",
+  instructions: "plugins",
+};
+
+function resolveSettingsSection(value: unknown): SettingsSection {
+  const requested = typeof value === "string" ? value : "plugins";
+  const mapped = LEGACY_SETTINGS_SECTIONS[requested] ?? requested;
+  if (!(SETTINGS_SECTIONS as readonly string[]).includes(mapped)) {
+    throw new Error("Unknown settings section");
+  }
+  return mapped as SettingsSection;
 }
 
 // 同 ID 升级也要重建 iframe 和桥接状态，旧请求的延迟结果不能发给新页面。
@@ -91,6 +117,7 @@ const PluginUiFrame: React.FC<PluginUiPanelProps> = ({
     const session = useSessionStore.getState();
     const current = session.current;
     const sessionMatches = !effectiveSessionId || current?.sessionId === effectiveSessionId;
+    const workspaceCwd = useWorkspaceStore.getState().cwd || "";
     postToFrame({
       type: "pragent:init",
       pluginId: plugin.id,
@@ -102,7 +129,7 @@ const PluginUiFrame: React.FC<PluginUiPanelProps> = ({
       resolvedTheme: app.resolvedTheme,
       hasSession: Boolean(current) && sessionMatches,
       isRunning: sessionMatches ? session.isRunning : false,
-      cwd: sessionMatches ? current?.cwd ?? "" : "",
+      cwd: sessionMatches ? current?.cwd || workspaceCwd : workspaceCwd,
       activeMainView: app.activeMainView,
       toolTabId,
     });
@@ -189,8 +216,8 @@ const PluginUiFrame: React.FC<PluginUiPanelProps> = ({
           return { ok: true };
         }
         case "shell.openSettings": {
-          const section = typeof safeParams.section === "string" ? safeParams.section : "plugins";
-          useAppStore.getState().openSettings(section as never);
+          const section = resolveSettingsSection(safeParams.section);
+          useAppStore.getState().openSettings(section);
           return { ok: true };
         }
         case "shell.toast": {
@@ -207,6 +234,7 @@ const PluginUiFrame: React.FC<PluginUiPanelProps> = ({
           const session = useSessionStore.getState();
           const current = session.current;
           const sessionMatches = !effectiveSessionId || current?.sessionId === effectiveSessionId;
+          const workspaceCwd = useWorkspaceStore.getState().cwd || "";
           return {
             pluginId: plugin.id,
             panelId: panel.id,
@@ -217,7 +245,7 @@ const PluginUiFrame: React.FC<PluginUiPanelProps> = ({
             resolvedTheme: app.resolvedTheme,
             hasSession: Boolean(current) && sessionMatches,
             isRunning: sessionMatches ? session.isRunning : false,
-            cwd: sessionMatches ? current?.cwd ?? "" : "",
+            cwd: sessionMatches ? current?.cwd || workspaceCwd : workspaceCwd,
             activeMainView: app.activeMainView,
             toolTabId,
           };

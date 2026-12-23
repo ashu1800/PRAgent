@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ListTree,
+  FileText,
   Loader2,
   Play,
   Puzzle,
@@ -113,20 +113,20 @@ export const PluginsTab: React.FC = () => {
 
   const pluginName = (item: PluginInfo) => {
     const key = builtinPluginKey(item);
-    if (key === "timeline") return t("plugins.timelineName");
     if (key === "progressRules") return t("plugins.progressRulesName");
+    if (key === "instructions") return t("plugins.instructionsName");
     return item.name;
   };
   const pluginDescription = (item: PluginInfo) => {
     const key = builtinPluginKey(item);
-    if (key === "timeline") return t("plugins.timelineDescription");
     if (key === "progressRules") return t("plugins.progressRulesDescription");
+    if (key === "instructions") return t("plugins.instructionsDescription");
     return item.description;
   };
   const pluginIcon = (item: PluginInfo) => {
     const key = builtinPluginKey(item);
-    if (key === "timeline") return ListTree;
     if (key === "progressRules") return SlidersHorizontal;
+    if (key === "instructions") return FileText;
     return Puzzle;
   };
   const plugin = enabledPlugins.find((item) => item.id === selectedId) ?? enabledPlugins[0];

@@ -580,48 +580,6 @@ export interface PurgeSettingsPatch {
   mode?: PurgeMode;
 }
 
-export type AgentsMdScope = "codexGlobal" | "global" | "project";
-
-export interface AgentsMdFile {
-  path: string;
-  filename: string;
-  scope: AgentsMdScope;
-  isOverride: boolean;
-  isFallback: boolean;
-  bytes: number;
-  truncated: boolean;
-  content: string;
-}
-
-export interface AgentsMdDiscoveryResult {
-  files: AgentsMdFile[];
-  totalBytes: number;
-  maxBytes: number;
-  truncated: boolean;
-  skippedFiles: string[];
-}
-
-export interface GlobalInstructionSlot {
-  target: "pragent" | "codex";
-  kind: "base" | "override";
-  filename: string;
-  path: string;
-  exists: boolean;
-  bytes: number;
-  isActive: boolean;
-  content: string;
-}
-
-export interface InstructionsOverview {
-  pragentDir: string;
-  codexHomeDir: string;
-  codexGlobalEnabled: boolean;
-  maxBytes: number;
-  fallbackFilenames: string[];
-  globalSlots: GlobalInstructionSlot[];
-  discovery: AgentsMdDiscoveryResult;
-  projectDirectories: string[];
-}
 
 export interface ReasoningLevelOption {
   level: string;
@@ -1500,7 +1458,6 @@ export interface PromptTemplateInfo {
 export interface ResourcesBundle {
   skills: SkillInfo[];
   promptTemplates: PromptTemplateInfo[];
-  agentsMdFiles: string[];
 }
 
 export interface WslWorkspaceTarget {

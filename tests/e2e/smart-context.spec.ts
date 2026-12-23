@@ -5,29 +5,18 @@ test("智能上下文设置分别保存，在关闭后仍可确认或取消清�
   await page.goto("/?scenario=session");
   await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
-  await settings.getByRole("button", { name: "Agent", exact: true }).click();
+  await settings.getByRole("button", { name: "智能体", exact: true }).click();
   const enabled = settings.getByRole("switch", { name: "智能上下文管理" });
   await expect(enabled).toBeChecked();
   const panel = settings.locator("section").filter({ has: page.getByRole("switch", { name: "智能上下文管理" }) }).last();
   await panel.getByRole("button", { name: "展开详情" }).click();
   const mode = panel.getByRole("combobox", { name: "模式", exact: true });
   await expect(mode).toHaveAttribute("data-value", "auto");
-  const read = panel.getByRole("switch", { name: /文件读取/ });
-  await expect(read).not.toBeChecked();
-  await expect(panel.getByRole("switch", { name: "内容搜索" })).toBeChecked();
+  await expect(panel.getByRole("switch", { name: /文件读取/ })).toHaveCount(0);
+  await expect(panel.getByRole("spinbutton", { name: "缓存容量上限" })).toHaveCount(0);
+  await expect(panel.getByRole("spinbutton", { name: "保留天数" })).toHaveCount(0);
   await pickOption(page, mode, "economy");
   await expect(mode).toHaveAttribute("data-value", "economy");
-  await read.check();
-  await expect(read).toBeChecked();
-  const cache = panel.getByRole("spinbutton", { name: "缓存容量上限" });
-  const days = panel.getByRole("spinbutton", { name: "保留天数" });
-  await expect(cache).toHaveValue("500");
-  await expect(days).toHaveValue("7");
-  await cache.fill("8");
-  await cache.blur();
-  await expect(cache).toHaveValue("16");
-  await days.fill("15");
-  await days.blur();
   await enabled.uncheck();
   await expect(mode).toHaveAttribute("data-value", "off");
 
@@ -50,10 +39,10 @@ test("智能上下文设置分别保存，在关闭后仍可确认或取消清�
     }).__TAURI_INTERNALS__;
     return (await ipc.invoke("config_get_state")).globalSettings.smartContext;
   });
-  expect(saved).toMatchObject({ mode: "economy", read: true, maxCacheMb: 16, retentionDays: 15 });
+  expect(saved).toMatchObject({ mode: "economy" });
 });
 
-test("工具卡片保留原文，回查只追加到草稿，统计按预览字节计算", async ({ page }) => {
+test("工具卡片保留原文，回查只追加到草稿，指标面板不再显示智能上下文统计", async ({ page }) => {
   await page.goto("/?scenario=empty");
   const composer = page.locator("[data-composer-input]");
   await composer.fill("测试智能上下文");
@@ -61,8 +50,9 @@ test("工具卡片保留原文，回查只追加到草稿，统计按预览字�
   await expect(page.getByText("已找到代理相关定义。", { exact: true })).toBeVisible();
   await page.locator("[data-composer-metrics] button.pragent-metrics-trigger").hover();
   const stats = page.getByRole("tooltip");
-  await expect(stats).toContainText("智能上下文（本分支）");
-  await expect(stats).toContainText("17 KiB");
+  await expect(stats).toContainText("上下文窗口");
+  await expect(stats).not.toContainText("智能上下文（本分支）");
+  await expect(stats).not.toContainText("按工具文本字节估算");
   await composer.fill("保留草稿");
   await page.getByRole("button", { name: /^已完成/, expanded: false }).click();
   await page.getByRole("button", { name: "已运行命令", exact: true }).click();

@@ -154,6 +154,36 @@ fn windows_script_prefix(script: PathBuf) -> (PathBuf, Vec<OsString>) {
 }
 
 #[cfg(target_os = "windows")]
+fn find_visual_studio(root: &Option<PathBuf>) -> Option<PathBuf> {
+    let base = root.as_ref()?.join("Microsoft Visual Studio");
+    let mut years: Vec<PathBuf> = std::fs::read_dir(base)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect();
+    years.sort_by(|a, b| b.cmp(a));
+    for year in years {
+        let Ok(editions) = std::fs::read_dir(year) else {
+            continue;
+        };
+        let mut editions: Vec<PathBuf> = editions
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .collect();
+        editions.sort_by(|a, b| b.cmp(a));
+        for edition in editions {
+            let program = edition.join("Common7").join("IDE").join("devenv.exe");
+            if program.is_file() {
+                return Some(program);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
 fn add_windows_ide(
     apps: &mut Vec<DetectedIde>,
     id: &str,
@@ -236,6 +266,14 @@ fn detect_installed_ides() -> Vec<DetectedIde> {
         &["code-insiders.exe"],
         &["code-insiders.cmd", "code-insiders.bat"],
     );
+    if let Some(program) =
+        find_visual_studio(&program_files).or_else(|| find_visual_studio(&program_files_x86))
+    {
+        push_ide(
+            &mut apps,
+            DetectedIde::program("visual-studio", "Visual Studio", program),
+        );
+    }
     add_windows_ide(
         &mut apps,
         "cursor",

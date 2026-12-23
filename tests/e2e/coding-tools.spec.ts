@@ -5,13 +5,16 @@ import { expect, test } from "@playwright/test";
   const settingsButton = page.locator("aside").first().getByRole("button", { name: /^软件设置/ });
   await settingsButton.click();
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
-  await settings.getByRole("button", { name: "Agent", exact: true }).click();
+  await settings.getByRole("button", { name: "智能体", exact: true }).click();
 
   const codingTools = settings.getByRole("button", { name: /^编程工具/ });
   await expect(codingTools).toContainText("5 / 10 个依赖已就绪");
   await expect(codingTools).toContainText("已开启 0 / 10");
   await codingTools.click();
   const health = settings.getByRole("region", { name: "本机依赖体检" });
+  const depToggle = health.getByRole("button", { name: /本机依赖体检/ });
+  await expect(depToggle).toHaveAttribute("aria-expanded", "false");
+  await depToggle.click();
   await expect(health.getByText("rust-analyzer", { exact: true })).toBeVisible();
   await expect(health.getByText("已就绪", { exact: true }).first()).toBeVisible();
 
@@ -29,7 +32,7 @@ test("coding presets apply the daily coding defaults", async ({ page }) => {
   const settingsButton = page.locator("aside").first().getByRole("button", { name: /^软件设置/ });
   await settingsButton.click();
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
-  await settings.getByRole("button", { name: "Agent", exact: true }).click();
+  await settings.getByRole("button", { name: "智能体", exact: true }).click();
   const codingTools = settings.getByRole("button", { name: /^编程工具/ });
   await codingTools.click();
 

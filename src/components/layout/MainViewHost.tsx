@@ -77,7 +77,7 @@ export const MainViewHost: React.FC<{ activeView: MainView }> = ({ activeView })
             key={`${id}:${session}`}
             id={`main-view-${id}`}
             role="tabpanel"
-            aria-label={pluginToolTabLabel(plugin, panel, t)}
+            aria-label={pluginToolTabLabel(plugin, panel)}
             hidden={!visible}
             className="@container absolute inset-0 min-w-0 overflow-hidden bg-canvas"
           >

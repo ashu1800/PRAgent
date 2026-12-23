@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   PanelLeft,
   ArrowLeft,
@@ -11,11 +10,6 @@ import {
   X,
   FolderOpen,
   SquarePen,
-  ChevronDown,
-  ChevronRight,
-  ExternalLink,
-  Pencil,
-  Trash2,
   Download,
   RefreshCw,
   AlertCircle,
@@ -28,12 +22,11 @@ import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { api } from "@/lib/tauri";
 import { handleMenuKeyDown, openMenuOnArrow } from "@/lib/floatingMenu";
 import { deriveFallbackSessionTitle } from "@/lib/agentHelpers";
-import { appConfirm } from "@/components/ui/AppDialog";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { UserFileReferenceText } from "@/components/ui/UserFileReference";
 import { openLocalFileHref } from "@/lib/openLocalFileLink";
 import { appToast } from "@/lib/toast";
-import { useI18n, fileManagerLabelKey } from "@/lib/i18n";
+import { useI18n } from "@/lib/i18n";
 import { useSidebarWidth } from "./useSidebarWidth";
 import { MainViewTabs } from "./MainViewTabs";
 
@@ -48,17 +41,11 @@ export const TitleBar: React.FC = () => {
   const { t } = useI18n();
   const createNewSession = useSessionStore((s) => s.createNewSession);
   const openSession = useSessionStore((s) => s.openSession);
-  const hasSession = useSessionStore((s) => Boolean(s.current));
   const sessionName = useSessionStore((s) => s.current?.name);
-  const sessionCwd = useSessionStore((s) => s.current?.cwd);
-  const worktree = useSessionStore((s) => s.current?.worktree);
   const sessionId = useSessionStore((s) => s.current?.sessionId);
-  const sessionPath = useSessionStore((s) => s.current?.sessionPath);
   const fallbackTitle = useSessionStore((s) =>
     !s.current || s.current.name ? "" : deriveFallbackSessionTitle(s.current.linearEntries)
   );
-  const renameSession = useSessionStore((s) => s.renameSession);
-  const deleteSession = useSessionStore((s) => s.deleteSession);
   const cwd = useWorkspaceStore((s) => s.projectCwd);
   const updateStatus = useUpdateStore((s) => s.status);
   const availableUpdate = useUpdateStore((s) => s.availableUpdate);
@@ -71,16 +58,8 @@ export const TitleBar: React.FC = () => {
   const commandPaletteOpen = useAppStore((s) => s.commandPaletteOpen);
   const [maximized, setMaximized] = useState(false);
   const [recentMenuOpen, setRecentMenuOpen] = useState(false);
-  const [titleMenuOpen, setTitleMenuOpen] = useState(false);
-  const [openInOpen, setOpenInOpen] = useState(false);
-  const [renaming, setRenaming] = useState(false);
-  const [renameValue, setRenameValue] = useState("");
-  const renameInputRef = useRef<HTMLInputElement>(null);
   const recentMenuRef = useRef<HTMLDivElement>(null);
   const recentButtonRef = useRef<HTMLButtonElement>(null);
-  const titleButtonRef = useRef<HTMLButtonElement>(null);
-  const openInRef = useRef<HTMLButtonElement>(null);
-  const titleMenuRef = useRef<HTMLDivElement>(null);
   const { ref: controlsRef } = useSidebarWidth<HTMLDivElement>(sidebarCollapsed);
 
   const sessions = useSessionStore((s) => s.sessions);
@@ -89,20 +68,14 @@ export const TitleBar: React.FC = () => {
   useEffect(() => {
     if (!commandPaletteOpen) return;
     setRecentMenuOpen(false);
-    setTitleMenuOpen(false);
-    setOpenInOpen(false);
   }, [commandPaletteOpen]);
 
   useEffect(() => {
-    if (!titleMenuOpen && !recentMenuOpen) return;
+    if (!recentMenuOpen) return;
     const onPointerDown = (e: Event) => {
       const target = e.target as Node | null;
-      if (recentMenuOpen && recentMenuRef.current && !recentMenuRef.current.contains(target)) {
+      if (recentMenuRef.current && !recentMenuRef.current.contains(target)) {
         setRecentMenuOpen(false);
-      }
-      if (titleMenuOpen && titleMenuRef.current && !titleMenuRef.current.contains(target)) {
-        setTitleMenuOpen(false);
-        setOpenInOpen(false);
       }
     };
     document.addEventListener("pointerdown", onPointerDown);
@@ -111,14 +84,7 @@ export const TitleBar: React.FC = () => {
       document.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("focusin", onPointerDown);
     };
-  }, [titleMenuOpen, recentMenuOpen]);
-
-  useEffect(() => {
-    if (!renaming) return;
-    const input = renameInputRef.current;
-    input?.focus();
-    input?.select();
-  }, [renaming]);
+  }, [recentMenuOpen]);
 
   useEffect(() => {
     const win = getCurrentWindow();
@@ -155,93 +121,10 @@ export const TitleBar: React.FC = () => {
     }
   };
 
-  const closeTitleMenu = () => {
-    setTitleMenuOpen(false);
-    setOpenInOpen(false);
-  };
-
   const displayedTitle =
     sessionName ||
     fallbackTitle ||
     t("header.untitledSession");
-
-  const activeSessionRef = useRef(sessionId);
-  activeSessionRef.current = sessionId;
-  const renameOriginSessionRef = useRef<string | undefined>(undefined);
-
-  useEffect(() => {
-    closeTitleMenu();
-    setRenaming(false);
-    setRenameValue("");
-    renameOriginSessionRef.current = undefined;
-  }, [sessionId]);
-
-  const handleRenameSession = async () => {
-    if (!hasSession) return;
-    closeTitleMenu();
-    renameOriginSessionRef.current = sessionId;
-    setRenameValue(
-      sessionName ||
-        (hasSession
-          ? deriveFallbackSessionTitle(useSessionStore.getState().current?.linearEntries ?? [])
-          : "")
-    );
-    setRenaming(true);
-  };
-
-  const commitRename = async () => {
-    if (!renaming) return;
-    const targetSid = renameOriginSessionRef.current;
-    const next = renameValue.trim();
-    setRenaming(false);
-    renameOriginSessionRef.current = undefined;
-    if (!targetSid || activeSessionRef.current !== targetSid) return;
-    if (!next || next === (sessionName || "")) return;
-    try {
-      await renameSession(next);
-    } catch (err) {
-      appToast.error(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const cancelRename = () => {
-    renameOriginSessionRef.current = undefined;
-    setRenameValue("");
-    setRenaming(false);
-  };
-
-  const handleDeleteSession = async () => {
-    if (!sessionPath) return;
-    closeTitleMenu();
-    titleButtonRef.current?.focus({ preventScroll: true });
-    const ok = await appConfirm({
-      title: t("sidebar.deleteSession"),
-      message: t(worktree ? "worktree.deleteSessionConfirm" : "session.menu.deleteConfirm"),
-      destructive: true,
-    });
-    if (!ok) return;
-    try {
-      await deleteSession(sessionPath);
-    } catch (err) {
-      appToast.error(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const handleOpenSessionPath = async (target: "explorer" | "vscode") => {
-    const targetPath = sessionCwd || cwd;
-    titleButtonRef.current?.focus({ preventScroll: true });
-    closeTitleMenu();
-    if (!targetPath) return;
-    try {
-      if (target === "explorer") {
-        await api.workspaceOpenDir(targetPath);
-      } else {
-        await openUrl(`vscode://file/${encodeURI(targetPath.replace(/\\/g, "/"))}`);
-      }
-    } catch (err) {
-      appToast.error(err instanceof Error ? err.message : String(err));
-    }
-  };
 
   const canGoBack = sessionHistoryIndex > 0;
   const canGoForward = sessionHistoryIndex >= 0 && sessionHistoryIndex < sessionHistoryLen - 1;
@@ -256,18 +139,6 @@ export const TitleBar: React.FC = () => {
     }
   };
 
-  const onTitleMenuKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (event.nativeEvent.isComposing || commandPaletteOpen || document.querySelector('[aria-modal="true"]')) return;
-    if (openInOpen && (event.key === "Escape" || event.key === "ArrowLeft")) {
-      event.preventDefault();
-      event.stopPropagation();
-      setOpenInOpen(false);
-      openInRef.current?.focus();
-      return;
-    }
-    handleMenuKeyDown(event, titleButtonRef.current!, closeTitleMenu);
-  };
-
   const iconButton =
     "flex h-7 w-7 items-center justify-center rounded-[var(--ui-radius-pill)] text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary disabled:opacity-35 disabled:pointer-events-none";
 
@@ -280,7 +151,7 @@ export const TitleBar: React.FC = () => {
       {/* 侧栏拉宽时也要给会话标题、拖动区和窗口按钮留出空间。 */}
       <div
         ref={controlsRef}
-        className={`pragent-title-controls flex h-full shrink-0 items-center gap-0.5 bg-sidebar pl-3 pr-2 ${
+        className={`pragent-title-controls flex h-full shrink-0 items-center gap-0.5 pl-3 pr-2 ${
           sidebarCollapsed ? "" : "md:w-[var(--ui-sidebar-w)] md:max-w-[calc(100%_-_528px)]"
         }`}
       >
@@ -373,7 +244,6 @@ export const TitleBar: React.FC = () => {
                   else openMenuOnArrow(e);
                 }}
                 onClick={() => {
-                  closeTitleMenu();
                   setRecentMenuOpen((open) => !open);
                 }}
                 className={`${iconButton} ${recentMenuOpen ? "bg-hover text-tx-primary" : ""}`}
@@ -390,7 +260,7 @@ export const TitleBar: React.FC = () => {
                 role="menu"
                 aria-label={t("titlebar.recentSessions")}
                 onKeyDown={(e) => handleMenuKeyDown(e, recentButtonRef.current!, () => setRecentMenuOpen(false))}
-                className="pragent-nav-menu pragent-animate-popover absolute left-0 top-full z-50 mt-[6px] w-[300px] max-w-[calc(100vw-16px)] text-tx-primary dsw-shadow-popover max-[560px]:fixed max-[560px]:left-[8px] max-[560px]:top-[32px]"
+                className="pragent-nav-menu pragent-animate-popover absolute left-0 top-full z-50 mt-[6px] max-w-[calc(100vw-16px)] text-tx-primary dsw-shadow-popover max-[560px]:fixed max-[560px]:left-[8px] max-[560px]:top-[32px]"
               >
                 <div className="px-[10px] py-1 text-[12px] font-medium text-tx-secondary">
                   {t("titlebar.recentSessions")}
@@ -451,137 +321,8 @@ export const TitleBar: React.FC = () => {
         </div>
       </div>
 
-      {/* Right segment sits on the app backdrop, outside the content card */}
       <div className="pragent-title-main flex h-full min-w-0 flex-1 items-center pl-2">
-      <MainViewTabs key={sessionId} title={displayedTitle} renaming={renaming}>
-        {hasSession && (
-          <div ref={titleMenuRef} className={renaming ? "relative w-[240px] min-w-0" : "relative mr-[5px] flex shrink-0"}>
-          {renaming ? (
-            <input
-              ref={renameInputRef}
-              value={renameValue}
-              onChange={(event) => setRenameValue(event.target.value)}
-              onBlur={() => {
-                void commitRename();
-              }}
-              onKeyDown={(event) => {
-                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  void commitRename();
-                } else if (event.key === "Escape") {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  cancelRename();
-                }
-              }}
-              className="w-[240px] max-w-full min-w-0 rounded-lg border border-bd-focus bg-surface px-2 py-1 text-[13px] font-medium text-tx-primary outline-none"
-              aria-label={t("sidebar.renameSession")}
-            />
-          ) : (
-            <Tooltip content={t("mainView.sessionMenu")} side="bottom" disabled={titleMenuOpen}>
-              <button
-                type="button"
-                ref={titleButtonRef}
-                onKeyDown={openMenuOnArrow}
-                onClick={() => {
-                  setTitleMenuOpen((open) => !open);
-                  setOpenInOpen(false);
-                }}
-                className="pragent-session-menu-btn"
-                aria-label={t("mainView.sessionMenu")}
-                aria-haspopup="menu"
-                aria-expanded={titleMenuOpen}
-              >
-                <ChevronDown className="size-[16px]" strokeWidth={1.9} aria-hidden="true" />
-              </button>
-            </Tooltip>
-          )}
-
-          {titleMenuOpen && (
-              <div
-                data-tauri-drag-region="false"
-                role="menu"
-                aria-label={t("mainView.sessionMenu")}
-                onKeyDown={onTitleMenuKeyDown}
-                className="pragent-nav-menu pragent-animate-popover absolute left-0 top-full z-50 mt-[6px] w-[228px] text-tx-primary dsw-shadow-popover"
-              >
-                <div className="flex items-center justify-between gap-2 px-[10px] py-1 text-[12px] font-medium text-tx-secondary">
-                  <span className="truncate">
-                    {(sessionCwd || cwd).split(/[\\/]/).filter(Boolean).pop() || (sessionCwd || cwd)}
-                  </span>
-                  <span className="shrink-0 font-mono text-[11px] font-normal">
-                    {sessionId?.slice(0, 8)}
-                  </span>
-                </div>
-                {worktree && <p title={sessionCwd} className="truncate px-2.5 py-1 text-[11px] text-tx-secondary">{t("worktree.label")} · {worktree.branch}</p>}
-                <div className="my-1 border-t border-bd-divider" />
-                <button
-                  type="button"
-                  role="menuitem"
-                  ref={openInRef}
-                  autoFocus
-                  aria-haspopup="menu"
-                  aria-expanded={openInOpen}
-                  onKeyDown={(e) => {
-                    if (e.key !== "ArrowRight") return;
-                    e.preventDefault();
-                    if (openInOpen) e.currentTarget.nextElementSibling?.querySelector("button")?.focus();
-                    else setOpenInOpen(true);
-                  }}
-                  onClick={() => setOpenInOpen((open) => !open)}
-                  className="justify-between"
-                >
-                  <span className="flex items-center gap-2">
-                    <FolderOpen className="h-3.5 w-3.5 text-tx-tertiary" />
-                    <span>{t("session.menu.openIn")}</span>
-                  </span>
-                  <ChevronRight className="h-3.5 w-3.5 text-tx-tertiary" />
-                </button>
-                {openInOpen && (
-                  <div className="ml-3 space-y-0.5 border-l border-bd-divider pl-2">
-                    <button
-                      type="button"
-                      role="menuitem"
-                      autoFocus
-                      onClick={() => handleOpenSessionPath("explorer")}
-                    >
-                      <FolderOpen className="h-3.5 w-3.5 text-tx-tertiary" />
-                      <span>{t(fileManagerLabelKey())}</span>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => handleOpenSessionPath("vscode")}
-                    >
-                      <ExternalLink className="h-3.5 w-3.5 text-tx-tertiary" />
-                      <span>{t("session.menu.vsCode")}</span>
-                    </button>
-                  </div>
-                )}
-                <div className="my-1 border-t border-bd-divider" />
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={handleRenameSession}
-                >
-                  <Pencil className="h-3.5 w-3.5 text-tx-tertiary" />
-                  <span>{t("sidebar.renameSession")}</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={handleDeleteSession}
-                  className="text-danger hover:bg-danger-bg focus-visible:bg-danger-bg"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  <span>{t("sidebar.deleteSession")}</span>
-                </button>
-              </div>
-          )}
-          </div>
-        )}
-      </MainViewTabs>
+      <MainViewTabs key={sessionId} title={displayedTitle} />
 
       <div aria-hidden="true" data-titlebar-spacer className="h-full min-w-[32px] flex-1" />
 

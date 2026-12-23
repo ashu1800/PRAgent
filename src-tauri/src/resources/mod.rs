@@ -16,7 +16,6 @@ use skills::SkillInfo;
 pub struct ResourcesBundle {
     pub skills: Vec<SkillInfo>,
     pub prompt_templates: Vec<PromptTemplateInfo>,
-    pub agents_md_files: Vec<String>,
 }
 
 pub fn load_resources(cwd: &Path) -> ResourcesBundle {
@@ -25,14 +24,12 @@ pub fn load_resources(cwd: &Path) -> ResourcesBundle {
 
 pub fn load_resources_with_paths(paths: &PiPaths, cwd: &Path) -> ResourcesBundle {
     let trust = ProjectTrust::inspect(paths, cwd).ok();
-    let agents = agents_md::discover_agents_md_for_trust(paths, cwd, trust.as_ref());
     let skills = skills::discover_skills_for_trust(paths, cwd, trust.as_ref());
     let prompt_templates = prompts::discover_prompt_templates_for_trust(paths, cwd, trust.as_ref());
 
     ResourcesBundle {
         skills,
         prompt_templates,
-        agents_md_files: agents.files.into_iter().map(|a| a.path).collect(),
     }
 }
 

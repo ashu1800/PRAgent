@@ -27,7 +27,7 @@ const MAX_NAMED_SERIES = 6;
 const CARD_SHELL =
   "rounded-[14px] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)]";
 const SEG_WRAP =
-  "inline-flex items-center rounded-[9px] border border-bd-subtle bg-surface p-0.5";
+  "pragent-segmented inline-flex items-center rounded-[9px] border border-bd-subtle bg-surface p-0.5";
 
 function segBtnClass(active: boolean): string {
   return `rounded-[7px] px-2.5 py-1 text-[11.5px] leading-none transition-colors cursor-pointer ${

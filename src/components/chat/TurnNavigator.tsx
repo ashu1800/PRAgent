@@ -19,7 +19,7 @@ interface TurnNavItem {
   reply: string;
 }
 
-const ITEM_PITCH_PX = 24;
+const ITEM_PITCH_PX = 16;
 const RAIL_PADDING_Y_PX = 6;
 const REPLY_PREVIEW_MAX_CHARS = 140;
 const PREVIEW_HEIGHT_PX = 100;
@@ -191,9 +191,9 @@ export const TurnNavigator: React.FC<TurnNavigatorProps> = memo(
             scheduleClose();
           }
         }}
-        className={`pointer-events-none absolute bottom-[calc(var(--chat-dock-height,9rem)+12px)] z-20 hidden ${wrapperPosClass}`}
+        className={`pointer-events-none absolute bottom-[12px] z-20 hidden ${wrapperPosClass}`}
       >
-        <div className="pointer-events-auto relative flex max-h-[min(100%,56vh,420px)] flex-col">
+        <div className="pointer-events-auto relative flex max-h-[min(100%,56vh,420px,max(96px,calc(100%-2*(var(--chat-dock-height,9rem)+12px))))] flex-col">
           {/* 刻度可以单独滚动，隐藏滚动条，避免与正文争抢注意力。 */}
           <div
             ref={railRef}

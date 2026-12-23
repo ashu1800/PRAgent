@@ -1,9 +1,10 @@
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { isMotionReduced } from "@/lib/motion";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { formatCacheHitRate } from "@/lib/agentHelpers";
-import { describeRingArc, formatByteSize, formatContextTokens, getContextBreakdown } from "@/lib/contextStats";
+import { describeRingArc, formatContextTokens, getContextBreakdown } from "@/lib/contextStats";
 import { useI18n } from "@/lib/i18n";
 import { summarizeComposerMetrics } from "@/lib/sessionMetrics";
 import { ContextTestTube } from "./ContextTestTube";
@@ -91,6 +92,35 @@ function useHoverPopover() {
   return { open, setOpen, show, scheduleHide, hideNow };
 }
 
+const METRICS_EXIT_MS = 140;
+
+function useDelayedPresence(open: boolean): { mounted: boolean; closing: boolean } {
+  const [mounted, setMounted] = useState(open);
+  const [closing, setClosing] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setMounted(true);
+      setClosing(false);
+      return;
+    }
+    if (!mounted) return;
+    if (isMotionReduced()) {
+      setMounted(false);
+      setClosing(false);
+      return;
+    }
+    setClosing(true);
+    const timer = window.setTimeout(() => {
+      setMounted(false);
+      setClosing(false);
+    }, METRICS_EXIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [open, mounted]);
+
+  return { mounted, closing };
+}
+
 type MetricsLayout = "full" | "compact" | "ctx";
 
 const METER_CENTER = 24;
@@ -144,6 +174,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
     const [layout, setLayout] = useState<MetricsLayout>("ctx");
 
     const isOpen = hasAnyContent && popover.open;
+    const { mounted: popoverMounted, closing: popoverClosing } = useDelayedPresence(isOpen);
     const onPopoverOpenChangeRef = useRef(onPopoverOpenChange);
     onPopoverOpenChangeRef.current = onPopoverOpenChange;
 
@@ -285,15 +316,21 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
             <span className="size-[2px] rounded-full bg-tx-muted/60" aria-hidden="true" />
             <span className="dsw-metric-speed inline-flex items-center gap-0.5 tabular-nums">
               <span className="font-mono font-semibold text-tx-primary">{speedParts.value}</span>
-              {speedParts.unit && <span className="text-tx-secondary">{" "}{speedParts.unit}</span>}
+              {speedParts.unit && (
+                <span className="font-normal text-[color:color-mix(in_srgb,var(--ui-text-muted)_86%,var(--ui-bg-elevated))]">
+                  {" "}{speedParts.unit}
+                </span>
+              )}
             </span>
           </>
         )}
         {hasMetrics && (mode === "full" || mode === "compact") && (
           <>
             <span className="size-[2px] rounded-full bg-tx-muted/60" aria-hidden="true" />
-            <span className="dsw-metric-cache inline-flex items-center gap-1 tabular-nums text-tx-secondary">
-              <span>{t("composer.cachePrefix").trim()}</span>
+            <span className="dsw-metric-cache inline-flex items-center gap-1 tabular-nums">
+              <span className="font-normal text-[color:color-mix(in_srgb,var(--ui-text-muted)_86%,var(--ui-bg-elevated))]">
+                {t("composer.cachePrefix").trim()}
+              </span>
               <span className="font-mono font-semibold text-tx-primary">{cacheTurnStr}%</span>
             </span>
           </>
@@ -363,7 +400,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
 
         <div ref={availableRef} className="flex min-w-0 items-center justify-end">
           <div
-            className="inline-flex shrink-0"
+            className="relative inline-flex shrink-0"
             onMouseEnter={() => {
               if (!suppressed) popover.show();
             }}
@@ -387,17 +424,20 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
             >
               {renderCapsuleBody(layout, metricsId)}
             </button>
-          </div>
-        </div>
 
-        {isOpen && (
-          <div
-            role="tooltip"
-            onMouseEnter={popover.show}
-            onMouseLeave={popover.scheduleHide}
-            onClick={(e) => e.stopPropagation()}
-            className="pragent-metrics-panel pragent-animate-popover absolute bottom-full left-1/2 z-40 mb-2.5 flex w-[520px] -translate-x-1/2 max-w-[100cqw] overflow-y-auto overscroll-contain text-[12px] leading-5 dsw-shadow-popover"
-          >
+            {popoverMounted && (
+              <div
+                role="tooltip"
+                data-state={popoverClosing ? "closing" : "open"}
+                inert={popoverClosing || undefined}
+                aria-hidden={popoverClosing || undefined}
+                onMouseEnter={() => {
+                  if (!suppressed) popover.show();
+                }}
+                onMouseLeave={popover.scheduleHide}
+                onClick={(e) => e.stopPropagation()}
+                className="pragent-metrics-panel absolute bottom-full right-0 z-40 mb-2.5 flex w-[520px] max-w-[min(520px,calc(100cqw_-_44px),calc(100vw_-_24px))] overflow-y-auto overscroll-contain text-[12px] leading-5 dsw-shadow-popover"
+              >
             {/* Left test-tube gauge column */}
             {contextStats && (
               <ContextTestTube
@@ -601,38 +641,12 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
                     </span>
                   </div>
                 </div>
-                {metrics.scProcessedBytes > 0 && (
-                  <div className="mt-2 border-t border-bd-divider pt-2 text-[12px] text-tx-secondary">
-                    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-                      <span className="font-medium text-tx-primary">{t("stats.composer.smartContext")}</span>
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                        <span className="flex items-baseline gap-1">
-                          {t("stats.composer.scProcessed")}
-                          <span className="font-mono tabular-nums text-tx-primary/85">
-                            {formatByteSize(metrics.scProcessedBytes)}
-                          </span>
-                        </span>
-                        <span className="flex items-baseline gap-1">
-                          {t(metrics.scNetReductionBytes < 0 ? "stats.composer.scNetIncrease" : "stats.composer.scNetReduction")}
-                          <span className="font-mono tabular-nums text-tx-primary/85">
-                            {formatByteSize(Math.abs(metrics.scNetReductionBytes))}
-                          </span>
-                        </span>
-                        <span className="flex items-baseline gap-1">
-                          {t("stats.composer.scLookups")}
-                          <span className="font-mono tabular-nums text-tx-primary/85">
-                            {metrics.scLookups}
-                          </span>
-                        </span>
-                      </div>
-                    </div>
-                    <div className="mt-1 text-[11px] text-tx-secondary">{t("stats.composer.scDisclaimer")}</div>
-                  </div>
-                )}
               </div>
             </div>
+              </div>
+            )}
           </div>
-        )}
+        </div>
       </div>
     );
   }

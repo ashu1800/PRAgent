@@ -20,6 +20,9 @@ const PERMISSION_SCOPES = {
   "settings/get": "service",
   "settings/set": "service",
   "workspace/read-text": "service",
+  "instructions/get-overview": "service",
+  "instructions/save-global-file": "service",
+  "instructions/delete-global-file": "service",
   "event/notify": "service",
   "session.sendPrompt": "panel",
   "shell.setMainView": "panel",
@@ -27,7 +30,7 @@ const PERMISSION_SCOPES = {
   "shell.toast": "panel"
 };
 
-const BUILTIN_IDS = new Set(["pragent.timeline", "pragent.progress-rules"]);
+const BUILTIN_IDS = new Set(["pragent.progress-rules", "pragent.instructions", "pragent.timeline"]);
 const RESERVED_TOOLS = new Set([
   "read", "write", "edit", "bash", "grep", "code_navigate", "code_structure", "code_refactor", "code_advisor", "code_graph", "code_debug", "team_coordination", "find", "ls", "web_search", "web_fetch",
   "record_verification", "context_search", "ask_user", "exit_plan_mode", "get_goal", "create_goal", "update_goal",

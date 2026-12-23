@@ -1,40 +1,50 @@
 import { expect, test } from "@playwright/test";
 import { openMainView } from "./main-view-helpers";
 
-test("the canvas outline joins only the active tab, including in the compact title bar", async ({ page }) => {
-  await page.goto("/?scenario=session");
-  const path = page.locator(".pragent-canvas-outline path");
-  await expect(path).toHaveCount(1);
-
-  const expectJoinedOutline = () => expect.poll(() => path.evaluate((element) => {
-    const outline = element as SVGPathElement;
-    const frame = outline.ownerSVGElement!.getBoundingClientRect();
-    const card = document.querySelector(".pragent-main-canvas")!.getBoundingClientRect();
-    const tab = document.querySelector('.pragent-main-tab[data-active]')!.getBoundingClientRect();
-    const point = (x: number, y: number) => new DOMPoint(x - frame.left, y - frame.top);
-    const center = tab.left + tab.width / 2;
-    const join = point(center, card.top + 0.5);
+test("the shell uses straight dividers and the active tab stays separate from the canvas", async ({ page }) => {
+  await page.goto("/?scenario=session&theme=light");
+  const sidebar = page.locator(".pragent-desktop-sidebar");
+  const canvas = page.locator(".pragent-main-canvas");
+  const expectJoinedDividers = () => expect.poll(() => sidebar.evaluate((el) => {
+    const side = el.getBoundingClientRect();
+    const bar = document.querySelector("[data-titlebar-chrome]")!.getBoundingClientRect();
+    const main = document.querySelector(".pragent-main-canvas")!;
+    const body = main.getBoundingClientRect();
+    const divider = getComputedStyle(el, "::after");
+    const style = getComputedStyle(main);
     return {
-      tabTopIsOutlined: outline.isPointInStroke(point(center, tab.top + 0.5)),
-      tabJoinsCanvas: outline.isPointInFill(join) && !outline.isPointInStroke(join),
-      canvasTopIsOutlined: outline.isPointInStroke(point(card.right - 22, card.top + 0.5)),
-      canvasCornerIsRounded: !outline.isPointInFill(point(card.right - 1, card.top + 1)),
+      canvasFillsMainArea: body.left === side.right && body.top === bar.bottom &&
+        body.right === bar.right && body.bottom === side.bottom,
+      verticalDivider: divider.content !== "none" && divider.width === "1px" &&
+        divider.right === "0px" && divider.top === `${-bar.height}px` && divider.bottom === "0px",
+      horizontalDivider: style.borderTopWidth === "1px" && style.borderTopColor === divider.backgroundColor,
+      noOuterFrame: style.borderRightWidth === "0px" && style.borderBottomWidth === "0px" &&
+        style.borderTopLeftRadius === "0px" && style.boxShadow === "none",
     };
-  })).toEqual({
-    tabTopIsOutlined: true,
-    tabJoinsCanvas: true,
-    canvasTopIsOutlined: true,
-    canvasCornerIsRounded: true,
-  });
+  })).toEqual({ canvasFillsMainArea: true, verticalDivider: true, horizontalDivider: true, noOuterFrame: true });
 
-  await expectJoinedOutline();
-  for (const view of ["文件", "变更", "计划"]) await openMainView(page, view);
-  await expectJoinedOutline();
+  await expectJoinedDividers();
+  const resize = sidebar.getByRole("separator");
+  await resize.press("ArrowRight");
+  await expect(resize).toHaveAttribute("aria-valuenow", "296");
+  await expectJoinedDividers();
+
+  for (const view of ["文件", "对话"]) {
+    await openMainView(page, view);
+    const activeTab = page.locator(".pragent-main-tab[data-active]");
+    await expect(activeTab).toHaveCSS("border-bottom-width", "1px");
+    const tabBox = (await activeTab.boundingBox())!;
+    expect(tabBox.y + tabBox.height).toBeLessThan((await canvas.boundingBox())!.y);
+    await expectJoinedDividers();
+  }
+
+  await page.getByRole("button", { name: /收起侧边栏/ }).click();
+  await expect.poll(() => canvas.evaluate((el) => el.getBoundingClientRect().left)).toBe(0);
+  await expect.poll(() => sidebar.evaluate((el) => getComputedStyle(el, "::after").width)).toBe("0px");
   await page.setViewportSize({ width: 360, height: 600 });
+  await expect(sidebar).toBeHidden();
+  await expect(canvas).toHaveCSS("border-top-width", "1px");
   await expect(page.getByRole("tab", { selected: true })).toBeInViewport({ ratio: 1 });
-  await expectJoinedOutline();
-  await openMainView(page, "对话");
-  await expectJoinedOutline();
 });
 
 test("chat fades at the upper edge only when it is scrolled away from the top", async ({ page }) => {
