@@ -603,6 +603,74 @@ pub fn resolve_computer_use_model(
     Ok(Some(model))
 }
 
+/// 仅用于说明为何不尝试高速模式；不含模型参数或供应商的错误原文。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ComputerUseFallback {
+    StandardOnly,
+    DedicatedModel,
+    NotListed,
+    Disabled,
+    NoImage,
+    ReadOnly,
+    UnsupportedApi,
+    Unverified,
+    Unsupported,
+    Unauthorized,
+    Unavailable,
+    NotEnabled,
+}
+
+/// 先解析标准路由，再在同一接收方内选择可供验证的模型。候选不等于已获授权或验证通过。
+pub fn computer_use_candidate<'a>(
+    providers: &'a [ResolvedProvider],
+    settings: &crate::config::settings::PiSettings,
+    standard: &ResolvedModel,
+) -> Result<&'a ResolvedModel, ComputerUseFallback> {
+    use crate::config::settings::ComputerUseMode;
+    use ComputerUseFallback::*;
+    const TERRA: &str = "gpt-6.1-terra";
+
+    if let Some(config) = &settings.computer_use {
+        if config.mode == Some(ComputerUseMode::Standard) {
+            return Err(StandardOnly);
+        }
+        let (provider, model) = config.trimmed_route();
+        if (!provider.is_empty() || !model.is_empty())
+            && (provider != standard.provider || model != TERRA)
+        {
+            return Err(DedicatedModel);
+        }
+    }
+    // find_resolved_model 允许未列出的任意 ID，不适用于自动选路。
+    let candidate = providers
+        .iter()
+        .find(|p| p.id == standard.provider)
+        .and_then(|p| {
+            p.models
+                .iter()
+                .find(|m| m.id == TERRA && m.base_url == standard.base_url)
+        })
+        .ok_or(NotListed)?;
+    if !is_model_enabled(
+        settings.enabled_models.as_deref(),
+        &candidate.provider,
+        TERRA,
+    ) {
+        return Err(Disabled);
+    }
+    if !candidate.supports_image {
+        return Err(NoImage);
+    }
+    if candidate.desktop_profile == DesktopProfile::ReadOnly {
+        return Err(ReadOnly);
+    }
+    if candidate.api != ApiProtocol::OpenaiResponses {
+        return Err(UnsupportedApi);
+    }
+    Ok(candidate)
+}
+
 /// 与设置页共用离线目录。只在导入时推断，不修改已保存的 ModelDefinition。
 #[derive(Default)]
 pub(crate) struct ModelCapabilities {
@@ -893,6 +961,7 @@ mod tests {
                 computer_use: Some(crate::config::settings::ComputerUseSettings {
                     model_provider: provider.map(str::to_string),
                     model_id: model.map(str::to_string),
+                    ..Default::default()
                 }),
                 ..Default::default()
             };
@@ -930,6 +999,99 @@ mod tests {
         let mut scoped = route(Some("desktop"), Some("vision"));
         scoped.enabled_models = Some(vec!["chat/*".into()]);
         assert!(resolve_computer_use_model(&providers, &scoped).is_err());
+    }
+
+    #[test]
+    fn computer_use_candidate_respects_manual_choice_and_original_endpoint() {
+        use crate::config::settings::PiSettings;
+        use ComputerUseFallback::*;
+        let catalog: ModelsConfig = serde_json::from_value(serde_json::json!({"providers": {
+            "other": {"baseUrl":"https://other.invalid", "models":[{"id":"gpt-6.1-terra"}]},
+            "work": {"baseUrl":"https://work.invalid", "models":[
+                {"id":"chat", "name":"gpt-6.1-terra"},
+                {"id":"gpt-6.1-terra", "input":["image"], "desktopProfile":"pixels", "api":"openai-responses"}
+            ]}
+        }})).unwrap();
+        let providers = build_resolved_providers(&catalog);
+        let chat = resolve_session_model(&providers, "work", "chat").unwrap();
+        let select = |config| {
+            let settings: PiSettings = serde_json::from_value(config).unwrap();
+            let standard = resolve_computer_use_model(&providers, &settings)
+                .unwrap()
+                .unwrap_or_else(|| chat.clone());
+            computer_use_candidate(&providers, &settings, &standard).map(|m| m.provider.as_str())
+        };
+        use serde_json::json;
+        assert_eq!(select(json!({})), Ok("work"));
+        assert_eq!(
+            select(
+                json!({"computerUse":{"mode":"auto","modelProvider":"work","modelId":"gpt-6.1-terra"}})
+            ),
+            Ok("work")
+        );
+        assert_eq!(
+            select(json!({"computerUse":{"mode":"standard"}})),
+            Err(StandardOnly)
+        );
+        assert_eq!(
+            select(json!({"enabledModels":["work/chat"]})),
+            Err(Disabled)
+        );
+        assert_eq!(
+            select(json!({"computerUse":{"modelProvider":"work","modelId":"chat"}})),
+            Err(DedicatedModel)
+        );
+        assert_eq!(
+            select(json!({"computerUse":{"modelProvider":"other","modelId":"gpt-6.1-terra"}})),
+            Err(NoImage)
+        );
+        assert_eq!(chat.id, "chat");
+
+        let mut changed = providers.clone();
+        let models = &mut changed.iter_mut().find(|p| p.id == "work").unwrap().models;
+        models[1].base_url = "https://new.invalid".into();
+        assert_eq!(
+            computer_use_candidate(&changed, &PiSettings::default(), &chat).unwrap_err(),
+            NotListed
+        );
+        // 同名模型只在另一家供应商可用时，不得切换接收方。
+        changed
+            .iter_mut()
+            .find(|p| p.id == "work")
+            .unwrap()
+            .models
+            .pop();
+        assert_eq!(
+            computer_use_candidate(&changed, &PiSettings::default(), &chat).unwrap_err(),
+            NotListed
+        );
+    }
+
+    #[test]
+    fn computer_use_candidate_requires_declared_desktop_capabilities() {
+        use ComputerUseFallback::*;
+        for (id, profile, api, reason) in [
+            ("terra", "pixels", "openai-responses", NotListed),
+            ("gpt-6.1-terra", "unknown", "openai-responses", ReadOnly),
+            (
+                "gpt-6.1-terra",
+                "relative1000",
+                "openai-completions",
+                UnsupportedApi,
+            ),
+        ] {
+            let catalog: ModelsConfig = serde_json::from_value(serde_json::json!({"providers": {
+                "work": {"baseUrl":"https://work.invalid", "models":[
+                    {"id":id, "name":"gpt-6.1-terra", "input":["image"], "desktopProfile":profile, "api":api}
+                ]}
+            }})).unwrap();
+            let providers = build_resolved_providers(&catalog);
+            assert_eq!(
+                computer_use_candidate(&providers, &Default::default(), &providers[0].models[0])
+                    .unwrap_err(),
+                reason
+            );
+        }
     }
 
     fn reasoning_model(levels: &[(&str, &str)]) -> ResolvedModel {

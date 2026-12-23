@@ -119,6 +119,7 @@ pub struct ActiveRunHandle {
     pub pending_user_question: Arc<Mutex<Option<PendingUserQuestion>>>,
     pub run_approved_calls: Arc<Mutex<HashSet<(String, serde_json::Value)>>>,
     pub event_sink: Arc<Mutex<Option<EventSink>>>,
+    pub(crate) desktop_monitor: Arc<Mutex<super::desktop::status::DesktopMonitor>>,
     /// Set once the run loop has passed its final inbox drain, so nothing may be queued for
     /// it any more. Late job completions then fall back to starting a fresh turn instead of
     /// vanishing into an inbox no one reads.
@@ -143,6 +144,7 @@ impl ActiveRunHandle {
             pending_user_question: Arc::new(Mutex::new(None)),
             run_approved_calls: Arc::new(Mutex::new(HashSet::new())),
             event_sink: Arc::new(Mutex::new(None)),
+            desktop_monitor: Default::default(),
             closed: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -212,6 +214,8 @@ impl ActiveRunHandle {
 
     pub(crate) fn publish_input_queue(&self, mgr: &SessionManager) {
         let (steering, follow_up) = mgr.live_inputs(&self.run_id);
+        // 仅持久队列中的 steer 能打断当前桌面意图；followUp 等任务正常结束。
+        self.note_desktop_steering(!steering.is_empty());
         self.has_queued_inputs.store(
             !steering.is_empty() || !follow_up.is_empty(),
             Ordering::Release,
@@ -290,6 +294,8 @@ pub struct AppRuntimeState {
     pub subagents: Arc<crate::subagent::SubagentRuntime>,
     pub jobs: Arc<crate::tools::jobs::JobRegistry>,
     pub providers: Arc<crate::llm::registry::ProviderRegistry>,
+    pub desktop_probe: crate::llm::desktop_probe::DesktopProbe,
+    pub(crate) settings_probes: DashMap<String, CancellationToken>,
     pub run_reports: crate::agent::diagnostics::RunReports,
     plugins: OnceLock<Arc<crate::plugins::PluginManager>>,
 }
@@ -306,6 +312,8 @@ impl AppRuntimeState {
             subagents: Arc::new(crate::subagent::SubagentRuntime::new()),
             jobs: Arc::new(crate::tools::jobs::JobRegistry::default()),
             providers: Arc::new(crate::llm::registry::ProviderRegistry::new()),
+            desktop_probe: Default::default(),
+            settings_probes: DashMap::new(),
             run_reports: crate::agent::diagnostics::RunReports::default(),
             plugins: OnceLock::new(),
         }

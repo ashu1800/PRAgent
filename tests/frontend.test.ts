@@ -49,7 +49,7 @@ import {
   LIVE_PROCESS_ENTRY_ID,
   planProcessSegments,
 } from "../src/lib/processSegments.ts";
-import { computerApprovalIssue, computerDesktopChangeHint, computerRunInfo, computerToolAction, computerUseIssue, findComputerScreenshot, isComputerCommand, isComputerInput, isComputerPointTool, isComputerToolName, keyName } from "../src/lib/computerTool.ts";
+import { applyComputerUseStatus, computerApprovalIssue, computerAuthorizationIssue, computerDesktopChangeHint, computerHostReadback, computerReceiptLabel, computerRunInfo, computerToolAction, computerUseIssue, computerUseRecipientKey, findComputerScreenshot, isComputerCommand, isComputerInput, isComputerPointTool, isComputerToolName, keyName, resolveComputerUseRecipient, sanitizeComputerUseEndpoint } from "../src/lib/computerTool.ts";
 import { describeRunningCall, summarizeCompletedCalls } from "../src/lib/toolSummary.ts";
 import { webSearchSources } from "../src/lib/webSearch.ts";
 import { resolveSummaryIconKind, resolveToolIconKind } from "../src/lib/processIcon.ts";
@@ -938,10 +938,44 @@ describe("session run state", () => {
       pendingPlanReview: null,
       pendingToolApproval: null,
       pendingUserQuestion: null,
+      computerUse: null,
       pendingEntries: [],
     });
     assert.notEqual(first.trace, second.trace);
     assert.notEqual(first.liveTools, second.liveTools);
+  });
+
+  it("keeps Computer Use status scoped to one live run and ordered across tasks", () => {
+    const run = startSessionRun(createEmptyRunState(), "r", 1);
+    const event = {
+      type: "computerUseStatus", runId: "r", taskId: "a", seq: 2,
+      mode: "fast", phase: "observing", observing: true,
+    } as const;
+    const active = applyComputerUseStatus(run, event);
+    assert.equal(active.computerUse, event);
+    assert.equal(applyComputerUseStatus(active, { ...event, seq: 1 }), active);
+    assert.equal(applyComputerUseStatus(active, { ...event, runId: "old", seq: 3 }), active);
+    const ended = applyComputerUseStatus(active, { ...event, phase: "ended", observing: false, seq: 3 });
+    assert.equal(applyComputerUseStatus(ended, { ...event, seq: 4 }), ended);
+    const next = applyComputerUseStatus(ended, { ...event, taskId: "b", seq: 5 });
+    assert.equal(next.computerUse?.taskId, "b");
+    assert.equal(applyComputerUseStatus(next, event), next);
+    const stopped = finishSessionRun(next, "r", "aborted", null);
+    assert.equal(stopped.computerUse, null);
+    assert.equal(applyComputerUseStatus(stopped, { ...event, seq: 6 }), stopped);
+  });
+
+  it("drops stale Computer Use previews on correction, not submitted actions", () => {
+    const run = startSessionRun(createEmptyRunState(), "r", 1);
+    const running = startToolExecution(run, "submitted", "computer_click", 2);
+    const preview = startToolCall(startAssistantMessage(running, "pending", 3), 0, "old", "computer_type", 4);
+    const next = applyComputerUseStatus(preview, {
+      type: "computerUseStatus", runId: "r", taskId: "task", seq: 3,
+      mode: "standard", phase: "steering", observing: false,
+    });
+    assert.equal(next.streaming, null);
+    assert.equal(next.liveTools.old, undefined);
+    assert.equal(next.liveTools.submitted.status, "running");
   });
 
   it("projects the requested run fields and scopes the running session id", () => {
@@ -2480,6 +2514,18 @@ describe("桌面操作审批与结果", () => {
     },
   });
 
+  it("自动观察的坐标审批只显示本轮所见画面，错窗或过期时不回退历史", () => {
+    const computerFrame = { observationId: "first", window: "w", width: 100, height: 50, data: "mock" };
+    const shot = findComputerScreenshot([], { ...approval, computerFrame });
+    assert.equal(shot?.part.data, "mock");
+    assert.equal(computerApprovalIssue(approval, shot), null);
+    for (const invalid of [{ window: "other" }, { observationId: "old" }, { data: "" }]) {
+      assert.equal(findComputerScreenshot([capture("first")], {
+        ...approval, computerFrame: { ...computerFrame, ...invalid },
+      }), undefined);
+    }
+  });
+
   it("只接受当前窗口匹配的最新截图，并保留延迟加载所需的索引", () => {
     const shot = findComputerScreenshot([capture("first"), capture("other", "w2")], approval);
     assert.equal(shot?.entryId, "first");
@@ -2577,6 +2623,79 @@ describe("桌面操作审批与结果", () => {
     assert.equal(summarizeCompletedCalls([{ toolName: "computer_key", argumentsObj: { key: "ctrl+a" }, status: "done" }], t, "zh-CN"), "computer.sentSummary");
   });
 
+  it("输入行保留原回执，控件读回单独显示，不能把画面变化或工具参数当作核实", () => {
+    const t = (key: string) => key;
+    const input = { toolName: "computer_type", status: "error", argumentsObj: { actionState: "verified" } };
+    const actionId = "action-2";
+    const review = { actionId, source: "uia", status: "verified", needsFrame: false } as const;
+    const read = { toolName: "computer_inspect", status: "done", details: { desktopReview: review } };
+    assert.equal(summarizeCompletedCalls([input], t, "zh-CN"), "tool.computer");
+    for (const state of ["blocked", "unknown"] as const) {
+      assert.equal(summarizeCompletedCalls([{ ...input, details: { actionId, actionState: state } }], t, "zh-CN"), `computer.${state}`);
+    }
+    assert.equal(summarizeCompletedCalls([read], t, "zh-CN"), "computer.readbackMatched");
+    assert.equal(computerReceiptLabel("computer_key", "done", { actionId, actionState: "verified" }), "computer.verified");
+    assert.equal(computerReceiptLabel("computer_type", "done", { actionId, actionState: "sent" }), null);
+    assert.equal(computerReceiptLabel("computer_inspect", "done", { desktopReview: { ...review, status: "refuted" } }), "computer.readbackMismatch");
+    assert.equal(computerReceiptLabel("computer_observe", "done", { desktopChange: "changed", desktopReview: { ...review, source: "frame" } }), "computer.unverified");
+    assert.equal(computerReceiptLabel("computer_inspect", "error", read.details), null);
+  });
+
+  it("输入回执仅在宿主同窗同动作 UIA 读回相符时显示额外摘要，不改写已发送状态", () => {
+    const actionId = "action-9";
+    const window = "w-1";
+    const review = { actionId, status: "verified", source: "uia", needsFrame: false } as const;
+    const read = {
+      source: "host",
+      toolName: "computer_inspect",
+      data: { window, controls: [{ role: "Edit", name: "草稿已写入", value: "草稿已写入" }] },
+      details: { desktopReview: review, desktopChange: "changed", desktopChangedRegions: [{ column: 0, row: 0 }] },
+    };
+    const receipt = { actionId, actionState: "sent" } as const;
+    for (const toolName of ["computer_click", "computer_scroll", "computer_drag", "computer_type", "computer_key"]) {
+      assert.equal(computerHostReadback(toolName, "done", { ...receipt, desktopRead: read }, window), "computer.hostReadback.verified", toolName);
+    }
+    // 只认宿主附带的同窗 UIA verified；错窗、错动作、frame、无宿主或截图变化都不能显示核实。
+    const wrongWindow = { ...read, data: { ...read.data, window: "w-2" } };
+    assert.equal(computerHostReadback("computer_type", "done", { ...receipt, desktopRead: wrongWindow }, window), null);
+    assert.equal(computerHostReadback("computer_type", "done", { ...receipt, desktopRead: { ...read, data: { window: "  " } } }, window), null);
+    for (const bad of [{ ...review, actionId: "action-other" }, { ...review, source: "frame" }, { ...review, needsFrame: true }, { ...review, status: "unverified" }, { ...review, status: "refuted" }, { ...review, status: "noProgress" }, { ...review, status: "stopped" }]) {
+      assert.equal(computerHostReadback("computer_type", "done", { ...receipt, desktopRead: { ...read, details: { desktopReview: bad } } }, window), null, JSON.stringify(bad));
+    }
+    for (const bad of [{ ...read, source: "model" }, { ...read, source: undefined }, { ...read, toolName: "computer_observe" }, { ...read, toolName: undefined }, { ...read, details: {} }]) {
+      assert.equal(computerHostReadback("computer_type", "done", { ...receipt, desktopRead: bad as never }, window), null, JSON.stringify(bad));
+    }
+    assert.equal(computerHostReadback("computer_type", "done", receipt, window), null);
+    // 值相等或截图/界面变化本身不能代替 verified 复核。
+    assert.equal(computerHostReadback("computer_type", "done", { ...receipt, desktopRead: { ...read, details: { desktopReview: { ...review, status: "unverified" }, desktopChange: "changed", desktopChangedRegions: [{ column: 1, row: 1 }] } } }, window), null);
+    assert.equal(computerHostReadback("computer_type", "done", { ...receipt, desktopRead: { source: "host", toolName: "computer_inspect", data: { window }, details: { desktopChange: "changed" } } }, window), null);
+    // unknown/blocked/未经实际输入或未完成都不改变输入状态，也不显示额外核实摘要。
+    for (const actionState of ["unknown", "blocked", "verified", undefined] as const) {
+      assert.equal(computerHostReadback("computer_type", "done", { ...receipt, actionState, desktopRead: read } as never, window), null, String(actionState));
+    }
+    assert.equal(computerHostReadback("computer_type", "done", { actionState: "sent", desktopRead: read }, window), null);
+    assert.equal(computerHostReadback("computer_type", "error", { ...receipt, desktopRead: read }, window), null);
+    assert.equal(computerHostReadback("computer_type", "running", { ...receipt, desktopRead: read }, window), null);
+    assert.equal(computerHostReadback("computer_type", "done", { ...receipt, desktopRead: read }, undefined), null);
+    assert.equal(computerHostReadback("computer_type", "done", { ...receipt, desktopRead: read }, "w-2"), null);
+    for (const toolName of ["computer_inspect", "computer_observe", "computer_windows"]) {
+      assert.equal(computerHostReadback(toolName, "done", { ...receipt, desktopRead: read }, window), null, toolName);
+    }
+    // 原输入回执的已发送状态与独立 computer_inspect 的 review 展示保持原样。
+    assert.equal(computerReceiptLabel("computer_type", "done", { ...receipt, desktopRead: read }), null);
+    assert.equal(computerReceiptLabel("computer_inspect", "done", { desktopReview: review }), "computer.readbackMatched");
+    assert.equal(summarizeCompletedCalls([{ toolName: "computer_type", status: "done", details: { ...receipt, desktopRead: read } }], (key) => key, "zh-CN"), "computer.sentSummary");
+    const source = fs.readFileSync(path.join(ROOT, "src/components/tools/ComputerToolResult.tsx"), "utf8");
+    assert.ok(source.includes("computerHostReadback("));
+    assert.ok(source.includes('data-host-readback="verified"'));
+    assert.ok(source.includes("t(hostReadback)"));
+    assert.ok(source.includes('t("computer.verify")'));
+    assert.ok(!source.includes("desktopRead.data"));
+    const i18nSource = fs.readFileSync(path.join(ROOT, "src/lib/i18n.ts"), "utf8");
+    assert.ok(i18nSource.includes('"computer.hostReadback.verified": "宿主控件读回相符"'));
+    assert.ok(i18nSource.includes('"computer.hostReadback.verified": "Host control readback matched"'));
+  });
+
   it("仅成功的截图或控件读取展示界面变化提示，不把变化当作任务成功", () => {
     assert.equal(computerDesktopChangeHint("computer_observe", "done", { desktopChange: "changed" }), "computer.desktopChange.changed");
     assert.equal(computerDesktopChangeHint("computer_inspect", "done", { desktopChange: "unchanged" }), "computer.desktopChange.unchanged");
@@ -2649,6 +2768,89 @@ describe("桌面操作审批与结果", () => {
     assert.equal(computerUseIssue({ windows: false, planMode: false }), "computerUse.unavailable.notWindows");
     assert.equal(computerUseIssue({ windows: true, planMode: true }), "computerUse.unavailable.planMode");
     assert.equal(computerUseIssue({ windows: true, planMode: false }), null);
+  });
+
+  it("端点只显示协议、主机与端口，授权说明只来自宿主字段且不依赖模型参数", () => {
+    assert.equal(sanitizeComputerUseEndpoint("https://user:secret@api.example.com:8443/v1/tokens/tok?api_key=leak#frag"), "https://api.example.com:8443");
+    assert.equal(sanitizeComputerUseEndpoint("  http://127.0.0.1:8080/v1/chat?key=1 "), "http://127.0.0.1:8080");
+    assert.equal(sanitizeComputerUseEndpoint("https://user:secret@example.invalid/v1?token=1"), "https://example.invalid");
+    assert.equal(sanitizeComputerUseEndpoint(""), "");
+    assert.equal(sanitizeComputerUseEndpoint("ftp://user:secret@example.invalid/v1"), "");
+    assert.equal(sanitizeComputerUseEndpoint("not-a-url /v1?token=secret"), "");
+    const base = {
+      approvalId: "auth-1", toolCallId: "task-1", toolName: "computer_observe",
+      arguments: { window: "forged-token", action: "click" }, windowLabel: "测试窗口 — fixture.exe (PID 123)",
+      computerAuthorization: {
+        provider: "mock", modelId: "gpt-6.1-terra",
+        endpoint: "https://user:secret@example.invalid/v1?token=leaked",
+        scope: "continuous" as const,
+      },
+    };
+    assert.equal(computerAuthorizationIssue(base), null);
+    assert.equal(computerAuthorizationIssue({ ...base, computerAuthorization: { ...base.computerAuthorization, scope: "screenshot" } }), null);
+    assert.equal(computerAuthorizationIssue({ ...base, toolName: "computer_click" }), "approval.computer.auth.invalid");
+    assert.equal(computerAuthorizationIssue({ ...base, computerAuthorization: undefined }), "approval.computer.auth.invalid");
+    assert.equal(computerAuthorizationIssue({ ...base, computerAuthorization: { ...base.computerAuthorization, scope: "other" as never } }), "approval.computer.auth.invalid");
+    assert.equal(computerAuthorizationIssue({ ...base, windowLabel: undefined }), "approval.computer.auth.noTarget");
+    assert.equal(computerAuthorizationIssue({ ...base, computerAuthorization: { ...base.computerAuthorization, provider: " " } }), "approval.computer.auth.noRecipient");
+    assert.equal(computerAuthorizationIssue({ ...base, computerAuthorization: { ...base.computerAuthorization, endpoint: "  " } }), "approval.computer.auth.noEndpoint");
+  });
+
+  it("解析桌面数据接收方及能力，手选失效不改投，沿用与显式同模型共享身份", () => {
+    const providers = [{
+      id: "mock", name: "Mock", baseUrl: "https://user:secret@example.invalid/v1?token=1",
+      models: [
+        { id: "mock-sonnet", name: "Mock Sonnet", supportsImage: true, desktopProfile: "pixels" as const },
+        { id: "mock-text", name: "Mock Text", supportsImage: false },
+      ],
+    }];
+    const dedicated = resolveComputerUseRecipient({
+      computerUse: { modelProvider: "mock", modelId: "mock-sonnet" }, providers,
+    });
+    assert.equal(dedicated?.available, true);
+    assert.equal(dedicated?.endpoint, "https://example.invalid");
+    assert.equal(dedicated?.desktopProfile, "pixels");
+    const text = resolveComputerUseRecipient({
+      computerUse: { modelProvider: "mock", modelId: "mock-text" }, providers,
+    });
+    assert.equal(text?.supportsImage, false);
+    assert.equal(text?.desktopProfile, "readOnly");
+    const inherited = resolveComputerUseRecipient({
+      providers, fallback: { provider: "mock", modelId: "mock-sonnet" },
+    });
+    assert.equal(inherited?.dedicated, false);
+    assert.equal(inherited?.modelId, "mock-sonnet");
+    const stale = resolveComputerUseRecipient({
+      computerUse: { modelProvider: "mock", modelId: "removed-model" },
+      providers,
+      fallback: { provider: "mock", modelId: "mock-sonnet" },
+    });
+    assert.equal(stale?.available, false);
+    assert.equal(stale?.modelId, "removed-model");
+    assert.equal(stale?.endpoint, "https://example.invalid");
+    assert.equal(computerUseRecipientKey(dedicated), computerUseRecipientKey(inherited));
+    assert.notEqual(computerUseRecipientKey(dedicated), computerUseRecipientKey(text));
+    assert.equal(resolveComputerUseRecipient({ computerUse: {}, providers }), null);
+  });
+
+  it("设置和审批卡保存独立偏好，并只用宿主授权说明展示单次确认", () => {
+    const settingsSource = fs.readFileSync(path.join(ROOT, "src/components/settings/SettingsModal.tsx"), "utf8");
+    assert.ok(settingsSource.includes('screenshots: value === "never" ? "never" : "onDemand"'));
+    assert.ok(settingsSource.includes('continuousObservation: value === "never" ? "never" : "ask"'));
+    assert.ok(settingsSource.includes("computerUseRecipientConfirmTitle"));
+    assert.ok(settingsSource.includes("hasOtherPreferences"));
+    const cardSource = fs.readFileSync(path.join(ROOT, "src/components/chat/ToolApprovalCard.tsx"), "utf8");
+    assert.ok(cardSource.includes('approval.toolName === "computer_observe" ? approval.computerAuthorization : undefined'));
+    assert.ok(cardSource.includes("allowForSession && !authorization"));
+    assert.ok(cardSource.includes("sanitizeComputerUseEndpoint(authorization.endpoint)"));
+    const i18nSource = fs.readFileSync(path.join(ROOT, "src/lib/i18n.ts"), "utf8");
+    for (const key of [
+      "settings.computerUseScreenshots", "settings.computerUseObservation", "settings.computerUseRecipient",
+      "settings.computerUseRecipientConfirmTitle", "approval.computer.auth.continuousTitle",
+      "approval.computer.auth.screenshotTitle",
+    ]) {
+      assert.ok(i18nSource.includes(`"${key}":`), key);
+    }
   });
 });
 

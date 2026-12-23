@@ -67,12 +67,47 @@ pub struct CompactionSettings {
     pub model_id: Option<String>,
 }
 
+/// 仅选择桌面引擎偏好，不授予探测、采集或输入权限。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ComputerUseMode {
+    #[default]
+    Auto,
+    Standard,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ComputerUseScreenshots {
+    #[default]
+    OnDemand,
+    Never,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ComputerUseObservation {
+    #[default]
+    Ask,
+    Never,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ComputerUseSettings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<ComputerUseMode>,
     /// 可选的 Windows 桌面规划专用模型。
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub model_provider: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub model_id: Option<String>,
+    /// 截图与图片输入偏好；缺省沿用按需截图。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub screenshots: Option<ComputerUseScreenshots>,
+    /// 持续观察偏好；缺省每次询问，询问不等于授权。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub continuous_observation: Option<ComputerUseObservation>,
 }
 
 impl ComputerUseSettings {
@@ -436,6 +471,26 @@ pub struct PiSettings {
 }
 
 impl PiSettings {
+    pub(crate) fn allows_computer_screenshots(&self) -> bool {
+        self.computer_use.as_ref().and_then(|s| s.screenshots)
+            != Some(ComputerUseScreenshots::Never)
+    }
+
+    /// 只检查设置是否允许询问和继续采样，不能代替本次窗口的两项授权。
+    pub(crate) fn allows_computer_sampling(&self) -> bool {
+        self.allows_computer_screenshots()
+            && self
+                .computer_use
+                .as_ref()
+                .and_then(|s| s.continuous_observation)
+                != Some(ComputerUseObservation::Never)
+            && self.default_tools.as_ref().is_none_or(|tools| {
+                tools
+                    .iter()
+                    .any(|name| name.trim().eq_ignore_ascii_case("computer_observe"))
+            })
+    }
+
     pub(crate) fn snapshot_edits(&self, provider: &str, model: &str) -> bool {
         match self.edit_mode.unwrap_or_default() {
             EditMode::Exact => false,
@@ -817,10 +872,18 @@ mod patch_tests {
             serialized["computerUse"],
             json!({"modelProvider": "local", "modelId": "vision"})
         );
-        let project: PiSettings = serde_json::from_value(json!({
-            "computerUse": {"modelProvider": "other", "modelId": "other-model"}
+        let standard: PiSettings = serde_json::from_value(json!({
+            "computerUse": {"mode": "standard"}
         }))
         .unwrap();
+        let project: PiSettings = serde_json::from_value(json!({
+            "computerUse": {"mode": "auto", "modelProvider": "other", "modelId": "other-model"}
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(merge_settings(&standard, Some(&project))).unwrap()["computerUse"],
+            json!({"mode": "standard"})
+        );
         let merged = merge_settings(&global, Some(&project));
         assert_eq!(
             merged.computer_use.unwrap().trimmed_route(),
@@ -828,6 +891,100 @@ mod patch_tests {
         );
         let inherited = merge_settings(&PiSettings::default(), Some(&project));
         assert!(inherited.computer_use.is_none());
+    }
+
+    #[test]
+    fn computer_use_reset_keeps_the_standard_mode_preference() {
+        let dir = std::env::temp_dir().join(format!("pragent-settings-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("settings.json");
+        let patch =
+            |value| update_global_settings(&path, |_| json!({"computerUse": value})).unwrap();
+        patch(json!({"modelProvider": "local", "modelId": "vision"}));
+        patch(json!({"mode": "standard"}));
+        let saved = load_settings(&path).unwrap().computer_use.unwrap();
+        assert_eq!(saved.trimmed_route(), ("local", "vision"));
+        patch(json!({"modelProvider": null, "modelId": null}));
+        let saved = load_settings(&path).unwrap().computer_use.unwrap();
+        assert_eq!(saved.trimmed_route(), ("", ""));
+        assert_eq!(saved.mode, Some(ComputerUseMode::Standard));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn computer_use_preferences_round_trip_and_project_cannot_override_them() {
+        assert_eq!(
+            ComputerUseScreenshots::default(),
+            ComputerUseScreenshots::OnDemand
+        );
+        assert_eq!(
+            ComputerUseObservation::default(),
+            ComputerUseObservation::Ask
+        );
+        let legacy: PiSettings = serde_json::from_value(json!({
+            "computerUse": {"modelProvider": "local", "modelId": "vision"}
+        }))
+        .unwrap();
+        let legacy_settings = legacy.computer_use.as_ref().unwrap();
+        assert_eq!(legacy_settings.screenshots, None);
+        assert_eq!(legacy_settings.continuous_observation, None);
+        assert_eq!(
+            serde_json::to_value(&legacy).unwrap()["computerUse"],
+            json!({"modelProvider": "local", "modelId": "vision"})
+        );
+        let global: PiSettings = serde_json::from_value(json!({
+            "computerUse": {
+                "mode": "standard",
+                "screenshots": "never",
+                "continuousObservation": "never"
+            }
+        }))
+        .unwrap();
+        let saved = global.computer_use.as_ref().unwrap();
+        assert_eq!(saved.screenshots, Some(ComputerUseScreenshots::Never));
+        assert_eq!(
+            saved.continuous_observation,
+            Some(ComputerUseObservation::Never)
+        );
+        assert_eq!(
+            serde_json::to_value(&global).unwrap()["computerUse"],
+            json!({"mode": "standard", "screenshots": "never", "continuousObservation": "never"})
+        );
+        let project: PiSettings = serde_json::from_value(json!({
+            "computerUse": {"screenshots": "onDemand", "continuousObservation": "ask"}
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(merge_settings(&global, Some(&project))).unwrap()["computerUse"],
+            json!({"mode": "standard", "screenshots": "never", "continuousObservation": "never"})
+        );
+        assert!(merge_settings(&PiSettings::default(), Some(&project))
+            .computer_use
+            .is_none());
+    }
+
+    #[test]
+    fn computer_use_reset_model_keeps_other_preferences() {
+        let dir = std::env::temp_dir().join(format!("pragent-settings-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("settings.json");
+        let patch =
+            |value| update_global_settings(&path, |_| json!({"computerUse": value})).unwrap();
+        patch(json!({
+            "mode": "standard",
+            "modelProvider": "local",
+            "modelId": "vision",
+            "screenshots": "onDemand",
+            "continuousObservation": "never"
+        }));
+        patch(json!({"modelProvider": null, "modelId": null}));
+        let saved = load_settings(&path).unwrap().computer_use.unwrap();
+        assert_eq!(saved.trimmed_route(), ("", ""));
+        assert_eq!(saved.mode, Some(ComputerUseMode::Standard));
+        assert_eq!(saved.screenshots, Some(ComputerUseScreenshots::OnDemand));
+        assert_eq!(
+            saved.continuous_observation,
+            Some(ComputerUseObservation::Never)
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

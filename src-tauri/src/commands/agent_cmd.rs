@@ -294,6 +294,20 @@ fn cancel_for_queued_input(
 }
 
 #[tauri::command]
+pub fn agent_stop_computer_observation(
+    state: State<'_, Arc<AppRuntimeState>>,
+    session_id: String,
+    run_id: String,
+    task_id: String,
+) -> bool {
+    let handle = state
+        .active_runs
+        .get(&session_id)
+        .map(|entry| entry.value().clone());
+    handle.is_some_and(|run| run.stop_desktop_observation(&run_id, &task_id))
+}
+
+#[tauri::command]
 pub async fn agent_abort(
     state: State<'_, Arc<AppRuntimeState>>,
     session_id: String,
@@ -720,7 +734,7 @@ pub async fn agent_run_inline_bash(
         edit_snapshots: None,
         jobs: None,
         web_search: None,
-        computer_observation_id: None,
+        ..Default::default()
     };
     let exec_res = BashTool
         .execute(

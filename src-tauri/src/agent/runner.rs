@@ -12,6 +12,8 @@ use tokio_util::sync::CancellationToken;
 type RepeatedFailureTracker = (String, serde_json::Value, u32, Option<(String, u32)>);
 
 use crate::agent::desktop;
+pub use crate::agent::desktop::status::ComputerUseStatus;
+pub use crate::agent::desktop::ComputerAuthorization;
 use crate::agent::diagnostics::{RunErrorKind, RunRecorder};
 use crate::agent::state::{
     ActiveRunHandle, AppRuntimeState, PendingPlanReview, PendingSubagentInput, PendingToolApproval,
@@ -72,19 +74,21 @@ use crate::subagent::names::ROOT_AGENT_NAME;
 use crate::subagent::RootSessionSpec;
 use crate::tools::jobs::JobRegistry;
 use crate::tools::{
-    computer_approval_window_label, exit_plan_mode_tool_definition, is_computer_tool_name,
-    is_subagent_tool_name, is_team_tool_name, is_timeline_tool_name, team_tool_definitions,
-    timeline_tool_definitions, tool_definitions_for_run_with_delegation,
+    computer_approval_window_label, computer_requires_screenshot, exit_plan_mode_tool_definition,
+    is_computer_tool_name, is_subagent_tool_name, is_team_tool_name, is_timeline_tool_name,
+    team_tool_definitions, timeline_tool_definitions, tool_definitions_for_run_with_delegation,
     tools_for_selection_with_paths, truncate_utf8_prefix, ToolContext, ToolExecutionOutput,
     MAX_TOOL_BYTES,
 };
 
 mod advisor;
 mod coordination;
+#[cfg(windows)]
+mod fast;
 mod instant;
 mod progress;
 mod verification;
-use progress::Progress;
+use progress::{ActionDecision, ActionState, Progress, SendOutcome};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -94,6 +98,13 @@ pub enum AgentStreamEvent {
         session_id: String,
         #[serde(rename = "runId")]
         run_id: String,
+    },
+    ComputerUseStatus {
+        #[serde(rename = "runId")]
+        run_id: String,
+        seq: u64,
+        #[serde(flatten)]
+        status: ComputerUseStatus,
     },
     TurnStarted {
         #[serde(rename = "turnIndex")]
@@ -245,6 +256,14 @@ pub enum AgentStreamEvent {
         arguments: serde_json::Value,
         #[serde(rename = "projectMcpUrl", skip_serializing_if = "Option::is_none")]
         project_mcp_url: Option<String>,
+        #[serde(
+            rename = "computerAuthorization",
+            skip_serializing_if = "Option::is_none"
+        )]
+        computer_authorization: Option<ComputerAuthorization>,
+        /// 仅坐标审批需要本轮临时画面；不写会话、运行状态或诊断。
+        #[serde(rename = "computerFrame", skip_serializing_if = "Option::is_none")]
+        computer_frame: Option<serde_json::Value>,
         /// Trusted window description resolved from the native window registry for display
         /// in the approval card. Never read from model-supplied arguments and never passed
         /// to tool execution.
@@ -395,6 +414,9 @@ pub struct AgentRunOptions {
     pub auto_title: bool,
     pub subagent_meta: Option<SubagentRunMeta>,
     pub initial_message_source: Option<MessageSource>,
+    /// 只在测试构建中允许自建窗口接入高速 SSE，不能从配置或 IPC 设置。
+    #[cfg(all(test, windows))]
+    pub(crate) computer_use_fixture: Option<crate::tools::computer::FixtureWindow>,
 }
 
 impl AgentRunOptions {
@@ -479,6 +501,8 @@ impl Default for AgentRunOptions {
             auto_title: false,
             subagent_meta: None,
             initial_message_source: None,
+            #[cfg(all(test, windows))]
+            computer_use_fixture: None,
         }
     }
 }
@@ -599,8 +623,9 @@ pub async fn start_agent_run_with_sink(
 
     // A panic inside run_loop must not skip the cleanup below (active_runs removal,
     // descendant drain), otherwise the session stays stuck in the Occupied branch forever.
-    let mut desktop_dedicated: Option<ResolvedModel> = None;
-    let mut local_shortcut = false;
+    // Computer Use 任务和本地快捷不生成自动标题，避免标题请求把桌面任务片段发往聊天模型。
+    let mut skip_auto_title = false;
+    let mut desktop_runtime = desktop::DesktopRuntime::for_run(&handle);
     let result = if let Some(error) = startup_error {
         Err(error)
     } else {
@@ -612,8 +637,8 @@ pub async fn start_agent_run_with_sink(
             &handle,
             &options,
             &sink,
-            &mut desktop_dedicated,
-            &mut local_shortcut,
+            &mut skip_auto_title,
+            &mut desktop_runtime,
         )))
         .await
         {
@@ -624,6 +649,8 @@ pub async fn start_agent_run_with_sink(
             }
         }
     };
+    let desktop_end = desktop_end_reason(&result, handle.cancel.is_cancelled());
+    let _ = desktop_runtime.finish(desktop_end);
 
     if is_root && !handle.cancel.is_cancelled() && state.subagents.has_active_children(&session_id)
     {
@@ -748,12 +775,7 @@ pub async fn start_agent_run_with_sink(
 
     // Run auto-title summarization asynchronously after RunFinished so the UI settles
     // immediately without waiting up to 12 seconds for the extra title request.
-    if is_root
-        && options.auto_title
-        && matches!(result, Ok(false))
-        && desktop_dedicated.is_none()
-        && !local_shortcut
-    {
+    if is_root && options.auto_title && matches!(result, Ok(false)) && !skip_auto_title {
         let providers = Arc::clone(&state.providers);
         let title_session = Arc::clone(&session_arc);
         let title_session_id = session_id;
@@ -905,7 +927,7 @@ async fn resolve_turn_llm_setup(
     options: &AgentRunOptions,
     cache: &mut TurnConfigCache,
     desktop_start: Option<&str>,
-    pinned_desktop_model: Option<&ResolvedModel>,
+    pinned_desktop_route: Option<&desktop::DesktopRoute>,
 ) -> AppResult<TurnLlmSetup> {
     let paths = PiPaths::resolve_with_dir(options.agent_dir_override.as_deref());
     let cwd = {
@@ -946,7 +968,8 @@ async fn resolve_turn_llm_setup(
         let (mut built, mut desktop) = match candidate {
             Some((turn, message)) => {
                 let built = mgr.build_task_context(&settings, message);
-                if turn.first && (!desktop_entry_allowed || built.plan_mode) {
+                // 任务中途切入计划模式时撤下工具并拒绝执行，仍允许原路由反馈拒绝结果。
+                if !desktop_entry_allowed || (turn.first && built.plan_mode) {
                     return Err(AppError::Tool("Windows desktop tasks require an interactive main session with desktop tools enabled, outside Plan and Read-Only modes.".into()));
                 }
                 (built, Some(turn))
@@ -974,9 +997,13 @@ async fn resolve_turn_llm_setup(
                 }
             })
         };
-        let resolved_model = if let Some(model) = pinned_desktop_model.filter(|_| desktop.is_some())
-        {
-            model.clone()
+        let pinned = pinned_desktop_route.filter(|route| {
+            desktop
+                .as_ref()
+                .is_some_and(|turn| turn.task_id == route.task_id)
+        });
+        let resolved_model = if let Some(route) = pinned {
+            route.model.clone()
         } else if desktop.is_some() {
             match resolve_computer_use_model(&resolved_providers, &settings)? {
                 Some(model) => model,
@@ -993,10 +1020,23 @@ async fn resolve_turn_llm_setup(
                     .resolve_api_key(&resolved_model.provider, &models_cfg)
                     .map(|(k, _)| k)
             });
+        if let Some(route) = pinned {
+            route.validate(&resolved_providers, &settings, key.as_deref())?;
+        }
         if let Some(turn) = desktop.as_mut() {
-            if resolved_model.desktop_profile == DesktopProfile::ReadOnly {
+            if resolved_model.desktop_profile == DesktopProfile::ReadOnly
+                || turn.screenshot_window().is_some_and(|window| {
+                    !settings.allows_computer_screenshots()
+                        || !pinned.is_some_and(|r| r.may_send(window))
+                })
+            {
                 if let Some(message) = built.llm_messages.last_mut() {
                     turn.strip_unseen_images(message);
+                    if resolved_model.desktop_profile == DesktopProfile::ReadOnly {
+                        if let AgentMessage::User { content, .. } = message {
+                            content.retain(|part| !matches!(part, UserContentPart::Image { .. }));
+                        }
+                    }
                 }
             }
         }
@@ -1266,8 +1306,8 @@ async fn run_loop(
     handle: &ActiveRunHandle,
     options: &AgentRunOptions,
     channel: &EventSink,
-    desktop_dedicated: &mut Option<ResolvedModel>,
-    local_shortcut: &mut bool,
+    skip_auto_title: &mut bool,
+    desktop_runtime: &mut desktop::DesktopRuntime,
 ) -> AppResult<bool> {
     let retrying = matches!(initial, InitialUserMessage::Retry(_));
     let first_user_id = match initial {
@@ -1385,9 +1425,10 @@ async fn run_loop(
     let mut turn_config_cache = TurnConfigCache::default();
     let mut stale_timeline_steps: u32 = 0;
     let mut last_failed_call: Option<RepeatedFailureTracker> = None;
+    let mut desktop_route: Option<desktop::DesktopRoute> = None;
     let mut desktop_failed_turns: u32 = 0;
     let mut desktop_task_turns: u32 = 0;
-    // 每个桌面任务一份进度保护，跨轮保留并在用户纠正或任务切换时重置。
+    // 每个桌面任务独立记录进度；纠正只清观察基线，不清已提交动作。
     // 任务起点就是本轮初始用户消息：自然语言首轮选中桌面工具后，下一轮桌面模式的任务 ID
     // 与之相同，因此这里预先记录该 ID，避免模式转换时把首步已记录的保护状态清掉。
     let mut progress = Progress::default();
@@ -1505,9 +1546,20 @@ async fn run_loop(
     let mut verification = None;
     let mut advisor = advisor::Advisor::default();
 
-    loop {
+    let mut desktop_stamp: Option<desktop::DesktopStamp> = None;
+    'turns: loop {
         if handle.cancel.is_cancelled() {
             return Ok(true);
+        }
+        // 生成、退避或轮次交界处被抢占。若用户又撤回了纠正，也不重放旧意图。
+        if desktop_runtime.cancel_token().is_cancelled() {
+            if !apply_queued_input(session_arc, handle, channel, "steer").await? {
+                return Ok(true);
+            }
+            progress.note_correction();
+            advance_desktop_intent(desktop_runtime, &mut desktop_stamp);
+            reset_repeated_tool_failure_tracker(&mut last_failed_call);
+            desktop_failed_turns = 0;
         }
 
         channel.send(AgentStreamEvent::TurnStarted { turn_index });
@@ -1532,7 +1584,7 @@ async fn run_loop(
             resolved_providers,
             auth_store,
             mut context_build,
-            desktop,
+            mut desktop,
             api_key,
             model,
         } = resolve_turn_llm_setup(
@@ -1540,10 +1592,35 @@ async fn run_loop(
             options,
             &mut turn_config_cache,
             desktop_start,
-            desktop_dedicated.as_ref(),
+            desktop_route.as_ref(),
         )
         .await?;
         let desktop_mode = desktop.is_some();
+        if desktop_mode {
+            // 避免把桌面任务片段通过后台标题请求发送给聊天模型。
+            *skip_auto_title = true;
+        }
+        let model = if let Some(turn) = desktop.as_ref().filter(|_| {
+            !(turn_index == 1 && instant_task.as_deref().and_then(instant::parse).is_some())
+        }) {
+            if desktop_route
+                .as_ref()
+                .is_none_or(|route| route.task_id != turn.task_id)
+            {
+                let route = desktop::DesktopRoute::select(
+                    &turn.task_id,
+                    model,
+                    &resolved_providers,
+                    &settings,
+                    &state.desktop_probe,
+                    api_key.clone(),
+                );
+                desktop_route = Some(route);
+            }
+            desktop_route.as_ref().unwrap().model.clone()
+        } else {
+            model
+        };
         if desktop_mode {
             session_arc.lock().await.anchor_legacy_model(
                 &context_build.active_provider,
@@ -1554,14 +1631,8 @@ async fn run_loop(
             if progress_task.as_deref() != Some(turn.task_id.as_str()) {
                 progress = Progress::default();
                 progress_task = Some(turn.task_id.clone());
-            }
-        }
-        if desktop_mode && desktop_dedicated.is_none() {
-            if let Some(config) = settings.computer_use.as_ref() {
-                let (provider, model_id) = config.trimmed_route();
-                if !provider.is_empty() || !model_id.is_empty() {
-                    *desktop_dedicated = Some(model.clone());
-                }
+                desktop_failed_turns = 0;
+                desktop_task_turns = 0;
             }
         }
         if desktop_mode {
@@ -1571,6 +1642,11 @@ async fn run_loop(
                 )));
             }
             desktop_task_turns += 1;
+        }
+        if !desktop_mode {
+            desktop_stamp = None;
+            desktop_route = None;
+            let _ = desktop_runtime.finish(desktop::DesktopEndReason::Completed);
         }
         let plugin_context = match state.plugins().filter(|_| !desktop_mode) {
             Some(plugins) => {
@@ -1872,8 +1948,13 @@ async fn run_loop(
         // 使用用户指定的工具范围，避免禁用网页搜索时生成的列表影响桌面工具。
         let desktop_enabled =
             cfg!(windows) && interactive_desktop && !read_only && !context_build.plan_mode;
+        let allow_screenshots = settings.allows_computer_screenshots()
+            && desktop_route
+                .as_ref()
+                .is_none_or(desktop::DesktopRoute::can_observe);
         let computer_in_scope = |name: &str| {
             desktop_enabled
+                && (allow_screenshots || !computer_requires_screenshot(name))
                 && options
                     .tools_override
                     .as_ref()
@@ -1886,7 +1967,8 @@ async fn run_loop(
         #[cfg(windows)]
         let tools_impl = {
             let mut tools_impl = tools_impl;
-            let extra = crate::tools::computer::tools_for(computer_in_scope);
+            let extra =
+                crate::tools::computer::tools_for(computer_in_scope, &paths.global_settings_path());
             turn_tools.extend(
                 extra
                     .iter()
@@ -1900,7 +1982,10 @@ async fn run_loop(
         // 仅首个桌面回合、单一 /computer 指令且无附件/纠正时尝试本地确定性快捷路径。
         if desktop_mode && turn_index == 1 && desktop.as_ref().is_some_and(|turn| turn.first) {
             if let Some(command) = instant_task.as_deref() {
+                let cancel = handle.cancel.child_token();
+                handle.bind_desktop_intent(Some(&cancel));
                 let instant_ctx = instant::InstantContext {
+                    cancel: &cancel,
                     locale: app_locale.as_deref(),
                     model: &model,
                     tools_impl: &tools_impl,
@@ -1920,8 +2005,20 @@ async fn run_loop(
                     channel,
                     session_arc,
                 };
-                if let Some(aborted) = instant::try_run(&instant_ctx, command).await? {
-                    *local_shortcut = true;
+                let result = instant::try_run(&instant_ctx, command, &mut progress).await;
+                handle.bind_desktop_intent(None);
+                if let Some(aborted) = result? {
+                    *skip_auto_title = true;
+                    if !handle.cancel.is_cancelled() {
+                        let (consumed, steered) =
+                            apply_steer_or_follow_up(session_arc, handle, channel).await?;
+                        if consumed {
+                            if steered {
+                                progress.note_correction();
+                            }
+                            continue;
+                        }
+                    }
                     return Ok(aborted);
                 }
             }
@@ -1930,6 +2027,26 @@ async fn run_loop(
             return Err(AppError::Tool(
                 "当前权限、工具范围和桌面模型协议没有共同可用的桌面工具。".into(),
             ));
+        }
+        if let Some(turn) = &mut desktop {
+            if desktop_route
+                .as_ref()
+                .is_none_or(|route| route.task_id != turn.task_id)
+            {
+                desktop_route = Some(desktop::DesktopRoute::select(
+                    &turn.task_id,
+                    model.clone(),
+                    &resolved_providers,
+                    &settings,
+                    &state.desktop_probe,
+                    api_key.clone(),
+                ));
+            }
+            let route = desktop_route.as_ref().unwrap();
+            let stamp = desktop_runtime
+                .begin_task(&turn.task_id, desktop::DesktopCapability::from_route(route));
+            desktop_runtime.set_phase(&stamp, desktop::DesktopPhase::Planning);
+            desktop_stamp = Some(stamp);
         }
         if interactive_desktop && !desktop_mode {
             if model.desktop_profile == DesktopProfile::Relative1000 {
@@ -2109,6 +2226,7 @@ async fn run_loop(
             1
         };
 
+        let turn_cancel = desktop_runtime.cancel_token();
         let pending_entry_id = crate::session::manager::short_id();
         let mut attempt = 0u32;
         // 桌面请求已从本轮状态构造，不能触发或重试主会话压缩。
@@ -2240,6 +2358,29 @@ async fn run_loop(
                 }
             }
 
+            // 重试也要重新选帧，不能把退避前的图重发给模型。
+            if let (Some(turn), Some(stamp)) = (&mut desktop, &desktop_stamp) {
+                #[cfg(windows)]
+                {
+                    let message = context_build
+                        .llm_messages
+                        .last_mut()
+                        .ok_or(AppError::Aborted)?;
+                    let frame = fast::prepare_planning_frame(
+                        desktop_runtime,
+                        desktop_route.as_ref().unwrap(),
+                        turn,
+                        message,
+                        computer_allowed("computer_observe"),
+                    )
+                    .await;
+                    if turn_cancel.is_cancelled() {
+                        continue 'turns;
+                    }
+                    frame?;
+                }
+                desktop_runtime.bind_turn(stamp, turn);
+            }
             let mut req_messages = context_build.llm_messages.clone();
             if retrying && turn_index == 1 {
                 // 失败的流式残片仍在会话中展示，但不能作为新请求的助手预填内容。
@@ -2257,6 +2398,10 @@ async fn run_loop(
             // 桌面坐标协议在追加本轮临时提醒前对本次请求副本转换一次；普通聊天与自然语言首轮不转换。
             let (request_system_prompt, prepared_tools) = if desktop_mode {
                 let mut prompt_for_model = system_prompt.clone();
+                #[cfg(windows)]
+                if desktop_runtime.observer().is_some() {
+                    prompt_for_model.push_str("\nWhen currentFrame is present, the attached image is the latest host observation of screenshotWindow. It replaces prior screenshots. Use it and the host's same-window control readback to plan the next action without requesting a redundant observation. A new frame alone does not confirm success.");
+                }
                 let mut tools_for_model = request_tools.clone();
                 desktop::prepare_request(
                     model.desktop_profile,
@@ -2390,14 +2535,44 @@ async fn run_loop(
             };
 
             session_arc.lock().await.sync_session_log()?;
-            if handle.cancel.is_cancelled() {
-                return Ok(true);
+            if turn_cancel.is_cancelled() {
+                continue 'turns;
+            }
+            if desktop
+                .as_ref()
+                .and_then(|turn| turn.screenshot_window())
+                .is_some()
+                && !load_settings(&paths.global_settings_path())?.allows_computer_screenshots()
+            {
+                // 等待请求或退避期间撤销了截图权限，重建不带图的桌面请求。
+                continue 'turns;
+            }
+            #[cfg(windows)]
+            if let Some(observer) = desktop_runtime.observer() {
+                let plan_mode = plan_mode_active(session_arc).await;
+                if turn_cancel.is_cancelled() {
+                    continue 'turns;
+                }
+                if plan_mode
+                    || observer.cancel_token().is_cancelled()
+                    || !load_settings(&paths.global_settings_path())?.allows_computer_sampling()
+                {
+                    return Ok(true);
+                }
+            }
+            #[cfg(windows)]
+            if desktop
+                .as_ref()
+                .is_some_and(|turn| !desktop_runtime.frame_is_current(turn))
+            {
+                // 退避期间另一任务可能正式换图；重建请求，不能重发旧画面或借用新坐标。
+                continue 'turns;
             }
             let (tx, mut rx) = mpsc::unbounded_channel();
             let prov_clone = Arc::clone(&provider);
-            let stream_cancel = handle.cancel.child_token();
+            let stream_cancel = turn_cancel.child_token();
             let cancel_clone = stream_cancel.clone();
-            let stream_task =
+            let mut stream_task =
                 tokio::spawn(async move { prov_clone.stream(req, tx, cancel_clone).await });
 
             channel.send(AgentStreamEvent::MessageStart {
@@ -2406,15 +2581,26 @@ async fn run_loop(
             });
 
             let raw_outcome =
-                collect_stream_events(&mut rx, &model, channel, &handle.cancel, desktop.as_ref())
+                collect_stream_events(&mut rx, &model, channel, &stream_cancel, desktop.as_ref())
                     .await;
             // Cancel the provider HTTP task if collect_stream_events returned early (e.g. idle timeout).
             stream_cancel.cancel();
             // A JoinError means the provider task panicked or was aborted mid-stream; the partial
             // assistant message already streamed to the UI must still be persisted below.
-            let task_res = match stream_task.await {
-                Ok(res) => res,
-                Err(join_err) => Err(AppError::Llm(join_err.to_string())),
+            let task_res = tokio::select! {
+                biased;
+                _ = turn_cancel.cancelled(), if desktop_mode => {
+                    // 不等待供应商确认，不接收旧流迟到的工具参数。
+                    stream_task.abort();
+                    if !handle.cancel.is_cancelled() {
+                        continue 'turns;
+                    }
+                    Err(AppError::Aborted)
+                }
+                result = &mut stream_task => match result {
+                    Ok(res) => res,
+                    Err(join_err) => Err(AppError::Llm(join_err.to_string())),
+                }
             };
 
             let outcome = match raw_outcome {
@@ -2600,7 +2786,8 @@ async fn run_loop(
                             retry_policy.enabled,
                         )
                     });
-                    let retryable = !overflow
+                    // 有未核实输入时断线即停止，保留原回执；不可重连后继续执行后续输入。
+                    let retryable = !(overflow || desktop_mode && progress.has_unverified_input())
                         && (retryable || transport_failure || status_retry_limit.is_some());
                     let max_attempts = status_retry_limit
                         .map(|retries| retries.saturating_add(1))
@@ -2629,7 +2816,7 @@ async fn run_loop(
                             reason: message,
                         });
                         tokio::select! {
-                            _ = handle.cancel.cancelled() => return Ok(true),
+                            _ = turn_cancel.cancelled() => continue 'turns,
                             _ = tokio::time::sleep(std::time::Duration::from_millis(delay_ms)) => {}
                         }
                         if smart_context
@@ -2735,16 +2922,15 @@ async fn run_loop(
         let question_index = tool_calls
             .iter()
             .position(|(_, name, _)| !desktop_mode && name == user_question::TOOL_NAME);
+        let mut takeover_model = None;
         if !desktop_mode
             && question_index.is_none()
-            && desktop_dedicated.is_none()
             && tool_calls
                 .iter()
                 .any(|(_, name, _)| is_computer_tool_name(name) && computer_allowed(name))
         {
             match resolve_computer_use_model(&resolved_providers, &settings) {
-                Ok(Some(model)) => *desktop_dedicated = Some(model),
-                Ok(None) => {}
+                Ok(route) => takeover_model = route,
                 Err(error) => {
                     let error_message = error.to_string();
                     persist_failed_assistant_partial(
@@ -2778,6 +2964,10 @@ async fn run_loop(
         }
         let saved_assistant = {
             let mut mgr = session_arc.lock().await;
+            // 和 enqueue_input 在同一会话锁下决定旧回复是否已提交。
+            if desktop_mode && turn_cancel.is_cancelled() {
+                continue 'turns;
+            }
             let saved = mgr.append_payload(SessionPayload::Message {
                 message: assistant_msg,
             })?;
@@ -2860,11 +3050,22 @@ async fn run_loop(
             if stop_reason == StopReason::Aborted || handle.cancel.is_cancelled() {
                 return Ok(true);
             }
+            // 与 desktop::for_turn 的任务边界一致：正常答复后先释放本任务，再接收排队消息。
+            if stop_reason != StopReason::Length {
+                desktop_route = None;
+                if desktop_mode {
+                    let _ = desktop_runtime.finish(desktop::DesktopEndReason::Completed);
+                    desktop_stamp = None;
+                    progress = Progress::default();
+                    reset_repeated_tool_failure_tracker(&mut last_failed_call);
+                }
+            }
             // Drain any queued steering messages first so mid-run user redirections are never lost
             // when a turn ends with text only.
             if apply_queued_input(session_arc, handle, channel, "steer").await? {
                 if desktop_mode {
                     progress.note_correction();
+                    advance_desktop_intent(desktop_runtime, &mut desktop_stamp);
                 }
                 desktop_failed_turns = 0;
                 continue;
@@ -2909,11 +3110,12 @@ async fn run_loop(
                         desktop_failed_turns = 0;
                         break;
                     }
-                    if apply_queued_input(session_arc, handle, channel, "steer").await?
-                        || apply_queued_input(session_arc, handle, channel, "followUp").await?
-                    {
-                        if desktop_mode {
+                    let (consumed, steered_input) =
+                        apply_steer_or_follow_up(session_arc, handle, channel).await?;
+                    if consumed {
+                        if desktop_mode && steered_input {
                             progress.note_correction();
+                            advance_desktop_intent(desktop_runtime, &mut desktop_stamp);
                         }
                         woke_with_input = true;
                         reset_repeated_tool_failure_tracker(&mut last_failed_call);
@@ -2939,11 +3141,12 @@ async fn run_loop(
                             reset_repeated_tool_failure_tracker(&mut last_failed_call);
                             break;
                         }
-                        if apply_queued_input(session_arc, handle, channel, "steer").await?
-                            || apply_queued_input(session_arc, handle, channel, "followUp").await?
-                        {
-                            if desktop_mode {
+                        let (consumed, steered_input) =
+                            apply_steer_or_follow_up(session_arc, handle, channel).await?;
+                        if consumed {
+                            if desktop_mode && steered_input {
                                 progress.note_correction();
+                                advance_desktop_intent(desktop_runtime, &mut desktop_stamp);
                             }
                             woke_with_input = true;
                             reset_repeated_tool_failure_tracker(&mut last_failed_call);
@@ -2970,11 +3173,12 @@ async fn run_loop(
             }
 
             // Check Follow-up queue
-            if apply_queued_input(session_arc, handle, channel, "steer").await?
-                || apply_queued_input(session_arc, handle, channel, "followUp").await?
-            {
-                if desktop_mode {
+            let (consumed, steered_input) =
+                apply_steer_or_follow_up(session_arc, handle, channel).await?;
+            if consumed {
+                if desktop_mode && steered_input {
                     progress.note_correction();
+                    advance_desktop_intent(desktop_runtime, &mut desktop_stamp);
                 }
                 desktop_failed_turns = 0;
                 continue;
@@ -3102,18 +3306,68 @@ async fn run_loop(
                         Some("an earlier tool call in this reply failed or was refused"),
                         false,
                     ));
-                } else {
-                    // 自然语言第一次选中桌面工具后，同一回复后续调用都按桌面任务隔离。
-                    desktop_active = true;
+                } else if computer_allowed(tc_name) {
+                    // 只在实际接管时锁定路由；首个调用仍按本轮聊天模型的权限与制式执行。
+                    let task_id = {
+                        let mgr = session_arc.lock().await;
+                        desktop::takeover_id(&mgr, &first_user_id)
+                    };
+                    if let Some(task_id) = task_id {
+                        // 自动选路不要求配置专用模型，也必须跳过标题请求。
+                        *skip_auto_title = true;
+                        let standard = takeover_model.take().unwrap_or_else(|| model.clone());
+                        let key = options
+                            .api_key_override_for_provider(&standard.provider)
+                            .or_else(|| {
+                                auth_store
+                                    .as_ref()?
+                                    .resolve_api_key(&standard.provider, &models_cfg)
+                                    .map(|(k, _)| k)
+                            });
+                        let route = desktop::DesktopRoute::select(
+                            &task_id,
+                            standard,
+                            &resolved_providers,
+                            &settings,
+                            &state.desktop_probe,
+                            key,
+                        );
+                        let stamp = desktop_runtime
+                            .begin_task(&task_id, desktop::DesktopCapability::from_route(&route));
+                        desktop_stamp = Some(stamp);
+                        desktop_route = Some(route);
+                        if progress_task.as_deref() != Some(&task_id) {
+                            progress = Progress::default();
+                            progress_task = Some(task_id);
+                            desktop_task_turns = 0;
+                            desktop_failed_turns = 0;
+                        }
+                        desktop_active = true;
+                    } else {
+                        refusal = Some((
+                            desktop_skipped_output("No active user desktop task.".into()),
+                            Some("no active desktop task"),
+                            false,
+                        ));
+                    }
                 }
             }
+            let action = (refusal.is_none()
+                && desktop_active
+                && desktop::is_input_tool(tc_name)
+                && tc_args.get("__pragent_json_error").is_none())
+            .then(|| progress.plan(tc_name, tc_args));
             if refusal.is_none() && desktop_active && is_computer {
-                if let Some(reason) = progress.block(tc_name, tc_args) {
-                    refusal = Some((
-                        desktop_skipped_output(reason.to_string()),
-                        Some("a repeated desktop action was blocked"),
-                        true,
-                    ));
+                let blocked = match &action {
+                    Some(decision) => decision.blocked,
+                    None => progress.block(tc_name, tc_args),
+                };
+                if let Some(reason) = blocked {
+                    let mut output = desktop_skipped_output(reason.to_string());
+                    if let Some(decision) = &action {
+                        attach_action_state(&mut output, decision, decision.state);
+                    }
+                    refusal = Some((output, Some("a repeated desktop action was blocked"), true));
                 }
             }
             if let Some((output, halt, counts)) = refusal {
@@ -3133,6 +3387,7 @@ async fn run_loop(
                     steered = true;
                     if desktop_mode || desktop_active {
                         progress.note_correction();
+                        advance_desktop_intent(desktop_runtime, &mut desktop_stamp);
                     }
                     reset_repeated_tool_failure_tracker(&mut last_failed_call);
                     desktop_failed_turns = 0;
@@ -3214,7 +3469,7 @@ async fn run_loop(
                             ),
                         jobs: None,
                         web_search: Some(web_search_runtime.clone()),
-                        computer_observation_id: None,
+                        ..Default::default()
                     };
                     let tc_id = tc_id.clone();
                     let tc_name = tc_name.clone();
@@ -3323,6 +3578,7 @@ async fn run_loop(
                     steered = true;
                     if desktop_mode || desktop_active {
                         progress.note_correction();
+                        advance_desktop_intent(desktop_runtime, &mut desktop_stamp);
                     }
                     reset_repeated_tool_failure_tracker(&mut last_failed_call);
                     desktop_failed_turns = 0;
@@ -3331,6 +3587,21 @@ async fn run_loop(
                 continue;
             }
 
+            let tool_cancel = desktop_runtime.cancel_token();
+            #[cfg(windows)]
+            if is_computer {
+                if let Some(stamp) = desktop_stamp.as_ref() {
+                    let window = tc_args["window"].as_str().unwrap_or_default();
+                    desktop_runtime.detach_observer_for_window(stamp, window);
+                }
+            }
+            if let Some(stamp) = desktop_stamp.as_ref() {
+                desktop_runtime.note_tool_started(
+                    stamp,
+                    tc_name,
+                    computer_approval_window_label(tc_name, tc_args),
+                );
+            }
             channel.send(AgentStreamEvent::ToolExecStart {
                 tool_call_id: tc_id.clone(),
                 tool_name: tc_name.clone(),
@@ -3358,11 +3629,15 @@ async fn run_loop(
                 allow_outside_workspace: allow_outside_workspace && !workspace_read_only,
                 strict_workspace_reads: workspace_read_only,
                 web_search: Some(web_search_runtime.clone()),
-                computer_observation_id: desktop::observation_for_action(
-                    desktop.as_ref(),
-                    tc_name,
-                    tc_args,
-                ),
+                computer_intent: desktop_runtime.observation_scope(),
+                computer_observation_id: desktop_runtime.observation_for_action(tc_name, tc_args),
+                computer_submitted: action.as_ref().map(|_| Default::default()),
+                #[cfg(windows)]
+                computer_observer: desktop_runtime.observer(),
+                #[cfg(all(test, windows))]
+                computer_fixture: options.computer_use_fixture.clone(),
+                #[cfg(windows)]
+                computer_auto_inspect: computer_allowed("computer_inspect"),
                 jobs: (tc_name == "bash").then(|| {
                     let context = crate::tools::jobs::JobContext::new(
                         Arc::clone(&state.jobs),
@@ -3517,9 +3792,10 @@ async fn run_loop(
                                 &tool_calls[tc_idx],
                                 &ctx,
                                 handle,
+                                &handle.cancel,
                                 channel,
                                 options.non_interactive,
-                                project_url,
+                                ApprovalScope::Tool(project_url),
                             )
                             .await
                         } else {
@@ -3552,7 +3828,13 @@ async fn run_loop(
                         ),
                     )
                 };
-                let requires_approval = perm_mode == "confirm"
+                let window = tc_args["window"].as_str().unwrap_or_default();
+                let authorize = tc_name == "computer_observe"
+                    && desktop_route
+                        .as_ref()
+                        .is_some_and(|route| !route.may_send(window));
+                let requires_approval = authorize
+                    || perm_mode == "confirm"
                     || (is_computer_tool && perm_mode != "full")
                     || mcp_target.is_some_and(|(_, tool)| tool.project);
                 let denied = if plan_mode_active(session_arc).await {
@@ -3591,16 +3873,71 @@ async fn run_loop(
                     Ok(Some(error_tool_output(format!(
                         "MCP tool `{tc_name}` is unavailable for this request. Search with `mcp_search` if it is available, then use the tool on a later request."
                     ))))
+                } else if computer_requires_screenshot(tc_name)
+                    && !desktop_route
+                        .as_ref()
+                        .is_some_and(desktop::DesktopRoute::can_observe)
+                {
+                    Ok(Some(desktop_unavailable_output(
+                        tc_name,
+                        "Window screenshots are not allowed for this desktop task.".into(),
+                    )))
+                } else if computer_requires_screenshot(tc_name)
+                    && tc_name != "computer_observe"
+                    && (ctx.computer_observation_id.is_none()
+                        || !desktop_route
+                            .as_ref()
+                            .is_some_and(|route| route.may_send(window)))
+                {
+                    Ok(Some(error_tool_output(
+                        "Missing or changed screenshot; call computer_observe again before acting."
+                            .into(),
+                    )))
+                } else if authorize && computer_approval_window_label(tc_name, tc_args).is_none() {
+                    Ok(Some(error_tool_output("Select a current window with computer_windows before requesting a screenshot.".into())))
                 } else if requires_approval {
-                    check_tool_approval(
+                    let scope = if computer_requires_screenshot(tc_name) {
+                        ApprovalScope::Screenshot {
+                            paths: &paths,
+                            authorization: authorize.then(|| {
+                                desktop_route.as_ref().unwrap().screenshot_authorization()
+                            }),
+                            preview: ctx.computer_observation_id.as_deref().and_then(|id| {
+                                desktop
+                                    .as_ref()?
+                                    .approval_frame(id, context_build.llm_messages.last()?)
+                            }),
+                        }
+                    } else {
+                        ApprovalScope::Tool(mcp_target.and_then(|(_, tool)| tool.project_url()))
+                    };
+                    let decision = check_tool_approval(
                         &tool_calls[tc_idx],
                         &ctx,
                         handle,
+                        &tool_cancel,
                         channel,
                         options.non_interactive,
-                        mcp_target.and_then(|(_, tool)| tool.project_url()),
+                        scope,
                     )
-                    .await
+                    .await;
+                    if tc_name == "computer_observe" {
+                        if let Ok(ref refusal) = decision {
+                            desktop_route
+                                .as_mut()
+                                .unwrap()
+                                .screenshot_decision(window, refusal.is_none());
+                        }
+                    }
+                    #[cfg(windows)]
+                    if is_computer_tool
+                        && matches!(&decision, Ok(Some(out)) if out.details.as_ref().is_some_and(|d| d["status"] == "denied"))
+                    {
+                        if let Some(route) = desktop_route.as_mut() {
+                            route.continuous_decision(window, false);
+                        }
+                    }
+                    decision
                 } else {
                     Ok(None)
                 };
@@ -3610,8 +3947,15 @@ async fn run_loop(
                     Ok(None) => {
                         if requires_approval && plan_mode_active(session_arc).await {
                             Ok(plan_denial())
-                        } else if handle.cancel.is_cancelled() {
+                        } else if tool_cancel.is_cancelled() {
                             Err(AppError::Aborted)
+                        } else if action
+                            .as_ref()
+                            .is_some_and(|a| !progress.begin_send(&a.action_id))
+                        {
+                            Ok(desktop_skipped_output(
+                                "Desktop action no longer pending.".into(),
+                            ))
                         } else if tc_name == "code_advisor" {
                             advisor
                                 .review(
@@ -3637,13 +3981,31 @@ async fn run_loop(
                             )
                             .await)
                         } else {
-                            run_builtin_tool_from_list(
-                                &tools_impl,
-                                tc_name,
-                                tc_args.clone(),
-                                &ctx,
-                                handle.cancel.clone(),
-                            )
+                            async {
+                                #[cfg(windows)]
+                                let ctx = fast::prepare_observer(fast::ObserverSetup {
+                                    call_id: tc_id,
+                                    name: tc_name,
+                                    args: tc_args,
+                                    context: &ctx,
+                                    paths: &paths,
+                                    session: session_arc,
+                                    route: desktop_route.as_mut(),
+                                    runtime: desktop_runtime,
+                                    stamp: desktop_stamp.as_ref(),
+                                    handle,
+                                    channel,
+                                })
+                                .await?;
+                                run_builtin_tool_from_list(
+                                    &tools_impl,
+                                    tc_name,
+                                    tc_args.clone(),
+                                    &ctx,
+                                    tool_cancel.clone(),
+                                )
+                                .await
+                            }
                             .await
                         }
                     }
@@ -3814,10 +4176,26 @@ async fn run_loop(
                 .await
             };
 
+            let exec_res =
+                finish_desktop_action(&mut progress, action.as_ref(), tc_args, &ctx, exec_res);
             drop(ctx);
 
             let mut tool_out = match exec_res {
                 Ok(o) => o,
+                Err(AppError::Aborted)
+                    if desktop_active
+                        && !handle.cancel.is_cancelled()
+                        && tool_cancel.is_cancelled() =>
+                {
+                    // 已提交的输入由 finish_desktop_action 转成实际回执，不进入这里。
+                    // 已实际接管的自然语言任务仍须留在锁定路由，不能与未接管的 skipped 混淆。
+                    let mut output = error_tool_output("Skipped due to user correction.".into());
+                    output.details = Some(serde_json::json!({ "status": "interrupted" }));
+                    if let Some(action) = &action {
+                        attach_action_state(&mut output, action, ActionState::Blocked);
+                    }
+                    output
+                }
                 Err(AppError::Aborted) => {
                     fwd_handle.abort();
                     persist_aborted_tool_results(session_arc, channel, &tool_calls[tc_idx..]).await;
@@ -3861,12 +4239,63 @@ async fn run_loop(
                     batch_halt = Some("a desktop action failed or was refused");
                 } else {
                     desktop_ok = true;
-                    progress.record(tc_name, tc_args, &mut tool_out);
+                    if matches!(tc_name.as_str(), "computer_inspect" | "computer_observe") {
+                        // 控件读回不依赖截图许可；仅已获授权的同窗才可建议下一帧。
+                        let allow_frame = computer_allowed("computer_observe")
+                            && desktop_route.as_ref().is_some_and(|route| {
+                                tc_args["window"]
+                                    .as_str()
+                                    .is_some_and(|w| route.may_send(w))
+                            })
+                            && load_settings(&paths.global_settings_path())
+                                .is_ok_and(|s| s.allows_computer_screenshots());
+                        progress.set_review_gate(
+                            computer_allowed(tc_name),
+                            tool_cancel.is_cancelled(),
+                            allow_frame,
+                        );
+                    }
+                    if !tool_cancel.is_cancelled() {
+                        progress.record(tc_name, tc_args, &mut tool_out);
+                    }
+                }
+                if let Some(stamp) = desktop_stamp.as_ref() {
+                    desktop_runtime.note_tool_finished(stamp, tc_name, &tool_out);
                 }
             } else if tool_out.is_error {
                 reply_had_failure = true;
             }
 
+            #[cfg(windows)]
+            if desktop_active
+                && desktop::is_input_tool(tc_name)
+                && tool_out
+                    .details
+                    .as_ref()
+                    .is_some_and(|details| details.get("desktopRead").is_some())
+            {
+                let window = tc_args["window"].as_str().unwrap_or_default();
+                let plan_mode = plan_mode_active(session_arc).await;
+                let current_intent = !plan_mode
+                    && !tool_cancel.is_cancelled()
+                    && desktop_stamp
+                        .as_ref()
+                        .is_some_and(|stamp| desktop_runtime.stamp_is_current(stamp))
+                    && desktop_runtime.observer().is_some_and(|observer| {
+                        observer.window() == window && observer.check_live().is_ok()
+                    })
+                    && !tool_cancel.is_cancelled()
+                    && desktop_stamp
+                        .as_ref()
+                        .is_some_and(|stamp| desktop_runtime.stamp_is_current(stamp));
+                fast::record_host_read(
+                    &mut tool_out,
+                    &mut progress,
+                    window,
+                    computer_allowed("computer_inspect"),
+                    current_intent,
+                );
+            }
             persist_and_emit_tool_result(
                 session_arc,
                 channel,
@@ -3883,6 +4312,7 @@ async fn run_loop(
                 steered = true;
                 if desktop_mode || desktop_active {
                     progress.note_correction();
+                    advance_desktop_intent(desktop_runtime, &mut desktop_stamp);
                 }
                 reset_repeated_tool_failure_tracker(&mut last_failed_call);
                 desktop_failed_turns = 0;
@@ -3941,19 +4371,62 @@ const DESKTOP_FAILED_TURN_LIMIT: u32 = 3;
 // 单个桌面任务的总模型步数上限，防止成功读取与失败动作交替的循环。
 const DESKTOP_TASK_STEP_LIMIT: u32 = 30;
 
+fn desktop_end_reason(result: &AppResult<bool>, cancelled: bool) -> desktop::DesktopEndReason {
+    if cancelled || matches!(result, Ok(true) | Err(AppError::Aborted)) {
+        desktop::DesktopEndReason::Stopped
+    } else if result.is_err() {
+        desktop::DesktopEndReason::Failed
+    } else {
+        desktop::DesktopEndReason::Completed
+    }
+}
+
+fn advance_desktop_intent(
+    runtime: &mut desktop::DesktopRuntime,
+    stamp: &mut Option<desktop::DesktopStamp>,
+) {
+    let Some(current) = stamp.as_ref() else {
+        return;
+    };
+    if let Some(next) = runtime.advance_intent(current) {
+        *stamp = Some(next);
+    }
+}
+
 // 只沿当前分支回溯到最近的模式切换，避免在派发工具时重建整个模型上下文。
 async fn plan_mode_active(session_arc: &tokio::sync::Mutex<SessionManager>) -> bool {
     session_arc.lock().await.plan_mode_active()
+}
+
+enum ApprovalScope<'a> {
+    Tool(Option<&'a str>),
+    Screenshot {
+        paths: &'a PiPaths,
+        authorization: Option<ComputerAuthorization>,
+        preview: Option<serde_json::Value>,
+    },
 }
 
 async fn check_tool_approval(
     (tool_call_id, tool_name, arguments): &(String, String, serde_json::Value),
     ctx: &ToolContext,
     handle: &ActiveRunHandle,
+    cancel: &CancellationToken,
     channel: &EventSink,
     non_interactive: bool,
-    project_mcp_url: Option<&str>,
+    scope: ApprovalScope<'_>,
 ) -> AppResult<Option<ToolExecutionOutput>> {
+    let (project_mcp_url, screenshot_paths, computer_authorization, computer_frame) = match scope {
+        ApprovalScope::Tool(url) => (url, None, None, None),
+        ApprovalScope::Screenshot {
+            paths,
+            authorization,
+            preview,
+        } => (None, Some(paths), authorization, preview),
+    };
+    if cancel.is_cancelled() {
+        return Err(AppError::Aborted);
+    }
     let remember = !is_computer_tool_name(tool_name) && project_mcp_url.is_none();
     let approval_key = (tool_name.to_string(), arguments.clone());
     if remember {
@@ -3977,17 +4450,37 @@ async fn check_tool_approval(
         }));
     }
 
+    let continuous = computer_authorization
+        .as_ref()
+        .is_some_and(|auth| auth.scope == "continuous");
     // 截图编号来自本次规划请求。发卡前和确认时都要检查，等待期间不持有桌面锁。
     let check_frame = || async {
         #[cfg(windows)]
         if let Some(id) = ctx.computer_observation_id.as_deref() {
-            return tokio::select! {
+            let validation = tokio::select! {
                 biased;
-                _ = handle.cancel.cancelled() => Err(AppError::Aborted),
-                result = crate::tools::computer::validate_approval_frame(arguments, id) => {
-                    Ok(result.err().map(ToolExecutionOutput::error))
-                }
+                _ = cancel.cancelled() => return Err(AppError::Aborted),
+                result = crate::tools::computer::validate_approval_frame(arguments, id, ctx.computer_intent) => result,
             };
+            if let Err(error) = validation {
+                return Ok(Some(ToolExecutionOutput::error(error)));
+            }
+        }
+        // 等待卡片或窗口校验时可能撤权；不得把已失效的同意记为已批准。
+        if screenshot_paths.is_some_and(|paths| {
+            !load_settings(&paths.global_settings_path()).is_ok_and(|s| {
+                if continuous {
+                    s.allows_computer_sampling()
+                } else {
+                    s.allows_computer_screenshots()
+                }
+            })
+        }) {
+            return Ok(Some(ToolExecutionOutput::error(if continuous {
+                "Continuous observation permission is no longer available."
+            } else {
+                "Window screenshot permission is no longer available."
+            })));
         }
         Ok::<Option<ToolExecutionOutput>, AppError>(None)
     };
@@ -4027,6 +4520,8 @@ async fn check_tool_approval(
         tool_name: tool_name.to_string(),
         arguments: arguments.clone(),
         project_mcp_url: project_mcp_url.map(str::to_owned),
+        computer_authorization,
+        computer_frame,
         window_label: computer_approval_window_label(tool_name, arguments),
         observation_id: ctx.computer_observation_id.clone(),
     }) {
@@ -4037,7 +4532,7 @@ async fn check_tool_approval(
 
     let decision = tokio::select! {
         biased;
-        _ = handle.cancel.cancelled() => {
+        _ = cancel.cancelled() => {
             drop(_clear_pending);
             channel.send(AgentStreamEvent::ToolApprovalResolved {
                 approval_id,
@@ -4055,7 +4550,9 @@ async fn check_tool_approval(
         }
     };
 
-    let checked = if decision.approved {
+    let checked = if cancel.is_cancelled() {
+        Err(AppError::Aborted)
+    } else if decision.approved {
         check_frame().await
     } else {
         Ok(None)
@@ -4292,6 +4789,58 @@ fn error_tool_output(text: String) -> ToolExecutionOutput {
     ToolExecutionOutput::error(text)
 }
 
+fn attach_action_state(out: &mut ToolExecutionOutput, action: &ActionDecision, state: ActionState) {
+    let details = out.details.get_or_insert_with(|| serde_json::json!({}));
+    details["actionId"] = serde_json::json!(action.action_id);
+    details["actionState"] = serde_json::json!(state);
+}
+
+/// 审批、排队和原生校验失败都没有提交。即使取消导致工具返回 Aborted，
+/// 也不能用普通的「未执行」回执覆盖已经开始的输入。
+fn finish_desktop_action(
+    progress: &mut Progress,
+    action: Option<&ActionDecision>,
+    args: &serde_json::Value,
+    ctx: &ToolContext,
+    result: AppResult<ToolExecutionOutput>,
+) -> AppResult<ToolExecutionOutput> {
+    let Some(action) = action else { return result };
+    let submitted = ctx
+        .computer_submitted
+        .as_ref()
+        .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire));
+    let mut out = match result {
+        Ok(out) => out,
+        Err(AppError::Aborted) if !submitted => {
+            progress.finish_send(&action.action_id, SendOutcome::NotSent);
+            return Err(AppError::Aborted);
+        }
+        Err(e) => ToolExecutionOutput::error(format!("Tool execution failed: {e}")),
+    };
+    let outcome = if !submitted {
+        SendOutcome::NotSent
+    } else if out.is_error {
+        // 错误正文不是窗口元数据；复核仍需关联真正提交的目标，不携带原输入。
+        out.details.get_or_insert_with(|| serde_json::json!({}))["actionWindow"] =
+            args["window"].clone();
+        out.content.insert(0, ToolResultContentPart::Text {
+            text: "Input submission started; the result is unknown. Do not resend or issue further input.".into(),
+        });
+        SendOutcome::Unknown
+    } else if out
+        .details
+        .as_ref()
+        .is_some_and(|d| d["selectionVerified"] == true)
+    {
+        SendOutcome::Verified
+    } else {
+        SendOutcome::Sent
+    };
+    let state = progress.finish_send(&action.action_id, outcome);
+    attach_action_state(&mut out, action, state);
+    Ok(out)
+}
+
 fn desktop_skipped_output(text: String) -> ToolExecutionOutput {
     let mut output = error_tool_output(text);
     output.details = Some(serde_json::json!({ "status": "skipped" }));
@@ -4437,6 +4986,8 @@ async fn check_and_apply_steering(
     let skipped_text = "Skipped due to queued user message.";
     // 先落盘再发事件，避免追加失败时界面误显示已跳过。
     for (rem_id, rem_name, _) in remaining_calls {
+        let details =
+            is_computer_tool_name(rem_name).then(|| serde_json::json!({"status":"skipped"}));
         mgr.append_payload(SessionPayload::Message {
             message: AgentMessage::ToolResult {
                 tool_call_id: rem_id.clone(),
@@ -4445,7 +4996,7 @@ async fn check_and_apply_steering(
                     text: skipped_text.to_string(),
                 }],
                 is_error: true,
-                details: None,
+                details: details.clone(),
                 timestamp: chrono::Utc::now().timestamp_millis(),
             },
         })?;
@@ -4458,7 +5009,7 @@ async fn check_and_apply_steering(
                 content: vec![ToolResultContentPart::Text {
                     text: skipped_text.to_string(),
                 }],
-                details: None,
+                details,
             },
         });
     }
@@ -4786,6 +5337,7 @@ async fn collect_stream_events(
     let mut stop_reason = StopReason::Stop;
     let mut saw_any_event = false;
     let mut emitted_visible_output = false;
+    let mut desktop_calls = HashSet::new();
     let mut saw_done = false;
     loop {
         let idle_limit = if saw_any_event {
@@ -4931,6 +5483,10 @@ async fn collect_stream_events(
                 if first_token_ms.is_none() && !name.is_empty() {
                     first_token_ms = Some(stream_started.elapsed().as_millis() as u64);
                 }
+                // 同一响应可能重放整个工具块，第二份不得覆盖或再次派发第一份。
+                if is_computer_tool_name(&name) && !desktop_calls.insert(id.clone()) {
+                    continue;
+                }
                 max_idx = max_idx.max(content_index + 1);
                 blocks.insert(
                     content_index,
@@ -5004,15 +5560,20 @@ async fn collect_stream_events(
                 let unfinished = blocks
                     .values()
                     .any(|block| matches!(block, PartialBlock::ToolCall { .. }));
-                if unfinished {
+                let truncated_desktop =
+                    stop_reason == StopReason::Length && !desktop_calls.is_empty();
+                if unfinished || truncated_desktop {
                     let mut u = usage.take().unwrap_or_default();
                     u.duration_ms = Some(stream_started.elapsed().as_millis() as u64);
                     u.ttft_ms = first_token_ms;
                     return StreamCollectOutcome::Error {
-                        message:
+                        message: if truncated_desktop {
+                            "Incomplete model response; no desktop calls were executed.".into()
+                        } else {
                             "Model stream ended before a tool call finished streaming arguments"
-                                .to_string(),
-                        retryable: true,
+                                .into()
+                        },
+                        retryable: !truncated_desktop,
                         retry_after_ms: None,
                         http_status: None,
                         emitted_output: emitted_visible_output,
@@ -5640,6 +6201,19 @@ async fn run_runner_compaction(
     outcome
 }
 
+/// 先消费 steer，再按原短路顺序尝试 followUp；返回 (是否消费, 是否为纠正)。
+async fn apply_steer_or_follow_up(
+    session_arc: &Arc<tokio::sync::Mutex<SessionManager>>,
+    handle: &ActiveRunHandle,
+    channel: &EventSink,
+) -> AppResult<(bool, bool)> {
+    if apply_queued_input(session_arc, handle, channel, "steer").await? {
+        return Ok((true, true));
+    }
+    let followed = apply_queued_input(session_arc, handle, channel, "followUp").await?;
+    Ok((followed, false))
+}
+
 async fn apply_queued_input(
     session_arc: &Arc<tokio::sync::Mutex<SessionManager>>,
     handle: &ActiveRunHandle,
@@ -5691,6 +6265,19 @@ mod tests {
 
     use super::*;
     use crate::config::models::ApiProtocol;
+
+    #[test]
+    fn desktop_end_reason_prefers_stop_and_maps_errors() {
+        use desktop::DesktopEndReason::*;
+        assert_eq!(desktop_end_reason(&Ok(false), false), Completed);
+        assert_eq!(desktop_end_reason(&Ok(true), false), Stopped);
+        assert_eq!(desktop_end_reason(&Err(AppError::Aborted), false), Stopped);
+        assert_eq!(
+            desktop_end_reason(&Err(AppError::Tool("failed".into())), false),
+            Failed
+        );
+        assert_eq!(desktop_end_reason(&Err(AppError::Aborted), true), Stopped);
+    }
 
     #[test]
     fn optional_code_tools_require_opt_in_and_local_full_access_in_scope() {
@@ -5792,6 +6379,161 @@ mod tests {
             None,
         )
         .await
+    }
+
+    #[tokio::test]
+    async fn desktop_steer_keeps_sent_receipt_before_correction_and_skips_siblings() {
+        let run = ActiveRunHandle::new("r".into());
+        let intent = run.cancel.child_token();
+        run.bind_desktop_intent(Some(&intent));
+        let mut mgr = SessionManager::create_in_memory(
+            Path::new("."),
+            "p",
+            "m",
+            crate::config::settings::ThinkingLevel::Off,
+            None,
+        )
+        .unwrap();
+        let initial_entries = mgr.entries.len();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let channel = EventSink::Channel(tx);
+        let args = serde_json::json!({"window":"w","text":"draft"});
+        let mut progress = Progress::default();
+        let planned = progress.plan("computer_type", &args);
+        assert!(progress.begin_send(&planned.action_id));
+        let ctx = ToolContext {
+            computer_submitted: Some(Arc::new(std::sync::atomic::AtomicBool::new(true))),
+            ..Default::default()
+        };
+        run.enqueue_input(
+            &mut mgr,
+            QueuedInput::new("later".into(), vec![], "followUp"),
+        )
+        .unwrap();
+        assert!(!intent.is_cancelled());
+        run.enqueue_input(
+            &mut mgr,
+            QueuedInput::new("stop typing".into(), vec![], "steer"),
+        )
+        .unwrap();
+        assert!(intent.is_cancelled() && !run.cancel.is_cancelled());
+        let sent = ToolExecutionOutput {
+            content: vec![ToolResultContentPart::Text {
+                text: r#"{"window":"w","typedChars":5}"#.into(),
+            }],
+            is_error: false,
+            details: None,
+        };
+        let out =
+            finish_desktop_action(&mut progress, Some(&planned), &args, &ctx, Ok(sent)).unwrap();
+        assert_eq!(out.details.as_ref().unwrap()["actionState"], "sent");
+        let session = Arc::new(tokio::sync::Mutex::new(mgr));
+        persist_and_emit_tool_result(&session, &channel, "typed", "computer_type", 1, out)
+            .await
+            .unwrap();
+        let siblings = [("old".into(), "computer_key".into(), serde_json::json!({}))];
+        assert!(
+            check_and_apply_steering(&session, &run, &channel, &siblings)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !check_and_apply_steering(&session, &run, &channel, &siblings)
+                .await
+                .unwrap()
+        );
+        progress.note_correction();
+        assert_eq!(
+            progress.plan("computer_type", &args).state,
+            ActionState::Blocked
+        );
+        let mgr = session.lock().await;
+        let entries = &mgr.entries[initial_entries..];
+        assert_eq!(entries.len(), 3);
+        assert!(
+            matches!(&entries[0].payload, SessionPayload::Message { message: AgentMessage::ToolResult { is_error:false, tool_call_id, details: Some(details), .. }} if tool_call_id == "typed" && details["actionState"] == "sent")
+        );
+        assert!(
+            matches!(&entries[1].payload, SessionPayload::Message { message: AgentMessage::ToolResult { is_error:true, tool_call_id, details: Some(details), .. }} if tool_call_id == "old" && details["status"] == "skipped")
+        );
+        assert!(
+            matches!(&entries[2].payload, SessionPayload::Message { message: AgentMessage::User { content, .. } } if matches!(content.as_slice(), [UserContentPart::Text { text }] if text == "stop typing"))
+        );
+        assert!(mgr.has_live_input(&run.run_id, "followUp"));
+    }
+
+    #[test]
+    fn desktop_cancellation_keeps_the_native_submission_boundary() {
+        let args = serde_json::json!({"window":"fixture","text":"draft"});
+        let mut progress = Progress::default();
+        let ctx = ToolContext {
+            computer_submitted: Some(Default::default()),
+            ..Default::default()
+        };
+        let cancelled = |p: &mut Progress| {
+            let action = p.plan("computer_type", &args);
+            assert!(p.begin_send(&action.action_id));
+            finish_desktop_action(p, Some(&action), &args, &ctx, Err(AppError::Aborted))
+        };
+        assert!(matches!(cancelled(&mut progress), Err(AppError::Aborted)));
+        ctx.computer_submitted
+            .as_ref()
+            .unwrap()
+            .store(true, std::sync::atomic::Ordering::Release);
+        let out = cancelled(&mut progress).unwrap();
+        assert!(out.is_error);
+        assert!(
+            matches!(out.content.first(), Some(ToolResultContentPart::Text {text}) if text.contains("Do not resend"))
+        );
+        let details = out.details.unwrap();
+        assert_eq!(details["actionState"], "unknown");
+        assert_eq!(details["actionWindow"], "fixture");
+        assert!(!details.to_string().contains("draft"));
+        progress.note_correction();
+        assert!(progress
+            .plan(
+                "computer_key",
+                &serde_json::json!({"window":"fixture","key":"enter"})
+            )
+            .blocked
+            .is_some());
+    }
+
+    #[tokio::test]
+    async fn desktop_call_replay_is_one_call_and_length_cannot_dispatch() {
+        let events = |stop_reason| {
+            let mut events = vec![];
+            for content_index in [0, 1] {
+                events.extend([
+                    LlmStreamEvent::ToolCallStart {
+                        content_index,
+                        id: "one".into(),
+                        name: "computer_windows".into(),
+                    },
+                    LlmStreamEvent::ToolCallArgsDelta {
+                        content_index,
+                        partial_json: "{}".into(),
+                    },
+                    LlmStreamEvent::ToolCallEnd { content_index },
+                    LlmStreamEvent::ToolCallEnd { content_index },
+                ]);
+            }
+            events.push(LlmStreamEvent::Done { stop_reason });
+            events
+        };
+        let StreamCollectOutcome::Success(AgentMessage::Assistant { content, .. }) =
+            collect(events(StopReason::ToolUse)).await
+        else {
+            panic!("expected complete call")
+        };
+        assert!(matches!(&content[..], [AssistantContentPart::ToolCall { id, .. }] if id == "one"));
+        assert!(matches!(
+            collect(events(StopReason::Length)).await,
+            StreamCollectOutcome::Error {
+                retryable: false,
+                ..
+            }
+        ));
     }
 
     #[tokio::test]

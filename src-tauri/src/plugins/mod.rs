@@ -356,89 +356,74 @@ impl PluginManager {
     pub(crate) fn ensure_builtin_plugins(&self) -> AppResult<()> {
         self.checked_root()?;
         for plugin in builtin::builtin_plugins() {
-            let parsed = manifest::parse_manifest(plugin.manifest).map_err(AppError::InvalidArg)?;
-            if parsed.id != plugin.id || !is_builtin_plugin_id(plugin.id) {
-                return Err(AppError::InvalidArg(format!(
-                    "invalid built-in plugin id `{}`",
-                    plugin.id
-                )));
-            }
-            if parsed.requires_ui_file() != plugin.ui.is_some() {
-                return Err(AppError::InvalidArg(format!(
-                    "built-in plugin `{}` ui.html does not match its manifest",
-                    plugin.id
-                )));
-            }
-            let legacy_enabled = if plugin.id == BUILTIN_PROGRESS_RULES_PLUGIN_ID {
-                migrate_legacy_progress_rules(&self.root)
-            } else {
-                None
-            };
-            let digest =
-                store::compute_files_digest_with_ui(plugin.manifest, plugin.bundle, plugin.ui);
-            let target = self.root.join(plugin.id);
-            let up_to_date = load_plugin_meta(&target)
-                .map(|meta| meta.manifest.id == plugin.id && meta.digest == digest)
-                .unwrap_or(false);
-            if !up_to_date {
-                let temp = self.root.join(format!(".builtin-{}", uuid::Uuid::new_v4()));
-                std::fs::create_dir_all(&temp).map_err(|error| {
-                    AppError::InvalidArg(format!("failed to stage built-in plugin: {error}"))
-                })?;
-                let write_result =
-                    std::fs::write(temp.join(store::MANIFEST_FILE_NAME), plugin.manifest)
-                        .and_then(|()| std::fs::write(temp.join(BUNDLE_FILE_NAME), plugin.bundle))
-                        .and_then(|()| {
-                            if let Some(ui) = plugin.ui {
-                                std::fs::write(temp.join(store::UI_FILE_NAME), ui)?;
-                            }
-                            Ok(())
-                        });
-                if let Err(error) = write_result {
-                    let _ = std::fs::remove_dir_all(&temp);
-                    return Err(AppError::InvalidArg(format!(
-                        "failed to write built-in plugin files: {error}"
-                    )));
-                }
-                if std::fs::symlink_metadata(&target).is_ok() {
-                    if let Err(error) = remove_plugin_dir(&target) {
-                        let _ = std::fs::remove_dir_all(&temp);
-                        return Err(error);
-                    }
-                }
-                if let Err(error) = std::fs::rename(&temp, &target) {
-                    let _ = std::fs::remove_dir_all(&temp);
-                    return Err(AppError::InvalidArg(format!(
-                        "failed to install built-in plugin `{}`: {error}",
-                        plugin.id
-                    )));
-                }
-            }
-            let mut state = lock(&self.state);
-            let existing = state.plugins.get(plugin.id).cloned();
-            if existing.as_ref().is_some_and(|entry| {
-                entry.development_path.is_none() && entry.digest.as_deref() == Some(digest.as_str())
-            }) {
-                continue;
-            }
-            let enabled = existing
-                .as_ref()
-                .map(|entry| entry.enabled)
-                .unwrap_or_else(|| legacy_enabled.unwrap_or(true));
-            let mut updated = state.clone();
-            updated.plugins.insert(
-                plugin.id.to_string(),
-                PluginStateEntry {
-                    development_path: None,
-                    enabled,
-                    digest: Some(digest.clone()),
-                },
-            );
-            if let Err(error) = save_state(&self.root, &updated) {
-                return Err(AppError::InvalidArg(error));
-            }
-            *state = updated;
+            self.ensure_builtin_plugin(plugin)?;
         }
+        Ok(())
+    }
+
+    fn ensure_builtin_plugin(&self, plugin: builtin::BuiltinPlugin) -> AppResult<()> {
+        let parsed = manifest::parse_manifest(plugin.manifest).map_err(AppError::InvalidArg)?;
+        if parsed.id != plugin.id || !is_builtin_plugin_id(plugin.id) {
+            return Err(AppError::InvalidArg(format!(
+                "invalid built-in plugin id `{}`",
+                plugin.id
+            )));
+        }
+        if parsed.requires_ui_file() != plugin.ui.is_some() {
+            return Err(AppError::InvalidArg(format!(
+                "built-in plugin `{}` ui.html does not match its manifest",
+                plugin.id
+            )));
+        }
+        let legacy_enabled = if plugin.id == BUILTIN_PROGRESS_RULES_PLUGIN_ID {
+            migrate_legacy_progress_rules(&self.root)
+        } else {
+            None
+        };
+        let digest = store::compute_files_digest_with_ui(plugin.manifest, plugin.bundle, plugin.ui);
+        let target = self.root.join(plugin.id);
+        let up_to_date = load_plugin_meta(&target)
+            .map(|meta| meta.manifest.id == plugin.id && meta.digest == digest)
+            .unwrap_or(false);
+        if !up_to_date {
+            // Windows 上运行中的服务可能占用插件目录。只替换随应用分发的文件，
+            // 不先删除目录；所有文件写好后再更新安装摘要。
+            std::fs::create_dir_all(&target)?;
+            ensure_plain_directory(&target, "built-in plugin directory")
+                .map_err(AppError::InvalidArg)?;
+            crate::config::write_file_atomic(&target.join(BUNDLE_FILE_NAME), plugin.bundle)?;
+            if let Some(ui) = plugin.ui {
+                crate::config::write_file_atomic(&target.join(store::UI_FILE_NAME), ui)?;
+            }
+            crate::config::write_file_atomic(
+                &target.join(store::MANIFEST_FILE_NAME),
+                plugin.manifest,
+            )?;
+        }
+        let mut state = lock(&self.state);
+        let existing = state.plugins.get(plugin.id).cloned();
+        if existing.as_ref().is_some_and(|entry| {
+            entry.development_path.is_none() && entry.digest.as_deref() == Some(digest.as_str())
+        }) {
+            return Ok(());
+        }
+        let enabled = existing
+            .as_ref()
+            .map(|entry| entry.enabled)
+            .unwrap_or_else(|| legacy_enabled.unwrap_or(true));
+        let mut updated = state.clone();
+        updated.plugins.insert(
+            plugin.id.to_string(),
+            PluginStateEntry {
+                development_path: None,
+                enabled,
+                digest: Some(digest.clone()),
+            },
+        );
+        if let Err(error) = save_state(&self.root, &updated) {
+            return Err(AppError::InvalidArg(error));
+        }
+        *state = updated;
         Ok(())
     }
 
@@ -657,6 +642,14 @@ impl PluginManager {
             self.cancel_plugin(id);
             self.kill_service(id);
             return Ok(development_info(id, &dir, enabled));
+        }
+        if enabled {
+            if let Some(plugin) = builtin::builtin_plugins()
+                .into_iter()
+                .find(|plugin| plugin.id == id)
+            {
+                self.ensure_builtin_plugin(plugin)?;
+            }
         }
         let dir = self.root.join(id);
         ensure_plain_directory(&dir, "installed plugin").map_err(AppError::NotFound)?;
@@ -3080,6 +3073,42 @@ reader.on("close", () => process.exit(0));
             .unwrap();
         assert!(!disabled.enabled);
         assert!(disabled.error.is_none());
+    }
+
+    #[test]
+    fn embedded_progress_rules_plugin_repairs_missing_manifest() {
+        let root = TempRoot::new("builtin-progress-rules-repair");
+        let plugins = root.0.join("plugins");
+        let manager = PluginManager::new(plugins.clone());
+        let id = BUILTIN_PROGRESS_RULES_PLUGIN_ID;
+        manager.ensure_builtin_plugins().unwrap();
+        manager.set_enabled(id, false).unwrap();
+
+        let dir = plugins.join(id);
+        let manifest = dir.join(store::MANIFEST_FILE_NAME);
+        #[cfg(windows)]
+        let _directory_in_use = {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{
+                FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_READ, FILE_SHARE_WRITE,
+            };
+
+            std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(&dir)
+                .unwrap()
+        };
+
+        std::fs::remove_file(&manifest).unwrap();
+        manager.ensure_builtin_plugins().unwrap();
+        assert!(manifest.is_file());
+        assert!(!manager.is_enabled(id));
+
+        std::fs::remove_file(&manifest).unwrap();
+        assert!(manager.set_enabled(id, true).unwrap().enabled);
+        assert!(manager.load_enabled_ui(id).is_ok());
     }
 
     #[test]

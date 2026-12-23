@@ -120,8 +120,18 @@ pub struct ToolContext {
     pub edit_snapshots: Option<edit::snapshot::Store>,
     pub jobs: Option<jobs::JobContext>,
     pub web_search: Option<web::WebSearchRuntimeConfig>,
+    /// 本次桌面意图的进程内标识，切任务或改口后不可复用。只由宿主传递。
+    pub computer_intent: Option<uuid::Uuid>,
     /// 点击、拖放或滚动绑定的截图，两种权限模式都从宿主获取，不能从模型参数读取。
     pub computer_observation_id: Option<String>,
+    /// 仅宿主创建。原生首个有副作用的调用前置位，取消和异常返回也保留提交事实。
+    pub computer_submitted: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    #[cfg(all(test, windows))]
+    pub(crate) computer_fixture: Option<computer::FixtureWindow>,
+    #[cfg(windows)]
+    pub computer_observer: Option<std::sync::Arc<computer::WindowObserver>>,
+    #[cfg(windows)]
+    pub computer_auto_inspect: bool,
 }
 
 #[async_trait]
@@ -163,6 +173,13 @@ pub(crate) const COMPUTER_KEYS: &[&str] = &[
     "ctrl+a",
     "ctrl+z",
 ];
+
+pub(crate) fn computer_requires_screenshot(name: &str) -> bool {
+    matches!(
+        name,
+        "computer_observe" | "computer_click" | "computer_drag" | "computer_scroll"
+    )
+}
 
 pub fn is_computer_tool_name(name: &str) -> bool {
     COMPUTER_TOOL_NAMES.contains(&name)

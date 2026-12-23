@@ -27,7 +27,7 @@ use crate::session::manager::{SessionLoadedState, SessionManager};
 use crate::session::path::{list_sessions, SessionSummary};
 use crate::session::schema::{SessionPayload, SessionTreeNode};
 
-fn load_effective_settings_for_cwd(cwd: &std::path::Path) -> AppResult<PiSettings> {
+pub(super) fn load_effective_settings_for_cwd(cwd: &std::path::Path) -> AppResult<PiSettings> {
     let paths = PiPaths::resolve();
     let global = load_settings(&paths.global_settings_path())?;
     let proj = load_project_settings(&paths, cwd)?;

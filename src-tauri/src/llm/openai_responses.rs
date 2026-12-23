@@ -76,6 +76,7 @@ impl LlmProvider for OpenAiResponsesProvider {
         // `output_item.added`; flushed when `output_item.done` supplies the name.
         let mut unnamed_call_args: HashMap<String, String> = HashMap::new();
         let mut emitted_call_args: HashSet<usize> = HashSet::new();
+        let mut argument_sequences = HashSet::new();
         let mut unnamed_text_idx: Option<usize> = None;
         let mut unnamed_thinking_idx: Option<usize> = None;
         let mut thinking_stream_kind: HashMap<usize, &'static str> = HashMap::new();
@@ -239,6 +240,14 @@ impl LlmProvider for OpenAiResponsesProvider {
                     }
                 }
                 "response.function_call_arguments.delta" => {
+                    // 同一响应的序号唯一。不能按文本去重，输入中可能本来就有相邻相同字符。
+                    if val
+                        .get("sequence_number")
+                        .and_then(Value::as_u64)
+                        .is_some_and(|seq| !argument_sequences.insert(seq))
+                    {
+                        continue;
+                    }
                     let item_id = val.get("item_id").and_then(|v| v.as_str()).unwrap_or("");
                     if !item_id.is_empty() {
                         if let Some(&idx) = item_to_idx.get(item_id) {
@@ -723,6 +732,55 @@ mod tests {
     }
 
     #[test]
+    fn open_skydive_style_body_keeps_images_in_user_content_and_disables_storage() {
+        use super::build_responses_body;
+        use crate::config::models::ApiProtocol;
+        use crate::llm::test_support::request;
+        use crate::llm::{AgentMessage, ToolDefinition, UserContentPart};
+
+        let mut req = request(
+            "openai",
+            "https://api.openai.com/v1",
+            "gpt-6.1-terra",
+            false,
+            &[],
+        );
+        req.model.api = ApiProtocol::OpenaiResponses;
+        req.system_prompt = "Operate the selected window.".into();
+        req.messages = vec![AgentMessage::User {
+            content: vec![
+                UserContentPart::Text {
+                    text: "Inspect the current window.".into(),
+                },
+                UserContentPart::Image {
+                    data: "encoded-frame".into(),
+                    mime_type: "image/jpeg".into(),
+                },
+            ],
+            timestamp: 0,
+        }];
+        req.tools = vec![ToolDefinition {
+            name: "computer_windows".into(),
+            description: "List windows".into(),
+            parameters: json!({"type":"object","properties":{}}),
+        }];
+
+        let body = build_responses_body(&req);
+        assert_eq!(body["model"], "gpt-6.1-terra");
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["store"], false);
+        assert_eq!(body["instructions"], "Operate the selected window.");
+        assert_eq!(body["input"][0]["role"], "user");
+        assert_eq!(body["input"][0]["content"][0]["type"], "input_text");
+        assert_eq!(
+            body["input"][0]["content"][1]["image_url"],
+            "data:image/jpeg;base64,encoded-frame"
+        );
+        assert_eq!(body["tools"][0]["type"], "function");
+        assert_eq!(body["tools"][0]["name"], "computer_windows");
+    }
+
+    #[test]
     fn extracts_reasoning_text_from_done_item_content_or_summary() {
         let with_content = json!({
             "type": "reasoning",
@@ -744,5 +802,282 @@ mod tests {
             extract_reasoning_item_text(&with_summary).as_deref(),
             Some("summary step")
         );
+    }
+}
+
+#[cfg(test)]
+mod stream_transport_tests {
+    use super::OpenAiResponsesProvider;
+    use crate::config::models::ApiProtocol;
+    use crate::error::AppError;
+    use crate::llm::{test_support, LlmProvider, LlmStreamEvent};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::sync::oneshot;
+    use tokio_util::sync::CancellationToken;
+
+    struct LocalResponse {
+        base_url: String,
+        first_chunk_sent: Option<oneshot::Receiver<()>>,
+        release: Option<oneshot::Sender<()>>,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    async fn local_response(
+        status: u16,
+        headers: &str,
+        chunks: Vec<String>,
+        pause_after_first_chunk: bool,
+    ) -> LocalResponse {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (ready_tx, ready_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+        let headers = headers.to_string();
+        let task = tokio::spawn(async move {
+            let mut ready_tx = Some(ready_tx);
+            let mut release_rx = Some(release_rx);
+            let (mut socket, _) = listener.accept().await.unwrap();
+            read_request(&mut socket).await;
+            let reason = if status == 200 {
+                "OK"
+            } else {
+                "Too Many Requests"
+            };
+            let content_type = if status == 200 {
+                "text/event-stream"
+            } else {
+                "application/json"
+            };
+            let head = format!(
+                "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\n{headers}Connection: close\r\n\r\n"
+            );
+            if socket.write_all(head.as_bytes()).await.is_err() {
+                return;
+            }
+            for (index, chunk) in chunks.iter().enumerate() {
+                if socket.write_all(chunk.as_bytes()).await.is_err() {
+                    return;
+                }
+                let _ = socket.flush().await;
+                if pause_after_first_chunk && index == 0 {
+                    let _ = ready_tx.take().unwrap().send(());
+                    let _ = release_rx.take().unwrap().await;
+                }
+            }
+            let _ = socket.shutdown().await;
+        });
+        LocalResponse {
+            base_url: format!("http://{address}/v1"),
+            first_chunk_sent: pause_after_first_chunk.then_some(ready_rx),
+            release: pause_after_first_chunk.then_some(release_tx),
+            task,
+        }
+    }
+
+    async fn read_request(socket: &mut TcpStream) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let mut header_end = None;
+        let mut content_length = 0usize;
+        loop {
+            let Ok(read) = socket.read(&mut chunk).await else {
+                return bytes;
+            };
+            if read == 0 {
+                return bytes;
+            }
+            bytes.extend_from_slice(&chunk[..read]);
+            if header_end.is_none() {
+                if let Some(end) = bytes.windows(4).position(|part| part == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&bytes[..end]);
+                    content_length = headers
+                        .lines()
+                        .filter_map(|line| line.split_once(':'))
+                        .find(|(name, _)| name.trim().eq_ignore_ascii_case("content-length"))
+                        .and_then(|(_, value)| value.trim().parse().ok())
+                        .unwrap_or(0);
+                    header_end = Some(end + 4);
+                }
+            }
+            if header_end.is_some_and(|end| bytes.len() >= end + content_length) {
+                return bytes;
+            }
+        }
+    }
+
+    fn request(base_url: &str) -> crate::llm::LlmRequest {
+        let mut request = test_support::request("fixture", base_url, "gpt-6.1-terra", false, &[]);
+        request.model.api = ApiProtocol::OpenaiResponses;
+        request
+    }
+
+    #[tokio::test]
+    async fn uses_the_configured_responses_endpoint_and_provider_credential() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (captured_tx, captured_rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = read_request(&mut socket).await;
+            let _ = captured_tx.send(String::from_utf8_lossy(&request).into_owned());
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}\n\n",
+                )
+                .await
+                .unwrap();
+        });
+
+        let mut req = request(&format!("http://{address}/v1"));
+        req.api_key = Some("provider-key".into());
+        req.model.auth_header = Some(true);
+        req.model
+            .headers
+            .insert("x-provider-route".into(), "configured".into());
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        OpenAiResponsesProvider::new(reqwest::Client::new())
+            .stream(req, tx, CancellationToken::new())
+            .await
+            .unwrap();
+
+        let raw = captured_rx.await.unwrap();
+        assert!(raw.starts_with("POST /v1/responses HTTP/1.1"));
+        assert!(raw.contains("authorization: Bearer provider-key"));
+        assert!(raw.contains("x-provider-route: configured"));
+        assert!(!raw.contains("foreign-key"));
+        assert!(raw.contains("\"model\":\"gpt-6.1-terra\""));
+        server.await.unwrap();
+    }
+    fn tool_item_events() -> Vec<String> {
+        vec![
+            "data: {\"type\":\"response.output_item.added\",\"item\":{\"id\":\"item-1\",\"type\":\"function_call\",\"call_id\":\"call-1\",\"name\":\"computer_type\"}}\n\n".into(),
+            "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"item-1\",\"sequence_number\":1,\"delta\":\"{\\\"text\\\":\\\"synthetic\\\"}\"}\n\n".into(),
+            "data: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"item-1\",\"type\":\"function_call\",\"call_id\":\"call-1\",\"name\":\"computer_type\",\"arguments\":\"{\\\"text\\\":\\\"synthetic\\\"}\"}}\n\n".into(),
+        ]
+    }
+
+    #[tokio::test]
+    async fn eof_after_tool_item_is_an_error_without_done() {
+        let mut chunks = tool_item_events();
+        chunks.push(
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n".into(),
+        );
+        let server = local_response(200, "", chunks, false).await;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let result = OpenAiResponsesProvider::new(reqwest::Client::new())
+            .stream(request(&server.base_url), tx, CancellationToken::new())
+            .await;
+        assert!(result.is_ok());
+        let events = std::iter::from_fn(|| rx.try_recv().ok()).collect::<Vec<_>>();
+        assert!(events
+            .iter()
+            .any(|event| matches!(event, LlmStreamEvent::ToolCallEnd { .. })));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            LlmStreamEvent::Error {
+                retryable: true,
+                ..
+            }
+        )));
+        assert!(!events
+            .iter()
+            .any(|event| matches!(event, LlmStreamEvent::Done { .. })));
+        server.task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn repeated_item_done_and_terminal_event_cannot_complete_twice() {
+        let mut chunks = tool_item_events();
+        chunks.push(chunks.last().unwrap().clone());
+        chunks.push("data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}\n\n".into());
+        chunks.push("data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}\n\n".into());
+        let server = local_response(200, "", chunks, false).await;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        OpenAiResponsesProvider::new(reqwest::Client::new())
+            .stream(request(&server.base_url), tx, CancellationToken::new())
+            .await
+            .unwrap();
+        let events = std::iter::from_fn(|| rx.try_recv().ok()).collect::<Vec<_>>();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, LlmStreamEvent::ToolCallEnd { .. }))
+                .count(),
+            2
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, LlmStreamEvent::Done { .. }))
+                .count(),
+            1
+        );
+        server.task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn rate_limit_preserves_retry_after_without_starting_sse() {
+        let server = local_response(
+            429,
+            "Retry-After-Ms: 250\r\n",
+            vec![
+                r#"{"error":{"message":"synthetic rate limit","type":"rate_limit_error"}}"#.into(),
+            ],
+            false,
+        )
+        .await;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        OpenAiResponsesProvider::new(reqwest::Client::new())
+            .stream(request(&server.base_url), tx, CancellationToken::new())
+            .await
+            .unwrap();
+        let events = std::iter::from_fn(|| rx.try_recv().ok()).collect::<Vec<_>>();
+        assert!(!events
+            .iter()
+            .any(|event| matches!(event, LlmStreamEvent::Start | LlmStreamEvent::Done { .. })));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            LlmStreamEvent::HttpError {
+                status: 429,
+                retryable: true,
+                retry_after_ms: Some(250),
+                ..
+            }
+        )));
+        server.task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancellation_during_open_sse_stops_without_completion() {
+        let server = local_response(
+            200,
+            "",
+            vec![
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"synthetic\"}\n\n"
+                    .into(),
+            ],
+            true,
+        )
+        .await;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        let provider = OpenAiResponsesProvider::new(reqwest::Client::new());
+        let base_url = server.base_url.clone();
+        let child = cancel.child_token();
+        let run = tokio::spawn(async move { provider.stream(request(&base_url), tx, child).await });
+        server.first_chunk_sent.unwrap().await.unwrap();
+        cancel.cancel();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(2), run)
+            .await
+            .expect("cancelled SSE must finish without waiting for the server")
+            .unwrap();
+        assert!(matches!(result, Err(AppError::Aborted)));
+        let _ = server.release.unwrap().send(());
+        let events = std::iter::from_fn(|| rx.try_recv().ok()).collect::<Vec<_>>();
+        assert!(!events
+            .iter()
+            .any(|event| matches!(event, LlmStreamEvent::Done { .. })));
+        server.task.await.unwrap();
     }
 }

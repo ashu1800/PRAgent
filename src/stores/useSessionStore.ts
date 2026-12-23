@@ -11,6 +11,7 @@ import { normalizeWorkspacePathKey, stripAttachedFilesXml } from "@/lib/agentHel
 import { toolModifiedPaths } from "@/lib/liveFileStats";
 import { mergePendingEntries } from "@/lib/chatTurns";
 import { appendTraceEvent } from "@/lib/runTrace";
+import { applyComputerUseStatus } from "@/lib/computerTool";
 import { notifySessionAttention } from "@/lib/notifications";
 import {
   HERO_DRAFT_KEY,
@@ -1683,6 +1684,12 @@ function handleStreamEvent(
     case "toolApprovalResolved":
       set((s) =>
         updateSessionRun(s, originSessionId, (rs) => applySessionInteractionEvent(rs, ev, originSessionId))
+      );
+      break;
+
+    case "computerUseStatus":
+      set((s) =>
+        updateSessionRun(s, originSessionId, (rs) => applyComputerUseStatus(rs, ev))
       );
       break;
 

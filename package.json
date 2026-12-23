@@ -2,7 +2,7 @@
   "name": "pragent",
   "private": true,
   "license": "SEE LICENSE IN LICENSE",
-  "version": "1.0.17",
+  "version": "1.0.18",
   "packageManager": "pnpm@10.0.0",
   "engines": {
     "node": ">=22.6.0"

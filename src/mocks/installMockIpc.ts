@@ -12,6 +12,11 @@ import { appendTraceEvent, type TraceRow } from "@/lib/runTrace";
 import type {
   AgentStreamEvent,
   BashJobSnapshot,
+  ComputerUseFallbackReason,
+  ComputerUseAuthorization,
+  ComputerUseStatusEvent,
+  ComputerUseStatusMode,
+  ComputerUseStatusPhase,
   DisplayEntry,
   GitFileDiff,
   GitWorkspaceDiff,
@@ -55,7 +60,10 @@ interface MockProbe {
   scenario: string;
   theme: string;
   calls: string[];
-  approvalDecisions?: Array<{ approved: boolean; feedback?: string; observationId?: string }>;
+  approvalDecisions?: Array<{ approved: boolean; feedback?: string; observationId?: string; allowForSession?: boolean }>;
+  computerObservationStops?: Array<{ sessionId: string; runId: string; taskId: string }>;
+  stopObservationDelayMs?: number;
+  emitAgentEvent?: (sessionId: string, event: AgentStreamEvent) => boolean;
   pluginConfigChanges?: unknown[];
   copiedImage?: string;
   activeRuns: number;
@@ -133,11 +141,27 @@ const pendingQuestions = new Map<string, {
 }>();
 let runSeq = 0;
 let approvalSeq = 0;
-const mockRuns = new Map<string, {
+interface MockComputerState {
+  taskId: string;
+  seq: number;
+  mode: ComputerUseStatusMode;
+  phase: ComputerUseStatusPhase;
+  observing: boolean;
+  provider: string;
+  modelId: string;
+  windowLabel?: string;
+  reason?: ComputerUseFallbackReason;
+  observationStopped?: boolean;
+}
+interface MockRun {
   runId: string;
   items: QueuedInput[];
   emit: (event: AgentStreamEvent) => void;
-}>();
+  computer?: MockComputerState;
+  emitComputer?: (patch?: Partial<Omit<MockComputerState, "taskId" | "seq">>) => void;
+  onComputerSteer?: () => void;
+}
+const mockRuns = new Map<string, MockRun>();
 
 const mockRecovered = new Map<string, QueuedInput[]>();
 let mockActiveSession: SessionLoadedState | null = null;
@@ -207,7 +231,11 @@ async function streamReply(
       save(entries);
       return;
     }
-    save([initial, ...entries.filter((entry) => !(entry.kind === "message" && entry.message.role === "user"))]);
+    save([
+      initial,
+      ...entries.filter((entry) =>
+        !(entry.kind === "message" && entry.message.role === "user" && entry.id === `${entryId}-user`)),
+    ]);
   };
   let rows: TraceRow[] = [];
   const emit = (ev: AgentStreamEvent) => {
@@ -217,18 +245,23 @@ async function streamReply(
     }
     out.send(ev);
   };
-  const run = { runId, items: [] as QueuedInput[], emit };
+  const run: MockRun = { runId, items: [] as QueuedInput[], emit };
   mockRuns.set(sessionId, run);
   const requestApproval = async (
     id: string,
     name: string,
     args: Record<string, unknown>,
-    extra: { windowLabel?: string; observationId?: string } = {},
+    extra: {
+      windowLabel?: string;
+      observationId?: string;
+      computerAuthorization?: ComputerUseAuthorization;
+    } = {},
   ): Promise<MockApprovalOutcome> => {
     const approvalId = `approval-${++approvalSeq}`;
     emit({
       type: "toolApprovalRequested", approvalId, toolCallId: id, toolName: name, arguments: args,
       windowLabel: extra.windowLabel, observationId: extra.observationId,
+      ...(extra.computerAuthorization ? { computerAuthorization: extra.computerAuthorization } : {}),
     });
     const decision = await new Promise<MockApprovalOutcome>((resolve) => {
       pendingApprovals.set(approvalId, { sessionId, observationId: extra.observationId, resolve });
@@ -622,21 +655,29 @@ async function streamReply(
       content: [{ type: "text", text: JSON.stringify({ window: windowToken, key: key.toLowerCase() }) }],
       details: { windowLabel },
     });
+    const inspect = (data: Record<string, unknown>): Step => ({
+      name: "computer_inspect",
+      args: { window: windowToken },
+      content: [{ type: "text", text: JSON.stringify({ window: windowToken, ...data }) }],
+      details: { windowLabel },
+    });
+    const correctionTask = desktopTask === "测试桌面纠正";
     let steps: Step[];
-    if (desktopTask === "测试桌面输入审批") {
+    if (desktopTask === "测试桌面输入审批" || desktopTask === "测试桌面输入复核") {
+      const actionId = "action-1";
       steps = [{
         name: "computer_type",
         args: { window: windowToken, text: "保存到草稿" },
         content: [{ type: "text", text: JSON.stringify({ window: windowToken, typedChars: 5 }) }],
-        details: { windowLabel },
+        details: { windowLabel, actionId, actionState: "sent" },
       }];
+      if (desktopTask === "测试桌面输入复核") {
+        steps.push({
+          ...inspect({ controls: [{ role: "field", name: "正文", value: "保存到草稿", editable: true }] }),
+          details: { windowLabel, desktopReview: { actionId, status: "verified", source: "uia", needsFrame: false } },
+        });
+      }
     } else if (desktopTask === "测试桌面控件表") {
-      const inspect = (data: Record<string, unknown>): Step => ({
-        name: "computer_inspect",
-        args: { window: windowToken },
-        content: [{ type: "text", text: JSON.stringify({ window: windowToken, ...data }) }],
-        details: { windowLabel },
-      });
       const submit = { role: "button", name: "提交草稿", enabled: false };
       const password = { role: "field", name: "密码框名称", secure: true };
       steps = [
@@ -704,9 +745,97 @@ async function streamReply(
     };
     const recorded: DisplayEntry[] = [];
     const started = stamp();
-    const finish = (denied: boolean) => {
+    const desktopParams = new URLSearchParams(window.location.search);
+    const fastMode = desktopParams.has("computerUseFast");
+    const continuousAuthorization = fastMode && desktopParams.has("computerUseAuthorization");
+    const screenshotAuthorization = !fastMode && desktopParams.has("computerUseScreenshotAuthorization");
+    const needsComputerAuthorization = continuousAuthorization || screenshotAuthorization;
+    let computerAuthorizationDecided = false;
+    let computerAuthorizationGranted = false;
+    const reasonNames: ComputerUseFallbackReason[] = [
+      "standardOnly", "dedicatedModel", "notListed", "disabled", "noImage", "readOnly",
+      "unsupportedApi", "unverified", "unsupported", "unauthorized", "unavailable", "notEnabled",
+    ];
+    const requestedReason = desktopParams.get("computerUseReason");
+    const fallbackReason = reasonNames.find((reason) => reason === requestedReason);
+    const computer: MockComputerState = {
+      taskId: `task-${runSeq}`,
+      seq: 0,
+      mode: fastMode ? "fast" : "standard",
+      phase: "planning",
+      observing: false,
+      provider: MOCK_PROVIDER,
+      modelId: fastMode ? "gpt-6.1-terra" : MOCK_MODEL,
+      ...(fastMode || !fallbackReason ? {} : { reason: fallbackReason }),
+    };
+    run.computer = computer;
+    let lastComputerKey = "";
+    run.emitComputer = (patch = {}) => {
+      Object.assign(computer, patch);
+      const observing = computer.observing && !computer.observationStopped;
+      const key = JSON.stringify([
+        computer.mode, computer.phase, observing, computer.provider, computer.modelId,
+        computer.windowLabel ?? null, computer.reason ?? null,
+      ]);
+      if (key === lastComputerKey) return;
+      lastComputerKey = key;
+      computer.seq += 1;
+      const event: ComputerUseStatusEvent = {
+        type: "computerUseStatus",
+        runId,
+        taskId: computer.taskId,
+        seq: computer.seq,
+        mode: computer.mode,
+        phase: computer.phase,
+        observing,
+        provider: computer.provider,
+        modelId: computer.modelId,
+        ...(computer.windowLabel ? { windowLabel: computer.windowLabel } : {}),
+        ...(computer.reason ? { reason: computer.reason } : {}),
+      };
+      emit(event);
+    };
+    const moveQueueToRecovered = () => {
+      if (!run.items.length) return;
+      mockRecovered.set(sessionId, [...(mockRecovered.get(sessionId) ?? []), ...run.items.splice(0)]);
+      emitMockQueue(sessionId, run);
+    };
+    let steerRequested = false;
+    let corrected = false;
+    let wakeSteer: (() => void) | undefined;
+    const waitDesktop = async (ms: number) => {
+      if (steerRequested && !corrected) return;
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          if (timer !== undefined) clearTimeout(timer);
+          if (wakeSteer === done) wakeSteer = undefined;
+          resolve();
+        };
+        timer = setTimeout(done, ms * SPEED);
+        wakeSteer = done;
+      });
+    };
+    run.onComputerSteer = () => {
+      if (corrected) return;
+      steerRequested = true;
+      wakeSteer?.();
+      run.emitComputer?.({ phase: "steering", observing: false });
+      for (const [approvalId, pending] of pendingApprovals) {
+        if (pending.sessionId !== sessionId) continue;
+        pendingApprovals.delete(approvalId);
+        pending.resolve("aborted");
+      }
+    };
+    run.emitComputer();
+    const finish = async (denied: boolean) => {
+      run.onComputerSteer = undefined;
+      run.emitComputer?.({ phase: "ended", observing: false });
       const finalTime = stamp();
-      const finalText = denied ? "桌面操作已停止。" : "桌面操作已完成。";
+      const finalText = denied ? "桌面操作已停止。" : corrected ? "已按纠正重新读取窗口。" : "桌面操作已完成。";
       const finalId = `${entryId}-final`;
       emit({ type: "messageStart", entryId: finalId, role: "assistant" });
       emit({ type: "textDelta", contentIndex: 0, delta: finalText });
@@ -719,12 +848,14 @@ async function streamReply(
           stopReason: "stop", api: "anthropic-messages", provider: MOCK_PROVIDER, model: MOCK_MODEL,
         } },
       ]);
+      if (!abortedMockSessions.has(sessionId)) await replyToQueue();
       mockRuns.delete(sessionId);
       emit({ type: "runFinished", sessionId, runId, status: "completed" });
       out.end();
       probe.activeRuns--;
     };
     const finishAborted = (tool?: { callId: string; entryId: string; name: string }) => {
+      run.onComputerSteer = undefined;
       if (tool) {
         const resultTime = stamp();
         const abortedText = "Tool execution aborted by user.";
@@ -744,6 +875,8 @@ async function streamReply(
         { kind: "message", id: `${entryId}-user`, timestamp: started.iso, message: { role: "user", timestamp: started.timestamp, content: [{ type: "text", text }] } },
         ...recorded,
       ]);
+      moveQueueToRecovered();
+      run.emitComputer?.({ phase: "ended", observing: false });
       mockRuns.delete(sessionId);
       emit({ type: "runFinished", sessionId, runId, status: "aborted" });
       out.end();
@@ -751,12 +884,47 @@ async function streamReply(
     };
 
     let denied = false;
+    const skipPendingTool = (callId: string, entryId: string, name: string) => {
+      const skippedText = "Skipped due to queued user message.";
+      const details = { status: "skipped" };
+      const resultTime = stamp();
+      emit({
+        type: "toolExecEnd", toolCallId: callId, toolName: name, isError: true, durationMs: 0,
+        result: { content: [{ type: "text", text: skippedText }], details },
+      });
+      recorded.push({
+        kind: "message", id: `${entryId}-r`, timestamp: resultTime.iso,
+        message: {
+          role: "toolResult", toolCallId: callId, toolName: name,
+          content: [{ type: "text", text: skippedText }], isError: true, details, timestamp: resultTime.timestamp,
+        },
+      });
+    };
     for (let index = 0; index < steps.length; index++) {
       if (abortedMockSessions.has(sessionId)) {
         finishAborted();
         return;
       }
+      if (steerRequested && !corrected) break;
       const step = steps[index];
+      const requiresAuthorization =
+        needsComputerAuthorization && !computerAuthorizationDecided && step.name === "computer_observe";
+      const needsStepApproval = requiresAuthorization || MOCK_TOOL_APPROVAL || (correctionTask && step.name === "computer_click");
+      if (step.name === "computer_windows") {
+        run.emitComputer?.({ phase: "planning" });
+      } else if (step.name === "computer_observe" || step.name === "computer_inspect") {
+        run.emitComputer?.({
+          phase: "observing",
+          windowLabel,
+          ...(fastMode &&
+          (!continuousAuthorization || computerAuthorizationGranted) &&
+          !computer.observationStopped
+            ? { observing: true }
+            : {}),
+        });
+      } else {
+        run.emitComputer?.({ phase: "acting", windowLabel });
+      }
       const stepCallId = `${toolCallId}-${index + 1}`;
       const stepEntryId = index === 0 ? entryId : `${entryId}-s${index}`;
       const callTime = stamp();
@@ -772,15 +940,32 @@ async function streamReply(
         },
       });
       emit({ type: "toolExecStart", toolCallId: stepCallId, toolName: step.name });
-      if (MOCK_TOOL_APPROVAL) {
+      if (needsStepApproval) {
         const point = step.name === "computer_click" || step.name === "computer_scroll" || step.name === "computer_drag";
         const decision = await requestApproval(stepCallId, step.name, step.args, {
           windowLabel: step.name === "computer_windows" ? undefined : windowLabel,
           observationId: point ? step.observationId : undefined,
+          computerAuthorization: requiresAuthorization ? {
+            provider: computer.provider,
+            modelId: computer.modelId,
+            endpoint: "https://user:secret@example.invalid/v1?token=leaked#frag",
+            scope: continuousAuthorization ? "continuous" : "screenshot",
+          } : undefined,
         });
         if (decision === "aborted") {
+          if (steerRequested && !corrected && !abortedMockSessions.has(sessionId)) {
+            skipPendingTool(stepCallId, stepEntryId, step.name);
+            break;
+          }
           finishAborted({ callId: stepCallId, entryId: stepEntryId, name: step.name });
           return;
+        }
+        if (requiresAuthorization) {
+          computerAuthorizationDecided = true;
+          computerAuthorizationGranted = decision.approved;
+          if (continuousAuthorization && decision.approved && !computer.observationStopped) {
+            run.emitComputer?.({ observing: true });
+          }
         }
         if (!decision.approved) {
           denied = true;
@@ -798,13 +983,23 @@ async function streamReply(
               ...(deniedResult.details && { details: deniedResult.details }), timestamp: resultTime.timestamp,
             },
           });
+          if (requiresAuthorization && continuousAuthorization) {
+            // 拒绝持续观察不等于允许单张截图；标准模式只继续无图读取。
+            run.emitComputer?.({ mode: "standard", reason: "standardOnly", observing: false });
+            steps.splice(index + 1, steps.length, inspect({ nodes: [], controls: [], truncated: false }));
+            continue;
+          }
           break;
         }
       }
-      await sleep(80);
+      await waitDesktop(80);
       if (abortedMockSessions.has(sessionId)) {
         finishAborted({ callId: stepCallId, entryId: stepEntryId, name: step.name });
         return;
+      }
+      if (steerRequested && !corrected) {
+        skipPendingTool(stepCallId, stepEntryId, step.name);
+        break;
       }
       const resultTime = stamp();
       emit({
@@ -818,9 +1013,58 @@ async function streamReply(
           content: step.content, isError: false, ...(step.details && { details: step.details }), timestamp: resultTime.timestamp,
         },
       });
-      if (step.name === "computer_observe") await sleep(60);
+      if (step.name !== "computer_windows" && step.name !== "computer_observe" && step.name !== "computer_inspect") {
+        run.emitComputer?.({ phase: "verifying" });
+      }
+      if (step.name === "computer_observe") await waitDesktop(60);
     }
-    finish(denied);
+    if (abortedMockSessions.has(sessionId)) {
+      finishAborted();
+      return;
+    }
+    if (steerRequested && !corrected) {
+      corrected = true;
+      steerRequested = false;
+      const steering = run.items.filter((item) => item.mode === "steer");
+      run.items = run.items.filter((item) => item.mode !== "steer");
+      for (const entry of steering.map(queuedEntry)) {
+        recorded.push(entry);
+        emit({ type: "userMessageAppended", entry });
+      }
+      emitMockQueue(sessionId, run);
+      run.emitComputer?.({ phase: "planning", windowLabel });
+      const rereadCallId = `${toolCallId}-reread`;
+      const rereadEntryId = `${entryId}-reread`;
+      const callTime = stamp();
+      emit({ type: "messageStart", entryId: rereadEntryId, role: "assistant" });
+      emit({ type: "toolCallStart", contentIndex: 0, toolCallId: rereadCallId, toolName: "computer_observe" });
+      emit({ type: "toolCallReady", toolCallId: rereadCallId, toolName: "computer_observe", arguments: { window: windowToken } });
+      emit({ type: "messageEnd", entryId: rereadEntryId, stopReason: "toolUse", api: "anthropic-messages", provider: MOCK_PROVIDER, modelId: MOCK_MODEL });
+      recorded.push({
+        kind: "message", id: rereadEntryId, timestamp: callTime.iso,
+        message: {
+          role: "assistant", content: [{ type: "toolCall", id: rereadCallId, name: "computer_observe", arguments: { window: windowToken } }],
+          timestamp: callTime.timestamp, stopReason: "toolUse", api: "anthropic-messages", provider: MOCK_PROVIDER, model: MOCK_MODEL,
+        },
+      });
+      emit({ type: "toolExecStart", toolCallId: rereadCallId, toolName: "computer_observe" });
+      run.emitComputer?.({ phase: "observing", windowLabel });
+      await waitDesktop(80);
+      const reread = observeStep(`observation-${runSeq}-reread`, 80, 48, LANDSCAPE_PNG);
+      const resultTime = stamp();
+      emit({
+        type: "toolExecEnd", toolCallId: rereadCallId, toolName: "computer_observe", isError: false, durationMs: 80,
+        result: { content: reread.content, details: reread.details },
+      });
+      recorded.push({
+        kind: "message", id: `${rereadEntryId}-r`, timestamp: resultTime.iso,
+        message: {
+          role: "toolResult", toolCallId: rereadCallId, toolName: "computer_observe",
+          content: reread.content, isError: false, details: reread.details, timestamp: resultTime.timestamp,
+        },
+      });
+    }
+    await finish(denied);
     return;
   }
   emit({ type: "thinkingStart", contentIndex: 0 });
@@ -1160,6 +1404,12 @@ export function installMockIpc() {
     })),
   });
   const probe: MockProbe = { scenario, theme, calls: [], activeRuns: 0 };
+  probe.emitAgentEvent = (sessionId, event) => {
+    const run = mockRuns.get(sessionId);
+    if (!run) return false;
+    run.emit(event);
+    return true;
+  };
   window.__PRAGENT_MOCK__ = probe;
   if (typeof window !== "undefined") {
     class MockTauriNotification {
@@ -1609,6 +1859,21 @@ export function installMockIpc() {
       effectiveSettings: { ...mockConfig.effectiveSettings, computerUse: staleRoute },
     };
   }
+  if (mockParams.has("computerUseSecretEndpoint")) {
+    const secretBaseUrl = "https://user:secret@example.invalid/v1/tokens/tok-123?api_key=leaked#frag";
+    mockConfig = {
+      ...mockConfig,
+      resolvedProviders: mockConfig.resolvedProviders.map((provider) =>
+        provider.id === MOCK_PROVIDER
+          ? {
+              ...provider,
+              baseUrl: secretBaseUrl,
+              models: provider.models.map((model) => ({ ...model, baseUrl: secretBaseUrl })),
+            }
+          : provider
+      ),
+    };
+  }
   try {
     const raw = localStorage.getItem("pragent-mock-ui-prefs");
     const saved = raw ? (JSON.parse(raw) as Partial<UiPreferences>) : null;
@@ -1639,6 +1904,7 @@ export function installMockIpc() {
     };
   };
 
+  const pendingProbes = new Map<string, () => void>();
   mockWindows("main");
   mockIPC(
     (cmd, payload) => {
@@ -1893,6 +2159,28 @@ export function installMockIpc() {
           ];
         case "smart_context_clear":
           return 5;
+        case "config_cancel_computer_use_probe":
+          pendingProbes.get(p.requestId)?.();
+          pendingProbes.delete(p.requestId);
+          return null;
+        case "config_probe_computer_use": {
+          if (mockConfig.globalSettings.computerUse?.modelId) return { kind: "standard", reason: "dedicatedModel" };
+          if (!mockParams.has("computerUseCandidate")) return { kind: "standard", reason: "notListed" };
+          const route = { provider: "mock", modelId: "gpt-6.1-terra", baseUrl: "https://mock.invalid/v1" };
+          if (!p.confirmed) return { kind: "candidate", route };
+          if (mockParams.has("computerUseSlowProbe")) {
+            return new Promise((resolve) => pendingProbes.set(p.requestId, () => resolve({
+              kind: "tested", outcome: {
+                status: "cancelled", cached: false, requests: 1,
+                usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+              },
+            })));
+          }
+          return { kind: "tested", outcome: {
+            status: "verified", cached: false, requests: 2,
+            usage: { input: 100, output: 15, cacheRead: 0, cacheWrite: 0, totalTokens: 115 },
+          } };
+        }
         case "config_test_web_search": {
           const eng = String(p.engine || "auto");
           if (p.apiKey === "bad-key") {
@@ -2917,12 +3205,14 @@ export function installMockIpc() {
           const run = mockRuns.get(p.sessionId);
           const promptText = String(p.text ?? "");
           const promptImages = Array.isArray(p.images) ? (p.images as ImageAttachment[]) : [];
+          const mode = p.mode === "followUp" ? "followUp" : "steer";
           if (run) {
             run.items.push({
               id: crypto.randomUUID(), text: promptText, images: promptImages,
-              mode: p.mode === "followUp" ? "followUp" : "steer", createdAt: Date.now(),
+              mode, createdAt: Date.now(),
             });
             emitMockQueue(p.sessionId, run);
+            if (mode === "steer") run.onComputerSteer?.();
             return { runId: run.runId, queued: true };
           }
           // Persist the prompt up front (like the backend does before calling the
@@ -3029,6 +3319,7 @@ export function installMockIpc() {
           };
           (probe.approvalDecisions ??= []).push({
             approved: decision.approved,
+            allowForSession: decision.allowForSession,
             feedback: decision.feedback,
             observationId: typeof p.observationId === "string" ? p.observationId : undefined,
           });
@@ -3048,6 +3339,27 @@ export function installMockIpc() {
           return "medium";
         case "agent_set_plan_mode":
           return Boolean(p.enabled);
+        case "agent_stop_computer_observation": {
+          const stop = {
+            sessionId: String(p.sessionId),
+            runId: String(p.runId),
+            taskId: String(p.taskId),
+          };
+          (probe.computerObservationStops ??= []).push(stop);
+          const run = mockRuns.get(stop.sessionId);
+          const computer = run?.computer;
+          if (!run || !computer || run.runId !== stop.runId || computer.taskId !== stop.taskId || !computer.observing) {
+            return false;
+          }
+          computer.observationStopped = true;
+          computer.observing = false;
+          const delay = probe.stopObservationDelayMs ?? 300;
+          setTimeout(() => {
+            if (mockRuns.get(stop.sessionId) !== run) return;
+            run.emitComputer?.({ observing: false });
+          }, delay);
+          return true;
+        }
         case "agent_abort": {
           if (p.queuedInput) {
             const run = mockRuns.get(p.sessionId);

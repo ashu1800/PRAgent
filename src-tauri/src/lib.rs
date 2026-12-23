@@ -156,6 +156,7 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             commands::clipboard_cmd::preview_remote_image,
             commands::agent_cmd::agent_run_report,
             commands::agent_cmd::agent_abort,
+            commands::agent_cmd::agent_stop_computer_observation,
             commands::agent_cmd::agent_remove_queued,
             commands::agent_cmd::agent_send_recovered,
             commands::agent_cmd::agent_update_queued,
@@ -205,6 +206,8 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             commands::config_cmd::config_fetch_models,
             commands::fingerprint_cmd::test_model_fingerprint,
             commands::fingerprint_reference::fingerprint_reference,
+            commands::config_cmd::config_probe_computer_use,
+            commands::config_cmd::config_cancel_computer_use_probe,
             commands::config_cmd::config_test_web_search,
             commands::config_cmd::system_list_shells,
             commands::config_cmd::system_pick_shell,
@@ -454,7 +457,7 @@ mod tests {
             edit_snapshots: None,
             jobs: None,
             web_search: None,
-            computer_observation_id: None,
+            ..Default::default()
         };
         let tool = EditTool;
         let out = tool
@@ -565,7 +568,7 @@ mod tests {
             edit_snapshots: None,
             jobs: None,
             web_search: None,
-            computer_observation_id: None,
+            ..Default::default()
         };
         let out = ReadTool
             .execute(
@@ -624,7 +627,7 @@ mod tests {
             edit_snapshots: None,
             jobs: None,
             web_search: None,
-            computer_observation_id: None,
+            ..Default::default()
         };
         let out = ReadTool
             .execute(
@@ -661,7 +664,7 @@ mod tests {
             edit_snapshots: None,
             jobs: None,
             web_search: None,
-            computer_observation_id: None,
+            ..Default::default()
         };
         let out = crate::tools::bash::BashTool
             .execute(
@@ -2508,7 +2511,7 @@ mod tests {
             edit_snapshots: None,
             jobs: None,
             web_search: None,
-            computer_observation_id: None,
+            ..Default::default()
         };
 
         let read_out = ReadTool

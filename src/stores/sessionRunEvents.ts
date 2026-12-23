@@ -7,6 +7,7 @@ export function startSessionRun(state: SessionRunState, runId: string, now: numb
     ...state,
     runId,
     pendingUserQuestion: null,
+    computerUse: null,
     isRunning: true,
     runStartedAt: state.runStartedAt ?? now,
     waitingForModel: true,

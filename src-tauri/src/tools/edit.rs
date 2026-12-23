@@ -848,7 +848,7 @@ mod tests {
             edit_snapshots: None,
             jobs: None,
             web_search: None,
-            computer_observation_id: None,
+            ..Default::default()
         };
         let out = EditTool
             .execute(

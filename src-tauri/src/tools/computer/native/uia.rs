@@ -255,10 +255,16 @@ fn visit(
             unsafe { e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) }
         {
             if let Ok(value) = unsafe { pattern.CurrentValue() } {
-                obj.insert(
-                    "value".into(),
-                    json!(clip(&value.to_string(), MAX_VALUE_CHARS)),
-                );
+                let value = value.to_string();
+                // Only a complete value from a known writable field is evidence for typing.
+                if node_role == "field"
+                    && enabled
+                    && value.chars().nth(MAX_VALUE_CHARS).is_none()
+                    && unsafe { pattern.CurrentIsReadOnly() }.is_ok_and(|flag| !flag.as_bool())
+                {
+                    obj.insert("editable".into(), json!(true));
+                }
+                obj.insert("value".into(), json!(clip(&value, MAX_VALUE_CHARS)));
             }
         }
     }
@@ -314,8 +320,10 @@ fn flatten_controls(nodes: &[Value]) -> Vec<Value> {
                 }
             }
             if !secure {
-                if let Some(value) = object.get("value") {
-                    control.insert("value".into(), value.clone());
+                for key in ["value", "editable"] {
+                    if let Some(value) = object.get(key) {
+                        control.insert(key.to_string(), value.clone());
+                    }
                 }
             }
             out.push(Value::Object(control));
@@ -407,7 +415,7 @@ pub(super) fn scroll_at(
     target: &Target,
     point: POINT,
     delta: i32,
-    cancel: &tokio_util::sync::CancellationToken,
+    dispatch: &super::InputDispatch,
 ) -> Result<bool, String> {
     use windows::Win32::UI::Accessibility::{
         IUIAutomationScrollPattern, ScrollAmount_NoAmount, ScrollAmount_SmallDecrement,
@@ -426,10 +434,8 @@ pub(super) fn scroll_at(
         };
         if unsafe { scroll.CurrentVerticallyScrollable() }.is_ok_and(|v| v.as_bool()) {
             for _ in 0..delta.unsigned_abs() {
-                if cancel.is_cancelled() {
-                    return Err("cancelled".into());
-                }
                 ensure_on_target(target, node, point, false)?;
+                dispatch.commit()?;
                 unsafe { scroll.Scroll(ScrollAmount_NoAmount, amount) }.map_err(err("scroll"))?;
             }
             return Ok(true);
@@ -479,11 +485,11 @@ fn ensure_on_target(
 }
 
 enum PressPattern {
-    Invoke,
-    Toggle,
-    Select,
-    Expand,
-    DefaultAction,
+    Invoke(IUIAutomationInvokePattern),
+    Toggle(IUIAutomationTogglePattern),
+    Select(IUIAutomationSelectionItemPattern),
+    Expand(IUIAutomationExpandCollapsePattern),
+    DefaultAction(IUIAutomationLegacyIAccessiblePattern),
 }
 
 /// Invoke the action pattern on the UIA element at a screen point without
@@ -493,6 +499,7 @@ pub(super) fn press_at(
     target: &Target,
     point: POINT,
     topmost: bool,
+    dispatch: &super::InputDispatch,
 ) -> Result<PressOutcome, String> {
     let (element, topmost_uia) = if topmost {
         let uia = create()?;
@@ -534,26 +541,22 @@ pub(super) fn press_at(
     // Choose exactly one supported pattern before any action is taken.
     // SAFETY: pattern queries on a live element at the validated target point.
     let action = unsafe {
-        if element
-            .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
-            .is_ok()
+        if let Ok(pattern) =
+            element.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
         {
-            Some(PressPattern::Invoke)
-        } else if element
-            .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
-            .is_ok()
+            Some(PressPattern::Invoke(pattern))
+        } else if let Ok(pattern) =
+            element.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
         {
-            Some(PressPattern::Toggle)
-        } else if element
+            Some(PressPattern::Toggle(pattern))
+        } else if let Ok(pattern) = element
             .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
-            .is_ok()
         {
-            Some(PressPattern::Select)
-        } else if element
+            Some(PressPattern::Select(pattern))
+        } else if let Ok(pattern) = element
             .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)
-            .is_ok()
         {
-            Some(PressPattern::Expand)
+            Some(PressPattern::Expand(pattern))
         } else if let Ok(pattern) = element
             .GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(
                 UIA_LegacyIAccessiblePatternId,
@@ -562,7 +565,7 @@ pub(super) fn press_at(
             pattern
                 .CurrentDefaultAction()
                 .is_ok_and(|a| !a.is_empty())
-                .then_some(PressPattern::DefaultAction)
+                .then_some(PressPattern::DefaultAction(pattern))
         } else {
             None
         }
@@ -573,34 +576,14 @@ pub(super) fn press_at(
     // Re-check immediately before the side effect (window may have changed or
     // another same-process window may now cover the point).
     ensure_on_target(target, &element, point, topmost)?;
+    dispatch.commit()?;
     let via = unsafe {
         match action {
-            PressPattern::Invoke => element
-                .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
-                .and_then(|p| p.Invoke())
-                .map(|_| "uia-invoke"),
-            PressPattern::Toggle => element
-                .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
-                .and_then(|p| p.Toggle())
-                .map(|_| "uia-toggle"),
-            PressPattern::Select => element
-                .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
-                    UIA_SelectionItemPatternId,
-                )
-                .and_then(|p| p.Select())
-                .map(|_| "uia-select"),
-            PressPattern::Expand => element
-                .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(
-                    UIA_ExpandCollapsePatternId,
-                )
-                .and_then(|p| p.Expand())
-                .map(|_| "uia-expand"),
-            PressPattern::DefaultAction => element
-                .GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(
-                    UIA_LegacyIAccessiblePatternId,
-                )
-                .and_then(|p| p.DoDefaultAction())
-                .map(|_| "uia-default-action"),
+            PressPattern::Invoke(p) => p.Invoke().map(|_| "uia-invoke"),
+            PressPattern::Toggle(p) => p.Toggle().map(|_| "uia-toggle"),
+            PressPattern::Select(p) => p.Select().map(|_| "uia-select"),
+            PressPattern::Expand(p) => p.Expand().map(|_| "uia-expand"),
+            PressPattern::DefaultAction(p) => p.DoDefaultAction().map(|_| "uia-default-action"),
         }
     }
     .map_err(err("press"))?;
@@ -712,6 +695,7 @@ mod tests {
                 "role": "field",
                 "name": "Password",
                 "secure": true,
+                "editable": true,
                 "value": "must-not-appear",
                 "children": [{ "role": "text", "name": "must-not-appear" }]
             }),
@@ -723,6 +707,7 @@ mod tests {
         assert_eq!(controls[0]["index"], 0);
         assert_eq!(controls[0]["path"], json!([0]));
         assert!(controls[0].get("value").is_none());
+        assert!(controls[0].get("editable").is_none());
         assert_eq!(controls[2]["path"], json!([1, 0]));
         assert_eq!(controls[2]["enabled"], false);
         assert_eq!(controls[2]["name"], "Submit");

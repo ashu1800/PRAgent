@@ -1,5 +1,5 @@
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Mutex, MutexGuard, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -28,6 +28,8 @@ use crate::tools::{AgentTool, ToolContext, ToolExecutionOutput};
 pub(super) const FIXTURE_TITLE: &str = "PRAgent Native Fixture";
 const BUTTON_ID: usize = 102;
 static CLICKS: AtomicUsize = AtomicUsize::new(0);
+/// 仅延迟态基线使用；0 保持原同步回调语义。
+static BUTTON_DELAY_MS: AtomicU64 = AtomicU64::new(0);
 static STATUS_HWND: AtomicIsize = AtomicIsize::new(0);
 // 同一进程内的测试窗口共用标题与进程；串行持有，避免选窗命中另一个测试的 fixture。
 static FIXTURE_LOCK: Mutex<()> = Mutex::new(());
@@ -143,12 +145,26 @@ unsafe extern "system" fn fixture_proc(
             let id = wparam.0 & 0xFFFF;
             let code = (wparam.0 >> 16) & 0xFFFF;
             if id == BUTTON_ID && code == 0 {
-                // BN_CLICKED
+                // BN_CLICKED：默认同步更新状态；基线可显式模拟控件延迟回写。
+                let delay = BUTTON_DELAY_MS.load(Ordering::SeqCst);
                 let count = CLICKS.fetch_add(1, Ordering::SeqCst) + 1;
                 let status = STATUS_HWND.load(Ordering::SeqCst);
                 if status != 0 {
-                    let text = to_wide(&format!("clicked {count}"));
-                    let _ = SetWindowTextW(as_hwnd(status), PCWSTR(text.as_ptr()));
+                    let write_status = move || {
+                        let text = to_wide(&format!("clicked {count}"));
+                        // SAFETY: status 是本夹具的静态控件，text 在调用期间存活。
+                        unsafe {
+                            let _ = SetWindowTextW(as_hwnd(status), PCWSTR(text.as_ptr()));
+                        }
+                    };
+                    if delay == 0 {
+                        write_status();
+                    } else {
+                        thread::spawn(move || {
+                            thread::sleep(Duration::from_millis(delay));
+                            write_status();
+                        });
+                    }
                 }
                 return LRESULT(0);
             }
@@ -166,6 +182,8 @@ pub(super) struct Ready {
     pub(super) hwnd: isize,
     pub(super) edit: isize,
     pub(super) password: isize,
+    pub(super) button: isize,
+    pub(super) status: isize,
     pub(super) listbox: isize,
     pub(super) richedit: isize,
     pub(super) drag: isize,
@@ -187,6 +205,15 @@ pub(super) fn control_text(raw: isize) -> String {
     .0
     .max(0) as usize;
     String::from_utf16_lossy(&buf[..copied.min(buf.len())])
+}
+
+pub(super) fn button_clicks() -> usize {
+    CLICKS.load(Ordering::SeqCst)
+}
+
+/// 测试专用：设置下一次按钮回调后的状态回写延迟（毫秒）。
+pub(super) fn set_button_delay(ms: u64) {
+    BUTTON_DELAY_MS.store(ms, Ordering::SeqCst);
 }
 
 impl Ready {
@@ -313,7 +340,7 @@ fn build_fixture(with_extras: bool) -> Result<Ready, String> {
             103,
             instance,
         )?;
-        let _ = create_control(
+        let button = create_control(
             w!("BUTTON"),
             "Push",
             WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | BS_PUSHBUTTON as u32),
@@ -397,6 +424,8 @@ fn build_fixture(with_extras: bool) -> Result<Ready, String> {
             hwnd: main.0 as isize,
             edit: edit.0 as isize,
             password: password.0 as isize,
+            button: button.0 as isize,
+            status: status.0 as isize,
             listbox: listbox.0 as isize,
             richedit,
             drag,
@@ -418,6 +447,16 @@ impl Fixture {
     /// 仅原生输入用例使用的扩展布局；既有桌面闭环保持原 fixture 控件不变。
     fn spawn_with_extras() -> Fixture {
         Self::spawn_mode(true)
+    }
+
+    pub(super) fn register_window(&self) -> String {
+        let targets = window::fixture_target(self.ready.hwnd).expect("fixture target");
+        let listed = parse_text(&super::register_windows(targets).expect("register fixture"));
+        let windows = listed["windows"].as_array().unwrap();
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0]["title"], FIXTURE_TITLE);
+        assert_eq!(windows[0]["pid"], std::process::id());
+        windows[0]["window"].as_str().unwrap().to_owned()
     }
 
     fn spawn_mode(with_extras: bool) -> Fixture {
@@ -505,7 +544,7 @@ fn find_node<'a>(node: &'a Value, role: &str, name: &str) -> Option<&'a Value> {
     None
 }
 
-fn center_of(hwnd_raw: isize) -> (i32, i32) {
+pub(super) fn center_of(hwnd_raw: isize) -> (i32, i32) {
     let mut rect = RECT::default();
     // SAFETY: plain query on our fixture control.
     unsafe { GetWindowRect(as_hwnd(hwnd_raw), &mut rect) }.expect("GetWindowRect");
@@ -525,7 +564,7 @@ fn client_to_screen(hwnd_raw: isize, x: i32, y: i32) -> (i32, i32) {
     (pt.x, pt.y)
 }
 
-fn to_screenshot_point(screen: (i32, i32), meta: &Value) -> (u32, u32) {
+pub(super) fn to_screenshot_point(screen: (i32, i32), meta: &Value) -> (u32, u32) {
     let b = &meta["bounds"];
     let left = b["x"].as_i64().unwrap();
     let top = b["y"].as_i64().unwrap();
@@ -581,15 +620,122 @@ fn tool_call(
     args: Value,
     cancel: &CancellationToken,
 ) -> crate::error::AppResult<ToolExecutionOutput> {
-    rt.block_on(crate::tools::computer::ComputerTool { name }.execute(
-        args,
-        &ToolContext {
-            computer_observation_id: observation,
-            supports_image: true,
-            ..Default::default()
-        },
-        cancel.clone(),
-    ))
+    rt.block_on(
+        crate::tools::computer::ComputerTool {
+            name,
+            settings_path: None,
+        }
+        .execute(
+            args,
+            &ToolContext {
+                computer_intent: Some(super::FIXTURE_INTENT),
+                computer_observation_id: observation,
+                supports_image: true,
+                ..Default::default()
+            },
+            cancel.clone(),
+        ),
+    )
+}
+
+#[test]
+#[ignore = "requires an interactive Windows desktop for the local fixture"]
+fn fixture_stale_landing_never_reaches_button() {
+    window::with_thread_dpi(|| {
+        let fixture = Fixture::spawn();
+        let cancel = CancellationToken::new();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        CLICKS.store(0, Ordering::SeqCst);
+        let token = fixture.register_window();
+        let observe = || execute("computer_observe", &json!({"window":token}), &cancel).unwrap();
+        let metadata = parse_text(&observe());
+        let id = observation_id(&token).unwrap();
+        let (x, y) = to_screenshot_point(center_of(fixture.ready.button), &metadata);
+        let args = json!({"window":token,"x":x,"y":y});
+        let scope = Some(super::FIXTURE_INTENT);
+        let size = [
+            metadata["width"].as_u64().unwrap() as u32,
+            metadata["height"].as_u64().unwrap() as u32,
+        ];
+        assert!(super::frame_is_current(&token, &id, scope, size));
+        assert!(!super::frame_is_current(
+            &token,
+            &id,
+            scope,
+            [size[0] + 1, size[1]]
+        ));
+        let submitted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let click = |intent, observation| {
+            rt.block_on(
+                crate::tools::computer::ComputerTool {
+                    name: "computer_click",
+                    settings_path: None,
+                }
+                .execute(
+                    args.clone(),
+                    &ToolContext {
+                        supports_image: true,
+                        computer_intent: intent,
+                        computer_observation_id: Some(observation),
+                        computer_submitted: Some(submitted.clone()),
+                        ..Default::default()
+                    },
+                    cancel.clone(),
+                ),
+            )
+            .unwrap()
+        };
+        let other = Some(uuid::Uuid::new_v4());
+        assert!(!super::frame_is_current(&token, &id, other, size));
+        assert!(super::validate_approval_frame(&args, &id, other).is_err());
+        assert!(click(other, id.clone()).is_error);
+        let read = super::inspect(&token, other).unwrap();
+        assert_eq!(parse_text(&read)["coordinateSpace"], "window");
+        super::validate_approval_frame(&args, &id, scope).unwrap();
+
+        // 外层窗口和边界没变，但原按钮已移走：不得确认，更不能投递到空白处。
+        let move_button = |left| unsafe {
+            SetWindowPos(
+                as_hwnd(fixture.ready.button),
+                None,
+                left,
+                95,
+                0,
+                0,
+                SWP_NOSIZE | SWP_SHOWWINDOW,
+            )
+            .unwrap();
+        };
+        move_button(330);
+        assert!(super::validate_approval_frame(&args, &id, scope)
+            .unwrap_err()
+            .contains("Target control changed"));
+        assert!(click(scope, id.clone()).is_error);
+        move_button(20);
+        observe();
+        let id = observation_id(&token).unwrap();
+        super::validate_approval_frame(&args, &id, scope).unwrap();
+        // 同一按钮、同一位置，但名称发生了变化。原生回调不得先于落点复核。
+        fixture.ready.set_text(fixture.ready.button, "Changed");
+        let blocked = click(scope, id.clone());
+        assert!(
+            blocked.is_error && format!("{:?}", blocked.content).contains("Window content changed"),
+            "{blocked:?}"
+        );
+        assert!(!submitted.load(Ordering::Acquire));
+        assert_eq!(button_clicks(), 0);
+        observe();
+        assert!(click(scope, id).is_error);
+        let current = observation_id(&token).unwrap();
+        let accepted = click(scope, current.clone());
+        assert!(!accepted.is_error, "{accepted:?}");
+        assert!(poll_until(|| button_clicks() == 1, Duration::from_secs(2)));
+        assert!(submitted.load(Ordering::Acquire));
+        super::forget_observation(super::FIXTURE_INTENT);
+        assert!(!super::frame_is_current(&token, &current, scope, size));
+    });
 }
 
 fn run_fixture_checks() {
@@ -598,19 +744,7 @@ fn run_fixture_checks() {
     let fixture = Fixture::spawn_with_extras();
     let cancel = CancellationToken::new();
 
-    let listed =
-        parse_text(&execute("computer_windows", &json!({}), &cancel).expect("list windows"));
-    let token = listed["windows"]
-        .as_array()
-        .expect("windows array")
-        .iter()
-        .find(|w| {
-            w["title"].as_str() == Some(FIXTURE_TITLE)
-                && w["pid"].as_u64() == Some(std::process::id() as u64)
-        })
-        .and_then(|w| w["window"].as_str())
-        .expect("fixture window is listed")
-        .to_string();
+    let token = fixture.register_window();
     let label = window_label(&token).expect("registered label");
     assert!(label.contains(FIXTURE_TITLE), "label was {label:?}");
     assert!(label.contains("PID"), "label was {label:?}");
@@ -754,6 +888,27 @@ fn run_fixture_checks() {
     );
     eprintln!("edit click via {}", edit_click["via"]);
     assert_eq!(edit_click["via"], "window-message");
+
+    // 同一窗口令牌不能让另一意图借用刚点击的后台输入目标。
+    let submitted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let other = super::InputDispatch::new(
+        cancel.clone(),
+        Some(submitted.clone()),
+        Some(uuid::Uuid::new_v4()),
+    );
+    for (tool, args) in [
+        ("computer_type", json!({ "window": token, "text": "other" })),
+        (
+            "computer_key",
+            json!({ "window": token, "key": "backspace" }),
+        ),
+    ] {
+        assert!(super::dispatch(tool, &args, &other).is_err(), "{tool}");
+        assert!(!submitted.load(Ordering::Acquire));
+    }
+    assert_eq!(fixture.ready.text(fixture.ready.edit), "");
+    let entry = super::get_entry(&token).unwrap();
+    assert!(window::focus_window(&entry.target, Some(0)).is_err());
 
     let typed = "PRAgent 123 世界";
     execute(
@@ -905,11 +1060,17 @@ fn run_fixture_checks() {
     );
     let entry = super::get_entry(&token).expect("registered entry");
     super::with_com(|| {
+        let submitted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let dispatch = super::InputDispatch::new(
+            cancel.clone(),
+            Some(submitted.clone()),
+            Some(super::FIXTURE_INTENT),
+        );
         let typed = super::input::type_text(
             &entry.target,
             Some(fixture.ready.password),
             "secret",
-            &cancel,
+            &dispatch,
         );
         assert!(
             typed
@@ -922,7 +1083,7 @@ fn run_fixture_checks() {
             &entry.target,
             Some(fixture.ready.password),
             "delete",
-            &cancel,
+            &dispatch,
         );
         assert!(
             keyed
@@ -936,7 +1097,7 @@ fn run_fixture_checks() {
                 &entry.target,
                 Some(fixture.ready.password),
                 combo,
-                &cancel,
+                &dispatch,
             );
             assert!(
                 denied
@@ -945,8 +1106,12 @@ fn run_fixture_checks() {
                     .is_some_and(|e| e.contains("secure text field")),
                 "{combo} on a password field should be refused, got {denied:?}"
             );
-            let unsupported =
-                super::input::press_key(&entry.target, Some(fixture.ready.listbox), combo, &cancel);
+            let unsupported = super::input::press_key(
+                &entry.target,
+                Some(fixture.ready.listbox),
+                combo,
+                &dispatch,
+            );
             assert!(
                 unsupported
                     .as_ref()
@@ -967,7 +1132,7 @@ fn run_fixture_checks() {
             &entry.target,
             Some(fixture.ready.richedit),
             "ctrl+a",
-            &cancel,
+            &dispatch,
         );
         assert!(
             empty_select
@@ -980,7 +1145,7 @@ fn run_fixture_checks() {
             &entry.target,
             Some(fixture.ready.richedit),
             "ctrl+z",
-            &cancel,
+            &dispatch,
         );
         assert!(
             empty_undo
@@ -989,9 +1154,14 @@ fn run_fixture_checks() {
                 .is_some_and(|e| e.contains("nothing to undo")),
             "empty ctrl+z on richedit should be refused, got {empty_undo:?}"
         );
+        assert!(
+            !submitted.load(std::sync::atomic::Ordering::Acquire),
+            "rejected inputs must not reach submission"
+        );
         fixture.ready.set_text(fixture.ready.richedit, "abc");
-        super::input::type_text(&entry.target, Some(fixture.ready.richedit), "Z", &cancel)
+        super::input::type_text(&entry.target, Some(fixture.ready.richedit), "Z", &dispatch)
             .expect("type into richedit");
+        assert!(submitted.load(std::sync::atomic::Ordering::Acquire));
         assert!(
             poll_until(
                 || rich_text() != "abc" && rich_text().contains('Z'),
@@ -1004,7 +1174,7 @@ fn run_fixture_checks() {
             &entry.target,
             Some(fixture.ready.richedit),
             "ctrl+z",
-            &cancel,
+            &dispatch,
         )
         .expect("ctrl+z on richedit");
         assert_eq!(undo.name, "ctrl+z");
@@ -1018,13 +1188,13 @@ fn run_fixture_checks() {
             &entry.target,
             Some(fixture.ready.richedit),
             "ctrl+a",
-            &cancel,
+            &dispatch,
         )
         .expect("ctrl+a on richedit");
         assert_eq!(select.name, "ctrl+a");
         assert_eq!(select.via, Some("edit-select-all"));
         assert!(select.selected_chars.is_some_and(|n| n > 0));
-        super::input::type_text(&entry.target, Some(fixture.ready.richedit), "Q", &cancel)
+        super::input::type_text(&entry.target, Some(fixture.ready.richedit), "Q", &dispatch)
             .expect("replace selected richedit text");
         assert!(
             poll_until(|| rich_text() == "Q", Duration::from_secs(2)),
@@ -1242,12 +1412,27 @@ fn run_fixture_checks() {
     reset_drag_log();
     let cancel_mid = CancellationToken::new();
     *DRAG_CANCEL.lock().unwrap_or_else(|e| e.into_inner()) = Some(cancel_mid.clone());
-    let cancelled_drag = tool_call(
-        &rt,
-        "computer_drag",
-        Some(current_id.clone()),
-        drag_args.clone(),
-        &cancel_mid,
+    let submitted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cancelled_drag = rt.block_on(
+        crate::tools::computer::ComputerTool {
+            settings_path: None,
+            name: "computer_drag",
+        }
+        .execute(
+            drag_args.clone(),
+            &ToolContext {
+                computer_intent: Some(super::FIXTURE_INTENT),
+                computer_observation_id: Some(current_id.clone()),
+                computer_submitted: Some(submitted.clone()),
+                supports_image: true,
+                ..Default::default()
+            },
+            cancel_mid.clone(),
+        ),
+    );
+    assert!(
+        submitted.load(Ordering::Acquire),
+        "mid-drag cancellation cannot undo the press"
     );
     *DRAG_CANCEL.lock().unwrap_or_else(|e| e.into_inner()) = None;
     assert!(
@@ -1295,9 +1480,13 @@ fn run_fixture_checks() {
         )
     }
     .expect("move fixture window");
-    assert!(super::validate_approval_frame(&token, &before_move)
-        .unwrap_err()
-        .contains("computer_observe"));
+    assert!(super::validate_approval_frame(
+        &json!({"window":token,"x":ex,"y":ey}),
+        &before_move,
+        Some(super::FIXTURE_INTENT)
+    )
+    .unwrap_err()
+    .contains("computer_observe"));
     let moved = tool_call(
         &rt,
         "computer_click",

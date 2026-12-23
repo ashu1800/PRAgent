@@ -8,6 +8,8 @@ import type {
   BashJobSummary,
   CodingToolStatus,
   CliStartupOptions,
+  ComputerUseProbeResult,
+  ComputerUseProbeRoute,
   ConfigBundle,
   DisplayEntry,
   DoctorReport,
@@ -139,6 +141,10 @@ export const api = {
 
   agentAbort(sessionId: string, queuedInput?: { runId: string; itemId: string }): Promise<void> {
     return invoke("agent_abort", { sessionId, queuedInput });
+  },
+
+  agentStopComputerObservation(sessionId: string, runId: string, taskId: string): Promise<boolean> {
+    return invoke("agent_stop_computer_observation", { sessionId, runId, taskId });
   },
 
   /**
@@ -512,6 +518,16 @@ export const api = {
     return invokeWithChannel<FingerprintProgress, ModelFingerprint>(
       "test_model_fingerprint", { provider, modelId }, "onProgress", onProgress
     );
+  },
+
+  configProbeComputerUse(
+    requestId: string, sessionId?: string, confirmed?: ComputerUseProbeRoute, recheck = false
+  ): Promise<ComputerUseProbeResult> {
+    return invoke("config_probe_computer_use", { requestId, sessionId, confirmed, recheck });
+  },
+
+  configCancelComputerUseProbe(requestId: string): Promise<void> {
+    return invoke("config_cancel_computer_use_probe", { requestId });
   },
 
   configTestWebSearch(opts: {

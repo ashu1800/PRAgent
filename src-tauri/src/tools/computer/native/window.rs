@@ -175,10 +175,45 @@ unsafe extern "system" fn collect(h: HWND, lparam: LPARAM) -> BOOL {
     BOOL(1)
 }
 
-fn hosted(h: HWND, class: &str) -> Vec<(String, u32, isize)> {
-    if class != FRAME_HOST_CLASS {
-        return Vec::new();
+/// 截图时只记录所选窗的可见原生子控件身份与位置，不读取文本或保留可操作对象。
+#[derive(Debug, PartialEq)]
+pub(super) struct Control {
+    handle: isize,
+    class: String,
+    bounds: RECT,
+    disabled: bool,
+}
+
+impl Control {
+    pub(super) fn contains(&self, point: POINT) -> bool {
+        let rect = self.bounds;
+        (rect.left..rect.right).contains(&point.x) && (rect.top..rect.bottom).contains(&point.y)
     }
+}
+
+pub(super) fn control_layout(target: &Target) -> Vec<Control> {
+    use windows::Win32::UI::WindowsAndMessaging::{GWL_STYLE, WS_DISABLED};
+    child_handles(hwnd(target.hwnd))
+        .into_iter()
+        .filter_map(|h| {
+            let mut bounds = RECT::default();
+            // SAFETY: 只读当前子窗口属性，失效或不可见的子控件不参与命中。
+            unsafe {
+                if !IsWindowVisible(h).as_bool() || GetWindowRect(h, &mut bounds).is_err() {
+                    return None;
+                }
+                Some(Control {
+                    handle: h.0 as isize,
+                    class: class_name(h),
+                    bounds,
+                    disabled: GetWindowLongPtrW(h, GWL_STYLE) as u32 & WS_DISABLED.0 != 0,
+                })
+            }
+        })
+        .collect()
+}
+
+fn child_handles(h: HWND) -> Vec<HWND> {
     let mut children: Vec<HWND> = Vec::new();
     // SAFETY: callback only pushes into `children`, which outlives the call.
     let _ = unsafe {
@@ -189,6 +224,13 @@ fn hosted(h: HWND, class: &str) -> Vec<(String, u32, isize)> {
         )
     };
     children
+}
+
+fn hosted(h: HWND, class: &str) -> Vec<(String, u32, isize)> {
+    if class != FRAME_HOST_CLASS {
+        return Vec::new();
+    }
+    child_handles(h)
         .into_iter()
         .map(|c| (class_name(c), pid_of(c), c.0 as isize))
         .collect()
@@ -294,7 +336,20 @@ fn raw_windows() -> Vec<RawWindow> {
 /// Windows Terminal and orphaned Store frames are excluded as in Freefall:
 /// those windows can host or draw other programs' content.
 pub(super) fn enumerate() -> Result<Vec<Target>, String> {
-    let raws = raw_windows();
+    targets(raw_windows())
+}
+
+#[cfg(test)]
+pub(super) fn fixture_target(handle: isize) -> Result<Vec<Target>, String> {
+    // 先验证句柄归属再读取标题；测试不能枚举用户桌面。
+    let handle = hwnd(handle);
+    if pid_of(handle) != std::process::id() {
+        return Err("fixture window does not belong to this process".into());
+    }
+    targets(vec![raw_window(handle)])
+}
+
+fn targets(raws: Vec<RawWindow>) -> Result<Vec<Target>, String> {
     if raws.is_empty() {
         return Err("desktop: could not enumerate windows".into());
     }
@@ -465,8 +520,7 @@ pub(super) fn to_client(h: HWND, screen: POINT) -> Result<POINT, String> {
     }
 }
 
-/// Where background keys/text go: a focus candidate inside the selected window
-/// tree, else the window/UIA root. A clicked control hint is preferred when valid.
+/// 仅未指定控件时查找窗口内当前焦点。已点击控件失效不能静默换到别处。
 pub(super) fn focus_window(target: &Target, hint: Option<isize>) -> Result<HWND, String> {
     if let Some(raw) = hint {
         let h = hwnd(raw);
@@ -474,6 +528,9 @@ pub(super) fn focus_window(target: &Target, hint: Option<isize>) -> Result<HWND,
         if owned_by(target, h) && unsafe { IsWindowVisible(h) }.as_bool() {
             return Ok(h);
         }
+        return Err(
+            "Selected control is no longer available; select the input target again".into(),
+        );
     }
     let root = hwnd(target.root_hwnd);
     if !owned_by(target, root) {

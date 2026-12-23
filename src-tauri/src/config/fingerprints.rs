@@ -161,7 +161,7 @@ struct Entry {
 }
 
 // 只在本地比对连接配置，不把凭据、请求头或它们的摘要发送给 WebView。
-fn route(model: &ResolvedModel, key: Option<&str>) -> String {
+pub(crate) fn route(model: &ResolvedModel, key: Option<&str>) -> String {
     let headers: BTreeMap<_, _> = model.headers.iter().collect();
     let data =
         serde_json::to_vec(&(&model.base_url, model.api, model.auth_header, headers, key)).unwrap();

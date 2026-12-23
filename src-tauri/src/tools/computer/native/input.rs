@@ -17,7 +17,7 @@
 
 use std::time::Duration;
 
-use tokio_util::sync::CancellationToken;
+use super::InputDispatch;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{MapVirtualKeyW, MAPVK_VK_TO_VSC};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -104,7 +104,7 @@ fn point_lparam(x: i32, y: i32) -> isize {
 }
 
 /// Screenshot pixel to a physical screen point. Coordinates are pixel centers.
-fn map_point(obs: &Observation, x: u32, y: u32) -> Result<POINT, String> {
+pub(super) fn map_point(obs: &Observation, x: u32, y: u32) -> Result<POINT, String> {
     if obs.width == 0
         || obs.height == 0
         || obs.bounds[2] <= 0
@@ -231,9 +231,9 @@ fn edit_combo(
     target: &Target,
     focus_hint: Option<isize>,
     key: &'static str,
-    cancel: &CancellationToken,
+    dispatch: &InputDispatch,
 ) -> Result<KeyOutcome, String> {
-    if cancel.is_cancelled() {
+    if dispatch.is_cancelled() {
         return Err("cancelled".into());
     }
     let focus = window::focus_window(target, focus_hint)?;
@@ -258,9 +258,7 @@ fn edit_combo(
             if expected_end > 0xFFFF {
                 return Err("the edit field is too long to confirm select-all".into());
             }
-            if cancel.is_cancelled() {
-                return Err("cancelled".into());
-            }
+            dispatch.commit()?;
             send_sync(focus, EM_SETSEL, 0, -1, "ctrl+a")?;
             // EM_GETSEL 在 wParam/lParam 为空时以低/高 16 位返回选区起止位置。
             // RichEdit 全选范围还含末尾段落标记，终点比可见文本长度多 1。
@@ -282,9 +280,7 @@ fn edit_combo(
             if send_sync(focus, EM_CANUNDO, 0, 0, "ctrl+z")? == 0 {
                 return Err("nothing to undo in this edit field".into());
             }
-            if cancel.is_cancelled() {
-                return Err("cancelled".into());
-            }
+            dispatch.commit()?;
             if send_sync(focus, EM_UNDO, 0, 0, "ctrl+z")? == 0 {
                 return Err("the edit control refused to undo the last change".into());
             }
@@ -306,9 +302,9 @@ pub(super) fn click(
     obs: &Observation,
     x: u32,
     y: u32,
-    cancel: &CancellationToken,
+    dispatch: &InputDispatch,
 ) -> Result<ClickResult, String> {
-    if cancel.is_cancelled() {
+    if dispatch.is_cancelled() {
         return Err("cancelled".into());
     }
     let point = map_point(obs, x, y)?;
@@ -317,7 +313,7 @@ pub(super) fn click(
     let topmost_is_target = window::point_owned_by(target, topmost);
     if topmost_is_target || target.root_hwnd != target.hwnd || target.class == "Chrome_WidgetWin_1"
     {
-        match uia::press_at(target, point, topmost_is_target)? {
+        match uia::press_at(target, point, topmost_is_target, dispatch)? {
             uia::PressOutcome::Pressed(via) => {
                 return Ok(ClickResult {
                     via,
@@ -327,7 +323,7 @@ pub(super) fn click(
             uia::PressOutcome::NotActionable => {}
         }
     }
-    if cancel.is_cancelled() {
+    if dispatch.is_cancelled() {
         return Err("cancelled".into());
     }
     let hit = window::hit_test_child(target, point)?;
@@ -336,6 +332,7 @@ pub(super) fn click(
     }
     let client = window::to_client(hit, point)?;
     let lparam = point_lparam(client.x, client.y);
+    dispatch.commit()?;
     post(hit, WM_LBUTTONDOWN, MK_LBUTTON, lparam)?;
     post(hit, WM_LBUTTONUP, 0, lparam)?;
     Ok(ClickResult {
@@ -424,9 +421,9 @@ pub(super) fn drag(
     obs: &Observation,
     start: (u32, u32),
     end: (u32, u32),
-    cancel: &CancellationToken,
+    dispatch: &InputDispatch,
 ) -> Result<DragResult, String> {
-    if cancel.is_cancelled() {
+    if dispatch.is_cancelled() {
         return Err("cancelled".into());
     }
     let start_screen = map_point(obs, start.0, start.1)?;
@@ -474,9 +471,7 @@ pub(super) fn drag(
     }
     let steps = interpolate_drag(start_client, end_client, DRAG_MOVE_STEPS);
     let mut release = DragRelease::new(content, hit, start_client);
-    if cancel.is_cancelled() {
-        return Err("cancelled".into());
-    }
+    dispatch.commit()?;
     post(
         hit,
         WM_LBUTTONDOWN,
@@ -485,7 +480,7 @@ pub(super) fn drag(
     )?;
     release.pressed = true;
     for point in &steps {
-        if cancel.is_cancelled() {
+        if dispatch.is_cancelled() {
             return Err("cancelled".into());
         }
         ensure_drag_target(outer, obs)?;
@@ -503,7 +498,7 @@ pub(super) fn drag(
         release.last = *point;
         std::thread::sleep(Duration::from_millis(DRAG_STEP_DELAY_MS));
     }
-    if cancel.is_cancelled() {
+    if dispatch.is_cancelled() {
         return Err("cancelled".into());
     }
     ensure_drag_target(outer, obs)?;
@@ -536,9 +531,9 @@ pub(super) fn scroll(
     x: u32,
     y: u32,
     delta: i32,
-    cancel: &CancellationToken,
+    dispatch: &InputDispatch,
 ) -> Result<&'static str, String> {
-    if cancel.is_cancelled() {
+    if dispatch.is_cancelled() {
         return Err("cancelled".into());
     }
     if delta == 0 || delta.abs() > MAX_SCROLL_NOTCHES {
@@ -555,13 +550,14 @@ pub(super) fn scroll(
         // SAFETY: plain desktop hit-test query.
         let topmost = unsafe { WindowFromPoint(point) };
         uia::ensure_point_not_password(target, point, window::point_owned_by(target, topmost))?;
-        if uia::scroll_at(target, point, delta, cancel)? {
+        if uia::scroll_at(target, point, delta, dispatch)? {
             return Ok("uia-scroll");
         }
     }
     let wheel = (delta * WHEEL_DELTA) as i16;
     let wparam = (wheel as u16 as usize) << 16;
     // Wheel messages carry screen coordinates in lParam, as Windows expects.
+    dispatch.commit()?;
     post(hit, WM_MOUSEWHEEL, wparam, point_lparam(point.x, point.y))?;
     Ok("window-message")
 }
@@ -587,9 +583,9 @@ pub(super) fn type_text(
     target: &Target,
     focus_hint: Option<isize>,
     text: &str,
-    cancel: &CancellationToken,
+    dispatch: &InputDispatch,
 ) -> Result<(), String> {
-    if cancel.is_cancelled() {
+    if dispatch.is_cancelled() {
         return Err("cancelled".into());
     }
     validate_text(text)?;
@@ -600,6 +596,7 @@ pub(super) fn type_text(
     if is_native_edit_class(&window::class_name(focus)) {
         let mut wide: Vec<u16> = text.encode_utf16().collect();
         wide.push(0);
+        dispatch.commit()?;
         let result = unsafe {
             SendMessageTimeoutW(
                 focus,
@@ -616,8 +613,9 @@ pub(super) fn type_text(
         }
         return Ok(());
     }
+    dispatch.commit()?;
     for ch in text.chars() {
-        if cancel.is_cancelled() {
+        if dispatch.is_cancelled() {
             return Err("cancelled".into());
         }
         let mut buf = [0u16; 2];
@@ -634,19 +632,20 @@ pub(super) fn press_key(
     target: &Target,
     focus_hint: Option<isize>,
     key: &str,
-    cancel: &CancellationToken,
+    dispatch: &InputDispatch,
 ) -> Result<KeyOutcome, String> {
-    if cancel.is_cancelled() {
+    if dispatch.is_cancelled() {
         return Err("cancelled".into());
     }
     if let Some(combo) = normalized_combo(key) {
-        return edit_combo(target, focus_hint, combo, cancel);
+        return edit_combo(target, focus_hint, combo, dispatch);
     }
     let (name, vk, extended) = key_spec(key)?;
     let focus = window::focus_window(target, focus_hint)?;
     if uia::focused_is_password(target) || secure_control(focus) {
         return Err(password_denied());
     }
+    dispatch.commit()?;
     post_key(focus, vk, extended)?;
     Ok(KeyOutcome {
         name,
@@ -753,6 +752,9 @@ mod tests {
     fn screenshot_pixels_map_to_pixel_centers_and_are_validated() {
         let obs = Observation {
             id: "test".into(),
+            intent: super::super::FIXTURE_INTENT,
+            controls: Vec::new(),
+            tiles: Default::default(),
             width: 200,
             height: 100,
             bounds: [100, 200, 400, 200],

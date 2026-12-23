@@ -7,7 +7,8 @@
 // Brain, no MCP server, no network protocol and no global input injection.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde_json::{json, Value};
@@ -19,6 +20,7 @@ use crate::llm::ToolResultContentPart;
 use crate::tools::ToolExecutionOutput;
 
 mod capture;
+pub(crate) mod continuous;
 mod input;
 mod uia;
 mod window;
@@ -26,6 +28,9 @@ mod window;
 /// At most this many window tokens are kept per process. Re-enumeration drops
 /// tokens for closed windows and windows outside the newest listed set.
 const MAX_WINDOW_TOKENS: usize = 256;
+pub(super) const STALE_FRAME: &str = "Missing or changed screenshot; call computer_observe again before clicking, dragging or scrolling";
+#[cfg(test)]
+const FIXTURE_INTENT: Uuid = Uuid::from_u128(1);
 
 /// Pure window identity data. No HWND-derived OS object or COM pointer is kept
 /// across calls; the raw handles are revalidated on every action.
@@ -65,9 +70,12 @@ impl Target {
 
 /// Geometry of the latest screenshot used as the coordinate space for
 /// `computer_click`, `computer_scroll` and `computer_drag`.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(super) struct Observation {
     id: String,
+    intent: Uuid,
+    tiles: capture::PixelTiles,
+    controls: Vec<window::Control>,
     pub(super) width: u32,
     pub(super) height: u32,
     /// `[left, top, width, height]` of the window when the screenshot was taken.
@@ -76,10 +84,28 @@ pub(super) struct Observation {
 
 struct Entry {
     target: Target,
-    observation: Option<Observation>,
-    /// Last control that received a coordinate click, used as the next
-    /// background text/key target when it is still in the selected window tree.
-    focus_hint: Option<isize>,
+    observation: Option<Arc<Observation>>,
+    /// 点击或拖动留下的后台输入目标只属于本次桌面意图，不随窗口令牌共享。
+    focus_hint: Option<(Uuid, isize)>,
+    /// 保留最近选择者，即使其任务已结束也不能让另一意图借用残留焦点。
+    focus_owner: Option<Uuid>,
+}
+
+impl Entry {
+    fn input_hint(&self, intent: Option<Uuid>) -> Result<Option<isize>, String> {
+        if self.focus_owner.is_some() && self.focus_owner != intent {
+            return Err(
+                "Another desktop task selected this control; select the input target again".into(),
+            );
+        }
+        match self.focus_hint {
+            Some((owner, hwnd)) if Some(owner) == intent => Ok(Some(hwnd)),
+            Some(_) => Err(
+                "Another desktop task selected this control; select the input target again".into(),
+            ),
+            None => Ok(None),
+        }
+    }
 }
 
 fn registry() -> &'static Mutex<HashMap<String, Entry>> {
@@ -111,26 +137,115 @@ fn get_entry(window: &str) -> Result<Entry, String> {
         target: entry.target.clone(),
         observation: entry.observation.clone(),
         focus_hint: entry.focus_hint,
+        focus_owner: entry.focus_owner,
     })
 }
 
-pub(super) fn observation_id(window: &str) -> Option<String> {
-    let reg = lock_registry();
-    Some(reg.get(window.trim())?.observation.as_ref()?.id.clone())
+#[cfg(test)]
+fn observation_id(window: &str) -> Option<String> {
+    Some(
+        lock_registry()
+            .get(window)?
+            .observation
+            .as_ref()?
+            .id
+            .clone(),
+    )
 }
 
-/// 使用与实际输入相同的进程身份和物理像素边界，不重新截图。
-pub(super) fn validate_approval_frame(token: &str, expected: &str) -> Result<(), String> {
-    let entry = get_entry(token)?;
-    let obs = entry
-        .observation
-        .filter(|obs| obs.id == expected)
-        .ok_or("截图已失效，请重新调用 computer_observe")?;
-    let state = window::with_thread_dpi(|| window::validate_target(&entry.target))?;
-    if state.bounds != obs.bounds {
-        return Err("窗口已移动或改变大小，请重新调用 computer_observe".into());
+pub(super) fn frame_is_current(
+    token: &str,
+    expected: &str,
+    intent: Option<Uuid>,
+    size: [u32; 2],
+) -> bool {
+    lock_registry()
+        .get(token)
+        .and_then(|entry| entry.observation.as_ref())
+        .is_some_and(|obs| {
+            obs.id == expected && Some(obs.intent) == intent && [obs.width, obs.height] == size
+        })
+}
+
+pub(super) fn forget_observation(intent: Uuid) {
+    clear_scope(&mut lock_registry(), intent);
+}
+
+pub(super) fn forget_intent(intent: Uuid) {
+    let mut registry = lock_registry();
+    clear_scope(&mut registry, intent);
+    for entry in registry.values_mut() {
+        if entry.focus_hint.is_some_and(|(owner, _)| owner == intent) {
+            entry.focus_hint = None;
+        }
     }
-    Ok(())
+}
+
+fn clear_scope(registry: &mut HashMap<String, Entry>, intent: Uuid) {
+    for entry in registry.values_mut() {
+        if entry
+            .observation
+            .as_ref()
+            .is_some_and(|obs| obs.intent == intent)
+        {
+            entry.observation = None;
+        }
+    }
+}
+
+/// 审批和提交共用规范像素落点，不重新解释模型制式。拖动的两端都必须在原控件上。
+struct Landing {
+    token: String,
+    observation: Arc<Observation>,
+    points: Vec<(u32, u32)>,
+}
+
+impl Landing {
+    fn new(args: &Value, expected: &str, intent: Option<Uuid>) -> Result<Self, String> {
+        let token = require_window(args)?;
+        let observation = get_entry(&token)?
+            .observation
+            .filter(|obs| obs.id == expected && Some(obs.intent) == intent)
+            .ok_or(STALE_FRAME)?;
+        let mut points = vec![(require_coord(args, "x")?, require_coord(args, "y")?)];
+        if args.get("toX").is_some() {
+            points.push((require_coord(args, "toX")?, require_coord(args, "toY")?));
+        }
+        Ok(Self {
+            token,
+            observation,
+            points,
+        })
+    }
+
+    fn validate(&self) -> Result<Target, String> {
+        let entry = get_entry(&self.token)?;
+        let obs = &self.observation;
+        if !entry
+            .observation
+            .is_some_and(|current| Arc::ptr_eq(&current, obs))
+            || window::validate_target(&entry.target)?.bounds != obs.bounds
+        {
+            return Err(STALE_FRAME.into());
+        }
+        let controls = window::control_layout(&entry.target.content());
+        for &(x, y) in &self.points {
+            let point = input::map_point(obs, x, y)?;
+            let previous = obs.controls.iter().filter(|c| c.contains(point));
+            if !previous.eq(controls.iter().filter(|c| c.contains(point))) {
+                return Err("Target control changed; call computer_observe again".into());
+            }
+        }
+        Ok(entry.target)
+    }
+}
+
+pub(super) fn validate_approval_frame(
+    args: &Value,
+    expected: &str,
+    intent: Option<Uuid>,
+) -> Result<(), String> {
+    window::with_thread_dpi(|| Landing::new(args, expected, intent)?.validate().map(|_| ()))
 }
 
 /// Trusted display label for the approval card: sanitised title and process
@@ -216,7 +331,10 @@ fn require_coord(args: &Value, name: &str) -> Result<u32, String> {
 }
 
 fn list_windows() -> Result<ToolExecutionOutput, String> {
-    let listed = window::enumerate()?;
+    register_windows(window::enumerate()?)
+}
+
+fn register_windows(listed: Vec<Target>) -> Result<ToolExecutionOutput, String> {
     let mut reg = lock_registry();
     let old = std::mem::take(&mut *reg);
     let mut next: HashMap<String, Entry> = HashMap::new();
@@ -234,18 +352,19 @@ fn list_windows() -> Result<ToolExecutionOutput, String> {
             .map(|(token, entry)| {
                 (
                     token.clone(),
-                    entry.target.clone(),
                     entry.observation.clone(),
                     entry.focus_hint,
+                    entry.focus_owner,
                 )
             });
-        let (token, entry) = if let Some((token, _, observation, focus_hint)) = existing {
+        let (token, entry) = if let Some((token, observation, focus_hint, focus_owner)) = existing {
             (
                 token,
                 Entry {
                     target,
                     observation,
                     focus_hint,
+                    focus_owner,
                 },
             )
         } else {
@@ -254,6 +373,7 @@ fn list_windows() -> Result<ToolExecutionOutput, String> {
                 target,
                 observation: None,
                 focus_hint: None,
+                focus_owner: None,
             };
             (token, entry)
         };
@@ -280,13 +400,19 @@ fn list_windows() -> Result<ToolExecutionOutput, String> {
     Ok(ToolExecutionOutput::text(payload.to_string()))
 }
 
-fn observe(token: &str, cancel: &CancellationToken) -> Result<ToolExecutionOutput, String> {
+fn observe(
+    token: &str,
+    cancel: &CancellationToken,
+    intent: Option<Uuid>,
+) -> Result<ToolExecutionOutput, String> {
+    let intent = intent.ok_or("Missing desktop task for this screenshot")?;
     let entry = get_entry(token)?;
     with_com(|| {
         if cancel.is_cancelled() {
             return Err("cancelled".into());
         }
         let before = window::validate_target(&entry.target)?;
+        let controls = window::control_layout(&entry.target.content());
         let shot = capture::capture_window(&entry.target, cancel)?;
         let after = window::validate_target(&entry.target)?;
         if after.bounds != before.bounds {
@@ -294,55 +420,97 @@ fn observe(token: &str, cancel: &CancellationToken) -> Result<ToolExecutionOutpu
                 "window moved or resized during capture; call computer_observe again".into(),
             );
         }
-        // 相同窗口、相同尺寸的两次截图也不能共用审批。标识只进入会话元数据。
-        let id = Uuid::new_v4().to_string();
-        {
-            let mut reg = lock_registry();
-            let current = reg
-                .get_mut(token)
-                .ok_or("window token expired; call computer_windows again")?;
-            current.observation = Some(Observation {
-                id: id.clone(),
+        publish_observation(
+            token,
+            intent,
+            &entry,
+            before.bounds,
+            controls,
+            ObserveFrame {
                 width: shot.width,
                 height: shot.height,
-                bounds: before.bounds,
-            });
-        }
-        let bounds = before.bounds;
-        let meta = json!({
-            "window": token,
-            "width": shot.width,
-            "height": shot.height,
-            "bounds": {
-                "x": bounds[0], "y": bounds[1], "width": bounds[2], "height": bounds[3]
+                jpeg: shot.jpeg,
+                frame_settled: shot.frame_settled,
+                tiles: shot.tiles,
             },
-            "coordinateSpace": "screenshot",
-            "frameSettled": shot.frame_settled,
-            "note": "computer_click, computer_drag and computer_scroll coordinates are pixels in this screenshot, top-left (0, 0). Re-observe after the window moves, resizes or changes."
-        });
-        Ok(ToolExecutionOutput {
-            content: vec![
-                ToolResultContentPart::Text {
-                    text: meta.to_string(),
-                },
-                ToolResultContentPart::Image {
-                    data: BASE64.encode(&shot.jpeg),
-                    mime_type: "image/jpeg".into(),
-                },
-            ],
-            is_error: false,
-            details: Some(json!({
-                "observationId": id,
-                "frameSettled": shot.frame_settled
-            })),
-        })
+            cancel,
+        )
     })
 }
 
-fn inspect(token: &str) -> Result<ToolExecutionOutput, String> {
+struct ObserveFrame {
+    width: u32,
+    height: u32,
+    jpeg: Vec<u8>,
+    frame_settled: bool,
+    tiles: capture::PixelTiles,
+}
+
+/// 单张观察和按轮发布共用同一套宿主绑定和像素摘要。
+fn publish_observation(
+    token: &str,
+    intent: Uuid,
+    entry: &Entry,
+    bounds: [i32; 4],
+    controls: Vec<window::Control>,
+    shot: ObserveFrame,
+    cancel: &CancellationToken,
+) -> Result<ToolExecutionOutput, String> {
+    // 相同窗口、相同尺寸的两次截图也不能共用审批。标识只进入会话元数据。
+    let id = Uuid::new_v4().to_string();
+    {
+        let mut reg = lock_registry();
+        if cancel.is_cancelled() {
+            return Err("cancelled".into());
+        }
+        clear_scope(&mut reg, intent);
+        let current = reg
+            .get_mut(token)
+            .filter(|current| same_window(&current.target, &entry.target))
+            .ok_or("window token expired; call computer_windows again")?;
+        current.observation = Some(Arc::new(Observation {
+            id: id.clone(),
+            intent,
+            tiles: shot.tiles,
+            controls,
+            width: shot.width,
+            height: shot.height,
+            bounds,
+        }));
+    }
+    let meta = json!({
+        "window": token,
+        "width": shot.width,
+        "height": shot.height,
+        "bounds": {
+            "x": bounds[0], "y": bounds[1], "width": bounds[2], "height": bounds[3]
+        },
+        "coordinateSpace": "screenshot",
+        "frameSettled": shot.frame_settled,
+        "note": "computer_click, computer_drag and computer_scroll coordinates are pixels in this screenshot, top-left (0, 0). Re-observe after the window moves, resizes or changes."
+    });
+    Ok(ToolExecutionOutput {
+        content: vec![
+            ToolResultContentPart::Text {
+                text: meta.to_string(),
+            },
+            ToolResultContentPart::Image {
+                data: BASE64.encode(&shot.jpeg),
+                mime_type: "image/jpeg".into(),
+            },
+        ],
+        is_error: false,
+        details: Some(json!({
+            "observationId": id,
+            "frameSettled": shot.frame_settled
+        })),
+    })
+}
+
+fn inspect(token: &str, intent: Option<Uuid>) -> Result<ToolExecutionOutput, String> {
     let entry = get_entry(token)?;
     let state = window::validate_target(&entry.target)?;
-    let (space, dims, note) = match &entry.observation {
+    let (space, dims, note) = match entry.observation.filter(|obs| Some(obs.intent) == intent) {
         Some(obs) if obs.bounds == state.bounds => ("screenshot", [obs.width, obs.height], None),
         Some(_) => (
             "window",
@@ -375,10 +543,79 @@ fn inspect(token: &str) -> Result<ToolExecutionOutput, String> {
     Ok(ToolExecutionOutput::text(payload.to_string()))
 }
 
+/// 只在桌面队列的阻塞线程内使用。读数、定位和安全校验不构成提交。
+pub(super) struct InputDispatch {
+    cancel: CancellationToken,
+    submitted: Option<Arc<AtomicBool>>,
+    intent: Option<Uuid>,
+    landing: Option<(Landing, Option<std::path::PathBuf>)>,
+    observer: Option<Arc<continuous::WindowObserver>>,
+}
+
+impl InputDispatch {
+    pub(super) fn new(
+        cancel: CancellationToken,
+        submitted: Option<Arc<AtomicBool>>,
+        intent: Option<Uuid>,
+    ) -> Self {
+        Self {
+            cancel,
+            submitted,
+            intent,
+            landing: None,
+            observer: None,
+        }
+    }
+
+    pub(super) fn bind_observer(&mut self, observer: Arc<continuous::WindowObserver>) {
+        self.observer = Some(observer);
+    }
+
+    pub(super) fn bind_landing(
+        &mut self,
+        args: &Value,
+        expected: &str,
+        path: Option<std::path::PathBuf>,
+    ) -> Result<(), String> {
+        self.landing = Some((Landing::new(args, expected, self.intent)?, path));
+        Ok(())
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancel.is_cancelled()
+    }
+
+    fn commit(&self) -> Result<(), String> {
+        if let Some((landing, settings_path)) = &self.landing {
+            let target = landing.validate()?;
+            super::check_screenshot_permission(settings_path.as_deref())?;
+            capture::check_landing(
+                target,
+                landing.observation.clone(),
+                landing.points.clone(),
+                self.cancel.clone(),
+            )?;
+            landing.validate()?;
+            super::check_screenshot_permission(settings_path.as_deref())?;
+        }
+        // 核对落点可能等待 WGC，提交前仍须确认本次观察没有失效或撤权。
+        if let Some(observer) = &self.observer {
+            observer.check_live()?;
+        }
+        if self.is_cancelled() {
+            return Err("cancelled".into());
+        }
+        if let Some(flag) = &self.submitted {
+            flag.store(true, Ordering::Release);
+        }
+        Ok(())
+    }
+}
+
 fn click(
     token: &str,
     args: &Value,
-    cancel: &CancellationToken,
+    dispatch: &InputDispatch,
 ) -> Result<ToolExecutionOutput, String> {
     let x = require_coord(args, "x")?;
     let y = require_coord(args, "y")?;
@@ -393,19 +630,18 @@ fn click(
         ));
     }
     with_com(|| {
-        if cancel.is_cancelled() {
+        if dispatch.is_cancelled() {
             return Err("cancelled".into());
         }
         let state = window::validate_target(&entry.target)?;
         if state.bounds != obs.bounds {
             return Err("window moved or resized since the last observation; call computer_observe again before clicking".into());
         }
-        let result = input::click(&entry.target.content(), &obs, x, y, cancel)?;
-        if let Some(hint) = result.focus_hint {
-            let mut reg = lock_registry();
-            if let Some(current) = reg.get_mut(token) {
-                current.focus_hint = Some(hint);
-            }
+        let result = input::click(&entry.target.content(), &obs, x, y, dispatch)?;
+        // UIA 点击不一定有目标句柄；此时也必须清除上个控件的输入提示。
+        if let Some(current) = lock_registry().get_mut(token) {
+            current.focus_hint = dispatch.intent.zip(result.focus_hint);
+            current.focus_owner = dispatch.intent;
         }
         Ok(ToolExecutionOutput::text(
             json!({ "window": token, "x": x, "y": y, "via": result.via }).to_string(),
@@ -416,7 +652,7 @@ fn click(
 fn scroll(
     token: &str,
     args: &Value,
-    cancel: &CancellationToken,
+    dispatch: &InputDispatch,
 ) -> Result<ToolExecutionOutput, String> {
     let x = require_coord(args, "x")?;
     let y = require_coord(args, "y")?;
@@ -437,7 +673,7 @@ fn scroll(
             obs.width, obs.height
         ));
     }
-    if cancel.is_cancelled() {
+    if dispatch.is_cancelled() {
         return Err("cancelled".into());
     }
     let state = window::validate_target(&entry.target)?;
@@ -445,7 +681,7 @@ fn scroll(
         return Err("window moved or resized since the last observation; call computer_observe again before scrolling".into());
     }
     let via =
-        with_com(|| input::scroll(&entry.target.content(), &obs, x, y, delta as i32, cancel))?;
+        with_com(|| input::scroll(&entry.target.content(), &obs, x, y, delta as i32, dispatch))?;
     Ok(ToolExecutionOutput::text(
         json!({ "window": token, "x": x, "y": y, "delta": delta, "via": via }).to_string(),
     ))
@@ -454,7 +690,7 @@ fn scroll(
 fn drag(
     token: &str,
     args: &Value,
-    cancel: &CancellationToken,
+    dispatch: &InputDispatch,
 ) -> Result<ToolExecutionOutput, String> {
     let x = require_coord(args, "x")?;
     let y = require_coord(args, "y")?;
@@ -482,7 +718,7 @@ fn drag(
         );
     }
     with_com(|| {
-        if cancel.is_cancelled() {
+        if dispatch.is_cancelled() {
             return Err("cancelled".into());
         }
         let state = window::validate_target(&entry.target)?;
@@ -496,13 +732,11 @@ fn drag(
             &obs,
             (x, y),
             (to_x, to_y),
-            cancel,
+            dispatch,
         )?;
-        if let Some(hint) = result.focus_hint {
-            let mut reg = lock_registry();
-            if let Some(current) = reg.get_mut(token) {
-                current.focus_hint = Some(hint);
-            }
+        if let Some(current) = lock_registry().get_mut(token) {
+            current.focus_hint = dispatch.intent.zip(result.focus_hint);
+            current.focus_owner = dispatch.intent;
         }
         Ok(ToolExecutionOutput::text(
             json!({
@@ -522,7 +756,7 @@ fn drag(
 fn type_text(
     token: &str,
     args: &Value,
-    cancel: &CancellationToken,
+    dispatch: &InputDispatch,
 ) -> Result<ToolExecutionOutput, String> {
     let text = args
         .get("text")
@@ -530,11 +764,16 @@ fn type_text(
         .ok_or_else(|| "computer_type needs a string text".to_string())?;
     let entry = get_entry(token)?;
     with_com(|| {
-        if cancel.is_cancelled() {
+        if dispatch.is_cancelled() {
             return Err("cancelled".into());
         }
         window::validate_target(&entry.target)?;
-        input::type_text(&entry.target.content(), entry.focus_hint, text, cancel)?;
+        input::type_text(
+            &entry.target.content(),
+            entry.input_hint(dispatch.intent)?,
+            text,
+            dispatch,
+        )?;
         Ok(ToolExecutionOutput::text(
             json!({ "window": token, "typedChars": text.chars().count() }).to_string(),
         ))
@@ -544,7 +783,7 @@ fn type_text(
 fn press_key(
     token: &str,
     args: &Value,
-    cancel: &CancellationToken,
+    dispatch: &InputDispatch,
 ) -> Result<ToolExecutionOutput, String> {
     let key = args
         .get("key")
@@ -552,40 +791,59 @@ fn press_key(
         .ok_or_else(|| "computer_key needs a string key".to_string())?;
     let entry = get_entry(token)?;
     with_com(|| {
-        if cancel.is_cancelled() {
+        if dispatch.is_cancelled() {
             return Err("cancelled".into());
         }
         window::validate_target(&entry.target)?;
-        let outcome = input::press_key(&entry.target.content(), entry.focus_hint, key, cancel)?;
+        let outcome = input::press_key(
+            &entry.target.content(),
+            entry.input_hint(dispatch.intent)?,
+            key,
+            dispatch,
+        )?;
         let mut payload = json!({ "window": token, "key": outcome.name });
         if let Some(via) = outcome.via {
             payload["via"] = json!(via);
         }
-        if let Some(selected) = outcome.selected_chars {
+        let verified = outcome.selected_chars.map(|selected| {
             payload["selectedChars"] = json!(selected);
-        }
-        Ok(ToolExecutionOutput::text(payload.to_string()))
+            json!({"selectionVerified": true})
+        });
+        Ok(ToolExecutionOutput::json(&payload, verified))
     })
 }
 
-/// Entry point called by `ComputerTool` on a blocking worker thread.
+#[cfg(test)]
 pub(super) fn execute(
     name: &str,
     args: &Value,
     cancel: &CancellationToken,
 ) -> Result<ToolExecutionOutput, String> {
-    if cancel.is_cancelled() {
+    dispatch(
+        name,
+        args,
+        &InputDispatch::new(cancel.clone(), None, Some(FIXTURE_INTENT)),
+    )
+}
+
+/// Entry point called by `ComputerTool` on a blocking worker thread.
+pub(super) fn dispatch(
+    name: &str,
+    args: &Value,
+    dispatch: &InputDispatch,
+) -> Result<ToolExecutionOutput, String> {
+    if dispatch.is_cancelled() {
         return Err("cancelled".into());
     }
     window::with_thread_dpi(|| match name {
         "computer_windows" => list_windows(),
-        "computer_observe" => observe(&require_window(args)?, cancel),
-        "computer_inspect" => inspect(&require_window(args)?),
-        "computer_click" => click(&require_window(args)?, args, cancel),
-        "computer_drag" => drag(&require_window(args)?, args, cancel),
-        "computer_scroll" => scroll(&require_window(args)?, args, cancel),
-        "computer_type" => type_text(&require_window(args)?, args, cancel),
-        "computer_key" => press_key(&require_window(args)?, args, cancel),
+        "computer_observe" => observe(&require_window(args)?, &dispatch.cancel, dispatch.intent),
+        "computer_inspect" => inspect(&require_window(args)?, dispatch.intent),
+        "computer_click" => click(&require_window(args)?, args, dispatch),
+        "computer_drag" => drag(&require_window(args)?, args, dispatch),
+        "computer_scroll" => scroll(&require_window(args)?, args, dispatch),
+        "computer_type" => type_text(&require_window(args)?, args, dispatch),
+        "computer_key" => press_key(&require_window(args)?, args, dispatch),
         other => Err(format!("unknown desktop tool: {other}")),
     })
 }
@@ -598,6 +856,9 @@ mod computer_use_tests;
 
 #[cfg(test)]
 mod web_tests;
+
+#[cfg(test)]
+mod fast_tests;
 
 #[cfg(test)]
 mod uwp_tests;

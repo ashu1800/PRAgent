@@ -37,10 +37,80 @@ export interface CompactionSettings {
   modelId?: string;
 }
 
+export interface ComputerUseProbeRoute {
+  provider: string;
+  modelId: string;
+  baseUrl: string;
+}
+
+export type ComputerUseProbeResult =
+  | { kind: "standard"; reason: "standardOnly" | "dedicatedModel" | "notListed" | "disabled" | "noImage" | "readOnly" | "unsupportedApi" }
+  | { kind: "candidate"; route: ComputerUseProbeRoute }
+  | { kind: "tested"; outcome: {
+      status: "verified" | "unsupported" | "unauthorized" | "unavailable" | "cancelled";
+      cached: boolean;
+      requests: number;
+      usage: TokenUsage;
+    } };
+
 export interface ComputerUseSettings {
+  /** 全局桌面引擎偏好；不是持续采集或发送图像的授权。 */
+  mode?: "auto" | "standard";
   /** 可选的桌面任务模型；省略时跟随当前对话模型。 */
   modelProvider?: string;
   modelId?: string;
+  /** 截图与图片输入偏好；缺省沿用按需截图。 */
+  screenshots?: "onDemand" | "never";
+  /** 持续观察偏好；缺省每次询问，询问不等于授权。 */
+  continuousObservation?: "ask" | "never";
+}
+
+export type ComputerUseAuthorizationScope = "continuous" | "screenshot";
+
+/** 宿主附加在审批事件上的单次采集/截图授权说明；不由模型参数或工具名推断。 */
+export interface ComputerUseAuthorization {
+  provider: string;
+  modelId: string;
+  endpoint: string;
+  scope: ComputerUseAuthorizationScope;
+}
+
+export type ComputerUseStatusMode = "standard" | "fast";
+
+export type ComputerUseStatusPhase = "planning" | "observing" | "acting" | "verifying" | "steering" | "ended";
+
+export type ComputerUseFallbackReason =
+  | "standardOnly"
+  | "dedicatedModel"
+  | "notListed"
+  | "disabled"
+  | "noImage"
+  | "readOnly"
+  | "unsupportedApi"
+  | "unverified"
+  | "unsupported"
+  | "unauthorized"
+  | "unavailable"
+  | "notEnabled";
+
+/** 宿主推送的任务级摘要；前端只展示，不据此授权或猜测能力。 */
+export interface ComputerUseStatus {
+  taskId: string;
+  mode: ComputerUseStatusMode;
+  phase: ComputerUseStatusPhase;
+  /** 仅表示是否正在持续采集目标窗口。 */
+  observing: boolean;
+  provider?: string;
+  modelId?: string;
+  windowLabel?: string;
+  reason?: ComputerUseFallbackReason;
+}
+
+export interface ComputerUseStatusEvent extends ComputerUseStatus {
+  type: "computerUseStatus";
+  runId: string;
+  /** 同一 run 内单调递增；旧序号或旧 run 的事件必须丢弃。 */
+  seq: number;
 }
 
 export interface RetrySettings {
@@ -971,9 +1041,29 @@ export interface ToolFileEditResult {
   replacements?: number;
 }
 
+export interface DesktopReview {
+  actionId: string;
+  status: "verified" | "refuted" | "unverified" | "noProgress" | "stopped";
+  source?: "uia" | "frame";
+  needsFrame: boolean;
+}
+
+/** 宿主在输入回执上附加的同窗自动读回；不增加工具调用，也不改写 actionState。 */
+export interface DesktopReadReceipt {
+  source: "host";
+  toolName: "computer_inspect";
+  data?: { window?: string; [key: string]: unknown };
+  details?: { desktopReview?: DesktopReview; [key: string]: unknown };
+}
+
 export interface ToolResultDetails {
   observationId?: string;
   windowLabel?: string;
+  actionId?: string;
+  actionState?: "blocked" | "sent" | "unknown" | "verified";
+  desktopReview?: DesktopReview;
+  /** 输入回执附带的宿主自动读回证据；仅用于额外摘要，不等于输入状态。 */
+  desktopRead?: DesktopReadReceipt;
   desktopChange?: "changed" | "unchanged";
   desktopChangedRegions?: Array<{ column: number; row: number }>;
   frameSettled?: boolean;
@@ -1634,7 +1724,8 @@ export type AgentStreamEvent =
   | { type: "planModeChanged"; planMode: boolean }
   | { type: "planReviewRequested"; reviewId: string; title?: string; plan: string }
   | { type: "planReviewResolved"; reviewId: string; approved: boolean }
-  | { type: "toolApprovalRequested"; approvalId: string; toolCallId: string; toolName: string; arguments: Record<string, unknown>; projectMcpUrl?: string; windowLabel?: string; observationId?: string }
+  | { type: "toolApprovalRequested"; approvalId: string; toolCallId: string; toolName: string; arguments: Record<string, unknown>; projectMcpUrl?: string; windowLabel?: string; observationId?: string; computerAuthorization?: ComputerUseAuthorization; computerFrame?: { observationId: string; window: string; width: number; height: number; data: string } }
+  | ComputerUseStatusEvent
   | { type: "toolApprovalResolved"; approvalId: string; approved: boolean }
   | { type: "userQuestionRequested"; runId: string; requestId: string; question: UserQuestion }
   | { type: "userQuestionResolved"; runId: string; requestId: string }

@@ -2,6 +2,7 @@ import type { TraceRow } from "../lib/runTrace.ts";
 import type {
   AgentStreamEvent,
   AssistantContentPart,
+  ComputerUseStatusEvent,
   DisplayEntry,
   QueuedInput,
   ToolResultContentPart,
@@ -71,6 +72,7 @@ export interface SessionRunState {
   pendingPlanReview: PendingPlanReview | null;
   pendingToolApproval: PendingToolApproval | null;
   pendingUserQuestion: PendingUserQuestion | null;
+  computerUse: ComputerUseStatusEvent | null;
   pendingEntries: DisplayEntry[];
 }
 
@@ -93,6 +95,7 @@ export function createEmptyRunState(): SessionRunState {
     pendingPlanReview: null,
     pendingToolApproval: null,
     pendingUserQuestion: null,
+    computerUse: null,
     pendingEntries: [],
   };
 }

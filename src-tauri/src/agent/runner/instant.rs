@@ -48,6 +48,7 @@ pub(super) struct InstantContext<'a> {
     pub cwd: &'a Path,
     pub shell_path_override: Option<&'a str>,
     pub handle: &'a ActiveRunHandle,
+    pub cancel: &'a tokio_util::sync::CancellationToken,
     pub channel: &'a EventSink,
     pub session_arc: &'a Arc<tokio::sync::Mutex<SessionManager>>,
 }
@@ -386,6 +387,10 @@ async fn emit_local_assistant(
     stop_reason: StopReason,
     preview: Option<(&str, &str, &Value)>,
 ) -> AppResult<()> {
+    let mut mgr = ctx.session_arc.lock().await;
+    if ctx.cancel.is_cancelled() && preview.is_none() {
+        return Ok(());
+    }
     let entry_id = crate::session::manager::short_id();
     ctx.channel.send(AgentStreamEvent::MessageStart {
         entry_id,
@@ -423,11 +428,7 @@ async fn emit_local_assistant(
         error_message: None,
         timestamp: chrono::Utc::now().timestamp_millis(),
     };
-    let saved = ctx
-        .session_arc
-        .lock()
-        .await
-        .append_payload(SessionPayload::Message { message })?;
+    let saved = mgr.append_payload(SessionPayload::Message { message })?;
     ctx.channel.send(AgentStreamEvent::MessageEnd {
         entry_id: saved.id,
         context_tokens: None,
@@ -444,12 +445,15 @@ async fn emit_local_assistant(
 async fn execute_step(
     ctx: &InstantContext<'_>,
     tool_ctx: &ToolContext,
+    progress: &mut super::Progress,
     tool_name: &str,
     args: Value,
 ) -> AppResult<StepOutcome> {
-    if ctx.handle.cancel.is_cancelled() {
+    if ctx.cancel.is_cancelled() {
         return Ok(StepOutcome::Aborted);
     }
+    // 快捷按键与纠正后的规划共享本任务的提交记录。
+    let action = (tool_name == "computer_key").then(|| progress.plan(tool_name, &args));
     let tool_call_id = uuid::Uuid::new_v4().to_string();
     let call = (tool_call_id.clone(), tool_name.to_string(), args.clone());
     emit_local_assistant(
@@ -475,9 +479,10 @@ async fn execute_step(
             &call,
             tool_ctx,
             ctx.handle,
+            ctx.cancel,
             ctx.channel,
             ctx.non_interactive,
-            None,
+            super::ApprovalScope::Tool(None),
         )
         .await
     } else {
@@ -487,21 +492,30 @@ async fn execute_step(
         Err(error) => Err(error),
         Ok(Some(output)) => Ok(output),
         Ok(None) => {
-            if ctx.handle.cancel.is_cancelled() {
+            if ctx.cancel.is_cancelled() {
                 Err(AppError::Aborted)
+            } else if action
+                .as_ref()
+                .is_some_and(|a| !progress.begin_send(&a.action_id))
+            {
+                Ok(super::desktop_skipped_output(
+                    "Desktop action no longer pending.".into(),
+                ))
             } else {
                 super::run_builtin_tool_from_list(
                     ctx.tools_impl.as_slice(),
                     tool_name,
                     args,
                     tool_ctx,
-                    ctx.handle.cancel.clone(),
+                    ctx.cancel.clone(),
                 )
                 .await
             }
         }
     };
     let duration_ms = started.elapsed().as_millis() as u64;
+    let exec_res =
+        super::finish_desktop_action(progress, action.as_ref(), &call.2, tool_ctx, exec_res);
     let output = match exec_res {
         Ok(output) => output,
         Err(AppError::Aborted) => {
@@ -525,17 +539,25 @@ async fn execute_step(
         output,
     )
     .await?;
-    Ok(StepOutcome::Done(for_caller))
+    Ok(if ctx.cancel.is_cancelled() {
+        StepOutcome::Aborted
+    } else {
+        StepOutcome::Done(for_caller)
+    })
 }
 
 /// 尝试执行确定性的 `/computer` 快捷指令。
 /// 返回 `Ok(None)` 表示不是受支持的快捷文法，应走原模型流程；
 /// 返回 `Ok(Some(aborted))` 表示已在本地结束（`true` 为取消）。
-pub(super) async fn try_run(ctx: &InstantContext<'_>, command: &str) -> AppResult<Option<bool>> {
+pub(super) async fn try_run(
+    ctx: &InstantContext<'_>,
+    command: &str,
+    progress: &mut super::Progress,
+) -> AppResult<Option<bool>> {
     let Some(parsed) = parse(command) else {
         return Ok(None);
     };
-    if ctx.handle.cancel.is_cancelled() {
+    if ctx.cancel.is_cancelled() {
         return Ok(Some(true));
     }
     let action = match parsed {
@@ -563,6 +585,7 @@ pub(super) async fn try_run(ctx: &InstantContext<'_>, command: &str) -> AppResul
 
     let tool_ctx = ToolContext {
         cwd: ctx.cwd.to_path_buf(),
+        computer_submitted: (target_tool == "computer_key").then(Default::default),
         supports_image: ctx.model.supports_image,
         shell_path_override: ctx.shell_path_override.map(str::to_owned),
         ..Default::default()
@@ -577,7 +600,9 @@ pub(super) async fn try_run(ctx: &InstantContext<'_>, command: &str) -> AppResul
             if title.is_empty() {
                 return stop_now(ctx, stop_not_found(ctx.locale, title)).await;
             }
-            let listed = match execute_step(ctx, &tool_ctx, "computer_windows", json!({})).await? {
+            let listed = match execute_step(ctx, &tool_ctx, progress, "computer_windows", json!({}))
+                .await?
+            {
                 StepOutcome::Done(output) => output,
                 StepOutcome::Aborted => return Ok(Some(true)),
             };
@@ -606,7 +631,7 @@ pub(super) async fn try_run(ctx: &InstantContext<'_>, command: &str) -> AppResul
         }
     };
 
-    let output = match execute_step(ctx, &tool_ctx, target_tool, args).await? {
+    let output = match execute_step(ctx, &tool_ctx, progress, target_tool, args).await? {
         StepOutcome::Done(output) => output,
         StepOutcome::Aborted => return Ok(Some(true)),
     };

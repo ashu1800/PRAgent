@@ -2217,7 +2217,17 @@ fn repair_unpaired_tool_calls_split(
 fn push_entry_to_llm(out: &mut Vec<AgentMessage>, entry: &SessionLine) {
     match &entry.payload {
         SessionPayload::Message { message } | SessionPayload::SubagentMessage { message, .. } => {
-            out.push(message.clone())
+            let mut message = message.clone();
+            // 仅当前桌面任务经 for_turn 发送已授权画面。普通对话和压缩不能转发历史截图。
+            if let AgentMessage::ToolResult {
+                tool_name, content, ..
+            } = &mut message
+            {
+                if tool_name == "computer_observe" {
+                    content.retain(|part| !matches!(part, ToolResultContentPart::Image { .. }));
+                }
+            }
+            out.push(message)
         }
         SessionPayload::BranchSummary {
             summary, details, ..
@@ -2642,6 +2652,31 @@ mod tests {
         assert_eq!(mgr.entries.len(), 1);
         assert_eq!(mgr.entries[0].id, "entry-1");
         assert_eq!(mgr.active_leaf_id.as_deref(), Some("entry-1"));
+    }
+
+    #[test]
+    fn desktop_screenshot_stays_local_outside_its_task() {
+        let mut mgr = in_memory_mgr();
+        let mut message = tool_result("shot");
+        if let AgentMessage::ToolResult {
+            tool_name, content, ..
+        } = &mut message
+        {
+            *tool_name = "computer_observe".into();
+            content.push(ToolResultContentPart::Image {
+                data: "fixture-image".into(),
+                mime_type: "image/jpeg".into(),
+            });
+        }
+        let saved = mgr
+            .append_payload(SessionPayload::Message { message })
+            .unwrap();
+        let mut history = vec![];
+        push_entry_to_llm(&mut history, &saved);
+        assert!(
+            matches!(&history[0], AgentMessage::ToolResult {content, ..} if matches!(content.as_slice(), [ToolResultContentPart::Text { .. }]))
+        );
+        assert_eq!(mgr.tool_image(&saved.id, 1).unwrap(), "fixture-image");
     }
 
     fn in_memory_mgr() -> SessionManager {

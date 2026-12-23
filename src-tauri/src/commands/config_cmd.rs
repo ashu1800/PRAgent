@@ -1,15 +1,19 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 use tauri_plugin_dialog::DialogExt;
+use tokio_util::sync::CancellationToken;
 
+use crate::agent::state::AppRuntimeState;
 use crate::config::auth::AuthStore;
 use crate::config::models::{
-    build_resolved_providers, load_models_config, save_models_config, ApiProtocol, ModelDefinition,
-    ModelsConfig,
+    build_resolved_providers, computer_use_candidate, load_models_config,
+    resolve_computer_use_model, resolve_session_model, save_models_config, ApiProtocol,
+    ComputerUseFallback, ModelDefinition, ModelsConfig, ResolvedModel,
 };
 use crate::config::paths::PiPaths;
 use crate::config::project_trust::ProjectTrust;
@@ -17,6 +21,7 @@ use crate::config::settings::{load_settings, save_settings, update_global_settin
 use crate::config::ui_prefs::{save_ui_prefs, UiPreferences};
 use crate::config::{load_config_bundle, ConfigBundle};
 use crate::error::{AppError, AppResult};
+use crate::llm::desktop_probe::{ProbeOutcome, ProbeTarget};
 use crate::resources::{load_resources, ResourcesBundle};
 use crate::tools::bash::{detect_available_shells, detect_shell, ShellOption};
 
@@ -28,7 +33,7 @@ pub async fn config_get_state(cwd: Option<String>) -> AppResult<ConfigBundle> {
 
 #[tauri::command]
 pub async fn config_get_startup_options(
-    state: tauri::State<'_, std::sync::Arc<crate::agent::state::AppRuntimeState>>,
+    state: tauri::State<'_, Arc<AppRuntimeState>>,
 ) -> AppResult<Option<crate::agent::state::CliStartupOptions>> {
     Ok(state.take_startup_options())
 }
@@ -129,6 +134,140 @@ pub async fn config_save_ui_prefs(app: tauri::AppHandle, prefs: UiPreferences) -
     save_ui_prefs(&paths.ui_prefs_path(), &prefs)?;
     crate::tray::notify_tray_prefs(&app, &prefs);
     Ok(())
+}
+
+#[derive(Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ComputerUseProbeRoute {
+    provider: String,
+    model_id: String,
+    base_url: String,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ComputerUseProbeResult {
+    Standard { reason: ComputerUseFallback },
+    Candidate { route: ComputerUseProbeRoute },
+    Tested { outcome: ProbeOutcome },
+}
+
+// 只把需确认的接收方送到设置页。请求始终使用重新解析的本机配置，而非 IPC 参数。
+fn probe_route(
+    model: &ResolvedModel,
+    confirmed: Option<&ComputerUseProbeRoute>,
+) -> AppResult<ComputerUseProbeRoute> {
+    let route = ComputerUseProbeRoute {
+        provider: model.provider.clone(),
+        model_id: model.id.clone(),
+        base_url: validate_provider_base_url(&model.base_url)?.to_string(),
+    };
+    if confirmed.is_some_and(|previous| previous != &route) {
+        return Err(AppError::Config(
+            "Computer Use 模型或端点已变更，请重新确认。".into(),
+        ));
+    }
+    Ok(route)
+}
+
+#[tauri::command]
+pub fn config_cancel_computer_use_probe(
+    state: tauri::State<'_, Arc<AppRuntimeState>>,
+    request_id: String,
+) {
+    if let Some(token) = state.settings_probes.get(&request_id) {
+        token.cancel();
+    }
+}
+
+#[tauri::command]
+pub async fn config_probe_computer_use(
+    state: tauri::State<'_, Arc<AppRuntimeState>>,
+    session_id: Option<String>,
+    confirmed: Option<ComputerUseProbeRoute>,
+    request_id: String,
+    recheck: bool,
+) -> AppResult<ComputerUseProbeResult> {
+    let cancel = CancellationToken::new();
+    state
+        .settings_probes
+        .insert(request_id.clone(), cancel.clone());
+    let result = probe_computer_use(
+        &state,
+        &PiPaths::resolve(),
+        session_id,
+        confirmed,
+        recheck,
+        cancel,
+    )
+    .await;
+    state.settings_probes.remove(&request_id);
+    result
+}
+
+async fn probe_computer_use(
+    state: &AppRuntimeState,
+    paths: &PiPaths,
+    session_id: Option<String>,
+    confirmed: Option<ComputerUseProbeRoute>,
+    recheck: bool,
+    cancel: CancellationToken,
+) -> AppResult<ComputerUseProbeResult> {
+    let (settings, provider, model_id) = if let Some(id) = session_id {
+        let session = state
+            .sessions
+            .get(&id)
+            .map(|entry| entry.value().clone())
+            .ok_or_else(|| AppError::NotFound("Computer Use 会话已关闭。".into()))?;
+        let mgr = session.lock().await;
+        let settings = super::session_cmd::load_effective_settings_for_cwd(std::path::Path::new(
+            &mgr.header.cwd,
+        ))?;
+        // 仅取活动分支的路由，不为预检复制聊天记录与历史图片。
+        let active = mgr.build_task_context(
+            &settings,
+            crate::llm::AgentMessage::User {
+                content: Vec::new(),
+                timestamp: 0,
+            },
+        );
+        (settings, active.active_provider, active.active_model_id)
+    } else {
+        let settings = load_settings(&paths.global_settings_path())?;
+        let provider = settings.default_provider.clone().unwrap_or_default();
+        let model = settings.default_model.clone().unwrap_or_default();
+        (settings, provider, model)
+    };
+    let config = load_models_config(&paths.models_path())?;
+    let providers = build_resolved_providers(&config);
+    let standard = resolve_computer_use_model(&providers, &settings)?
+        .or_else(|| resolve_session_model(&providers, &provider, &model_id))
+        .ok_or_else(|| AppError::Config("请先选择对话或 Computer Use 模型。".into()))?;
+    let candidate = match computer_use_candidate(&providers, &settings, &standard) {
+        Ok(model) => model,
+        Err(reason) => return Ok(ComputerUseProbeResult::Standard { reason }),
+    };
+    let route = probe_route(candidate, confirmed.as_ref())?;
+    if confirmed.is_none() {
+        return Ok(ComputerUseProbeResult::Candidate { route });
+    }
+
+    let key = AuthStore::load(&paths.auth_path())?
+        .resolve_api_key(&candidate.provider, &config)
+        .map(|(key, _)| key);
+    let target = ProbeTarget::configured(candidate, key)?;
+    let outcome = if recheck {
+        state
+            .desktop_probe
+            .recheck(&state.providers, &target, cancel)
+            .await
+    } else {
+        state
+            .desktop_probe
+            .verify(&state.providers, &target, cancel)
+            .await
+    };
+    Ok(ComputerUseProbeResult::Tested { outcome })
 }
 
 #[tauri::command]
@@ -744,6 +883,92 @@ pub async fn auth_logout(provider: String) -> AppResult<()> {
 mod model_catalog_tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn computer_use_probe_only_accepts_the_confirmed_recipient() {
+        let config: ModelsConfig = serde_json::from_value(serde_json::json!({"providers": {
+            "work": {"baseUrl":"https://work.invalid/v1", "models":[{"id":"test-model"}]}
+        }}))
+        .unwrap();
+        let mut model = build_resolved_providers(&config)[0].models[0].clone();
+        let route = probe_route(&model, None).unwrap();
+        assert_eq!(
+            serde_json::to_value(&route).unwrap(),
+            serde_json::json!({
+                "provider":"work", "modelId":"test-model", "baseUrl":"https://work.invalid/v1"
+            })
+        );
+        assert!(probe_route(&model, Some(&route)).is_ok());
+        model.base_url = "https://work.invalid/v2".into();
+        assert!(probe_route(&model, Some(&route)).is_err());
+        model.base_url = "https://work.invalid/v1?private=1".into();
+        assert!(probe_route(&model, None).is_err());
+    }
+
+    #[tokio::test]
+    async fn computer_use_probe_requires_confirmation_and_reuses_the_result() {
+        use crate::llm::desktop_probe::ProbeStatus;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use ComputerUseProbeResult::*;
+
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let paths = PiPaths::resolve_with_dir(Some(&root));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let config: ModelsConfig = serde_json::from_value(serde_json::json!({"providers": {
+            "local-test": {"baseUrl":url, "api":"openai-responses", "authHeader":false, "models":[
+                {"id":"chat"}, {"id":"gpt-6.1-terra","input":["image"],"desktopProfile":"pixels"}
+            ]}
+        }}))
+        .unwrap();
+        save_models_config(&paths.models_path(), &config).unwrap();
+        let state = AppRuntimeState::new();
+        let run = |route| {
+            probe_computer_use(&state, &paths, None, route, false, CancellationToken::new())
+        };
+        let Candidate { route } = run(None).await.unwrap() else {
+            panic!("no candidate")
+        };
+        // 未手选时与运行器一样使用首个可用模型；显式选中同一接收方仍须确认。
+        assert_eq!(route.provider, "local-test");
+        assert_eq!(route.model_id, "gpt-6.1-terra");
+        update_global_settings(
+            &paths.global_settings_path(),
+            |_| serde_json::json!({"defaultProvider":"local-test", "defaultModel":"chat"}),
+        )
+        .unwrap();
+        let serve_one = async {
+            let (mut client, _) = listener.accept().await.unwrap();
+            let mut bytes = [0; 8192];
+            let n = client.read(&mut bytes).await.unwrap();
+            assert!(bytes[..n].starts_with(b"POST /v1/responses "));
+            client
+                .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(run(Some(route)), serve_one)
+        })
+        .await
+        .expect("probe did not reach the local provider");
+        let Tested { outcome } = result.unwrap() else {
+            panic!("probe not sent")
+        };
+        assert_eq!(outcome.status, ProbeStatus::Unauthorized);
+        assert_eq!(outcome.requests, 1);
+        drop(listener);
+        let Candidate { route } = run(None).await.unwrap() else {
+            panic!("no candidate")
+        };
+        let Tested { outcome } = run(Some(route)).await.unwrap() else {
+            panic!("not cached")
+        };
+        assert_eq!(outcome.status, ProbeStatus::Unauthorized);
+        assert!(outcome.cached);
+        assert_eq!(outcome.requests, 0);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn credential_lookup_keeps_path_case_and_rejects_ambiguous_urls() {

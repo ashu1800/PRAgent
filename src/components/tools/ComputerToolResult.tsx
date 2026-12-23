@@ -1,5 +1,5 @@
 import { useI18n, type I18nKey } from "@/lib/i18n";
-import { computerDesktopChangeHint, computerPayload, computerToolAction, isComputerInput } from "@/lib/computerTool";
+import { computerDesktopChangeHint, computerHostReadback, computerPayload, computerToolAction, isComputerInput } from "@/lib/computerTool";
 import { filterDesktopChangedRegions } from "@/types/ipc";
 import type { ToolCardProps } from "./ToolCard";
 
@@ -76,9 +76,17 @@ export function ComputerToolResult({ toolName, argumentsObj, text, status, detai
     : null;
   const frameNotSettled =
     toolName === "computer_observe" && status === "done" && details?.frameSettled === false;
+  const hostReadback = computerHostReadback(
+    toolName,
+    status,
+    details,
+    data?.window ?? argumentsObj?.window
+  );
   const rows: Row[] = [];
   let summary: string;
-  if (status === "error") {
+  if (isComputerInput(toolName) && details?.actionState === "unknown") {
+    summary = t("computer.unknownHint");
+  } else if (status === "error") {
     summary = t(details?.status === "denied" ? "computer.notRun" : stopLabel ?? recovery(text));
   } else if (toolName === "computer_windows" && Array.isArray(data?.windows)) {
     for (const w of data.windows) {
@@ -115,7 +123,11 @@ export function ComputerToolResult({ toolName, argumentsObj, text, status, detai
           </p>
         )}
         {frameNotSettled && <p data-frame-settled="false">{t("computer.frameSettled.notSettled")}</p>}
-        {status === "done" && isComputerInput(toolName) && <p>{t("computer.verify")}</p>}
+        {status === "done" && isComputerInput(toolName) && (!details?.actionState || details.actionState === "sent") && (
+          hostReadback
+            ? <p data-host-readback="verified">{t(hostReadback)}</p>
+            : <p>{t("computer.verify")}</p>
+        )}
       </div>
       {rows.length > 0 && <ul tabIndex={0} className="max-h-56 divide-y divide-bd-subtle overflow-y-auto px-3 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent">
         {rows.map(({ title, info, depth }, i) => (

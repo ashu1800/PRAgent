@@ -8,7 +8,7 @@ import {
 import { normalizeFileToolOp, toolFileDisplayPath } from "./fileRowMerge.ts";
 import { isCodeRefactorWrite } from "./liveFileStats.ts";
 import type { ToolResultDetails } from "../types/ipc";
-import { computerToolAction, isComputerInput, isComputerToolName } from "./computerTool.ts";
+import { computerReceiptLabel, computerToolAction, isComputerInput, isComputerToolName } from "./computerTool.ts";
 
 export type ToolSummaryTranslateFn = (
   key: I18nKey,
@@ -115,7 +115,9 @@ export function summarizeCompletedCalls(
   };
   for (const c of calls) {
     if (isComputerToolName(c.toolName)) {
+      const receipt = computerReceiptLabel(c.toolName, c.status, c.details);
       if (c.details?.status === "denied") pushUnique(t("computer.deniedSummary"));
+      else if (receipt) pushUnique(t(receipt));
       else if (c.status === "error") pushUnique(t("tool.computer"));
       else pushUnique(t(isComputerInput(c.toolName) ? "computer.sentSummary" : "tool.verb.computer"));
       continue;

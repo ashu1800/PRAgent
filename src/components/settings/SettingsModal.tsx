@@ -31,9 +31,10 @@ import {
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useUpdateStore } from "@/stores/useUpdateStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
+import { useSessionStore } from "@/stores/useSessionStore";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useI18n } from "@/lib/i18n";
-import { isWindowsDesktop } from "@/lib/computerTool";
+import { isWindowsDesktop, computerUseRecipientKey, resolveComputerUseRecipient } from "@/lib/computerTool";
 import { appConfirm } from "@/components/ui/AppDialog";
 import { useFocusTrap } from "@/lib/useFocusTrap";
 import { ToggleSwitch } from "@/components/ui/FormControls";
@@ -52,6 +53,7 @@ import { ArchivedSessionsSettings } from "./ArchivedSessionsSettings";
 import { ProjectMcpSettings } from "./ProjectMcpSettings";
 import { WebSearchSettings } from "./WebSearchSettings";
 import { CodingSettings, matchesCodingSettings } from "./CodingSettings";
+import { ComputerUseProbe } from "./ComputerUseProbe";
 import { SmartContextSettings } from "./SmartContextSettings";
 import { ExperienceSettingsSection, PalettePresetGrid, TypographySettings } from "./ExperienceSettingsSection";
 import { SettingsGroup } from "./SettingsGroup";
@@ -253,6 +255,8 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
   const bundle = useConfigStore((s) => s.bundle);
   const saveSettings = useConfigStore((s) => s.saveSettings);
   const cwd = useWorkspaceStore((s) => s.cwd);
+  const activeSessionProvider = useSessionStore((s) => s.current?.activeProvider);
+  const activeSessionModelId = useSessionStore((s) => s.current?.activeModelId);
   const { locale, setLocale, t } = useI18n();
 
   const updateStatusLabel =
@@ -354,6 +358,9 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
   const compactionProviderIsAvailable = (bundle?.resolvedProviders ?? []).some(
     (provider) => provider.id === configuredCompactionProvider
   );
+  const computerUseMode = globalSettings.computerUse?.mode ?? "auto";
+  const computerUseScreenshots = globalSettings.computerUse?.screenshots ?? "onDemand";
+  const computerUseObservation = globalSettings.computerUse?.continuousObservation ?? "ask";
   const configuredComputerUseProvider = globalSettings.computerUse?.modelProvider ?? "";
   const configuredComputerUseModelId = globalSettings.computerUse?.modelId ?? "";
   const hasConfiguredComputerUseModel = Boolean(
@@ -365,6 +372,53 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
   const selectedComputerUseOption = modelOptions.find(
     (option) => option.value === computerUseModelValue
   );
+  const computerUseFallbackModel = {
+    provider: activeSessionProvider || globalSettings.defaultProvider,
+    modelId: activeSessionModelId || globalSettings.defaultModel,
+  };
+  const computerUseRecipient = resolveComputerUseRecipient({
+    computerUse: globalSettings.computerUse,
+    providers: bundle?.resolvedProviders ?? [],
+    fallback: computerUseFallbackModel,
+  });
+  const computerUseRecipientPatch = async (value: string) => {
+    const selected = modelOptions.find((option) => option.value === value);
+    const nextRecipient = resolveComputerUseRecipient({
+      computerUse: selected
+        ? { ...globalSettings.computerUse, modelProvider: selected.provider, modelId: selected.modelId }
+        : { ...globalSettings.computerUse, modelProvider: undefined, modelId: undefined },
+      providers: bundle?.resolvedProviders ?? [],
+      fallback: computerUseFallbackModel,
+    });
+    if (
+      nextRecipient?.available &&
+      computerUseRecipientKey(nextRecipient) !== computerUseRecipientKey(computerUseRecipient)
+    ) {
+      const confirmed = await appConfirm({
+        title: t("settings.computerUseRecipientConfirmTitle"),
+        message: t("settings.computerUseRecipientConfirmMessage", {
+          provider: `${nextRecipient.providerName} (${nextRecipient.provider})`,
+          model: `${nextRecipient.modelName} (${nextRecipient.modelId})`,
+          endpoint:
+            nextRecipient.endpoint || t("settings.computerUseRecipientEndpointMissing"),
+        }),
+        confirmLabel: t("settings.computerUseRecipientConfirmAction"),
+      });
+      if (!confirmed) return;
+    }
+    const hasOtherPreferences = Boolean(
+      globalSettings.computerUse?.mode ||
+        globalSettings.computerUse?.screenshots ||
+        globalSettings.computerUse?.continuousObservation
+    );
+    await updateGlobal({
+      computerUse: selected
+        ? { modelProvider: selected.provider, modelId: selected.modelId }
+        : hasOtherPreferences
+          ? { modelProvider: undefined, modelId: undefined }
+          : undefined,
+    });
+  };
   const [compactionThresholdDraft, setCompactionThresholdDraft] = useState(
     String(globalSettings.compaction?.thresholdPercent ?? 90)
   );
@@ -1072,6 +1126,29 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
 
                     {isWindowsDesktop() && (
                       <SettingRow
+                        title={t("settings.computerUseMode")}
+                        status={computerUseMode === "standard" ? t("settings.computerUseStandardHint") : (
+                          <>
+                            {t("settings.computerUseAutoHint")}
+                            <ComputerUseProbe key={computerUseModelValue} disabled={saving} />
+                          </>
+                        )}
+                      >
+                        <Select
+                          ariaLabel={t("settings.computerUseMode")}
+                          value={computerUseMode}
+                          onChange={(value) => void updateGlobal({ computerUse: { mode: value === "standard" ? "standard" : "auto" } })}
+                          optionClassName="pragent-settings-option"
+                          className="pragent-input w-[256px] px-3 text-[13px] text-tx-primary disabled:opacity-60"
+                        >
+                          <option value="auto">{t("settings.computerUseAuto")}</option>
+                          <option value="standard">{t("settings.computerUseStandard")}</option>
+                        </Select>
+                      </SettingRow>
+                    )}
+
+                    {isWindowsDesktop() && (
+                      <SettingRow
                         title={t("settings.computerUseModel")}
                         status={
                           <>
@@ -1091,16 +1168,7 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                         <Select
                           ariaLabel={t("settings.computerUseModel")}
                           value={computerUseModelValue}
-                          onChange={(value) => {
-                            const selected = modelOptions.find(
-                              (option) => option.value === value
-                            );
-                            void updateGlobal({
-                              computerUse: selected
-                                ? { modelProvider: selected.provider, modelId: selected.modelId }
-                                : undefined,
-                            });
-                          }}
+                          onChange={(value) => void computerUseRecipientPatch(value)}
                           optionClassName="pragent-settings-option"
                           className="pragent-input w-[256px] px-3 text-[13px] text-tx-primary disabled:opacity-60"
                         >
@@ -1123,6 +1191,130 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                               }`}
                             </option>
                           ))}
+                        </Select>
+                      </SettingRow>
+                    )}
+
+                    {isWindowsDesktop() && (
+                      <SettingRow
+                        title={t("settings.computerUseRecipient")}
+                        status={
+                          <>
+                            <div>{t("settings.computerUseRecipientDesc")}</div>
+                            {computerUseRecipient ? (
+                              <div className="mt-[4px] space-y-[2px]">
+                                {!computerUseRecipient.available && (
+                                  <div className="text-warning">
+                                    {t("settings.computerUseRecipientUnavailable")}
+                                  </div>
+                                )}
+                                <div>
+                                  {t("settings.computerUseRecipientProvider", {
+                                    provider:
+                                      computerUseRecipient.providerName ||
+                                      computerUseRecipient.provider ||
+                                      "—",
+                                    id: computerUseRecipient.provider || "—",
+                                  })}
+                                </div>
+                                <div>
+                                  {t("settings.computerUseRecipientModel", {
+                                    model:
+                                      computerUseRecipient.modelName ||
+                                      computerUseRecipient.modelId ||
+                                      "—",
+                                    id: computerUseRecipient.modelId || "—",
+                                  })}
+                                </div>
+                                <div className="break-all">
+                                  {t("settings.computerUseRecipientEndpoint", {
+                                    endpoint:
+                                      computerUseRecipient.endpoint ||
+                                      t("settings.computerUseRecipientEndpointMissing"),
+                                  })}
+                                </div>
+                                <div>
+                                  {computerUseRecipient.supportsImage
+                                    ? t("settings.computerUseRecipientCapabilityImage", {
+                                        profile: t(
+                                          computerUseRecipient.desktopProfile === "pixels"
+                                            ? "models.desktopPixels"
+                                            : computerUseRecipient.desktopProfile === "relative1000"
+                                              ? "models.desktopRelative"
+                                              : "models.desktopReadOnly"
+                                        ),
+                                      })
+                                    : t("settings.computerUseRecipientCapabilityReadOnly")}
+                                </div>
+                                <div>{t("settings.computerUseRecipientCost")}</div>
+                                <div>{t("settings.computerUseRecipientStop")}</div>
+                              </div>
+                            ) : (
+                              <div className="mt-[4px]">
+                                {t("settings.computerUseRecipientUnavailable")}
+                              </div>
+                            )}
+                          </>
+                        }
+                      >
+                        <span className="inline-flex max-w-[256px] items-center rounded-lg border border-bd-subtle bg-canvas px-2.5 py-1 text-[12px] text-tx-secondary">
+                          {computerUseRecipient?.available
+                            ? computerUseRecipient.supportsImage
+                              ? `${t("settings.computerUseModelVision")} · ${t(
+                                  computerUseRecipient.desktopProfile === "pixels"
+                                    ? "models.desktopPixels"
+                                    : computerUseRecipient.desktopProfile === "relative1000"
+                                      ? "models.desktopRelative"
+                                      : "models.desktopReadOnly"
+                                )}`
+                              : t("settings.computerUseModelTextOnly")
+                            : "—"}
+                        </span>
+                      </SettingRow>
+                    )}
+
+                    {isWindowsDesktop() && (
+                      <SettingRow
+                        title={t("settings.computerUseScreenshots")}
+                        status={t("settings.computerUseScreenshotsHint")}
+                      >
+                        <Select
+                          ariaLabel={t("settings.computerUseScreenshots")}
+                          value={computerUseScreenshots}
+                          onChange={(value) =>
+                            void updateGlobal({
+                              computerUse: { screenshots: value === "never" ? "never" : "onDemand" },
+                            })
+                          }
+                          optionClassName="pragent-settings-option"
+                          className="pragent-input w-[256px] px-3 text-[13px] text-tx-primary disabled:opacity-60"
+                        >
+                          <option value="onDemand">{t("settings.computerUseScreenshotsOnDemand")}</option>
+                          <option value="never">{t("settings.computerUseScreenshotsNever")}</option>
+                        </Select>
+                      </SettingRow>
+                    )}
+
+                    {isWindowsDesktop() && (
+                      <SettingRow
+                        title={t("settings.computerUseObservation")}
+                        status={t("settings.computerUseObservationHint")}
+                      >
+                        <Select
+                          ariaLabel={t("settings.computerUseObservation")}
+                          value={computerUseObservation}
+                          onChange={(value) =>
+                            void updateGlobal({
+                              computerUse: {
+                                continuousObservation: value === "never" ? "never" : "ask",
+                              },
+                            })
+                          }
+                          optionClassName="pragent-settings-option"
+                          className="pragent-input w-[256px] px-3 text-[13px] text-tx-primary disabled:opacity-60"
+                        >
+                          <option value="ask">{t("settings.computerUseObservationAsk")}</option>
+                          <option value="never">{t("settings.computerUseObservationNever")}</option>
                         </Select>
                       </SettingRow>
                     )}

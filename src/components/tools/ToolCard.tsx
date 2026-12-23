@@ -42,7 +42,7 @@ import { AnimatePresence, useIsPresent } from "motion/react";
 import * as m from "motion/react-m";
 import { durations } from "@/lib/motionTokens";
 import { useMotionEnabled } from "@/lib/useMotionEnabled";
-import { computerToolAction, isComputerInput, isComputerToolName } from "@/lib/computerTool";
+import { computerReceiptLabel, computerToolAction, isComputerInput, isComputerToolName } from "@/lib/computerTool";
 
 // 仅在展开对应的工具结果时加载专用视图，普通编程会话不预载它们。
 const TaskReceiptCard = React.lazy(() => import("@/components/timeline/TaskReceiptCard").then(m => ({ default: m.TaskReceiptCard })));
@@ -223,6 +223,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
   const snapshot = isError ? undefined : smartContextSnapshot(details);
   const stopLabel = isMergedFile ? null : toolStopLabel({ status, details, missingResult, toolName });
   const isComputer = isComputerToolName(toolName);
+  const receipt = isComputer && computerReceiptLabel(toolName, status, details);
   const pending = useSessionStore((s) => isComputer && isRunning && s.pendingToolApproval?.toolCallId === toolCallId);
 
   const openFilePreview = useWorkspaceStore((s) => s.openFilePreview);
@@ -866,6 +867,8 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
             <span className="pragent-tool-status">
               {t(questionResult.status === "cancelled" ? "question.cancelled" : "question.answered")}
             </span>
+          ) : receipt ? (
+            <span className="pragent-tool-status" data-tone={isError ? "error" : undefined}>{t(receipt)}</span>
           ) : isDone && isComputerInput(toolName) ? (
             <span className="pragent-tool-status">{t("computer.sent")}</span>
           ) : !isRunning && !isError && status === "done" ? (

@@ -8,19 +8,38 @@ use crate::tools::{AgentTool, ToolContext, ToolExecutionOutput, COMPUTER_TOOL_NA
 
 mod native;
 
+#[cfg(test)]
+pub(crate) use native::continuous::FixtureWindow;
+pub use native::continuous::WindowObserver;
+
 /// All desktop tools share one queue so actions and screenshots from different runs cannot interleave.
 static DESKTOP_ACTION_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+#[cfg(all(test, windows))]
+pub(crate) fn desktop_action_lock_is_free_for_test() -> bool {
+    DESKTOP_ACTION_LOCK.try_lock().is_ok()
+}
+
 pub struct ComputerTool {
+    settings_path: Option<std::path::PathBuf>,
     name: &'static str,
 }
 
-pub(crate) fn tools_for(allowed: impl Fn(&str) -> bool) -> Vec<Box<dyn AgentTool>> {
+pub(crate) fn tools_for(
+    allowed: impl Fn(&str) -> bool,
+    settings: &std::path::Path,
+) -> Vec<Box<dyn AgentTool>> {
     COMPUTER_TOOL_NAMES
         .iter()
         .copied()
         .filter(|name| allowed(name))
-        .map(|name| Box::new(ComputerTool { name }) as Box<dyn AgentTool>)
+        .map(|name| {
+            Box::new(ComputerTool {
+                name,
+                settings_path: crate::tools::computer_requires_screenshot(name)
+                    .then(|| settings.to_owned()),
+            }) as Box<dyn AgentTool>
+        })
         .collect()
 }
 
@@ -36,24 +55,56 @@ pub(crate) fn window_label_for_approval(tool_name: &str, args: &Value) -> Option
     }
 }
 
-pub(crate) fn observation_for_action(tool_name: &str, args: &Value) -> Option<String> {
-    if !matches!(
-        tool_name,
-        "computer_click" | "computer_scroll" | "computer_drag"
-    ) {
-        return None;
-    }
-    native::observation_id(args.get("window")?.as_str()?)
+pub(crate) fn frame_is_current(
+    window: &str,
+    expected: &str,
+    intent: Option<uuid::Uuid>,
+    size: [u32; 2],
+) -> bool {
+    native::frame_is_current(window, expected, intent, size)
+}
+
+pub(crate) fn forget_observation(intent: uuid::Uuid) {
+    native::forget_observation(intent);
+}
+
+pub(crate) fn forget_intent(intent: uuid::Uuid) {
+    native::forget_intent(intent);
+}
+
+/// 规划轮只发布一次同窗观察，后台采样不占用输入队列，发布时才与动作串行。
+pub(crate) async fn planning_frame(
+    observer: std::sync::Arc<WindowObserver>,
+    intent: uuid::Uuid,
+    cancel: CancellationToken,
+    has_image: bool,
+) -> AppResult<Option<ToolExecutionOutput>> {
+    let guard = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Err(AppError::Aborted),
+        guard = DESKTOP_ACTION_LOCK.lock() => guard,
+    };
+    tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        observer.planning_frame(intent, &cancel, has_image)
+    })
+    .await
+    .map_err(|e| AppError::Tool(format!("无法读取当前窗口画面：{e}")))?
+    .map_err(AppError::Tool)
 }
 
 /// 只在核对期间占用桌面队列，不跨越用户等待时间。
-pub(crate) async fn validate_approval_frame(args: &Value, expected: &str) -> Result<(), String> {
-    let token = args["window"].as_str().ok_or("缺少窗口令牌")?.to_owned();
+pub(crate) async fn validate_approval_frame(
+    args: &Value,
+    expected: &str,
+    intent: Option<uuid::Uuid>,
+) -> Result<(), String> {
+    let args = args.clone();
     let expected = expected.to_owned();
     let serial = DESKTOP_ACTION_LOCK.lock().await;
     tokio::task::spawn_blocking(move || {
         let _serial = serial;
-        native::validate_approval_frame(&token, &expected)
+        native::validate_approval_frame(&args, &expected, intent)
     })
     .await
     .map_err(|e| format!("无法核对审批截图：{e}"))?
@@ -156,6 +207,17 @@ fn definition_for(name: &'static str) -> ToolDefinition {
     }
 }
 
+fn check_screenshot_permission(path: Option<&std::path::Path>) -> Result<(), String> {
+    if let Some(path) = path {
+        if !crate::config::settings::load_settings(path)
+            .is_ok_and(|s| s.allows_computer_screenshots())
+        {
+            return Err("Window screenshot permission is no longer available.".into());
+        }
+    }
+    Ok(())
+}
+
 #[async_trait]
 impl AgentTool for ComputerTool {
     fn definition(&self) -> ToolDefinition {
@@ -171,16 +233,21 @@ impl AgentTool for ComputerTool {
         if cancel.is_cancelled() {
             return Err(AppError::Aborted);
         }
+        #[cfg(test)]
+        if self.name != "computer_windows" {
+            if let Some(fixture) = &ctx.computer_fixture {
+                let window = args["window"].as_str().unwrap_or_default();
+                if let Err(error) = fixture.validate_window(window) {
+                    return Ok(ToolExecutionOutput::error(error));
+                }
+            }
+        }
         if args.get("observationId").is_some() {
             return Ok(ToolExecutionOutput::error(
                 "computer tools do not accept observationId; the host binds computer_click, computer_drag and computer_scroll to the latest computer_observe screenshot. Remove observationId and call computer_observe again if the screenshot is stale.",
             ));
         }
-        if matches!(
-            self.name,
-            "computer_observe" | "computer_click" | "computer_scroll" | "computer_drag"
-        ) && !ctx.supports_image
-        {
+        if crate::tools::computer_requires_screenshot(self.name) && !ctx.supports_image {
             return Ok(ToolExecutionOutput::error(
                 "computer_observe, computer_click, computer_drag and computer_scroll require a vision-capable model. Use `computer_inspect` to read the window's control tree, or switch to a vision-capable model.",
             ));
@@ -196,20 +263,86 @@ impl AgentTool for ComputerTool {
         }
 
         let name = self.name;
-        let task_cancel = cancel.clone();
+        let task_cancel = ctx.computer_observer.as_ref().map_or_else(
+            || cancel.clone(),
+            |observer| observer.cancel_token().clone(),
+        );
+        let submitted = ctx.computer_submitted.clone();
+        let intent = ctx.computer_intent;
         let expected_observation = ctx.computer_observation_id.clone();
+        let settings_path = self.settings_path.clone();
+        #[cfg(test)]
+        let fixture = ctx.computer_fixture.clone();
+        let observer = ctx.computer_observer.clone();
+        let auto_inspect = ctx.computer_auto_inspect;
         let joined = tokio::task::spawn_blocking(move || -> Result<_, String> {
             // Keep the guard inside the blocking task so dropping this future cannot let
             // another desktop call overlap a native action that is still running.
             let _serial = serial;
-            // 必须在桌面队列内核对，避免等待审批或排队时另一个会话替换了截图。
-            if matches!(name, "computer_click" | "computer_scroll" | "computer_drag")
-                && (expected_observation.is_none()
-                    || expected_observation != observation_for_action(name, &args))
-            {
-                return Err("Missing or changed screenshot; call computer_observe again before clicking, dragging or scrolling".into());
+            // 等待审批或桌面队列期间可能撤权；复查画面后在提交点再核对。
+            check_screenshot_permission(settings_path.as_deref())?;
+            #[cfg(test)]
+            if let ("computer_windows", Some(fixture)) = (name, fixture) {
+                return fixture.list_windows();
             }
-            let mut output = native::execute(name, &args, &task_cancel)?;
+            if name == "computer_observe" {
+                if let Some(observer) = &observer {
+                    let mut output = observer.observe(
+                        args["window"].as_str().unwrap_or_default(),
+                        intent.ok_or("Missing desktop intent")?,
+                        &task_cancel,
+                    )?;
+                    if let Some(label) = window_label_for_approval(name, &args) {
+                        output.details.get_or_insert_with(|| json!({}))["windowLabel"] =
+                            json!(label);
+                    }
+                    return Ok(output);
+                }
+            }
+            let input = matches!(
+                name,
+                "computer_click"
+                    | "computer_type"
+                    | "computer_key"
+                    | "computer_scroll"
+                    | "computer_drag"
+            );
+            let submitted_for_observer = submitted.clone();
+            let mut dispatch = native::InputDispatch::new(task_cancel.clone(), submitted, intent);
+            if let Some(observer) = observer.as_ref().filter(|_| input) {
+                dispatch.bind_observer(observer.clone());
+            }
+            if matches!(name, "computer_click" | "computer_scroll" | "computer_drag") {
+                let expected = expected_observation.as_deref().ok_or(native::STALE_FRAME)?;
+                dispatch.bind_landing(&args, expected, settings_path)?;
+            }
+            let result = native::dispatch(name, &args, &dispatch);
+            if input
+                && submitted_for_observer
+                    .is_some_and(|submitted| submitted.load(std::sync::atomic::Ordering::Acquire))
+            {
+                if let Some(observer) = &observer {
+                    observer.note_input();
+                }
+            }
+            let mut output = result?;
+            if auto_inspect && input && !output.is_error {
+                if let (Some(observer), Some(intent)) = (&observer, intent) {
+                    let window = args["window"].as_str().unwrap_or_default();
+                    if let Ok(read) = observer.inspect(window, intent, &task_cancel) {
+                        if let Some(data) = read.content.iter().find_map(|part| match part {
+                            crate::llm::ToolResultContentPart::Text { text } => {
+                                serde_json::from_str::<Value>(text).ok()
+                            }
+                            _ => None,
+                        }) {
+                            output.details.get_or_insert_with(|| json!({}))["desktopRead"] = json!({
+                                "source": "host", "toolName": "computer_inspect", "data": data,
+                            });
+                        }
+                    }
+                }
+            }
             if let Some(label) = window_label_for_approval(name, &args) {
                 output.details.get_or_insert_with(|| json!({}))["windowLabel"] = json!(label);
             }
@@ -251,7 +384,7 @@ mod tests {
 
     #[test]
     fn definitions_cover_every_desktop_tool_with_closed_schemas() {
-        let defs: Vec<ToolDefinition> = tools_for(|_| true)
+        let defs: Vec<ToolDefinition> = tools_for(|_| true, std::path::Path::new("."))
             .iter()
             .map(|tool| tool.definition())
             .collect();
@@ -291,14 +424,17 @@ mod tests {
     #[tokio::test]
     async fn coordinates_cannot_use_a_model_supplied_observation() {
         for name in ["computer_click", "computer_scroll", "computer_drag"] {
-            let output = ComputerTool { name }
-                .execute(
-                    action_args(name, Some("fake")),
-                    &test_ctx(true),
-                    CancellationToken::new(),
-                )
-                .await
-                .unwrap();
+            let output = ComputerTool {
+                name,
+                settings_path: None,
+            }
+            .execute(
+                action_args(name, Some("fake")),
+                &test_ctx(true),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
             assert!(output.is_error);
             assert!(matches!(
                 output.content.first(),
@@ -310,17 +446,20 @@ mod tests {
     #[tokio::test]
     async fn model_supplied_observation_id_is_refused_even_with_host_frame() {
         for name in ["computer_click", "computer_scroll", "computer_drag"] {
-            let output = ComputerTool { name }
-                .execute(
-                    action_args(name, Some("host-current")),
-                    &ToolContext {
-                        computer_observation_id: Some("host-current".into()),
-                        ..test_ctx(true)
-                    },
-                    CancellationToken::new(),
-                )
-                .await
-                .unwrap();
+            let output = ComputerTool {
+                name,
+                settings_path: None,
+            }
+            .execute(
+                action_args(name, Some("host-current")),
+                &ToolContext {
+                    computer_observation_id: Some("host-current".into()),
+                    ..test_ctx(true)
+                },
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
             assert!(output.is_error);
             assert!(matches!(
                 output.content.first(),
@@ -330,8 +469,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn screenshot_revoked_while_queued_never_reaches_capture() {
+        let path = std::env::temp_dir().join(format!("pragent-{}.json", uuid::Uuid::new_v4()));
+        let tools = tools_for(|name| name == "computer_observe", &path);
+        let busy = DESKTOP_ACTION_LOCK.lock().await;
+        let ctx = test_ctx(true);
+        let mut pending =
+            tools[0].execute(json!({"window":"fixture"}), &ctx, CancellationToken::new());
+        tokio::select! {
+            biased;
+            _ = &mut pending => panic!("desktop lock bypassed"),
+            _ = tokio::task::yield_now() => {}
+        }
+        std::fs::write(&path, r#"{"computerUse":{"screenshots":"never"}}"#).unwrap();
+        drop(busy);
+        let out = pending.await.unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert!(out.is_error);
+        assert!(
+            matches!(out.content.first(), Some(crate::llm::ToolResultContentPart::Text { text }) if text.contains("permission"))
+        );
+    }
+
+    #[tokio::test]
+    async fn correction_cancels_queued_input_before_desktop_dispatch() {
+        let _busy = DESKTOP_ACTION_LOCK.lock().await;
+        let run = CancellationToken::new();
+        let intent = run.child_token();
+        let ctx = ToolContext {
+            computer_submitted: Some(Default::default()),
+            ..test_ctx(true)
+        };
+        let tool = ComputerTool {
+            settings_path: None,
+            name: "computer_key",
+        };
+        let mut pending = tool.execute(
+            json!({"window":"fixture", "key":"enter"}),
+            &ctx,
+            intent.clone(),
+        );
+        tokio::select! {
+            biased;
+            _ = &mut pending => panic!("desktop lock bypassed"),
+            _ = tokio::task::yield_now() => {}
+        }
+        intent.cancel();
+        assert!(matches!(pending.await, Err(AppError::Aborted)));
+        assert!(!run.is_cancelled());
+        assert!(!ctx
+            .computer_submitted
+            .unwrap()
+            .load(std::sync::atomic::Ordering::Acquire));
+    }
+
+    #[tokio::test]
     async fn drag_requires_host_bound_screenshot_before_dispatch() {
         let output = ComputerTool {
+            settings_path: None,
             name: "computer_drag",
         }
         .execute(
@@ -384,17 +579,20 @@ mod tests {
                 json!({ "window": "missing-token", "x": 0, "y": 0, "toX": 10, "toY": 10 }),
             ),
         ] {
-            let out = ComputerTool { name }
-                .execute(
-                    args,
-                    &ToolContext {
-                        computer_observation_id: Some("host-current".into()),
-                        ..test_ctx(false)
-                    },
-                    CancellationToken::new(),
-                )
-                .await
-                .unwrap();
+            let out = ComputerTool {
+                name,
+                settings_path: None,
+            }
+            .execute(
+                args,
+                &ToolContext {
+                    computer_observation_id: Some("host-current".into()),
+                    ..test_ctx(false)
+                },
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
             assert!(out.is_error, "{name} must be rejected for text-only models");
             assert!(matches!(
                 out.content.first(),

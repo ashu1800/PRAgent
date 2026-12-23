@@ -3,7 +3,7 @@ import { ShieldAlert, Check, CheckCheck, X, Terminal, FileCode2 } from "lucide-r
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useI18n } from "@/lib/i18n";
 import { taskReminderKey } from "@/lib/taskReminders";
-import { computerApprovalIssue, computerToolAction, findComputerScreenshot, isComputerPointTool, isComputerToolName, type ComputerScreenshot } from "@/lib/computerTool";
+import { computerApprovalIssue, computerAuthorizationIssue, computerToolAction, findComputerScreenshot, isComputerPointTool, isComputerToolName, sanitizeComputerUseEndpoint, type ComputerScreenshot } from "@/lib/computerTool";
 import { readEditLineOps } from "@/lib/liveFileStats";
 import type { PendingToolApproval } from "@/stores/sessionRunState";
 import { ComputerApprovalPreview } from "./ComputerApprovalPreview";
@@ -24,6 +24,8 @@ function ApprovalRequest({ approval, sessionId }: { approval: PendingToolApprova
   const [error, setError] = useState<string | null>(null);
 
   const point = isComputerPointTool(approval.toolName);
+  const authorization =
+    approval.toolName === "computer_observe" ? approval.computerAuthorization : undefined;
   const entries = useSessionStore((s) => point ? s.current?.linearEntries : undefined);
   const shot = useMemo(() => entries && findComputerScreenshot(entries, approval), [entries, approval]);
   const [viewed, setViewed] = useState<ComputerScreenshot["part"]>();
@@ -53,7 +55,11 @@ function ApprovalRequest({ approval, sessionId }: { approval: PendingToolApprova
     ? computerToolAction(approval.toolName, args, t)
     : "";
 
-  const issue = isComputer ? computerApprovalIssue(approval, shot) : null;
+  const issue = authorization
+    ? computerAuthorizationIssue(approval)
+    : isComputer
+      ? computerApprovalIssue(approval, shot)
+      : null;
   const canApprove = !issue && (!point || (shot && viewed === shot.part));
   const handleDecision = async (approved: boolean, allowForSession = false, suggestion?: string) => {
     if (submitting || (approved && !canApprove)) return;
@@ -61,9 +67,9 @@ function ApprovalRequest({ approval, sessionId }: { approval: PendingToolApprova
     setError(null);
     try {
       const note = [suggestion, feedback.trim()].filter(Boolean).join("\n") || undefined;
-      await resolveToolApproval(approved, allowForSession, note, {
+      await resolveToolApproval(approved, allowForSession && !authorization, note, {
         sessionId, approvalId: approval.approvalId,
-        observationId: approved && point ? approval.observationId : undefined,
+        observationId: approved && point && !authorization ? approval.observationId : undefined,
       });
       setFeedback("");
     } catch (err) {
@@ -74,6 +80,44 @@ function ApprovalRequest({ approval, sessionId }: { approval: PendingToolApprova
   };
 
   const renderSemanticPreview = () => {
+    if (authorization) {
+      const endpoint = sanitizeComputerUseEndpoint(authorization.endpoint);
+      return (
+        <div className="space-y-2">
+          <p className="text-[12px] leading-[18px] text-tx-secondary">
+            {t(authorization.scope === "continuous"
+              ? "approval.computer.auth.continuousNotice"
+              : "approval.computer.auth.screenshotNotice")}
+          </p>
+          {issue && (
+            <div role="alert" className="rounded-lg bg-danger-bg px-2.5 py-1.5 text-[11px] text-danger">
+              {t(issue)}
+            </div>
+          )}
+          <div className="space-y-1.5 rounded-xl border border-bd-divider bg-canvas p-3 text-[12px] leading-[18px]">
+            <div className="break-words text-tx-primary">
+              {t("approval.computer.auth.target", {
+                target: approval.windowLabel?.trim() || "—",
+              })}
+            </div>
+            <div className="break-words text-tx-primary">
+              {t("approval.computer.auth.recipient", {
+                provider: authorization.provider,
+                model: authorization.modelId,
+              })}
+            </div>
+            <div className="break-all font-mono text-tx-primary">
+              {t("approval.computer.auth.endpoint", { endpoint: endpoint || "—" })}
+            </div>
+            <div className="text-tx-secondary">{t("approval.computer.auth.data")}</div>
+            <div className="text-tx-secondary">
+              {t(authorization.scope === "continuous" ? "approval.computer.auth.stop" : "approval.computer.auth.stopTask")}
+            </div>
+            <div className="font-medium text-warning">{t("approval.computer.auth.taskScope")}</div>
+          </div>
+        </div>
+      );
+    }
     if (isComputer) {
       return <ComputerApprovalPreview
         approval={approval} sessionId={sessionId} shot={shot} issue={issue}
@@ -176,7 +220,13 @@ function ApprovalRequest({ approval, sessionId }: { approval: PendingToolApprova
         <div className="flex items-center gap-2 min-w-0">
           <ShieldAlert className="w-4 h-4 text-warning shrink-0" />
           <span className="text-[13px] font-semibold text-tx-primary [overflow-wrap:anywhere]">
-            {isComputer ? computerSummary : t("approval.title")}
+            {authorization
+              ? t(authorization.scope === "continuous"
+                  ? "approval.computer.auth.continuousTitle"
+                  : "approval.computer.auth.screenshotTitle")
+              : isComputer
+                ? computerSummary
+                : t("approval.title")}
           </span>
           {!isComputer && <span className="rounded-md bg-canvas px-1.5 py-0.5 font-mono text-[11px] font-medium text-tx-primary border border-bd-divider">
             {approval.toolName}
@@ -195,32 +245,34 @@ function ApprovalRequest({ approval, sessionId }: { approval: PendingToolApprova
 
       {/* Feedback & Approval Controls */}
       <div className="border-t border-bd-divider bg-sidebar/40 px-4 py-3 space-y-2.5">
-        <input
-          type="text"
-          value={feedback}
-          disabled={submitting}
-          onChange={(e) => setFeedback(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-            if (e.key === "Escape") {
-              e.stopPropagation();
-              e.currentTarget.blur();
-              return;
-            }
-            if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-              e.preventDefault();
-              if (!e.repeat) void handleDecision(true, false);
-              return;
-            }
-            if (e.key === "Enter" && !e.shiftKey && feedback.trim()) {
-              e.preventDefault();
-              void handleDecision(false, false);
-            }
-          }}
-          aria-label={t("approval.feedbackPlaceholder")}
-          placeholder={t("approval.feedbackPlaceholder")}
-          className="w-full rounded-xl border border-bd-subtle bg-canvas px-3 py-1.5 text-[12px] leading-5 text-tx-primary placeholder:text-tx-secondary focus:outline-none focus:border-bd-focus"
-        />
+        {!authorization && (
+          <input
+            type="text"
+            value={feedback}
+            disabled={submitting}
+            onChange={(e) => setFeedback(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (e.key === "Escape") {
+                e.stopPropagation();
+                e.currentTarget.blur();
+                return;
+              }
+              if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                e.preventDefault();
+                if (!e.repeat) void handleDecision(true, false);
+                return;
+              }
+              if (e.key === "Enter" && !e.shiftKey && feedback.trim()) {
+                e.preventDefault();
+                void handleDecision(false, false);
+              }
+            }}
+            aria-label={t("approval.feedbackPlaceholder")}
+            placeholder={t("approval.feedbackPlaceholder")}
+            className="w-full rounded-xl border border-bd-subtle bg-canvas px-3 py-1.5 text-[12px] leading-5 text-tx-primary placeholder:text-tx-secondary focus:outline-none focus:border-bd-focus"
+          />
+        )}
 
         {error && (
           <div role="alert" className="rounded-lg bg-danger-bg px-2.5 py-1.5 text-[11px] text-danger">
@@ -230,8 +282,8 @@ function ApprovalRequest({ approval, sessionId }: { approval: PendingToolApprova
 
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-[12px] text-tx-secondary">
-            {isComputer && t("approval.computer.perAction")}
-            {canApprove && <span className="hidden sm:inline font-mono">{isComputer && " · "}{t("approval.shortcutApprove")}</span>}
+            {!authorization && isComputer && t("approval.computer.perAction")}
+            {!authorization && canApprove && <span className="hidden sm:inline font-mono">{isComputer && " · "}{t("approval.shortcutApprove")}</span>}
           </span>
           <div className="pragent-approval-actions ml-auto flex flex-wrap items-center justify-end gap-2">
             <button
@@ -252,7 +304,7 @@ function ApprovalRequest({ approval, sessionId }: { approval: PendingToolApprova
               <Check className="w-3.5 h-3.5" />
               <span>{t("approval.approveOnceBtn")}</span>
             </button>
-            {!approval.projectMcpUrl && !isComputer && <button
+            {!approval.projectMcpUrl && !isComputer && !authorization && <button
               type="button"
               disabled={submitting}
               onClick={() => handleDecision(true, true)}
