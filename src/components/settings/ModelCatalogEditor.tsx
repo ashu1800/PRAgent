@@ -15,6 +15,7 @@ import { Select } from "@/components/ui/Select";
 import { isWindowsDesktop } from "@/lib/computerTool";
 import { ReasoningLevelsEditor } from "./ReasoningLevelsEditor";
 import { ModelImportDialog } from "./ModelImportDialog";
+import { defaultGptContextWindow } from "./providerConfig";
 import { defaultReasoningLevelsForModel, inferModelCapabilities } from "@/lib/modelCapabilities";
 import { sameReasoningLevels } from "@/lib/modelPresets";
 import type { ApiProtocol, ModelDefinition } from "@/types/ipc";
@@ -91,8 +92,8 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
   // back to a WeakMap so they keep their original behaviour.
   const uidMapRef = useRef<WeakMap<object, string>>(new WeakMap());
   const uidCounterRef = useRef(0);
-  // 仅跟踪本次新增的行。手工调整输入类型和推理档位各自独立生效。
-  const autoFieldsRef = useRef(new Map<string, { input: boolean; reasoning: boolean }>());
+  // 仅跟踪本次新增的行。手工调整后，对应字段不再随模型 ID 更新。
+  const autoFieldsRef = useRef(new Map<string, { input: boolean; reasoning: boolean; contextWindow: boolean }>());
   const latestModelsRef = useRef(models);
   latestModelsRef.current = models;
   const mountedRef = useRef(true);
@@ -137,9 +138,11 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
     const effectivePatch = { ...patch };
     if (auto) {
       if (patch.input !== undefined) auto.input = false;
+      if (patch.contextWindow !== undefined) auto.contextWindow = false;
       if (patch.reasoning !== undefined || patch.reasoningLevels !== undefined) auto.reasoning = false;
       if (patch.id !== undefined) {
         const inferred = inferModelCapabilities(patch.id);
+        if (auto.contextWindow) effectivePatch.contextWindow = defaultGptContextWindow(patch.id) ?? DEFAULT_CONTEXT_WINDOW;
         if (auto.input) effectivePatch.input = inferred.input;
         if (auto.reasoning) {
           effectivePatch.reasoning = inferred.reasoning;
@@ -192,7 +195,7 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
       reasoningLevels: [],
     };
     const uid = getUid(created);
-    autoFieldsRef.current.set(uid, { input: true, reasoning: true });
+    autoFieldsRef.current.set(uid, { input: true, reasoning: true, contextWindow: true });
     onChange([...models, created]);
     setExpandedIds((prev) => ({ ...prev, [uid]: true }));
   };
@@ -236,7 +239,7 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
       merged.push({
         ...fm,
         name: fm.name || fm.id,
-        contextWindow: fm.contextWindow || DEFAULT_CONTEXT_WINDOW,
+        contextWindow: fm.contextWindow || (defaultGptContextWindow(fm.id) ?? DEFAULT_CONTEXT_WINDOW),
         maxTokens: fm.maxTokens || DEFAULT_MAX_TOKENS,
         input: fm.input ?? inferModelCapabilities(fm.id).input,
         reasoningLevels: fm.reasoning && !fm.reasoningLevels?.length
@@ -426,7 +429,7 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
                             id={`${fieldId}-${ctxKey}`}
                             type="text"
                             value={
-                              tokenDrafts[ctxKey] ?? formatTokenCountK(m.contextWindow ?? DEFAULT_CONTEXT_WINDOW)
+                              tokenDrafts[ctxKey] ?? formatTokenCountK(m.contextWindow ?? defaultGptContextWindow(m.id))
                             }
                             onChange={(e) => {
                               const raw = e.target.value;
@@ -436,17 +439,8 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
                                 updateModelAt(idx, { contextWindow: parsed });
                               }
                             }}
-                            onBlur={(e) => {
-                              const parsed = parseTokenCountK(
-                                e.target.value,
-                                m.contextWindow ?? DEFAULT_CONTEXT_WINDOW
-                              );
-                              setTokenDrafts((prev) => {
-                                const next = { ...prev };
-                                delete next[ctxKey];
-                                return next;
-                              });
-                              updateModelAt(idx, { contextWindow: parsed });
+                            onBlur={() => {
+                              setTokenDrafts(({ [ctxKey]: _draft, ...rest }) => rest);
                             }}
                             className="w-full rounded-lg border border-bd-subtle bg-canvas px-2.5 py-1.5 font-mono text-[12px] text-tx-primary focus:outline-none focus:border-bd-focus"
                           />

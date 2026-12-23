@@ -4,7 +4,7 @@ import { Select } from "@/components/ui/Select";
 import type { ApiProtocol, ModelDefinition, ProviderConfig } from "@/types/ipc";
 import { ProviderDialog, PROVIDER_DIALOG_PRIMARY, PROVIDER_DIALOG_SECONDARY } from "./ProviderDialog";
 import { ModelCatalogEditor } from "./ModelCatalogEditor";
-import { DEFAULT_PROVIDER_PROTOCOL, PROTOCOL_OPTIONS, validProviderBaseUrl } from "./providerConfig";
+import { DEFAULT_PROVIDER_PROTOCOL, PROTOCOL_OPTIONS, normalizeProviderModel, validProviderBaseUrl } from "./providerConfig";
 import { ProviderAdvancedFields, parseRetryStatusCodes, providerHeadersObject, validProviderHeaders, validProviderRetrySettings, type ProviderAdvancedConfig } from "./ProviderAdvancedFields";
 
 interface AddProviderDialogProps {
@@ -70,9 +70,8 @@ export function AddProviderDialog({ configReady, onCreate, onSaveKey, onCreated,
     }
 
     const catalog = new Map<string, ModelDefinition>();
-    for (const model of models) {
-      const id = model.id.trim();
-      if (id) catalog.set(id, { ...model, id, name: model.name?.trim() || id });
+    for (const model of models.map(normalizeProviderModel)) {
+      if (model.id) catalog.set(model.id, model);
     }
 
     setCreating(true);

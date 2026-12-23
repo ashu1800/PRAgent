@@ -1,4 +1,5 @@
-import type { ApiProtocol, ResolvedProvider } from "@/types/ipc";
+import type { ApiProtocol, ModelDefinition, ResolvedProvider } from "@/types/ipc";
+import { modelIdWithoutProvider } from "../../lib/modelPricing.ts";
 
 export const DEFAULT_PROVIDER_PROTOCOL: ApiProtocol = "openai-completions";
 
@@ -33,6 +34,20 @@ export function getProviderDisplayName(
   } catch {
     return provider.id;
   }
+}
+
+export function defaultGptContextWindow(modelId: string): number | undefined {
+  return /^(?:openai-)?gpt-/.test(modelIdWithoutProvider(modelId)) ? 272_000 : undefined;
+}
+
+export function normalizeProviderModel(model: ModelDefinition): ModelDefinition {
+  const id = model.id.trim();
+  return {
+    ...model,
+    id,
+    name: model.name?.trim() || id,
+    contextWindow: model.contextWindow ?? defaultGptContextWindow(id),
+  };
 }
 
 export function validProviderBaseUrl(value: string) {

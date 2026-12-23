@@ -11,6 +11,38 @@ async function openProviderDraft(page: import("@playwright/test").Page) {
   return providerDialog;
 }
 
+test("GPT model defaults to 272K without overriding chosen context limits", async ({ page }) => {
+  const form = await openProviderDraft(page);
+  await form.getByRole("textbox", { name: "显示名称", exact: true }).fill("GPT Gateway");
+  await form.getByRole("textbox", { name: /API.*地址/ }).fill("https://gpt.example.invalid/v1");
+  await form.getByRole("button", { name: "添加模型", exact: true }).click();
+  const modelId = form.getByRole("textbox", { name: "模型 ID", exact: true });
+  const context = form.getByLabel("上下文窗口");
+  await modelId.fill("openai/gpt-6.3-astra");
+  await expect(context).toHaveValue("272K");
+  await context.fill("300K");
+  await modelId.fill("openai/gpt-6.3-astra-fast");
+  await expect(context).toHaveValue("300K");
+  await form.getByRole("button", { name: "保存配置", exact: true }).click();
+  await expect(form).toHaveCount(0);
+
+  const card = page.locator("[data-provider-card]").filter({ hasText: "GPT Gateway" });
+  await card.getByRole("button", { name: "编辑", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "编辑提供商 GPT Gateway" });
+  const manual = editor.getByRole("button", { name: "openai/gpt-6.3-astra-fast", exact: true });
+  await manual.click();
+  await expect(editor.getByLabel("上下文窗口")).toHaveValue("300K");
+  await manual.click();
+  await editor.getByRole("button", { name: "获取可用模型" }).click();
+  await page.getByRole("dialog", { name: "选择要导入的模型" }).getByRole("button", { name: "导入所选（2）" }).click();
+  for (const [id, limit] of [["gpt-6.2-sol", "272K"], ["gpt-6.1-terra", "350K"]]) {
+    const model = editor.getByRole("button", { name: id, exact: true });
+    await model.click();
+    await expect(editor.getByLabel("上下文窗口")).toHaveValue(limit);
+    await model.click();
+  }
+});
+
 test("fetched models wait for an explicit selection instead of filling the config", async ({ page }) => {
   const providerDialog = await openProviderDraft(page);
   const emptyCatalog = providerDialog.getByText("模型选择器中将不显示任何模型；目录外 ID 仍可直接发送。");

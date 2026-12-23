@@ -326,7 +326,8 @@ mod tests {
             let start = html.find("<script>").expect("script start") + "<script>".len();
             let end = html.rfind("</script>").expect("script end");
             let policy = content_security_policy(html);
-            assert_eq!(script_src(&policy), script_hash(&html[start..end]));
+            let script = html[start..end].replace("\r\n", "\n");
+            assert_eq!(script_src(&policy), script_hash(&script));
             assert!(!policy.contains("script-src 'unsafe-inline'"));
             assert!(policy.contains("style-src 'unsafe-inline'"));
             assert!(policy.contains("connect-src 'none'"));

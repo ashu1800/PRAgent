@@ -10,9 +10,10 @@ import { ContextTestTube } from "./ContextTestTube";
 import type { ThinkingOption } from "./ModelEffortSelector";
 import type { ContextStats, ResolvedModel, ThinkingLevel } from "@/types/ipc";
 
-function splitSpeedParts(tokPerSec: number, unit: string): { value: string; unit: string } {
-  if (!Number.isFinite(tokPerSec) || tokPerSec <= 0) return { value: "—", unit: "" };
-  return { value: tokPerSec.toFixed(1), unit };
+function splitSpeedParts(tokPerSec: number | undefined, unit: string): { value: string; unit: string } {
+  if (tokPerSec === undefined) return { value: "—", unit: "" };
+  const rounded = tokPerSec >= 10 ? Math.round(tokPerSec) : Math.round(tokPerSec * 10) / 10;
+  return { value: String(rounded), unit };
 }
 
 function formatCacheCompact(pct: number): string {
@@ -204,7 +205,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
           : "var(--dsh-claude-context-ring-ok, var(--pragent-tube-liquid-bottom))";
 
     const breakdown = contextStats ? getContextBreakdown(contextStats) : null;
-    const speedParts = splitSpeedParts(metrics.recent20StreamTokPerSec, t("stats.composer.speedUnit"));
+    const speedParts = splitSpeedParts(metrics.streamTokPerSec, t("stats.composer.speedUnit"));
     const speedLabel = speedParts.unit ? `${speedParts.value} ${speedParts.unit}` : speedParts.value;
     const ttftParts = splitTtftParts(metrics.latestTtftMs, locale);
     const cacheTurnStr = formatCacheCompact(metrics.cachePct);

@@ -81,13 +81,13 @@ test("metrics capsule aligns its top edge with neighboring composer controls", a
   expect(alignment.heightDelta).toBeLessThan(0.5);
 });
 
-test("unified context popover shows test tube, 20-call avg speed, and cache/cost details without separate popovers", async ({ page }) => {
+test("unified context popover shows test tube, session decode speed, and cache/cost details without separate popovers", async ({ page }) => {
   await page.goto("/?scenario=session&theme=dark");
   await page.locator("[data-composer-input]").waitFor();
 
   const trigger = page.locator("[data-composer-metrics] button.pragent-metrics-trigger");
   // 每次请求输出 320 个词元，生成耗时 3.56 秒（总用时 4.2 秒减去首字等待 0.64 秒）。
-  await expect(trigger.locator(".dsw-metric-speed")).toHaveText("89.9 词元/秒");
+  await expect(trigger.locator(".dsw-metric-speed")).toHaveText("90 词元/秒");
   await expect(trigger).toContainText("42.1K");
   await trigger.hover();
 
@@ -96,7 +96,7 @@ test("unified context popover shows test tube, 20-call avg speed, and cache/cost
   const popover = popovers.first();
   await expect(popover).toContainText("上下文窗口");
   await expect(popover).toContainText("速率");
-  await expect(popover.getByText("89.9 词元/秒", { exact: true })).toHaveCount(2);
+  await expect(popover.getByText("90 词元/秒", { exact: true })).toHaveCount(2);
   await expect(popover).toContainText("首字");
   await expect(popover).toContainText("缓存 · 单轮");
   await expect(popover).toContainText("缓存与费用");
@@ -129,11 +129,11 @@ test("composer metrics follow the display language when switched to English", as
   await settings.getByRole("button", { name: "Dismiss", exact: true }).click();
 
   const trigger = page.locator("[data-composer-metrics] button.pragent-metrics-trigger");
-  await expect(trigger.locator(".dsw-metric-speed")).toHaveText("89.9 tok/s");
+  await expect(trigger.locator(".dsw-metric-speed")).toHaveText("90 tok/s");
   await expect(trigger).toContainText("42.1K");
   await trigger.hover();
   const popover = page.getByRole("tooltip").filter({ hasText: "Cache & cost" });
-  await expect(popover.getByText("89.9 tok/s", { exact: true })).toHaveCount(2);
+  await expect(popover.getByText("90 tok/s", { exact: true })).toHaveCount(2);
   for (const label of ["Input tokens", "Average cache", "Output tokens", "Total tokens"]) {
     await expect(popover.getByText(label, { exact: true })).toBeVisible();
   }

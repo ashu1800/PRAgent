@@ -35,8 +35,8 @@ export interface ComposerSessionMetrics extends SessionPanelMetrics {
   latestTtftMs?: number;
   latestStreamMs?: number;
   latestDurationMs?: number;
-  /** 最近 20 次有输出和计时的模型调用：总输出量 / 总生成耗时（扣除首字等待）。 */
-  recent20StreamTokPerSec: number;
+  /** 当前会话中有用量和首 token 计时的调用：总输出量 / 总解码秒数。 */
+  streamTokPerSec?: number;
   latestThinkingPct: number;
   latestContentPct: number;
   /** 本分支工具结果智能上下文累计处理字节数（缩减前的原始字节）。 */
@@ -45,19 +45,6 @@ export interface ComposerSessionMetrics extends SessionPanelMetrics {
   scNetReductionBytes: number;
   /** 成功的 context_search 回查次数。 */
   scLookups: number;
-}
-
-function calcTokPerSec(output: number, durationMs: number | undefined): number {
-  if (!Number.isFinite(output) || output <= 0 || !durationMs || durationMs <= 0) return 0;
-  return output / (durationMs / 1000);
-}
-
-function generationMs(durationMs: number | undefined, ttftMs: number | undefined): number | undefined {
-  if (durationMs === undefined || !Number.isFinite(durationMs) || durationMs <= 0) return undefined;
-  if (ttftMs !== undefined && Number.isFinite(ttftMs) && ttftMs >= 0 && ttftMs < durationMs) {
-    return durationMs - ttftMs;
-  }
-  return durationMs;
 }
 
 function measureAssistantOutputChars(content: readonly unknown[]): {
@@ -145,9 +132,8 @@ export function summarizeComposerMetrics(
   let latestStreamMs: number | undefined;
   let latestDurationMs: number | undefined;
 
-  const recentSpeedWindow: Array<{ output: number; generationMs: number }> = [];
-  let recentSpeedOutput = 0;
-  let recentSpeedMs = 0;
+  let decodeTokens = 0;
+  let decodeMs = 0;
 
   for (const entry of linearEntries ?? []) {
     if (entry.kind !== "message") continue;
@@ -209,26 +195,20 @@ export function summarizeComposerMetrics(
     }
 
     const { output, durationMs, ttftMs } = usage;
-    const streamMs = durationMs !== undefined && durationMs > 0 && ttftMs !== undefined && ttftMs >= 0 && ttftMs < durationMs
+    const hasDuration = durationMs !== undefined && Number.isFinite(durationMs) && durationMs >= 0;
+    const streamMs = hasDuration && ttftMs !== undefined && ttftMs >= 0 && ttftMs <= durationMs
       ? durationMs - ttftMs
       : undefined;
-    const measuredMs = generationMs(durationMs, ttftMs);
     latestDurationMs = durationMs;
     latestTtftMs = ttftMs;
     latestStreamMs = streamMs;
+    if (hasDuration) latestTurnDurationMs += durationMs;
 
-    if (measuredMs !== undefined) {
-      latestTurnDurationMs += durationMs!;
-      if (output > 0) {
-        recentSpeedWindow.push({ output, generationMs: measuredMs });
-        recentSpeedOutput += output;
-        recentSpeedMs += measuredMs;
-        if (recentSpeedWindow.length > 20) {
-          const dropped = recentSpeedWindow.shift()!;
-          recentSpeedOutput -= dropped.output;
-          recentSpeedMs -= dropped.generationMs;
-        }
-      }
+    // 服务商未上报用量时，后端保留计时但会把用量各项填为 0。
+    const hasUsage = usage.totalTokens > 0 || promptDenom + output + usage.cacheWrite > 0;
+    if (streamMs !== undefined && hasUsage && Number.isFinite(output) && output >= 0) {
+      decodeTokens += output;
+      decodeMs += streamMs;
     }
 
     const providerKey = `${entry.message.provider}/${entry.message.model}`.toLowerCase();
@@ -275,7 +255,7 @@ export function summarizeComposerMetrics(
     latestTtftMs,
     latestStreamMs,
     latestDurationMs,
-    recent20StreamTokPerSec: calcTokPerSec(recentSpeedOutput, recentSpeedMs),
+    streamTokPerSec: decodeMs > 0 ? decodeTokens / (decodeMs / 1000) : undefined,
     latestThinkingPct,
     latestContentPct,
     scProcessedBytes,

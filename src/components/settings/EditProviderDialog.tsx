@@ -6,7 +6,7 @@ import type { ApiProtocol, AuthStatusEntry, ProviderConfig } from "@/types/ipc";
 import { ModelCatalogEditor } from "./ModelCatalogEditor";
 import { ProviderAdvancedFields, parseRetryStatusCodes, providerHeadersObject, readProviderAdvancedConfig, validProviderHeaders, validProviderRetrySettings, type ProviderAdvancedConfig } from "./ProviderAdvancedFields";
 import { ProviderDialog, PROVIDER_DIALOG_PRIMARY, PROVIDER_DIALOG_SECONDARY } from "./ProviderDialog";
-import { DEFAULT_PROVIDER_PROTOCOL, PROTOCOL_OPTIONS, validProviderBaseUrl } from "./providerConfig";
+import { DEFAULT_PROVIDER_PROTOCOL, PROTOCOL_OPTIONS, normalizeProviderModel, validProviderBaseUrl } from "./providerConfig";
 
 interface EditProviderDialogProps {
   providerId: string;
@@ -85,11 +85,7 @@ export function EditProviderDialog({ providerId, providerName, config, authStatu
       return;
     }
     const savedName = name.trim() || new URL(savedUrl).hostname;
-    const savedModels = models.map((model) => ({
-      ...model,
-      id: model.id.trim(),
-      name: model.name?.trim() || model.id.trim(),
-    })).filter((model) => model.id);
+    const savedModels = models.map(normalizeProviderModel).filter((model) => model.id);
 
     setSaving(true);
     clearFeedback();

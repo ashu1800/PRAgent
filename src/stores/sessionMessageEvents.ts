@@ -42,10 +42,10 @@ function normalizedUsage(
   now: number,
 ): TokenUsage | undefined {
   const usage = event.usage;
-  if (!usage) return undefined;
+  if (!usage || usage.durationMs !== undefined) return usage;
   return {
     ...usage,
-    durationMs: usage.durationMs ?? Math.max(0, now - streaming.startedAt),
+    durationMs: Math.max(0, now - streaming.startedAt),
     ttftMs: usage.ttftMs ?? (
       streaming.firstTokenAt !== undefined
         ? Math.max(0, streaming.firstTokenAt - streaming.startedAt)

@@ -1864,6 +1864,12 @@ export function installMockIpc() {
           })();
         }
         case "config_fetch_models":
+          if (p.baseUrl === "https://gpt.example.invalid/v1") {
+            return [
+              { id: "gpt-6.2-sol", reasoning: true },
+              { id: "gpt-6.1-terra", reasoning: true, contextWindow: 350_000 },
+            ];
+          }
           // Deliberately mixed limits: imported models without provider limits must fall back
           // to the 500K / 128K defaults the settings UI promises.
           return [

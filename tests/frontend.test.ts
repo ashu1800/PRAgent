@@ -1444,6 +1444,10 @@ describe("session message event transitions", () => {
     assert.deepEqual(finished.current?.linearEntries, [finished.entry]);
     assert.equal(finished.current?.contextStats.estimatedTokens, 13);
 
+    const serverUsage = { ...event.usage, durationMs: 100 };
+    const withoutFirstToken = finishAssistantMessage(state, current, {}, { ...event, usage: serverUsage }, 200, "timestamp");
+    assert.deepEqual(withoutFirstToken.entry?.kind === "message" && withoutFirstToken.entry.message.usage, serverUsage);
+
     const cached = { input: 882, output: 42, cacheRead: 272_952, cacheWrite: 0, totalTokens: 273_876 };
     const after = finishAssistantMessage(
       state,
@@ -4803,7 +4807,7 @@ describe("modelPricing", () => {
     assert.equal(m.turns, 1);
     assert.equal(m.steps, 1);
     assert.equal(m.assistantCalls, 1);
-    assert.equal(m.recent20StreamTokPerSec, 100); // 200 output / 2.0s generation
+    assert.equal(m.streamTokPerSec, 100); // 200 output / 2.0s generation
     assert.equal(m.latestTtftMs, 500);
     assert.equal(m.latestStreamMs, 2000);
     assert.equal(m.cachePct, 90);
@@ -4875,11 +4879,19 @@ describe("modelPricing", () => {
     };
     const m = summarizeComposerMetrics([request], undefined);
     assert.equal(m.latestStreamMs, 1000);
-    assert.equal(m.recent20StreamTokPerSec, 3099);
+    assert.equal(m.streamTokPerSec, 3099);
     assert.equal(m.totalTokens, 91800);
+
+    const untimed = {
+      ...request,
+      message: { ...request.message, usage: { ...request.message.usage, ttftMs: undefined } },
+    };
+    const withoutFirstToken = summarizeComposerMetrics([untimed], undefined);
+    assert.equal(withoutFirstToken.streamTokPerSec, undefined);
+    assert.equal(withoutFirstToken.latestTurnDurationMs, 31000);
   });
 
-  it("weights the most recent 20 assistant calls by their generation durations", () => {
+  it("weights all assistant calls in the session by their decode durations", () => {
     const entries = Array.from({ length: 25 }, (_, i) => ({
       kind: "message" as const,
       id: `a${i}`,
@@ -4903,9 +4915,19 @@ describe("modelPricing", () => {
         timestamp: i + 1,
       },
     }));
-    const m = summarizeComposerMetrics(entries as any, undefined);
+    const m = summarizeComposerMetrics(entries, undefined);
     assert.equal(m.assistantCalls, 25);
-    assert.equal(m.recent20StreamTokPerSec, 310 / 19.5);
+    assert.equal(m.streamTokPerSec, 325 / 24.5);
+
+    const sample = entries[0];
+    const unreported = { ...sample.message.usage, totalTokens: 0, input: 0, output: 0 };
+    const zeroOutput = { ...sample.message.usage, totalTokens: 10, output: 0 };
+    const extra = [unreported, zeroOutput].map((usage, i) => ({
+      ...sample,
+      id: `extra${i}`,
+      message: { ...sample.message, usage },
+    }));
+    assert.equal(summarizeComposerMetrics([...entries, ...extra], undefined).streamTokPerSec, 325 / 25.5);
   });
 
   it("counts one step per model request rather than per tool result", () => {

@@ -4844,7 +4844,7 @@ async fn collect_stream_events(
                 content_index,
                 delta,
             } => {
-                if first_token_ms.is_none() {
+                if first_token_ms.is_none() && !delta.is_empty() {
                     first_token_ms = Some(stream_started.elapsed().as_millis() as u64);
                 }
                 if !delta.trim().is_empty() {
@@ -4882,7 +4882,7 @@ async fn collect_stream_events(
                 content_index,
                 delta,
             } => {
-                if first_token_ms.is_none() {
+                if first_token_ms.is_none() && !delta.is_empty() {
                     first_token_ms = Some(stream_started.elapsed().as_millis() as u64);
                 }
                 max_idx = max_idx.max(content_index + 1);
@@ -4928,7 +4928,7 @@ async fn collect_stream_events(
                 id,
                 name,
             } => {
-                if first_token_ms.is_none() {
+                if first_token_ms.is_none() && !name.is_empty() {
                     first_token_ms = Some(stream_started.elapsed().as_millis() as u64);
                 }
                 max_idx = max_idx.max(content_index + 1);
@@ -4955,6 +4955,9 @@ async fn collect_stream_events(
                 if let Some(PartialBlock::ToolCall { name, json_buf, .. }) =
                     blocks.get_mut(&content_index)
                 {
+                    if first_token_ms.is_none() && !partial_json.is_empty() {
+                        first_token_ms = Some(stream_started.elapsed().as_millis() as u64);
+                    }
                     json_buf.push_str(&partial_json);
                     // 桌面参数片段可能是相对坐标，不能当作宿主像素预览。
                     if !is_computer_tool_name(name) {
@@ -5854,6 +5857,31 @@ mod tests {
             StreamCollectOutcome::Error { emitted_output, .. } => assert!(!emitted_output),
             other => panic!("expected Error, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn stream_ttft_ignores_empty_deltas() {
+        let outcome = collect(vec![
+            LlmStreamEvent::TextDelta {
+                content_index: 0,
+                delta: String::new(),
+            },
+            LlmStreamEvent::ThinkingDelta {
+                content_index: 1,
+                delta: String::new(),
+            },
+            LlmStreamEvent::Done {
+                stop_reason: StopReason::Stop,
+            },
+        ])
+        .await;
+        assert!(matches!(
+            outcome,
+            StreamCollectOutcome::Success(AgentMessage::Assistant {
+                usage: Some(TokenUsage { ttft_ms: None, .. }),
+                ..
+            })
+        ));
     }
 
     #[tokio::test]
