@@ -1,18 +1,15 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::BufRead;
-use std::path::{Path, PathBuf};
+use std::collections::HashMap;
+use std::path::Path;
 
 use chrono::{DateTime, Local, TimeZone};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::config::models::{load_models_config, ModelCost};
 use crate::config::paths::PiPaths;
-use crate::config::pricing::{calculate_cost_usd, lookup_builtin_model_cost};
+use crate::config::pricing::lookup_builtin_model_cost;
 use crate::error::AppResult;
-use crate::llm::{AgentMessage, AssistantContentPart, ToolResultContentPart, UserContentPart};
-use crate::session::schema::{SessionHeader, SessionLine, SessionPayload};
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageDailyPoint {
     pub date: String,
@@ -27,7 +24,7 @@ pub struct UsageDailyPoint {
     pub turns: u32,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageModelDailyPoint {
     pub date: String,
@@ -38,7 +35,7 @@ pub struct UsageModelDailyPoint {
     pub cost_usd: f64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageModelSummary {
     pub model_key: String,
@@ -53,7 +50,7 @@ pub struct UsageModelSummary {
     pub turns: u32,
 }
 
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageTokenBreakdown {
     pub system_prompt: u64,
@@ -66,7 +63,7 @@ pub struct UsageTokenBreakdown {
     pub model_reply: u64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageStatsReport {
     pub today: String,
@@ -87,35 +84,9 @@ pub struct UsageStatsReport {
     pub breakdown: UsageTokenBreakdown,
 }
 
-#[derive(Default)]
-struct DailyAcc {
-    total_tokens: u64,
-    input_tokens: u64,
-    output_tokens: u64,
-    cache_read_tokens: u64,
-    cost_usd: f64,
-    unpriced_tokens: u64,
-    turns: u32,
-    sessions: HashSet<String>,
-}
-
-#[derive(Default)]
-struct ModelAcc {
-    model_id: String,
-    model_name: String,
-    has_configured_name: bool,
-    total_tokens: u64,
-    input_tokens: u64,
-    output_tokens: u64,
-    cache_read_tokens: u64,
-    cache_write_tokens: u64,
-    cost_usd: f64,
-    turns: u32,
-}
-
 /// 生成用于跨供应商聚合的规范化模型 ID：去除首尾空白、统一小写，
 /// 若模型 ID 前缀与记录自身的供应商 ID 重复（例如 `openai` + `openai/gpt-5`），则剥离该前缀。
-fn normalize_usage_model_id(provider: &str, model: &str) -> String {
+pub(super) fn normalize_usage_model_id(provider: &str, model: &str) -> String {
     let trimmed = model.trim();
     if trimmed.is_empty() {
         return "unknown".to_string();
@@ -134,96 +105,7 @@ fn normalize_usage_model_id(provider: &str, model: &str) -> String {
     lower
 }
 
-fn update_model_meta(acc: &mut ModelAcc, display_id: &str, configured_name: Option<&str>) {
-    if acc.model_id.is_empty() {
-        acc.model_id = display_id.to_string();
-    }
-    if let Some(name) = configured_name.filter(|n| !n.trim().is_empty()) {
-        if !acc.has_configured_name {
-            acc.model_name = name.trim().to_string();
-            acc.has_configured_name = true;
-        }
-    } else if acc.model_name.is_empty() {
-        acc.model_name = acc.model_id.clone();
-    }
-}
-
-fn collect_jsonl_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if p.is_dir() {
-            collect_jsonl_files(&p, out);
-        } else if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("jsonl") {
-            out.push(p);
-        }
-    }
-}
-
-// Fork 的 parentSession 是原文件路径；原文件已删除时，同源 fork 仍应归为一组。
-// 只索引首行，不在内存中缓存整个历史，并按祖先优先归属用量。
-fn usage_sessions_in_lineage_order(files: Vec<PathBuf>) -> Vec<(PathBuf, String, String, bool)> {
-    let mut headers = HashMap::new();
-    for path in files {
-        let Ok(file) = std::fs::File::open(&path) else {
-            continue;
-        };
-        let mut first = String::new();
-        if std::io::BufReader::new(file).read_line(&mut first).is_err() {
-            continue;
-        }
-        let Ok(header) =
-            serde_json::from_str::<SessionHeader>(first.trim_start_matches('\u{FEFF}'))
-        else {
-            continue;
-        };
-        if header.record_type != "session" {
-            continue;
-        }
-        let key = path.canonicalize().unwrap_or_else(|_| path.clone());
-        let is_subagent = header.origin.as_deref() == Some("subagent");
-        let parent = if is_subagent {
-            None
-        } else {
-            header
-                .parent_session
-                .as_deref()
-                .map(PathBuf::from)
-                .filter(|p| p.extension().and_then(|ext| ext.to_str()) == Some("jsonl"))
-                .map(|p| p.canonicalize().unwrap_or(p))
-        };
-        headers.insert(key, (path, header.id, parent, is_subagent));
-    }
-    let mut sessions = Vec::with_capacity(headers.len());
-    for (key, (path, id, _, is_subagent)) in &headers {
-        let mut root = key.clone();
-        let mut depth = 0usize;
-        let mut visited = HashSet::new();
-        while visited.insert(root.clone()) {
-            let Some((_, _, Some(parent), _)) = headers.get(&root) else {
-                break;
-            };
-            root = parent.clone();
-            depth += 1;
-        }
-        sessions.push((
-            depth,
-            path.clone(),
-            id.clone(),
-            root.to_string_lossy().into_owned(),
-            *is_subagent,
-        ));
-    }
-    sessions.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    sessions
-        .into_iter()
-        .map(|(_, path, id, root, is_subagent)| (path, id, root, is_subagent))
-        .collect()
-}
-
-fn parse_local_date(ts_str: &str, epoch_ms: i64) -> String {
+pub(super) fn parse_local_date(ts_str: &str, epoch_ms: i64) -> String {
     if let Ok(dt) = DateTime::parse_from_rfc3339(ts_str.trim()) {
         return dt.with_timezone(&Local).format("%Y-%m-%d").to_string();
     }
@@ -240,36 +122,7 @@ fn parse_local_date(ts_str: &str, epoch_ms: i64) -> String {
     }
 }
 
-fn classify_user_text_weights(text: &str) -> (u64, u64, u64) {
-    // Splits plain user prompt text from injected skill blocks or @file/context tags
-    let total = text.chars().count() as u64;
-    if total == 0 {
-        return (0, 0, 0);
-    }
-    let mut skill_w = 0u64;
-    let mut injected_w = 0u64;
-    let mut rest = text;
-
-    while let Some(start) = rest.find("<skill") {
-        if let Some(end_rel) = rest[start..].find("</skill>") {
-            let block_len = rest[start..start + end_rel + 8].chars().count() as u64;
-            skill_w += block_len;
-            rest = &rest[start + end_rel + 8..];
-        } else {
-            break;
-        }
-    }
-
-    if text.contains("<injected_") || text.contains("<file ") || text.contains("AGENTS.md") {
-        let est_injected = (total / 3).max(120).min(total.saturating_sub(skill_w));
-        injected_w += est_injected;
-    }
-
-    let user_w = total.saturating_sub(skill_w + injected_w);
-    (user_w, injected_w, skill_w)
-}
-
-fn distribute_proportional(total: u64, weights: &[u64]) -> Vec<u64> {
+pub(super) fn distribute_proportional(total: u64, weights: &[u64]) -> Vec<u64> {
     let n = weights.len();
     let mut out = vec![0u64; n];
     if total == 0 || n == 0 {
@@ -315,7 +168,13 @@ pub fn collect_usage_stats() -> AppResult<UsageStatsReport> {
             }
         }
     }
-    collect_usage_stats_from_dir_with_costs(&paths.sessions_dir(), &model_names, &model_costs)
+    let cache_path = super::usage_index::default_cache_path(&paths.agent_dir);
+    super::usage_index::collect_cached(
+        &paths.sessions_dir(),
+        &cache_path,
+        &model_names,
+        &model_costs,
+    )
 }
 
 fn configured_model_cost<'a>(
@@ -329,7 +188,7 @@ fn configured_model_cost<'a>(
     })
 }
 
-fn configured_turn_cost(
+pub(super) fn configured_turn_cost(
     model_costs: &HashMap<String, ModelCost>,
     key: &str,
     model: &str,
@@ -351,497 +210,14 @@ pub fn collect_usage_stats_from_dir_with_costs(
     model_names: &HashMap<String, String>,
     model_costs: &HashMap<String, ModelCost>,
 ) -> AppResult<UsageStatsReport> {
-    let today = Local::now().format("%Y-%m-%d").to_string();
-    let mut files = Vec::new();
-    if sessions_root.exists() {
-        collect_jsonl_files(sessions_root, &mut files);
-    }
-
-    let mut model_display_ids: HashMap<String, String> = HashMap::new();
-    let mut model_names_by_id: HashMap<String, String> = HashMap::new();
-    let mut sorted_name_entries: Vec<(&String, &String)> = model_names.iter().collect();
-    sorted_name_entries.sort_by(|a, b| a.0.cmp(b.0));
-    for (k, v) in sorted_name_entries {
-        let lower_k = k.trim().to_ascii_lowercase();
-        if let Some((prov, mid)) = lower_k.split_once('/') {
-            let norm_id = normalize_usage_model_id(prov, mid);
-            if !v.trim().is_empty() {
-                model_names_by_id
-                    .entry(norm_id.clone())
-                    .or_insert_with(|| v.trim().to_string());
-            }
-            model_display_ids.entry(norm_id.clone()).or_insert(norm_id);
-        } else if !lower_k.is_empty() {
-            if !v.trim().is_empty() {
-                model_names_by_id
-                    .entry(lower_k.clone())
-                    .or_insert_with(|| v.trim().to_string());
-            }
-            model_display_ids
-                .entry(lower_k.clone())
-                .or_insert_with(|| k.trim().to_string());
-        }
-    }
-
-    let mut daily_map: BTreeMap<String, DailyAcc> = BTreeMap::new();
-    let mut model_daily_map: BTreeMap<(String, String), ModelAcc> = BTreeMap::new();
-    let mut model_map: HashMap<String, ModelAcc> = HashMap::new();
-    let mut counted_sessions: HashSet<String> = HashSet::new();
-    // 先处理祖先，再处理 fork：继承的请求归于原会话，且只在同一派生谱系内去重。
-    let mut counted_usage_entries: HashSet<(String, String, String)> = HashSet::new();
-    let mut breakdown = UsageTokenBreakdown::default();
-    let mut total_tokens = 0u64;
-    let mut total_input_tokens = 0u64;
-    let mut total_output_tokens = 0u64;
-    let mut total_cache_read_tokens = 0u64;
-    let mut total_cache_write_tokens = 0u64;
-    let mut total_cost_usd = 0.0f64;
-    let mut total_unpriced_tokens = 0u64;
-    let mut unpriced_models: HashSet<String> = HashSet::new();
-    let mut total_turns = 0u32;
-
-    let sessions = usage_sessions_in_lineage_order(files);
-    for (path, session_id, lineage, is_subagent) in sessions {
-        let Ok(content) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        let mut lines = content.lines();
-        lines.next(); // 首行已在索引阶段验证为 session header。
-
-        let parsed_entries: Vec<SessionLine> = lines
-            .filter(|line| !line.trim().is_empty())
-            .filter_map(|line| SessionLine::from_jsonl(line).ok())
-            .collect();
-        // Fork 子代理会复制父会话前 inherited_entry_count 条条目且拥有独立 lineage；
-        // 跳过这段继承前缀，避免将父会话的 token 和花费重复计费。
-        let skip_inherited = if is_subagent {
-            parsed_entries
-                .iter()
-                .find_map(|entry| match entry.payload {
-                    SessionPayload::SubagentDescriptor {
-                        inherited_entry_count,
-                        ..
-                    } => Some(inherited_entry_count),
-                    _ => None,
-                })
-                .unwrap_or(0)
-        } else {
-            0
-        };
-
-        // Track cumulative context byte weights within this session
-        let mut ctx_user_w = 0u64;
-        let mut ctx_injected_w = 0u64;
-        let mut ctx_skill_w = 0u64;
-        let mut ctx_tool_w = 0u64;
-
-        for parsed in parsed_entries.into_iter().skip(skip_inherited) {
-            match parsed.payload {
-                SessionPayload::Compaction { summary, .. } => {
-                    ctx_user_w = 0;
-                    ctx_skill_w = 0;
-                    ctx_tool_w = 0;
-                    ctx_injected_w = summary.chars().count() as u64;
-                }
-                SessionPayload::BranchSummary { summary, .. } => {
-                    ctx_injected_w += summary.chars().count() as u64;
-                }
-                SessionPayload::AuxiliaryUsage(crate::session::schema::AuxiliaryUsage {
-                    provider,
-                    model,
-                    usage: u,
-                    request_count,
-                    ..
-                }) => {
-                    if !counted_usage_entries.insert((
-                        lineage.clone(),
-                        parsed.id.clone(),
-                        parsed.timestamp.clone(),
-                    )) {
-                        continue;
-                    }
-                    let turn_total = u.effective_total();
-                    if turn_total == 0 {
-                        continue;
-                    }
-                    let date = parse_local_date(&parsed.timestamp, 0);
-                    let prompt_in = u
-                        .input
-                        .saturating_add(u.cache_read)
-                        .saturating_add(u.cache_write);
-                    let out_tokens = turn_total.saturating_sub(prompt_in).max(u.output);
-                    let prompt_tokens = turn_total.saturating_sub(out_tokens);
-                    // 按模型 ID 聚合用量，但费用仍优先按原始 provider/model 查询单价以保证花费精确。
-                    let model_key = normalize_usage_model_id(&provider, &model);
-                    let display_id = model_display_ids
-                        .get(&model_key)
-                        .cloned()
-                        .unwrap_or_else(|| model_key.clone());
-                    let lookup_key = format!(
-                        "{}/{}",
-                        provider.trim().to_ascii_lowercase(),
-                        model.trim().to_ascii_lowercase()
-                    );
-                    let configured_name = model_names
-                        .get(&lookup_key)
-                        .or_else(|| model_names_by_id.get(&model_key))
-                        .map(|s| s.as_str());
-                    let turn_cost = configured_turn_cost(model_costs, &lookup_key, &model);
-                    // An explicitly configured zero price is a known free model, not unknown.
-                    let turn_priced = turn_cost.is_some();
-                    let turn_cost_usd = turn_cost
-                        .map(|cost| {
-                            calculate_cost_usd(
-                                u.input,
-                                u.output,
-                                u.cache_read,
-                                u.cache_write,
-                                &cost,
-                            )
-                        })
-                        .unwrap_or(0.0);
-                    let request_count = request_count.max(1);
-
-                    total_tokens = total_tokens.saturating_add(turn_total);
-                    total_input_tokens = total_input_tokens.saturating_add(prompt_tokens);
-                    total_output_tokens = total_output_tokens.saturating_add(out_tokens);
-                    total_cache_read_tokens = total_cache_read_tokens.saturating_add(u.cache_read);
-                    total_cache_write_tokens =
-                        total_cache_write_tokens.saturating_add(u.cache_write);
-                    total_cost_usd += turn_cost_usd;
-                    if !turn_priced {
-                        total_unpriced_tokens = total_unpriced_tokens.saturating_add(turn_total);
-                        unpriced_models.insert(model_key.clone());
-                    }
-                    total_turns = total_turns.saturating_add(request_count);
-                    counted_sessions.insert(session_id.clone());
-                    breakdown.injected_content =
-                        breakdown.injected_content.saturating_add(prompt_tokens);
-                    breakdown.model_reply = breakdown.model_reply.saturating_add(out_tokens);
-
-                    let d_acc = daily_map.entry(date.clone()).or_default();
-                    d_acc.total_tokens = d_acc.total_tokens.saturating_add(turn_total);
-                    d_acc.input_tokens = d_acc.input_tokens.saturating_add(prompt_tokens);
-                    d_acc.output_tokens = d_acc.output_tokens.saturating_add(out_tokens);
-                    d_acc.cache_read_tokens = d_acc.cache_read_tokens.saturating_add(u.cache_read);
-                    d_acc.cost_usd += turn_cost_usd;
-                    if !turn_priced {
-                        d_acc.unpriced_tokens = d_acc.unpriced_tokens.saturating_add(turn_total);
-                    }
-                    d_acc.turns = d_acc.turns.saturating_add(request_count);
-                    d_acc.sessions.insert(session_id.clone());
-
-                    let md_acc = model_daily_map
-                        .entry((date.clone(), model_key.clone()))
-                        .or_default();
-                    update_model_meta(md_acc, &display_id, configured_name);
-                    md_acc.total_tokens = md_acc.total_tokens.saturating_add(turn_total);
-                    md_acc.cost_usd += turn_cost_usd;
-
-                    let m_acc = model_map.entry(model_key).or_default();
-                    update_model_meta(m_acc, &display_id, configured_name);
-                    m_acc.total_tokens = m_acc.total_tokens.saturating_add(turn_total);
-                    m_acc.input_tokens = m_acc.input_tokens.saturating_add(prompt_tokens);
-                    m_acc.output_tokens = m_acc.output_tokens.saturating_add(out_tokens);
-                    m_acc.cache_read_tokens = m_acc.cache_read_tokens.saturating_add(u.cache_read);
-                    m_acc.cache_write_tokens =
-                        m_acc.cache_write_tokens.saturating_add(u.cache_write);
-                    m_acc.cost_usd += turn_cost_usd;
-                    m_acc.turns = m_acc.turns.saturating_add(request_count);
-                }
-                SessionPayload::BashExecution {
-                    command,
-                    output,
-                    exclude_from_context,
-                    ..
-                } => {
-                    if !exclude_from_context {
-                        ctx_tool_w += (command.chars().count() + output.chars().count()) as u64;
-                    }
-                }
-                SessionPayload::Message { message }
-                | SessionPayload::SubagentMessage { message, .. } => {
-                    match message {
-                        AgentMessage::User { content, .. } => {
-                            for part in content {
-                                match part {
-                                    UserContentPart::Text { text } => {
-                                        let (u, inj, sk) = classify_user_text_weights(&text);
-                                        ctx_user_w += u;
-                                        ctx_injected_w += inj;
-                                        ctx_skill_w += sk;
-                                    }
-                                    UserContentPart::Image { .. } => {
-                                        ctx_user_w += 1024;
-                                    }
-                                }
-                            }
-                        }
-                        AgentMessage::ToolResult {
-                            tool_name, content, ..
-                        } => {
-                            let mut chars = 0u64;
-                            let mut looks_like_skill = false;
-                            for part in content {
-                                if let ToolResultContentPart::Text { text } = part {
-                                    let len = text.chars().count() as u64;
-                                    chars += len;
-                                    if tool_name == "read" && text.contains("SKILL.md") {
-                                        looks_like_skill = true;
-                                    }
-                                }
-                            }
-                            if looks_like_skill {
-                                ctx_skill_w += chars;
-                            } else {
-                                ctx_tool_w += chars;
-                            }
-                        }
-                        AgentMessage::Assistant {
-                            content,
-                            provider,
-                            model,
-                            usage: Some(u),
-                            timestamp,
-                            ..
-                        } => {
-                            if !counted_usage_entries.insert((
-                                lineage.clone(),
-                                parsed.id.clone(),
-                                parsed.timestamp.clone(),
-                            )) {
-                                continue;
-                            }
-                            let turn_total = u.effective_total();
-                            if turn_total == 0 {
-                                continue;
-                            }
-
-                            let date = parse_local_date(&parsed.timestamp, timestamp);
-                            let prompt_in = u
-                                .input
-                                .saturating_add(u.cache_read)
-                                .saturating_add(u.cache_write);
-                            let out_tokens = turn_total.saturating_sub(prompt_in).max(u.output);
-                            let prompt_tokens = turn_total.saturating_sub(out_tokens);
-
-                            let mut thinking_w = 0u64;
-                            let mut tool_call_w = 0u64;
-                            let mut reply_w = 0u64;
-                            for part in &content {
-                                match part {
-                                    AssistantContentPart::Thinking { thinking, .. } => {
-                                        thinking_w += thinking.chars().count() as u64;
-                                    }
-                                    AssistantContentPart::ToolCall {
-                                        name, arguments, ..
-                                    } => {
-                                        tool_call_w += (name.chars().count()
-                                            + arguments.to_string().chars().count())
-                                            as u64;
-                                    }
-                                    AssistantContentPart::Text { text } => {
-                                        reply_w += text.chars().count() as u64;
-                                    }
-                                }
-                            }
-
-                            // Distribute prompt tokens across system prompt, tool defs, skills, injected, user, and tool I/O
-                            let in_parts = distribute_proportional(
-                                prompt_tokens,
-                                &[
-                                    3200,           // System prompt base weight
-                                    11000,          // Tool definitions JSON weight
-                                    ctx_user_w,     // User messages
-                                    ctx_injected_w, // Injected content (AGENTS.md / compaction / subagent)
-                                    ctx_skill_w,    // Skill injections
-                                    ctx_tool_w,     // Historical tool results & calls
-                                ],
-                            );
-                            breakdown.system_prompt =
-                                breakdown.system_prompt.saturating_add(in_parts[0]);
-                            breakdown.tool_definitions =
-                                breakdown.tool_definitions.saturating_add(in_parts[1]);
-                            breakdown.user_messages =
-                                breakdown.user_messages.saturating_add(in_parts[2]);
-                            breakdown.injected_content =
-                                breakdown.injected_content.saturating_add(in_parts[3]);
-                            breakdown.skill_injections =
-                                breakdown.skill_injections.saturating_add(in_parts[4]);
-                            breakdown.tool_calls = breakdown.tool_calls.saturating_add(in_parts[5]);
-
-                            // Distribute output tokens across thinking, tool calls, and assistant reply
-                            let out_parts = distribute_proportional(
-                                out_tokens,
-                                &[thinking_w, tool_call_w, reply_w.max(1)],
-                            );
-                            breakdown.model_thinking =
-                                breakdown.model_thinking.saturating_add(out_parts[0]);
-                            breakdown.tool_calls =
-                                breakdown.tool_calls.saturating_add(out_parts[1]);
-                            breakdown.model_reply =
-                                breakdown.model_reply.saturating_add(out_parts[2]);
-
-                            // Add assistant's generated tool calls/reply to subsequent turn history weight
-                            ctx_tool_w += tool_call_w;
-
-                            // 按模型 ID 聚合用量，但费用仍优先按原始 provider/model 查询单价以保证花费精确。
-                            let model_key = normalize_usage_model_id(&provider, &model);
-                            let display_id = model_display_ids
-                                .get(&model_key)
-                                .cloned()
-                                .unwrap_or_else(|| model_key.clone());
-                            let lookup_key = format!(
-                                "{}/{}",
-                                provider.trim().to_ascii_lowercase(),
-                                model.trim().to_ascii_lowercase()
-                            );
-                            let configured_name = model_names
-                                .get(&lookup_key)
-                                .or_else(|| model_names_by_id.get(&model_key))
-                                .map(|s| s.as_str());
-                            let turn_cost = configured_turn_cost(model_costs, &lookup_key, &model);
-                            let turn_priced = turn_cost.is_some();
-                            let turn_cost_usd = turn_cost
-                                .map(|cost| {
-                                    calculate_cost_usd(
-                                        u.input,
-                                        u.output,
-                                        u.cache_read,
-                                        u.cache_write,
-                                        &cost,
-                                    )
-                                })
-                                .unwrap_or(0.0);
-
-                            total_tokens = total_tokens.saturating_add(turn_total);
-                            total_input_tokens = total_input_tokens.saturating_add(prompt_tokens);
-                            total_output_tokens = total_output_tokens.saturating_add(out_tokens);
-                            total_cache_read_tokens =
-                                total_cache_read_tokens.saturating_add(u.cache_read);
-                            total_cache_write_tokens =
-                                total_cache_write_tokens.saturating_add(u.cache_write);
-                            total_cost_usd += turn_cost_usd;
-                            if !turn_priced {
-                                total_unpriced_tokens =
-                                    total_unpriced_tokens.saturating_add(turn_total);
-                                unpriced_models.insert(model_key.clone());
-                            }
-                            total_turns = total_turns.saturating_add(1);
-                            counted_sessions.insert(session_id.clone());
-
-                            let d_acc = daily_map.entry(date.clone()).or_default();
-                            d_acc.total_tokens = d_acc.total_tokens.saturating_add(turn_total);
-                            d_acc.input_tokens = d_acc.input_tokens.saturating_add(prompt_tokens);
-                            d_acc.output_tokens = d_acc.output_tokens.saturating_add(out_tokens);
-                            d_acc.cache_read_tokens =
-                                d_acc.cache_read_tokens.saturating_add(u.cache_read);
-                            d_acc.cost_usd += turn_cost_usd;
-                            if !turn_priced {
-                                d_acc.unpriced_tokens =
-                                    d_acc.unpriced_tokens.saturating_add(turn_total);
-                            }
-                            d_acc.turns = d_acc.turns.saturating_add(1);
-                            d_acc.sessions.insert(session_id.clone());
-
-                            let md_acc = model_daily_map
-                                .entry((date.clone(), model_key.clone()))
-                                .or_default();
-                            update_model_meta(md_acc, &display_id, configured_name);
-                            md_acc.total_tokens = md_acc.total_tokens.saturating_add(turn_total);
-                            md_acc.cost_usd += turn_cost_usd;
-
-                            let m_acc = model_map.entry(model_key.clone()).or_default();
-                            update_model_meta(m_acc, &display_id, configured_name);
-                            m_acc.total_tokens = m_acc.total_tokens.saturating_add(turn_total);
-                            m_acc.input_tokens = m_acc.input_tokens.saturating_add(prompt_tokens);
-                            m_acc.output_tokens = m_acc.output_tokens.saturating_add(out_tokens);
-                            m_acc.cache_read_tokens =
-                                m_acc.cache_read_tokens.saturating_add(u.cache_read);
-                            m_acc.cache_write_tokens =
-                                m_acc.cache_write_tokens.saturating_add(u.cache_write);
-                            m_acc.cost_usd += turn_cost_usd;
-                            m_acc.turns = m_acc.turns.saturating_add(1);
-                        }
-                        AgentMessage::Assistant { usage: None, .. } => {}
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    let daily: Vec<UsageDailyPoint> = daily_map
-        .into_iter()
-        .map(|(date, acc)| UsageDailyPoint {
-            date,
-            total_tokens: acc.total_tokens,
-            input_tokens: acc.input_tokens,
-            output_tokens: acc.output_tokens,
-            cache_read_tokens: acc.cache_read_tokens,
-            cost_usd: acc.cost_usd,
-            unpriced_tokens: acc.unpriced_tokens,
-            sessions: acc.sessions.len() as u32,
-            turns: acc.turns,
-        })
-        .collect();
-
-    let model_daily: Vec<UsageModelDailyPoint> = model_daily_map
-        .into_iter()
-        .map(|((date, model_key), acc)| UsageModelDailyPoint {
-            date,
-            model_key,
-            model_id: acc.model_id,
-            model_name: acc.model_name,
-            total_tokens: acc.total_tokens,
-            cost_usd: acc.cost_usd,
-        })
-        .collect();
-
-    let mut models: Vec<UsageModelSummary> = model_map
-        .into_iter()
-        .map(|(model_key, acc)| UsageModelSummary {
-            model_key,
-            model_id: acc.model_id,
-            model_name: acc.model_name,
-            total_tokens: acc.total_tokens,
-            input_tokens: acc.input_tokens,
-            output_tokens: acc.output_tokens,
-            cache_read_tokens: acc.cache_read_tokens,
-            cache_write_tokens: acc.cache_write_tokens,
-            cost_usd: acc.cost_usd,
-            turns: acc.turns,
-        })
-        .collect();
-    models.sort_by_key(|a| std::cmp::Reverse(a.total_tokens));
-
-    let active_days = daily.len() as u32;
-    let mut unpriced_models: Vec<String> = unpriced_models.into_iter().collect();
-    unpriced_models.sort();
-
-    Ok(UsageStatsReport {
-        today,
-        total_tokens,
-        total_input_tokens,
-        total_output_tokens,
-        total_cache_read_tokens,
-        total_cache_write_tokens,
-        total_cost_usd,
-        unpriced_tokens: total_unpriced_tokens,
-        unpriced_models,
-        total_sessions: counted_sessions.len() as u32,
-        total_turns,
-        active_days,
-        daily,
-        model_daily,
-        models,
-        breakdown,
-    })
+    super::usage_index::collect_fresh(sessions_root, model_names, model_costs)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::llm::{AgentMessage, AssistantContentPart, TokenUsage};
+    use crate::session::schema::SessionPayload;
 
     #[test]
     fn deduplicates_forked_usage_entries_and_counts_auxiliary_requests() {
@@ -1177,7 +553,6 @@ mod tests {
     #[test]
     fn forked_subagent_skips_inherited_parent_usage_entries() {
         use crate::config::models::ApiProtocol;
-        use crate::llm::TokenUsage;
         let dir = std::env::temp_dir().join(format!("pragent-usage-fork-{}", uuid::Uuid::new_v4()));
         let cwd = dir.join("ws");
         std::fs::create_dir_all(&cwd).unwrap();
