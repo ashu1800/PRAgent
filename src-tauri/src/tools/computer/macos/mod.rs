@@ -723,7 +723,13 @@ fn inspect_ax(target: &MacTarget, dims: [u32; 2]) -> Result<Value, String> {
                 if win.is_null() {
                     continue;
                 }
-                walk_ax(win, 0, [bx, by, sx, sy], &mut controls, &mut truncated);
+                walk_ax(
+                    win,
+                    0,
+                    [bx as f64, by as f64, sx, sy],
+                    &mut controls,
+                    &mut truncated,
+                );
             }
         }
     }
