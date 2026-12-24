@@ -19,3 +19,6 @@ playwright-report/
 
 # 个人启动配置
 /.claude/launch.json
+
+# Visual Studio 本地缓存
+.vs/
