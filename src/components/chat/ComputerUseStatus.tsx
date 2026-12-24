@@ -12,7 +12,7 @@ import {
   computerUseReasonKey,
   computerUseRouteLabel,
   isComputerCommand,
-  isWindowsDesktop,
+  isDesktopComputerUseSupported,
   type ComputerRunInfo,
   type ComputerToolTranslate,
   type ObservingComputerTask,
@@ -222,7 +222,7 @@ export function ComputerUseStatus({ planMode, run, otherObserving = [] }: Comput
       </div>
     );
   } else if (draftKind) {
-    const issue = computerUseIssue({ windows: isWindowsDesktop(), planMode });
+    const issue = computerUseIssue({ windows: isDesktopComputerUseSupported(), planMode });
     if (issue) {
       const IssueIcon = ISSUE_ICON[issue] ?? ShieldAlert;
       strips.push(

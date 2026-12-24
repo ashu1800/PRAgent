@@ -1,8 +1,9 @@
-import React from "react";
+import React, { useRef } from "react";
 import { Check, RotateCcw } from "lucide-react";
 import { ThemePreview } from "@/components/layout/ThemePicker";
 import { ToggleSwitch } from "@/components/ui/FormControls";
 import { MAX_CHAT_CONTENT_WIDTH, MIN_CHAT_CONTENT_WIDTH, PALETTE_PRESETS } from "@/lib/experiencePrefs";
+import { getTransitionOrigin } from "@/lib/viewTransition";
 import { useI18n } from "@/lib/i18n";
 import { useAppStore } from "@/stores/useAppStore";
 
@@ -11,9 +12,26 @@ export const PalettePresetGrid: React.FC = () => {
   const current = useAppStore((s) => s.experience.palettePreset);
   const theme = useAppStore((s) => s.resolvedTheme);
   const setExperiencePrefs = useAppStore((s) => s.setExperiencePrefs);
+  const gridRef = useRef<HTMLDivElement>(null);
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const cards = gridRef.current?.querySelectorAll<HTMLButtonElement>(".pragent-settings-preset");
+    if (!cards) return;
+    for (const card of cards) {
+      const rect = card.getBoundingClientRect();
+      card.style.setProperty("--glow-x", `${e.clientX - rect.left}px`);
+      card.style.setProperty("--glow-y", `${e.clientY - rect.top}px`);
+    }
+  };
 
   return (
-    <div className="pragent-settings-presets grid grid-cols-3 gap-[12px]" role="group" aria-label={t("settings.experience.palette")}>
+    <div
+      ref={gridRef}
+      onPointerMove={handlePointerMove}
+      className="pragent-settings-presets grid grid-cols-3 gap-[12px]"
+      role="group"
+      aria-label={t("settings.experience.palette")}
+    >
       {PALETTE_PRESETS.map((preset) => {
         const active = current === preset;
         return (
@@ -21,7 +39,9 @@ export const PalettePresetGrid: React.FC = () => {
             key={preset}
             type="button"
             aria-pressed={active}
-            onClick={() => setExperiencePrefs({ palettePreset: preset })}
+            onClick={(e) =>
+              setExperiencePrefs({ palettePreset: preset }, getTransitionOrigin(e.currentTarget))
+            }
             className="pragent-settings-preset"
           >
             <ThemePreview preset={preset} theme={theme} />

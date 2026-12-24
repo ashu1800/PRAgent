@@ -433,6 +433,198 @@ pub(super) fn capture_window(
     session.capture(target, cancel)
 }
 
+/// 弹性抓窗：优先走 Windows.Graphics.Capture；失败（如 Win10 `0x80004002`、
+/// 远程会话、无 frame 超时或非合成窗口）时仅回退到 `PrintWindow(PW_RENDERFULLCONTENT)`。
+/// 不回退到屏幕区域 BitBlt，避免把其他窗口/桌面内容发送给模型。
+pub(super) fn capture_window_resilient(
+    target: &Target,
+    cancel: &CancellationToken,
+) -> Result<(Captured, &'static str), String> {
+    match capture_window(target, cancel) {
+        Ok(captured) => Ok((captured, "wgc")),
+        Err(wgc_err) if !cancel.is_cancelled() => {
+            if let Ok(captured) = capture_window_printwindow(target) {
+                return Ok((captured, "print-window"));
+            }
+            Err(wgc_err)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn capture_window_printwindow(target: &Target) -> Result<Captured, String> {
+    use windows::Win32::Graphics::Gdi::{
+        CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
+        ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+    };
+    use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
+
+    let state = window::validate_target(target)?;
+    let [_, _, w, h] = state.bounds;
+    if w <= 0 || h <= 0 {
+        return Err("capture: target window has no visible area".into());
+    }
+    let hwnd = window::hwnd(target.hwnd);
+    unsafe {
+        let screen_dc = GetDC(None);
+        if screen_dc.0.is_null() {
+            return Err("capture: GetDC failed".into());
+        }
+        let mem_dc = CreateCompatibleDC(Some(screen_dc));
+        let bmp = CreateCompatibleBitmap(screen_dc, w, h);
+        let _ = ReleaseDC(None, screen_dc);
+        if mem_dc.0.is_null() || bmp.0.is_null() {
+            if !bmp.0.is_null() {
+                let _ = DeleteObject(bmp.into());
+            }
+            if !mem_dc.0.is_null() {
+                let _ = DeleteDC(mem_dc);
+            }
+            return Err("capture: compatible bitmap creation failed".into());
+        }
+        let prev = SelectObject(mem_dc, bmp.into());
+        // PW_RENDERFULLCONTENT (0x2) 支持 DWM/Chromium/DirectComposition 窗口。
+        let ok = PrintWindow(hwnd, mem_dc, PRINT_WINDOW_FLAGS(2)).as_bool()
+            || PrintWindow(hwnd, mem_dc, PRINT_WINDOW_FLAGS(0)).as_bool();
+        let mut bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h, // top-down
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut data = vec![0u8; (w as usize) * (h as usize) * 4];
+        let lines = if ok {
+            GetDIBits(
+                mem_dc,
+                bmp,
+                0,
+                h as u32,
+                Some(data.as_mut_ptr().cast()),
+                &mut bmi,
+                DIB_RGB_COLORS,
+            )
+        } else {
+            0
+        };
+        let _ = SelectObject(mem_dc, prev);
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteDC(mem_dc);
+        if lines <= 0 {
+            return Err("capture: PrintWindow returned no pixels".into());
+        }
+        // PrintWindow 在某些黑屏窗口上返回全 0，检查采样像素避免误判成功。
+        if data
+            .as_chunks::<64>()
+            .0
+            .iter()
+            .all(|chunk| chunk.iter().take(3).all(|&b| b == 0))
+        {
+            return Err("capture: PrintWindow returned a blank frame".into());
+        }
+        let fitted = fit_owned(Bgra {
+            width: w as u32,
+            height: h as u32,
+            data,
+        });
+        let tiles = PixelTiles::new(&fitted);
+        let jpeg = Jpeg::new()?.encode(&fitted)?;
+        Ok(Captured {
+            width: fitted.width,
+            height: fitted.height,
+            jpeg,
+            frame_settled: true,
+            tiles,
+        })
+    }
+}
+
+/// 捕获指定虚拟桌面区域（如全屏或目标显示器），供前台模式与弹出菜单/系统托盘操作使用。
+pub(super) fn capture_screen_region(bounds: [i32; 4]) -> Result<Captured, String> {
+    use windows::Win32::Graphics::Gdi::{
+        BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
+        GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+        SRCCOPY,
+    };
+
+    let [x, y, w, h] = bounds;
+    if w <= 0 || h <= 0 {
+        return Err("capture: screen region has no area".into());
+    }
+    unsafe {
+        let screen_dc = GetDC(None);
+        if screen_dc.0.is_null() {
+            return Err("capture: GetDC(NULL) failed".into());
+        }
+        let mem_dc = CreateCompatibleDC(Some(screen_dc));
+        let bmp = CreateCompatibleBitmap(screen_dc, w, h);
+        if mem_dc.0.is_null() || bmp.0.is_null() {
+            let _ = ReleaseDC(None, screen_dc);
+            if !bmp.0.is_null() {
+                let _ = DeleteObject(bmp.into());
+            }
+            if !mem_dc.0.is_null() {
+                let _ = DeleteDC(mem_dc);
+            }
+            return Err("capture: screen bitmap creation failed".into());
+        }
+        let prev = SelectObject(mem_dc, bmp.into());
+        let blt_ok = BitBlt(mem_dc, 0, 0, w, h, Some(screen_dc), x, y, SRCCOPY).is_ok();
+        let mut bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut data = vec![0u8; (w as usize) * (h as usize) * 4];
+        let lines = if blt_ok {
+            GetDIBits(
+                mem_dc,
+                bmp,
+                0,
+                h as u32,
+                Some(data.as_mut_ptr().cast()),
+                &mut bmi,
+                DIB_RGB_COLORS,
+            )
+        } else {
+            0
+        };
+        let _ = SelectObject(mem_dc, prev);
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteDC(mem_dc);
+        let _ = ReleaseDC(None, screen_dc);
+        if lines <= 0 {
+            return Err("capture: BitBlt screen capture failed".into());
+        }
+        let fitted = fit_owned(Bgra {
+            width: w as u32,
+            height: h as u32,
+            data,
+        });
+        let tiles = PixelTiles::new(&fitted);
+        let jpeg = Jpeg::new()?.encode(&fitted)?;
+        Ok(Captured {
+            width: fitted.width,
+            height: fitted.height,
+            jpeg,
+            frame_settled: true,
+            tiles,
+        })
+    }
+}
+
 /// 已获授权的坐标输入在提交前仅核对这一窗的落点，不编码、发布或顶替现有的采样会话。
 pub(super) fn check_landing(
     target: Target,

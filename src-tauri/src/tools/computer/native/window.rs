@@ -26,10 +26,13 @@ use windows::Win32::UI::HiDpi::{
     SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    ChildWindowFromPointEx, EnumChildWindows, EnumWindows, GetClassNameW, GetClientRect,
-    GetGUIThreadInfo, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
-    IsChild, IsIconic, IsWindow, IsWindowVisible, CWP_SKIPDISABLED, CWP_SKIPINVISIBLE,
-    CWP_SKIPTRANSPARENT, GUITHREADINFO, GWL_EXSTYLE, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    AllowSetForegroundWindow, BringWindowToTop, ChildWindowFromPointEx, EnumChildWindows,
+    EnumWindows, GetClassNameW, GetClientRect, GetForegroundWindow, GetGUIThreadInfo,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsChild, IsIconic,
+    IsWindow, IsWindowVisible, PostMessageW, SetForegroundWindow, SetWindowPos, ShowWindow,
+    ASFW_ANY, CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, GUITHREADINFO, GWL_EXSTYLE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, WM_CLOSE,
+    WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 
 pub(super) struct WindowState {
@@ -140,16 +143,16 @@ const SHELL_CLASSES: [&str; 5] = [
 ];
 
 #[derive(Debug, Clone, Default)]
-struct RawWindow {
-    hwnd: isize,
-    pid: u32,
-    visible: bool,
-    cloaked: bool,
-    iconic: bool,
-    tool: bool,
-    bounds: [i32; 4],
-    class: String,
-    title: String,
+pub(super) struct RawWindow {
+    pub(super) hwnd: isize,
+    pub(super) pid: u32,
+    pub(super) visible: bool,
+    pub(super) cloaked: bool,
+    pub(super) iconic: bool,
+    pub(super) tool: bool,
+    pub(super) bounds: [i32; 4],
+    pub(super) class: String,
+    pub(super) title: String,
     hosted: Vec<(String, u32, isize)>,
     frame_host: bool,
 }
@@ -336,7 +339,12 @@ fn raw_windows() -> Vec<RawWindow> {
 /// Windows Terminal and orphaned Store frames are excluded as in Freefall:
 /// those windows can host or draw other programs' content.
 pub(super) fn enumerate() -> Result<Vec<Target>, String> {
-    targets(raw_windows())
+    targets(raw_windows(), false)
+}
+
+/// 包含最小化状态的应用窗口枚举（供 `cua_repl` 与启动/激活应用流程使用）。
+pub(super) fn enumerate_all(include_minimized: bool) -> Result<Vec<Target>, String> {
+    targets(raw_windows(), include_minimized)
 }
 
 #[cfg(test)]
@@ -346,18 +354,23 @@ pub(super) fn fixture_target(handle: isize) -> Result<Vec<Target>, String> {
     if pid_of(handle) != std::process::id() {
         return Err("fixture window does not belong to this process".into());
     }
-    targets(vec![raw_window(handle)])
+    targets(vec![raw_window(handle)], false)
 }
 
-fn targets(raws: Vec<RawWindow>) -> Result<Vec<Target>, String> {
+fn targets(raws: Vec<RawWindow>, include_minimized: bool) -> Result<Vec<Target>, String> {
     if raws.is_empty() {
         return Err("desktop: could not enumerate windows".into());
     }
+    // SAFETY: plain read-only query.
+    let fg = unsafe { GetForegroundWindow() }.0 as isize;
     let mut out = Vec::new();
     for w in raws {
         let width = w.bounds[2] - w.bounds[0];
         let height = w.bounds[3] - w.bounds[1];
-        if !w.visible || w.cloaked || w.iconic || width < 32 || height < 32 {
+        if !w.visible || w.cloaked {
+            continue;
+        }
+        if !include_minimized && (w.iconic || width < 32 || height < 32) {
             continue;
         }
         if SHELL_CLASSES.contains(&w.class.as_str()) || (w.tool && w.title.trim().is_empty()) {
@@ -372,7 +385,7 @@ fn targets(raws: Vec<RawWindow>) -> Result<Vec<Target>, String> {
         };
         let process = path.rsplit(['\\', '/']).next().unwrap_or(&path).to_string();
         if process.eq_ignore_ascii_case(FRAME_HOST_IMAGE)
-            || process.eq_ignore_ascii_case(TERMINAL_IMAGE)
+            || (!include_minimized && process.eq_ignore_ascii_case(TERMINAL_IMAGE))
         {
             continue;
         }
@@ -385,14 +398,16 @@ fn targets(raws: Vec<RawWindow>) -> Result<Vec<Target>, String> {
             class: w.class,
             title: w.title,
             process,
-            bounds: [w.bounds[0], w.bounds[1], width, height],
+            bounds: [w.bounds[0], w.bounds[1], width.max(0), height.max(0)],
+            minimized: w.iconic,
+            foreground: w.hwnd == fg,
         });
     }
     Ok(out)
 }
 
-/// Re-check that a token's window is still the same visible app instance.
-pub(super) fn validate_target(target: &Target) -> Result<WindowState, String> {
+/// 校验窗口身份（允许最小化状态，供激活/还原调用）。
+pub(super) fn validate_identity(target: &Target) -> Result<RawWindow, String> {
     let h = hwnd(target.hwnd);
     // SAFETY: plain query on a handle; an invalid HWND answers false.
     if !unsafe { IsWindow(Some(h)) }.as_bool() {
@@ -409,6 +424,120 @@ pub(super) fn validate_target(target: &Target) -> Result<WindowState, String> {
     if webview_identity(h, pid) != target.webview {
         return Err("WebView2 content changed; call computer_windows again".into());
     }
+    Ok(w)
+}
+
+/// 恢复最小化窗口并可靠置前（使用 `AttachThreadInput` 辅助突破 Windows 前台锁定）。
+pub(super) fn activate_window(target: &Target) -> Result<WindowState, String> {
+    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    let w = validate_identity(target)?;
+    let h = hwnd(target.hwnd);
+    unsafe {
+        if w.iconic {
+            let _ = ShowWindow(h, SW_RESTORE);
+            std::thread::sleep(std::time::Duration::from_millis(80));
+        } else if !w.visible {
+            let _ = ShowWindow(h, SW_SHOW);
+        }
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+        let fg = GetForegroundWindow();
+        if fg != h {
+            let cur_tid = GetCurrentThreadId();
+            let fg_tid = GetWindowThreadProcessId(fg, None);
+            let target_tid = GetWindowThreadProcessId(h, None);
+            let attached_fg = fg_tid != 0
+                && fg_tid != cur_tid
+                && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+            let attached_target = target_tid != 0
+                && target_tid != cur_tid
+                && target_tid != fg_tid
+                && AttachThreadInput(cur_tid, target_tid, true).as_bool();
+            let _ = BringWindowToTop(h);
+            let _ = SetForegroundWindow(h);
+            if attached_target {
+                let _ = AttachThreadInput(cur_tid, target_tid, false);
+            }
+            if attached_fg {
+                let _ = AttachThreadInput(cur_tid, fg_tid, false);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(60));
+        }
+    }
+    validate_target(target)
+}
+
+/// 执行窗口级管理动作：activate / restore / minimize / maximize / close / move / resize。
+pub(super) fn window_action(
+    target: &Target,
+    action: &str,
+    rect: Option<[i32; 4]>,
+) -> Result<Option<WindowState>, String> {
+    let _ = validate_identity(target)?;
+    let h = hwnd(target.hwnd);
+    match action.trim().to_ascii_lowercase().as_str() {
+        "activate" | "focus" => activate_window(target).map(Some),
+        "restore" => {
+            unsafe {
+                let _ = ShowWindow(h, SW_RESTORE);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            validate_target(target).map(Some)
+        }
+        "minimize" => {
+            unsafe {
+                let _ = ShowWindow(h, SW_MINIMIZE);
+            }
+            Ok(None)
+        }
+        "maximize" => {
+            unsafe {
+                let _ = ShowWindow(h, SW_MAXIMIZE);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            validate_target(target).map(Some)
+        }
+        "close" => {
+            unsafe {
+                let _ = PostMessageW(
+                    Some(h),
+                    WM_CLOSE,
+                    windows::Win32::Foundation::WPARAM(0),
+                    windows::Win32::Foundation::LPARAM(0),
+                );
+            }
+            Ok(None)
+        }
+        "move" => {
+            let [x, y, _, _] = rect.ok_or("move requires x and y")?;
+            unsafe {
+                SetWindowPos(h, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER)
+                    .map_err(|e| format!("move failed: {e}"))?;
+            }
+            validate_target(target).map(Some)
+        }
+        "resize" => {
+            let [_, _, width, height] = rect.ok_or("resize requires width and height")?;
+            unsafe {
+                SetWindowPos(
+                    h,
+                    None,
+                    0,
+                    0,
+                    width.max(64),
+                    height.max(64),
+                    SWP_NOMOVE | SWP_NOZORDER,
+                )
+                .map_err(|e| format!("resize failed: {e}"))?;
+            }
+            validate_target(target).map(Some)
+        }
+        other => Err(format!("unsupported window action '{other}'")),
+    }
+}
+
+/// Re-check that a token's window is still the same visible app instance.
+pub(super) fn validate_target(target: &Target) -> Result<WindowState, String> {
+    let w = validate_identity(target)?;
     if !w.visible || w.cloaked {
         return Err("target window is hidden; call computer_windows again".into());
     }
@@ -597,6 +726,8 @@ mod tests {
             title: String::new(),
             process: String::new(),
             bounds: [0, 0, 1, 1],
+            minimized: false,
+            foreground: false,
         };
         assert!(validate_target(&target).is_err());
         assert!(!owned_by(&target, hwnd(0)));

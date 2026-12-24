@@ -672,6 +672,111 @@ pub(super) fn focused_is_password(target: &Target) -> bool {
         .unwrap_or(true)
 }
 
+/// 通过 UIA `ValuePattern::SetValue` 设置非密码输入框文本；无此模式时返回 `Ok(false)` 供调用方回退键入。
+pub(super) fn set_value_at(target: &Target, point: POINT, value: &str) -> Result<bool, String> {
+    let path = path_at(target, point)?;
+    for node in path.iter().rev() {
+        let is_password = unsafe { node.CurrentIsPassword() }
+            .map(|b| b.as_bool())
+            .unwrap_or(true);
+        if is_password {
+            return Err("secure text fields cannot be operated by the desktop tools".into());
+        }
+        let Ok(pattern) =
+            (unsafe { node.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) })
+        else {
+            continue;
+        };
+        if unsafe { pattern.CurrentIsReadOnly() }.is_ok_and(|ro| ro.as_bool()) {
+            continue;
+        }
+        let bstr = windows::core::BSTR::from(value);
+        unsafe { pattern.SetValue(&bstr) }.map_err(err("set value"))?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// 在已扁平化的 `controls` 列表中按语义条件（role / name / id / text）过滤，返回含中心坐标的结果。
+pub(super) fn query_controls(
+    controls: &[Value],
+    role: Option<&str>,
+    name: Option<&str>,
+    id: Option<&str>,
+    text: Option<&str>,
+    limit: usize,
+) -> Vec<Value> {
+    let role_q = role
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let name_q = name
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
+    let id_q = id
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
+    let text_q = text
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
+    let cap = limit.clamp(1, 100);
+    let mut out = Vec::new();
+    for ctrl in controls {
+        if out.len() >= cap {
+            break;
+        }
+        let c_role = ctrl
+            .get("role")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let c_name = ctrl
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_lowercase();
+        let c_id = ctrl
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_lowercase();
+        let c_val = ctrl
+            .get("value")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_lowercase();
+        if role_q.as_deref().is_some_and(|q| c_role != q) {
+            continue;
+        }
+        if name_q.as_deref().is_some_and(|q| !c_name.contains(q)) {
+            continue;
+        }
+        if id_q.as_deref().is_some_and(|q| !c_id.contains(q)) {
+            continue;
+        }
+        if text_q
+            .as_deref()
+            .is_some_and(|q| !c_name.contains(q) && !c_val.contains(q) && !c_id.contains(q))
+        {
+            continue;
+        }
+        let mut item = ctrl.clone();
+        if let Some(bounds) = ctrl.get("bounds").and_then(Value::as_object) {
+            let x = bounds.get("x").and_then(Value::as_f64).unwrap_or(0.0);
+            let y = bounds.get("y").and_then(Value::as_f64).unwrap_or(0.0);
+            let w = bounds.get("width").and_then(Value::as_f64).unwrap_or(0.0);
+            let h = bounds.get("height").and_then(Value::as_f64).unwrap_or(0.0);
+            if w > 0.0 && h > 0.0 {
+                item["center"] = json!({
+                    "x": (x + w / 2.0).round() as i64,
+                    "y": (y + h / 2.0).round() as i64,
+                });
+            }
+        }
+        out.push(item);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -118,12 +118,13 @@ fn batches(params: &SearchParams, cfg: &WebSearchRuntimeConfig, probe: bool) -> 
             params,
         )
     });
-    if params.query.chars().any(rank::is_han) {
-        if !free.contains(&E::Github) && developer::is_technical(&params.query) {
-            for (engine, host) in [(E::Juejin, "juejin.cn"), (E::Csdn, "blog.csdn.net")] {
-                if rank::allows(host, params) {
-                    free.push(engine);
-                }
+    if params.query.chars().any(rank::is_han)
+        && !free.contains(&E::Github)
+        && developer::is_technical(&params.query)
+    {
+        for (engine, host) in [(E::Juejin, "juejin.cn"), (E::Csdn, "blog.csdn.net")] {
+            if rank::allows(host, params) {
+                free.push(engine);
             }
         }
     }

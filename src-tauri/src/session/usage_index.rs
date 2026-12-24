@@ -286,16 +286,12 @@ struct FastMessage {
     timestamp: Option<i64>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
+#[allow(clippy::large_enum_variant)]
 enum MessageField {
     Message(FastMessage),
+    #[default]
     Other,
-}
-
-impl Default for MessageField {
-    fn default() -> Self {
-        Self::Other
-    }
 }
 
 impl<'de> Deserialize<'de> for MessageField {
@@ -948,11 +944,12 @@ fn refresh_cache(discovered: &[(String, PathBuf, Metadata)], cache: &mut UsageCa
     if cache.files.len() != before {
         dirty = true;
     }
-    let mut jobs: Vec<(String, PathBuf, Metadata, Option<CachedFile>)> = Vec::new();
+    type RefreshJob = (String, PathBuf, Metadata, Option<CachedFile>);
+    let mut jobs: Vec<RefreshJob> = Vec::new();
     for (key, path, meta) in discovered {
         let len = meta.len();
         let (secs, nanos) = mtime_of(meta);
-        let needs_update = cache.files.get(key).map_or(true, |entry| {
+        let needs_update = cache.files.get(key).is_none_or(|entry| {
             entry.len != len || entry.mtime_secs != secs || entry.mtime_nanos != nanos
         });
         if !needs_update {
@@ -977,8 +974,7 @@ fn refresh_cache(discovered: &[(String, PathBuf, Metadata)], cache: &mut UsageCa
             .unwrap_or(1)
             .clamp(1, 8)
             .min(jobs.len());
-        let mut buckets: Vec<Vec<(String, PathBuf, Metadata, Option<CachedFile>)>> =
-            (0..workers).map(|_| Vec::new()).collect();
+        let mut buckets: Vec<Vec<RefreshJob>> = (0..workers).map(|_| Vec::new()).collect();
         for (index, job) in jobs.into_iter().enumerate() {
             buckets[index % workers].push(job);
         }
@@ -1854,7 +1850,7 @@ mod tests {
 
         {
             let mut handle = fs::OpenOptions::new().append(true).open(&file).unwrap();
-            write!(handle, "{}\n", &serialized[split..]).unwrap();
+            writeln!(handle, "{}", &serialized[split..]).unwrap();
         }
         let fresh_complete =
             collect_usage_stats_from_dir_with_costs(&sessions, &names, &costs).unwrap();

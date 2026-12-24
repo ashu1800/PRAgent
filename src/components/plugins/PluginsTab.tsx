@@ -308,9 +308,20 @@ export const PluginsTab: React.FC = () => {
           </button>
         </header>
         {loading && !plugin ? (
-          <div role="status" className="m-auto flex items-center gap-2 text-[13px] text-tx-secondary">
-            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-            <span>{t("common.loading")}</span>
+          <div role="status" className="mx-auto w-full max-w-[840px] space-y-4 px-4 py-6 @min-[760px]:px-8">
+            <span className="sr-only">{t("common.loading")}</span>
+            <div className="pragent-extension-card flex items-start gap-3" aria-hidden="true">
+              <div className="pragent-skeleton h-10 w-10 shrink-0 rounded-xl" />
+              <div className="flex-1 space-y-2">
+                <div className="pragent-skeleton h-4 w-40" />
+                <div className="pragent-skeleton h-3 w-3/4" />
+              </div>
+            </div>
+            <div className="space-y-2.5" aria-hidden="true">
+              {[0, 1, 2].map((idx) => (
+                <div key={idx} className="pragent-skeleton h-14 w-full rounded-xl" />
+              ))}
+            </div>
           </div>
         ) : !plugin ? (
           <div className="m-auto max-w-md px-6 text-center">

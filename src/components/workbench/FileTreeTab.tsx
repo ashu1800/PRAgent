@@ -97,6 +97,7 @@ export const FileTreeTab: React.FC<{ visible: boolean }> = ({ visible }) => {
   const directoryToggle = useRef<HTMLButtonElement>(null);
   const filterRef = useRef<HTMLInputElement>(null);
   const previewRef = useRef<HTMLDivElement>(null);
+  const readingBarRef = useRef<HTMLDivElement>(null);
   const readingPositions = useRef(new Map<string, ReadingPosition>());
   const positionedFile = useRef<FilePreviewPayload | null>(null);
   const splitCleanupRef = useRef<(() => void) | null>(null);
@@ -131,6 +132,14 @@ export const FileTreeTab: React.FC<{ visible: boolean }> = ({ visible }) => {
   const topDirCount = useMemo(() => tree.filter((node) => node.isDir).length, [tree]);
   const topFileCount = useMemo(() => tree.length - topDirCount, [tree, topDirCount]);
   const pendingChangeCount = gitDiff?.files.length ?? 0;
+
+  const showReadingProgress = Boolean(selectedFile && !loadingPreview && !navigationOpen && isMarkdown && renderMarkdown && !range);
+
+  useEffect(() => {
+    if (readingBarRef.current) {
+      readingBarRef.current.style.transform = "scaleX(0)";
+    }
+  }, [fileKey, showReadingProgress]);
 
   useEffect(() => {
     if (isMarkdown) setRenderMarkdown(true);
@@ -483,6 +492,12 @@ export const FileTreeTab: React.FC<{ visible: boolean }> = ({ visible }) => {
             </div>
           </div>
 
+          {showReadingProgress && (
+            <div aria-hidden="true" className="pragent-reading-progress">
+              <div ref={readingBarRef} className="pragent-reading-progress-fill" />
+            </div>
+          )}
+
           <div
             ref={previewRef}
             className={`pragent-file-preview-body min-h-0 flex-1 overflow-auto overscroll-contain ${readyCode ? "pragent-file-code" : "p-4"}`}
@@ -491,6 +506,11 @@ export const FileTreeTab: React.FC<{ visible: boolean }> = ({ visible }) => {
             aria-label={previewPath}
             aria-busy={loadingPreview || undefined}
             onScroll={({ currentTarget }) => {
+              if (showReadingProgress && readingBarRef.current) {
+                const max = currentTarget.scrollHeight - currentTarget.clientHeight;
+                const ratio = max > 0 ? Math.min(1, Math.max(0, currentTarget.scrollTop / max)) : 0;
+                readingBarRef.current.style.transform = `scaleX(${ratio.toFixed(4)})`;
+              }
               if (!visible || !readyCode) return;
               const position = readingPositions.current.get(previewPath);
               if (!position) return;
@@ -499,7 +519,17 @@ export const FileTreeTab: React.FC<{ visible: boolean }> = ({ visible }) => {
             }}
           >
             {loadingPreview ? (
-              <div role="status" className="pragent-wb-state pragent-wb-loading h-full">{t("files.loading")}</div>
+              <div role="status" className="pragent-wb-state h-full w-full items-stretch justify-start p-5">
+                <span className="sr-only">{t("files.loading")}</span>
+                <div className="space-y-3" aria-hidden="true">
+                  <div className="pragent-skeleton h-4 w-2/5" />
+                  <div className="pragent-skeleton h-3.5 w-4/5" />
+                  <div className="pragent-skeleton h-3.5 w-3/5" />
+                  <div className="pragent-skeleton h-3.5 w-11/12" />
+                  <div className="pragent-skeleton h-3.5 w-1/2" />
+                  <div className="pragent-skeleton h-3.5 w-3/4" />
+                </div>
+              </div>
             ) : navigationOpen && selectedFile.revision ? (
               <SourceNavigation key={fileKey} cwd={cwd} path={selectedFile.relPath} revision={selectedFile.revision}
                 content={content} initialLine={range?.start}

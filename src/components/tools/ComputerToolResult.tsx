@@ -102,6 +102,12 @@ export function ComputerToolResult({ toolName, argumentsObj, text, status, detai
     summary = rows.length ? t("computer.controls", { count: rows.length }) : t("computer.emptyControls");
   } else if (toolName === "computer_observe" && typeof data?.width === "number" && typeof data.height === "number") {
     summary = `${data.width} × ${data.height} px`;
+  } else if (toolName === "computer_launch_app" && data?.launched === true) {
+    summary = t("approval.computer.launchApp", { app: String(data.target || argumentsObj?.app || "…") });
+  } else if (toolName === "computer_activate_window") {
+    summary = t("approval.computer.activateWindow");
+  } else if (toolName === "cua_repl") {
+    return children;
   } else if (isComputerInput(toolName)) {
     summary = toolName === "computer_type" && typeof data?.typedChars === "number"
       ? t("approval.computer.type", { count: data.typedChars })

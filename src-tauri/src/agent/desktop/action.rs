@@ -11,6 +11,13 @@ pub(in crate::agent) fn normalize_call(
     name: &str,
     mut args: Value,
 ) -> Value {
+    // `cua_repl` 及应用/窗口管理原语不依赖单张截图坐标换算，直接透传校验。
+    if matches!(
+        name,
+        "cua_repl" | "computer_launch_app" | "computer_activate_window"
+    ) {
+        return args;
+    }
     match normalize(profile, turn, name, &mut args) {
         Ok(()) => args,
         Err(reason) => json!({"__pragent_json_error": reason}),
@@ -119,7 +126,14 @@ mod tests {
         for &name in crate::tools::COMPUTER_TOOL_NAMES {
             assert_eq!(
                 ReadOnly.allows(name),
-                matches!(name, "computer_windows" | "computer_inspect")
+                matches!(
+                    name,
+                    "cua_repl"
+                        | "computer_windows"
+                        | "computer_inspect"
+                        | "computer_launch_app"
+                        | "computer_activate_window"
+                )
             );
         }
         for (name, args) in [

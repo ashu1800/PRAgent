@@ -73,11 +73,11 @@ use crate::subagent::names::ROOT_AGENT_NAME;
 use crate::subagent::RootSessionSpec;
 use crate::tools::jobs::JobRegistry;
 use crate::tools::{
-    computer_approval_window_label, computer_requires_screenshot, exit_plan_mode_tool_definition,
-    is_computer_tool_name, is_subagent_tool_name, is_team_tool_name, is_timeline_tool_name,
-    team_tool_definitions, timeline_tool_definitions, tool_definitions_for_run_with_delegation,
-    tools_for_selection_with_paths, truncate_utf8_prefix, ToolContext, ToolExecutionOutput,
-    MAX_TOOL_BYTES,
+    computer_approval_window_label, computer_requires_screenshot, computer_window_process,
+    exit_plan_mode_tool_definition, is_computer_tool_name, is_subagent_tool_name,
+    is_team_tool_name, is_timeline_tool_name, team_tool_definitions, timeline_tool_definitions,
+    tool_definitions_for_run_with_delegation, tools_for_selection_with_paths, truncate_utf8_prefix,
+    ToolContext, ToolExecutionOutput, MAX_TOOL_BYTES,
 };
 
 mod advisor;
@@ -1442,7 +1442,7 @@ async fn run_loop(
                 _ => None,
             })
     };
-    let desktop_start = (cfg!(windows)
+    let desktop_start = (cfg!(any(windows, target_os = "macos"))
         && channel.is_tauri()
         && !options.non_interactive
         && !options.workspace_read_only
@@ -1466,7 +1466,7 @@ async fn run_loop(
             });
         if explicit {
             return Err(AppError::Tool(
-                "Desktop tasks require an interactive Windows main session.".into(),
+                "Desktop tasks require an interactive Windows or macOS main session.".into(),
             ));
         }
     }
@@ -1829,16 +1829,14 @@ async fn run_loop(
             settings.web_search.as_ref(),
             auth_for_web_search,
         );
-        let mut tools_impl = if desktop_mode {
-            Vec::new()
-        } else {
-            tools_for_selection_with_paths(effective_tool_selection.as_deref(), paths.clone())
-        };
+        let mut tools_impl =
+            tools_for_selection_with_paths(effective_tool_selection.as_deref(), paths.clone());
         let tools_enabled = !workspace_read_only
             && effective_tool_selection
                 .as_ref()
                 .is_none_or(|s| !s.is_empty());
-        let allow_special_tools = tools_enabled && !desktop_mode;
+        // 对齐 Codex：Computer Use 不再隔离 Shell、文件、浏览器、MCP、Subagent 等常规工具。
+        let allow_special_tools = tools_enabled;
         let perm_mode = options.permission_mode();
         let read_only = workspace_read_only
             || matches!(perm_mode.as_str(), "readonly" | "read_only" | "read-only");
@@ -1910,17 +1908,13 @@ async fn run_loop(
             && options.subagent_meta.is_none()
             && channel.is_tauri();
         let todo_enabled = allow_special_tools && options.subagent_meta.is_none();
-        let mut turn_tools = if desktop_mode {
-            Vec::new()
-        } else {
-            tool_definitions_for_run_with_delegation(
-                effective_tool_selection.as_deref(),
-                include_goal_tools,
-                include_subagent_tools,
-                sub_cfg.allows_model_selection(),
-                can_delegate_subagent,
-            )
-        };
+        let mut turn_tools = tool_definitions_for_run_with_delegation(
+            effective_tool_selection.as_deref(),
+            include_goal_tools,
+            include_subagent_tools,
+            sub_cfg.allows_model_selection(),
+            can_delegate_subagent,
+        );
         if !optional_tools.contains(&(crate::tools::code_refactor::NAME, true)) {
             refactor_tool = None;
         }
@@ -2021,8 +2015,10 @@ async fn run_loop(
             None
         };
         // 使用用户指定的工具范围，避免禁用网页搜索时生成的列表影响桌面工具。
-        let desktop_enabled =
-            cfg!(windows) && interactive_desktop && !read_only && !context_build.plan_mode;
+        let desktop_enabled = cfg!(any(windows, target_os = "macos"))
+            && interactive_desktop
+            && !read_only
+            && !context_build.plan_mode;
         let allow_screenshots = settings.allows_computer_screenshots()
             && desktop_route
                 .as_ref()
@@ -2039,7 +2035,7 @@ async fn run_loop(
         // 本地指令沿用用户授权范围。模型还必须声明对应能力，派发时再次核对。
         let computer_allowed =
             |name: &str| computer_in_scope(name) && model.desktop_profile.allows(name);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let tools_impl = {
             let mut tools_impl = tools_impl;
             let extra =
@@ -2123,8 +2119,8 @@ async fn run_loop(
             desktop_runtime.set_phase(&stamp, desktop::DesktopPhase::Planning);
             desktop_stamp = Some(stamp);
         }
-        if interactive_desktop && !desktop_mode {
-            if model.desktop_profile == DesktopProfile::Relative1000 {
+        if interactive_desktop {
+            if model.desktop_profile == DesktopProfile::Relative1000 && !desktop_mode {
                 desktop::adapt_tools(&mut turn_tools);
             }
             turn_tools.push(user_question::definition());
@@ -2172,7 +2168,7 @@ async fn run_loop(
             options.custom_system_prompt.clone(),
             options.append_system_prompt.clone(),
         );
-        if !desktop_mode && cached_system_key.as_ref() != Some(&sys_key) {
+        if cached_system_key.as_ref() != Some(&sys_key) {
             cached_system_prompt = if workspace_read_only {
                 if effective_tool_selection
                     .as_ref()
@@ -2277,11 +2273,12 @@ async fn run_loop(
         // where pi's `before_agent_start` hook runs. `strict` therefore drops every host
         // section (tool list, skills, project context, plugin prompts) and keeps only the
         // persona plus the working directory.
-        let system_prompt = if desktop_mode {
-            desktop::SYSTEM_PROMPT.to_owned()
-        } else {
-            crate::agent::purge::apply_purge(&system_prompt, &cwd, &context_build.purge)
-        };
+        let mut system_prompt =
+            crate::agent::purge::apply_purge(&system_prompt, &cwd, &context_build.purge);
+        if desktop_enabled || desktop_mode {
+            system_prompt.push_str("\n\n");
+            system_prompt.push_str(desktop::SYSTEM_PROMPT);
+        }
 
         // 触发与保留预算都只取自对话模型。专用模型仅负责生成摘要。
         let keep_recent = keep_recent_tokens(&model, &settings);
@@ -2304,8 +2301,7 @@ async fn run_loop(
         let turn_cancel = desktop_runtime.cancel_token();
         let pending_entry_id = crate::session::manager::short_id();
         let mut attempt = 0u32;
-        // 桌面请求已从本轮状态构造，不能触发或重试主会话压缩。
-        let mut compaction_attempted = desktop_mode;
+        let mut compaction_attempted = false;
         let mut prompt_overhead;
 
         let (
@@ -2548,11 +2544,7 @@ async fn run_loop(
 
             // A stored level the active model no longer advertises is clamped to the nearest
             // supported tier instead of silently sending an effort the provider rejects.
-            let effective_thinking = if desktop_mode {
-                crate::config::settings::ThinkingLevel::Off
-            } else {
-                model.clamp_thinking_level(context_build.thinking_level)
-            };
+            let effective_thinking = model.clamp_thinking_level(context_build.thinking_level);
 
             if options.subagent_meta.is_none() && timeline_enabled {
                 stale_timeline_steps = stale_timeline_steps.saturating_add(1);
@@ -3704,6 +3696,64 @@ async fn run_loop(
                 allow_outside_workspace: allow_outside_workspace && !workspace_read_only,
                 strict_workspace_reads: workspace_read_only,
                 web_search: Some(web_search_runtime.clone()),
+                session_id: Some(session_id.clone()),
+                computer_allow_screenshots: false,
+                computer_input_mode: settings.computer_input_mode(),
+                computer_allow_all_apps: perm_mode == "full" || settings.computer_allows_all_apps(),
+                computer_always_ask: settings.computer_approval_policy()
+                    == crate::config::settings::ComputerUseApprovalPolicy::AlwaysAsk,
+                computer_emergency_hotkey: settings.computer_emergency_hotkey(),
+                computer_handoff: interactive_desktop.then(|| {
+                    struct RunnerHandoff {
+                        handle: ActiveRunHandle,
+                        channel: EventSink,
+                    }
+                    impl std::fmt::Debug for RunnerHandoff {
+                        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                            f.debug_struct("RunnerHandoff").finish_non_exhaustive()
+                        }
+                    }
+                    #[async_trait::async_trait]
+                    impl crate::tools::ComputerHandoff for RunnerHandoff {
+                        async fn wait_for_user(
+                            &self,
+                            message: &str,
+                            cancel: &CancellationToken,
+                        ) -> AppResult<String> {
+                            let args = serde_json::json!({
+                                "question": message,
+                                "options": [
+                                    { "id": "done", "label": "已完成，继续操作" },
+                                    { "id": "cancel", "label": "暂不继续" }
+                                ]
+                            });
+                            let res = tokio::select! {
+                                biased;
+                                _ = cancel.cancelled() => return Err(AppError::Aborted),
+                                out = user_question::ask(&args, &self.handle, &self.channel) => out?,
+                            };
+                            if res.details.as_ref().and_then(|d| d.pointer("/userQuestion/optionId"))
+                                != Some(&serde_json::json!("done"))
+                            {
+                                cancel.cancel();
+                                return Err(AppError::Aborted);
+                            }
+                            let text = res
+                                .content
+                                .iter()
+                                .find_map(|p| match p {
+                                    ToolResultContentPart::Text { text } => Some(text.clone()),
+                                    _ => None,
+                                })
+                                .unwrap_or_default();
+                            Ok(text)
+                        }
+                    }
+                    Arc::new(RunnerHandoff {
+                        handle: handle.clone(),
+                        channel: channel.clone(),
+                    }) as Arc<dyn crate::tools::ComputerHandoff>
+                }),
                 computer_intent: desktop_runtime.observation_scope(),
                 computer_observation_id: desktop_runtime.observation_for_action(tc_name, tc_args),
                 computer_submitted: action.as_ref().map(|_| Default::default()),
@@ -3903,15 +3953,28 @@ async fn run_loop(
                         ),
                     )
                 };
-                let window = tc_args["window"].as_str().unwrap_or_default();
-                let authorize = tc_name == "computer_observe"
+                let window = tc_args["window"].as_str().unwrap_or_default().trim();
+                let app_allowlisted = is_computer_tool
+                    && settings.computer_use.as_ref().is_some_and(|config| {
+                        computer_window_process(tc_args)
+                            .is_some_and(|process| config.allows_app(&process))
+                    });
+                let computer_auto_allowed =
+                    !ctx.computer_always_ask && (ctx.computer_allow_all_apps || app_allowlisted);
+                // 截图发送授权与操作许可独立，连完全权限也不能跳过首次窗口审批。
+                let authorize_window = tc_name == "computer_observe"
                     && desktop_route
                         .as_ref()
                         .is_some_and(|route| !route.may_send(window));
-                let requires_approval = authorize
-                    || perm_mode == "confirm"
-                    || (is_computer_tool && perm_mode != "full")
-                    || mcp_target.is_some_and(|(_, tool)| tool.project);
+                let repl_screenshots = tc_name == "cua_repl" && tc_args["allowScreenshots"] == true;
+                let requires_approval = if is_computer_tool {
+                    authorize_window
+                        || repl_screenshots
+                        || (!computer_auto_allowed && tc_name != "computer_observe")
+                        || ctx.computer_always_ask
+                } else {
+                    perm_mode == "confirm" || mcp_target.is_some_and(|(_, tool)| tool.project)
+                };
                 let denied = if plan_mode_active(session_arc).await {
                     Ok(Some(plan_denial()))
                 } else if read_only {
@@ -3935,7 +3998,7 @@ async fn run_loop(
                     Ok(Some(desktop_unavailable_output(
                         tc_name,
                         format!(
-                            "Computer tool `{tc_name}` is unavailable in this request: desktop tools require the interactive main agent on Windows."
+                            "Computer tool `{tc_name}` is unavailable in this request: desktop tools require the interactive main agent on Windows or macOS."
                         ),
                     )))
                 } else if is_mcp_tool
@@ -3948,6 +4011,16 @@ async fn run_loop(
                     Ok(Some(error_tool_output(format!(
                         "MCP tool `{tc_name}` is unavailable for this request. Search with `mcp_search` if it is available, then use the tool on a later request."
                     ))))
+                } else if repl_screenshots
+                    && (!settings.allows_computer_screenshots()
+                        || !desktop_route
+                            .as_ref()
+                            .is_some_and(desktop::DesktopRoute::can_observe))
+                {
+                    Ok(Some(desktop_unavailable_output(
+                        tc_name,
+                        "REPL screenshots require permission, a vision-capable model and an active Computer Use task. Use /computer and request approval, or omit allowScreenshots for a text-only call.".into(),
+                    )))
                 } else if computer_requires_screenshot(tc_name)
                     && !desktop_route
                         .as_ref()
@@ -3968,13 +4041,15 @@ async fn run_loop(
                         "Missing or changed screenshot; call computer_observe again before acting."
                             .into(),
                     )))
-                } else if authorize && computer_approval_window_label(tc_name, tc_args).is_none() {
+                } else if authorize_window
+                    && computer_approval_window_label(tc_name, tc_args).is_none()
+                {
                     Ok(Some(error_tool_output("Select a current window with computer_windows before requesting a screenshot.".into())))
                 } else if requires_approval {
-                    let scope = if computer_requires_screenshot(tc_name) {
+                    let scope = if computer_requires_screenshot(tc_name) || repl_screenshots {
                         ApprovalScope::Screenshot {
                             paths: &paths,
-                            authorization: authorize.then(|| {
+                            authorization: authorize_window.then(|| {
                                 desktop_route.as_ref().unwrap().screenshot_authorization()
                             }),
                             preview: ctx.computer_observation_id.as_deref().and_then(|id| {
@@ -3996,12 +4071,11 @@ async fn run_loop(
                         scope,
                     )
                     .await;
-                    if tc_name == "computer_observe" {
-                        if let Ok(ref refusal) = decision {
-                            desktop_route
-                                .as_mut()
-                                .unwrap()
-                                .screenshot_decision(window, refusal.is_none());
+                    if authorize_window {
+                        if let (Ok(refusal), Some(route)) =
+                            (decision.as_ref(), desktop_route.as_mut())
+                        {
+                            route.screenshot_decision(window, refusal.is_none());
                         }
                     }
                     #[cfg(windows)]
@@ -4057,6 +4131,9 @@ async fn run_loop(
                             .await)
                         } else {
                             async {
+                                let mut ctx = ctx.clone();
+                                // 只有任意窗口/整屏范围的 REPL 专用审批通过后才赋权。
+                                ctx.computer_allow_screenshots = repl_screenshots;
                                 #[cfg(windows)]
                                 let ctx = fast::prepare_observer(fast::ObserverSetup {
                                     call_id: tc_id,
@@ -4474,6 +4551,12 @@ enum ApprovalScope<'a> {
     },
 }
 
+fn session_computer_approvals() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+}
+
 async fn check_tool_approval(
     (tool_call_id, tool_name, arguments): &(String, String, serde_json::Value),
     ctx: &ToolContext,
@@ -4494,12 +4577,42 @@ async fn check_tool_approval(
     if cancel.is_cancelled() {
         return Err(AppError::Aborted);
     }
-    let remember = !is_computer_tool_name(tool_name);
-    let approval_key = (
-        format!("{}\0{}", tool_name, project_mcp_url.unwrap_or("")),
-        arguments.clone(),
-    );
+    if is_computer_tool_name(tool_name) && ctx.computer_always_ask {
+        if let Some(sid) = ctx.session_id.as_deref().filter(|s| !s.is_empty()) {
+            session_computer_approvals()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(sid);
+        }
+    }
+    let remember = if is_computer_tool_name(tool_name) {
+        !ctx.computer_always_ask
+    } else {
+        project_mcp_url.is_none()
+    };
+    let approval_key = if is_computer_tool_name(tool_name) {
+        (
+            "__computer_use_session__".to_string(),
+            serde_json::json!({}),
+        )
+    } else {
+        (
+            format!("{}\0{}", tool_name, project_mcp_url.unwrap_or("")),
+            arguments.clone(),
+        )
+    };
     if remember {
+        if is_computer_tool_name(tool_name) {
+            if let Some(sid) = ctx.session_id.as_deref().filter(|s| !s.is_empty()) {
+                if session_computer_approvals()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains(sid)
+                {
+                    return Ok(None);
+                }
+            }
+        }
         let approved_set = handle
             .run_approved_calls
             .lock()
@@ -4637,6 +4750,14 @@ async fn check_tool_approval(
 
     if decision.approved {
         if remember && decision.allow_for_session {
+            if is_computer_tool_name(tool_name) {
+                if let Some(sid) = ctx.session_id.as_deref().filter(|s| !s.is_empty()) {
+                    session_computer_approvals()
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(sid.to_string());
+                }
+            }
             handle
                 .run_approved_calls
                 .lock()

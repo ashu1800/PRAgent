@@ -1,6 +1,6 @@
 [package]
 name = "pragent"
-version = "1.0.19"
+version = "1.1.0"
 description = "Pi-compatible native coding agent with DSH-inspired workbench UI"
 authors = ["PRAgent"]
 license-file = "../LICENSE"
@@ -99,11 +99,16 @@ keyring = { version = "3.6.3", features = ["apple-native"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3.6.3", features = ["sync-secret-service", "crypto-rust", "vendored"] }
 
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+# Embedded QuickJS engine powering the cross-platform Codex-style `cua_repl` tool.
+rquickjs = "0.15.0"
+
 [target.'cfg(windows)'.dependencies]
 # Job Objects let us terminate the *whole* process tree of a `bash` call on
 # Windows, including MSYS2 children whose ParentProcessId chain is broken.
 windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_Shell"] }
-# Native desktop tools adapt Freefall's Windows capture, UIA and background input.
+# Native desktop tools adapt Freefall's Windows capture, UIA and background input,
+# plus foreground SendInput fallback and app discovery/launch.
 windows = { version = "=0.62.2", features = [
     "Foundation",
     "Graphics",
@@ -118,12 +123,14 @@ windows = { version = "=0.62.2", features = [
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Imaging",
+    "Win32_Storage_Xps",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Ole",
     "Win32_System_Performance",
+    "Win32_System_Registry",
     "Win32_System_RemoteDesktop",
     "Win32_System_Threading",
     "Win32_System_Variant",
@@ -133,5 +140,6 @@ windows = { version = "=0.62.2", features = [
     "Win32_UI_Accessibility",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }

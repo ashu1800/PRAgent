@@ -32,6 +32,7 @@ import { useConfigStore } from "@/stores/useConfigStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { api } from "@/lib/tauri";
+import { getTransitionOrigin } from "@/lib/viewTransition";
 import {
   deriveFallbackSessionTitle,
   normalizeWorkspaceOrderList,
@@ -171,6 +172,8 @@ const SidebarSessionStatus: React.FC<{ badge: SidebarSessionBadgeKind | null }> 
 
 SidebarSessionStatus.displayName = "SidebarSessionStatus";
 
+const RUNNING_BAR_INDICES = [0, 1, 2, 3, 4] as const;
+
 const SessionRowRightBadge: React.FC<{
   badge: SidebarSessionBadgeKind | null;
   unread: number;
@@ -193,8 +196,9 @@ const SessionRowRightBadge: React.FC<{
             : "inline-flex items-center justify-center group-hover:hidden group-has-[:focus-visible]:hidden"
         }`}
       >
-        <span aria-hidden="true" className="pragent-running-orb-ring" />
-        <span aria-hidden="true" className="pragent-running-orb-dot" />
+        {RUNNING_BAR_INDICES.map((idx) => (
+          <span key={idx} aria-hidden="true" className="pragent-running-bar" />
+        ))}
       </span>
     );
   }
@@ -1322,8 +1326,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     [pinSession]
   );
 
-  const cycleTheme = () => {
-    setTheme(theme === "light" ? "dark" : "light");
+  const cycleTheme = (event: React.MouseEvent<HTMLButtonElement>) => {
+    setTheme(theme === "light" ? "dark" : "light", getTransitionOrigin(event.currentTarget));
   };
 
   const ThemeIcon = theme === "light" ? Sun : Moon;

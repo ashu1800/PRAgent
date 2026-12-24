@@ -51,7 +51,7 @@ export function ComposerDraftShelf({ scope, open, composer, setOpen, restore }: 
       >
         <FileText className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} aria-hidden="true" />
         <span>{t("composer.savedDrafts")}</span>
-        <span aria-hidden="true" className="pragent-composer-chip min-w-[17px]">
+        <span aria-hidden="true" className="pragent-composer-chip">
           {drafts.length}
         </span>
       </button>

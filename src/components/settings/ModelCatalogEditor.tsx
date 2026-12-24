@@ -12,7 +12,7 @@ import { useI18n } from "@/lib/i18n";
 import { Checkbox, ToggleSwitch } from "@/components/ui/FormControls";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { Select } from "@/components/ui/Select";
-import { isWindowsDesktop } from "@/lib/computerTool";
+import { isDesktopComputerUseSupported } from "@/lib/computerTool";
 import { ReasoningLevelsEditor } from "./ReasoningLevelsEditor";
 import { ModelImportDialog } from "./ModelImportDialog";
 import { defaultGptContextWindow } from "./providerConfig";
@@ -528,7 +528,7 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
                       </label>
                     </div>
 
-                    {isWindowsDesktop() && hasImage && (
+                    {isDesktopComputerUseSupported() && hasImage && (
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="min-w-0 flex-1 basis-48 text-xs text-tx-secondary">
                           <div className="mb-1 text-tx-primary">{t("models.desktopProfile")}</div>

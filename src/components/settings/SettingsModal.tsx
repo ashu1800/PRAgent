@@ -33,8 +33,9 @@ import { useUpdateStore } from "@/stores/useUpdateStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { getTransitionOrigin } from "@/lib/viewTransition";
 import { useI18n } from "@/lib/i18n";
-import { isWindowsDesktop, computerUseRecipientKey, resolveComputerUseRecipient } from "@/lib/computerTool";
+import { isDesktopComputerUseSupported, computerUseRecipientKey, resolveComputerUseRecipient } from "@/lib/computerTool";
 import { appConfirm } from "@/components/ui/AppDialog";
 import { useFocusTrap } from "@/lib/useFocusTrap";
 import { ToggleSwitch } from "@/components/ui/FormControls";
@@ -359,6 +360,51 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
   const computerUseMode = globalSettings.computerUse?.mode ?? "auto";
   const computerUseScreenshots = globalSettings.computerUse?.screenshots ?? "onDemand";
   const computerUseObservation = globalSettings.computerUse?.continuousObservation ?? "ask";
+  const computerUseInputMode = globalSettings.computerUse?.inputMode ?? "auto";
+  const computerUseApprovalPolicy = globalSettings.computerUse?.approvalPolicy ?? "askOnce";
+  const computerUseAllowAppsRaw = (globalSettings.computerUse?.allowApps ?? []).join(", ");
+  const [computerUseAllowAppsDraft, setComputerUseAllowAppsDraft] = useState(
+    computerUseAllowAppsRaw
+  );
+  useEffect(() => {
+    setComputerUseAllowAppsDraft(computerUseAllowAppsRaw);
+  }, [computerUseAllowAppsRaw]);
+  const saveComputerUseAllowApps = () => {
+    const parsed = computerUseAllowAppsDraft
+      .split(/[,，\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const prev = globalSettings.computerUse?.allowApps ?? [];
+    if (
+      parsed.length === prev.length &&
+      parsed.every((item, idx) => item === prev[idx])
+    ) {
+      return;
+    }
+    void updateGlobal({
+      computerUse: {
+        allowApps: parsed.length > 0 ? parsed : undefined,
+      },
+    });
+  };
+  const computerUseEmergencyHotkeyRaw = globalSettings.computerUse?.emergencyHotkey ?? "";
+  const [computerUseEmergencyHotkeyDraft, setComputerUseEmergencyHotkeyDraft] = useState(
+    computerUseEmergencyHotkeyRaw
+  );
+  useEffect(() => {
+    setComputerUseEmergencyHotkeyDraft(computerUseEmergencyHotkeyRaw);
+  }, [computerUseEmergencyHotkeyRaw]);
+  const saveComputerUseEmergencyHotkey = () => {
+    const next = computerUseEmergencyHotkeyDraft.trim();
+    if (next === computerUseEmergencyHotkeyRaw.trim()) {
+      return;
+    }
+    void updateGlobal({
+      computerUse: {
+        emergencyHotkey: next || undefined,
+      },
+    });
+  };
   const configuredComputerUseProvider = globalSettings.computerUse?.modelProvider ?? "";
   const configuredComputerUseModelId = globalSettings.computerUse?.modelId ?? "";
   const hasConfiguredComputerUseModel = Boolean(
@@ -407,7 +453,11 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
     const hasOtherPreferences = Boolean(
       globalSettings.computerUse?.mode ||
         globalSettings.computerUse?.screenshots ||
-        globalSettings.computerUse?.continuousObservation
+        globalSettings.computerUse?.continuousObservation ||
+        globalSettings.computerUse?.inputMode ||
+        globalSettings.computerUse?.approvalPolicy ||
+        globalSettings.computerUse?.allowApps?.length ||
+        globalSettings.computerUse?.emergencyHotkey
     );
     await updateGlobal({
       computerUse: selected
@@ -836,7 +886,7 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                         <button
                           key={id}
                           type="button"
-                          onClick={() => setTheme(id)}
+                          onClick={(e) => setTheme(id, getTransitionOrigin(e.currentTarget))}
                           aria-pressed={theme === id}
                           data-active={theme === id || undefined}
                           className="dsw-settings-segment cursor-pointer gap-[6px]"
@@ -1130,7 +1180,7 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                 <WebSearchSettings saving={saving} updateGlobal={updateGlobal} onDirtyChange={setWebSearchDirty} />
                 <SmartContextSettings saving={saving} updateGlobal={updateGlobal} />
 
-                {isWindowsDesktop() && (
+                {isDesktopComputerUseSupported() && (
                   <SettingsGroup
                     title={t("settings.computerUse")}
                     icon={<Monitor className="size-4" />}
@@ -1329,6 +1379,98 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                         <option value="ask">{t("settings.computerUseObservationAsk")}</option>
                         <option value="never">{t("settings.computerUseObservationNever")}</option>
                       </Select>
+                    </SettingRow>
+
+                    <SettingRow
+                      title={t("settings.computerUseInputMode")}
+                      status={t("settings.computerUseInputModeHint")}
+                    >
+                      <Select
+                        ariaLabel={t("settings.computerUseInputMode")}
+                        value={computerUseInputMode}
+                        onChange={(value) =>
+                          void updateGlobal({
+                            computerUse: {
+                              inputMode:
+                                value === "foreground" || value === "background" ? value : "auto",
+                            },
+                          })
+                        }
+                        optionClassName="pragent-settings-option"
+                        className="pragent-input w-[256px] px-3 text-[13px] text-tx-primary disabled:opacity-60"
+                      >
+                        <option value="auto">{t("settings.computerUseInputModeAuto")}</option>
+                        <option value="foreground">{t("settings.computerUseInputModeForeground")}</option>
+                        <option value="background">{t("settings.computerUseInputModeBackground")}</option>
+                      </Select>
+                    </SettingRow>
+
+                    <SettingRow
+                      title={t("settings.computerUseApprovalPolicy")}
+                      status={t("settings.computerUseApprovalPolicyHint")}
+                    >
+                      <Select
+                        ariaLabel={t("settings.computerUseApprovalPolicy")}
+                        value={computerUseApprovalPolicy}
+                        onChange={(value) =>
+                          void updateGlobal({
+                            computerUse: {
+                              approvalPolicy:
+                                value === "alwaysAsk" || value === "allowAll" ? value : "askOnce",
+                            },
+                          })
+                        }
+                        optionClassName="pragent-settings-option"
+                        className="pragent-input w-[256px] px-3 text-[13px] text-tx-primary disabled:opacity-60"
+                      >
+                        <option value="askOnce">{t("settings.computerUseApprovalAskOnce")}</option>
+                        <option value="alwaysAsk">{t("settings.computerUseApprovalAlwaysAsk")}</option>
+                        <option value="allowAll">{t("settings.computerUseApprovalAllowAll")}</option>
+                      </Select>
+                    </SettingRow>
+
+                    <SettingRow
+                      title={t("settings.computerUseAllowApps")}
+                      status={t("settings.computerUseAllowAppsHint")}
+                    >
+                      <input
+                        type="text"
+                        aria-label={t("settings.computerUseAllowApps")}
+                        disabled={saving}
+                        value={computerUseAllowAppsDraft}
+                        onChange={(e) => setComputerUseAllowAppsDraft(e.target.value)}
+                        onBlur={saveComputerUseAllowApps}
+                        onKeyDown={(e) => {
+                          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                          if (e.key === "Enter") {
+                            e.currentTarget.blur();
+                          }
+                        }}
+                        placeholder={t("settings.computerUseAllowAppsPlaceholder")}
+                        className="pragent-input w-[256px] px-3 text-[13px] text-tx-primary placeholder:text-tx-secondary disabled:opacity-60"
+                      />
+                    </SettingRow>
+
+                    <SettingRow
+                      title={t("settings.computerUseEmergencyHotkey")}
+                      status={t("settings.computerUseEmergencyHotkeyHint")}
+                    >
+                      <input
+                        type="text"
+                        aria-label={t("settings.computerUseEmergencyHotkey")}
+                        disabled={saving}
+                        value={computerUseEmergencyHotkeyDraft}
+                        onChange={(e) => setComputerUseEmergencyHotkeyDraft(e.target.value)}
+                        onBlur={saveComputerUseEmergencyHotkey}
+                        onKeyDown={(e) => {
+                          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                          if (e.key === "Enter") {
+                            e.currentTarget.blur();
+                          }
+                        }}
+                        placeholder="ctrl+alt+esc"
+                        className="pragent-input w-[256px] px-3 font-mono text-[13px] text-tx-primary placeholder:text-tx-secondary disabled:opacity-60"
+                      />
                     </SettingRow>
                   </SettingsGroup>
                 )}

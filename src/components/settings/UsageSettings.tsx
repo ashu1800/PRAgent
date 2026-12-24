@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BarChart3, ChevronDown, ChevronUp, Loader2, RefreshCw, X } from "lucide-react";
+import { BarChart3, ChevronDown, ChevronUp, RefreshCw, X } from "lucide-react";
+import { AnimatedNumber } from "@/components/ui/AnimatedNumber";
 import { api } from "@/lib/tauri";
 import { useI18n } from "@/lib/i18n";
 import {
@@ -49,7 +50,7 @@ function segBtnClass(active: boolean): string {
 
 interface KpiCardProps {
   label: string;
-  value: string;
+  value: React.ReactNode;
   meta: string;
   accentDot?: boolean;
 }
@@ -321,9 +322,28 @@ export const UsageSettings: React.FC = () => {
 
   if (loading && !report) {
     return (
-      <div className="flex h-64 items-center justify-center gap-2 text-[12.5px] text-tx-muted">
-        <Loader2 className="h-4 w-4 animate-spin" />
-        <span>{t("usage.loading")}</span>
+      <div role="status" className="w-full space-y-5">
+        <span className="sr-only">{t("usage.loading")}</span>
+        <div className="space-y-2" aria-hidden="true">
+          <div className="pragent-skeleton h-6 w-36" />
+          <div className="pragent-skeleton h-3.5 w-64" />
+        </div>
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4" aria-hidden="true">
+          {[0, 1, 2, 3].map((idx) => (
+            <div
+              key={idx}
+              className="rounded-[12px] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)] px-4 py-3.5"
+            >
+              <div className="pragent-skeleton h-3 w-16" />
+              <div className="pragent-skeleton mt-3 h-6 w-24" />
+              <div className="pragent-skeleton mt-2.5 h-3 w-20" />
+            </div>
+          ))}
+        </div>
+        <div className={`${CARD_SHELL} p-5`} aria-hidden="true">
+          <div className="pragent-skeleton h-4 w-40" />
+          <div className="pragent-skeleton mt-4 h-44 w-full" />
+        </div>
       </div>
     );
   }
@@ -433,7 +453,7 @@ export const UsageSettings: React.FC = () => {
       <section className="grid grid-cols-2 gap-3 sm:grid-cols-4" aria-label={t("usage.title")}>
         <KpiCard
           label={t("usage.kpi.totalTokens")}
-          value={formatUsageTokens(report.totalTokens, locale)}
+          value={<AnimatedNumber value={report.totalTokens} format={(n) => formatUsageTokens(Math.round(n), locale)} />}
           meta={
             ioSum > 0
               ? t("usage.kpi.ioSplit", {
@@ -446,7 +466,7 @@ export const UsageSettings: React.FC = () => {
         />
         <KpiCard
           label={t("usage.kpi.totalCost")}
-          value={formatUsageUsd(totalCostUsd, locale)}
+          value={<AnimatedNumber value={totalCostUsd} format={(n) => formatUsageUsd(n, locale)} />}
           meta={
             avgCostPerMillion !== null
               ? t("usage.kpi.avgCostPerMillion", { rate: formatUsageUsd(avgCostPerMillion, locale) })
@@ -455,7 +475,13 @@ export const UsageSettings: React.FC = () => {
         />
         <KpiCard
           label={t("usage.kpi.cacheHitRate")}
-          value={cacheHitRate !== null ? `${cacheHitRate.toFixed(1)}%` : "—"}
+          value={
+            cacheHitRate !== null ? (
+              <AnimatedNumber value={cacheHitRate} format={(n) => `${n.toFixed(1)}%`} />
+            ) : (
+              "—"
+            )
+          }
           meta={
             totalCacheRead > 0
               ? t("usage.kpi.cacheReadSub", { tokens: formatUsageTokens(totalCacheRead, locale) })
@@ -464,7 +490,7 @@ export const UsageSettings: React.FC = () => {
         />
         <KpiCard
           label={t("usage.kpi.turns")}
-          value={formatUsageInteger(report.totalTurns, locale)}
+          value={<AnimatedNumber value={report.totalTurns} format={(n) => formatUsageInteger(Math.round(n), locale)} />}
           meta={t("usage.kpi.sessionsAndDays", {
             sessions: formatUsageInteger(report.totalSessions, locale),
             days: formatUsageInteger(report.activeDays, locale),

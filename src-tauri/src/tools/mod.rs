@@ -14,7 +14,7 @@ pub mod verification;
 pub mod web;
 pub mod write;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub mod computer;
 
 use std::path::{Path, PathBuf};
@@ -103,6 +103,12 @@ impl ToolExecutionOutput {
     }
 }
 
+/// 宿主交互回调：让 `cua.waitForUser(message)` 暂停任务并请用户完成登录、扫码、验证码或 UAC。
+#[async_trait]
+pub trait ComputerHandoff: Send + Sync + std::fmt::Debug {
+    async fn wait_for_user(&self, message: &str, cancel: &CancellationToken) -> AppResult<String>;
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ToolContext {
     pub cwd: PathBuf,
@@ -120,6 +126,20 @@ pub struct ToolContext {
     pub edit_snapshots: Option<edit::snapshot::Store>,
     pub jobs: Option<jobs::JobContext>,
     pub web_search: Option<web::WebSearchRuntimeConfig>,
+    /// 当前会话标识（供 `cua_repl` 保持持久化 JS 上下文）。
+    pub session_id: Option<String>,
+    /// 宿主已明确批准当前 REPL 调用截图；不能由模型参数单独开启。
+    pub computer_allow_screenshots: bool,
+    /// 桌面输入模式（auto / foreground / background）。
+    pub computer_input_mode: crate::config::settings::ComputerUseInputMode,
+    /// 桌面操作允许的应用白名单与全局策略（仅宿主传递，模型不可伪造）。
+    pub computer_allow_all_apps: bool,
+    /// 若用户显式选择 `alwaysAsk`，禁止本任务内记住桌面工具授权。
+    pub computer_always_ask: bool,
+    /// 前台接管全局急停热键（为空时默认 `ctrl+alt+esc`）。
+    pub computer_emergency_hotkey: Option<String>,
+    /// 暂停并交还用户手动完成登录/验证码/UAC 的宿主回调。
+    pub computer_handoff: Option<std::sync::Arc<dyn ComputerHandoff>>,
     /// 本次桌面意图的进程内标识，切任务或改口后不可复用。只由宿主传递。
     pub computer_intent: Option<uuid::Uuid>,
     /// 点击、拖放或滚动绑定的截图，两种权限模式都从宿主获取，不能从模型参数读取。
@@ -149,7 +169,10 @@ pub trait AgentTool: Send + Sync {
 /// hosts and non-desktop entry points can still reason about the names without compiling
 /// any Windows API code.
 pub const COMPUTER_TOOL_NAMES: &[&str] = &[
+    "cua_repl",
     "computer_windows",
+    "computer_launch_app",
+    "computer_activate_window",
     "computer_observe",
     "computer_inspect",
     "computer_click",
@@ -188,13 +211,26 @@ pub fn is_computer_tool_name(name: &str) -> bool {
 /// Resolve the trusted window description for an approval card. The label comes from the
 /// native window registry, never from model-supplied arguments, and is used for display only.
 pub fn computer_approval_window_label(tool_name: &str, args: &serde_json::Value) -> Option<String> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         computer::window_label_for_approval(tool_name, args)
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (tool_name, args);
+        None
+    }
+}
+
+/// Resolve the app identity of a registered window, independently of its title.
+pub(crate) fn computer_window_process(args: &serde_json::Value) -> Option<String> {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        computer::window_process(args.get("window")?.as_str()?)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = args;
         None
     }
 }

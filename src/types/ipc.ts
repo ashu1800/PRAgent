@@ -53,6 +53,10 @@ export type ComputerUseProbeResult =
       usage: TokenUsage;
     } };
 
+export type ComputerUseInputMode = "auto" | "foreground" | "background";
+
+export type ComputerUseApprovalPolicy = "askOnce" | "alwaysAsk" | "allowAll";
+
 export interface ComputerUseSettings {
   /** 全局桌面引擎偏好；不是持续采集或发送图像的授权。 */
   mode?: "auto" | "standard";
@@ -63,6 +67,14 @@ export interface ComputerUseSettings {
   screenshots?: "onDemand" | "never";
   /** 持续观察偏好；缺省每次询问，询问不等于授权。 */
   continuousObservation?: "ask" | "never";
+  /** 输入执行模式：智能（后台优先 + 前台 SendInput 兜底）/ 仅前台 / 仅后台。 */
+  inputMode?: ComputerUseInputMode;
+  /** 授权策略：每任务确认一次 / 每次确认 / 允许所有应用。 */
+  approvalPolicy?: ComputerUseApprovalPolicy;
+  /** 应用白名单（进程名或 "*"）。 */
+  allowApps?: string[];
+  /** 前台接管全局急停热键（默认 "ctrl+alt+esc"）。 */
+  emergencyHotkey?: string;
 }
 
 export type ComputerUseAuthorizationScope = "continuous" | "screenshot";

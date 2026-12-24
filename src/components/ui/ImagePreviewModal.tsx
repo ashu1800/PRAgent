@@ -282,12 +282,12 @@ export function ImagePreviewModal({ image = null, gallery = null, onClose: dismi
           </button>
         </Tooltip>
 
-        {/* Floating Frosted Bottom Controls */}
+        {/* Floating Liquid Glass Bottom Controls */}
         <div
           data-image-preview-controls
           className={overlayMode
-            ? "relative z-10 mt-3 flex shrink-0 items-center gap-1 rounded-full border border-white/15 bg-black/60 px-2.5 py-1 text-xs text-white shadow-xl backdrop-blur-md"
-            : "fixed bottom-5 left-1/2 -translate-x-1/2 flex items-center gap-1 rounded-full border border-white/15 bg-black/60 px-2.5 py-1 text-xs text-white shadow-xl backdrop-blur-md"}
+            ? "pragent-liquid-pill relative z-10 mt-3 flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-xs text-white shadow-xl"
+            : "pragent-liquid-pill fixed bottom-5 left-1/2 -translate-x-1/2 flex items-center gap-1 rounded-full px-2.5 py-1 text-xs text-white shadow-xl"}
         >
           <Tooltip content={t("image.zoomOut")}>
             <button

@@ -14,11 +14,33 @@ export function afterViewUpdate(action: () => void) {
   else action();
 }
 
+export interface ViewTransitionOrigin {
+  x: number;
+  y: number;
+}
+
+/** 从事件或按钮元素取中心坐标，供主题切换圆形扩散转场使用。 */
+export function getTransitionOrigin(target?: EventTarget | HTMLElement | null): ViewTransitionOrigin | undefined {
+  if (!target || typeof window === "undefined") return undefined;
+  if ("getBoundingClientRect" in target && typeof target.getBoundingClientRect === "function") {
+    const rect = target.getBoundingClientRect();
+    if (rect.width > 0 || rect.height > 0) {
+      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    }
+  }
+  return undefined;
+}
+
 /**
  * 浏览器在旧快照之后才回调。取消、降级和重复操作都只能提交一次。
  * 有新输入时立即撤掉覆盖在真实界面上方的快照，让鼠标和键盘继续操作。
  */
-export function transitionView(scene: Scene, update: () => void, source?: HTMLElement) {
+export function transitionView(
+  scene: Scene,
+  update: () => void,
+  source?: HTMLElement,
+  origin?: ViewTransitionOrigin
+) {
   skipViewTransition();
   if (typeof document === "undefined" || typeof document.startViewTransition !== "function" ||
     document.hidden || isMotionReduced()) {
@@ -36,6 +58,16 @@ export function transitionView(scene: Scene, update: () => void, source?: HTMLEl
     update();
   };
   root.dataset.viewTransition = scene;
+  if (scene === "theme" && origin && typeof window !== "undefined") {
+    const maxRadius = Math.hypot(
+      Math.max(origin.x, window.innerWidth - origin.x),
+      Math.max(origin.y, window.innerHeight - origin.y)
+    );
+    root.setAttribute("data-vt-origin", "true");
+    root.style.setProperty("--vt-x", `${Math.round(origin.x)}px`);
+    root.style.setProperty("--vt-y", `${Math.round(origin.y)}px`);
+    root.style.setProperty("--vt-r", `${Math.ceil(maxRadius)}px`);
+  }
   if (scene !== "image") root.setAttribute("data-view-capture", "");
   source?.setAttribute("data-shared-image", "");
   let transition: ViewTransition;
@@ -44,6 +76,10 @@ export function transitionView(scene: Scene, update: () => void, source?: HTMLEl
   } catch {
     source?.removeAttribute("data-shared-image");
     delete root.dataset.viewTransition;
+    root.removeAttribute("data-vt-origin");
+    root.style.removeProperty("--vt-x");
+    root.style.removeProperty("--vt-y");
+    root.style.removeProperty("--vt-r");
     commit();
     return;
   }
@@ -55,6 +91,10 @@ export function transitionView(scene: Scene, update: () => void, source?: HTMLEl
     current = undefined;
     source?.removeAttribute("data-shared-image");
     delete root.dataset.viewTransition;
+    root.removeAttribute("data-vt-origin");
+    root.style.removeProperty("--vt-x");
+    root.style.removeProperty("--vt-y");
+    root.style.removeProperty("--vt-r");
     commit();
   };
   function skip() {

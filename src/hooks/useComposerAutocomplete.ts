@@ -10,7 +10,7 @@ import type { ResourcesBundle } from "@/types/ipc";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { usePluginStore } from "@/stores/usePluginStore";
 import type { I18nKey } from "@/lib/i18n";
-import { isWindowsDesktop } from "@/lib/computerTool";
+import { isDesktopComputerUseSupported } from "@/lib/computerTool";
 
 export type CommandGroup = "goals" | "workflow" | "computer" | "sessions" | "tools" | "plugins" | "skills" | "prompts";
 
@@ -140,7 +140,7 @@ export function useComposerAutocomplete({
       const q = text.slice(1).toLowerCase();
       const builtins: AutocompleteItem[] = [
         { id: "cmd-goal", label: "/goal", description: t("cmd.goalDesc"), insertText: "/goal ", kind: "command", group: "goals" },
-        ...(isWindowsDesktop() ? [{ id: "cmd-computer", label: "/computer", description: t("cmd.computerDesc"), insertText: "/computer ", kind: "command" as const, group: "computer" as const }] : []),
+        ...(isDesktopComputerUseSupported() ? [{ id: "cmd-computer", label: "/computer", description: t("cmd.computerDesc"), insertText: "/computer ", kind: "command" as const, group: "computer" as const }] : []),
         { id: "cmd-plan", label: "/plan", description: t("cmd.planDesc"), insertText: "/plan", kind: "command", group: "workflow" },
         { id: "cmd-compact", label: "/compact", description: t("cmd.compactDesc"), insertText: "/compact ", kind: "command", group: "sessions" },
         { id: "cmd-tree", label: "/tree", description: t("cmd.treeDesc"), insertText: "/tree", kind: "command", group: "sessions" },
@@ -209,28 +209,46 @@ export function useComposerAutocomplete({
   // 只按实际查询词防抖，避免 input 和 selectionchange 重复发起相同的 IPC。
   useEffect(() => {
     if (acTrigger !== "at" || fileQuery === null || !cwd) return;
-    setAcItems((items) => items.length ? [] : items);
+    const q = fileQuery.toLowerCase();
+    const computerMentionItems: AutocompleteItem[] =
+      isDesktopComputerUseSupported() && (!q || "computer".includes(q))
+        ? [
+            {
+              id: "mention-computer",
+              label: "@Computer",
+              description: t("cmd.computerMentionDesc"),
+              insertText: "@Computer ",
+              kind: "command",
+              group: "computer",
+            },
+          ]
+        : [];
+    setAcItems(computerMentionItems);
     setAcIndex(0);
     let cancelled = false;
     const timer = window.setTimeout(async () => {
       const files = await api.workspaceSearchFiles(cwd, fileQuery, 12).catch(() => []);
       if (cancelled) return;
-      if (!files.length) {
+      const merged: AutocompleteItem[] = [
+        ...computerMentionItems,
+        ...files.map((file) => ({
+          id: `file-${file}`,
+          label: `@${file}`,
+          insertText: `${formatComposerFileReference(file)} `,
+          kind: "file" as const,
+        })),
+      ];
+      if (!merged.length) {
         setAcTrigger(null);
         return;
       }
-      setAcItems(files.map((file) => ({
-        id: `file-${file}`,
-        label: `@${file}`,
-        insertText: `${formatComposerFileReference(file)} `,
-        kind: "file",
-      })));
+      setAcItems(merged);
     }, FILE_SEARCH_DELAY_MS);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [acTrigger, fileQuery, cwd, sessionId]);
+  }, [acTrigger, fileQuery, cwd, sessionId, t]);
 
   useEffect(() => {
     if (acTrigger === "at" && acItemRefs.current[acIndex]) {

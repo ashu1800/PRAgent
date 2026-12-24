@@ -394,7 +394,7 @@ fn to_resolved_model(
         .as_ref()
         .map(|v| v.iter().any(|x| x == "image"))
         .unwrap_or(false);
-    // 从扩展字段只读解析，保存模型时保留未知声明原文。
+    // 视觉模型默认开放 relative1000（适配所有主流视觉模型）；显式 readOnly 或无图像能力时才降级。
     let desktop_profile = match def
         .extra
         .get("desktopProfile")
@@ -402,6 +402,8 @@ fn to_resolved_model(
     {
         Some("pixels") if supports_image => DesktopProfile::Pixels,
         Some("relative1000") if supports_image => DesktopProfile::Relative1000,
+        Some("readOnly") => DesktopProfile::ReadOnly,
+        _ if supports_image => DesktopProfile::Relative1000,
         _ => DesktopProfile::ReadOnly,
     };
     ResolvedModel {
@@ -621,7 +623,10 @@ pub enum ComputerUseFallback {
     NotEnabled,
 }
 
-/// 先解析标准路由，再在同一接收方内选择可供验证的模型。候选不等于已获授权或验证通过。
+/// 解析桌面规划候选模型：
+/// 1. 显式配置了专用模型时直接尊重用户选择（不限模型名或 API 协议）；
+/// 2. 未配置时优先复用当前会话模型（若其具备视觉且非显式 ReadOnly）；
+/// 3. 若当前会话模型是纯文本模型，则在同供应商同端点下回退到已启用的视觉模型（优先 `gpt-6.1-terra`）。
 pub fn computer_use_candidate<'a>(
     providers: &'a [ResolvedProvider],
     settings: &crate::config::settings::PiSettings,
@@ -629,46 +634,80 @@ pub fn computer_use_candidate<'a>(
 ) -> Result<&'a ResolvedModel, ComputerUseFallback> {
     use crate::config::settings::ComputerUseMode;
     use ComputerUseFallback::*;
-    const TERRA: &str = "gpt-6.1-terra";
 
     if let Some(config) = &settings.computer_use {
         if config.mode == Some(ComputerUseMode::Standard) {
             return Err(StandardOnly);
         }
         let (provider, model) = config.trimmed_route();
-        if (!provider.is_empty() || !model.is_empty())
-            && (provider != standard.provider || model != TERRA)
-        {
-            return Err(DedicatedModel);
+        if !provider.is_empty() || !model.is_empty() {
+            if provider.is_empty() || model.is_empty() {
+                return Err(DedicatedModel);
+            }
+            let candidate = providers
+                .iter()
+                .find(|p| p.id == provider)
+                .and_then(|p| p.models.iter().find(|m| m.id == model))
+                .ok_or(NotListed)?;
+            if !is_model_enabled(settings.enabled_models.as_deref(), provider, model) {
+                return Err(Disabled);
+            }
+            if !candidate.supports_image {
+                return Err(NoImage);
+            }
+            if candidate.desktop_profile == DesktopProfile::ReadOnly {
+                return Err(ReadOnly);
+            }
+            return Ok(candidate);
         }
     }
-    // find_resolved_model 允许未列出的任意 ID，不适用于自动选路。
-    let candidate = providers
+    let same_provider = providers
         .iter()
         .find(|p| p.id == standard.provider)
-        .and_then(|p| {
-            p.models
-                .iter()
-                .find(|m| m.id == TERRA && m.base_url == standard.base_url)
-        })
         .ok_or(NotListed)?;
-    if !is_model_enabled(
-        settings.enabled_models.as_deref(),
-        &candidate.provider,
-        TERRA,
-    ) {
-        return Err(Disabled);
-    }
-    if !candidate.supports_image {
-        return Err(NoImage);
-    }
-    if candidate.desktop_profile == DesktopProfile::ReadOnly {
+    if let Some(direct) = same_provider
+        .models
+        .iter()
+        .find(|m| m.id == standard.id && m.base_url == standard.base_url)
+    {
+        if !is_model_enabled(
+            settings.enabled_models.as_deref(),
+            &direct.provider,
+            &direct.id,
+        ) {
+            return Err(Disabled);
+        }
+        if direct.supports_image && direct.desktop_profile != DesktopProfile::ReadOnly {
+            return Ok(direct);
+        }
+        // 纯文本主模型时，仅在同供应商同端点下回退到可用的视觉伴随模型。
+        let matching = || {
+            same_provider.models.iter().filter(|m| {
+                m.base_url == standard.base_url
+                    && m.supports_image
+                    && m.desktop_profile != DesktopProfile::ReadOnly
+            })
+        };
+        let enabled = || {
+            matching().filter(|m| {
+                is_model_enabled(settings.enabled_models.as_deref(), &m.provider, &m.id)
+            })
+        };
+        if let Some(companion) = enabled()
+            .find(|m| m.id == "gpt-6.1-terra")
+            .or_else(|| enabled().next())
+        {
+            return Ok(companion);
+        }
+        if matching().next().is_some() {
+            return Err(Disabled);
+        }
+        if !direct.supports_image {
+            return Err(NoImage);
+        }
         return Err(ReadOnly);
     }
-    if candidate.api != ApiProtocol::OpenaiResponses {
-        return Err(UnsupportedApi);
-    }
-    Ok(candidate)
+    Err(NotListed)
 }
 
 /// 与设置页共用离线目录。只在导入时推断，不修改已保存的 ModelDefinition。
@@ -799,6 +838,7 @@ mod tests {
                 {"id":"shared", "input":["image"], "desktopProfile":"pixels"},
                 {"id":"qwen/qwen3-vl-4b", "input":["image"]},
                 {"id":"unknown", "input":["image"], "desktopProfile":"future"},
+                {"id":"explicit-ro", "input":["image"], "desktopProfile":"readOnly"},
                 {"id":"text", "input":["text"], "desktopProfile":"relative1000"}
             ]},
             "b": {"models": [{"id":"shared", "input":["text","image"], "desktopProfile":"relative1000"}]}
@@ -811,7 +851,12 @@ mod tests {
         };
         assert_eq!(profile("a", "shared"), Pixels);
         assert_eq!(profile("b", "shared"), Relative1000);
-        for id in ["unknown", "unlisted", "text", "qwen/qwen3-vl-4b"] {
+        // 视觉模型未指定或未知值默认开放 relative1000（不再默认锁死 ReadOnly）。
+        for id in ["unknown", "qwen/qwen3-vl-4b"] {
+            assert_eq!(profile("a", id), Relative1000);
+        }
+        // 未列出模型、无视觉能力或显式 readOnly 保持 ReadOnly。
+        for id in ["unlisted", "text", "explicit-ro"] {
             assert_eq!(profile("a", id), ReadOnly);
         }
         assert_eq!(
@@ -1039,7 +1084,7 @@ mod tests {
         );
         assert_eq!(
             select(json!({"computerUse":{"modelProvider":"work","modelId":"chat"}})),
-            Err(DedicatedModel)
+            Err(NoImage)
         );
         assert_eq!(
             select(json!({"computerUse":{"modelProvider":"other","modelId":"gpt-6.1-terra"}})),
@@ -1052,7 +1097,7 @@ mod tests {
         models[1].base_url = "https://new.invalid".into();
         assert_eq!(
             computer_use_candidate(&changed, &PiSettings::default(), &chat).unwrap_err(),
-            NotListed
+            NoImage
         );
         // 同名模型只在另一家供应商可用时，不得切换接收方。
         changed
@@ -1063,35 +1108,44 @@ mod tests {
             .pop();
         assert_eq!(
             computer_use_candidate(&changed, &PiSettings::default(), &chat).unwrap_err(),
-            NotListed
+            NoImage
         );
     }
 
     #[test]
     fn computer_use_candidate_requires_declared_desktop_capabilities() {
         use ComputerUseFallback::*;
-        for (id, profile, api, reason) in [
-            ("terra", "pixels", "openai-responses", NotListed),
-            ("gpt-6.1-terra", "unknown", "openai-responses", ReadOnly),
-            (
-                "gpt-6.1-terra",
-                "relative1000",
-                "openai-completions",
-                UnsupportedApi,
-            ),
+        // 支持任何启用视觉模型与协议（不再硬编码 gpt-6.1-terra 或 OpenAI Responses）。
+        for (id, profile, api) in [
+            ("terra", "pixels", "openai-responses"),
+            ("deepseek-v4.1-flash-max", "unknown", "openai-completions"),
         ] {
             let catalog: ModelsConfig = serde_json::from_value(serde_json::json!({"providers": {
                 "work": {"baseUrl":"https://work.invalid", "models":[
-                    {"id":id, "name":"gpt-6.1-terra", "input":["image"], "desktopProfile":profile, "api":api}
+                    {"id":id, "name":id, "input":["image"], "desktopProfile":profile, "api":api}
                 ]}
-            }})).unwrap();
+            }}))
+            .unwrap();
             let providers = build_resolved_providers(&catalog);
-            assert_eq!(
-                computer_use_candidate(&providers, &Default::default(), &providers[0].models[0])
-                    .unwrap_err(),
-                reason
-            );
+            assert!(computer_use_candidate(
+                &providers,
+                &Default::default(),
+                &providers[0].models[0]
+            )
+            .is_ok());
         }
+        // 显式 readOnly 仍会被拒绝。
+        let catalog: ModelsConfig = serde_json::from_value(serde_json::json!({"providers": {
+            "work": {"baseUrl":"https://work.invalid", "models":[
+                {"id":"locked", "input":["image"], "desktopProfile":"readOnly", "api":"openai-responses"}
+            ]}
+        }})).unwrap();
+        let providers = build_resolved_providers(&catalog);
+        assert_eq!(
+            computer_use_candidate(&providers, &Default::default(), &providers[0].models[0])
+                .unwrap_err(),
+            ReadOnly
+        );
     }
 
     fn reasoning_model(levels: &[(&str, &str)]) -> ResolvedModel {

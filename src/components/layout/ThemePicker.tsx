@@ -4,6 +4,7 @@ import { Check, Moon, Palette, Sun } from "lucide-react";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { PALETTE_PRESETS, type PalettePreset } from "@/lib/experiencePrefs";
 import { computeAnchoredMenuStyle, handleMenuKeyDown, openMenuOnArrow, type AnchoredMenuStyle } from "@/lib/floatingMenu";
+import { getTransitionOrigin } from "@/lib/viewTransition";
 import { useI18n } from "@/lib/i18n";
 import { useAppStore } from "@/stores/useAppStore";
 
@@ -174,9 +175,10 @@ export function ThemePicker() {
                   aria-describedby={`${menuId}-${preset}-detail`}
                   tabIndex={-1}
                   onClick={() => {
+                    const origin = getTransitionOrigin(triggerRef.current);
                     close();
                     triggerRef.current?.focus({ preventScroll: true });
-                    if (preset !== current) setExperiencePrefs({ palettePreset: preset });
+                    if (preset !== current) setExperiencePrefs({ palettePreset: preset }, origin);
                   }}
                   className="flex min-h-16 w-full cursor-pointer items-center gap-3 rounded-[var(--ui-radius-pill)] border border-transparent p-1.5 text-left transition-colors hover:bg-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-ink aria-checked:border-accent-border aria-checked:bg-accent-subtle"
                 >

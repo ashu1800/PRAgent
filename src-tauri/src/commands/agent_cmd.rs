@@ -63,9 +63,9 @@ pub async fn agent_prompt(
     };
     let computer_task = crate::agent::desktop::command(&text);
     if let Some(task) = computer_task {
-        if !cfg!(windows) || task.is_empty() {
+        if !cfg!(any(windows, target_os = "macos")) || task.is_empty() {
             return Err(AppError::InvalidArg(
-                "Use /computer <task> on a Windows desktop.".into(),
+                "Use /computer <task> or @Computer <task> on Windows or macOS.".into(),
             ));
         }
     }

@@ -22,6 +22,22 @@
 :root[data-view-transition="theme"]::view-transition-new(root) {
   z-index: 2;
 }
+/* 带触发点坐标时启用利落的圆形 clip-path 扩散（0.42s），减弱动效时由 JS 直接跳过转场。 */
+:root[data-view-transition="theme"][data-vt-origin="true"]::view-transition-group(root),
+:root[data-view-transition="theme"][data-vt-origin="true"]::view-transition-old(root) {
+  animation: none;
+}
+:root[data-view-transition="theme"][data-vt-origin="true"]::view-transition-new(root) {
+  animation: pragent-theme-reveal 420ms var(--ui-ease-out) both;
+}
+@keyframes pragent-theme-reveal {
+  from {
+    clip-path: circle(0px at var(--vt-x, 50%) var(--vt-y, 50%));
+  }
+  to {
+    clip-path: circle(var(--vt-r, 150vmax) at var(--vt-x, 50%) var(--vt-y, 50%));
+  }
+}
 :root::view-transition-group(pragent-image) {
   animation-duration: var(--ui-dur-page);
   animation-timing-function: var(--ui-ease-out);

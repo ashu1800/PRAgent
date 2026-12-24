@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { transitionView } from "@/lib/viewTransition";
+import { transitionView, type ViewTransitionOrigin } from "@/lib/viewTransition";
 import { api } from "@/lib/tauri";
 import { normalizeWorkspaceOrderList, normalizeWorkspacePathKey } from "@/lib/agentHelpers";
 import { THINKING_LEVELS } from "@/lib/modelPresets";
@@ -95,9 +95,9 @@ interface AppStoreState {
   experience: ExperiencePrefs;
 
   hydrateFromPrefs: (prefs: UiPreferences) => void;
-  setExperiencePrefs: (patch: Partial<ExperiencePrefs>) => void;
+  setExperiencePrefs: (patch: Partial<ExperiencePrefs>, origin?: ViewTransitionOrigin) => void;
   setLocale: (locale: AppLocale) => void;
-  setTheme: (theme: "light" | "dark") => void;
+  setTheme: (theme: "light" | "dark", origin?: ViewTransitionOrigin) => void;
   setFontSize: (size: number) => void;
   setPreferLocalAnthropicFonts: (enabled: boolean) => void;
   setFontFamilySans: (family: string) => void;
@@ -421,14 +421,19 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     return prefs;
   })(),
 
-  setExperiencePrefs(patch) {
+  setExperiencePrefs(patch, origin) {
     const previous = get().experience;
     const next = { ...previous, ...patch };
     saveExperiencePrefs(next);
     set({ experience: next });
     // 只让外观等待快照，连续选择、写入偏好和其他设置始终以最新值为准。
     if (previous.palettePreset !== next.palettePreset) {
-      transitionView("theme", () => applyDomExperiencePrefs({ ...get().experience, palettePreset: next.palettePreset }));
+      transitionView(
+        "theme",
+        () => applyDomExperiencePrefs({ ...get().experience, palettePreset: next.palettePreset }),
+        undefined,
+        origin
+      );
     } else {
       applyDomExperiencePrefs(next);
     }
@@ -495,12 +500,17 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     get().persistPrefs();
   },
 
-  setTheme(theme) {
+  setTheme(theme, origin) {
     if (theme === get().theme) return;
     writeStorageItem("pragent-theme", theme);
     set({ theme, resolvedTheme: theme });
     if (typeof document !== "undefined") {
-      transitionView("theme", () => document.documentElement.setAttribute("data-theme", theme));
+      transitionView(
+        "theme",
+        () => document.documentElement.setAttribute("data-theme", theme),
+        undefined,
+        origin
+      );
     }
     get().persistPrefs();
   },

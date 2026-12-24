@@ -3,7 +3,6 @@ import * as m from "motion/react-m";
 import {
   Compass, FileDiff, FolderTree, MessageSquareText, Plus, Puzzle, Terminal, X,
 } from "lucide-react";
-import { Kbd } from "@/components/ui/Kbd";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { UserFileReferenceText } from "@/components/ui/UserFileReference";
 import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
@@ -17,7 +16,7 @@ import { stripUserFileReferences } from "@/lib/userMessageLayout";
 import { useMotionEnabled } from "@/lib/useMotionEnabled";
 import { springs } from "@/lib/motionTokens";
 import { usePluginStore } from "@/stores/usePluginStore";
-import { DEFAULT_HOTKEYS, MAIN_VIEWS, useAppStore, type MainView, type ToolMainView } from "@/stores/useAppStore";
+import { MAIN_VIEWS, useAppStore, type MainView, type ToolMainView } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useTerminalStore } from "@/stores/useTerminalStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
@@ -260,7 +259,7 @@ export function MainViewTabs({ title }: MainViewTabsProps) {
                 onClick={() => setView("chat")}
               >
                 <MessageSquareText aria-hidden="true" className="shrink-0" strokeWidth={1.75} />
-                <span className="truncate">
+                <span className="pragent-chat-tab-label truncate">
                   <UserFileReferenceText text={title} onOpenFile={active === "chat" ? undefined : null} showPathTooltip={false} />
                 </span>
               </button>
@@ -342,9 +341,6 @@ export function MainViewTabs({ title }: MainViewTabsProps) {
 function AddTabButton({ options }: { options: ToolTabOption[] }) {
   const { t } = useI18n();
   const setView = useAppStore((s) => s.setActiveMainView);
-  const shortcut = useAppStore((s) => s.hotkeys.toggleWorkbench ?? DEFAULT_HOTKEYS.toggleWorkbench);
-  const combo = shortcut.replace(/\bMod\b/i, /mac|iphone|ipad/i.test(navigator.platform) ? "⌘" : "Ctrl");
-  const returnHintParts = combo ? t("mainView.returnHint", { combo: "\u0000" }).split("\u0000") : [];
   const [highlighted, setHighlighted] = useState<ToolMainView | null>(null);
   const open = highlighted !== null && options.some((option) => option.id === highlighted);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -438,13 +434,6 @@ function AddTabButton({ options }: { options: ToolTabOption[] }) {
               </div>
             ))}
           </div>
-          {combo && (
-            <div className="mt-1 flex shrink-0 items-center gap-1.5 border-t border-bd-subtle px-2.5 pb-0.5 pt-1.5 text-[11.5px] text-tx-secondary">
-              {returnHintParts[0]?.trim() && <span>{returnHintParts[0].trim()}</span>}
-              <Kbd className="shrink-0">{combo}</Kbd>
-              {returnHintParts[1]?.trim() && <span className="truncate">{returnHintParts[1].trim()}</span>}
-            </div>
-          )}
         </div>
       )}
     </div>

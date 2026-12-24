@@ -22,6 +22,14 @@ export function isWindowsDesktop(): boolean {
   return typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
 }
 
+export function isMacDesktop(): boolean {
+  return typeof navigator !== "undefined" && /Mac|Darwin/i.test(navigator.userAgent);
+}
+
+export function isDesktopComputerUseSupported(): boolean {
+  return isWindowsDesktop() || isMacDesktop();
+}
+
 export function isComputerCommand(text: string): boolean {
   return /^\/computer(?:\s|$)/u.test(text.trim());
 }
@@ -209,7 +217,15 @@ export function isComputerInput(name: string): boolean {
 }
 
 export function isComputerToolName(name: string): boolean {
-  return isComputerInput(name) || name === "computer_windows" || name === "computer_observe" || name === "computer_inspect";
+  return (
+    isComputerInput(name) ||
+    name === "cua_repl" ||
+    name === "computer_launch_app" ||
+    name === "computer_activate_window" ||
+    name === "computer_windows" ||
+    name === "computer_observe" ||
+    name === "computer_inspect"
+  );
 }
 
 const keys = ["Enter", "Tab", "Escape", "Backspace", "Delete", "Up", "Down", "Left", "Right", "Ctrl+A", "Ctrl+Z"];
@@ -229,6 +245,9 @@ export function computerToolAction(
 ): string {
   const { x, y, toX, toY, delta, key, text } = args ?? {};
   switch (toolName) {
+    case "cua_repl": return t("approval.computer.cuaRepl");
+    case "computer_launch_app": return t("approval.computer.launchApp", { app: typeof args?.app === "string" ? args.app : "…" });
+    case "computer_activate_window": return t("approval.computer.activateWindow");
     case "computer_windows": return t("approval.computer.windows");
     case "computer_observe": return t("approval.computer.observe");
     case "computer_inspect": return t("approval.computer.inspect");
@@ -297,7 +316,7 @@ export function findComputerScreenshot(
 
 export function computerApprovalIssue(approval: PendingToolApproval, shot?: ComputerScreenshot): I18nKey | null {
   const { toolName, arguments: args } = approval;
-  if (toolName === "computer_windows") return null;
+  if (toolName === "computer_windows" || toolName === "cua_repl" || toolName === "computer_launch_app") return null;
   if (!approval.windowLabel || typeof args.window !== "string" || !args.window.trim()) return "approval.computer.noWindow";
   if (isComputerPointTool(toolName)) {
     if (!shot) return "approval.computer.noImage";

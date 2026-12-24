@@ -3953,15 +3953,16 @@ test("a running session stays visible in its workspace after the first prompt", 
   const runningRow = sidebar.getByRole("button", { name: /运行中的新会话必须留在工作区里/ });
   await expect(runningRow).toBeVisible();
   const indicator = runningRow.getByRole("img", { name: "运行中", exact: true });
-  const ring = indicator.locator(".pragent-running-orb-ring");
+  const bar = indicator.locator(".pragent-running-bar").first();
   await expect(indicator).toBeVisible();
-  await expect(ring).toBeVisible();
-  await expect(ring).toHaveCSS("animation-name", "pragent-orb-spin");
+  await expect(indicator.locator(".pragent-running-bar")).toHaveCount(5);
+  await expect(bar).toBeVisible();
+  await expect(bar).toHaveCSS("animation-name", "pragent-wave-bar");
   await page.evaluate(() => document.documentElement.setAttribute("data-window-blur", "true"));
-  await expect(ring).toHaveCSS("animation-play-state", "running");
+  await expect(bar).toHaveCSS("animation-play-state", "running");
   await page.evaluate(() => document.documentElement.setAttribute("data-motion", "reduced"));
-  await expect(ring).toHaveCSS("animation-name", "none");
-  await expect(ring).toBeVisible();
+  await expect(bar).toHaveCSS("animation-name", "none");
+  await expect(bar).toBeVisible();
 });
 
 test("streaming thinking block keeps clearance above StickyRunningStatus and composer even after switching from a scrolled-up session", async ({

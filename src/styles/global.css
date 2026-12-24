@@ -781,6 +781,71 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
   color: var(--ui-text-primary);
   transition: none;
 }
+
+/* 正文激活标签标题的克制文字扫光：慢速扫过后静置，浅/深色与 6 套主题均保持清晰可读 */
+@keyframes pragent-tab-title-shimmer {
+  0% {
+    background-position: 135% 0;
+  }
+  48%,
+  100% {
+    background-position: -35% 0;
+  }
+}
+
+.pragent-main-tab[data-active] .pragent-chat-tab-label {
+  background-image: linear-gradient(
+    110deg,
+    var(--ui-text-primary) 0%,
+    var(--ui-text-primary) 38%,
+    color-mix(in srgb, var(--ui-accent-ink) 26%, var(--ui-text-primary)) 46%,
+    color-mix(in srgb, var(--ui-text-primary) 50%, #ffffff) 50%,
+    color-mix(in srgb, var(--ui-accent-ink) 22%, var(--ui-text-primary)) 54%,
+    var(--ui-text-primary) 62%,
+    var(--ui-text-primary) 100%
+  );
+  background-size: 240% 100%;
+  background-position: -35% 0;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: pragent-tab-title-shimmer 7.6s linear infinite;
+}
+
+[data-theme="dark"] .pragent-main-tab[data-active] .pragent-chat-tab-label {
+  /* 深色主题文字本身接近纯白，基底略收一档亮度让扫光峰谷柔和可辨 */
+  --_tab-shimmer-base: color-mix(in srgb, var(--ui-text-primary) 86%, var(--ui-bg-surface));
+  background-image: linear-gradient(
+    110deg,
+    var(--_tab-shimmer-base) 0%,
+    var(--_tab-shimmer-base) 38%,
+    color-mix(in srgb, var(--ui-accent-ink) 32%, var(--_tab-shimmer-base)) 46%,
+    #ffffff 50%,
+    color-mix(in srgb, var(--ui-accent-ink) 28%, var(--_tab-shimmer-base)) 54%,
+    var(--_tab-shimmer-base) 62%,
+    var(--_tab-shimmer-base) 100%
+  );
+}
+
+.pragent-main-tab[data-active] .pragent-chat-tab-label .pragent-file-chip {
+  -webkit-text-fill-color: currentColor;
+}
+
+[data-motion="reduced"] .pragent-main-tab[data-active] .pragent-chat-tab-label {
+  background: none;
+  -webkit-text-fill-color: var(--ui-text-primary);
+  color: var(--ui-text-primary);
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pragent-main-tab[data-active] .pragent-chat-tab-label {
+    background: none;
+    -webkit-text-fill-color: var(--ui-text-primary);
+    color: var(--ui-text-primary);
+    animation: none;
+  }
+}
 .pragent-main-tab[data-dragging] {
   z-index: 2;
   background: var(--ui-bg-elevated);
@@ -3662,28 +3727,33 @@ html:not([data-palette]) .pragent-effort-motif-aurora {
   --plan-pill-hover-shadow: inset 0 1px 0 var(--ui-bevel-top), 0 2px 6px rgba(0, 0, 0, 0.34);
 }
 
-/* Recessed mini spec chip nested inside composer pills (e.g. context window / draft count). */
+/* Mini count badge nested concentrically inside capsule composer pills (e.g. draft count). */
 .pragent-composer-chip {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 18px;
-  padding: 0 5px;
-  border-radius: 5px;
-  border: 1px solid color-mix(in srgb, var(--ui-border-subtle) 92%, transparent);
-  background: color-mix(in srgb, var(--ui-text-primary) 5.5%, var(--ui-bg-canvas));
-  color: var(--ui-text-secondary);
-  font-family: var(--ui-font-mono);
-  font-size: 11px;
-  font-weight: 500;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4.5px;
+  border-radius: 9999px;
+  border: 0;
+  background: color-mix(in srgb, var(--ui-accent) 13%, transparent);
+  color: var(--ui-accent-ink);
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
   line-height: 1;
   font-variant-numeric: tabular-nums;
+  transition: background-color var(--ui-dur-snap) var(--ui-ease-out);
 }
 
 [data-theme="dark"] .pragent-composer-chip {
-  border-color: color-mix(in srgb, var(--ui-text-primary) 16%, transparent);
-  background: color-mix(in srgb, var(--ui-text-primary) 9%, transparent);
-  color: var(--ui-text-secondary);
+  background: color-mix(in srgb, var(--ui-accent) 20%, transparent);
+  color: var(--ui-accent-ink);
+}
+
+.pragent-composer-pill[data-active="true"] .pragent-composer-chip {
+  background: color-mix(in srgb, var(--ui-accent) 24%, transparent);
 }
 
 .dsw-metrics-divider {
@@ -5240,6 +5310,7 @@ a.pragent-file-chip code.pragent-file-chip > svg {
 
 /* 通用页与侧栏使用相同的配色和图案；宽卡片为右侧图案留出完整的画幅。 */
 .pragent-settings-preset {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -5250,6 +5321,28 @@ a.pragent-file-chip code.pragent-file-chip > svg {
   text-align: left;
   cursor: pointer;
   transition: background-color var(--ui-dur-snap), border-color var(--ui-dur-snap);
+}
+/* 仅限主题预设卡片的单光源 1px 边框微光追光（无彩虹泛光） */
+.pragent-settings-preset::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(
+    160px circle at var(--glow-x, -999px) var(--glow-y, -999px),
+    color-mix(in srgb, var(--pragent-prism-core) 60%, transparent),
+    transparent 72%
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  transition: opacity var(--ui-dur-snap) var(--ui-ease-out);
+}
+.pragent-settings-presets:hover .pragent-settings-preset::before {
+  opacity: 1;
 }
 :where([data-theme="light"]) .pragent-settings-preset {
   background: var(--ui-bg-card);
@@ -8942,21 +9035,14 @@ html[data-composer-resizing="true"] *::after {
   }
 }
 
-@keyframes pragent-orb-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@keyframes pragent-orb-pulse {
+@keyframes pragent-wave-bar {
   0%,
+  40%,
   100% {
-    transform: translate(-50%, -50%) scale(0.86);
-    opacity: 0.78;
+    transform: scaleY(0.4);
   }
-  50% {
-    transform: translate(-50%, -50%) scale(1.12);
-    opacity: 1;
+  20% {
+    transform: scaleY(1);
   }
 }
 
@@ -9199,113 +9285,277 @@ html[data-composer-resizing="true"] *::after {
   box-shadow: none;
 }
 
-/* 右侧运行指示器：仅「极光磨砂」使用模糊彩虹光环，其余主题回归简洁同色系指示器 */
+/* 右侧运行指示器：5 柱音律波浪动画，随各主题 --pragent-prism-* 色阶呈现不同色调 */
 .pragent-running-orb {
   position: relative;
   width: 16px;
-  height: 16px;
+  height: 15px;
   flex: none;
+  gap: 1.5px;
+  --wave-c0: var(--pragent-prism-1);
+  --wave-c1: color-mix(in srgb, var(--pragent-prism-1) 50%, var(--pragent-prism-2));
+  --wave-c2: var(--pragent-prism-2);
+  --wave-c3: color-mix(in srgb, var(--pragent-prism-2) 50%, var(--pragent-prism-3));
+  --wave-c4: var(--pragent-prism-3);
 }
 
 .pragent-running-orb::before {
   content: "";
   position: absolute;
-  inset: -1px;
-  border-radius: 9999px;
+  inset: -1px -2px;
+  border-radius: 4px;
   display: none;
+  pointer-events: none;
 }
 
+/* 仅极光磨砂保留克制的棱镜柔光，其余主题保持干净利落的色阶表达 */
 [data-palette="aurora"] .pragent-running-orb::before {
   display: block;
-  background: var(--aurora-ring);
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--pragent-prism-1) 55%, transparent),
+    color-mix(in srgb, var(--pragent-prism-2) 45%, transparent),
+    color-mix(in srgb, var(--pragent-prism-3) 55%, transparent)
+  );
   opacity: 0.24;
-  filter: blur(2.5px);
-  animation: pragent-orb-spin 2.2s linear infinite;
+  filter: blur(4px);
 }
 
 [data-theme="dark"][data-palette="aurora"] .pragent-running-orb::before {
-  opacity: 0.42;
+  opacity: 0.4;
 }
 
-.pragent-running-orb-ring {
+/* 按主题微调 5 柱色阶层次 */
+[data-palette="claude"] .pragent-running-orb {
+  --wave-c0: var(--pragent-prism-1);
+  --wave-c2: var(--pragent-prism-2);
+  --wave-c4: var(--pragent-prism-3);
+}
+
+[data-palette="deepseek"] .pragent-running-orb {
+  --wave-c0: var(--pragent-prism-3);
+  --wave-c1: color-mix(in srgb, var(--pragent-prism-3) 50%, var(--pragent-prism-2));
+  --wave-c2: var(--pragent-prism-2);
+  --wave-c3: color-mix(in srgb, var(--pragent-prism-2) 50%, var(--pragent-prism-1));
+  --wave-c4: var(--pragent-prism-1);
+}
+
+[data-palette="forest"] .pragent-running-orb {
+  --wave-c0: var(--pragent-prism-core);
+  --wave-c1: color-mix(in srgb, var(--pragent-prism-core) 45%, var(--pragent-prism-1));
+  --wave-c2: var(--pragent-prism-1);
+  --wave-c3: color-mix(in srgb, var(--pragent-prism-1) 45%, var(--pragent-prism-3));
+  --wave-c4: var(--pragent-prism-3);
+}
+
+[data-palette="dusk"] .pragent-running-orb {
+  --wave-c0: var(--pragent-prism-1);
+  --wave-c2: var(--pragent-prism-2);
+  --wave-c4: var(--pragent-prism-3);
+}
+
+[data-palette="rose"] .pragent-running-orb {
+  --wave-c0: var(--pragent-prism-1);
+  --wave-c1: color-mix(in srgb, var(--pragent-prism-1) 50%, var(--pragent-prism-2));
+  --wave-c2: var(--pragent-prism-2);
+  --wave-c3: color-mix(in srgb, var(--pragent-prism-2) 50%, var(--pragent-prism-3));
+  --wave-c4: var(--pragent-prism-3);
+}
+
+.pragent-running-bar {
   position: relative;
-  width: 100%;
+  width: 2px;
   height: 100%;
-  border-radius: 9999px;
-  background: conic-gradient(
-    from 0deg,
-    transparent 0deg 72deg,
-    color-mix(in srgb, var(--ui-accent) 28%, transparent) 120deg,
-    var(--ui-accent) 320deg,
-    transparent 360deg
-  );
-  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px));
-  mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px));
-  animation: pragent-orb-spin 1.5s linear infinite;
+  flex: none;
+  will-change: transform;
+  transform-origin: center;
+  animation: pragent-wave-bar 1.2s ease-in-out infinite;
 }
 
-[data-palette="aurora"] .pragent-running-orb-ring {
-  background: var(--aurora-ring);
-  animation-duration: 1.8s;
+/* 左→右波浪相位（负延迟确保首帧即处于波浪运动中，1.2s 周期与参考视频一致） */
+.pragent-running-bar:nth-child(1) {
+  background: var(--wave-c0);
+  animation-delay: -1.2s;
 }
-
-[data-palette="deepseek"] .pragent-running-orb-ring {
-  background: conic-gradient(
-    from 0deg,
-    transparent 0deg 55deg,
-    var(--pragent-prism-1) 180deg,
-    var(--pragent-prism-2) 330deg,
-    transparent 360deg
-  );
-  animation-duration: 1.1s;
+.pragent-running-bar:nth-child(2) {
+  background: var(--wave-c1);
+  animation-delay: -1.1s;
 }
-
-[data-palette="rose"] .pragent-running-orb-ring {
-  background: conic-gradient(
-    from 0deg,
-    transparent 0deg 65deg,
-    var(--pragent-prism-3) 170deg,
-    var(--pragent-prism-1) 325deg,
-    transparent 360deg
-  );
+.pragent-running-bar:nth-child(3) {
+  background: var(--wave-c2);
+  animation-delay: -1s;
 }
-
-.pragent-running-orb-dot {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 4.5px;
-  height: 4.5px;
-  transform: translate(-50%, -50%);
-  border-radius: 9999px;
-  background: var(--pragent-prism-core);
-  box-shadow: none;
-  animation: pragent-orb-pulse 1.6s ease-in-out infinite;
+.pragent-running-bar:nth-child(4) {
+  background: var(--wave-c3);
+  animation-delay: -0.9s;
 }
-
-[data-palette="aurora"] .pragent-running-orb-dot {
-  box-shadow: 0 0 6px color-mix(in srgb, var(--pragent-prism-core) 65%, transparent);
-}
-
-[data-palette="deepseek"] .pragent-running-orb-dot {
-  border-radius: 1px;
-}
-
-[data-palette="dusk"] .pragent-running-orb-dot {
-  box-shadow: none;
+.pragent-running-bar:nth-child(5) {
+  background: var(--wave-c4);
+  animation-delay: -0.8s;
 }
 
 [data-motion="reduced"] .pragent-sidebar-indicator,
 [data-motion="reduced"] .pragent-running-orb::before,
-[data-motion="reduced"] .pragent-running-orb-ring,
-[data-motion="reduced"] .pragent-running-orb-dot {
+[data-motion="reduced"] .pragent-running-bar {
   animation: none !important;
 }
+[data-motion="reduced"] .pragent-running-bar:nth-child(1) { transform: scaleY(0.55); }
+[data-motion="reduced"] .pragent-running-bar:nth-child(2) { transform: scaleY(0.8); }
+[data-motion="reduced"] .pragent-running-bar:nth-child(3) { transform: scaleY(1); }
+[data-motion="reduced"] .pragent-running-bar:nth-child(4) { transform: scaleY(0.7); }
+[data-motion="reduced"] .pragent-running-bar:nth-child(5) { transform: scaleY(0.45); }
 @media (prefers-reduced-motion: reduce) {
   .pragent-sidebar-indicator,
   .pragent-running-orb::before,
-  .pragent-running-orb-ring,
-  .pragent-running-orb-dot {
+  .pragent-running-bar {
     animation: none !important;
+  }
+  .pragent-running-bar:nth-child(1) { transform: scaleY(0.55); }
+  .pragent-running-bar:nth-child(2) { transform: scaleY(0.8); }
+  .pragent-running-bar:nth-child(3) { transform: scaleY(1); }
+  .pragent-running-bar:nth-child(4) { transform: scaleY(0.7); }
+  .pragent-running-bar:nth-child(5) { transform: scaleY(0.45); }
+}
+
+/* =========================================================
+ * 克制交互动效底座：height: auto 过渡、骨架屏、错峰入场、阅读进度条、液态玻璃药丸
+ * ========================================================= */
+:root {
+  interpolate-size: allow-keywords;
+}
+
+/* 1. 原生 <details> 高度自动平滑过渡（免 JS 测量高度） */
+details::details-content {
+  block-size: 0;
+  overflow: hidden;
+  opacity: 0;
+  transition:
+    block-size var(--ui-dur-layout) var(--ui-ease-out),
+    opacity var(--ui-dur-snap) var(--ui-ease-out),
+    content-visibility var(--ui-dur-layout) allow-discrete;
+}
+details[open]::details-content {
+  block-size: auto;
+  opacity: 1;
+}
+
+/* 折叠组展开时的平滑高度过渡（使用 @starting-style 配合 interpolate-size: allow-keywords） */
+.pragent-collapse-body {
+  block-size: auto;
+  overflow: hidden;
+  opacity: 1;
+  transition:
+    block-size var(--ui-dur-layout) var(--ui-ease-out),
+    opacity var(--ui-dur-snap) var(--ui-ease-out);
+}
+@starting-style {
+  .pragent-collapse-body {
+    block-size: 0;
+    opacity: 0;
+  }
+}
+
+/* 2. 轻量低对比骨架屏（随明暗色板自适应，无刺眼闪烁） */
+@keyframes pragent-skeleton-sweep {
+  0% {
+    background-position: 100% 0;
+  }
+  100% {
+    background-position: -100% 0;
+  }
+}
+.pragent-skeleton {
+  border-radius: 6px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--ui-text-primary) 5%, transparent) 25%,
+    color-mix(in srgb, var(--ui-text-primary) 10%, transparent) 50%,
+    color-mix(in srgb, var(--ui-text-primary) 5%, transparent) 75%
+  );
+  background-size: 200% 100%;
+  animation: pragent-skeleton-sweep 1.5s ease-in-out infinite;
+}
+
+/* 3. 设置页分组克制错峰入场（仅 25ms 间隔、封顶 125ms，首帧保持高可读性） */
+@keyframes pragent-stagger-in {
+  from {
+    opacity: 0.92;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.pragent-settings-stack > * {
+  animation: pragent-stagger-in 180ms var(--ui-ease-out) backwards;
+}
+.pragent-settings-stack > :nth-child(2) { animation-delay: 25ms; }
+.pragent-settings-stack > :nth-child(3) { animation-delay: 50ms; }
+.pragent-settings-stack > :nth-child(4) { animation-delay: 75ms; }
+.pragent-settings-stack > :nth-child(5) { animation-delay: 100ms; }
+.pragent-settings-stack > :nth-child(n + 6) { animation-delay: 125ms; }
+
+/* 4. Markdown 长文预览顶部 2px 细阅读进度条（无发光，纯 scaleX GPU 合成） */
+.pragent-reading-progress {
+  position: relative;
+  height: 2px;
+  width: 100%;
+  flex: none;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--ui-border-subtle) 55%, transparent);
+  pointer-events: none;
+}
+.pragent-reading-progress-fill {
+  height: 100%;
+  width: 100%;
+  transform-origin: left center;
+  transform: scaleX(0);
+  background: color-mix(in srgb, var(--ui-accent) 72%, transparent);
+}
+
+/* 5. 图片灯箱悬浮底栏轻质液态玻璃药丸（1px 内高光 + 极微边缘光泽，文字保持锐利） */
+.pragent-liquid-pill {
+  position: relative;
+  background: rgba(18, 20, 26, 0.52);
+  -webkit-backdrop-filter: blur(14px) saturate(1.45) brightness(1.04);
+  backdrop-filter: blur(14px) saturate(1.45) brightness(1.04);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.08),
+    0 12px 28px -12px rgba(0, 0, 0, 0.55);
+}
+.pragent-liquid-pill::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: radial-gradient(70% 55% at 24% 12%, rgba(255, 255, 255, 0.18), transparent 72%);
+}
+
+[data-motion="reduced"] details::details-content,
+[data-motion="reduced"] .pragent-collapse-body,
+[data-motion="reduced"] .pragent-skeleton,
+[data-motion="reduced"] .pragent-settings-stack > *,
+[data-motion="reduced"] .pragent-settings-preset::before {
+  animation: none !important;
+  transition: none !important;
+}
+[data-motion="reduced"] .pragent-settings-preset::before {
+  display: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  details::details-content,
+  .pragent-collapse-body,
+  .pragent-skeleton,
+  .pragent-settings-stack > *,
+  .pragent-settings-preset::before {
+    animation: none !important;
+    transition: none !important;
+  }
+  .pragent-settings-preset::before {
+    display: none;
   }
 }

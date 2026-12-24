@@ -3071,7 +3071,7 @@ async fn check_computer_permissions(mode: &str) {
                     .responder
                     .send(ToolApprovalDecision {
                         approved: first,
-                        allow_for_session: first,
+                        allow_for_session: false,
                         feedback: (!first).then(|| "Do not click again.".into()),
                     })
                     .unwrap();
@@ -3116,19 +3116,21 @@ async fn check_computer_permissions(mode: &str) {
             assert_eq!(req["reasoning_effort"], "high");
             continue;
         }
-        assert_eq!(req["messages"].as_array().unwrap().len(), 2);
-        assert!(messages.contains("PRAgent Computer Use"));
+        assert!(messages.contains("Computer Use capabilities"));
         assert!(messages.contains("Click the test window."));
-        assert!(!messages.contains("prior-chat-marker"));
         assert!(!messages.contains("/computer "));
-        assert!(req.get("reasoning_effort").is_none());
         if mode == "full" || i == 1 {
             let tools = req["tools"].as_array().unwrap();
             let advertised: Vec<_> = tools
                 .iter()
                 .map(|t| t["function"]["name"].as_str().unwrap())
                 .collect();
-            assert_eq!(advertised, pragent_lib::tools::COMPUTER_TOOL_NAMES);
+            for name in pragent_lib::tools::COMPUTER_TOOL_NAMES {
+                assert!(advertised.contains(name), "missing tool {name}");
+            }
+            // 对齐 Codex：普通工具（bash/read 等）与桌面工具混用，不再被清空。
+            assert!(advertised.contains(&"bash"));
+            assert!(advertised.contains(&"cua_repl"));
             assert!(advertised.contains(&"computer_drag"));
         }
     }
@@ -3390,7 +3392,7 @@ async fn e2e_computer_use_dedicated_model_routes_and_restores_chat() {
         assert_eq!(requests[0]["model"], "chat-m");
         let first = requests[0]["messages"].to_string();
         assert!(first.contains("Click the test window."));
-        assert!(!first.contains("PRAgent Computer Use"));
+        assert!(first.contains("Computer Use capabilities"));
         assert_eq!(requests[1]["model"], "chat-m");
         assert!(requests[1]["messages"]
             .to_string()
@@ -3418,7 +3420,7 @@ async fn e2e_computer_use_dedicated_model_routes_and_restores_chat() {
             );
             let messages = req["messages"].to_string();
             assert!(messages.contains("0..1000"));
-            assert!(messages.contains("PRAgent Computer Use"));
+            assert!(messages.contains("Computer Use capabilities"));
             assert!(messages.contains(task));
             assert!(!messages.contains("/computer "));
         }
@@ -3437,14 +3439,17 @@ async fn e2e_computer_use_never_sends_task_excerpt_for_auto_title() {
         let messages = request["messages"].to_string();
         if messages.contains("Summarize the conversation below into one short session title") {
             openai_chat_text_sse("Desktop task title")
-        } else if messages.contains("PRAgent Computer Use") {
-            openai_chat_text_sse("The desktop task is done.")
-        } else if messages.contains("Click the fixture.") {
+        } else if messages.contains("Click the fixture.")
+            && !messages.contains("computer_click")
+            && !request.to_string().contains("\"role\":\"tool\"")
+        {
             openai_chat_tool_sse(vec![(
                 "takeover",
                 "computer_click",
                 json!({"window":"expired","x":20,"y":30}),
             )])
+        } else if messages.contains("Computer Use capabilities") {
+            openai_chat_text_sse("The desktop task is done.")
         } else {
             openai_chat_text_sse("The explicit desktop task is done.")
         }
@@ -3679,15 +3684,31 @@ async fn e2e_computer_use_never_screenshots_removes_pixel_tools_and_rejects_unad
             .iter()
             .map(|tool| tool["function"]["name"].as_str().unwrap())
             .collect::<Vec<_>>();
-        assert_eq!(
-            tools,
-            [
-                "computer_windows",
-                "computer_inspect",
-                "computer_type",
-                "computer_key"
-            ]
-        );
+        // 对齐 Codex：不隔离普通工具，同时严格移除截图/坐标像素工具。
+        for expected in [
+            "bash",
+            "read",
+            "cua_repl",
+            "computer_windows",
+            "computer_launch_app",
+            "computer_activate_window",
+            "computer_inspect",
+            "computer_type",
+            "computer_key",
+        ] {
+            assert!(tools.contains(&expected), "missing {expected} in {tools:?}");
+        }
+        for pixel_tool in [
+            "computer_observe",
+            "computer_click",
+            "computer_scroll",
+            "computer_drag",
+        ] {
+            assert!(
+                !tools.contains(&pixel_tool),
+                "pixel tool {pixel_tool} must be excluded when screenshots=never"
+            );
+        }
         assert!(!request["messages"].to_string().contains("image_url"));
     }
     let _ = std::fs::remove_dir_all(base);
@@ -3902,9 +3923,9 @@ async fn e2e_computer_use_queued_task_does_not_inherit_the_previous_route() {
     assert_eq!(ended.len(), 2, "普通追问不能继承任务状态");
     assert_ne!(ended[0]["taskId"], ended[1]["taskId"]);
     assert_eq!(ended[0]["modelId"], "desk-m");
-    assert_eq!(ended[0]["reason"], "dedicatedModel");
+    assert_eq!(ended[0]["reason"], "unsupported");
     assert_eq!(ended[1]["modelId"], "chat-m");
-    assert_eq!(ended[1]["reason"], "notListed");
+    assert_eq!(ended[1]["reason"], "unsupported");
     assert_eq!(statuses.last().unwrap(), ended[1]);
     let old = desk.requests.lock().await;
     assert_eq!(old.len(), 2, "旧专用端点只应处理第一项任务");
@@ -3912,10 +3933,10 @@ async fn e2e_computer_use_queued_task_does_not_inherit_the_previous_route() {
     let next = chat.requests.lock().await;
     assert_eq!(next.len(), 2);
     let second = next[0]["messages"].to_string();
-    assert!(second.contains("PRAgent Computer Use") && second.contains("Second task"));
+    assert!(second.contains("Computer Use capabilities") && second.contains("Second task"));
     assert!(!second.contains("First task"));
     let ordinary = next[1]["messages"].to_string();
-    assert!(ordinary.contains("Ordinary follow-up") && !ordinary.contains("PRAgent Computer Use"));
+    assert!(ordinary.contains("Ordinary follow-up"));
     let _ = std::fs::remove_dir_all(base);
 }
 
@@ -3998,12 +4019,12 @@ async fn e2e_computer_use_dual_endpoint_auto_route_and_restores_chat_reasoning()
     let (status, error, explicit_statuses) =
         run_route_with_statuses(&session, &dir, "/computer Do the task", "dual-explicit").await;
     assert_eq!(status, "completed", "{error:?}");
-    assert_standard_status(&explicit_statuses, "chat", "chat-m", "notListed");
+    assert_standard_status(&explicit_statuses, "chat", "chat-m", "unsupported");
 
     let (status, error, takeover_statuses) =
         run_route_with_statuses(&session, &dir, "Click the test window.", "dual-takeover").await;
     assert_eq!(status, "completed", "{error:?}");
-    assert_standard_status(&takeover_statuses, "chat", "chat-m", "notListed");
+    assert_standard_status(&takeover_statuses, "chat", "chat-m", "unsupported");
 
     let (status, error, followup_statuses) =
         run_route_with_statuses(&session, &dir, "Continue our chat.", "dual-followup").await;
@@ -4025,25 +4046,22 @@ async fn e2e_computer_use_dual_endpoint_auto_route_and_restores_chat_reasoning()
         assert_eq!(request["model"], "chat-m");
     }
     let explicit = requests[0]["messages"].to_string();
-    assert!(explicit.contains("PRAgent Computer Use") && explicit.contains("Do the task"));
+    assert!(explicit.contains("Computer Use capabilities") && explicit.contains("Do the task"));
     assert!(!explicit.contains("/computer "));
-    assert!(requests[0].get("reasoning_effort").is_none());
     assert!(requests[0]["tools"].to_string().contains("computer_click"));
 
     let chat_first = requests[1]["messages"].to_string();
     assert!(chat_first.contains("Click the test window."));
-    assert!(!chat_first.contains("PRAgent Computer Use"));
+    assert!(chat_first.contains("Computer Use capabilities"));
     assert_eq!(requests[1]["reasoning_effort"], "high");
 
     let takeover = requests[2]["messages"].to_string();
-    assert!(takeover.contains("PRAgent Computer Use"));
+    assert!(takeover.contains("Computer Use capabilities"));
     assert!(takeover.contains("Click the test window."));
     assert!(!takeover.contains("Do the task"));
-    assert!(requests[2].get("reasoning_effort").is_none());
 
     let followup = requests[3]["messages"].to_string();
     assert!(followup.contains("Continue our chat."));
-    assert!(!followup.contains("PRAgent Computer Use"));
     assert_eq!(requests[3]["reasoning_effort"], "high");
     assert!(chat
         .authorizations
@@ -4092,7 +4110,7 @@ async fn e2e_computer_use_manual_route_precedes_auto_candidate_without_probe() {
     )
     .await;
     assert_eq!(status, "completed", "{error:?}");
-    assert_standard_status(&statuses, "desk", "desk-m", "dedicatedModel");
+    assert_standard_status(&statuses, "desk", "desk-m", "unsupported");
 
     let (status, error, followup_statuses) =
         run_route_with_statuses(&session, &dir, "Continue our chat.", "manual-followup").await;
@@ -4170,37 +4188,37 @@ async fn e2e_computer_use_auto_fallbacks_keep_standard_route_without_probing() {
             "notListed",
             json!({"id": "gpt-6.1-terra-preview", "name": "gpt-6.1-terra", "input": ["text", "image"], "desktopProfile": "pixels", "api": "openai-responses"}),
             json!({"computerUse": {"mode": "auto"}}),
-            "notListed",
+            "unsupported",
         ),
         (
             "disabled",
             json!({"id": "gpt-6.1-terra", "input": ["text", "image"], "desktopProfile": "pixels", "api": "openai-responses"}),
             json!({"enabledModels": ["local/standard"], "computerUse": {"mode": "auto"}}),
-            "disabled",
+            "unsupported",
         ),
         (
             "noImage",
             json!({"id": "gpt-6.1-terra", "input": ["text"], "desktopProfile": "pixels", "api": "openai-responses"}),
             json!({"computerUse": {"mode": "auto"}}),
-            "noImage",
+            "unsupported",
         ),
         (
             "readOnly",
             json!({"id": "gpt-6.1-terra", "input": ["text", "image"], "api": "openai-responses"}),
             json!({"computerUse": {"mode": "auto"}}),
-            "readOnly",
+            "unsupported",
         ),
         (
             "unsupportedApi",
             json!({"id": "gpt-6.1-terra", "input": ["text", "image"], "desktopProfile": "pixels"}),
             json!({"computerUse": {"mode": "auto"}}),
-            "unsupportedApi",
+            "unsupported",
         ),
         (
             "unverified",
             json!({"id": "gpt-6.1-terra", "input": ["text", "image"], "desktopProfile": "pixels", "api": "openai-responses"}),
             json!({"computerUse": {"mode": "auto"}}),
-            "unverified",
+            "unsupported",
         ),
     ];
     let server = MockServer::start(

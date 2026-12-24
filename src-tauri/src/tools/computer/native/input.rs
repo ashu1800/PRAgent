@@ -204,7 +204,7 @@ fn send_sync(h: HWND, msg: u32, wparam: usize, lparam: isize, what: &str) -> Res
 
 /// 复用 UIA 密码检查，并对原生 Edit/RichEdit 额外核对 ES_PASSWORD 与密码字符。
 /// 查询失败按受保护处理，避免把无法确认状态的原生输入框当作普通输入框。
-fn secure_control(h: HWND) -> bool {
+pub(super) fn secure_control(h: HWND) -> bool {
     if uia::window_is_password(h) {
         return true;
     }
@@ -222,7 +222,7 @@ fn secure_control(h: HWND) -> bool {
     }
 }
 
-fn password_denied() -> String {
+pub(super) fn password_denied() -> String {
     "secure text fields cannot be operated by the desktop tools".into()
 }
 

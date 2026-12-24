@@ -71,7 +71,7 @@ export const SettingsGroup: React.FC<{
             {header}
             {action && <div className="shrink-0 pr-4">{action}</div>}
           </div>
-          {open && <div id={contentId}>{children}</div>}
+          {open && <div id={contentId} className="pragent-collapse-body">{children}</div>}
         </section>
       );
     }
@@ -83,7 +83,7 @@ export const SettingsGroup: React.FC<{
           {action && <div className="shrink-0 pr-4">{action}</div>}
         </div>
         {open && (
-          <div id={contentId} className="border-t border-bd-subtle px-4">
+          <div id={contentId} className="pragent-collapse-body border-t border-bd-subtle px-4">
             {children}
           </div>
         )}

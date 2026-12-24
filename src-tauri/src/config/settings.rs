@@ -92,6 +92,26 @@ pub enum ComputerUseObservation {
     Never,
 }
 
+/// Windows 输入策略：默认智能模式（后台优先，无效或需全局键鼠时自动切前台 SendInput）。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ComputerUseInputMode {
+    #[default]
+    Auto,
+    Foreground,
+    Background,
+}
+
+/// 桌面操作授权策略：默认按任务确认一次，减少逐步弹窗干扰。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ComputerUseApprovalPolicy {
+    #[default]
+    AskOnce,
+    AlwaysAsk,
+    AllowAll,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ComputerUseSettings {
@@ -108,6 +128,18 @@ pub struct ComputerUseSettings {
     /// 持续观察偏好；缺省每次询问，询问不等于授权。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub continuous_observation: Option<ComputerUseObservation>,
+    /// 输入执行模式：auto（后台优先 + 前台 SendInput 兜底）/ foreground / background。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_mode: Option<ComputerUseInputMode>,
+    /// 授权策略：askOnce（每任务确认一次）/ alwaysAsk（每次确认）/ allowAll（允许所有应用）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval_policy: Option<ComputerUseApprovalPolicy>,
+    /// Codex 式应用白名单（进程名或 "*"）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allow_apps: Option<Vec<String>>,
+    /// 前台接管全局急停热键（默认 "ctrl+alt+esc"）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub emergency_hotkey: Option<String>,
 }
 
 impl ComputerUseSettings {
@@ -116,6 +148,25 @@ impl ComputerUseSettings {
             self.model_provider.as_deref().unwrap_or_default().trim(),
             self.model_id.as_deref().unwrap_or_default().trim(),
         )
+    }
+
+    pub fn effective_input_mode(&self) -> ComputerUseInputMode {
+        self.input_mode.unwrap_or_default()
+    }
+
+    pub fn effective_approval_policy(&self) -> ComputerUseApprovalPolicy {
+        self.approval_policy.unwrap_or_default()
+    }
+
+    pub fn allows_app(&self, process_or_title: &str) -> bool {
+        let Some(list) = self.allow_apps.as_deref() else {
+            return false;
+        };
+        let target = process_or_title.trim().to_ascii_lowercase();
+        list.iter().any(|entry| {
+            let entry = entry.trim().to_ascii_lowercase();
+            entry == "*" || (!target.is_empty() && target.contains(&entry))
+        })
     }
 }
 
@@ -527,6 +578,37 @@ pub struct UsageBudgetSettings {
 }
 
 impl PiSettings {
+    pub(crate) fn computer_input_mode(&self) -> ComputerUseInputMode {
+        self.computer_use.as_ref().map_or(
+            ComputerUseInputMode::Auto,
+            ComputerUseSettings::effective_input_mode,
+        )
+    }
+
+    pub(crate) fn computer_approval_policy(&self) -> ComputerUseApprovalPolicy {
+        self.computer_use.as_ref().map_or(
+            ComputerUseApprovalPolicy::AskOnce,
+            ComputerUseSettings::effective_approval_policy,
+        )
+    }
+
+    pub(crate) fn computer_allows_all_apps(&self) -> bool {
+        self.computer_approval_policy() == ComputerUseApprovalPolicy::AllowAll
+            || self
+                .computer_use
+                .as_ref()
+                .is_some_and(|s| s.allows_app("*"))
+    }
+
+    pub(crate) fn computer_emergency_hotkey(&self) -> Option<String> {
+        self.computer_use
+            .as_ref()
+            .and_then(|s| s.emergency_hotkey.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+    }
+
     pub(crate) fn allows_computer_screenshots(&self) -> bool {
         self.computer_use.as_ref().and_then(|s| s.screenshots)
             != Some(ComputerUseScreenshots::Never)

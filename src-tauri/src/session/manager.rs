@@ -2321,7 +2321,7 @@ fn push_entry_to_llm(out: &mut Vec<AgentMessage>, entry: &SessionLine) {
                 tool_name, content, ..
             } = &mut message
             {
-                if tool_name == "computer_observe" {
+                if matches!(tool_name.as_str(), "computer_observe" | "cua_repl") {
                     content.retain(|part| !matches!(part, ToolResultContentPart::Image { .. }));
                 }
             }

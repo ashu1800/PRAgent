@@ -10,7 +10,7 @@ import { api } from "@/lib/tauri";
 import { isPluginPromptInvocation } from "@/lib/plugins";
 import { usePluginStore } from "@/stores/usePluginStore";
 import { computeSessionMetrics, extractUserPromptText, formatCacheHitRate } from "@/lib/agentHelpers";
-import { computerUseIssue, isComputerCommand, isWindowsDesktop } from "@/lib/computerTool";
+import { computerUseIssue, isComputerCommand, isDesktopComputerUseSupported } from "@/lib/computerTool";
 import { safeCopyText } from "@/lib/clipboard";
 import { appPrompt } from "@/components/ui/AppDialog";
 import { appToast } from "@/lib/toast";
@@ -107,7 +107,7 @@ export function useComposerCommands({
     const computerTask = isComputerCommand(raw);
     if (computerTask) {
       const issue = computerUseIssue({
-        windows: isWindowsDesktop(),
+        windows: isDesktopComputerUseSupported(),
         planMode: current?.planMode ?? draftPlanMode,
       });
       if (issue) {

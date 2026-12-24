@@ -249,10 +249,7 @@ impl Write for LimitedVecWriter<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         if self.out.len().saturating_add(buf.len()) > self.limit {
             self.exceeded = true;
-            return Err(io::Error::new(
-                io::ErrorKind::Other,
-                "PDF stream expansion limit exceeded",
-            ));
+            return Err(io::Error::other("PDF stream expansion limit exceeded"));
         }
         self.out.extend_from_slice(buf);
         Ok(buf.len())
@@ -402,9 +399,8 @@ fn lzw_early_change(dict: &[u8]) -> bool {
     let Some(params) = decode_parms_dict(dict) else {
         return true;
     };
-    find_dict_key(params, b"EarlyChange")
-        .and_then(|pos| parse_direct_int(&params[pos..]))
-        .map_or(true, |value| value != 0)
+    find_dict_key(params, b"EarlyChange").and_then(|pos| parse_direct_int(&params[pos..]))
+        != Some(0)
 }
 
 fn decode_parms_dict(dict: &[u8]) -> Option<&[u8]> {
@@ -567,7 +563,7 @@ fn find_dict_key(dict: &[u8], key: &[u8]) -> Option<usize> {
     while index + 1 + key.len() <= dict.len() {
         if dict[index] == b'/' && &dict[index + 1..index + 1 + key.len()] == key {
             let after = dict.get(index + 1 + key.len()).copied();
-            if after.map_or(true, |byte| !is_pdf_name_char(byte)) {
+            if after.is_none_or(|byte| !is_pdf_name_char(byte)) {
                 return Some(index + 1 + key.len());
             }
         }
@@ -1067,7 +1063,7 @@ pub(crate) mod fixtures {
             pages_id,
             format!("<< /Type /Pages /Kids [{}] /Count {n} >>", kids.join(" ")),
         ));
-        for i in 0..n {
+        for (i, page) in pages.iter().enumerate() {
             let page_id = 3 + i * 2;
             let content_id = page_id + 1;
             bodies.push((
@@ -1076,7 +1072,7 @@ pub(crate) mod fixtures {
                     "<< /Type /Page /Parent {pages_id} 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 {font_id} 0 R >> >> /Contents {content_id} 0 R >>"
                 ),
             ));
-            let stream = match pages[i] {
+            let stream = match page {
                 Some(text) => format!("BT /F1 24 Tf 72 720 Td ({}) Tj ET", pdf_escape(text)),
                 None => String::new(),
             };

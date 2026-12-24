@@ -230,10 +230,9 @@ test("switching light and dark while streaming keeps the worker and loads matchi
       const assets = await Promise.all([
         image(".pragent-composer-beam", "::after"),
         image(".pragent-stop-btn", "::before"),
-        image(".pragent-running-orb-ring"),
       ]);
       // 透明角不能在重新导出时丢失，也不能侵入光环的可见边缘。
-      const ring = assets[2];
+      const ring = assets[1];
       const ctx = document.createElement("canvas").getContext("2d")!;
       ctx.drawImage(ring, 0, 0);
       const row = ctx.getImageData(0, 0, ring.width, 1).data;
@@ -243,7 +242,7 @@ test("switching light and dark while streaming keeps the worker and loads matchi
       };
     });
     expect(alpha).toEqual([0, 255]);
-    expect(sources).toEqual([`/aurora/beam-${theme}.webp`, `/aurora/ring-${theme}.webp`, `/aurora/ring-${theme}.webp`]);
+    expect(sources).toEqual([`/aurora/beam-${theme}.webp`, `/aurora/ring-${theme}.webp`]);
   }
   expect(page.workers()).toContain(worker);
 });
