@@ -639,6 +639,8 @@ pub(crate) fn remove_receipts(directory: &Path, session_id: &str) -> std::io::Re
 pub struct JobSummary {
     job_id: String,
     session_id: String,
+    /// Root session that owns the task; for subagent jobs this differs from `session_id`.
+    root_session_id: String,
     run_id: String,
     agent_name: Option<String>,
     command: String,
@@ -648,6 +650,12 @@ pub struct JobSummary {
     pub(super) exit_code: Option<i32>,
     /// Whether the owner should be woken once this job finishes (detached jobs only).
     pub(super) notify_on_complete: bool,
+}
+
+impl JobSummary {
+    pub(crate) fn root_session_id(&self) -> &str {
+        &self.root_session_id
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -851,6 +859,7 @@ impl BackgroundJob {
         JobSummary {
             job_id: self.id.clone(),
             session_id: self.owner.session_id.clone(),
+            root_session_id: self.owner.root_session_id.clone(),
             run_id: self.owner.run_id.clone(),
             agent_name: self.owner.agent_name.clone(),
             command: self.command.clone(),
@@ -1098,6 +1107,19 @@ impl JobRegistry {
             .filter(|job| job.owner.root_session_id == root_session_id)
             .collect();
         jobs.sort_unstable_by_key(|job| (job.is_finished(), std::cmp::Reverse(job.started_at)));
+        jobs.into_iter().map(|job| job.summary()).collect()
+    }
+
+    /// Live background jobs across every session, newest first.
+    pub fn list_active(&self) -> Vec<JobSummary> {
+        let mut registry = self.lock();
+        registry.prune();
+        let mut jobs: Vec<_> = registry
+            .jobs
+            .values()
+            .filter(|job| !job.is_finished())
+            .collect();
+        jobs.sort_unstable_by_key(|job| std::cmp::Reverse(job.started_at));
         jobs.into_iter().map(|job| job.summary()).collect()
     }
 

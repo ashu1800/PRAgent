@@ -17,7 +17,8 @@ export type SessionNotificationKind =
   | "error"
   | "question"
   | "approval"
-  | "plan";
+  | "plan"
+  | "job";
 
 export interface SessionNotificationRequest {
   kind: SessionNotificationKind;
@@ -132,6 +133,12 @@ export async function notifySessionAttention(
       title = translate(locale, "notify.planTitle", { session });
       body = detail || translate(locale, "notify.planBody");
       break;
+    case "job":
+      title = translate(locale, "notify.jobTitle", { session });
+      body = detail
+        ? translate(locale, "notify.jobBody", { command: detail })
+        : translate(locale, "notify.jobBody", { command: "" });
+      break;
   }
 
   const permitted = await ensureNotificationPermission();
@@ -149,6 +156,34 @@ export async function notifySessionAttention(
     });
   } catch {
     // Best-effort OS notification; never break agent event handling.
+  }
+}
+
+/**
+ * Emits a system notification for usage budget warnings/exceeded states.
+ * Unlike session notifications, this is not tied to a single session.
+ */
+export async function notifyUsageBudgetAlert(
+  level: "warning" | "exceeded",
+  body: string
+): Promise<void> {
+  if (!hasTauriRuntime()) return;
+  const { systemNotifications, locale } = useAppStore.getState();
+  if (!systemNotifications) return;
+  const permitted = await ensureNotificationPermission();
+  if (!permitted) return;
+  const title = translate(
+    locale,
+    level === "exceeded" ? "notify.budgetExceededTitle" : "notify.budgetWarningTitle"
+  );
+  try {
+    sendNotification({
+      title,
+      body: summarizeNotificationText(body, 180),
+      autoCancel: true,
+    });
+  } catch {
+    // Best-effort OS notification.
   }
 }
 

@@ -443,10 +443,10 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps & { aurora: boolea
       : { settled: [], tail: content },
     [content, splitter]
   );
-  // 极光短尾随帧刷新。长表格、代码围栏等无法切分时才限制解析频率。
-  const cost = aurora ? blocks.tail.length : content.length;
-  const throttleMs = streaming && (!aurora || cost > 4000)
-    ? Math.min(120, Math.round((45 + Math.max(0, cost - 4000) / 230) / 15) * 15)
+  // 短尾段始终随帧刷新；只有长表格、代码围栏等无法切分的尾段才限制解析频率。
+  const tailCost = blocks.tail.length;
+  const throttleMs = streaming && tailCost > 4000
+    ? Math.min(120, Math.round((45 + Math.max(0, tailCost - 4000) / 230) / 15) * 15)
     : 0;
   const { settled, tail } = useThrottledBlocks(blocks, throttleMs);
   // 尾段转为稳定段时保留同一组件，已显示的文字无需重新渐显。

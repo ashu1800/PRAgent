@@ -96,6 +96,8 @@ pub async fn config_save_settings(
     settings.code_debug = None;
     settings.team_coordination = None;
     settings.web_search = None;
+    // Usage budgets are a user-level safeguard; a project cannot raise or lower them.
+    settings.usage_budget = None;
     settings.default_max_goal_rounds = None;
     settings.project_doc_max_bytes = None;
     settings.project_doc_fallback_filenames = None;
@@ -877,6 +879,20 @@ pub async fn auth_logout(provider: String) -> AppResult<()> {
         return Err(AppError::InvalidArg("Provider ID is required.".to_string()));
     }
     config_save_auth_key(trimmed.to_owned(), None).await
+}
+
+#[tauri::command]
+pub async fn web_search_health() -> AppResult<Vec<crate::tools::web::SearchEngineHealth>> {
+    tokio::task::spawn_blocking(crate::tools::web::web_search_health_snapshot)
+        .await
+        .map_err(|error| AppError::Internal(format!("web search health worker failed: {error}")))
+}
+
+#[tauri::command]
+pub async fn reset_web_search_health() -> AppResult<()> {
+    tokio::task::spawn_blocking(crate::tools::web::reset_web_search_health)
+        .await
+        .map_err(|error| AppError::Internal(format!("web search health reset failed: {error}")))?
 }
 
 #[cfg(test)]

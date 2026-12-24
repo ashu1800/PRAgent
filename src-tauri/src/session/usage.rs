@@ -5,11 +5,9 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Local, TimeZone};
 use serde::Serialize;
 
-use crate::config::models::{build_configured_providers, load_models_config, ModelCost};
+use crate::config::models::{load_models_config, ModelCost};
 use crate::config::paths::PiPaths;
-use crate::config::pricing::{
-    calculate_cost_usd, has_positive_model_cost, lookup_builtin_model_cost,
-};
+use crate::config::pricing::{calculate_cost_usd, lookup_builtin_model_cost};
 use crate::error::AppResult;
 use crate::llm::{AgentMessage, AssistantContentPart, ToolResultContentPart, UserContentPart};
 use crate::session::schema::{SessionHeader, SessionLine, SessionPayload};
@@ -23,6 +21,8 @@ pub struct UsageDailyPoint {
     pub output_tokens: u64,
     pub cache_read_tokens: u64,
     pub cost_usd: f64,
+    /// Tokens for models without a known price; these are excluded from cost budgets.
+    pub unpriced_tokens: u64,
     pub sessions: u32,
     pub turns: u32,
 }
@@ -76,6 +76,8 @@ pub struct UsageStatsReport {
     pub total_cache_read_tokens: u64,
     pub total_cache_write_tokens: u64,
     pub total_cost_usd: f64,
+    pub unpriced_tokens: u64,
+    pub unpriced_models: Vec<String>,
     pub total_sessions: u32,
     pub total_turns: u32,
     pub active_days: u32,
@@ -92,6 +94,7 @@ struct DailyAcc {
     output_tokens: u64,
     cache_read_tokens: u64,
     cost_usd: f64,
+    unpriced_tokens: u64,
     turns: u32,
     sessions: HashSet<String>,
 }
@@ -296,21 +299,44 @@ pub fn collect_usage_stats() -> AppResult<UsageStatsReport> {
     let mut model_names: HashMap<String, String> = HashMap::new();
     let mut model_costs: HashMap<String, ModelCost> = HashMap::new();
     if let Ok(cfg) = load_models_config(&paths.models_path()) {
-        for p in build_configured_providers(&cfg) {
-            for m in p.models {
+        // Read raw model definitions so an explicitly configured zero price (a known free
+        // model) is preserved instead of being replaced by the built-in price table.
+        for (provider_id, provider) in &cfg.providers {
+            for m in &provider.models {
                 let key = format!(
                     "{}/{}",
-                    m.provider.to_ascii_lowercase(),
+                    provider_id.to_ascii_lowercase(),
                     m.id.to_ascii_lowercase()
                 );
-                model_names.insert(key.clone(), m.name);
-                if let Some(cost) = m.cost {
+                model_names.insert(key.clone(), m.name.clone().unwrap_or_else(|| m.id.clone()));
+                if let Some(cost) = m.cost.clone() {
                     model_costs.insert(key, cost);
                 }
             }
         }
     }
     collect_usage_stats_from_dir_with_costs(&paths.sessions_dir(), &model_names, &model_costs)
+}
+
+fn configured_model_cost<'a>(
+    model_costs: &'a HashMap<String, ModelCost>,
+    key: &str,
+) -> Option<&'a ModelCost> {
+    model_costs.get(key).filter(|cost| {
+        [cost.input, cost.output, cost.cache_read, cost.cache_write]
+            .into_iter()
+            .any(|value| value.is_some())
+    })
+}
+
+fn configured_turn_cost(
+    model_costs: &HashMap<String, ModelCost>,
+    key: &str,
+    model: &str,
+) -> Option<ModelCost> {
+    configured_model_cost(model_costs, key)
+        .cloned()
+        .or_else(|| lookup_builtin_model_cost(model))
 }
 
 pub fn collect_usage_stats_from_dir(
@@ -370,6 +396,8 @@ pub fn collect_usage_stats_from_dir_with_costs(
     let mut total_cache_read_tokens = 0u64;
     let mut total_cache_write_tokens = 0u64;
     let mut total_cost_usd = 0.0f64;
+    let mut total_unpriced_tokens = 0u64;
+    let mut unpriced_models: HashSet<String> = HashSet::new();
     let mut total_turns = 0u32;
 
     let sessions = usage_sessions_in_lineage_order(files);
@@ -458,11 +486,10 @@ pub fn collect_usage_stats_from_dir_with_costs(
                         .get(&lookup_key)
                         .or_else(|| model_names_by_id.get(&model_key))
                         .map(|s| s.as_str());
-                    let turn_cost_usd = model_costs
-                        .get(&lookup_key)
-                        .filter(|cost| has_positive_model_cost(cost))
-                        .cloned()
-                        .or_else(|| lookup_builtin_model_cost(&model))
+                    let turn_cost = configured_turn_cost(model_costs, &lookup_key, &model);
+                    // An explicitly configured zero price is a known free model, not unknown.
+                    let turn_priced = turn_cost.is_some();
+                    let turn_cost_usd = turn_cost
                         .map(|cost| {
                             calculate_cost_usd(
                                 u.input,
@@ -475,42 +502,52 @@ pub fn collect_usage_stats_from_dir_with_costs(
                         .unwrap_or(0.0);
                     let request_count = request_count.max(1);
 
-                    total_tokens += turn_total;
-                    total_input_tokens += prompt_tokens;
-                    total_output_tokens += out_tokens;
-                    total_cache_read_tokens += u.cache_read;
-                    total_cache_write_tokens += u.cache_write;
+                    total_tokens = total_tokens.saturating_add(turn_total);
+                    total_input_tokens = total_input_tokens.saturating_add(prompt_tokens);
+                    total_output_tokens = total_output_tokens.saturating_add(out_tokens);
+                    total_cache_read_tokens = total_cache_read_tokens.saturating_add(u.cache_read);
+                    total_cache_write_tokens =
+                        total_cache_write_tokens.saturating_add(u.cache_write);
                     total_cost_usd += turn_cost_usd;
-                    total_turns += request_count;
+                    if !turn_priced {
+                        total_unpriced_tokens = total_unpriced_tokens.saturating_add(turn_total);
+                        unpriced_models.insert(model_key.clone());
+                    }
+                    total_turns = total_turns.saturating_add(request_count);
                     counted_sessions.insert(session_id.clone());
-                    breakdown.injected_content += prompt_tokens;
-                    breakdown.model_reply += out_tokens;
+                    breakdown.injected_content =
+                        breakdown.injected_content.saturating_add(prompt_tokens);
+                    breakdown.model_reply = breakdown.model_reply.saturating_add(out_tokens);
 
                     let d_acc = daily_map.entry(date.clone()).or_default();
-                    d_acc.total_tokens += turn_total;
-                    d_acc.input_tokens += prompt_tokens;
-                    d_acc.output_tokens += out_tokens;
-                    d_acc.cache_read_tokens += u.cache_read;
+                    d_acc.total_tokens = d_acc.total_tokens.saturating_add(turn_total);
+                    d_acc.input_tokens = d_acc.input_tokens.saturating_add(prompt_tokens);
+                    d_acc.output_tokens = d_acc.output_tokens.saturating_add(out_tokens);
+                    d_acc.cache_read_tokens = d_acc.cache_read_tokens.saturating_add(u.cache_read);
                     d_acc.cost_usd += turn_cost_usd;
-                    d_acc.turns += request_count;
+                    if !turn_priced {
+                        d_acc.unpriced_tokens = d_acc.unpriced_tokens.saturating_add(turn_total);
+                    }
+                    d_acc.turns = d_acc.turns.saturating_add(request_count);
                     d_acc.sessions.insert(session_id.clone());
 
                     let md_acc = model_daily_map
                         .entry((date.clone(), model_key.clone()))
                         .or_default();
                     update_model_meta(md_acc, &display_id, configured_name);
-                    md_acc.total_tokens += turn_total;
+                    md_acc.total_tokens = md_acc.total_tokens.saturating_add(turn_total);
                     md_acc.cost_usd += turn_cost_usd;
 
                     let m_acc = model_map.entry(model_key).or_default();
                     update_model_meta(m_acc, &display_id, configured_name);
-                    m_acc.total_tokens += turn_total;
-                    m_acc.input_tokens += prompt_tokens;
-                    m_acc.output_tokens += out_tokens;
-                    m_acc.cache_read_tokens += u.cache_read;
-                    m_acc.cache_write_tokens += u.cache_write;
+                    m_acc.total_tokens = m_acc.total_tokens.saturating_add(turn_total);
+                    m_acc.input_tokens = m_acc.input_tokens.saturating_add(prompt_tokens);
+                    m_acc.output_tokens = m_acc.output_tokens.saturating_add(out_tokens);
+                    m_acc.cache_read_tokens = m_acc.cache_read_tokens.saturating_add(u.cache_read);
+                    m_acc.cache_write_tokens =
+                        m_acc.cache_write_tokens.saturating_add(u.cache_write);
                     m_acc.cost_usd += turn_cost_usd;
-                    m_acc.turns += request_count;
+                    m_acc.turns = m_acc.turns.saturating_add(request_count);
                 }
                 SessionPayload::BashExecution {
                     command,
@@ -621,21 +658,29 @@ pub fn collect_usage_stats_from_dir_with_costs(
                                     ctx_tool_w,     // Historical tool results & calls
                                 ],
                             );
-                            breakdown.system_prompt += in_parts[0];
-                            breakdown.tool_definitions += in_parts[1];
-                            breakdown.user_messages += in_parts[2];
-                            breakdown.injected_content += in_parts[3];
-                            breakdown.skill_injections += in_parts[4];
-                            breakdown.tool_calls += in_parts[5];
+                            breakdown.system_prompt =
+                                breakdown.system_prompt.saturating_add(in_parts[0]);
+                            breakdown.tool_definitions =
+                                breakdown.tool_definitions.saturating_add(in_parts[1]);
+                            breakdown.user_messages =
+                                breakdown.user_messages.saturating_add(in_parts[2]);
+                            breakdown.injected_content =
+                                breakdown.injected_content.saturating_add(in_parts[3]);
+                            breakdown.skill_injections =
+                                breakdown.skill_injections.saturating_add(in_parts[4]);
+                            breakdown.tool_calls = breakdown.tool_calls.saturating_add(in_parts[5]);
 
                             // Distribute output tokens across thinking, tool calls, and assistant reply
                             let out_parts = distribute_proportional(
                                 out_tokens,
                                 &[thinking_w, tool_call_w, reply_w.max(1)],
                             );
-                            breakdown.model_thinking += out_parts[0];
-                            breakdown.tool_calls += out_parts[1];
-                            breakdown.model_reply += out_parts[2];
+                            breakdown.model_thinking =
+                                breakdown.model_thinking.saturating_add(out_parts[0]);
+                            breakdown.tool_calls =
+                                breakdown.tool_calls.saturating_add(out_parts[1]);
+                            breakdown.model_reply =
+                                breakdown.model_reply.saturating_add(out_parts[2]);
 
                             // Add assistant's generated tool calls/reply to subsequent turn history weight
                             ctx_tool_w += tool_call_w;
@@ -655,11 +700,9 @@ pub fn collect_usage_stats_from_dir_with_costs(
                                 .get(&lookup_key)
                                 .or_else(|| model_names_by_id.get(&model_key))
                                 .map(|s| s.as_str());
-                            let turn_cost_usd = model_costs
-                                .get(&lookup_key)
-                                .filter(|cost| has_positive_model_cost(cost))
-                                .cloned()
-                                .or_else(|| lookup_builtin_model_cost(&model))
+                            let turn_cost = configured_turn_cost(model_costs, &lookup_key, &model);
+                            let turn_priced = turn_cost.is_some();
+                            let turn_cost_usd = turn_cost
                                 .map(|cost| {
                                     calculate_cost_usd(
                                         u.input,
@@ -671,40 +714,54 @@ pub fn collect_usage_stats_from_dir_with_costs(
                                 })
                                 .unwrap_or(0.0);
 
-                            total_tokens += turn_total;
-                            total_input_tokens += prompt_tokens;
-                            total_output_tokens += out_tokens;
-                            total_cache_read_tokens += u.cache_read;
-                            total_cache_write_tokens += u.cache_write;
+                            total_tokens = total_tokens.saturating_add(turn_total);
+                            total_input_tokens = total_input_tokens.saturating_add(prompt_tokens);
+                            total_output_tokens = total_output_tokens.saturating_add(out_tokens);
+                            total_cache_read_tokens =
+                                total_cache_read_tokens.saturating_add(u.cache_read);
+                            total_cache_write_tokens =
+                                total_cache_write_tokens.saturating_add(u.cache_write);
                             total_cost_usd += turn_cost_usd;
-                            total_turns += 1;
+                            if !turn_priced {
+                                total_unpriced_tokens =
+                                    total_unpriced_tokens.saturating_add(turn_total);
+                                unpriced_models.insert(model_key.clone());
+                            }
+                            total_turns = total_turns.saturating_add(1);
                             counted_sessions.insert(session_id.clone());
 
                             let d_acc = daily_map.entry(date.clone()).or_default();
-                            d_acc.total_tokens += turn_total;
-                            d_acc.input_tokens += prompt_tokens;
-                            d_acc.output_tokens += out_tokens;
-                            d_acc.cache_read_tokens += u.cache_read;
+                            d_acc.total_tokens = d_acc.total_tokens.saturating_add(turn_total);
+                            d_acc.input_tokens = d_acc.input_tokens.saturating_add(prompt_tokens);
+                            d_acc.output_tokens = d_acc.output_tokens.saturating_add(out_tokens);
+                            d_acc.cache_read_tokens =
+                                d_acc.cache_read_tokens.saturating_add(u.cache_read);
                             d_acc.cost_usd += turn_cost_usd;
-                            d_acc.turns += 1;
+                            if !turn_priced {
+                                d_acc.unpriced_tokens =
+                                    d_acc.unpriced_tokens.saturating_add(turn_total);
+                            }
+                            d_acc.turns = d_acc.turns.saturating_add(1);
                             d_acc.sessions.insert(session_id.clone());
 
                             let md_acc = model_daily_map
                                 .entry((date.clone(), model_key.clone()))
                                 .or_default();
                             update_model_meta(md_acc, &display_id, configured_name);
-                            md_acc.total_tokens += turn_total;
+                            md_acc.total_tokens = md_acc.total_tokens.saturating_add(turn_total);
                             md_acc.cost_usd += turn_cost_usd;
 
                             let m_acc = model_map.entry(model_key.clone()).or_default();
                             update_model_meta(m_acc, &display_id, configured_name);
-                            m_acc.total_tokens += turn_total;
-                            m_acc.input_tokens += prompt_tokens;
-                            m_acc.output_tokens += out_tokens;
-                            m_acc.cache_read_tokens += u.cache_read;
-                            m_acc.cache_write_tokens += u.cache_write;
+                            m_acc.total_tokens = m_acc.total_tokens.saturating_add(turn_total);
+                            m_acc.input_tokens = m_acc.input_tokens.saturating_add(prompt_tokens);
+                            m_acc.output_tokens = m_acc.output_tokens.saturating_add(out_tokens);
+                            m_acc.cache_read_tokens =
+                                m_acc.cache_read_tokens.saturating_add(u.cache_read);
+                            m_acc.cache_write_tokens =
+                                m_acc.cache_write_tokens.saturating_add(u.cache_write);
                             m_acc.cost_usd += turn_cost_usd;
-                            m_acc.turns += 1;
+                            m_acc.turns = m_acc.turns.saturating_add(1);
                         }
                         AgentMessage::Assistant { usage: None, .. } => {}
                     }
@@ -723,6 +780,7 @@ pub fn collect_usage_stats_from_dir_with_costs(
             output_tokens: acc.output_tokens,
             cache_read_tokens: acc.cache_read_tokens,
             cost_usd: acc.cost_usd,
+            unpriced_tokens: acc.unpriced_tokens,
             sessions: acc.sessions.len() as u32,
             turns: acc.turns,
         })
@@ -758,6 +816,8 @@ pub fn collect_usage_stats_from_dir_with_costs(
     models.sort_by_key(|a| std::cmp::Reverse(a.total_tokens));
 
     let active_days = daily.len() as u32;
+    let mut unpriced_models: Vec<String> = unpriced_models.into_iter().collect();
+    unpriced_models.sort();
 
     Ok(UsageStatsReport {
         today,
@@ -767,6 +827,8 @@ pub fn collect_usage_stats_from_dir_with_costs(
         total_cache_read_tokens,
         total_cache_write_tokens,
         total_cost_usd,
+        unpriced_tokens: total_unpriced_tokens,
+        unpriced_models,
         total_sessions: counted_sessions.len() as u32,
         total_turns,
         active_days,
@@ -1198,5 +1260,34 @@ mod tests {
         assert_eq!(report.total_turns, 2);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn explicit_zero_model_cost_wins_over_builtin_price() {
+        let mut costs = HashMap::new();
+        costs.insert(
+            "relay/gpt-6.2-sol".to_string(),
+            ModelCost {
+                input: Some(0.0),
+                output: Some(0.0),
+                cache_read: Some(0.0),
+                cache_write: Some(0.0),
+            },
+        );
+        let explicit = configured_turn_cost(&costs, "relay/gpt-6.2-sol", "gpt-6.2-sol").unwrap();
+        assert_eq!(explicit.input, Some(0.0));
+        assert_eq!(explicit.output, Some(0.0));
+
+        let builtin =
+            configured_turn_cost(&HashMap::new(), "openai/gpt-6.2-sol", "gpt-6.2-sol").unwrap();
+        assert!(builtin.input.unwrap() > 0.0);
+
+        let mut empty = HashMap::new();
+        empty.insert("relay/gpt-6.2-sol".to_string(), ModelCost::default());
+        assert!(configured_turn_cost(&empty, "relay/gpt-6.2-sol", "gpt-6.2-sol").is_some());
+        assert!(
+            configured_turn_cost(&HashMap::new(), "local/unpriced-model", "unpriced-model")
+                .is_none()
+        );
     }
 }

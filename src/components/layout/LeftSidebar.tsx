@@ -23,8 +23,6 @@ import {
   Code2,
   Archive,
   Trash2,
-  Download,
-  RefreshCw,
   AlertCircle,
   Import as ImportIcon,
   Terminal,
@@ -32,7 +30,6 @@ import {
 import { SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useSessionStore } from "@/stores/useSessionStore";
-import { useUpdateStore } from "@/stores/useUpdateStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { api } from "@/lib/tauri";
 import {
@@ -511,12 +508,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const lastProvider = useAppStore((s) => s.lastProvider);
   const recentCwds = useAppStore((s) => s.recentCwds);
   const sessionSearchTrigger = useAppStore((s) => s.sessionSearchTrigger);
-  const updateStatus = useUpdateStore((s) => s.status);
-  const availableUpdate = useUpdateStore((s) => s.availableUpdate);
-  const updateProgressPct = useUpdateStore((s) => s.progressPct);
-  const updateError = useUpdateStore((s) => s.error);
-  const downloadedVersion = useUpdateStore((s) => s.downloadedVersion);
-  const openUpdateModal = useUpdateStore((s) => s.openUpdateModal);
   const { t } = useI18n();
 
   const collapsed = forceExpanded ? false : sidebarCollapsed;
@@ -2036,61 +2027,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
             <ChevronDown className="w-3.5 h-3.5 shrink-0 text-tx-tertiary" strokeWidth={1.5} />
           </button>
         </Tooltip>
-
-        {(updateStatus === "available" ||
-          updateStatus === "downloading" ||
-          updateStatus === "ready" ||
-          updateStatus === "installing" ||
-          (updateStatus === "error" && Boolean(updateError))) && (
-          <Tooltip
-            content={
-              updateStatus === "ready"
-                ? t("updater.sidebarInstalledTip", {
-                    version: downloadedVersion ?? availableUpdate?.version ?? "",
-                  })
-                : updateStatus === "installing"
-                  ? t("settings.updates.installing")
-                  : updateStatus === "error"
-                    ? t("updater.sidebarFailedTip")
-                    : t("updater.sidebarTip", { version: availableUpdate?.version ?? "" })
-            }
-          >
-            <button
-              type="button"
-              onClick={openUpdateModal}
-              className={`inline-flex h-6 shrink-0 items-center gap-1 rounded-full px-2 text-[12px] font-medium transition-colors cursor-pointer ${
-                updateStatus === "ready" || updateStatus === "installing"
-                  ? "bg-success-bg text-success hover:opacity-90"
-                  : updateStatus === "error"
-                    ? "bg-danger-bg text-danger hover:opacity-90"
-                    : "border border-accent/30 bg-accent-subtle text-accent hover:bg-accent/20"
-              }`}
-            >
-              {updateStatus === "ready" || updateStatus === "installing" ? (
-                <RefreshCw
-                  className={`h-3 w-3 shrink-0 ${
-                    updateStatus === "installing" ? "animate-spin" : ""
-                  }`}
-                />
-              ) : updateStatus === "error" ? (
-                <AlertCircle className="h-3 w-3 shrink-0" />
-              ) : (
-                <Download className="h-3 w-3 shrink-0" />
-              )}
-              <span className="tabular-nums">
-                {updateStatus === "downloading"
-                  ? t("updater.sidebarDownloading", { pct: updateProgressPct })
-                  : updateStatus === "ready"
-                    ? t("updater.sidebarReady")
-                    : updateStatus === "installing"
-                      ? t("titlebar.updateInstalling")
-                      : updateStatus === "error"
-                        ? t("titlebar.updateFailed")
-                        : t("updater.sidebarNewVersion")}
-              </span>
-            </button>
-          </Tooltip>
-        )}
 
         <div className="flex items-center gap-0.5 shrink-0">
           {!collapsed && <ThemePicker />}

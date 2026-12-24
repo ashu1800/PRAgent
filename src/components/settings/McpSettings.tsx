@@ -19,6 +19,7 @@ import { appConfirm } from "@/components/ui/AppDialog";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { McpAppPreviews } from "./McpAppPreviews";
 import { McpResourcesPanel } from "./McpResourcesPanel";
+import { McpPromptsPanel } from "./McpPromptsPanel";
 import type { McpClientAuthMethod, McpServerConfig, McpServerStatus, McpState, McpToolExposure } from "@/types/ipc";
 import { SettingsPageHeader } from "./SettingsPageHeader";
 
@@ -851,6 +852,13 @@ export const McpSettings: React.FC = () => {
                   ) : server.status === "running" ? (
                     <p className="mt-2 border-t border-bd-subtle pt-2 text-[12px] text-tx-secondary">{t("mcp.resources.unsupported")}</p>
                   ) : null
+                )}
+                {!server.disabled && editingId !== server.id && server.status === "running" && (
+                  server.supportsPrompts ? (
+                    <McpPromptsPanel serverId={server.id} disabled={busyId !== null || draft !== null} />
+                  ) : (
+                    <p className="mt-2 border-t border-bd-subtle pt-2 text-[12px] text-tx-secondary">{t("mcp.prompts.unsupported")}</p>
+                  )
                 )}
                 {state.config.mcpServers[server.id]?.allowAppPreviews && server.supportsResources && previewTools.length > 0 && editingId !== server.id && (
                   <McpAppPreviews key={JSON.stringify(previewTools)} serverId={server.id} tools={previewTools} />

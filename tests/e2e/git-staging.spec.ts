@@ -3,7 +3,7 @@ import { openMainView } from "./main-view-helpers";
 import { pickOption } from "./select-helpers";
 import type { DiffHunk, GitFileDiff } from "../../src/types/ipc";
 
-async function openChanges(page: Page, git: "review" | "stale" | "hunks") {
+async function openChanges(page: Page, git: "review" | "stale" | "hunks" | "stage-hunk") {
   await page.goto(`/?scenario=session&git=${git}`);
   await expect(page.locator("[data-turn-id]").first()).toBeVisible();
   await openMainView(page, "变更");
@@ -45,6 +45,33 @@ test("stages an untracked file and commits only after explicit confirmation", as
   await expect(
     page.locator("#main-view-changes").getByRole("button", { name: /src\/lib\/format\.ts/ })
   ).toBeVisible();
+});
+
+test("stages and unstages individual hunks", async ({ page }) => {
+  await openChanges(page, "stage-hunk");
+  const changes = page.locator("#main-view-changes");
+  const hunk = changes.getByRole("combobox", { name: "差异块" });
+  await expect(changes.getByRole("tab", { name: "未暂存 (2)" })).toBeVisible();
+  await changes.getByRole("button", { name: /^src\/lib\/guide\.ts/ }).click();
+  await expect(hunk).toContainText("1/2");
+
+  await changes.getByRole("button", { name: "暂存此块" }).click();
+  await expect(changes.getByRole("tab", { name: "已暂存 (1)" })).toBeVisible();
+  await expect(changes.getByRole("tab", { name: "未暂存 (2)" })).toBeVisible();
+  await expect(hunk).toContainText("1/1");
+  await expect(changes.getByText("new footer")).toBeVisible();
+
+  await changes.getByRole("tab", { name: /^已暂存/ }).click();
+  await changes.getByRole("button", { name: /^src\/lib\/guide\.ts/ }).click();
+  await expect(changes.getByText("second revised step")).toBeVisible();
+  await changes.getByRole("button", { name: "取消暂存此块" }).click();
+  await expect(changes.getByRole("tab", { name: "已暂存 (0)" })).toBeVisible();
+  await changes.getByRole("tab", { name: /^未暂存/ }).click();
+  await changes.getByRole("button", { name: /^src\/lib\/guide\.ts/ }).click();
+  await expect(hunk).toContainText("2/2");
+  await pickOption(page, hunk, "0");
+  await expect(hunk).toContainText("1/2");
+  await expect(changes.getByText("first revised step")).toBeVisible();
 });
 
 test("reports a stale review and refreshes without losing staged changes", async ({ page }) => {

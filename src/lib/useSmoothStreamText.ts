@@ -1,6 +1,10 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { useReducedEffects } from "./useMotionEnabled";
-import { advanceSmoothCursor, snapSurrogateBoundary } from "./streamSmoothing";
+import {
+  IMMEDIATE_BACKLOG_CHARS,
+  advanceSmoothCursor,
+  snapSurrogateBoundary,
+} from "./streamSmoothing";
 
 /** Pace only live text. Completed messages always show the full source immediately. */
 export function useSmoothStreamText(target: string, streaming: boolean, paceBursts: boolean, initialChars = 4): string {
@@ -23,6 +27,13 @@ export function useSmoothStreamText(target: string, streaming: boolean, paceBurs
     cursor.target = target;
     cursor.paceBursts = paceBursts;
     if (!active || cursor.len >= target.length) return;
+    // 小增量直接同步提交，不等下一帧再逐字追赶。
+    if (target.length - cursor.len <= IMMEDIATE_BACKLOG_CHARS) {
+      cursor.len = target.length;
+      cursor.carry = 0;
+      setDisplayedLen(target.length);
+      return;
+    }
 
     // 到包时更新时间，不取消正在等待的帧。高频增量也只保留一个回调。
     cursor.receivedAt = performance.now();

@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { durations } from "./motionTokens";
 
 const STEP_COUNT = 8;
-const REVEAL_DURATION_MS = durations.layout;
+const REVEAL_DURATION_MS = durations.fast;
 const STREAMING = '[data-streaming="true"]';
 
 /**

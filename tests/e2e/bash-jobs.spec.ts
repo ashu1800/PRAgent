@@ -394,6 +394,10 @@ test("status pill says it is waiting for background jobs instead of calling the 
   const status = page.getByRole("status").filter({ hasText: /等待|Waiting/ });
   await expect(status).toBeVisible({ timeout: 10_000 });
   await expect(status).toContainText(/等待 1 个后台任务|Waiting for 1 background/);
+  const waitRow = page.locator('[data-streaming-wait-row="true"]');
+  await expect(waitRow).toBeVisible();
+  await expect(waitRow).toContainText(/等待 1 个后台任务|Waiting for 1 background/);
+  await expect(waitRow).not.toContainText(/等待模型响应|Waiting for model/);
   await expect(page.getByText(/暂未响应|Slow response/)).toHaveCount(0);
 });
 

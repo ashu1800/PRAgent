@@ -1082,6 +1082,85 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     out
 }
 
+/// Auto-generated titles are limited to 20 half-width units: Chinese/fullwidth characters
+/// count as two units (at most 10 characters) and Latin characters as one (at most 20).
+const MAX_TITLE_UNITS: usize = 20;
+
+fn title_char_units(c: char) -> usize {
+    let code = c as u32;
+    let wide = matches!(
+        code,
+        0x1100..=0x115F
+            | 0x1F000..=0x1FAFF
+            | 0x2E80..=0x303E
+            | 0x3041..=0x33FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xA000..=0xA4CF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE30..=0xFE4F
+            | 0xFF00..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x20000..=0x2FA1F
+            | 0x30000..=0x323AF
+    );
+    if wide {
+        2
+    } else {
+        1
+    }
+}
+
+/// Limits a title to `max_units` half-width units without splitting English words or identifiers.
+fn truncate_title(text: &str, max_units: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut used = 0usize;
+    let mut overflow = None;
+    for (index, ch) in chars.iter().enumerate() {
+        let units = title_char_units(*ch);
+        if used + units > max_units {
+            overflow = Some(index);
+            break;
+        }
+        used += units;
+        out.push(*ch);
+    }
+    let Some(index) = overflow else {
+        return out;
+    };
+    // Don't leave half of an English word or identifier at the cut.
+    let splits_word = index > 0
+        && chars[index].is_ascii_alphanumeric()
+        && chars[index - 1].is_ascii_alphanumeric();
+    if splits_word {
+        let boundary = out
+            .char_indices()
+            .rev()
+            .find(|(_, ch)| !(ch.is_ascii_alphanumeric() || *ch == '_' || *ch == '-'))
+            .map(|(offset, ch)| offset + ch.len_utf8())
+            .unwrap_or(0);
+        if boundary > 0 {
+            out.truncate(boundary);
+        }
+    }
+    // Drop dangling separators left by the cut.
+    while let Some(last) = out.chars().next_back() {
+        if last.is_whitespace()
+            || matches!(
+                last,
+                ',' | ';' | ':' | '-' | '–' | '—' | '/' | '·' | '，' | '、' | '；' | '：'
+            )
+        {
+            out.pop();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
 fn sanitize_generated_title(raw: &str) -> Option<String> {
     let first_line = raw.lines().map(str::trim).find(|line| !line.is_empty())?;
     let mut cleaned = first_line.to_string();
@@ -1102,7 +1181,8 @@ fn sanitize_generated_title(raw: &str) -> Option<String> {
     if cleaned.is_empty() {
         return None;
     }
-    Some(truncate_chars(&cleaned, 36))
+    let title = truncate_title(&cleaned, MAX_TITLE_UNITS);
+    (!title.is_empty()).then_some(title)
 }
 
 fn extract_first_turn_excerpt(
@@ -1191,9 +1271,9 @@ async fn maybe_auto_title_session(
 
     let provider = providers.get(setup.model.api);
     let prompt_text = format!(
-        "Summarize the conversation below into one short session title (about 4–18 Chinese characters or 3–7 English words, matching the user's language). Keep key technical or module names when helpful.\n\n<user_prompt>\n{user_snippet}\n</user_prompt>\n\n<assistant_reply>\n{assistant_snippet}\n</assistant_reply>"
+        "Summarize the conversation below into one short session title (at most 10 Chinese characters or at most 20 English characters, matching the user's language; prefer 4–10 Chinese characters or 2–4 English words). Keep key technical or module names when helpful.\n\n<user_prompt>\n{user_snippet}\n</user_prompt>\n\n<assistant_reply>\n{assistant_snippet}\n</assistant_reply>"
     );
-    let system_prompt = "You generate a concise session title summarizing the first turn of a coding assistant conversation. Output ONLY the plain title text with no quotes, markdown, prefixes, or trailing punctuation.";
+    let system_prompt = "You generate a concise session title summarizing the first turn of a coding assistant conversation. Output ONLY the plain title text with no quotes, markdown, prefixes, or trailing punctuation. Never exceed 10 Chinese characters or 20 English characters.";
 
     let raw_res = tokio::time::timeout(
         std::time::Duration::from_secs(12),
@@ -4414,8 +4494,11 @@ async fn check_tool_approval(
     if cancel.is_cancelled() {
         return Err(AppError::Aborted);
     }
-    let remember = !is_computer_tool_name(tool_name) && project_mcp_url.is_none();
-    let approval_key = (tool_name.to_string(), arguments.clone());
+    let remember = !is_computer_tool_name(tool_name);
+    let approval_key = (
+        format!("{}\0{}", tool_name, project_mcp_url.unwrap_or("")),
+        arguments.clone(),
+    );
     if remember {
         let approved_set = handle
             .run_approved_calls
@@ -6252,6 +6335,49 @@ mod tests {
 
     use super::*;
     use crate::config::models::ApiProtocol;
+
+    #[test]
+    fn auto_title_limit_keeps_chinese_within_ten_and_english_within_twenty() {
+        // Pure Chinese: 10 characters max (each counts as two half-width units).
+        assert_eq!(
+            sanitize_generated_title("修复会话标题生成规则长度限制过长的标题").as_deref(),
+            Some("修复会话标题生成规则")
+        );
+        assert_eq!(
+            sanitize_generated_title("帮助我设计一个非常长的功能模块名称测试").as_deref(),
+            Some("帮助我设计一个非常长")
+        );
+        assert_eq!(
+            sanitize_generated_title("请帮我审查一下").as_deref(),
+            Some("请帮我审查一下")
+        );
+
+        // Pure English: 20 characters max, backing off to a whole word at the cut.
+        assert_eq!(
+            sanitize_generated_title("Fix session title generation length limit now").as_deref(),
+            Some("Fix session title")
+        );
+        assert_eq!(
+            sanitize_generated_title("Electroencephalography analysis").as_deref(),
+            Some("Electroencephalograp")
+        );
+        assert_eq!(
+            sanitize_generated_title("Fix session title").as_deref(),
+            Some("Fix session title")
+        );
+
+        // Mixed titles keep a technical identifier instead of cutting it in half.
+        assert_eq!(
+            sanitize_generated_title("修复 formatDuration 解析问题").as_deref(),
+            Some("修复 formatDuration")
+        );
+        // Prefixes/quotes still strip before the budget is applied, and empty input is rejected.
+        assert_eq!(
+            sanitize_generated_title("Title: \"重构侧边栏分组和主题预设\"").as_deref(),
+            Some("重构侧边栏分组和主题")
+        );
+        assert_eq!(sanitize_generated_title("   \n  "), None);
+    }
 
     #[test]
     fn desktop_end_reason_prefers_stop_and_maps_errors() {

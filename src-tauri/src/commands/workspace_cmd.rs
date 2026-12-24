@@ -4,9 +4,10 @@ use serde::Serialize;
 use tauri_plugin_dialog::DialogExt;
 
 use crate::error::{AppError, AppResult};
+use crate::tools::DiffHunk;
 use crate::workspace::git::{
-    git_commit_snapshot, git_stage_file, git_status_and_diff, git_unstage_file, GitCommitError,
-    GitReviewIssue, GitWorkspaceDiff,
+    git_commit_snapshot, git_stage_file, git_stage_hunk, git_status_and_diff, git_unstage_file,
+    git_unstage_hunk, GitCommitError, GitReviewIssue, GitWorkspaceDiff,
 };
 use crate::workspace::ides::{list_installed, open_in_ide, InstalledIde};
 use crate::workspace::navigation::{navigate, NavigationRequest, NavigationResult};
@@ -248,6 +249,24 @@ pub async fn workspace_git_unstage(cwd: String, path: String) -> AppResult<()> {
     tokio::task::spawn_blocking(move || git_unstage_file(&PathBuf::from(cwd), &path))
         .await
         .map_err(|err| AppError::Tool(format!("git unstage worker failed: {err}")))?
+}
+
+#[tauri::command]
+pub async fn workspace_git_stage_hunk(cwd: String, path: String, hunk: DiffHunk) -> AppResult<()> {
+    tokio::task::spawn_blocking(move || git_stage_hunk(&PathBuf::from(cwd), &path, &hunk))
+        .await
+        .map_err(|err| AppError::Tool(format!("git stage hunk worker failed: {err}")))?
+}
+
+#[tauri::command]
+pub async fn workspace_git_unstage_hunk(
+    cwd: String,
+    path: String,
+    hunk: DiffHunk,
+) -> AppResult<()> {
+    tokio::task::spawn_blocking(move || git_unstage_hunk(&PathBuf::from(cwd), &path, &hunk))
+        .await
+        .map_err(|err| AppError::Tool(format!("git unstage hunk worker failed: {err}")))?
 }
 
 #[tauri::command]

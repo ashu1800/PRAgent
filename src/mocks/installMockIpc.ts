@@ -12,21 +12,25 @@ import { appendTraceEvent, type TraceRow } from "@/lib/runTrace";
 import type {
   AgentStreamEvent,
   BashJobSnapshot,
+  BashJobSummary,
   ComputerUseFallbackReason,
   ComputerUseAuthorization,
   ComputerUseStatusEvent,
   ComputerUseStatusMode,
   ComputerUseStatusPhase,
+  DiffHunk,
   DisplayEntry,
   GitFileDiff,
   GitWorkspaceDiff,
   ImageAttachment,
+  McpNotification,
   McpServerConfig,
   McpState,
   McpToolExposure,
   ModelFingerprint,
   QueuedInput,
   PurgeOverview,
+  SearchEngineHealth,
   PurgeSettingsPatch,
   ContextStats,
   SessionLoadedState,
@@ -34,6 +38,7 @@ import type {
   TerminalEvent,
   TodoItem,
   ToolResultContentPart,
+  TrayRunStatus,
   UiPreferences,
   UserQuestion,
   UserQuestionReply,
@@ -1383,6 +1388,8 @@ export function installMockIpc() {
     ? { notes: { transport: "http", url: "http://localhost:4567/mcp", defaultToolExposure: "deferred" } }
     : {};
   const mockMcpSignedIn = new Set<string>();
+  const mockMcpSubscriptions = new Map<string, Set<string>>();
+  const mockMcpPendingNotifications: McpNotification[] = [];
   const mockAppUris: Record<string, string> = { search_notes: "ui://notes/search", write_note: "ui://notes/write" };
   const mockMcpClientSecrets = new Set<string>();
   const confidential = (config: McpServerConfig) => Boolean(config.oauth?.tokenEndpointAuthMethod && config.oauth.tokenEndpointAuthMethod !== "none");
@@ -1396,6 +1403,7 @@ export function installMockIpc() {
       oauthClientSecretConfigured: confidential(config) ? mockMcpClientSecrets.has(id) : undefined,
       oauthClientRevision: confidential(config) ? `mock-client:${id}` : undefined,
       supportsResources: id === "notes" && !config.disabled && (!config.oauth || mockMcpSignedIn.has(id)),
+      supportsPrompts: id === "notes" && !config.disabled && (!config.oauth || mockMcpSignedIn.has(id)),
       tools: config.disabled || (config.oauth && !mockMcpSignedIn.has(id)) ? [] : ["search_notes", "write_note"].map((name) => ({
         name, description: name, readOnly: name === "search_notes",
         exposure: config.toolExposure?.[name] ?? config.defaultToolExposure ?? "direct",
@@ -1543,6 +1551,13 @@ export function installMockIpc() {
     ]);
   }
   const mockJobs = new Map<string, { root: string; startedAt: number; job: BashJobSnapshot }>();
+  let trayJobStopped = false;
+  let mockWebSearchHealth: SearchEngineHealth[] = [
+    { engine: "mwmbl", attempts: 9, successes: 8, failures: 1, consecutiveFailures: 0, averageLatencyMs: 3200, lastLatencyMs: 2100, lastError: null, lastUsedAt: Date.now() - 60_000, status: "healthy" },
+    { engine: "github", attempts: 6, successes: 6, failures: 0, consecutiveFailures: 0, averageLatencyMs: 540, lastLatencyMs: 480, lastError: null, lastUsedAt: Date.now() - 120_000, status: "healthy" },
+    { engine: "juejin", attempts: 4, successes: 3, failures: 1, consecutiveFailures: 0, averageLatencyMs: 900, lastLatencyMs: 800, lastError: null, lastUsedAt: Date.now() - 180_000, status: "healthy" },
+    { engine: "csdn", attempts: 3, successes: 2, failures: 1, consecutiveFailures: 1, averageLatencyMs: 1400, lastLatencyMs: 1200, lastError: "HTTP 202 verification challenge", lastUsedAt: Date.now() - 240_000, status: "degraded" },
+  ];
   /** Window fullscreen state, so the mock toggles on F11 the way the desktop shell does. */
   let mockFullscreen = false;
   /** Inline shell commands aborted through the stop button. */
@@ -1763,6 +1778,28 @@ export function installMockIpc() {
         lines: [{ kind: "add", newLine: 21, content: "second section of notes" }] });
       change.addedLines += 1;
     }
+    updateGitDiff();
+  }
+  if (gitScenario === "stage-hunk") {
+    const guide: GitFileDiff = {
+      path: "src/lib/guide.ts", status: "M", addedLines: 2, removedLines: 1,
+      hunks: [
+        { oldStart: 2, oldLines: 3, newStart: 2, newLines: 4, lines: [
+          { kind: "context", oldLine: 2, newLine: 2, content: "export const guide = [" },
+          { kind: "del", oldLine: 3, content: "  'old step'," },
+          { kind: "add", newLine: 3, content: "  'first revised step'," },
+          { kind: "add", newLine: 4, content: "  'second revised step'," },
+          { kind: "context", oldLine: 4, newLine: 5, content: "];" },
+        ] },
+        { oldStart: 20, oldLines: 3, newStart: 21, newLines: 3, lines: [
+          { kind: "context", oldLine: 20, newLine: 21, content: "export const footer = [" },
+          { kind: "del", oldLine: 21, content: "  'old footer'," },
+          { kind: "add", newLine: 22, content: "  'new footer'," },
+          { kind: "context", oldLine: 22, newLine: 23, content: "];" },
+        ] },
+      ],
+    };
+    gitDiff.unstaged = [guide, ...gitDiff.unstaged];
     updateGitDiff();
   }
   const mockSkills = [
@@ -2075,7 +2112,54 @@ export function installMockIpc() {
         case "tray_new_session":
         case "tray_hide_menu":
         case "tray_quit_app":
+        case "tray_open_session":
           return null;
+        case "tray_run_status": {
+          if (new URLSearchParams(window.location.search).get("trayRun") !== "active") {
+            return {
+              runningSessions: 0, waitingApproval: 0, waitingQuestion: 0, runningJobs: 0,
+              recentSessions: [], activeJobs: [],
+            } satisfies TrayRunStatus;
+          }
+          const summaries = allMockSummaries();
+          const first = summaries[0];
+          const second = summaries[1];
+          const now = new Date().toISOString();
+          const recent = [
+            { summary: first, running: true, approval: true, jobs: 1 },
+            { summary: second, running: false, approval: false, jobs: 0 },
+          ].filter((item) => item.summary).map(({ summary, running, approval, jobs }) => ({
+            sessionId: summary!.sessionId,
+            title: summary!.name || summary!.previewText || "运行中的会话",
+            cwd: summary!.cwd,
+            sessionPath: summary!.sessionPath,
+            updatedAt: now,
+            running,
+            waitingApproval: approval,
+            waitingQuestion: false,
+            jobCount: jobs,
+          }));
+          return {
+            runningSessions: 1,
+            waitingApproval: 1,
+            waitingQuestion: 0,
+            runningJobs: trayJobStopped ? 0 : 1,
+            recentSessions: recent,
+            activeJobs: trayJobStopped ? [] : [{
+              jobId: "tray-job-1",
+              sessionId: first?.sessionId ?? "mock-running",
+              rootSessionId: first?.sessionId ?? "mock-running",
+              runId: "mock-run",
+              agentName: null,
+              command: "pnpm test",
+              cwd: first?.cwd ?? MOCK_CWD,
+              status: "running",
+              elapsedMs: 12_000,
+              exitCode: null,
+              notifyOnComplete: true,
+            }],
+          } satisfies TrayRunStatus;
+        }
         case "fingerprint_reference": {
           if (p.action === "status") return reference;
           probe.calls.push(`reference:${p.action}`);
@@ -2187,7 +2271,11 @@ export function installMockIpc() {
           if (p.apiKey === "bad-key") {
             return { ok: false, latencyMs: 18, resultCount: 0, error: `${eng}: HTTP 401 Unauthorized` };
           }
-          const engines = eng === "auto" ? ["bing", "duckduckgo"] : [eng];
+          const engines = eng === "auto" ? ["mwmbl"] : [eng];
+          mockWebSearchHealth = [...mockWebSearchHealth.filter((entry) => entry.engine !== engines[0]), {
+            engine: engines[0], attempts: 1, successes: 1, failures: 0, consecutiveFailures: 0,
+            averageLatencyMs: 32, lastLatencyMs: 32, lastError: null, lastUsedAt: Date.now(), status: "healthy",
+          }];
           return {
             ok: true,
             usedEngine: engines[0],
@@ -2197,6 +2285,11 @@ export function installMockIpc() {
             sampleTitle: "Mock Web Search Result",
           };
         }
+        case "web_search_health":
+          return mockWebSearchHealth;
+        case "reset_web_search_health":
+          mockWebSearchHealth = [];
+          return null;
         case "system_list_shells":
           return [
             {
@@ -2230,7 +2323,8 @@ export function installMockIpc() {
           ];
         case "system_pick_shell":
           return "D:\\tools\\custom-shell.exe";
-        case "system_get_usage_stats":
+        case "system_get_usage_stats": {
+          const unpriced = new URLSearchParams(window.location.search).has("usageUnpriced") ? 48_000_000 : 0;
           return {
             today: "2026-11-28",
             totalTokens: 4_190_000_000,
@@ -2239,16 +2333,18 @@ export function installMockIpc() {
             totalCacheReadTokens: 2_780_000_000,
             totalCacheWriteTokens: 120_000_000,
             totalCostUsd: 1216.25,
+            unpricedTokens: unpriced,
+            unpricedModels: unpriced ? ["local/unpriced-model"] : [],
             totalSessions: 48,
             totalTurns: 620,
             activeDays: 19,
             daily: [
-              { date: "2026-10-12", totalTokens: 420_000_000, inputTokens: 340_000_000, outputTokens: 80_000_000, cacheReadTokens: 280_000_000, costUsd: 105.4, sessions: 5, turns: 64 },
-              { date: "2026-10-20", totalTokens: 570_000_000, inputTokens: 460_000_000, outputTokens: 110_000_000, cacheReadTokens: 390_000_000, costUsd: 142.8, sessions: 6, turns: 82 },
-              { date: "2026-11-10", totalTokens: 780_000_000, inputTokens: 610_000_000, outputTokens: 170_000_000, cacheReadTokens: 510_000_000, costUsd: 194.2, sessions: 9, turns: 110 },
-              { date: "2026-11-18", totalTokens: 1_120_000_000, inputTokens: 900_000_000, outputTokens: 220_000_000, cacheReadTokens: 750_000_000, costUsd: 395.5, sessions: 12, turns: 176 },
-              { date: "2026-11-27", totalTokens: 820_000_000, inputTokens: 650_000_000, outputTokens: 170_000_000, cacheReadTokens: 540_000_000, costUsd: 256.8, sessions: 9, turns: 118 },
-              { date: "2026-11-28", totalTokens: 480_000_000, inputTokens: 380_000_000, outputTokens: 100_000_000, cacheReadTokens: 310_000_000, costUsd: 121.55, sessions: 7, turns: 70 },
+              { date: "2026-10-12", totalTokens: 420_000_000, inputTokens: 340_000_000, outputTokens: 80_000_000, cacheReadTokens: 280_000_000, costUsd: 105.4, unpricedTokens: 0, sessions: 5, turns: 64 },
+              { date: "2026-10-20", totalTokens: 570_000_000, inputTokens: 460_000_000, outputTokens: 110_000_000, cacheReadTokens: 390_000_000, costUsd: 142.8, unpricedTokens: 0, sessions: 6, turns: 82 },
+              { date: "2026-11-10", totalTokens: 780_000_000, inputTokens: 610_000_000, outputTokens: 170_000_000, cacheReadTokens: 510_000_000, costUsd: 194.2, unpricedTokens: 0, sessions: 9, turns: 110 },
+              { date: "2026-11-18", totalTokens: 1_120_000_000, inputTokens: 900_000_000, outputTokens: 220_000_000, cacheReadTokens: 750_000_000, costUsd: 395.5, unpricedTokens: 0, sessions: 12, turns: 176 },
+              { date: "2026-11-27", totalTokens: 820_000_000, inputTokens: 650_000_000, outputTokens: 170_000_000, cacheReadTokens: 540_000_000, costUsd: 256.8, unpricedTokens: 0, sessions: 9, turns: 118 },
+              { date: "2026-11-28", totalTokens: 480_000_000, inputTokens: 380_000_000, outputTokens: 100_000_000, cacheReadTokens: 310_000_000, costUsd: 121.55, unpricedTokens: unpriced, sessions: 7, turns: 70 },
             ],
             modelDaily: [
               { date: "2026-10-12", modelKey: "deepseek-v4.1-flash", modelId: "deepseek-v4.1-flash", modelName: "DeepSeek-V4.1-Flash", totalTokens: 420_000_000, costUsd: 105.4 },
@@ -2279,6 +2375,7 @@ export function installMockIpc() {
               modelReply: 35_563_000,
             },
           };
+        }
         case "system_doctor":
           return {
             agentDir: "C:/Users/demo/.pragent",
@@ -2624,6 +2721,57 @@ export function installMockIpc() {
               : [{ name: "First note", uri: "notes://items/1" }];
           return { server: id, entries, nextCursor: p.templates || p.cursor ? null : "next-page", truncated: false };
         }
+        case "mcp_subscribe_resource":
+        case "mcp_unsubscribe_resource": {
+          const id = String(p.id);
+          const uri = String(p.uri);
+          if (!mockMcpServers[id]?.allowResources) throw new Error("Resource access is disabled");
+          const current = mockMcpSubscriptions.get(id) ?? new Set<string>();
+          if (cmd === "mcp_subscribe_resource") {
+            current.add(uri);
+            if (!mockMcpPendingNotifications.some((item) => item.kind === "resourceUpdated" && item.server === id && item.uri === uri)) {
+              mockMcpPendingNotifications.push({ kind: "resourceUpdated", server: id, uri });
+            }
+          } else {
+            current.delete(uri);
+          }
+          mockMcpSubscriptions.set(id, current);
+          return null;
+        }
+        case "mcp_subscribed_resources":
+          return [...(mockMcpSubscriptions.get(String(p.id)) ?? [])];
+        case "mcp_list_prompts": {
+          const id = String(p.id);
+          const server = mockMcpState().servers.find((server) => server.id === id);
+          if (!server || server.disabled) throw new Error("MCP server is disabled");
+          const entries = p.cursor === "next-page"
+            ? [{ name: "release_notes", title: "Release notes", description: "Draft release notes", arguments: [] }]
+            : [{ name: "summarize", title: "Summarize", description: "Summarize a note", arguments: [{ name: "topic", description: "Topic to summarize", required: true }] }];
+          return { server: id, entries, nextCursor: p.cursor ? null : "next-page", truncated: false };
+        }
+        case "mcp_get_prompt": {
+          const id = String(p.id);
+          const name = String(p.name);
+          const args = (p.arguments ?? {}) as Record<string, string>;
+          if (name === "summarize" && !args.topic?.trim()) throw new Error("Missing required argument: topic");
+          return {
+            server: id,
+            name,
+            description: "Mock prompt",
+            messages: [{ role: "user", content: [{ type: "text", text: `Prompt ${name}: ${args.topic ?? ""}`.trim() }] }],
+            truncated: false,
+          };
+        }
+        case "mcp_drain_notifications": {
+          const serverId = typeof p.id === "string" ? p.id : null;
+          if (!serverId) return mockMcpPendingNotifications.splice(0);
+          const hits = mockMcpPendingNotifications.filter((item) => item.server === serverId);
+          for (const hit of hits) {
+            const index = mockMcpPendingNotifications.indexOf(hit);
+            if (index >= 0) mockMcpPendingNotifications.splice(index, 1);
+          }
+          return hits;
+        }
         case "mcp_set_tool_exposure": {
           const server = mockMcpServers[String(p.id)];
           const overrides = { ...server.toolExposure };
@@ -2795,21 +2943,31 @@ export function installMockIpc() {
         case "session_import_scan": {
           const source = String(p.source || "zcode");
           const isZcode = source === "zcode";
+          const isDsh = source === "dsh";
+          const sourceMeta = source === "claude-code"
+            ? { prefix: "claude-mock", label: "Claude Code", root: "C:/Users/mock/.claude/projects" }
+            : source === "codex"
+              ? { prefix: "codex-mock", label: "Codex CLI", root: "C:/Users/mock/.codex/sessions" }
+              : source === "generic"
+                ? { prefix: "generic-mock", label: "通用 JSONL", root: "C:/Users/mock/.pragent/import" }
+                : isZcode
+                  ? { prefix: "zcode-mock", label: "ZCode", root: "C:/Users/mock/.zcode/cli/db/db.sqlite" }
+                  : { prefix: "session-mock", label: "DeepSeek Harness", root: "C:/Users/mock/.dsh/sessions" };
           const params = new URLSearchParams(window.location.search);
           const sessions = [
             {
-              id: isZcode ? "zcode-mock-1" : "session-mock-1",
-              title: isZcode ? "ZCode 历史会话" : "DeepSeek Harness 历史会话",
+              id: `${sourceMeta.prefix}-1`,
+              title: isZcode ? "ZCode 历史会话" : isDsh ? "DeepSeek Harness 历史会话" : `${sourceMeta.label} 历史会话`,
               cwd: MOCK_CWD,
               updatedAt: new Date().toISOString(),
               messageCount: 6,
-              preview: isZcode ? "来自 ZCode 的示例消息" : "来自 DeepSeek Harness 的示例消息",
+              preview: isZcode ? "来自 ZCode 的示例消息" : isDsh ? "来自 DeepSeek Harness 的示例消息" : `来自 ${sourceMeta.label} 的示例消息`,
               isChild: false,
               alreadyImported: false,
             },
             {
-              id: isZcode ? "zcode-mock-2" : "session-mock-2",
-              title: isZcode ? "已导入的会话" : "已导入的 DSH 会话",
+              id: `${sourceMeta.prefix}-2`,
+              title: isZcode ? "已导入的会话" : isDsh ? "已导入的 DSH 会话" : `已导入的 ${sourceMeta.label} 会话`,
               cwd: MOCK_CWD,
               updatedAt: new Date().toISOString(),
               messageCount: 2,
@@ -2818,8 +2976,8 @@ export function installMockIpc() {
               alreadyImported: true,
             },
             {
-              id: isZcode ? "zcode-mock-3" : "session-mock-3",
-              title: isZcode ? "另一个项目的会话" : "另一个项目的 DSH 会话",
+              id: `${sourceMeta.prefix}-3`,
+              title: isZcode ? "另一个项目的会话" : isDsh ? "另一个项目的 DSH 会话" : `另一个项目的 ${sourceMeta.label} 会话`,
               cwd: "C:/Users/mock/other-project",
               updatedAt: new Date(Date.now() - 86_400_000).toISOString(),
               messageCount: 3,
@@ -2845,7 +3003,7 @@ export function installMockIpc() {
           const scan = {
             source,
             available: true,
-            root: isZcode ? "C:/Users/mock/.zcode/cli/db/db.sqlite" : "C:/Users/mock/.dsh/sessions",
+            root: sourceMeta.root,
             error: null,
             warnings: params.has("importWarn")
               ? ["DSH 会话尾部不完整，已恢复有效前缀"]
@@ -3121,6 +3279,14 @@ export function installMockIpc() {
         }
         case "jobs_snapshot":
         case "jobs_stop": {
+          if (p.jobId === "tray-job-1") {
+            trayJobStopped = true;
+            return {
+              jobId: "tray-job-1", sessionId: p.sessionId, rootSessionId: p.sessionId, runId: "mock-run", agentName: null,
+              command: "pnpm test", cwd: MOCK_CWD, status: "cancelled", elapsedMs: 12_000,
+              exitCode: null, notifyOnComplete: true,
+            } satisfies BashJobSummary;
+          }
           const record = mockJobs.get(p.jobId);
           if (!record || record.root !== p.sessionId) throw new Error("Background job is not available in this session.");
           const { job, startedAt } = record;
@@ -3532,6 +3698,62 @@ export function installMockIpc() {
           if (!gitDiff.unstaged.some((diff) => diff.path === change.path)) {
             gitDiff.unstaged = [...gitDiff.unstaged, { ...change, status: change.status === "A" ? "??" : change.status }];
           }
+          updateGitDiff();
+          return null;
+        }
+        case "workspace_git_stage_hunk": {
+          const change = gitDiff.unstaged.find((diff) => diff.path === p.path);
+          const hunk = p.hunk as DiffHunk | undefined;
+          if (p.cwd !== MOCK_CWD || !change || change.status !== "M" || !hunk) {
+            throw new Error("This diff hunk is no longer available");
+          }
+          const hunkIndex = change.hunks.findIndex((item) => JSON.stringify(item) === JSON.stringify(hunk));
+          if (hunkIndex < 0) throw new Error("This diff hunk has changed. Refresh and try again.");
+          const [selected] = change.hunks.splice(hunkIndex, 1);
+          change.addedLines -= selected.lines.filter((line) => line.kind === "add").length;
+          change.removedLines -= selected.lines.filter((line) => line.kind === "del").length;
+          const existing = gitDiff.staged.find((diff) => diff.path === change.path);
+          if (existing) {
+            existing.hunks = [...existing.hunks, selected].sort((a, b) => a.oldStart - b.oldStart);
+            existing.addedLines += selected.lines.filter((line) => line.kind === "add").length;
+            existing.removedLines += selected.lines.filter((line) => line.kind === "del").length;
+          } else {
+            gitDiff.staged = [...gitDiff.staged, {
+              path: change.path,
+              status: "M",
+              addedLines: selected.lines.filter((line) => line.kind === "add").length,
+              removedLines: selected.lines.filter((line) => line.kind === "del").length,
+              hunks: [selected],
+            }];
+          }
+          if (change.hunks.length === 0) gitDiff.unstaged = gitDiff.unstaged.filter((diff) => diff !== change);
+          updateGitDiff();
+          return null;
+        }
+        case "workspace_git_unstage_hunk": {
+          const change = gitDiff.staged.find((diff) => diff.path === p.path);
+          const hunk = p.hunk as DiffHunk | undefined;
+          if (p.cwd !== MOCK_CWD || !change || change.status !== "M" || !hunk) {
+            throw new Error("This diff hunk is no longer available");
+          }
+          const hunkIndex = change.hunks.findIndex((item) => JSON.stringify(item) === JSON.stringify(hunk));
+          if (hunkIndex < 0) throw new Error("This diff hunk has changed. Refresh and try again.");
+          const [selected] = change.hunks.splice(hunkIndex, 1);
+          change.addedLines -= selected.lines.filter((line) => line.kind === "add").length;
+          change.removedLines -= selected.lines.filter((line) => line.kind === "del").length;
+          const existing = gitDiff.unstaged.find((diff) => diff.path === change.path);
+          if (existing) {
+            existing.hunks = [...existing.hunks, selected].sort((a, b) => a.oldStart - b.oldStart);
+          } else {
+            gitDiff.unstaged = [...gitDiff.unstaged, {
+              path: change.path,
+              status: "M",
+              addedLines: selected.lines.filter((line) => line.kind === "add").length,
+              removedLines: selected.lines.filter((line) => line.kind === "del").length,
+              hunks: [selected],
+            }];
+          }
+          if (change.hunks.length === 0) gitDiff.staged = gitDiff.staged.filter((diff) => diff !== change);
           updateGitDiff();
           return null;
         }

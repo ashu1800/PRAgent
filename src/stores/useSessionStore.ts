@@ -10,6 +10,7 @@ import { mergePendingEntries } from "@/lib/chatTurns";
 import { appendTraceEvent } from "@/lib/runTrace";
 import { applyComputerUseStatus } from "@/lib/computerTool";
 import { notifySessionAttention } from "@/lib/notifications";
+import { checkUsageBudgetReminder } from "@/lib/usageBudgetReminder";
 import {
   HERO_DRAFT_KEY,
   loadPersistedDrafts,
@@ -1863,6 +1864,7 @@ function handleStreamEvent(
           isBackgroundSession: isBg,
           detailText: ev.status === "error" ? (errMsg ?? undefined) : undefined,
         });
+        if (ev.status === "completed") void checkUsageBudgetReminder({ skipThrottle: true });
       }
       void reloadCurrentSession(originSessionId, get, set).catch(() => {});
       {

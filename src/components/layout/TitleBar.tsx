@@ -13,6 +13,7 @@ import {
   Download,
   RefreshCw,
   AlertCircle,
+  Activity,
   History,
 } from "lucide-react";
 import { useAppStore } from "@/stores/useAppStore";
@@ -29,6 +30,7 @@ import { appToast } from "@/lib/toast";
 import { useI18n } from "@/lib/i18n";
 import { useSidebarWidth } from "./useSidebarWidth";
 import { MainViewTabs } from "./MainViewTabs";
+import type { TrayRunStatus } from "@/types/ipc";
 
 export const TitleBar: React.FC = () => {
   const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
@@ -58,8 +60,12 @@ export const TitleBar: React.FC = () => {
   const commandPaletteOpen = useAppStore((s) => s.commandPaletteOpen);
   const [maximized, setMaximized] = useState(false);
   const [recentMenuOpen, setRecentMenuOpen] = useState(false);
+  const [runMenuOpen, setRunMenuOpen] = useState(false);
+  const [runStatus, setRunStatus] = useState<TrayRunStatus | null>(null);
   const recentMenuRef = useRef<HTMLDivElement>(null);
   const recentButtonRef = useRef<HTMLButtonElement>(null);
+  const runMenuRef = useRef<HTMLDivElement>(null);
+  const runButtonRef = useRef<HTMLButtonElement>(null);
   const { ref: controlsRef } = useSidebarWidth<HTMLDivElement>(sidebarCollapsed);
 
   const sessions = useSessionStore((s) => s.sessions);
@@ -68,7 +74,52 @@ export const TitleBar: React.FC = () => {
   useEffect(() => {
     if (!commandPaletteOpen) return;
     setRecentMenuOpen(false);
+    setRunMenuOpen(false);
   }, [commandPaletteOpen]);
+
+  useEffect(() => {
+    let active = true;
+    const refresh = () => {
+      void api.trayRunStatus().then((status) => {
+        if (active) setRunStatus(status);
+      }).catch(() => {});
+    };
+    refresh();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") refresh();
+    }, 5000);
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!runMenuOpen) return;
+    const onPointerDown = (e: Event) => {
+      const target = e.target as Node | null;
+      if (runMenuRef.current && !runMenuRef.current.contains(target)) {
+        setRunMenuOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("focusin", onPointerDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("focusin", onPointerDown);
+    };
+  }, [runMenuOpen]);
+
+  useEffect(() => {
+    if (!runMenuOpen) return;
+    const menu = runMenuRef.current?.querySelector<HTMLElement>('[role="menu"]');
+    const first = menu?.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)');
+    (first ?? menu)?.focus({ preventScroll: true });
+  }, [runMenuOpen]);
 
   useEffect(() => {
     if (!recentMenuOpen) return;
@@ -128,6 +179,37 @@ export const TitleBar: React.FC = () => {
 
   const canGoBack = sessionHistoryIndex > 0;
   const canGoForward = sessionHistoryIndex >= 0 && sessionHistoryIndex < sessionHistoryLen - 1;
+
+  const runAttention = (runStatus?.waitingApproval ?? 0) + (runStatus?.waitingQuestion ?? 0);
+  const activeRunSessions = runStatus?.recentSessions.filter(
+    (item) => item.running || item.waitingApproval || item.waitingQuestion
+  ) ?? [];
+  const hasRunActivity = Boolean(
+    runStatus && (runStatus.runningSessions + runAttention + runStatus.runningJobs > 0)
+  );
+  useEffect(() => {
+    if (!hasRunActivity) setRunMenuOpen(false);
+  }, [hasRunActivity]);
+  const refreshRunStatus = () => {
+    void api.trayRunStatus().then(setRunStatus).catch(() => {});
+  };
+  const openRunSession = async (sessionPath: string) => {
+    setRunMenuOpen(false);
+    try {
+      await openSession(sessionPath);
+      useAppStore.getState().setActiveMainView("chat");
+    } catch (err) {
+      appToast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+  const stopRunJob = async (job: TrayRunStatus["activeJobs"][number]) => {
+    try {
+      await api.jobsStop(job.rootSessionId ?? job.sessionId, job.jobId);
+      refreshRunStatus();
+    } catch (err) {
+      appToast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
 
   const handleHistoryNavigate = async (delta: -1 | 1) => {
     const targetPath = navigateSessionHistory(delta);
@@ -244,7 +326,10 @@ export const TitleBar: React.FC = () => {
                   else openMenuOnArrow(e);
                 }}
                 onClick={() => {
-                  setRecentMenuOpen((open) => !open);
+                  setRecentMenuOpen((open) => {
+                    if (!open) setRunMenuOpen(false);
+                    return !open;
+                  });
                 }}
                 className={`${iconButton} ${recentMenuOpen ? "bg-hover text-tx-primary" : ""}`}
                 aria-label={t("titlebar.recentSessions")}
@@ -318,6 +403,7 @@ export const TitleBar: React.FC = () => {
               </div>
             )}
           </div>
+
         </div>
       </div>
 
@@ -325,6 +411,115 @@ export const TitleBar: React.FC = () => {
       <MainViewTabs key={sessionId} title={displayedTitle} />
 
       <div aria-hidden="true" data-titlebar-spacer className="h-full min-w-[32px] flex-1" />
+
+          {hasRunActivity && runStatus && (
+            <div ref={runMenuRef} className="relative">
+              <Tooltip content={t("titlebar.runStatus")} side="bottom" disabled={runMenuOpen}>
+                <button
+                  type="button"
+                  ref={runButtonRef}
+                  onKeyDown={(e) => {
+                    if (!runMenuOpen) {
+                      openMenuOnArrow(e);
+                      return;
+                    }
+                    if (["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) {
+                      const menu = runMenuRef.current?.querySelector<HTMLElement>('[role="menu"]');
+                      if (!menu) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const items = [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)')];
+                      const target = e.key === "ArrowUp" || e.key === "End" ? items[items.length - 1] : items[0];
+                      (target ?? menu).focus({ preventScroll: true });
+                      return;
+                    }
+                    handleMenuKeyDown(e, e.currentTarget, () => setRunMenuOpen(false));
+                  }}
+                  onClick={() => {
+                    setRecentMenuOpen(false);
+                    setRunMenuOpen((open) => !open);
+                  }}
+                  className={`${iconButton} relative ${runMenuOpen ? "bg-hover text-tx-primary" : ""}`}
+                  aria-label={t("titlebar.runStatus")}
+                  aria-haspopup="menu"
+                  aria-expanded={runMenuOpen}
+                >
+                  <Activity className="h-[17px] w-[17px]" strokeWidth={1.5} />
+                  {runAttention > 0 && (
+                    <span aria-hidden="true" className="absolute right-[4px] top-[4px] size-[6px] rounded-full bg-danger" />
+                  )}
+                </button>
+              </Tooltip>
+              {runMenuOpen && (
+                <div
+                  data-tauri-drag-region="false"
+                  role="menu"
+                  aria-label={t("titlebar.runStatus")}
+                  tabIndex={-1}
+                  onKeyDown={(e) => handleMenuKeyDown(e, runButtonRef.current!, () => setRunMenuOpen(false))}
+                  className="pragent-nav-menu pragent-animate-popover absolute right-0 top-full z-50 mt-[6px] max-h-[min(70dvh,440px)] w-[300px] max-w-[calc(100vw-16px)] overflow-y-auto text-tx-primary dsw-shadow-popover max-[560px]:fixed max-[560px]:left-[8px] max-[560px]:right-[8px] max-[560px]:top-[32px] max-[560px]:w-auto"
+                >
+                  <div className="flex items-center gap-1.5 px-2.5 py-1 text-[12px] font-medium text-tx-secondary">
+                    <Activity className="size-3.5" aria-hidden="true" />
+                    <span>{t("titlebar.runStatus")}</span>
+                  </div>
+                  <div className="px-2.5 pb-1.5 text-[12px] text-tx-secondary" role="status">
+                    <span>{t("titlebar.runSummary", { running: runStatus.runningSessions, jobs: runStatus.runningJobs })}</span>
+                    {runAttention > 0 && (
+                      <span className="ml-1.5 font-medium text-danger">
+                        {t("titlebar.runAttention", { count: runAttention })}
+                      </span>
+                    )}
+                  </div>
+                  {activeRunSessions.length > 0 && (
+                    <>
+                      <div className="px-2.5 pb-1 pt-1 text-[11.5px] font-medium text-tx-muted">
+                        {t("titlebar.runSessions")}
+                      </div>
+                      {activeRunSessions.slice(0, 5).map((item) => (
+                        <button
+                          key={item.sessionId}
+                          type="button"
+                          role="menuitem"
+                          onClick={() => void openRunSession(item.sessionPath)}
+                          className="justify-between text-tx-secondary"
+                        >
+                          <span className="truncate">{item.title || t("header.untitledSession")}</span>
+                          <span className={`ml-2 shrink-0 text-[11px] ${item.waitingApproval || item.waitingQuestion ? "text-danger" : "text-tx-secondary"}`}>
+                            {item.waitingApproval || item.waitingQuestion
+                              ? t("titlebar.runNeedsAttention")
+                              : item.jobCount > 0
+                                ? t("titlebar.runJobCount", { count: item.jobCount })
+                                : t("titlebar.runInProgress")}
+                          </span>
+                        </button>
+                      ))}
+                    </>
+                  )}
+                  {runStatus.activeJobs.length > 0 && (
+                    <>
+                      <div className="px-2.5 pb-1 pt-1.5 text-[11.5px] font-medium text-tx-muted">
+                        {t("titlebar.runJobs")}
+                      </div>
+                      {runStatus.activeJobs.slice(0, 6).map((job) => (
+                        <div key={job.jobId} className="flex items-center gap-2 rounded-[var(--menu-item-radius)] px-2.5 py-1.5 text-[12px] text-tx-secondary">
+                          <span className="min-w-0 flex-1 truncate font-mono text-[11.5px]" title={job.command}>{job.command}</span>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => void stopRunJob(job)}
+                            className="shrink-0 rounded-md border border-bd-subtle px-2 py-0.5 text-[11.5px] text-tx-secondary hover:bg-hover hover:text-tx-primary cursor-pointer"
+                          >
+                            {t("titlebar.stopJob")}
+                          </button>
+                        </div>
+                      ))}
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
       {(updateStatus === "ready" ||
         updateStatus === "installing" ||

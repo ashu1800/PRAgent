@@ -15,6 +15,7 @@ import { useAppStore } from "@/stores/useAppStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useGitChangeTotals } from "@/hooks/useGitChangeTotals";
+import { useWaitingWorkLabel } from "@/hooks/useWaitingWork";
 
 
 import { useI18n } from "@/lib/i18n";
@@ -222,6 +223,9 @@ const StreamingTurnSection: React.FC<{
     const waitingForModel = useSessionLive((s) => s.waitingForModel);
     const inlineBash = useSessionLive((s) => Boolean(s.liveInlineBash));
     const runStartedAt = useSessionStore((s) => s.runStartedAt);
+    const sessionId = useSessionStore((s) => s.current?.sessionId);
+    // A run parked on background jobs/subagents is not waiting for the model.
+    const waitingWorkLabel = useWaitingWorkLabel(sessionId);
     const showInitialWaitRow = useSessionStore((s) => {
       if (suppressTrailingWait) return false;
       if (!(s.isRunning && s.runningSessionId === s.current?.sessionId)) return false;
@@ -321,7 +325,7 @@ const StreamingTurnSection: React.FC<{
           className="my-0.5 flex min-h-[24px] items-center gap-1.5 py-0.5 text-[13px] leading-[24px] text-tx-primary"
         >
           <ProcessActionIcon kind="thinking" active />
-          <span>{t("session.status.waitingModel")}</span>
+          <span>{waitingWorkLabel ?? t("session.status.waitingModel")}</span>
           {runStartedAt !== null && <StreamingWaitElapsed startedAt={runStartedAt} />}
         </div>
       );

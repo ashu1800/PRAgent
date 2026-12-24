@@ -18,6 +18,16 @@ import {
   type UsageModelSort,
 } from "@/lib/usageStats";
 import { Tooltip } from "@/components/ui/Tooltip";
+import { appToast } from "@/lib/toast";
+import { useConfigStore } from "@/stores/useConfigStore";
+import {
+  evaluateUsageBudget,
+} from "@/lib/usageBudget";
+import {
+  describeBudgetMetric,
+  usageBudgetMetricLabel,
+} from "@/lib/usageBudgetFormat";
+import { checkUsageBudgetReminder } from "@/lib/usageBudgetReminder";
 import type { UsageStatsReport } from "@/types/ipc";
 import { SettingsPageHeader } from "./SettingsPageHeader";
 
@@ -146,6 +156,75 @@ export const UsageSettings: React.FC = () => {
   const [hoveredBucketKey, setHoveredBucketKey] = useState<string | null>(null);
   const [hoveredBreakdownId, setHoveredBreakdownId] = useState<BreakdownItem["id"] | null>(null);
   const [showAllModels, setShowAllModels] = useState(false);
+
+  const bundle = useConfigStore((s) => s.bundle);
+  const saveSettings = useConfigStore((s) => s.saveSettings);
+  const savedBudget = bundle?.globalSettings?.usageBudget;
+  const [budgetDraft, setBudgetDraft] = useState({
+    dailyCostUsd: "",
+    monthlyCostUsd: "",
+    dailyTokens: "",
+    monthlyTokens: "",
+  });
+  const [budgetSaving, setBudgetSaving] = useState(false);
+  const [budgetError, setBudgetError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setBudgetDraft({
+      dailyCostUsd: savedBudget?.dailyCostUsd != null ? String(savedBudget.dailyCostUsd) : "",
+      monthlyCostUsd: savedBudget?.monthlyCostUsd != null ? String(savedBudget.monthlyCostUsd) : "",
+      dailyTokens: savedBudget?.dailyTokens != null ? String(savedBudget.dailyTokens) : "",
+      monthlyTokens: savedBudget?.monthlyTokens != null ? String(savedBudget.monthlyTokens) : "",
+    });
+  }, [
+    savedBudget?.dailyCostUsd,
+    savedBudget?.monthlyCostUsd,
+    savedBudget?.dailyTokens,
+    savedBudget?.monthlyTokens,
+  ]);
+
+  const budgetEvaluation = useMemo(
+    () => evaluateUsageBudget(report, savedBudget),
+    [report, savedBudget]
+  );
+
+  const saveBudget = async () => {
+    const parse = (raw: string, integer: boolean): number | undefined | null => {
+      const trimmed = raw.trim();
+      if (!trimmed) return undefined;
+      const value = Number(trimmed);
+      if (!Number.isFinite(value) || value <= 0) return null;
+      const normalized = integer ? Math.floor(value) : value;
+      return normalized > 0 ? normalized : null;
+    };
+    const dailyCostUsd = parse(budgetDraft.dailyCostUsd, false);
+    const monthlyCostUsd = parse(budgetDraft.monthlyCostUsd, false);
+    const dailyTokens = parse(budgetDraft.dailyTokens, true);
+    const monthlyTokens = parse(budgetDraft.monthlyTokens, true);
+    if (
+      dailyCostUsd === null ||
+      monthlyCostUsd === null ||
+      dailyTokens === null ||
+      monthlyTokens === null
+    ) {
+      setBudgetError(t("usage.budget.invalid"));
+      return;
+    }
+    setBudgetSaving(true);
+    setBudgetError(null);
+    try {
+      await saveSettings(
+        { usageBudget: { dailyCostUsd, monthlyCostUsd, dailyTokens, monthlyTokens } },
+        "global"
+      );
+      appToast.success(t("usage.budget.saved"));
+      void checkUsageBudgetReminder({ skipThrottle: true });
+    } catch (err) {
+      setBudgetError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBudgetSaving(false);
+    }
+  };
 
   const reqSeqRef = useRef(0);
   const mountedRef = useRef(true);
@@ -391,6 +470,111 @@ export const UsageSettings: React.FC = () => {
             days: formatUsageInteger(report.activeDays, locale),
           })}
         />
+      </section>
+
+      {/* Usage budget */}
+      <section className={`${CARD_SHELL} space-y-4 p-4 sm:p-5`} aria-label={t("usage.budget.title")}>
+        <div>
+          <h2 className="text-[14px] font-semibold text-tx-primary">{t("usage.budget.title")}</h2>
+          <p className="mt-1 text-[12px] text-tx-muted">{t("usage.budget.help")}</p>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {([
+            ["dailyCostUsd", "usage.budget.dailyCost"],
+            ["monthlyCostUsd", "usage.budget.monthlyCost"],
+            ["dailyTokens", "usage.budget.dailyTokens"],
+            ["monthlyTokens", "usage.budget.monthlyTokens"],
+          ] as const).map(([key, labelKey]) => (
+            <label key={key} className="block text-[12px] text-tx-secondary">
+              <span className="mb-1 block">{t(labelKey)}</span>
+              <input
+                type="number"
+                min="0"
+                step="any"
+                inputMode="decimal"
+                value={budgetDraft[key]}
+                placeholder={t("usage.budget.placeholder")}
+                onChange={(event) => {
+                  const value = event.currentTarget.value;
+                  setBudgetDraft((prev) => ({ ...prev, [key]: value }));
+                }}
+                className="w-full rounded-lg border border-bd-subtle bg-canvas px-2.5 py-1.5 text-xs tabular-nums focus:border-bd-focus focus:outline-none"
+              />
+            </label>
+          ))}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={budgetSaving}
+            onClick={() => void saveBudget()}
+            className="rounded-lg border border-bd-subtle bg-surface px-3 py-1.5 text-[12px] font-medium text-tx-primary hover:bg-hover disabled:opacity-50"
+          >
+            {t("usage.budget.save")}
+          </button>
+          {!budgetEvaluation.hasBudget && (
+            <span className="text-[11.5px] text-tx-muted">{t("usage.budget.noBudget")}</span>
+          )}
+        </div>
+        {budgetError && (
+          <p role="alert" className="text-[12px] text-danger">
+            {budgetError}
+          </p>
+        )}
+        {report && budgetEvaluation.hasBudget && (
+          <div className="space-y-2.5">
+            {budgetEvaluation.metrics.map((metric) => {
+              const percent = Math.min(100, Math.max(0, metric.ratio * 100));
+              const barClass =
+                metric.level === "exceeded"
+                  ? "bg-danger"
+                  : metric.level === "warning"
+                    ? "bg-warning"
+                    : "bg-accent";
+              const textClass =
+                metric.level === "exceeded"
+                  ? "text-danger"
+                  : metric.level === "warning"
+                    ? "text-warning"
+                    : "text-tx-muted";
+              return (
+                <div key={metric.key} className="space-y-1">
+                  <div className="flex flex-wrap items-baseline justify-between gap-2 text-[12px]">
+                    <span className="font-medium text-tx-primary">
+                      {usageBudgetMetricLabel(locale, metric.key)}
+                    </span>
+                    <span className={`tabular-nums ${textClass}`}>
+                      {describeBudgetMetric(locale, metric, report)}
+                    </span>
+                  </div>
+                  <div className="h-1.5 overflow-hidden rounded-full bg-surface">
+                    <div className={`h-full rounded-full ${barClass}`} style={{ width: `${percent}%` }} />
+                  </div>
+                  {metric.level !== "ok" && (
+                    <div className={`text-[11px] ${textClass}`}>
+                      {t(
+                        metric.level === "exceeded"
+                          ? "usage.budget.level.exceeded"
+                          : "usage.budget.level.warning"
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+            {budgetEvaluation.incompleteCost && (
+              <p
+                role="status"
+                className="rounded-lg border border-warning/35 bg-warning-bg px-2.5 py-2 text-[11.5px] text-tx-primary"
+              >
+                {t("usage.budget.incompleteNotice")}
+                {report.unpricedModels?.length
+                  ? ` ${t("usage.budget.unpricedModels", { models: report.unpricedModels.join(", ") })}`
+                  : ""}
+              </p>
+            )}
+          </div>
+        )}
       </section>
 
       {report.totalTokens <= 0 ? (

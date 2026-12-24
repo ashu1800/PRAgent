@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   AlertTriangle,
   CheckCircle2,
-  Database,
   Folder,
   Import as ImportIcon,
   Loader2,
@@ -11,7 +10,6 @@ import {
   X,
 } from "lucide-react";
 import { Checkbox } from "@/components/ui/FormControls";
-import { Select } from "@/components/ui/Select";
 import { appToast } from "@/lib/toast";
 import { useI18n } from "@/lib/i18n";
 import { useFocusTrap } from "@/lib/useFocusTrap";
@@ -23,12 +21,14 @@ import type {
   SessionImportScan,
   SessionImportSource,
   SessionImportSummary,
-  SessionImportTarget,
 } from "@/types/ipc";
 
-const SOURCES: { id: SessionImportSource; labelKey: "sessionImport.source.zcode" | "sessionImport.source.dsh" }[] = [
+const SOURCES: { id: SessionImportSource; labelKey: "sessionImport.source.zcode" | "sessionImport.source.dsh" | "sessionImport.source.claude-code" | "sessionImport.source.codex" | "sessionImport.source.generic" }[] = [
   { id: "zcode", labelKey: "sessionImport.source.zcode" },
   { id: "dsh", labelKey: "sessionImport.source.dsh" },
+  { id: "claude-code", labelKey: "sessionImport.source.claude-code" },
+  { id: "codex", labelKey: "sessionImport.source.codex" },
+  { id: "generic", labelKey: "sessionImport.source.generic" },
 ];
 
 function formatUpdatedAt(value: string): string {
@@ -56,14 +56,12 @@ const MAX_IMPORT_SESSIONS = 50;
 export const SessionImportModal: React.FC = () => {
   const { t } = useI18n();
   const setOpen = useAppStore((s) => s.setSessionImportOpen);
-  const currentCwd = useSessionStore((s) => s.current?.cwd ?? "");
   const [source, setSource] = useState<SessionImportSource>("zcode");
   const [scans, setScans] = useState<Partial<Record<SessionImportSource, SessionImportScan>>>({});
   const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState("");
   const [folder, setFolder] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [target, setTarget] = useState<SessionImportTarget>("original");
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [result, setResult] = useState<SessionImportResult | null>(null);
@@ -186,8 +184,8 @@ export const SessionImportModal: React.FC = () => {
       const imported = await api.sessionImportApply(
         source,
         [...selected],
-        target,
-        target === "current" ? currentCwd : undefined
+        "original",
+        undefined
       );
       setResult(imported);
       setSelected(new Set());
@@ -216,7 +214,7 @@ export const SessionImportModal: React.FC = () => {
 
   return (
     <div
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/30 p-4 backdrop-blur-[2px]"
+      className="pragent-session-import-backdrop pragent-animate-backdrop fixed inset-0 z-[60] flex items-center justify-center p-4 backdrop-blur-[2px]"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) event.preventDefault();
       }}
@@ -228,7 +226,7 @@ export const SessionImportModal: React.FC = () => {
         aria-labelledby="session-import-title"
         data-testid="session-import-modal"
         onClick={(event) => event.stopPropagation()}
-        className="pragent-animate-modal flex h-[82vh] w-full max-w-3xl flex-col overflow-hidden rounded-[var(--ui-radius-dialog)] border border-bd-subtle bg-elevated dsw-shadow-popover"
+        className="pragent-session-import-dialog pragent-animate-modal flex h-[82vh] w-full max-w-3xl flex-col overflow-hidden rounded-[var(--ui-radius-dialog)] border border-bd-subtle dsw-shadow-popover"
       >
         <div className="flex items-start justify-between gap-4 border-b border-bd-divider px-5 py-4">
           <div className="min-w-0">
@@ -276,46 +274,19 @@ export const SessionImportModal: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <label className="inline-flex items-center gap-1.5 text-[11.5px] text-tx-secondary">
-              <span>{t("sessionImport.target")}</span>
-              <Select
-                value={target}
-                ariaLabel={t("sessionImport.target")}
-                onChange={(value) => setTarget(value === "current" ? "current" : "original")}
-                className="rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2 py-1 text-[11.5px] text-tx-primary"
-              >
-                <option value="original">{t("sessionImport.targetOriginal")}</option>
-                {currentCwd ? (
-                  <option value="current">{t("sessionImport.targetCurrent")}</option>
-                ) : null}
-              </Select>
-            </label>
             <button
               type="button"
               onClick={() => void scan(source)}
               disabled={loading}
-              className="inline-flex items-center gap-1 rounded-[var(--ui-radius-pill)] border border-bd-subtle px-2 py-1 text-[11px] text-tx-secondary hover:bg-hover disabled:opacity-50 cursor-pointer"
+              aria-label={t("sessionImport.rescan")}
+              title={t("sessionImport.rescan")}
+              data-testid="session-import-rescan"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-[var(--ui-radius-pill)] border border-bd-subtle text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary disabled:opacity-50 cursor-pointer"
             >
-              <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} />
-              <span>{t("sessionImport.rescan")}</span>
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             </button>
           </div>
         </div>
-
-        {target === "current" && currentCwd ? (
-          <div className="border-b border-bd-subtle bg-active/40 px-5 py-1.5 text-[11px] text-tx-muted">
-            {t("sessionImport.currentHint", { cwd: currentCwd })}
-          </div>
-        ) : null}
-
-        {report?.root ? (
-          <div className="flex items-center gap-1.5 border-b border-bd-subtle px-5 py-1.5 text-[11px] text-tx-muted">
-            <Database className="h-3 w-3 shrink-0" aria-hidden="true" />
-            <span className="truncate" title={report.root}>
-              {t("sessionImport.root", { path: report.root })}
-            </span>
-          </div>
-        ) : null}
 
         <div className="flex flex-wrap items-center gap-2 border-b border-bd-subtle px-5 py-2.5">
           <div className="relative min-w-[200px] flex-1">
@@ -509,9 +480,8 @@ export const SessionImportModal: React.FC = () => {
               <div className="mx-2 rounded-lg border border-dashed border-bd-subtle px-4 py-8 text-center text-[11.5px] text-tx-muted">
                 {t("sessionImport.unavailable", {
                   source: t(
-                    source === "zcode"
-                      ? "sessionImport.source.zcode"
-                      : "sessionImport.source.dsh"
+                    SOURCES.find((item) => item.id === source)?.labelKey ??
+                      "sessionImport.source.zcode"
                   ),
                 })}
               </div>

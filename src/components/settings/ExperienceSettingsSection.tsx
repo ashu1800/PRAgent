@@ -167,6 +167,10 @@ export const ExperienceSettingsSection: React.FC = () => {
           <span>{t("exp.toggle.messageFoldEnabled")}</span>
           <ToggleSwitch checked={exp.messageFoldEnabled} onChange={(checked) => setExperiencePrefs({ messageFoldEnabled: checked })} />
         </label>
+        <label className="pragent-setting-row">
+          <span>{t("exp.toggle.chatRevealEnabled")}</span>
+          <ToggleSwitch checked={exp.chatRevealEnabled} onChange={(checked) => setExperiencePrefs({ chatRevealEnabled: checked })} />
+        </label>
       </div>
     </>
   );

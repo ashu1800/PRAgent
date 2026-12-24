@@ -399,7 +399,7 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
               </div>
               <div className="flex min-h-0 flex-1 flex-col overflow-auto">
                 <GitHunkReview key={`${effectiveGroup}:${activeDiff.path}`} cwd={cwd} group={effectiveGroup}
-                  file={activeDiff} bookmarks={bookmarks[effectiveGroup]} />
+                  file={activeDiff} bookmarks={bookmarks[effectiveGroup]} busy={busy} runAction={runAction} />
               </div>
             </div>
           )}
@@ -449,8 +449,9 @@ function sameHunk(a: DiffHunk, b: DiffHunk) {
   }));
 }
 
-function GitHunkReview({ cwd, group, file, bookmarks }: {
+function GitHunkReview({ cwd, group, file, bookmarks, busy, runAction }: {
   cwd: string; group: DiffGroup; file: GitFileDiff; bookmarks: Map<string, ReviewBookmark>;
+  busy: boolean; runAction: (action: () => Promise<void>) => Promise<void>;
 }) {
   const { t } = useI18n();
   const [selectedRange, setSelectedRange] = useState(() => {
@@ -499,10 +500,26 @@ function GitHunkReview({ cwd, group, file, bookmarks }: {
             {file.hunks.map((item, position) => <option key={position} value={position}>{position + 1}/{file.hunks.length} · @@ {hunkRange(item)} @@</option>)}
           </Select>
         </label>
-        <button type="button" disabled={!canQuote} onClick={quote}
-          className="pragent-wb-action ml-auto">
-          {t("changes.hunkQuote")}
-        </button>
+        <div className="ml-auto flex items-center gap-1">
+          {group === "unstaged" && file.status === "M" && (
+            <button type="button" disabled={busy}
+              onClick={() => void runAction(() => api.workspaceGitStageHunk(cwd, file.path, hunk))}
+              className="pragent-wb-action">
+              {t("changes.stageHunk")}
+            </button>
+          )}
+          {group === "staged" && file.status === "M" && (
+            <button type="button" disabled={busy}
+              onClick={() => void runAction(() => api.workspaceGitUnstageHunk(cwd, file.path, hunk))}
+              className="pragent-wb-action">
+              {t("changes.unstageHunk")}
+            </button>
+          )}
+          <button type="button" disabled={!canQuote} onClick={quote}
+            className="pragent-wb-action">
+            {t("changes.hunkQuote")}
+          </button>
+        </div>
         {notice && <p role="status" className="basis-full text-tx-muted">{notice}</p>}
       </div>
       <DiffView hunks={hunkList} maxHeightClass="min-h-[76px] flex-1" hideSingleHunkHeader readingPosition={bookmark?.position} />

@@ -7,10 +7,13 @@ import {
 import { useBashJobs } from "@/hooks/useBashJobs";
 import { useBashJobsStore } from "@/stores/useBashJobsStore";
 import { useSessionStore } from "@/stores/useSessionStore";
+import { notifySessionAttention } from "@/lib/notifications";
 import type { BashJobSnapshot, BashJobSummary } from "@/types/ipc";
 
 /** Jobs whose completion has already been handed to the model (or was pre-existing). */
 const handled = new Set<string>();
+/** Jobs whose completion notification was already emitted; keeps retries from repeating it. */
+const notified = new Set<string>();
 /** Delivery attempts per job; a transient IPC failure gets a few tries, not forever. */
 const attempts = new Map<string, number>();
 /** Sessions whose first snapshot has been recorded as the baseline. */
@@ -26,6 +29,36 @@ const MAX_ATTEMPTS = 3;
 const MAX_TRACKED = 500;
 
 const keyOf = (sessionId: string, jobId: string) => `${sessionId}:${jobId}`;
+
+function rememberNotified(key: string): void {
+  notified.add(key);
+  if (notified.size <= MAX_TRACKED) return;
+  const overflow = notified.size - MAX_TRACKED;
+  let dropped = 0;
+  for (const entry of notified) {
+    notified.delete(entry);
+    if (++dropped >= overflow) break;
+  }
+}
+
+function notifyJobFinished(sessionId: string, job: BashJobSummary): void {
+  const key = keyOf(sessionId, job.jobId);
+  if (notified.has(key)) return;
+  rememberNotified(key);
+  const store = useSessionStore.getState();
+  const summary = store.sessions.find((item) => item.sessionId === sessionId);
+  const active = store.current?.sessionId === sessionId ? store.current : undefined;
+  const sessionPath = active?.sessionPath ?? summary?.sessionPath ?? "";
+  const sessionLabel = summary?.name || summary?.previewText || sessionId;
+  void notifySessionAttention({
+    kind: "job",
+    sessionId,
+    sessionPath,
+    sessionLabel,
+    isBackgroundSession: store.current?.sessionId !== sessionId,
+    detailText: job.command,
+  });
+}
 
 /** Keeps the bookkeeping sets from growing without bound over a long app session. */
 function remember(key: string): void {
@@ -160,6 +193,7 @@ export function useBackgroundJobCallbacks(): void {
           // them here would permanently lose the completion callback.
           continue;
         }
+        notifyJobFinished(ownedSessionId, job);
         void enqueueDeliver(ownedSessionId, job);
       }
     }

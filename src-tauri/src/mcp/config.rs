@@ -293,6 +293,7 @@ pub struct McpServerStatus {
     pub disabled: bool,
     pub tools: Vec<McpToolStatus>,
     pub supports_resources: bool,
+    pub supports_prompts: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub oauth_status: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]

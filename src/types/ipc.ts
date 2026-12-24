@@ -133,15 +133,8 @@ export interface SubagentSettings {
 
 export type WebSearchEngine =
   | "auto"
-  | "bing"
-  | "duckduckgo"
-  | "yahoo"
-  | "baidu"
-  | "sogou"
   | "juejin"
   | "csdn"
-  | "mojeek"
-  | "startpage"
   | "mwmbl"
   | "github"
   | "github_issues"
@@ -163,6 +156,23 @@ export interface WebSearchSettings {
   fallbackEnabled?: boolean;
   timeoutSecs?: number;
   proxyUrl?: string;
+  disabledEngines?: WebSearchEngine[];
+  priorityEngines?: WebSearchEngine[];
+}
+
+export type SearchEngineHealthStatus = "unknown" | "healthy" | "degraded" | "failing";
+
+export interface SearchEngineHealth {
+  engine: string;
+  attempts: number;
+  successes: number;
+  failures: number;
+  consecutiveFailures: number;
+  averageLatencyMs: number;
+  lastLatencyMs: number | null;
+  lastError: string | null;
+  lastUsedAt: number | null;
+  status: SearchEngineHealthStatus;
 }
 
 export type SmartContextMode = "auto" | "economy" | "full" | "off";
@@ -543,6 +553,7 @@ export interface PiSettings {
   subagent?: SubagentSettings;
   timeline?: TimelineSettings;
   webSearch?: WebSearchSettings;
+  usageBudget?: UsageBudgetSettings;
   smartContext?: SmartContextSettings;
   defaultMaxGoalRounds?: number;
   projectDocMaxBytes?: number;
@@ -682,6 +693,7 @@ export interface McpServerStatus {
   disabled: boolean;
   tools: McpToolStatus[];
   supportsResources?: boolean;
+  supportsPrompts?: boolean;
   oauthStatus?: "required" | "signedIn";
   oauthClientSecretConfigured?: boolean;
   oauthClientRevision?: string;
@@ -707,6 +719,56 @@ export interface McpResourceRead {
   uri: string;
   truncated: boolean;
   contents: { uri: string; mimeType: string | null; text: string | null; binaryOmitted: boolean }[];
+}
+
+export interface McpPromptArgument {
+  name: string;
+  description?: string;
+  required: boolean;
+}
+
+export interface McpPromptEntry {
+  name: string;
+  title?: string;
+  description?: string;
+  arguments?: McpPromptArgument[];
+}
+
+export interface McpPromptPage {
+  server: string;
+  entries: McpPromptEntry[];
+  nextCursor: string | null;
+  truncated: boolean;
+}
+
+export type McpPromptContent =
+  | { type: "text"; text: string }
+  | { type: "image"; mimeType?: string; dataOmitted: boolean }
+  | { type: "resource"; uri: string; mimeType?: string; text?: string; binaryOmitted: boolean };
+
+export interface McpPromptMessage {
+  role: string;
+  content: McpPromptContent[];
+}
+
+export interface McpPromptGet {
+  server: string;
+  name: string;
+  description?: string;
+  messages: McpPromptMessage[];
+  truncated: boolean;
+}
+
+export type McpNotificationKind =
+  | "resourceUpdated"
+  | "resourcesListChanged"
+  | "promptsListChanged"
+  | "toolsListChanged";
+
+export interface McpNotification {
+  kind: McpNotificationKind;
+  server: string;
+  uri?: string;
 }
 
 export interface McpState {
@@ -857,6 +919,7 @@ export interface UsageDailyPoint {
   outputTokens: number;
   cacheReadTokens: number;
   costUsd: number;
+  unpricedTokens: number;
   sessions: number;
   turns: number;
 }
@@ -894,6 +957,13 @@ export interface UsageTokenBreakdown {
   modelReply: number;
 }
 
+export interface UsageBudgetSettings {
+  dailyCostUsd?: number;
+  monthlyCostUsd?: number;
+  dailyTokens?: number;
+  monthlyTokens?: number;
+}
+
 export interface UsageStatsReport {
   today: string;
   totalTokens: number;
@@ -902,6 +972,8 @@ export interface UsageStatsReport {
   totalCacheReadTokens: number;
   totalCacheWriteTokens: number;
   totalCostUsd: number;
+  unpricedTokens: number;
+  unpricedModels: string[];
   totalSessions: number;
   totalTurns: number;
   activeDays: number;
@@ -1128,6 +1200,8 @@ export type BashJobStatus = "running" | "stopping" | "succeeded" | "failed" | "t
 export interface BashJobSummary {
   jobId: string;
   sessionId: string;
+  /** Root session that owns the job; subagent jobs carry the child id in `sessionId`. */
+  rootSessionId?: string;
   runId: string;
   agentName: string | null;
   command: string;
@@ -1284,7 +1358,7 @@ export interface SessionSummary {
   hasUserMessage: boolean;
 }
 
-export type SessionImportSource = "zcode" | "dsh";
+export type SessionImportSource = "zcode" | "dsh" | "claude-code" | "codex" | "generic";
 export type SessionImportTarget = "original" | "current";
 
 export interface SessionImportSummary {
@@ -1742,4 +1816,25 @@ export interface TrayUiState {
   locale: string;
   theme: "light" | "dark";
   labels: TrayMenuLabels;
+}
+
+export interface TrayRunSession {
+  sessionId: string;
+  title: string;
+  cwd: string;
+  sessionPath: string;
+  updatedAt: string;
+  running: boolean;
+  waitingApproval: boolean;
+  waitingQuestion: boolean;
+  jobCount: number;
+}
+
+export interface TrayRunStatus {
+  runningSessions: number;
+  waitingApproval: number;
+  waitingQuestion: number;
+  runningJobs: number;
+  recentSessions: TrayRunSession[];
+  activeJobs: BashJobSummary[];
 }

@@ -1,10 +1,12 @@
+use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use serde::{Deserialize, Serialize};
+use similar::{DiffOp, TextDiff};
 
 use crate::error::{AppError, AppResult};
 use crate::tools::{build_structured_diff, DiffHunk};
@@ -585,13 +587,8 @@ fn worktree_diffs(root: &Path, cwd: &Path, tree: Option<&str>, status: &[u8]) ->
                         read_text_capped(&full, root)
                     };
                     git_blob(root, &spec).zip(new).map(|(old, new)| {
-                        let old_normalized = old.replace("\r\n", "\n");
-                        let new_normalized = new.replace("\r\n", "\n");
-                        if old_normalized == new_normalized {
-                            (old, new)
-                        } else {
-                            (old_normalized, new_normalized)
-                        }
+                        let (old, new) = hunk_text_pair(&old, &new);
+                        (old.into_owned(), new.into_owned())
                     })
                 }
             };
@@ -784,6 +781,368 @@ pub fn git_unstage_file(cwd: &Path, rel_path: &str) -> AppResult<()> {
     }
     run_git(&mut cmd)?;
     Ok(())
+}
+
+struct IndexEntry {
+    mode: String,
+    oid: String,
+}
+
+fn normalize_hunk_lf(text: &str) -> Cow<'_, str> {
+    if text.contains("\r\n") {
+        Cow::Owned(text.replace("\r\n", "\n"))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+/// Hunk matching normalizes CRLF only when the file has other changes; line-ending-only edits
+/// are diffed as raw bytes so their hunks can be staged individually.
+fn hunk_text_pair<'a>(old: &'a str, new: &'a str) -> (Cow<'a, str>, Cow<'a, str>) {
+    let old_normalized = normalize_hunk_lf(old);
+    let new_normalized = normalize_hunk_lf(new);
+    if old_normalized == new_normalized {
+        (Cow::Borrowed(old), Cow::Borrowed(new))
+    } else {
+        (old_normalized, new_normalized)
+    }
+}
+
+/// Rejects files whose attributes would make `hash-object --path` rewrite the staged content in
+/// a way partial hunk staging cannot preserve (custom filters, ident expansion, encoding).
+fn ensure_hunk_staging_supported(root: &Path, git_path: &str) -> AppResult<()> {
+    let out = run_git(git_command(root).args([
+        "check-attr",
+        "-z",
+        "filter",
+        "ident",
+        "working-tree-encoding",
+        "--",
+        git_path,
+    ]))?;
+    let fields: Vec<&[u8]> = out.stdout.split(|byte| *byte == 0).collect();
+    let mut index = 0;
+    while index + 2 < fields.len() {
+        let attr = fields[index + 1];
+        let value = fields[index + 2];
+        if value != b"unspecified" && value != b"unset" {
+            let reason = match attr {
+                b"filter" => "a Git filter (such as Git LFS)",
+                b"ident" => "Git ident expansion",
+                b"working-tree-encoding" => "a working-tree encoding",
+                _ => {
+                    index += 3;
+                    continue;
+                }
+            };
+            return Err(AppError::InvalidArg(format!(
+                "Hunk staging is unavailable for files using {reason}; stage the whole file instead."
+            )));
+        }
+        index += 3;
+    }
+    Ok(())
+}
+
+fn validate_hunk_rel_path(rel_path: &str) -> AppResult<PathBuf> {
+    let path = Path::new(rel_path);
+    if rel_path.is_empty()
+        || path
+            .components()
+            .any(|part| !matches!(part, Component::Normal(_)))
+    {
+        return Err(AppError::InvalidArg(
+            "A workspace-relative file path is required".into(),
+        ));
+    }
+    Ok(path.to_path_buf())
+}
+
+fn resolve_hunk_target(cwd: &Path, rel_path: &str) -> AppResult<(PathBuf, String)> {
+    let path = validate_hunk_rel_path(rel_path)?;
+    let cwd = fs::canonicalize(cwd).map_err(|_| {
+        AppError::NotFound(format!("Workspace directory not found: {}", cwd.display()))
+    })?;
+    let root =
+        repo_root(&cwd).ok_or_else(|| AppError::InvalidArg("Not a Git repository".into()))?;
+    let target = cwd.join(&path);
+    // 已存在则解析 symlink 并确保仍在工作区；不存在时也要验证最近的祖先目录。
+    let target = if fs::symlink_metadata(&target).is_ok() {
+        crate::workspace::ensure_within_workspace(&cwd, &target)?
+    } else {
+        crate::workspace::ensure_write_path_within_workspace(&cwd, &target)?
+    };
+    let relative = target
+        .strip_prefix(&root)
+        .map_err(|_| AppError::InvalidArg("Path is outside the Git repository".into()))?;
+    let git_path = if cfg!(windows) {
+        relative.to_string_lossy().replace('\\', "/")
+    } else {
+        relative.to_string_lossy().into_owned()
+    };
+    Ok((root, git_path))
+}
+
+fn read_index_entry(root: &Path, git_path: &str) -> AppResult<Option<IndexEntry>> {
+    let out = run_git(git_command(root).args([
+        "--literal-pathspecs",
+        "ls-files",
+        "--full-name",
+        "-s",
+        "-z",
+        "--",
+        git_path,
+    ]))?;
+    let text = String::from_utf8(out.stdout)
+        .map_err(|_| AppError::Tool("Git index contains a non-UTF-8 path".into()))?;
+    let mut records = text
+        .split('\0')
+        .filter(|record| !record.is_empty())
+        .filter_map(|record| {
+            let (meta, path) = record.split_once('\t')?;
+            (path == git_path).then_some(meta)
+        });
+    let Some(meta) = records.next() else {
+        return Ok(None);
+    };
+    if records.next().is_some() {
+        return Err(AppError::InvalidArg(
+            "Multiple index entries match this path".into(),
+        ));
+    }
+    let mut fields = meta.split_ascii_whitespace();
+    let mode = fields
+        .next()
+        .ok_or_else(|| AppError::Tool("Invalid Git index entry".into()))?;
+    let oid = fields
+        .next()
+        .ok_or_else(|| AppError::Tool("Invalid Git index entry".into()))?;
+    let stage = fields
+        .next()
+        .ok_or_else(|| AppError::Tool("Invalid Git index entry".into()))?;
+    if stage != "0" {
+        return Err(AppError::InvalidArg(
+            "Resolve conflicted files before staging individual hunks".into(),
+        ));
+    }
+    if !is_oid(oid) || zero_oid(oid) {
+        return Err(AppError::InvalidArg(
+            "This file has no tracked content to stage a hunk against".into(),
+        ));
+    }
+    if !matches!(mode, "100644" | "100755") {
+        return Err(AppError::InvalidArg(
+            "Only regular text files support hunk staging".into(),
+        ));
+    }
+    Ok(Some(IndexEntry {
+        mode: mode.to_string(),
+        oid: oid.to_string(),
+    }))
+}
+
+fn same_hunk(a: &DiffHunk, b: &DiffHunk) -> bool {
+    a.old_start == b.old_start
+        && a.old_lines == b.old_lines
+        && a.new_start == b.new_start
+        && a.new_lines == b.new_lines
+        && a.lines.len() == b.lines.len()
+        && a.lines.iter().zip(&b.lines).all(|(left, right)| {
+            left.kind == right.kind
+                && left.old_line == right.old_line
+                && left.new_line == right.new_line
+                && left.content == right.content
+        })
+}
+
+type HunkEdit = (usize, usize, usize, usize);
+
+fn edit_for_op(op: &DiffOp) -> Option<HunkEdit> {
+    match op {
+        DiffOp::Equal { .. } => None,
+        DiffOp::Delete {
+            old_index, old_len, ..
+        } => Some((*old_index, *old_len, 0, 0)),
+        DiffOp::Insert {
+            old_index,
+            new_index,
+            new_len,
+        } => Some((*old_index, 0, *new_index, *new_len)),
+        DiffOp::Replace {
+            old_index,
+            old_len,
+            new_index,
+            new_len,
+        } => Some((*old_index, *old_len, *new_index, *new_len)),
+    }
+}
+
+fn collect_hunk_edits(
+    old_text: &str,
+    new_text: &str,
+    wanted: &DiffHunk,
+    selected_only: bool,
+) -> AppResult<Vec<HunkEdit>> {
+    let (_, hunks, _, _, _) = build_structured_diff(old_text, new_text);
+    let selected = hunks
+        .iter()
+        .position(|hunk| same_hunk(hunk, wanted))
+        .ok_or_else(|| {
+            AppError::InvalidArg("This diff hunk has changed. Refresh and try again.".into())
+        })?;
+    let diff = TextDiff::from_lines(old_text, new_text);
+    let groups = diff.grouped_ops(3);
+    if groups.len() != hunks.len() {
+        return Err(AppError::Internal(
+            "Git diff hunk layout could not be verified".into(),
+        ));
+    }
+    let mut edits = Vec::new();
+    for (index, group) in groups.iter().enumerate() {
+        let is_selected = index == selected;
+        if selected_only != is_selected {
+            continue;
+        }
+        for op in group {
+            if let Some(edit) = edit_for_op(op) {
+                edits.push(edit);
+            }
+        }
+    }
+    if edits.is_empty() {
+        return Err(AppError::InvalidArg(
+            "This diff hunk has no changes to apply".into(),
+        ));
+    }
+    Ok(edits)
+}
+
+fn apply_hunk_edits(old_text: &str, new_text: &str, edits: &[HunkEdit]) -> AppResult<String> {
+    let old_lines: Vec<&str> = old_text.split_inclusive('\n').collect();
+    let new_lines: Vec<&str> = new_text.split_inclusive('\n').collect();
+    let mut output = String::with_capacity(old_text.len() + new_text.len() / 4);
+    let mut cursor = 0usize;
+    for &(old_index, old_len, new_index, new_len) in edits {
+        let old_end = old_index
+            .checked_add(old_len)
+            .ok_or_else(|| AppError::InvalidArg("Invalid diff hunk range".into()))?;
+        let new_end = new_index
+            .checked_add(new_len)
+            .ok_or_else(|| AppError::InvalidArg("Invalid diff hunk range".into()))?;
+        if old_index < cursor || old_end > old_lines.len() || new_end > new_lines.len() {
+            return Err(AppError::InvalidArg("Invalid diff hunk range".into()));
+        }
+        for line in &old_lines[cursor..old_index] {
+            output.push_str(line);
+        }
+        for line in &new_lines[new_index..new_end] {
+            output.push_str(line);
+        }
+        cursor = old_end;
+    }
+    if cursor > old_lines.len() {
+        return Err(AppError::InvalidArg("Invalid diff hunk range".into()));
+    }
+    for line in &old_lines[cursor..] {
+        output.push_str(line);
+    }
+    Ok(output)
+}
+
+fn update_index_content(
+    root: &Path,
+    mode: &str,
+    git_path: &str,
+    content: &str,
+    clean_filter: bool,
+) -> AppResult<()> {
+    let mut cmd = git_command(root);
+    cmd.args(["hash-object", "-w"]);
+    if clean_filter {
+        // Hashes through the path's clean conversion (eol/autocrlf and attributes) so staged
+        // hunks keep the repository's normalized content instead of mixing worktree line endings.
+        cmd.arg(format!("--path={git_path}"));
+    }
+    cmd.arg("--stdin")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(git_io_error)?;
+    {
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| AppError::Tool("Could not write Git blob".into()))?;
+        stdin.write_all(content.as_bytes()).map_err(git_io_error)?;
+    }
+    let output = child.wait_with_output().map_err(git_io_error)?;
+    let output = checked_output(output)?;
+    let oid = object_id(&output.stdout)
+        .ok_or_else(|| AppError::Internal("Git returned an invalid blob id".into()))?;
+    let cacheinfo = format!("{mode},{oid},{git_path}");
+    run_git(git_command(root).args(["update-index", "--cacheinfo", &cacheinfo]))?;
+    Ok(())
+}
+
+pub fn git_stage_hunk(cwd: &Path, rel_path: &str, hunk: &DiffHunk) -> AppResult<()> {
+    let (root, git_path) = resolve_hunk_target(cwd, rel_path)?;
+    if operation_in_progress(&root) != Some(false) {
+        return Err(AppError::InvalidArg(
+            "Resolve the active Git operation before staging a hunk".into(),
+        ));
+    }
+    ensure_hunk_staging_supported(&root, &git_path)?;
+    let entry = read_index_entry(&root, &git_path)?.ok_or_else(|| {
+        AppError::InvalidArg(
+            "Stage the whole file first; hunk staging requires an indexed file".into(),
+        )
+    })?;
+    let worktree = root.join(&git_path);
+    let meta = fs::symlink_metadata(&worktree).map_err(|_| {
+        AppError::InvalidArg("Only existing modified files support hunk staging".into())
+    })?;
+    if !meta.file_type().is_file() {
+        return Err(AppError::InvalidArg(
+            "Only regular modified files support hunk staging".into(),
+        ));
+    }
+    let new_original = read_text_capped(&worktree, &root).ok_or_else(|| {
+        AppError::InvalidArg("This file is binary or exceeds the Git diff size limit".into())
+    })?;
+    let old_original = git_blob(&root, &entry.oid).ok_or_else(|| {
+        AppError::InvalidArg("The indexed file is binary or exceeds the Git diff size limit".into())
+    })?;
+    let (old_text, new_text) = hunk_text_pair(&old_original, &new_original);
+    let edits = collect_hunk_edits(old_text.as_ref(), new_text.as_ref(), hunk, true)?;
+    let content = apply_hunk_edits(&old_original, &new_original, &edits)?;
+    update_index_content(&root, &entry.mode, &git_path, &content, true)
+}
+
+pub fn git_unstage_hunk(cwd: &Path, rel_path: &str, hunk: &DiffHunk) -> AppResult<()> {
+    let (root, git_path) = resolve_hunk_target(cwd, rel_path)?;
+    if operation_in_progress(&root) != Some(false) {
+        return Err(AppError::InvalidArg(
+            "Resolve the active Git operation before unstaging a hunk".into(),
+        ));
+    }
+    let entry = read_index_entry(&root, &git_path)?
+        .ok_or_else(|| AppError::InvalidArg("This file has no staged changes".into()))?;
+    let head = Head::read(&root)
+        .ok_or_else(|| AppError::InvalidArg("Could not resolve Git HEAD".into()))?;
+    let parent = head.parent.ok_or_else(|| {
+        AppError::InvalidArg("Unstage added files as a whole before any commit exists".into())
+    })?;
+    let head_blob = git_blob(&root, &format!("{parent}:{git_path}")).ok_or_else(|| {
+        AppError::InvalidArg(
+            "Added files, renamed files, and binary files must be unstaged as a whole".into(),
+        )
+    })?;
+    let index_blob = git_blob(&root, &entry.oid).ok_or_else(|| {
+        AppError::InvalidArg("The indexed file is binary or exceeds the Git diff size limit".into())
+    })?;
+    let edits = collect_hunk_edits(&head_blob, &index_blob, hunk, false)?;
+    let content = apply_hunk_edits(&head_blob, &index_blob, &edits)?;
+    update_index_content(&root, &entry.mode, &git_path, &content, false)
 }
 
 pub fn git_commit_snapshot(
@@ -1240,5 +1599,147 @@ mod tests {
         assert!(!repo
             .git(&["cat-file", "commit", "HEAD"])
             .contains("gpgsig "));
+    }
+
+    #[test]
+    fn hunk_staging_and_unstaging_preserve_other_changes() {
+        let repo = Repo::new();
+        let base: String = (1..=30).map(|i| format!("line {i}\n")).collect();
+        repo.write("tracked.txt", &base);
+        repo.stage("tracked.txt");
+        repo.commit(&repo.review().commit_snapshot.unwrap());
+
+        let updated = base
+            .replace("line 3\n", "line 3 changed\n")
+            .replace("line 25\n", "line 25 changed\n");
+        repo.write("tracked.txt", &updated);
+        let reviewed = repo.review();
+        let unstaged = reviewed
+            .unstaged
+            .iter()
+            .find(|diff| diff.path == "tracked.txt")
+            .unwrap();
+        assert_eq!(unstaged.status, "M");
+        assert_eq!(unstaged.hunks.len(), 2);
+
+        git_stage_hunk(repo.path(), "tracked.txt", &unstaged.hunks[0]).unwrap();
+        let expected_index = base.replace("line 3\n", "line 3 changed\n");
+        assert_eq!(
+            repo.git(&["show", ":tracked.txt"]),
+            expected_index.trim_end_matches('\n')
+        );
+        assert_eq!(
+            fs::read_to_string(repo.path().join("tracked.txt")).unwrap(),
+            updated
+        );
+        let reviewed = repo.review();
+        assert_eq!(reviewed.staged[0].hunks.len(), 1);
+        assert_eq!(reviewed.unstaged[0].hunks.len(), 1);
+
+        let stale = reviewed.unstaged[0].hunks[0].clone();
+        repo.write(
+            "tracked.txt",
+            updated.replace("line 28\n", "line 28 changed\n"),
+        );
+        assert!(git_stage_hunk(repo.path(), "tracked.txt", &stale).is_err());
+
+        repo.write("tracked.txt", &updated);
+        repo.stage("tracked.txt");
+        let reviewed = repo.review();
+        assert_eq!(reviewed.staged[0].hunks.len(), 2);
+        git_unstage_hunk(repo.path(), "tracked.txt", &reviewed.staged[0].hunks[0]).unwrap();
+        let reviewed = repo.review();
+        assert_eq!(reviewed.staged.len(), 1);
+        assert_eq!(reviewed.staged[0].hunks.len(), 1);
+        assert_eq!(reviewed.unstaged.len(), 1);
+        let expected_index = base.replace("line 25\n", "line 25 changed\n");
+        assert_eq!(
+            repo.git(&["show", ":tracked.txt"]),
+            expected_index.trim_end_matches('\n')
+        );
+        assert_eq!(
+            fs::read_to_string(repo.path().join("tracked.txt")).unwrap(),
+            updated
+        );
+
+        repo.write("new.txt", "new\n");
+        let reviewed = repo.review();
+        let untracked = reviewed
+            .unstaged
+            .iter()
+            .find(|diff| diff.path == "new.txt")
+            .unwrap();
+        assert!(git_stage_hunk(repo.path(), "new.txt", &untracked.hunks[0]).is_err());
+    }
+
+    #[test]
+    fn hunk_staging_applies_autocrlf_clean_conversion() {
+        let repo = Repo::new();
+        repo.git(&["config", "--local", "core.autocrlf", "true"]);
+        repo.write("crlf.txt", "one\ntwo\nthree\n");
+        repo.stage("crlf.txt");
+        repo.commit(&repo.review().commit_snapshot.unwrap());
+        repo.write("crlf.txt", "one\r\nTWO\r\nthree\r\n");
+        let reviewed = repo.review();
+        let unstaged = reviewed
+            .unstaged
+            .iter()
+            .find(|diff| diff.path == "crlf.txt")
+            .unwrap();
+        assert_eq!(unstaged.hunks.len(), 1);
+        git_stage_hunk(repo.path(), "crlf.txt", &unstaged.hunks[0]).unwrap();
+        assert_eq!(repo.git(&["show", ":crlf.txt"]), "one\nTWO\nthree");
+        let reviewed = repo.review();
+        assert_eq!(reviewed.staged[0].hunks.len(), 1);
+        assert!(
+            reviewed.unstaged.is_empty(),
+            "clean conversion should make the CRLF worktree match the staged blob"
+        );
+    }
+
+    #[test]
+    fn hunk_staging_allows_line_ending_only_changes() {
+        let repo = Repo::new();
+        repo.write("eol.txt", "one\ntwo\n");
+        repo.stage("eol.txt");
+        repo.commit(&repo.review().commit_snapshot.unwrap());
+        repo.write("eol.txt", "one\r\ntwo\r\n");
+        let reviewed = repo.review();
+        let unstaged = reviewed
+            .unstaged
+            .iter()
+            .find(|diff| diff.path == "eol.txt")
+            .expect("line-ending-only change should be listed");
+        let hunk = unstaged
+            .hunks
+            .first()
+            .expect("line-ending-only change should produce a hunk");
+        git_stage_hunk(repo.path(), "eol.txt", hunk).unwrap();
+        let out = run_git(git_command(repo.path()).args(["cat-file", "-p", ":eol.txt"])).unwrap();
+        assert_eq!(out.stdout, b"one\r\ntwo\r\n");
+        assert!(repo.review().unstaged.is_empty());
+    }
+
+    #[test]
+    fn hunk_staging_rejects_files_with_custom_git_filters() {
+        let repo = Repo::new();
+        repo.write(".gitattributes", "*.txt filter=mock\n");
+        repo.git(&["config", "--local", "filter.mock.clean", "cat"]);
+        repo.git(&["config", "--local", "filter.mock.smudge", "cat"]);
+        repo.write("tracked.txt", "base\n");
+        repo.stage("tracked.txt");
+        repo.commit(&repo.review().commit_snapshot.unwrap());
+        repo.write("tracked.txt", "changed\n");
+        let reviewed = repo.review();
+        let unstaged = reviewed
+            .unstaged
+            .iter()
+            .find(|diff| diff.path == "tracked.txt")
+            .unwrap();
+        let err = git_stage_hunk(repo.path(), "tracked.txt", &unstaged.hunks[0]).unwrap_err();
+        assert!(
+            err.to_string().contains("Git filter"),
+            "unexpected error: {err}"
+        );
     }
 }

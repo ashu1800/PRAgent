@@ -1,6 +1,8 @@
 use std::fmt::Write as _;
 use std::io::{Cursor, Read};
 
+mod pdf;
+
 use async_trait::async_trait;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use image::codecs::jpeg::JpegEncoder;
@@ -173,12 +175,12 @@ impl AgentTool for ReadTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "read".to_string(),
-            description: "Read the contents of a file (lines are prefixed with 1-indexed `<line>| <text>`; omit `<line>| ` prefixes when passing `oldText` to `edit`). Output is capped at 2000 lines or 50KB (whichever is hit first) and lines longer than 2000 characters are middle-folded; use `offset` and `limit` to paginate large files. Text files that are not UTF-8 (GB18030/GBK, UTF-16 with or without BOM, Windows-1252) are decoded automatically and the detected encoding is noted in the output. Supports image files (png, jpg, jpeg, gif, webp).".to_string(),
+            description: "Read the contents of a file (lines are prefixed with 1-indexed `<line>| <text>`; omit `<line>| ` prefixes when passing `oldText` to `edit`). Output is capped at 2000 lines or 50KB (whichever is hit first) and lines longer than 2000 characters are middle-folded; use `offset` and `limit` to paginate large files. Text files that are not UTF-8 (GB18030/GBK, UTF-16 with or without BOM, Windows-1252) are decoded automatically and the detected encoding is noted in the output. Supports image files (png, jpg, jpeg, gif, webp). PDF files (.pdf, case-insensitive) are detected before text decoding: text is extracted page by page with `--- page N ---` markers (up to 200 pages, 8MB extracted text, 20s budget), and `offset`/`limit` paginate the extracted lines under the same 50KB/2000-line caps. Encrypted, corrupt, or scanned/image-only PDFs return an explanatory error instead of binary data.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "Path relative to the workspace, absolute path, or local file:// URL" },
-                    "offset": { "type": "integer", "minimum": 1, "description": "First line to read (1-indexed). Use the next offset returned by the previous page and stop at EOF." },
+                    "offset": { "type": "integer", "minimum": 1, "description": "First line to read (1-indexed; for PDFs, the line in the extracted text). Use the next offset returned by the previous page and stop at EOF." },
                     "limit": { "type": "integer", "minimum": 1, "description": "Maximum number of lines to read (up to 2000)" }
                 },
                 "required": ["path"]
@@ -354,6 +356,10 @@ fn read_resolved(
         });
     }
 
+    if pdf::should_extract_pdf(resolved, &bytes) {
+        return read_pdf_bytes(resolved, raw_path, &bytes, offset, limit);
+    }
+
     // 常见的 UTF-8 文件直接借用原始字节；含 NUL 的数据先走 UTF-16 识别。
     let decoded;
     let (text, encoding, lossy) = if let Some(s) = std::str::from_utf8(&bytes)
@@ -374,6 +380,75 @@ fn read_resolved(
         (decoded.text.as_str(), decoded.encoding, decoded.had_errors)
     };
 
+    let mut page = match paginate_lines(text, offset, limit, ctx.edit_snapshots.is_some()) {
+        Ok(page) => page,
+        Err(eof) => return Ok(past_end_output(raw_path, encoding, lossy, eof)),
+    };
+    let mut out = std::mem::take(&mut page.out);
+    if let Some(revision) = ctx.edit_snapshots.as_ref().and_then(|s| {
+        s.register(
+            "read",
+            resolved,
+            &bytes,
+            std::mem::take(&mut page.snapshot_rows),
+        )
+    }) {
+        out.insert_str(0, &format!("[revision={revision}]\n"));
+    }
+
+    let truncated = page.truncated();
+    let meta_notes = pagination_notes(&page, offset, limit, encoding, lossy);
+    if !meta_notes.is_empty() {
+        out.push_str("\n\n");
+        out.push_str(&meta_notes.join("\n"));
+    }
+
+    Ok(ToolExecutionOutput {
+        content: vec![ToolResultContentPart::Text { text: out }],
+        is_error: false,
+        details: Some(json!({
+            "path": raw_path,
+            "encoding": encoding,
+            "encodingLossy": lossy,
+            "truncated": truncated,
+            "linesFolded": page.lines_folded,
+            "totalLines": page.total_lines,
+            "eof": !truncated,
+            "nextOffset": truncated.then_some(page.end_line + 1),
+            "shownLines": format!("{offset}-{}", page.end_line)
+        })),
+    })
+}
+
+struct LinePage {
+    out: String,
+    end_line: usize,
+    total_lines: usize,
+    hit_byte_limit: bool,
+    lines_folded: bool,
+    snapshot_rows: Vec<(usize, String)>,
+}
+
+impl LinePage {
+    fn truncated(&self) -> bool {
+        self.end_line < self.total_lines || self.hit_byte_limit
+    }
+}
+
+struct PastEndInfo {
+    total_lines: usize,
+    past_end: bool,
+    last_page: usize,
+    message: String,
+}
+
+/// Shared `<line>| <text>` pagination used for both decoded text files and extracted PDF text.
+fn paginate_lines(
+    text: &str,
+    offset: usize,
+    limit: usize,
+    collect_snapshots: bool,
+) -> Result<LinePage, PastEndInfo> {
     let total_lines =
         text.matches('\n').count() + usize::from(!text.is_empty() && !text.ends_with('\n'));
     if offset > total_lines {
@@ -388,15 +463,11 @@ fn read_resolved(
         } else {
             "(empty file — 0 lines, EOF)".to_string()
         };
-        return Ok(ToolExecutionOutput {
-            content: vec![ToolResultContentPart::Text { text: message }],
-            is_error: past_end,
-            details: Some(json!({
-                "path": raw_path, "encoding": encoding, "encodingLossy": lossy,
-                "truncated": false, "totalLines": total_lines, "shownLines": "0-0",
-                "eof": true, "nextOffset": null,
-                "suggestedOffset": (past_end && total_lines > 0).then_some(last_page)
-            })),
+        return Err(PastEndInfo {
+            total_lines,
+            past_end,
+            last_page,
+            message,
         });
     }
 
@@ -428,7 +499,7 @@ fn read_resolved(
             hit_byte_limit = true;
             break;
         }
-        if ctx.edit_snapshots.is_some()
+        if collect_snapshots
             && shown == line
             && (original_line == line
                 || ((i + 1 < total_lines || text.ends_with('\n'))
@@ -442,22 +513,33 @@ fn read_resolved(
         lines_folded |= shown != line;
         end_line = i + 1;
     }
-    if let Some(revision) = ctx
-        .edit_snapshots
-        .as_ref()
-        .and_then(|s| s.register("read", resolved, &bytes, snapshot_rows))
-    {
-        out.insert_str(0, &format!("[revision={revision}]\n"));
-    }
 
-    let truncated = end_line < total_lines || hit_byte_limit;
+    Ok(LinePage {
+        out,
+        end_line,
+        total_lines,
+        hit_byte_limit,
+        lines_folded,
+        snapshot_rows,
+    })
+}
+
+fn pagination_notes(
+    page: &LinePage,
+    offset: usize,
+    limit: usize,
+    encoding: &str,
+    lossy: bool,
+) -> Vec<String> {
+    let end_line = page.end_line;
+    let total_lines = page.total_lines;
     let mut meta_notes: Vec<String> = Vec::new();
-    if hit_byte_limit && end_line < total_lines {
+    if page.hit_byte_limit && end_line < total_lines {
         meta_notes.push(format!(
                 "[Output truncated at 50KB limit (lines {offset}-{end_line} of {total_lines}). Use offset={} to continue.]",
                 end_line + 1
             ));
-    } else if hit_byte_limit {
+    } else if page.hit_byte_limit {
         meta_notes.push(format!(
             "[Output truncated at 50KB limit on line {end_line} of {total_lines}.]"
         ));
@@ -469,7 +551,7 @@ fn read_resolved(
     } else if offset > 1 || total_lines == limit {
         meta_notes.push(format!("[End of file at line {total_lines}.]"));
     }
-    if lines_folded {
+    if page.lines_folded {
         meta_notes.push(format!(
                 "[Some long lines were folded at {MAX_READ_LINE_CHARS} characters; use `bash` if you need exact untruncated slices.]"
             ));
@@ -483,6 +565,86 @@ fn read_resolved(
             meta_notes.push(format!("[Decoded as {encoding}.]"));
         }
     }
+    meta_notes
+}
+
+fn past_end_output(
+    raw_path: &str,
+    encoding: &str,
+    lossy: bool,
+    eof: PastEndInfo,
+) -> ToolExecutionOutput {
+    ToolExecutionOutput {
+        content: vec![ToolResultContentPart::Text { text: eof.message }],
+        is_error: eof.past_end,
+        details: Some(json!({
+            "path": raw_path, "encoding": encoding, "encodingLossy": lossy,
+            "truncated": false, "totalLines": eof.total_lines, "shownLines": "0-0",
+            "eof": true, "nextOffset": null,
+            "suggestedOffset": (eof.past_end && eof.total_lines > 0).then_some(eof.last_page)
+        })),
+    }
+}
+
+fn read_pdf_bytes(
+    resolved: &std::path::Path,
+    raw_path: &str,
+    bytes: &[u8],
+    offset: usize,
+    limit: usize,
+) -> AppResult<ToolExecutionOutput> {
+    let extraction = match pdf::extract_pdf_text(bytes) {
+        Ok(extraction) => extraction,
+        Err(err) => {
+            return Ok(err_output(&format!(
+                "Cannot read PDF {}: {}",
+                format_display_path(resolved),
+                err.message()
+            )))
+        }
+    };
+    let encoding = "utf-8";
+    let lossy = false;
+    let mut page = match paginate_lines(&extraction.text, offset, limit, false) {
+        Ok(page) => page,
+        Err(eof) => return Ok(past_end_output(raw_path, encoding, lossy, eof)),
+    };
+    let line_truncated = page.truncated();
+    let pdf_truncated = extraction.extraction_truncated || extraction.page_limit_reached;
+    let mut meta_notes = pagination_notes(&page, offset, limit, encoding, lossy);
+    if extraction.page_limit_reached {
+        meta_notes.push(format!(
+            "[PDF has {} pages; only the first {} pages were extracted (page limit).]",
+            extraction.total_pages,
+            pdf::MAX_PDF_PAGES
+        ));
+    }
+    if extraction.extraction_truncated {
+        meta_notes.push(format!(
+            "[PDF text extraction stopped at the {}KB extracted-text limit; later content was omitted.]",
+            pdf::MAX_PDF_TEXT_BYTES / 1024
+        ));
+    }
+    if extraction.timed_out {
+        meta_notes.push(format!(
+            "[PDF text extraction timed out after {} seconds; pages extracted before the timeout were kept.]",
+            pdf::PDF_EXTRACT_TIMEOUT.as_secs()
+        ));
+    }
+    if !extraction.failed_pages.is_empty() {
+        meta_notes.push(format!(
+            "[PDF: {} page(s) could not be parsed and were skipped: {}]",
+            extraction.failed_pages.len(),
+            format_page_list(&extraction.failed_pages)
+        ));
+    }
+    if extraction.pages_without_text > 0 {
+        meta_notes.push(format!(
+            "[PDF: no extractable text on {} of {} parsed page(s) (possibly scanned images).]",
+            extraction.pages_without_text, extraction.pages_extracted
+        ));
+    }
+    let mut out = std::mem::take(&mut page.out);
     if !meta_notes.is_empty() {
         out.push_str("\n\n");
         out.push_str(&meta_notes.join("\n"));
@@ -493,16 +655,37 @@ fn read_resolved(
         is_error: false,
         details: Some(json!({
             "path": raw_path,
+            "format": "pdf",
             "encoding": encoding,
             "encodingLossy": lossy,
-            "truncated": truncated,
-            "linesFolded": lines_folded,
-            "totalLines": total_lines,
-            "eof": !truncated,
-            "nextOffset": truncated.then_some(end_line + 1),
-            "shownLines": format!("{offset}-{end_line}")
+            "truncated": line_truncated || pdf_truncated,
+            "pdfTruncated": pdf_truncated,
+            "linesFolded": page.lines_folded,
+            "totalLines": page.total_lines,
+            "eof": !line_truncated,
+            "nextOffset": line_truncated.then_some(page.end_line + 1),
+            "shownLines": format!("{offset}-{}", page.end_line),
+            "totalPages": extraction.total_pages,
+            "pagesExtracted": extraction.pages_extracted,
+            "pagesWithoutText": extraction.pages_without_text,
+            "pageLimit": pdf::MAX_PDF_PAGES,
+            "pdfTimedOut": extraction.timed_out,
+            "skippedPages": extraction.failed_pages
         })),
     })
+}
+
+fn format_page_list(pages: &[u32]) -> String {
+    let shown: Vec<String> = pages.iter().take(10).map(|p| p.to_string()).collect();
+    if pages.len() > shown.len() {
+        format!(
+            "{}… (+{} more)",
+            shown.join(", "),
+            pages.len() - shown.len()
+        )
+    } else {
+        shown.join(", ")
+    }
 }
 
 pub fn image_mime_for_path(path: &std::path::Path) -> Option<&'static str> {
@@ -685,6 +868,190 @@ mod tests {
             assert!(text.contains("integer"), "{text}");
         }
 
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn reads_pdf_text_with_page_markers_and_paginates_lines() {
+        let dir = std::env::temp_dir().join(format!("pragent-pdf-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pdf = super::pdf::fixtures::build_test_pdf(&["Hello PDF!", "Second page"]);
+        // Uppercase extension must be detected case-insensitively.
+        std::fs::write(dir.join("REPORT.PDF"), &pdf).unwrap();
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+
+        let first = ReadTool
+            .execute(
+                json!({"path":"REPORT.PDF", "offset":1, "limit":2}),
+                &ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!first.is_error, "{:?}", first.content);
+        let details = first.details.clone().unwrap();
+        assert_eq!(details["format"], "pdf");
+        assert_eq!(details["totalPages"], 2);
+        assert_eq!(details["pagesExtracted"], 2);
+        assert_eq!(details["shownLines"], "1-2");
+        assert_eq!(details["nextOffset"], 3);
+        assert_eq!(details["eof"], false);
+        assert!(
+            matches!(&first.content[0], ToolResultContentPart::Text { text } if text.starts_with("1| --- page 1 ---"))
+        );
+
+        // Follow nextOffset until EOF and verify both page markers are reachable.
+        let mut all = String::new();
+        if let ToolResultContentPart::Text { text } = &first.content[0] {
+            all.push_str(text);
+        }
+        let mut offset = details["nextOffset"].as_u64().unwrap() as usize;
+        let mut saw_eof = false;
+        for _ in 0..10 {
+            let out = ReadTool
+                .execute(
+                    json!({"path":"REPORT.PDF", "offset":offset, "limit":5}),
+                    &ctx,
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+            assert!(!out.is_error, "{:?}", out.content);
+            if let ToolResultContentPart::Text { text } = &out.content[0] {
+                all.push('\n');
+                all.push_str(text);
+            }
+            let details = out.details.unwrap();
+            if details["eof"] == true {
+                saw_eof = true;
+                break;
+            }
+            offset = details["nextOffset"].as_u64().unwrap() as usize;
+        }
+        assert!(saw_eof, "pagination never reached EOF: {all}");
+        assert!(all.contains("--- page 1 ---"), "{all}");
+        assert!(all.contains("--- page 2 ---"), "{all}");
+        let compact: String = all.chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(compact.contains("HelloPDF!"), "{all}");
+        assert!(compact.contains("Secondpage"), "{all}");
+
+        // Out-of-range offsets use the same EOF contract as text files.
+        let past = ReadTool
+            .execute(
+                json!({"path":"REPORT.PDF", "offset":9999}),
+                &ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(past.is_error);
+        assert!(
+            matches!(&past.content[0], ToolResultContentPart::Text { text } if text.contains("beyond end of file"))
+        );
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn pdf_magic_routes_non_pdf_extensions_but_plain_text_mentions_stay_text() {
+        let dir = std::env::temp_dir().join(format!("pragent-pdfmagic-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+        std::fs::write(
+            dir.join("document.bin"),
+            super::pdf::fixtures::build_test_pdf(&["Magic routed"]),
+        )
+        .unwrap();
+        let out = ReadTool
+            .execute(
+                json!({"path":"document.bin"}),
+                &ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{:?}", out.content);
+        assert_eq!(out.details.unwrap()["format"], "pdf");
+        assert!(
+            matches!(&out.content[0], ToolResultContentPart::Text { text } if text.contains("--- page 1 ---"))
+        );
+
+        // Plain text merely mentioning `%PDF-` later in the file must still read as text.
+        std::fs::write(
+            dir.join("notes.txt"),
+            "the header is %PDF-1.4\nsecond line\n",
+        )
+        .unwrap();
+        let text = ReadTool
+            .execute(json!({"path":"notes.txt"}), &ctx, CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(!text.is_error, "{:?}", text.content);
+        assert!(text.details.unwrap().get("format").is_none());
+        assert!(
+            matches!(&text.content[0], ToolResultContentPart::Text { text } if text.contains("1| the header is %PDF-1.4"))
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn pdf_problem_files_return_graceful_errors_instead_of_binary() {
+        let dir = std::env::temp_dir().join(format!("pragent-pdferr-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+
+        let cases: Vec<(&str, Vec<u8>, &str)> = vec![
+            ("empty.pdf", Vec::new(), "empty"),
+            ("fake.pdf", b"just plain text".to_vec(), "%pdf-"),
+            (
+                "corrupt.pdf",
+                b"%PDF-1.4\nnot a real pdf body".to_vec(),
+                "corrupt",
+            ),
+            (
+                "scanned.pdf",
+                super::pdf::fixtures::build_test_pdf_without_text(1),
+                "scanned",
+            ),
+            (
+                "encrypted.pdf",
+                super::pdf::fixtures::build_encrypted_looking_pdf(),
+                "encrypted",
+            ),
+        ];
+        for (name, bytes, expected) in cases {
+            std::fs::write(dir.join(name), &bytes).unwrap();
+            let out = ReadTool
+                .execute(json!({"path":name}), &ctx, CancellationToken::new())
+                .await
+                .unwrap();
+            assert!(out.is_error, "{name} should fail: {:?}", out.content);
+            let ToolResultContentPart::Text { text } = &out.content[0] else {
+                panic!("{name}: expected a text-only error output");
+            };
+            assert!(
+                text.to_ascii_lowercase().contains(expected),
+                "{name}: expected {expected:?} in message: {text}"
+            );
+            assert!(
+                text.to_ascii_lowercase().contains("pdf"),
+                "{name}: message should explain the PDF problem: {text}"
+            );
+            // Never emit raw binary gibberish as file content.
+            assert!(
+                !text.contains('\u{0}'),
+                "{name}: binary NUL leaked: {text:?}"
+            );
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

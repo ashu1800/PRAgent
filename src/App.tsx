@@ -15,6 +15,7 @@ import { useUpdateStore } from "@/stores/useUpdateStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { api } from "@/lib/tauri";
 import { initNotificationActionListener } from "@/lib/notifications";
+import { checkUsageBudgetReminder } from "@/lib/usageBudgetReminder";
 import { useI18n } from "@/lib/i18n";
 import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
 import type { CliStartupOptions, UiPreferences } from "@/types/ipc";
@@ -127,6 +128,7 @@ export const App: React.FC = () => {
     });
 
     let unlistenTrayNewSession: (() => void) | undefined;
+    let unlistenTrayOpenSession: (() => void) | undefined;
     let unlistenPrefsSync: (() => void) | undefined;
     if (
       typeof window !== "undefined" &&
@@ -151,12 +153,28 @@ export const App: React.FC = () => {
             useAppStore.getState().hydrateFromPrefs(event.payload);
           }
         });
+        const u3 = await listen<string>("tray://open-session", (event) => {
+          if (!active || !event.payload) return;
+          void useSessionStore
+            .getState()
+            .openSession(event.payload)
+            .then(() => {
+              const app = useAppStore.getState();
+              app.setActiveMainView("chat");
+              app.setMobileDrawerOpen(false);
+            })
+            .catch((err) => {
+              appToast.error(err instanceof Error ? err.message : String(err));
+            });
+        });
         if (!active) {
           u1();
           u2();
+          u3();
         } else {
           unlistenTrayNewSession = u1;
           unlistenPrefsSync = u2;
+          unlistenTrayOpenSession = u3;
         }
       });
     }
@@ -165,7 +183,21 @@ export const App: React.FC = () => {
       active = false;
       dispose?.();
       unlistenTrayNewSession?.();
+      unlistenTrayOpenSession?.();
       unlistenPrefsSync?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    const checkBudget = () => {
+      void checkUsageBudgetReminder();
+    };
+    checkBudget();
+    const timer = window.setInterval(checkBudget, 5 * 60 * 1000);
+    window.addEventListener("focus", checkBudget);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", checkBudget);
     };
   }, []);
 

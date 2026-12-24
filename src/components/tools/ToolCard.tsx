@@ -31,6 +31,7 @@ import { formatProgress } from "@/lib/timeline";
 import { TODO_WRITE_TOOL_NAME, summarizeTodoList } from "@/lib/todoList";
 import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
+import { useWaitingWorkLabel } from "@/hooks/useWaitingWork";
 import { useSubagentStore } from "@/stores/useSubagentStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
@@ -150,6 +151,22 @@ const ElapsedText: React.FC<{ startedAt: number }> = memo(({ startedAt }) => {
   return <>{formatToolElapsed(Math.max(0, nowMs - startedAt))}</>;
 });
 ElapsedText.displayName = "ElapsedText";
+
+/**
+ * Follow-up status on a finished tool group; names background jobs/subagents when
+ * the run is parked on them instead of claiming it is waiting for the model.
+ */
+const AwaitingFollowupStatus: React.FC = memo(() => {
+  const { t } = useI18n();
+  const sessionId = useSessionStore((s) => s.current?.sessionId);
+  const waitingWorkLabel = useWaitingWorkLabel(sessionId);
+  return (
+    <span className="pragent-tool-status" data-tone="running">
+      {waitingWorkLabel ?? t("session.status.waitingModel")}
+    </span>
+  );
+});
+AwaitingFollowupStatus.displayName = "AwaitingFollowupStatus";
 
 export const ToolCard: React.FC<ToolCardProps> = memo(({
   toolCallId,
@@ -837,9 +854,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
               <ElapsedText startedAt={startedAt ?? fallbackStartRef.current} />
             </span>
           ) : effectiveAwaitingFollowup ? (
-            <span className="pragent-tool-status" data-tone="running">
-              {t("session.status.waitingModel")}
-            </span>
+            <AwaitingFollowupStatus />
           ) : null}
 
           {stopLabel && !questionResult ? (

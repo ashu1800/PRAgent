@@ -304,7 +304,7 @@ function ApprovalRequest({ approval, sessionId }: { approval: PendingToolApprova
               <Check className="w-3.5 h-3.5" />
               <span>{t("approval.approveOnceBtn")}</span>
             </button>
-            {!approval.projectMcpUrl && !isComputer && !authorization && <button
+            {!isComputer && !authorization && <button
               type="button"
               disabled={submitting}
               onClick={() => handleDecision(true, true)}

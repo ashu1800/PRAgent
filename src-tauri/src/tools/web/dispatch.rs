@@ -20,6 +20,8 @@ fn scope(cfg: &WebSearchRuntimeConfig) -> u64 {
     let mut h = DefaultHasher::new();
     cfg.searxng_url.hash(&mut h);
     cfg.proxy_url.hash(&mut h);
+    cfg.disabled_engines.hash(&mut h);
+    cfg.priority_engines.hash(&mut h);
     for &engine in E::CONFIGURED {
         cfg.key_for(engine).hash(&mut h);
     }
@@ -65,24 +67,37 @@ impl State {
     }
 }
 
+fn prioritize(engines: Vec<E>, priority: &[E]) -> Vec<E> {
+    let mut remaining = engines;
+    let mut ordered = Vec::with_capacity(remaining.len());
+    for &wanted in priority {
+        if let Some(position) = remaining.iter().position(|&engine| engine == wanted) {
+            ordered.push(remaining.remove(position));
+        }
+    }
+    ordered.extend(remaining);
+    ordered
+}
+
 fn batches(params: &SearchParams, cfg: &WebSearchRuntimeConfig, probe: bool) -> Vec<Vec<E>> {
     let preferred = params.engine_override.unwrap_or(cfg.engine);
-    if matches!(preferred, E::Juejin | E::Csdn) {
+    if matches!(preferred, E::Juejin | E::Csdn) && !cfg.disabled_engines.contains(&preferred) {
         let mut plan = vec![vec![preferred]];
-        if cfg.fallback_enabled {
-            plan.push(vec![E::Baidu, E::Bing, E::Sogou]);
+        if cfg.fallback_enabled && !cfg.disabled_engines.contains(&E::Mwmbl) {
+            plan.push(vec![E::Mwmbl]);
         }
         return plan;
     }
     let mut plan = Vec::new();
-    if preferred != E::Auto {
+    if preferred != E::Auto && !cfg.disabled_engines.contains(&preferred) {
         plan.push(vec![preferred]);
         if !cfg.fallback_enabled {
             return plan;
         }
     }
-    for &e in E::CONFIGURED {
-        if e != preferred && cfg.is_configured(e) {
+    let configured = prioritize(E::CONFIGURED.to_vec(), &cfg.priority_engines);
+    for e in configured {
+        if e != preferred && cfg.is_configured(e) && !cfg.disabled_engines.contains(&e) {
             plan.push(vec![e]);
             if !cfg.fallback_enabled {
                 return plan;
@@ -111,17 +126,10 @@ fn batches(params: &SearchParams, cfg: &WebSearchRuntimeConfig, probe: bool) -> 
                 }
             }
         }
-        free.extend([E::Baidu, E::Bing, E::Sogou, E::DuckDuckGo, E::Mwmbl]);
-    } else {
-        free.extend([
-            E::Bing,
-            E::DuckDuckGo,
-            E::Mwmbl,
-            E::Yahoo,
-            E::Mojeek,
-            E::Startpage,
-        ]);
     }
+    free.push(E::Mwmbl);
+    free.retain(|engine| !cfg.disabled_engines.contains(engine));
+    free = prioritize(free, &cfg.priority_engines);
     let mut seen = HashSet::from([preferred]);
     free.retain(|e| seen.insert(*e));
     if !probe && cfg.fallback_enabled {
@@ -167,6 +175,13 @@ pub(super) async fn execute_search_chain(
     }
     let scope = scope(cfg);
     let params = &restrict_site(params, params.engine_override.unwrap_or(cfg.engine))?;
+    let preferred = params.engine_override.unwrap_or(cfg.engine);
+    if preferred != E::Auto && cfg.disabled_engines.contains(&preferred) {
+        return Err(format!(
+            "{}: disabled in Web Search settings",
+            preferred.as_str()
+        ));
+    }
     let mut key = DefaultHasher::new();
     (
         scope,
@@ -197,6 +212,7 @@ pub(super) async fn execute_search_chain(
         &cancel,
         end,
         |engine, p| async move { run_single_engine(engine, &p, cfg).await },
+        !probe,
     )
     .await?;
     if params.deep && !probe {
@@ -238,6 +254,7 @@ async fn dispatch<F, Fut>(
     cancel: &CancellationToken,
     end: Deadline,
     run: F,
+    record_health: bool,
 ) -> Result<SearchOutcome, String>
 where
     F: Fn(E, SearchParams) -> Fut,
@@ -287,21 +304,44 @@ where
                 ));
                 continue;
             }
+            if cfg.disabled_engines.contains(&engine) {
+                errors.push(format!(
+                    "{}: disabled in Web Search settings",
+                    engine.as_str()
+                ));
+                continue;
+            }
             let order = attempted.len();
             attempted.push(engine);
             let task = run(engine, p.clone());
-            pending.push(async move { (order, engine, timeout_at(deadline, task).await) });
+            pending.push(async move {
+                let started = tokio::time::Instant::now();
+                let result = timeout_at(deadline, task).await;
+                (order, engine, result, started.elapsed())
+            });
         }
         let mut completed = Vec::new();
         let mut early_stop = None;
-        while let Some((order, engine, res)) = tokio::select! {
+        while let Some((order, engine, res, elapsed)) = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err("Cancelled.".into()),
             _ = tokio::time::sleep_until(early_stop.unwrap_or(deadline)), if early_stop.is_some() => None,
             v = pending.next() => v,
         } {
-            let res = res.unwrap_or_else(|_| Err("timed out".into()));
-            state().record(scope, engine, res.is_err());
+            let res = match res {
+                Ok(Ok(items)) => Ok(items),
+                Ok(Err(error)) => Err(error),
+                Err(_) => Err("timed out".to_string()),
+            };
+            if record_health {
+                super::health::record_engine(
+                    engine.as_str(),
+                    res.is_ok(),
+                    elapsed.as_millis().min(u64::MAX as u128) as u64,
+                    res.as_ref().err().map(String::as_str),
+                );
+                state().record(scope, engine, res.is_err());
+            }
             match res {
                 Ok(items) => {
                     let batch = (engine, items);
@@ -380,7 +420,7 @@ mod tests {
         let mut p = params("中文搜索");
         let plan = batches(&p, &cfg, true);
         assert_eq!(plan[0], vec![E::Bocha]);
-        assert!(plan[1].contains(&E::Baidu));
+        assert!(plan[1].contains(&E::Mwmbl));
         assert!(plan.iter().all(|b| b.len() <= 3));
         cfg.fallback_enabled = false;
         assert_eq!(batches(&p, &cfg, true), vec![vec![E::Bocha]]);
@@ -406,7 +446,7 @@ mod tests {
         article.snippet = "可配置 web-search".into();
         let hits = rank::fuse(
             &p,
-            &[(E::Github, repos), (E::Baidu, vec![unrelated, article])],
+            &[(E::Github, repos), (E::Mwmbl, vec![unrelated, article])],
         );
         assert_eq!(hits.len(), 5);
         assert!(hits.iter().take(4).all(|hit| hit.sources[0] == E::Github));
@@ -422,26 +462,26 @@ mod tests {
             ),
             item("Example site", "https://example.com"),
         ];
-        let hits = rank::fuse(&p, &[(E::Bing, poor)]);
+        let hits = rank::fuse(&p, &[(E::Mwmbl, poor)]);
         assert_eq!(hits.len(), 1);
         assert!(rank::weak(&hits));
         let related = item(
             "Middleware in axum::middleware",
             "https://docs.rs/axum/latest/axum/middleware/",
         );
-        assert!(!rank::weak(&rank::fuse(&p, &[(E::Bing, vec![related])])));
+        assert!(!rank::weak(&rank::fuse(&p, &[(E::Mwmbl, vec![related])])));
     }
 
     #[test]
     fn health_is_scoped_and_success_resets_failures() {
         let mut s = State::default();
-        s.record(1, E::Bing, true);
-        assert!(!s.cooling(1, E::Bing));
-        s.record(1, E::Bing, true);
-        assert!(s.cooling(1, E::Bing));
-        assert!(!s.cooling(2, E::Bing));
-        s.record(1, E::Bing, false);
-        assert!(!s.cooling(1, E::Bing));
+        s.record(1, E::Mwmbl, true);
+        assert!(!s.cooling(1, E::Mwmbl));
+        s.record(1, E::Mwmbl, true);
+        assert!(s.cooling(1, E::Mwmbl));
+        assert!(!s.cooling(2, E::Mwmbl));
+        s.record(1, E::Mwmbl, false);
+        assert!(!s.cooling(1, E::Mwmbl));
     }
 
     #[test]
@@ -475,7 +515,7 @@ mod tests {
             &p,
             &[
                 (
-                    E::Bing,
+                    E::Juejin,
                     vec![
                         c,
                         a,
@@ -485,22 +525,22 @@ mod tests {
                         item("axum middleware", "https://blocked.docs.rs/"),
                     ],
                 ),
-                (E::Yahoo, vec![b]),
+                (E::Mwmbl, vec![b]),
             ],
         );
         assert_eq!(hits.len(), 2);
-        assert_eq!(hits[0].sources, vec![E::Bing, E::Yahoo]);
+        assert_eq!(hits[0].sources, vec![E::Juejin, E::Mwmbl]);
         assert!(hits[0].score <= 6.36);
         assert!(hits[1].item.url.ends_with("/foo"));
     }
 
     #[tokio::test]
-    async fn github_navigation_and_ddg_challenge_trigger_recovery() {
+    async fn github_navigation_recovers_when_keyless_primary_fails() {
         let p = params("github ddgs searxng open source metasearch result ranking fusion parallel search engines");
         let cfg = WebSearchRuntimeConfig::default();
         let run = |engine, _: SearchParams| async move {
             match engine {
-                E::Bing => Ok(["", "login", "github", "search", "signup"]
+                E::Mwmbl => Ok(["", "login", "github", "search", "signup"]
                     .iter()
                     .map(|path| {
                         item(
@@ -509,7 +549,7 @@ mod tests {
                         )
                     })
                     .collect()),
-                E::DuckDuckGo => Err("challenge HTTP 202".into()),
+                E::Juejin => Err("challenge HTTP 202".into()),
                 _ => Ok(vec![item(
                     "searxng open source metasearch engines with parallel result ranking fusion",
                     "https://github.com/searxng/searxng",
@@ -519,10 +559,11 @@ mod tests {
         let outcome = dispatch(
             &p,
             &cfg,
-            vec![vec![E::Bing, E::DuckDuckGo], vec![E::Github]],
+            vec![vec![E::Mwmbl, E::Juejin], vec![E::Github]],
             &CancellationToken::new(),
             Deadline::now() + Duration::from_secs(1),
             run,
+            false,
         )
         .await
         .unwrap();
@@ -539,23 +580,24 @@ mod tests {
         let out = dispatch(
             &p,
             &WebSearchRuntimeConfig::default(),
-            vec![vec![E::Bing, E::Yahoo]],
+            vec![vec![E::Mwmbl, E::Juejin]],
             &CancellationToken::new(),
             Deadline::now() + Duration::from_millis(100),
             |engine, _| {
                 let barrier = &barrier;
                 async move {
                     barrier.wait().await;
-                    if engine == E::Bing {
+                    if engine == E::Mwmbl {
                         futures::future::pending::<()>().await;
                     }
                     Ok(vec![item("axum middleware", "https://docs.rs/axum")])
                 }
             },
+            false,
         )
         .await
         .unwrap();
-        assert_eq!(out.hits[0].sources, vec![E::Yahoo]);
+        assert_eq!(out.hits[0].sources, vec![E::Juejin]);
     }
 
     #[tokio::test]
@@ -564,17 +606,18 @@ mod tests {
         let out = dispatch(
             &params("test"),
             &WebSearchRuntimeConfig::default(),
-            vec![vec![E::Yahoo], vec![E::Github]],
+            vec![vec![E::Mwmbl], vec![E::Github]],
             &cancel,
             Deadline::now() + Duration::from_secs(1),
             |engine, _| {
                 let cancel = cancel.clone();
                 async move {
-                    assert_eq!(engine, E::Yahoo);
+                    assert_eq!(engine, E::Mwmbl);
                     cancel.cancel();
                     futures::future::pending().await
                 }
             },
+            false,
         )
         .await;
         assert_eq!(out.unwrap_err(), "Cancelled.");

@@ -8,6 +8,13 @@ test("imports a ZCode session from the sidebar import dialog", async ({ page }) 
 
   const dialog = page.getByTestId("session-import-modal");
   await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("combobox")).toHaveCount(0);
+  await expect(dialog).not.toContainText("导入到");
+  await expect(dialog).not.toContainText("存储位置");
+  const rescan = dialog.getByTestId("session-import-rescan");
+  await expect(rescan).toBeVisible();
+  await expect(rescan).toHaveAccessibleName("重新扫描");
+  await expect(rescan).toHaveText("");
   await expect(page.getByTestId("session-import-source-zcode")).toHaveAttribute(
     "aria-selected",
     "true"
@@ -118,4 +125,69 @@ test("shows non-fatal scan warnings without hiding importable sessions", async (
   await dialog.getByTestId("session-import-apply").click();
   await expect(dialog.getByText("已导入 1 个会话")).toBeVisible();
   await expect(dialog.getByText("导入时仅保留了有效前缀")).toBeVisible();
+});
+
+test("import dialog background follows the active theme and palette", async ({ page }) => {
+  await page.goto("/?e2e=1&theme=light");
+  await page.getByTestId("sidebar-import-session").click();
+  const dialog = page.getByTestId("session-import-modal");
+  await expect(dialog).toBeVisible();
+
+  const readDialog = () =>
+    dialog.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return {
+        background: style.backgroundColor,
+        layers: style.backgroundImage,
+        border: style.borderTopColor,
+      };
+    });
+
+  const light = await readDialog();
+  const lightElevated = await page.locator("html").evaluate((root) => {
+    const probe = document.createElement("span");
+    probe.style.backgroundColor = "var(--ui-bg-elevated)";
+    root.appendChild(probe);
+    const value = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return value;
+  });
+  expect(light.background).toBe(lightElevated);
+
+  await page.evaluate(async () => {
+    const { useAppStore } = await import("/src/stores/useAppStore.ts");
+    useAppStore.getState().setExperiencePrefs({ palettePreset: "forest" });
+  });
+  await expect(page.locator("html")).toHaveAttribute("data-palette", "forest");
+  await expect.poll(async () => (await readDialog()).layers).not.toBe(light.layers);
+  const forest = await readDialog();
+
+  await page.evaluate(async () => {
+    const { useAppStore } = await import("/src/stores/useAppStore.ts");
+    useAppStore.getState().setTheme("dark");
+  });
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await expect.poll(async () => (await readDialog()).background).not.toBe(light.background);
+  const dark = await readDialog();
+  expect(dark.layers).not.toBe(forest.layers);
+});
+
+test("lists Claude Code, Codex CLI, and generic JSONL import sources", async ({ page }) => {
+  await page.goto("/?e2e=1");
+  await page.getByTestId("sidebar-import-session").click();
+  const dialog = page.getByTestId("session-import-modal");
+
+  await page.getByTestId("session-import-source-claude-code").click();
+  await expect(page.getByText("Claude Code 历史会话", { exact: true })).toBeVisible();
+  await expect(dialog.getByTestId("session-import-row-claude-mock-1")).toBeVisible();
+
+  await page.getByTestId("session-import-source-codex").click();
+  await expect(page.getByText("Codex CLI 历史会话", { exact: true })).toBeVisible();
+  await expect(dialog.getByTestId("session-import-row-codex-mock-1")).toBeVisible();
+
+  await page.getByTestId("session-import-source-generic").click();
+  await expect(page.getByText("通用 JSONL 历史会话", { exact: true })).toBeVisible();
+  await dialog.getByTestId("session-import-row-generic-mock-1").getByRole("checkbox").click();
+  await page.getByTestId("session-import-apply").click();
+  await expect(dialog.getByText("已导入 1 个会话")).toBeVisible();
 });

@@ -145,7 +145,57 @@ export function extractUserPromptText(
   return stripAttachedFilesXml(raw);
 }
 
-const FALLBACK_SESSION_TITLE_MAX_CHARS = 36;
+/** Auto-title budget in half-width units: 10 Chinese characters or 20 English characters. */
+const SESSION_TITLE_MAX_UNITS = 20;
+
+function titleCharUnits(codePoint: number): number {
+  const wide =
+    (codePoint >= 0x1100 && codePoint <= 0x115f) ||
+    (codePoint >= 0x1f000 && codePoint <= 0x1faff) ||
+    (codePoint >= 0x2e80 && codePoint <= 0x303e) ||
+    (codePoint >= 0x3041 && codePoint <= 0x33ff) ||
+    (codePoint >= 0x3400 && codePoint <= 0x4dbf) ||
+    (codePoint >= 0x4e00 && codePoint <= 0x9fff) ||
+    (codePoint >= 0xa000 && codePoint <= 0xa4cf) ||
+    (codePoint >= 0xac00 && codePoint <= 0xd7a3) ||
+    (codePoint >= 0xf900 && codePoint <= 0xfaff) ||
+    (codePoint >= 0xfe30 && codePoint <= 0xfe4f) ||
+    (codePoint >= 0xff00 && codePoint <= 0xff60) ||
+    (codePoint >= 0xffe0 && codePoint <= 0xffe6) ||
+    (codePoint >= 0x20000 && codePoint <= 0x2fa1f) ||
+    (codePoint >= 0x30000 && codePoint <= 0x323af);
+  return wide ? 2 : 1;
+}
+
+/**
+ * Limits a session title to 20 half-width units (10 Chinese characters or 20 English
+ * characters) without splitting English words, identifiers, or surrogate pairs.
+ */
+export function truncateSessionTitle(text: string, maxUnits = SESSION_TITLE_MAX_UNITS): string {
+  const chars = Array.from(text);
+  let used = 0;
+  let out = "";
+  let overflow = -1;
+  for (let i = 0; i < chars.length; i += 1) {
+    const units = titleCharUnits(chars[i].codePointAt(0) ?? 0);
+    if (used + units > maxUnits) {
+      overflow = i;
+      break;
+    }
+    used += units;
+    out += chars[i];
+  }
+  if (overflow < 0) return out;
+  const splitsWord =
+    overflow > 0 &&
+    /[A-Za-z0-9]/.test(chars[overflow]) &&
+    /[A-Za-z0-9]/.test(chars[overflow - 1]);
+  if (splitsWord) {
+    const boundary = out.replace(/[A-Za-z0-9_-]+$/, "");
+    if (boundary.length > 0) out = boundary;
+  }
+  return out.replace(/[\s,;:\-–—/·，、；：]+$/, "");
+}
 
 /** Temporary title derived from the first user prompt before LLM summarization finishes. */
 export function deriveFallbackSessionTitle(
@@ -160,13 +210,7 @@ export function deriveFallbackSessionTitle(
     if (entry.message.role !== "user") continue;
     const prompt = extractUserPromptText(entry.message.content).replace(/\s+/g, " ").trim();
     if (!prompt) continue;
-    if (prompt.length <= FALLBACK_SESSION_TITLE_MAX_CHARS) return prompt;
-    let end = FALLBACK_SESSION_TITLE_MAX_CHARS;
-    const lastCode = prompt.charCodeAt(end - 1);
-    if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
-      end = Math.max(1, end - 1);
-    }
-    return `${prompt.slice(0, end)}…`;
+    return truncateSessionTitle(prompt);
   }
   return "";
 }

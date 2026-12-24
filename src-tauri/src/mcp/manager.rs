@@ -12,8 +12,8 @@ use crate::llm::ToolDefinition;
 use crate::tools::ToolExecutionOutput;
 
 use super::client::{
-    advertises_app, safe_tool_name, sanitize_mcp_segment, tool_definition, McpServerConnection,
-    McpToolInfo,
+    advertises_app, safe_tool_name, sanitize_mcp_segment, tool_definition, McpNotification,
+    McpServerConnection, McpToolInfo,
 };
 use super::config::{
     load_mcp_config, save_mcp_config, McpConfig, McpServerConfig, McpServerStatus, McpState,
@@ -23,6 +23,7 @@ use super::oauth::{
     forget_client_for_server, forget_for_server, lock_for_server, OAuthRoute, AUTH_REQUIRED,
 };
 use super::project::{ProjectMcpScope, ProjectRequestGuard};
+use super::prompts::{self, McpPromptGet, McpPromptPage};
 use super::resources::{self, McpResourcePage, McpResourceRead};
 use super::{app_protocol::AppProtocol, apps};
 
@@ -48,6 +49,7 @@ pub struct McpManager {
     errors: DashMap<String, McpServerError>,
     starting: DashMap<String, Arc<()>>,
     config_write: tokio::sync::Mutex<()>,
+    notifications: tokio::sync::broadcast::Sender<McpNotification>,
 }
 
 pub struct McpAppPage {
@@ -119,10 +121,11 @@ async fn connect_server_with_timeout(
     config: McpServerConfig,
     oauth: Option<OAuthRoute>,
     project: Option<ProjectRequestGuard>,
+    notifications: Option<tokio::sync::broadcast::Sender<McpNotification>>,
 ) -> Result<McpServerConnection, String> {
     match tokio::time::timeout(
         MCP_CONNECT_TIMEOUT,
-        McpServerConnection::connect_with_policy(id, config, oauth, project),
+        McpServerConnection::connect_with_policy(id, config, oauth, project, notifications),
     )
     .await
     {
@@ -180,6 +183,7 @@ fn missing_tool_error(
 
 impl McpManager {
     pub fn new(config_path: PathBuf) -> Self {
+        let (notifications, _) = tokio::sync::broadcast::channel(256);
         Self {
             config_path,
             project: None,
@@ -187,6 +191,7 @@ impl McpManager {
             errors: DashMap::new(),
             starting: DashMap::new(),
             config_write: tokio::sync::Mutex::new(()),
+            notifications,
         }
     }
 
@@ -271,8 +276,14 @@ impl McpManager {
             id: startup.id.clone(),
             config: config.clone(),
         });
-        let result =
-            connect_server_with_timeout(startup.id.clone(), config.clone(), oauth, project).await;
+        let result = connect_server_with_timeout(
+            startup.id.clone(),
+            config.clone(),
+            oauth,
+            project,
+            Some(self.notifications.clone()),
+        )
+        .await;
         let current = self
             .load_configuration()
             .map_err(|error| error.to_string())?;
@@ -357,6 +368,9 @@ impl McpManager {
             let supports_resources = connection.as_ref().is_some_and(|connection| {
                 connection.supports_resources() && !connection.oauth_needs_attention()
             });
+            let supports_prompts = connection.as_ref().is_some_and(|connection| {
+                connection.supports_prompts() && !connection.oauth_needs_attention()
+            });
             let oauth_route = server_config
                 .oauth
                 .as_ref()
@@ -423,6 +437,7 @@ impl McpManager {
                 id: id.clone(),
                 transport,
                 supports_resources: supports_resources && status == "running",
+                supports_prompts: supports_prompts && status == "running",
                 status,
                 error,
                 command,
@@ -612,6 +627,68 @@ impl McpManager {
         let server = self.effective_resource_config(id)?;
         let connection = self.resource_connection(id, &server).await?;
         self.read_advertised_resource(id, &connection, uri).await
+    }
+
+    pub fn subscribe_notifications(&self) -> tokio::sync::broadcast::Receiver<McpNotification> {
+        self.notifications.subscribe()
+    }
+
+    pub fn drain_notifications(&self, server: Option<&str>) -> Vec<McpNotification> {
+        if let Some(server) = server {
+            return self
+                .servers
+                .get(server)
+                .map(|entry| entry.value().take_notifications())
+                .unwrap_or_default();
+        }
+        let mut notifications = Vec::new();
+        for entry in self.servers.iter() {
+            notifications.extend(entry.value().take_notifications());
+        }
+        notifications
+    }
+
+    pub async fn subscribe_resource(&self, id: &str, uri: &str) -> Result<(), String> {
+        resources::read_uri(uri)?;
+        let server = self.effective_resource_config(id)?;
+        let connection = self.resource_connection(id, &server).await?;
+        if !connection.supports_resource_subscriptions() {
+            return Err("The MCP server does not support resource subscriptions.".into());
+        }
+        self.check_resource_route(id, &connection)?;
+        tokio::time::timeout(MCP_RESOURCE_TIMEOUT, connection.subscribe_resource(uri))
+            .await
+            .map_err(|_| "MCP resource subscription timed out.")??;
+        self.check_resource_route(id, &connection)?;
+        Ok(())
+    }
+
+    pub async fn unsubscribe_resource(&self, id: &str, uri: &str) -> Result<(), String> {
+        resources::read_uri(uri)?;
+        let server = self.effective_resource_config(id)?;
+        let connection = self.resource_connection(id, &server).await?;
+        if !connection.supports_resource_subscriptions() {
+            return Err("The MCP server does not support resource subscriptions.".into());
+        }
+        self.check_resource_route(id, &connection)?;
+        tokio::time::timeout(MCP_RESOURCE_TIMEOUT, connection.unsubscribe_resource(uri))
+            .await
+            .map_err(|_| "MCP resource unsubscription timed out.")??;
+        self.check_resource_route(id, &connection)?;
+        Ok(())
+    }
+
+    pub async fn subscribed_resources(&self, id: &str) -> Result<Vec<String>, String> {
+        let server = self.effective_resource_config(id)?;
+        // Reading the local subscription list must not start or connect a stopped server:
+        // subscriptions only exist on live connections, so a non-live server has none.
+        let Some(connection) = self.servers.get(id).map(|entry| Arc::clone(entry.value())) else {
+            return Ok(Vec::new());
+        };
+        if !connection.config.same_connection(&server) {
+            return Ok(Vec::new());
+        }
+        Ok(connection.subscribed_resources())
     }
 
     fn check_app_preview_route(
@@ -817,6 +894,114 @@ impl McpManager {
             .map_err(|_| "MCP resource read timed out.")??;
         self.check_resource_route(id, connection)?;
         Ok(result)
+    }
+
+    fn effective_prompt_config(&self, id: &str) -> Result<McpServerConfig, String> {
+        if !resources::valid_server_id(id) {
+            return Err("Invalid MCP server ID.".into());
+        }
+        let config = self
+            .load_configuration()
+            .map_err(|_| "Could not load the active MCP configuration.")?;
+        let server = config
+            .mcp_servers
+            .get(id)
+            .ok_or_else(|| "MCP server is not configured.".to_string())?;
+        if server.disabled {
+            return Err("MCP server is disabled.".into());
+        }
+        Ok(server.clone())
+    }
+
+    async fn prompt_connection(
+        &self,
+        id: &str,
+        server: &McpServerConfig,
+    ) -> Result<Arc<McpServerConnection>, String> {
+        let current = self.effective_prompt_config(id)?;
+        if !current.same_connection(server) {
+            return Err("The MCP server configuration changed.".into());
+        }
+        self.servers.remove_if(id, |_, connection| {
+            !connection.config.same_connection(&current)
+        });
+        if self.errors.get(id).is_some_and(|error| {
+            error.config.same_connection(&current)
+                && error.oauth_revision == self.oauth_revision(id, &current)
+                && (error.at.elapsed() < MCP_ERROR_RETRY_AFTER
+                    || error.message.contains(AUTH_REQUIRED))
+        }) {
+            return Err("MCP server is not connected; check MCP settings and retry.".into());
+        }
+        let connection = self
+            .connect_single(id, current)
+            .await
+            .map_err(|_| "Could not connect to the MCP prompt server; check MCP settings.")?;
+        if !connection.supports_prompts() || connection.oauth_needs_attention() {
+            return Err(
+                "The MCP server does not currently offer authenticated prompt access.".into(),
+            );
+        }
+        self.check_prompt_route(id, &connection)?;
+        Ok(connection)
+    }
+
+    pub(crate) fn check_prompt_route(
+        &self,
+        id: &str,
+        connection: &Arc<McpServerConnection>,
+    ) -> Result<(), String> {
+        let current = self.effective_prompt_config(id)?;
+        if !connection.config.same_connection(&current)
+            || !self
+                .servers
+                .get(id)
+                .is_some_and(|entry| Arc::ptr_eq(entry.value(), connection))
+            || connection.oauth_needs_attention()
+            || !connection.supports_prompts()
+        {
+            return Err(
+                "The MCP prompt server changed or disconnected. Refresh and try again.".into(),
+            );
+        }
+        Ok(())
+    }
+
+    pub async fn list_prompts(
+        &self,
+        id: &str,
+        cursor: Option<&str>,
+    ) -> Result<McpPromptPage, String> {
+        if let Some(cursor) = cursor {
+            prompts::cursor_param(cursor)?;
+        }
+        let server = self.effective_prompt_config(id)?;
+        let connection = self.prompt_connection(id, &server).await?;
+        self.check_prompt_route(id, &connection)?;
+        let page = tokio::time::timeout(MCP_RESOURCE_TIMEOUT, connection.list_prompts(cursor))
+            .await
+            .map_err(|_| "MCP prompt listing timed out.")??;
+        self.check_prompt_route(id, &connection)?;
+        Ok(page)
+    }
+
+    pub async fn get_prompt(
+        &self,
+        id: &str,
+        name: &str,
+        arguments: BTreeMap<String, String>,
+    ) -> Result<McpPromptGet, String> {
+        prompts::prompt_name(name)?;
+        prompts::arguments_value(&arguments)?;
+        let server = self.effective_prompt_config(id)?;
+        let connection = self.prompt_connection(id, &server).await?;
+        self.check_prompt_route(id, &connection)?;
+        let prompt =
+            tokio::time::timeout(MCP_RESOURCE_TIMEOUT, connection.get_prompt(name, arguments))
+                .await
+                .map_err(|_| "MCP prompt request timed out.")??;
+        self.check_prompt_route(id, &connection)?;
+        Ok(prompt)
     }
 
     async fn connect_single(

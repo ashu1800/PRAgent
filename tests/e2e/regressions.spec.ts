@@ -2818,8 +2818,12 @@ test("titlebar branch pill shows aggregate Git line counts without a per-file pa
 
 test("GitHub updater auto-downloads, waits for confirmation, and replaces superseded versions", async ({ page }) => {
   await open(page, "scenario=session&theme=dark&update=available");
-  const readyPill = page.getByRole("button", { name: /更新就绪|Update ready/i }).first();
+  const readyPill = page.getByRole("button", { name: /确认更新|Confirm Update/i }).first();
   await expect(readyPill).toBeVisible({ timeout: 15_000 });
+  const sidebar = page.locator("aside").first();
+  await expect(
+    sidebar.getByRole("button", { name: /更新就绪|Update ready|确认更新|Confirm Update|有新版本|New version/i })
+  ).toHaveCount(0);
   expect(await page.evaluate(() => window.__PRAGENT_MOCK__?.updateDownloadedVersion)).toBe("0.3.3");
   expect(await page.evaluate(() => window.__PRAGENT_MOCK__?.calls ?? [])).not.toContain("app_install_update");
 
@@ -2870,7 +2874,7 @@ test("saves a fresh archive before the update installer replaces the process", a
   await page.getByRole("alertdialog").getByRole("button", { name: /^归档$/ }).click();
   await expect(row).toHaveCount(0);
 
-  const readyPill = page.getByRole("button", { name: /更新就绪|Update ready/i }).first();
+  const readyPill = page.getByRole("button", { name: /确认更新|Confirm Update/i }).first();
   await expect(readyPill).toBeVisible({ timeout: 15_000 });
   await readyPill.click();
   await page.getByRole("dialog").getByRole("button", { name: /立即重启更新|Restart & Update/i }).click();
@@ -2893,7 +2897,7 @@ test("saves a fresh archive before the update installer replaces the process", a
 
 test("keeps the cached update installable when a newer download fails", async ({ page }) => {
   await open(page, "scenario=session&theme=dark&update=available");
-  await expect(page.getByRole("button", { name: /更新就绪|Update ready/i }).first()).toBeVisible({
+  await expect(page.getByRole("button", { name: /确认更新|Confirm Update/i }).first()).toBeVisible({
     timeout: 15_000,
   });
 

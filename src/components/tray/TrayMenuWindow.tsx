@@ -5,7 +5,7 @@ import { loadExperiencePrefs } from "@/lib/experiencePrefs";
 import { handleMenuKeyDown } from "@/lib/floatingMenu";
 import { translate } from "@/lib/i18n";
 import { api } from "@/lib/tauri";
-import type { TrayMenuLabels, TrayUiState } from "@/types/ipc";
+import type { TrayMenuLabels, TrayRunStatus, TrayUiState } from "@/types/ipc";
 
 const DEFAULT_ZH_LABELS: TrayMenuLabels = {
   show: "显示窗口",
@@ -48,6 +48,7 @@ function dismissMenu() {
 
 export const TrayMenuWindow: React.FC = () => {
   const [{ locale, theme, labels }, setTrayState] = useState(initialTrayState);
+  const [runStatus, setRunStatus] = useState<TrayRunStatus | null>(null);
   const [openKey, setOpenKey] = useState(0);
   const menuRef = useRef<HTMLDivElement>(null);
   const ModeIcon = theme === "dark" ? Moon : Sun;
@@ -88,11 +89,16 @@ export const TrayMenuWindow: React.FC = () => {
     const motionMq = window.matchMedia("(prefers-reduced-motion: reduce)");
     motionMq.addEventListener("change", applyTrayDomMotion);
 
-    const subscriptions = ["tray-menu://opened", "tray-menu://prefs"].map((name) =>
-      listen<TrayUiState>(name, ({ payload }) => {
+    const subscriptions = ["tray-menu://opened", "tray-menu://prefs", "tray-menu://run-status"].map((name) =>
+      listen<TrayUiState | TrayRunStatus>(name, ({ payload }) => {
         if (!active || !payload) return;
+        if (name === "tray-menu://run-status") {
+          setRunStatus(payload as TrayRunStatus);
+          return;
+        }
+        if (name === "tray-menu://opened") setRunStatus(null);
         receivedUpdate = true;
-        setTrayState(payload);
+        setTrayState(payload as TrayUiState);
         if (name === "tray-menu://opened") setOpenKey((key) => key + 1);
       }).catch(() => undefined)
     );
@@ -135,6 +141,49 @@ export const TrayMenuWindow: React.FC = () => {
           if (event.currentTarget !== document.activeElement) event.currentTarget.focus({ preventScroll: true });
         }}
       >
+        {(() => {
+          const activeSessions = runStatus?.recentSessions.filter(
+            (session) => session.running || session.waitingApproval || session.waitingQuestion
+          ).slice(0, 2) ?? [];
+          const attention = (runStatus?.waitingApproval ?? 0) + (runStatus?.waitingQuestion ?? 0);
+          const hasActivity = Boolean(runStatus && (runStatus.runningSessions + attention + runStatus.runningJobs > 0));
+          if (!runStatus || !hasActivity) return null;
+          return (
+            <>
+              <div className="pragent-tray-activity" role="status" data-tray-status="true">
+                <div className="pragent-tray-activity-row">
+                  <span className="truncate">
+                    {translate(language, "tray.runSummary", { running: runStatus.runningSessions, jobs: runStatus.runningJobs })}
+                  </span>
+                  {attention > 0 && (
+                    <span className="pragent-tray-attention">{translate(language, "tray.attention", { count: attention })}</span>
+                  )}
+                </div>
+              </div>
+              {activeSessions.map((session) => (
+                <button
+                  key={session.sessionId}
+                  type="button"
+                  role="menuitem"
+                  tabIndex={-1}
+                  data-tray-session={session.sessionId}
+                  className="pragent-tray-session"
+                  onClick={() => void api.trayOpenSession(session.sessionPath).catch(() => {})}
+                >
+                  <span className="truncate">{session.title || translate(language, "header.untitledSession")}</span>
+                  <span className="pragent-tray-session-state">
+                    {session.waitingApproval || session.waitingQuestion
+                      ? translate(language, "tray.needsAttention")
+                      : session.jobCount > 0
+                        ? translate(language, "tray.jobsCount", { count: session.jobCount })
+                        : translate(language, "tray.running")}
+                  </span>
+                </button>
+              ))}
+              <div role="separator" />
+            </>
+          );
+        })()}
         {actions.map(({ id, icon: Icon, select }) => (
           <React.Fragment key={id}>
             {id === "quit" && <div role="separator" />}

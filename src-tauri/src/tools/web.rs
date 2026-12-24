@@ -2,8 +2,19 @@ mod community;
 mod deep;
 mod developer;
 mod dispatch;
+mod health;
 mod keyless;
 mod rank;
+
+pub use health::SearchEngineHealth;
+
+pub fn web_search_health_snapshot() -> Vec<SearchEngineHealth> {
+    health::snapshot()
+}
+
+pub fn reset_web_search_health() -> AppResult<()> {
+    health::reset()
+}
 
 use dispatch::execute_search_chain;
 use std::collections::{HashMap, HashSet};
@@ -12,7 +23,6 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use regex::Regex;
 use reqwest::header::{ACCEPT, ACCEPT_LANGUAGE, CONTENT_TYPE, LOCATION};
 use reqwest::{Client, StatusCode, Url};
@@ -60,6 +70,8 @@ pub struct WebSearchRuntimeConfig {
     pub searxng_url: Option<String>,
     pub proxy_url: Option<String>,
     pub keys: HashMap<String, String>,
+    pub disabled_engines: Vec<WebSearchEngine>,
+    pub priority_engines: Vec<WebSearchEngine>,
 }
 
 impl Default for WebSearchRuntimeConfig {
@@ -71,6 +83,8 @@ impl Default for WebSearchRuntimeConfig {
             searxng_url: None,
             proxy_url: None,
             keys: HashMap::new(),
+            disabled_engines: Vec::new(),
+            priority_engines: Vec::new(),
         }
     }
 }
@@ -116,6 +130,8 @@ impl WebSearchRuntimeConfig {
             searxng_url,
             proxy_url,
             keys,
+            disabled_engines: ws.disabled_engine_list(),
+            priority_engines: ws.priority_engine_list(),
         }
     }
 
@@ -208,15 +224,8 @@ struct SearchParams {
 
 const ENGINE_NAMES: &[&str] = &[
     "auto",
-    "bing",
-    "duckduckgo",
-    "yahoo",
-    "baidu",
-    "sogou",
     "juejin",
     "csdn",
-    "mojeek",
-    "startpage",
     "mwmbl",
     "github",
     "github_issues",
@@ -235,10 +244,9 @@ const ENGINE_NAMES: &[&str] = &[
 fn parse_engine_str(raw: &str) -> Result<WebSearchEngine, String> {
     let name = raw.trim().to_ascii_lowercase();
     match name.as_str() {
-        "ddg" => Ok(WebSearchEngine::DuckDuckGo),
         "google" => Ok(WebSearchEngine::Serper),
         "rustxng" => Ok(WebSearchEngine::Searxng),
-        _ => serde_json::from_value(Value::String(name)).map_err(|_| {
+        _ => WebSearchEngine::parse_name(&name).ok_or_else(|| {
             format!(
                 "Unsupported search engine `{raw}`. Supported: {}.",
                 ENGINE_NAMES.join(", ")
@@ -399,8 +407,12 @@ fn build_http_client(
         .user_agent(DESKTOP_UA);
 
     if let Some(proxy) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
-        let p =
-            reqwest::Proxy::all(proxy).map_err(|e| format!("Invalid proxy URL `{proxy}`: {e}"))?;
+        let p = reqwest::Proxy::all(proxy).map_err(|e| {
+            format!(
+                "Invalid proxy URL configured for Web Search: {}",
+                e.without_url()
+            )
+        })?;
         builder = builder.proxy(p);
     } else if enforce_public_dns {
         builder = builder.dns_resolver(std::sync::Arc::new(PublicWebDns));
@@ -427,10 +439,7 @@ pub async fn test_web_search(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(match cfg.engine {
-                WebSearchEngine::Baidu
-                | WebSearchEngine::Sogou
-                | WebSearchEngine::Csdn
-                | WebSearchEngine::Juejin => "Rust 编程语言",
+                WebSearchEngine::Csdn | WebSearchEngine::Juejin => "Rust 编程语言",
                 WebSearchEngine::Github => "rust-lang/rust",
                 WebSearchEngine::GithubIssues => "repo:tokio-rs/tokio panic",
                 WebSearchEngine::Stackoverflow => "rust borrow checker",
@@ -505,12 +514,7 @@ async fn run_single_engine(
 
     match engine {
         WebSearchEngine::Auto => Err("auto is a meta engine".into()),
-        WebSearchEngine::Yahoo
-        | WebSearchEngine::Baidu
-        | WebSearchEngine::Sogou
-        | WebSearchEngine::Mojeek
-        | WebSearchEngine::Mwmbl
-        | WebSearchEngine::Startpage => keyless::search(engine, &client, params).await,
+        WebSearchEngine::Mwmbl => keyless::search(engine, &client, params).await,
         WebSearchEngine::Github
         | WebSearchEngine::GithubIssues
         | WebSearchEngine::Stackoverflow
@@ -523,11 +527,9 @@ async fn run_single_engine(
         WebSearchEngine::Serper => search_serper(&client, params, cfg).await,
         WebSearchEngine::Exa => search_exa(&client, params, cfg).await,
         WebSearchEngine::Searxng => search_searxng(&client, params, cfg).await,
-        WebSearchEngine::Bing => search_bing(&client, params).await,
         WebSearchEngine::Juejin | WebSearchEngine::Csdn => {
             community::search(engine, &client, params).await
         }
-        WebSearchEngine::DuckDuckGo => search_duckduckgo(&client, params).await,
     }
 }
 
@@ -1112,7 +1114,7 @@ pub fn parse_searxng_results(val: &Value, max: usize) -> Result<Vec<SearchResult
 }
 
 // ---------------------------------------------------------------------------
-// Keyless Search Engines (Bing + DuckDuckGo)
+// Keyless Search Engines
 // ---------------------------------------------------------------------------
 
 async fn fetch_with_redirects(
@@ -1150,286 +1152,6 @@ async fn fetch_with_redirects(
     Err("Too many redirects.".to_string())
 }
 
-async fn search_bing(
-    client: &Client,
-    params: &SearchParams,
-) -> Result<Vec<SearchResultItem>, String> {
-    let q = effective_query_with_domains(params);
-    let mut last_err = String::new();
-    for base in ["https://www.bing.com/search", "https://cn.bing.com/search"] {
-        let mut url = Url::parse(base).map_err(|e| format!("URL error: {e}"))?;
-        {
-            let mut qp = url.query_pairs_mut();
-            qp.append_pair("q", &q);
-            qp.append_pair("count", &params.max_results.clamp(5, 10).to_string());
-        }
-        match fetch_with_redirects(client, url, Some("zh-CN,zh;q=0.9,en;q=0.8")).await {
-            Ok((_final_url, status, html)) => {
-                if !status.is_success() {
-                    last_err = format!("Bing HTTP {status}");
-                    continue;
-                }
-                match parse_bing_html(&html, params.max_results) {
-                    Ok(items) if !items.is_empty() => return Ok(items),
-                    Ok(_) => last_err = "Bing returned no organic results".to_string(),
-                    Err(err) => last_err = err,
-                }
-            }
-            Err(err) => last_err = err,
-        }
-    }
-    Err(if last_err.is_empty() {
-        "Bing search failed.".to_string()
-    } else {
-        last_err
-    })
-}
-
-pub fn unwrap_bing_redirect_url(raw_href: &str) -> String {
-    let decoded = decode_html_entities(raw_href);
-    let Ok(parsed) = Url::parse(&decoded) else {
-        return decoded;
-    };
-    if parsed.host_str().is_some_and(|h| h.ends_with("bing.com"))
-        && parsed.path().starts_with("/ck/a")
-    {
-        for (k, v) in parsed.query_pairs() {
-            if k == "u" {
-                if let Some(b64) = v.strip_prefix("a1") {
-                    if let Ok(bytes) = URL_SAFE_NO_PAD.decode(b64.trim_end_matches('=')) {
-                        if let Ok(target) = String::from_utf8(bytes) {
-                            if target.starts_with("http://") || target.starts_with("https://") {
-                                return target;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    decoded
-}
-
-pub fn parse_bing_html(html: &str, max: usize) -> Result<Vec<SearchResultItem>, String> {
-    let lower = html.to_ascii_lowercase();
-    if lower.contains("b_captcha")
-        || lower.contains("captcha") && !lower.contains("b_algo")
-        || lower.contains("verify you are human")
-    {
-        return Err("Bing requested a bot verification challenge.".to_string());
-    }
-
-    static ALGO_RE: OnceLock<Regex> = OnceLock::new();
-    static LINK_RE: OnceLock<Regex> = OnceLock::new();
-    static SNIP_P_RE: OnceLock<Regex> = OnceLock::new();
-    static SNIP_DIV_RE: OnceLock<Regex> = OnceLock::new();
-
-    let algo_re = ALGO_RE.get_or_init(|| {
-        Regex::new(r#"(?is)<li\b[^>]*class\s*=\s*["'][^"']*\bb_algo\b[^"']*["'][^>]*>(.*?)</li>"#)
-            .expect("valid regex")
-    });
-    let link_re = LINK_RE.get_or_init(|| {
-        Regex::new(
-            r#"(?is)<h2\b[^>]*>.*?<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>(.*?)</a>.*?</h2>"#,
-        )
-        .expect("valid regex")
-    });
-    let snip_p_re =
-        SNIP_P_RE.get_or_init(|| Regex::new(r#"(?is)<p\b[^>]*>(.*?)</p>"#).expect("valid regex"));
-    let snip_div_re = SNIP_DIV_RE.get_or_init(|| {
-        Regex::new(
-            r#"(?is)<div\b[^>]*class\s*=\s*["'][^"']*\bb_caption\b[^"']*["'][^>]*>(.*?)</div>"#,
-        )
-        .expect("valid regex")
-    });
-
-    let mut items = Vec::new();
-    for cap in algo_re.captures_iter(html) {
-        let block = &cap[1];
-        let Some(link_cap) = link_re.captures(block) else {
-            continue;
-        };
-        let url = unwrap_bing_redirect_url(&link_cap[1]);
-        let title = clean_html_inline(&link_cap[2]);
-        if url.is_empty() || title.is_empty() {
-            continue;
-        }
-        let snippet = snip_p_re
-            .captures(block)
-            .map(|c| clean_html_inline(&c[1]))
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                snip_div_re
-                    .captures(block)
-                    .map(|c| clean_html_inline(&c[1]))
-                    .filter(|s| !s.is_empty())
-            })
-            .unwrap_or_default();
-        items.push(SearchResultItem {
-            title,
-            url,
-            snippet: truncate_chars(&snippet, 500),
-            published_at: None,
-            source_engine: Some("bing".to_string()),
-        });
-        if items.len() >= max {
-            break;
-        }
-    }
-    Ok(items)
-}
-
-async fn search_duckduckgo(
-    client: &Client,
-    params: &SearchParams,
-) -> Result<Vec<SearchResultItem>, String> {
-    let q = effective_query_with_domains(params);
-    let mut last_err = String::new();
-    for base in [
-        "https://html.duckduckgo.com/html/",
-        "https://lite.duckduckgo.com/lite/",
-    ] {
-        let mut url = Url::parse(base).map_err(|e| format!("URL error: {e}"))?;
-        url.query_pairs_mut().append_pair("q", &q);
-        match fetch_with_redirects(client, url, Some("en-US,en;q=0.9,zh-CN;q=0.8")).await {
-            Ok((_final_url, status, html)) => {
-                if status == StatusCode::ACCEPTED || status == StatusCode::FORBIDDEN {
-                    last_err = format!("DuckDuckGo challenge HTTP {status}");
-                    continue;
-                }
-                if !status.is_success() {
-                    last_err = format!("DuckDuckGo HTTP {status}");
-                    continue;
-                }
-                match parse_duckduckgo_html(&html, params.max_results) {
-                    Ok(items) if !items.is_empty() => return Ok(items),
-                    Ok(_) => last_err = "DuckDuckGo returned no results".to_string(),
-                    Err(err) => last_err = err,
-                }
-            }
-            Err(err) => last_err = err,
-        }
-    }
-    Err(if last_err.is_empty() {
-        "DuckDuckGo search failed.".to_string()
-    } else {
-        last_err
-    })
-}
-
-pub fn unwrap_ddg_redirect_url(raw_href: &str) -> String {
-    let decoded = decode_html_entities(raw_href);
-    let normalized = if decoded.starts_with("//") {
-        format!("https:{decoded}")
-    } else if decoded.starts_with('/') {
-        format!("https://duckduckgo.com{decoded}")
-    } else {
-        decoded.clone()
-    };
-    if let Ok(parsed) = Url::parse(&normalized) {
-        if parsed
-            .host_str()
-            .is_some_and(|h| h.ends_with("duckduckgo.com"))
-            && parsed.path().starts_with("/l/")
-        {
-            for (k, v) in parsed.query_pairs() {
-                if k == "uddg" && (v.starts_with("http://") || v.starts_with("https://")) {
-                    return v.into_owned();
-                }
-            }
-        }
-    }
-    normalized
-}
-
-pub fn parse_duckduckgo_html(html: &str, max: usize) -> Result<Vec<SearchResultItem>, String> {
-    let lower = html.to_ascii_lowercase();
-    if lower.contains("anomaly-modal")
-        || lower.contains("challenge-form")
-        || lower.contains("bots use duckduckgo")
-    {
-        return Err("DuckDuckGo returned an anti-bot challenge.".to_string());
-    }
-
-    static DDG_HTML_LINK_RE: OnceLock<Regex> = OnceLock::new();
-    static DDG_HTML_SNIP_RE: OnceLock<Regex> = OnceLock::new();
-    static DDG_LITE_LINK_RE: OnceLock<Regex> = OnceLock::new();
-    static DDG_LITE_SNIP_RE: OnceLock<Regex> = OnceLock::new();
-
-    let html_link_re = DDG_HTML_LINK_RE.get_or_init(|| {
-        Regex::new(r#"(?is)<a\b[^>]*class\s*=\s*["'][^"']*\bresult__a\b[^"']*["'][^>]*href\s*=\s*["']([^"']+)["'][^>]*>(.*?)</a>"#)
-            .expect("valid regex")
-    });
-    let html_snip_re = DDG_HTML_SNIP_RE.get_or_init(|| {
-        Regex::new(r#"(?is)<(?:a|div)\b[^>]*class\s*=\s*["'][^"']*\bresult__snippet\b[^"']*["'][^>]*>(.*?)</(?:a|div)>"#)
-            .expect("valid regex")
-    });
-
-    let mut items = Vec::new();
-    let links: Vec<_> = html_link_re.captures_iter(html).collect();
-    if !links.is_empty() {
-        let snips: Vec<String> = html_snip_re
-            .captures_iter(html)
-            .map(|c| clean_html_inline(&c[1]))
-            .collect();
-        for (idx, cap) in links.iter().enumerate() {
-            let url = unwrap_ddg_redirect_url(&cap[1]);
-            let title = clean_html_inline(&cap[2]);
-            if url.is_empty() || title.is_empty() {
-                continue;
-            }
-            let snippet = snips.get(idx).cloned().unwrap_or_default();
-            items.push(SearchResultItem {
-                title,
-                url,
-                snippet: truncate_chars(&snippet, 500),
-                published_at: None,
-                source_engine: Some("duckduckgo".to_string()),
-            });
-            if items.len() >= max {
-                break;
-            }
-        }
-        return Ok(items);
-    }
-
-    // Fallback: DuckDuckGo Lite markup
-    let lite_link_re = DDG_LITE_LINK_RE.get_or_init(|| {
-        Regex::new(r#"(?is)<a\b[^>]*class\s*=\s*["'][^"']*\bresult-link\b[^"']*["'][^>]*href\s*=\s*["']([^"']+)["'][^>]*>(.*?)</a>"#)
-            .expect("valid regex")
-    });
-    let lite_snip_re = DDG_LITE_SNIP_RE.get_or_init(|| {
-        Regex::new(
-            r#"(?is)<td\b[^>]*class\s*=\s*["'][^"']*\bresult-snippet\b[^"']*["'][^>]*>(.*?)</td>"#,
-        )
-        .expect("valid regex")
-    });
-    let lite_snips: Vec<String> = lite_snip_re
-        .captures_iter(html)
-        .map(|c| clean_html_inline(&c[1]))
-        .collect();
-    for (idx, cap) in lite_link_re.captures_iter(html).enumerate() {
-        let url = unwrap_ddg_redirect_url(&cap[1]);
-        let title = clean_html_inline(&cap[2]);
-        if url.is_empty() || title.is_empty() {
-            continue;
-        }
-        let snippet = lite_snips.get(idx).cloned().unwrap_or_default();
-        items.push(SearchResultItem {
-            title,
-            url,
-            snippet: truncate_chars(&snippet, 500),
-            published_at: None,
-            source_engine: Some("duckduckgo".to_string()),
-        });
-        if items.len() >= max {
-            break;
-        }
-    }
-    Ok(items)
-}
-
-// ---------------------------------------------------------------------------
 // HTML Cleaning, Markdown Extraction & Cache (for web_fetch)
 // ---------------------------------------------------------------------------
 
@@ -2189,43 +1911,6 @@ mod tests {
     }
 
     #[test]
-    fn parses_bing_html_and_unwraps_ck_redirect() {
-        let b64 = URL_SAFE_NO_PAD.encode("https://docs.rs/tokio/latest/tokio/");
-        let html = format!(
-            r#"
-            <ol id="b_results">
-              <li class="b_algo">
-                <h2><a href="https://www.bing.com/ck/a?!&&p=123&u=a1{b64}&ntb=1">Tokio &amp; Docs</a></h2>
-                <div class="b_caption"><p>Asynchronous runtime for &lt;Rust&gt;.</p></div>
-              </li>
-            </ol>
-            "#
-        );
-        let results = parse_bing_html(&html, 5).unwrap();
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0].title, "Tokio & Docs");
-        assert_eq!(results[0].url, "https://docs.rs/tokio/latest/tokio/");
-        assert_eq!(results[0].snippet, "Asynchronous runtime for <Rust>.");
-    }
-
-    #[test]
-    fn parses_duckduckgo_html_and_detects_challenge() {
-        let html = r#"
-        <div class="result">
-          <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Frust-lang.org%2F&rut=abc">Rust Language</a>
-          <a class="result__snippet">Empowering everyone to build reliable software.</a>
-        </div>
-        "#;
-        let items = parse_duckduckgo_html(html, 5).unwrap();
-        assert_eq!(items.len(), 1);
-        assert_eq!(items[0].url, "https://rust-lang.org/");
-        assert_eq!(items[0].title, "Rust Language");
-
-        let challenge = r#"<form id="challenge-form" class="anomaly-modal">Verify</form>"#;
-        assert!(parse_duckduckgo_html(challenge, 5).is_err());
-    }
-
-    #[test]
     fn parses_api_engine_payloads_uniformly() {
         let tavily = json!({
             "results": [{ "title": "T1", "url": "https://a.com", "content": "Snippet T", "published_date": "2026-01-01" }]
@@ -2305,6 +1990,9 @@ mod tests {
             assert_eq!(engine.as_str(), name);
             assert_eq!(json!(engine), name);
         }
+        assert!(parse_engine_str("bing").is_err());
+        assert!(parse_engine_str("ddg").is_err());
+        assert!(parse_engine_str("not-a-real-engine").is_err());
     }
 
     #[tokio::test]
@@ -2512,11 +2200,8 @@ mod tests {
         use futures::{stream, StreamExt};
         use WebSearchEngine::*;
         let cases = [
-            (Baidu, "Rust 编程语言"),
-            (Sogou, "Rust 编程语言"),
-            (Yahoo, "tokio rust"),
-            (Mojeek, "tokio rust"),
-            (Startpage, "tokio rust"),
+            (Juejin, "Rust 编程语言"),
+            (Csdn, "Rust 编程语言"),
             (Mwmbl, "rust"),
             (GithubIssues, "repo:tokio-rs/tokio panic"),
             (Stackoverflow, "rust borrow checker"),
@@ -2547,10 +2232,9 @@ mod tests {
         assert!(reports
             .iter()
             .any(|(engine, ok)| matches!(engine, Npm | Crates | Pypi) && *ok));
-        assert!(reports.iter().any(|(engine, ok)| matches!(
-            engine,
-            Baidu | Sogou | Mojeek | Yahoo | Startpage | Mwmbl
-        ) && *ok));
+        assert!(reports
+            .iter()
+            .any(|(engine, ok)| matches!(engine, Mwmbl | Juejin | Csdn) && *ok));
     }
 
     #[test]

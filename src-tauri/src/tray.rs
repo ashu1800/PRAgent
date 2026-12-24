@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -5,13 +6,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{
-    AppHandle, Emitter, Manager, PhysicalPosition, Position, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder,
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Position, Size, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder,
 };
 
+use crate::agent::state::AppRuntimeState;
 use crate::config::paths::PiPaths;
 use crate::config::ui_prefs::{load_ui_prefs, save_ui_prefs, UiPreferences};
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
+use crate::tools::jobs::JobSummary;
 
 const TRAY_ID: &str = "pragent-tray";
 pub const TRAY_MENU_LABEL: &str = "tray-menu";
@@ -19,6 +22,9 @@ pub const TRAY_MENU_LABEL: &str = "tray-menu";
 // 与 .pragent-tray-root 对齐，包含四周 10px 的透明阴影区。
 const TRAY_MENU_WIDTH: f64 = 216.0;
 const TRAY_MENU_HEIGHT: f64 = 188.0;
+const TRAY_MENU_ACTIVITY_BASE: f64 = 32.0;
+const TRAY_MENU_SESSION_ROW: f64 = 28.0;
+const TRAY_MENU_ACTIVE_SESSIONS: usize = 2;
 const TRAY_EDGE_MARGIN_PX: i32 = 2;
 const TRAY_BLUR_TOGGLE_DEBOUNCE_MS: u64 = 200;
 
@@ -42,6 +48,154 @@ pub struct TrayUiState {
     pub locale: String,
     pub theme: String,
     pub labels: TrayMenuLabels,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrayRunSession {
+    pub session_id: String,
+    pub title: String,
+    pub cwd: String,
+    pub session_path: String,
+    pub updated_at: String,
+    pub running: bool,
+    pub waiting_approval: bool,
+    pub waiting_question: bool,
+    pub job_count: usize,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrayRunStatus {
+    pub running_sessions: usize,
+    pub waiting_approval: usize,
+    pub waiting_question: usize,
+    pub running_jobs: usize,
+    pub recent_sessions: Vec<TrayRunSession>,
+    pub active_jobs: Vec<JobSummary>,
+}
+
+impl TrayRunStatus {
+    pub fn needs_attention(&self) -> bool {
+        self.running_sessions + self.waiting_approval + self.waiting_question + self.running_jobs
+            > 0
+    }
+
+    fn attention_sessions(&self) -> Vec<&TrayRunSession> {
+        self.recent_sessions
+            .iter()
+            .filter(|session| {
+                session.running || session.waiting_approval || session.waiting_question
+            })
+            .take(TRAY_MENU_ACTIVE_SESSIONS)
+            .collect()
+    }
+}
+
+pub fn build_tray_run_status(runtime: &AppRuntimeState) -> AppResult<TrayRunStatus> {
+    let mut pending = HashMap::new();
+    for entry in runtime.active_runs.iter() {
+        let handle = entry.value();
+        let waiting_approval = handle
+            .pending_tool_approval
+            .lock()
+            .map(|slot| slot.is_some())
+            .unwrap_or(false)
+            || handle
+                .pending_plan_review
+                .lock()
+                .map(|slot| slot.is_some())
+                .unwrap_or(false);
+        let waiting_question = handle
+            .pending_user_question
+            .lock()
+            .map(|slot| slot.is_some())
+            .unwrap_or(false);
+        // Subagent runs hold their own entries in `active_runs`; attribute their activity to
+        // the root session so the tray and title bar show one clickable session per tree.
+        let key = runtime
+            .subagents
+            .live_entry(entry.key())
+            .map(|live| live.root_id.clone())
+            .unwrap_or_else(|| entry.key().clone());
+        let slot = pending.entry(key).or_insert((false, false));
+        slot.0 |= waiting_approval;
+        slot.1 |= waiting_question;
+    }
+    let active_jobs = runtime.jobs.list_active();
+    let mut job_counts = HashMap::<String, usize>::new();
+    for job in &active_jobs {
+        *job_counts
+            .entry(job.root_session_id().to_string())
+            .or_default() += 1;
+    }
+    let mut seen = HashSet::new();
+    let mut recent_sessions = Vec::new();
+    if !pending.is_empty() || !active_jobs.is_empty() {
+        let sessions = crate::session::path::list_sessions(None, 200)?;
+        for summary in sessions {
+            let active = pending.get(&summary.session_id);
+            if recent_sessions.len() >= 10 && active.is_none() {
+                continue;
+            }
+            if !seen.insert(summary.session_id.clone()) {
+                continue;
+            }
+            let (waiting_approval, waiting_question) = active.copied().unwrap_or((false, false));
+            let title = summary
+                .name
+                .clone()
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| summary.preview_text.clone());
+            recent_sessions.push(TrayRunSession {
+                job_count: job_counts.get(&summary.session_id).copied().unwrap_or(0),
+                session_id: summary.session_id,
+                title,
+                cwd: summary.cwd,
+                session_path: summary.session_path,
+                updated_at: summary.updated_at,
+                running: active.is_some(),
+                waiting_approval,
+                waiting_question,
+            });
+        }
+    }
+    let running_sessions = pending.len();
+    let waiting_approval = pending.values().filter(|(approval, _)| *approval).count();
+    let waiting_question = pending.values().filter(|(_, question)| *question).count();
+    let running_jobs = active_jobs.len();
+    Ok(TrayRunStatus {
+        running_sessions,
+        waiting_approval,
+        waiting_question,
+        running_jobs,
+        recent_sessions,
+        active_jobs,
+    })
+}
+
+pub fn get_tray_run_status(app: &AppHandle) -> AppResult<TrayRunStatus> {
+    let runtime = app
+        .try_state::<Arc<AppRuntimeState>>()
+        .ok_or_else(|| AppError::Session("Runtime state is unavailable".into()))?;
+    build_tray_run_status(&runtime)
+}
+
+pub fn open_session_from_tray(app: &AppHandle, session_path: &str) {
+    if session_path.trim().is_empty() {
+        return;
+    }
+    show_main_window(app);
+    let _ = app.emit_to("main", "tray://open-session", session_path);
+}
+
+fn tray_menu_height_for(status: Option<&TrayRunStatus>) -> f64 {
+    let Some(status) = status.filter(|status| status.needs_attention()) else {
+        return TRAY_MENU_HEIGHT;
+    };
+    TRAY_MENU_HEIGHT
+        + TRAY_MENU_ACTIVITY_BASE
+        + TRAY_MENU_SESSION_ROW * status.attention_sessions().len() as f64
 }
 
 pub fn tray_labels(locale: &str) -> TrayMenuLabels {
@@ -74,13 +228,22 @@ pub fn compute_tray_menu_position(
     work_area: (i32, i32, i32, i32),
     scale_factor: f64,
 ) -> PhysicalPosition<i32> {
+    compute_tray_menu_position_for_height(anchor, work_area, scale_factor, TRAY_MENU_HEIGHT)
+}
+
+fn compute_tray_menu_position_for_height(
+    anchor: PhysicalPosition<f64>,
+    work_area: (i32, i32, i32, i32),
+    scale_factor: f64,
+    height: f64,
+) -> PhysicalPosition<i32> {
     let scale = if scale_factor.is_finite() && scale_factor > 0.0 {
         scale_factor
     } else {
         1.0
     };
     let menu_w = (TRAY_MENU_WIDTH * scale).round() as i32;
-    let menu_h = (TRAY_MENU_HEIGHT * scale).round() as i32;
+    let menu_h = (height * scale).round() as i32;
     let (mx, my, mw, mh) = work_area;
     let gap = (8.0 * scale).round() as i32;
     let margin = (TRAY_EDGE_MARGIN_PX as f64 * scale).round() as i32;
@@ -181,10 +344,19 @@ pub fn toggle_tray_menu(app: &AppHandle, anchor: Option<PhysicalPosition<f64>>) 
         .or_else(|| app.cursor_position().ok())
         .unwrap_or(PhysicalPosition::new(960.0, 540.0));
     let (work_area, scale) = tray_work_area(app, point);
-    let target = compute_tray_menu_position(point, work_area, scale);
+    let run_status = get_tray_run_status(app).ok();
+    let menu_height = tray_menu_height_for(run_status.as_ref());
+    let target = compute_tray_menu_position_for_height(point, work_area, scale, menu_height);
+    let _ = win.set_size(Size::Logical(LogicalSize::new(
+        TRAY_MENU_WIDTH,
+        menu_height,
+    )));
     let _ = win.set_position(Position::Physical(target));
     let state = get_tray_ui_state();
     let _ = app.emit_to(TRAY_MENU_LABEL, "tray-menu://opened", &state);
+    if let Some(status) = run_status {
+        let _ = app.emit_to(TRAY_MENU_LABEL, "tray-menu://run-status", &status);
+    }
     let _ = win.show();
     let _ = win.set_focus();
 }

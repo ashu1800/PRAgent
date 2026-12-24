@@ -6,9 +6,11 @@ import { useI18n } from "@/lib/i18n";
 import { webSearchSources } from "@/lib/webSearch";
 import { ToggleSwitch } from "@/components/ui/FormControls";
 import { Select } from "@/components/ui/Select";
+import { appConfirm } from "@/components/ui/AppDialog";
 import type {
   AuthStatusEntry,
   PiSettings,
+  SearchEngineHealth,
   WebSearchEngine,
   WebSearchTestReport,
 } from "@/types/ipc";
@@ -29,6 +31,28 @@ const API_KEY_ENGINES: ReadonlyArray<{
   { id: "serper", label: "Serper (Google)" },
   { id: "exa", label: "Exa Search" },
 ];
+
+const ALL_WEB_SEARCH_ENGINES: WebSearchEngine[] = [
+  "mwmbl",
+  "juejin",
+  "csdn",
+  "github",
+  "github_issues",
+  "stackoverflow",
+  "crates",
+  "npm",
+  "pypi",
+  "tavily",
+  "bocha",
+  "brave",
+  "serper",
+  "exa",
+  "searxng",
+];
+
+function sameEngineList(left: readonly WebSearchEngine[], right: readonly WebSearchEngine[]): boolean {
+  return left.length === right.length && left.every((engine, index) => engine === right[index]);
+}
 
 export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
   saving,
@@ -59,6 +83,13 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
 
   const [testing, setTesting] = useState(false);
   const [testReport, setTestReport] = useState<WebSearchTestReport | null>(null);
+  const [health, setHealth] = useState<SearchEngineHealth[]>([]);
+  const [healthBusy, setHealthBusy] = useState(false);
+  const [healthError, setHealthError] = useState<string | null>(null);
+  const [pendingEnginePatch, setPendingEnginePatch] = useState<{
+    disabled?: WebSearchEngine[];
+    priority?: WebSearchEngine[];
+  } | null>(null);
 
   useEffect(() => {
     setSearxngDraft(ws.searxngUrl ?? "");
@@ -107,6 +138,75 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
     patch: Partial<NonNullable<PiSettings["webSearch"]>>
   ) =>
     updateGlobal({ webSearch: patch });
+
+  const loadHealth = async () => {
+    try {
+      setHealth(await api.webSearchHealth());
+      setHealthError(null);
+    } catch (err) {
+      setHealthError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  useEffect(() => {
+    if (showDetails) void loadHealth();
+  }, [showDetails]);
+
+  const savedDisabled = ws.disabledEngines ?? [];
+  const savedPriority = ws.priorityEngines ?? [];
+  const disabledEngines = pendingEnginePatch?.disabled ?? savedDisabled;
+  const priorityEngines = pendingEnginePatch?.priority ?? savedPriority;
+  useEffect(() => {
+    setPendingEnginePatch((pending) => {
+      if (!pending) return null;
+      const disabledReady =
+        pending.disabled === undefined ||
+        sameEngineList(pending.disabled, ws.disabledEngines ?? []);
+      const priorityReady =
+        pending.priority === undefined ||
+        sameEngineList(pending.priority, ws.priorityEngines ?? []);
+      if (disabledReady && priorityReady) return null;
+      const next: { disabled?: WebSearchEngine[]; priority?: WebSearchEngine[] } = {};
+      if (!disabledReady) next.disabled = pending.disabled;
+      if (!priorityReady) next.priority = pending.priority;
+      return next;
+    });
+  }, [ws.disabledEngines, ws.priorityEngines]);
+  const healthByEngine = new Map(health.map((entry) => [entry.engine, entry]));
+  const toggleEngineDisabled = (id: WebSearchEngine) => {
+    const next = disabledEngines.includes(id)
+      ? disabledEngines.filter((item) => item !== id)
+      : [...disabledEngines, id];
+    setPendingEnginePatch((prev) => ({ ...prev, disabled: next }));
+    void patchWebSearch({ disabledEngines: next.length ? next : undefined });
+  };
+  const toggleEnginePriority = (id: WebSearchEngine) => {
+    const next = priorityEngines.includes(id)
+      ? priorityEngines.filter((item) => item !== id)
+      : [id, ...priorityEngines.filter((item) => item !== id)];
+    setPendingEnginePatch((prev) => ({ ...prev, priority: next }));
+    void patchWebSearch({ priorityEngines: next.length ? next : undefined });
+  };
+  const handleResetHealth = async () => {
+    if (healthBusy) return;
+    setHealthBusy(true);
+    setHealthError(null);
+    try {
+      const confirmed = await appConfirm({
+        title: t("settings.webSearchHealthReset"),
+        message: t("settings.webSearchHealthResetConfirm"),
+        confirmLabel: t("settings.webSearchHealthResetAction"),
+        destructive: true,
+      });
+      if (!confirmed) return;
+      await api.resetWebSearchHealth();
+      await loadHealth();
+    } catch (err) {
+      setHealthError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setHealthBusy(false);
+    }
+  };
 
   const handleSaveKey = async () => {
     const trimmed = apiKeyDraft.trim();
@@ -169,6 +269,7 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
       });
     } finally {
       setTesting(false);
+      void loadHealth();
     }
   };
 
@@ -231,16 +332,9 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
             >
               <option value="auto">{t("settings.webSearchEngine.auto")}</option>
               <optgroup label={t("settings.webSearchGroup.web")}>
-                <option value="bing">{t("settings.webSearchEngine.bing")}</option>
-                <option value="duckduckgo">{t("settings.webSearchEngine.duckduckgo")}</option>
-                <option value="yahoo">{t("settings.webSearchEngine.yahoo")}</option>
-                <option value="mojeek">{t("settings.webSearchEngine.mojeek")}</option>
-                <option value="startpage">{t("settings.webSearchEngine.startpage")}</option>
                 <option value="mwmbl">{t("settings.webSearchEngine.mwmbl")}</option>
               </optgroup>
               <optgroup label={t("settings.webSearchGroup.chinese")}>
-                <option value="baidu">{t("settings.webSearchEngine.baidu")}</option>
-                <option value="sogou">{t("settings.webSearchEngine.sogou")}</option>
                 <option value="juejin">{t("settings.webSearchEngine.juejin")}</option>
                 <option value="csdn">{t("settings.webSearchEngine.csdn")}</option>
               </optgroup>
@@ -446,6 +540,116 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
               </div>
             </div>
           )}
+
+          <div className="rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-canvas/60 p-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-[12px] font-medium text-tx-primary">
+                  {t("settings.webSearchHealth")}
+                </div>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-tx-muted">
+                  {t("settings.webSearchHealthDesc")}
+                </p>
+              </div>
+              <div className="flex shrink-0 gap-1">
+                <button
+                  type="button"
+                  onClick={() => void loadHealth()}
+                  className="rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-surface px-2 py-1 text-[11px] text-tx-secondary hover:bg-hover cursor-pointer"
+                >
+                  {t("settings.webSearchHealthRefresh")}
+                </button>
+                <button
+                  type="button"
+                  disabled={healthBusy}
+                  onClick={() => void handleResetHealth()}
+                  className="rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-surface px-2 py-1 text-[11px] text-tx-secondary hover:bg-danger-bg hover:text-danger disabled:opacity-45 cursor-pointer"
+                >
+                  {t("settings.webSearchHealthReset")}
+                </button>
+              </div>
+            </div>
+            {healthError && (
+              <p role="alert" className="break-words text-[11.5px] text-danger">
+                {healthError}
+              </p>
+            )}
+            <div className="space-y-1.5">
+              {ALL_WEB_SEARCH_ENGINES.map((id) => {
+                const entry = healthByEngine.get(id);
+                const disabled = disabledEngines.includes(id);
+                const priority = priorityEngines.indexOf(id);
+                const status = entry?.status ?? "unknown";
+                const rate = entry && entry.attempts > 0
+                  ? Math.round((entry.successes / entry.attempts) * 100)
+                  : null;
+                return (
+                  <div key={id} data-health-engine={id} className="rounded-[var(--ui-radius-pill)] border border-bd-divider bg-surface/60 px-2.5 py-1.5">
+                    <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
+                      <span className={`font-medium ${disabled ? "text-tx-muted line-through" : "text-tx-primary"}`}>
+                        {t(`settings.webSearchEngine.${id}`)}
+                      </span>
+                      <span
+                        data-health-status={status}
+                        className={`rounded-full px-1.5 py-0.5 text-[10.5px] ${
+                          status === "healthy"
+                            ? "bg-success-bg text-success"
+                            : status === "degraded"
+                              ? "bg-warning-bg text-warning"
+                              : status === "failing"
+                                ? "bg-danger-bg text-danger"
+                                : "bg-canvas text-tx-muted"
+                        }`}
+                      >
+                        {t(`settings.webSearchHealth.status.${status}`)}
+                      </span>
+                      {entry && entry.attempts > 0 && (
+                        <span className="tabular-nums text-tx-secondary">
+                          {t("settings.webSearchHealthStats", {
+                            attempts: entry.attempts,
+                            rate: rate ?? 0,
+                            ms: entry.averageLatencyMs,
+                          })}
+                        </span>
+                      )}
+                      {priority >= 0 && (
+                        <span className="text-accent-ink">
+                          {t("settings.webSearchHealthPriority", { order: priority + 1 })}
+                        </span>
+                      )}
+                      <div className="ml-auto flex shrink-0 gap-1">
+                        <button
+                          type="button"
+                          aria-pressed={priority >= 0}
+                          onClick={() => toggleEnginePriority(id)}
+                          className="rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-surface px-1.5 py-0.5 text-[10.5px] text-tx-secondary hover:bg-hover cursor-pointer"
+                        >
+                          {priority >= 0
+                            ? t("settings.webSearchHealthUnpin")
+                            : t("settings.webSearchHealthPin")}
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={disabled}
+                          onClick={() => toggleEngineDisabled(id)}
+                          className="rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-surface px-1.5 py-0.5 text-[10.5px] text-tx-secondary hover:bg-hover cursor-pointer"
+                        >
+                          {disabled
+                            ? t("settings.webSearchHealthEnable")
+                            : t("settings.webSearchHealthDisable")}
+                        </button>
+                      </div>
+                    </div>
+                    {entry?.lastError && (
+                      <p className="mt-1 break-all text-[10.5px] leading-relaxed text-danger">
+                        {t("settings.webSearchHealthLastError", { error: entry.lastError })}
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
         </div>
       </div>
     </section>

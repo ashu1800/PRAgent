@@ -1,17 +1,26 @@
-//! 从 ZCode / DeepSeek Harness 的本地会话存储导入会话。
+//! 从 ZCode / DeepSeek Harness / Claude Code / Codex CLI 以及通用 JSONL 的本地会话存储导入会话。
 //!
-//! 两个来源的结构完全不同：
+//! 各来源的结构完全不同：
 //! - ZCode 使用 `~/.zcode/cli/db/db.sqlite` 中的 `session/message/part` 表；
 //! - DeepSeek Harness 使用 `~/.dsh/sessions/<encoded-cwd>/<session>/session.v4.jsonl.zstd`，
-//!   文件由一串独立 zstd 帧组成，每帧解压后是一段 JSONL。
+//!   文件由一串独立 zstd 帧组成，每帧解压后是一段 JSONL；
+//! - Claude Code 使用 `~/.claude/projects/<encoded-cwd>/<session>.jsonl`（可用 `CLAUDE_CONFIG_DIR`
+//!   或 `PRAGENT_CLAUDE_DIR` 覆盖配置目录）；
+//! - Codex CLI 使用 `~/.codex/sessions/**/*.jsonl`（可用 `CODEX_HOME` 或 `PRAGENT_CODEX_DIR` 覆盖）；
+//! - 通用 JSONL 读取 `~/.pragent/import/**/*.jsonl`（可用 `PRAGENT_GENERIC_IMPORT_DIR` 指定目录），
+//!   接受 PRAgent 原生会话 JSONL 与简单的 `role/content` JSONL。
 //!
 //! 扫描只读取摘要；真正导入时才把可见消息转换为 PRAgent 的 `SessionLine`，并写入
 //! `~/.pragent/sessions/<encoded-cwd>/`，因此不会修改来源数据。
 
+mod claude;
+mod codex;
 mod dsh;
+mod generic;
+mod jsonl;
 mod zcode;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -35,6 +44,9 @@ const MAX_IMPORT_SESSIONS: usize = 50;
 enum Source {
     Zcode,
     Dsh,
+    ClaudeCode,
+    Codex,
+    Generic,
 }
 
 impl Source {
@@ -42,6 +54,9 @@ impl Source {
         match value {
             "zcode" => Ok(Self::Zcode),
             "dsh" => Ok(Self::Dsh),
+            "claude-code" | "claude" => Ok(Self::ClaudeCode),
+            "codex" | "codex-cli" => Ok(Self::Codex),
+            "generic" | "jsonl" => Ok(Self::Generic),
             _ => Err(AppError::InvalidArg(format!(
                 "Unknown session import source: {value}"
             ))),
@@ -52,6 +67,9 @@ impl Source {
         match self {
             Self::Zcode => "zcode",
             Self::Dsh => "dsh",
+            Self::ClaudeCode => "claude-code",
+            Self::Codex => "codex",
+            Self::Generic => "generic",
         }
     }
 }
@@ -130,6 +148,18 @@ pub(super) struct ParsedSession {
     pub entries: Vec<SessionLine>,
 }
 
+/// JSONL 适配器共用的扫描结果（含非致命警告）。
+pub(super) struct ScanOutcome {
+    pub source: SourceScan,
+    pub warnings: Vec<String>,
+}
+
+/// JSONL 适配器共用的导入结果。
+pub(super) struct LoadOutcome {
+    pub parsed: ParsedSession,
+    pub warnings: Vec<String>,
+}
+
 pub(crate) fn scan(source: &str, limit: Option<usize>) -> AppResult<SessionImportScan> {
     let source = Source::parse(source)?;
     let limit = limit
@@ -139,6 +169,18 @@ pub(crate) fn scan(source: &str, limit: Option<usize>) -> AppResult<SessionImpor
         Source::Zcode => (zcode::scan(limit)?, Vec::new()),
         Source::Dsh => {
             let outcome = dsh::scan(limit)?;
+            (outcome.source, outcome.warnings)
+        }
+        Source::ClaudeCode => {
+            let outcome = claude::scan(limit)?;
+            (outcome.source, outcome.warnings)
+        }
+        Source::Codex => {
+            let outcome = codex::scan(limit)?;
+            (outcome.source, outcome.warnings)
+        }
+        Source::Generic => {
+            let outcome = generic::scan(limit)?;
             (outcome.source, outcome.warnings)
         }
     };
@@ -215,6 +257,11 @@ pub(crate) fn import(
         let loaded = match source {
             Source::Zcode => zcode::load(&id).map(|parsed| (parsed, Vec::new())),
             Source::Dsh => dsh::load(&id).map(|outcome| (outcome.parsed, outcome.warnings)),
+            Source::ClaudeCode => {
+                claude::load(&id).map(|outcome| (outcome.parsed, outcome.warnings))
+            }
+            Source::Codex => codex::load(&id).map(|outcome| (outcome.parsed, outcome.warnings)),
+            Source::Generic => generic::load(&id).map(|outcome| (outcome.parsed, outcome.warnings)),
         };
         let (parsed, session_warnings) = match loaded {
             Ok(loaded) => loaded,
@@ -316,6 +363,9 @@ fn normalize_title(title: &str, preview: &str, source: Source) -> String {
     match source {
         Source::Zcode => "ZCode session".to_string(),
         Source::Dsh => "DeepSeek Harness session".to_string(),
+        Source::ClaudeCode => "Claude Code session".to_string(),
+        Source::Codex => "Codex session".to_string(),
+        Source::Generic => "Imported JSONL session".to_string(),
     }
 }
 
@@ -406,6 +456,7 @@ pub(super) struct EntryBuilder {
     entries: Vec<SessionLine>,
     parent_id: Option<String>,
     used: HashSet<String>,
+    next_suffix: HashMap<String, u32>,
 }
 
 impl EntryBuilder {
@@ -414,6 +465,7 @@ impl EntryBuilder {
             entries: Vec::new(),
             parent_id: None,
             used: HashSet::new(),
+            next_suffix: HashMap::new(),
         };
         let name = title.trim();
         builder.push(
@@ -458,13 +510,13 @@ impl EntryBuilder {
         if self.used.insert(base.clone()) {
             return base;
         }
-        let mut index = 2;
+        let next = self.next_suffix.entry(base.clone()).or_insert(1);
         loop {
-            let candidate = format!("{base}-{index}");
+            *next = next.saturating_add(1);
+            let candidate = format!("{base}-{next}");
             if self.used.insert(candidate.clone()) {
                 return candidate;
             }
-            index += 1;
         }
     }
 }
@@ -584,5 +636,62 @@ mod tests {
             HashSet::from(["zcode:old-import".to_string()]),
             "a marker beyond the old 5000-session window must still block re-import"
         );
+    }
+
+    #[test]
+    fn new_sources_parse_aliases_and_keep_canonical_markers() {
+        assert_eq!(
+            Source::parse("claude-code").unwrap().as_str(),
+            "claude-code"
+        );
+        assert_eq!(Source::parse("claude").unwrap().as_str(), "claude-code");
+        assert_eq!(Source::parse("codex").unwrap().as_str(), "codex");
+        assert_eq!(Source::parse("codex-cli").unwrap().as_str(), "codex");
+        assert_eq!(Source::parse("generic").unwrap().as_str(), "generic");
+        assert_eq!(Source::parse("jsonl").unwrap().as_str(), "generic");
+        assert!(Source::parse("unknown").is_err());
+
+        let sessions = ["claude-code:abc", "codex:def", "generic:notes/chat"]
+            .into_iter()
+            .map(|marker| SessionSummary {
+                session_id: marker.to_string(),
+                session_path: format!("/sessions/{marker}.jsonl"),
+                cwd: "/workspace".into(),
+                project_cwd: None,
+                name: None,
+                preview_text: String::new(),
+                updated_at: String::new(),
+                entry_count: 0,
+                has_user_message: false,
+                origin: None,
+                parent_session: Some(marker.to_string()),
+            });
+        let markers = imported_markers_from(sessions);
+        assert!(markers.contains("claude-code:abc"));
+        assert!(markers.contains("codex:def"));
+        assert!(markers.contains("generic:notes/chat"));
+
+        assert_eq!(
+            normalize_title("", "", Source::ClaudeCode),
+            "Claude Code session"
+        );
+        assert_eq!(normalize_title("", "", Source::Codex), "Codex session");
+        assert_eq!(
+            normalize_title("", "", Source::Generic),
+            "Imported JSONL session"
+        );
+    }
+
+    #[test]
+    fn entry_builder_deduplicates_repeated_hints() {
+        let mut builder = EntryBuilder::new("title", 0);
+        let ids: Vec<String> = (0..20)
+            .map(|index| builder.push("same-hint", index, user_message(format!("m{index}"), index)))
+            .collect();
+        assert_eq!(ids[0], "same-hint");
+        assert_eq!(ids[1], "same-hint-2");
+        assert_eq!(ids[2], "same-hint-3");
+        let unique: HashSet<_> = ids.iter().collect();
+        assert_eq!(unique.len(), ids.len());
     }
 }

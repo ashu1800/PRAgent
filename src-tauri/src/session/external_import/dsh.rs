@@ -146,11 +146,12 @@ fn scan_root(root: &Path, limit: usize) -> AppResult<(Vec<RawSession>, Vec<Strin
         }
     }
     files.sort_by_key(|item| std::cmp::Reverse(item.0));
-    files.truncate(limit);
-
     let mut sessions = Vec::new();
     let mut warnings = Vec::new();
     for (modified, file, uuid) in files {
+        if sessions.len() >= limit {
+            break;
+        }
         // 扫描弹窗只需要标题、首条消息和工作区。优先读 DSH 自己维护的 projcache，
         // 没有缓存时只解压文件开头的少量帧，绝不为了列表解析整段历史。
         let summary = match cache_summary(&cache_dir, &uuid, modified) {

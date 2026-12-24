@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -19,11 +19,175 @@ use super::apps;
 use super::config::{McpServerConfig, TransportKind};
 use super::oauth::{self, OAuthRoute};
 use super::project::{self, ProjectRequestGuard};
+use super::prompts::{self, McpPromptGet, McpPromptPage};
 use super::resources::{self, McpResourcePage, McpResourceRead};
 
 const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(90);
 const MAX_STDIO_FRAME_BYTES: usize = 32 * 1024 * 1024;
+const MAX_RESOURCE_SUBSCRIPTIONS: usize = 64;
+const MAX_PENDING_NOTIFICATIONS: usize = 256;
+
+pub(crate) fn client_capabilities() -> Value {
+    json!({
+        "resources": { "subscribe": true, "listChanged": true },
+        "prompts": { "listChanged": true }
+    })
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum McpNotification {
+    ResourceUpdated { server: String, uri: String },
+    ResourcesListChanged { server: String },
+    PromptsListChanged { server: String },
+    ToolsListChanged { server: String },
+}
+
+struct NotificationInner {
+    subscriptions: std::collections::BTreeSet<String>,
+    resources_list_changed: bool,
+    prompts_list_changed: bool,
+    pending: std::collections::VecDeque<McpNotification>,
+}
+
+struct NotificationState {
+    server_id: String,
+    dirty: Arc<AtomicBool>,
+    sender: Option<tokio::sync::broadcast::Sender<McpNotification>>,
+    inner: std::sync::Mutex<NotificationInner>,
+}
+
+impl NotificationState {
+    fn new(
+        server_id: String,
+        dirty: Arc<AtomicBool>,
+        sender: Option<tokio::sync::broadcast::Sender<McpNotification>>,
+    ) -> Self {
+        Self {
+            server_id,
+            dirty,
+            sender,
+            inner: std::sync::Mutex::new(NotificationInner {
+                subscriptions: std::collections::BTreeSet::new(),
+                resources_list_changed: false,
+                prompts_list_changed: false,
+                pending: std::collections::VecDeque::new(),
+            }),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, NotificationInner> {
+        self.inner.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn emit(&self, notification: McpNotification) {
+        {
+            let mut inner = self.lock();
+            if inner.pending.len() >= MAX_PENDING_NOTIFICATIONS {
+                inner.pending.pop_front();
+            }
+            inner.pending.push_back(notification.clone());
+        }
+        if let Some(sender) = &self.sender {
+            let _ = sender.send(notification);
+        }
+    }
+
+    fn handle_notification(&self, method: &str, params: &Value) {
+        match method {
+            "notifications/tools/list_changed" => {
+                self.dirty.store(true, Ordering::SeqCst);
+                self.emit(McpNotification::ToolsListChanged {
+                    server: self.server_id.clone(),
+                });
+            }
+            "notifications/resources/list_changed" => {
+                self.lock().resources_list_changed = true;
+                self.emit(McpNotification::ResourcesListChanged {
+                    server: self.server_id.clone(),
+                });
+            }
+            "notifications/prompts/list_changed" => {
+                self.lock().prompts_list_changed = true;
+                self.emit(McpNotification::PromptsListChanged {
+                    server: self.server_id.clone(),
+                });
+            }
+            "notifications/resources/updated" => {
+                let Some(uri) = params.get("uri").and_then(Value::as_str) else {
+                    return;
+                };
+                if !resources::valid_uri(uri) || !self.is_subscribed(uri) {
+                    return;
+                }
+                self.emit(McpNotification::ResourceUpdated {
+                    server: self.server_id.clone(),
+                    uri: uri.to_owned(),
+                });
+            }
+            _ => {}
+        }
+    }
+
+    fn is_subscribed(&self, uri: &str) -> bool {
+        self.lock().subscriptions.contains(uri)
+    }
+
+    fn reserve_subscription(&self, uri: &str) -> Result<(), String> {
+        let mut inner = self.lock();
+        if inner.subscriptions.contains(uri) {
+            return Ok(());
+        }
+        if inner.subscriptions.len() >= MAX_RESOURCE_SUBSCRIPTIONS {
+            return Err("MCP resource subscription limit reached.".into());
+        }
+        inner.subscriptions.insert(uri.to_owned());
+        Ok(())
+    }
+
+    fn remove_subscription(&self, uri: &str) {
+        self.lock().subscriptions.remove(uri);
+    }
+
+    fn subscribed_resources(&self) -> Vec<String> {
+        self.lock().subscriptions.iter().cloned().collect()
+    }
+
+    #[cfg(test)]
+    fn reserved_subscription_count(&self) -> usize {
+        self.lock().subscriptions.len()
+    }
+
+    fn take_pending(&self) -> Vec<McpNotification> {
+        self.lock().pending.drain(..).collect()
+    }
+
+    fn resources_list_changed(&self) -> bool {
+        self.lock().resources_list_changed
+    }
+
+    fn prompts_list_changed(&self) -> bool {
+        self.lock().prompts_list_changed
+    }
+}
+
+/// Releases a reserved subscription when the in-flight `resources/subscribe` request fails
+/// or its future is dropped (for example by the manager's timeout), so a timing-out request
+/// cannot leave a phantom subscription behind or exhaust the subscription limit.
+struct SubscriptionReservation<'a> {
+    notifications: &'a NotificationState,
+    uri: &'a str,
+    committed: bool,
+}
+
+impl Drop for SubscriptionReservation<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            self.notifications.remove_subscription(self.uri);
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -53,7 +217,11 @@ pub struct McpServerConnection {
     pub config: McpServerConfig,
     client: McpClient,
     supports_resources: bool,
+    supports_resource_subscribe: bool,
+    supports_prompts: bool,
     supports_tools: bool,
+    notifications: Arc<NotificationState>,
+    subscription_lock: Mutex<()>,
     tools: RwLock<Vec<McpToolInfo>>,
     refresh_lock: Mutex<()>,
     dirty: Arc<AtomicBool>,
@@ -76,7 +244,7 @@ impl Drop for ToolRefresh<'_> {
 
 struct PendingRequest {
     sender: oneshot::Sender<Result<Value, String>>,
-    resource: bool,
+    bounded: bool,
 }
 
 type PendingRequests = Arc<std::sync::Mutex<HashMap<u64, PendingRequest>>>;
@@ -117,11 +285,12 @@ struct HttpClient {
     oauth: Option<OAuthRoute>,
     project: Option<ProjectRequestGuard>,
     rejected_revision: std::sync::Mutex<Option<std::time::SystemTime>>,
+    notifications: Arc<NotificationState>,
 }
 
 impl McpServerConnection {
     pub async fn connect(server_id: String, config: McpServerConfig) -> Result<Self, String> {
-        Self::connect_with_policy(server_id, config, None, None).await
+        Self::connect_with_policy(server_id, config, None, None, None).await
     }
 
     pub(super) async fn connect_with_policy(
@@ -129,6 +298,7 @@ impl McpServerConnection {
         config: McpServerConfig,
         oauth: Option<OAuthRoute>,
         project: Option<ProjectRequestGuard>,
+        notification_sender: Option<tokio::sync::broadcast::Sender<McpNotification>>,
     ) -> Result<Self, String> {
         // Validate at the connection boundary too: `save_mcp_config` checks the write path, but a
         // hand-edited mcp.json goes straight through `load_mcp_config` -> here without it.
@@ -145,20 +315,33 @@ impl McpServerConnection {
             return Err("Project MCP requires credential-free HTTP transport.".into());
         }
         let dirty = Arc::new(AtomicBool::new(false));
+        let notifications = Arc::new(NotificationState::new(
+            server_id.clone(),
+            Arc::clone(&dirty),
+            notification_sender,
+        ));
         let client = match transport {
-            TransportKind::Stdio => {
-                McpClient::Stdio(Box::new(StdioClient::spawn(&config, Arc::clone(&dirty))?))
-            }
-            TransportKind::Http => {
-                McpClient::Http(Box::new(HttpClient::new(&config, oauth, project)?))
-            }
+            TransportKind::Stdio => McpClient::Stdio(Box::new(StdioClient::spawn(
+                &config,
+                Arc::clone(&notifications),
+            )?)),
+            TransportKind::Http => McpClient::Http(Box::new(HttpClient::new(
+                &config,
+                oauth,
+                project,
+                Arc::clone(&notifications),
+            )?)),
         };
         let mut connection = Self {
             server_id,
             config,
             client,
             supports_resources: false,
+            supports_resource_subscribe: false,
+            supports_prompts: false,
             supports_tools: true,
+            notifications,
+            subscription_lock: Mutex::new(()),
             tools: RwLock::new(Vec::new()),
             refresh_lock: Mutex::new(()),
             dirty,
@@ -171,7 +354,7 @@ impl McpServerConnection {
                 "initialize",
                 json!({
                     "protocolVersion": MCP_PROTOCOL_VERSION,
-                    "capabilities": {},
+                    "capabilities": client_capabilities(),
                     "clientInfo": { "name": "PRAgent", "version": env!("CARGO_PKG_VERSION") }
                 }),
             )
@@ -179,6 +362,15 @@ impl McpServerConnection {
         let capabilities = init_result.get("capabilities");
         connection.supports_resources = capabilities
             .and_then(|caps| caps.get("resources"))
+            .is_some_and(Value::is_object);
+        connection.supports_resource_subscribe = connection.supports_resources
+            && capabilities
+                .and_then(|caps| caps.get("resources"))
+                .and_then(|caps| caps.get("subscribe"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        connection.supports_prompts = capabilities
+            .and_then(|caps| caps.get("prompts"))
             .is_some_and(Value::is_object);
         connection.supports_tools = !connection.supports_resources
             || capabilities
@@ -208,6 +400,94 @@ impl McpServerConnection {
 
     pub fn supports_resources(&self) -> bool {
         self.supports_resources
+    }
+
+    pub fn supports_resource_subscriptions(&self) -> bool {
+        self.supports_resource_subscribe
+    }
+
+    pub fn supports_prompts(&self) -> bool {
+        self.supports_prompts
+    }
+
+    pub async fn list_prompts(&self, cursor: Option<&str>) -> Result<McpPromptPage, String> {
+        if !self.supports_prompts {
+            return Err("The MCP server does not support prompts.".into());
+        }
+        let params = match cursor {
+            Some(cursor) => json!({ "cursor": prompts::cursor_param(cursor)? }),
+            None => json!({}),
+        };
+        let result = self.request("prompts/list", params).await?;
+        prompts::parse_page(&self.server_id, result, cursor)
+    }
+
+    pub async fn get_prompt(
+        &self,
+        name: &str,
+        arguments: BTreeMap<String, String>,
+    ) -> Result<McpPromptGet, String> {
+        if !self.supports_prompts {
+            return Err("The MCP server does not support prompts.".into());
+        }
+        let name = prompts::prompt_name(name)?;
+        let arguments = prompts::arguments_value(&arguments)?;
+        let result = self
+            .request(
+                "prompts/get",
+                json!({ "name": name, "arguments": arguments }),
+            )
+            .await?;
+        prompts::parse_get(&self.server_id, name, result)
+    }
+
+    pub async fn subscribe_resource(&self, uri: &str) -> Result<(), String> {
+        let uri = resources::read_uri(uri)?;
+        if !self.supports_resource_subscribe {
+            return Err("The MCP server does not support resource subscriptions.".into());
+        }
+        let _guard = self.subscription_lock.lock().await;
+        if self.notifications.is_subscribed(uri) {
+            return Ok(());
+        }
+        self.notifications.reserve_subscription(uri)?;
+        let mut reservation = SubscriptionReservation {
+            notifications: &self.notifications,
+            uri,
+            committed: false,
+        };
+        self.request("resources/subscribe", json!({ "uri": uri }))
+            .await?;
+        reservation.committed = true;
+        Ok(())
+    }
+
+    pub async fn unsubscribe_resource(&self, uri: &str) -> Result<(), String> {
+        let uri = resources::read_uri(uri)?;
+        let _guard = self.subscription_lock.lock().await;
+        if !self.notifications.is_subscribed(uri) {
+            return Ok(());
+        }
+        self.request("resources/unsubscribe", json!({ "uri": uri }))
+            .await?;
+        self.notifications.remove_subscription(uri);
+        Ok(())
+    }
+
+    pub fn subscribed_resources(&self) -> Vec<String> {
+        self.notifications.subscribed_resources()
+    }
+
+    pub fn take_notifications(&self) -> Vec<McpNotification> {
+        self.notifications.take_pending()
+    }
+
+    pub fn resources_list_changed(&self) -> bool {
+        self.notifications.resources_list_changed()
+    }
+
+    pub fn prompts_list_changed(&self) -> bool {
+        self.notifications.prompts_list_changed()
     }
 
     pub(super) async fn list_resources(
@@ -595,7 +875,10 @@ impl Drop for StdioClient {
 }
 
 impl StdioClient {
-    fn spawn(config: &McpServerConfig, dirty: Arc<AtomicBool>) -> Result<Self, String> {
+    fn spawn(
+        config: &McpServerConfig,
+        notifications: Arc<NotificationState>,
+    ) -> Result<Self, String> {
         let command = config
             .command
             .as_deref()
@@ -656,7 +939,7 @@ impl StdioClient {
             });
         }
         let pending: PendingRequests = Arc::new(std::sync::Mutex::new(HashMap::new()));
-        start_stdout_reader(stdout, Arc::clone(&pending), dirty);
+        start_stdout_reader(stdout, Arc::clone(&pending), notifications);
         Ok(Self {
             _child: Mutex::new(child),
             stdin: Mutex::new(stdin),
@@ -675,7 +958,7 @@ impl StdioClient {
                 id,
                 PendingRequest {
                     sender: tx,
-                    resource: method.starts_with("resources/"),
+                    bounded: method.starts_with("resources/") || method.starts_with("prompts/"),
                 },
             );
         let _pending = PendingGuard {
@@ -733,7 +1016,11 @@ impl StdioClient {
     }
 }
 
-fn start_stdout_reader(stdout: ChildStdout, pending: PendingRequests, dirty: Arc<AtomicBool>) {
+fn start_stdout_reader(
+    stdout: ChildStdout,
+    pending: PendingRequests,
+    notifications: Arc<NotificationState>,
+) {
     tokio::spawn(async move {
         let mut reader = BufReader::new(stdout);
         let mut line = Vec::new();
@@ -756,22 +1043,21 @@ fn start_stdout_reader(stdout: ChildStdout, pending: PendingRequests, dirty: Arc
                     .unwrap_or_else(|error| error.into_inner())
                     .remove(&id)
                 {
-                    let result = if request.resource && line.len() > resources::MAX_RESPONSE_BYTES {
-                        Err("MCP resource response exceeds the size limit.".into())
+                    let result = if request.bounded && line.len() > resources::MAX_RESPONSE_BYTES {
+                        Err("MCP response exceeds the size limit.".into())
                     } else {
                         let result = response_result(value, id);
-                        if request.resource {
-                            result.map_err(|_| "MCP server rejected the resource request.".into())
+                        if request.bounded {
+                            result.map_err(|_| "MCP server rejected the request.".into())
                         } else {
                             result
                         }
                     };
                     let _ = request.sender.send(result);
                 }
-            } else if value.get("method").and_then(Value::as_str)
-                == Some("notifications/tools/list_changed")
-            {
-                dirty.store(true, Ordering::SeqCst);
+            } else if let Some(method) = value.get("method").and_then(Value::as_str) {
+                let params = value.get("params").cloned().unwrap_or(Value::Null);
+                notifications.handle_notification(method, &params);
             }
         }
         let mut pending = pending.lock().unwrap_or_else(|error| error.into_inner());
@@ -788,6 +1074,7 @@ impl HttpClient {
         config: &McpServerConfig,
         oauth: Option<OAuthRoute>,
         project: Option<ProjectRequestGuard>,
+        notifications: Arc<NotificationState>,
     ) -> Result<Self, String> {
         let url = config
             .url
@@ -831,6 +1118,7 @@ impl HttpClient {
             oauth,
             project,
             rejected_revision: std::sync::Mutex::new(None),
+            notifications,
         })
     }
 
@@ -842,7 +1130,7 @@ impl HttpClient {
                 "initialize",
                 json!({
                     "protocolVersion": MCP_PROTOCOL_VERSION,
-                    "capabilities": {},
+                    "capabilities": client_capabilities(),
                     "clientInfo": { "name": "PRAgent", "version": env!("CARGO_PKG_VERSION") }
                 }),
             )
@@ -896,7 +1184,9 @@ impl HttpClient {
             "params": params,
         });
         let mut response = self.send(payload).await?;
-        let bounded = self.project.is_some() || method.starts_with("resources/");
+        let bounded = self.project.is_some()
+            || method.starts_with("resources/")
+            || method.starts_with("prompts/");
         if !response.status().is_success() {
             let status = response.status();
             if self.oauth.is_some() || bounded {
@@ -936,10 +1226,20 @@ impl HttpClient {
             }
             let body =
                 std::str::from_utf8(&body).map_err(|_| "Invalid text encoding in MCP response.")?;
-            parse_http_response(body, id).map_err(|_| "Invalid or rejected MCP response.".into())
+            let (result, notifications) = parse_http_response_collect(body, id);
+            self.dispatch_notifications(notifications);
+            result.map_err(|_| "Invalid or rejected MCP response.".into())
         } else {
             let body = std::str::from_utf8(&body).map_err(|error| error.to_string())?;
-            parse_http_response(body, id)
+            let (result, notifications) = parse_http_response_collect(body, id);
+            self.dispatch_notifications(notifications);
+            result
+        }
+    }
+
+    fn dispatch_notifications(&self, notifications: Vec<(String, Value)>) {
+        for (method, params) in notifications {
+            self.notifications.handle_notification(&method, &params);
         }
     }
 
@@ -1028,10 +1328,35 @@ fn parse_http_event_value(value: Value, id: u64) -> Option<Result<Value, String>
     None
 }
 
-fn parse_http_response(body: &str, id: u64) -> Result<Value, String> {
+fn collect_http_notifications(value: &Value, notifications: &mut Vec<(String, Value)>) {
+    let mut collect = |item: &Value| {
+        if item.get("id").is_none() {
+            if let Some(method) = item.get("method").and_then(Value::as_str) {
+                notifications.push((
+                    method.to_owned(),
+                    item.get("params").cloned().unwrap_or(Value::Null),
+                ));
+            }
+        }
+    };
+    if let Some(items) = value.as_array() {
+        for item in items {
+            collect(item);
+        }
+    } else {
+        collect(value);
+    }
+}
+
+fn parse_http_response_collect(
+    body: &str,
+    id: u64,
+) -> (Result<Value, String>, Vec<(String, Value)>) {
+    let mut notifications = Vec::new();
     if let Ok(value) = serde_json::from_str::<Value>(body) {
+        collect_http_notifications(&value, &mut notifications);
         if let Some(res) = parse_http_event_value(value, id) {
-            return res;
+            return (res, notifications);
         }
     }
     let mut data_lines: Vec<&str> = Vec::new();
@@ -1044,8 +1369,9 @@ fn parse_http_response(body: &str, id: u64) -> Result<Value, String> {
                 let payload = payload.trim();
                 if !payload.is_empty() && payload != "[DONE]" {
                     if let Ok(value) = serde_json::from_str::<Value>(payload) {
+                        collect_http_notifications(&value, &mut notifications);
                         if let Some(res) = parse_http_event_value(value, id) {
-                            return res;
+                            return (res, notifications);
                         }
                     }
                 }
@@ -1057,9 +1383,17 @@ fn parse_http_response(body: &str, id: u64) -> Result<Value, String> {
         }
     }
     let preview = crate::llm::sanitize_error_body(body);
-    Err(format!(
-        "MCP HTTP response did not contain a JSON-RPC result ({preview})"
-    ))
+    (
+        Err(format!(
+            "MCP HTTP response did not contain a JSON-RPC result ({preview})"
+        )),
+        notifications,
+    )
+}
+
+#[cfg(test)]
+fn parse_http_response(body: &str, id: u64) -> Result<Value, String> {
+    parse_http_response_collect(body, id).0
 }
 
 fn response_result(value: Value, id: u64) -> Result<Value, String> {
@@ -1189,6 +1523,182 @@ mod tests {
         assert_eq!(
             parse_http_response(body, 7).unwrap(),
             json!({ "tools": [] })
+        );
+    }
+
+    #[test]
+    fn client_capabilities_declare_resources_prompts_and_subscriptions() {
+        let capabilities = client_capabilities();
+        assert_eq!(capabilities["resources"]["subscribe"], json!(true));
+        assert_eq!(capabilities["resources"]["listChanged"], json!(true));
+        assert_eq!(capabilities["prompts"]["listChanged"], json!(true));
+    }
+
+    fn notification_state(
+        sender: Option<tokio::sync::broadcast::Sender<McpNotification>>,
+    ) -> (Arc<NotificationState>, Arc<AtomicBool>) {
+        let dirty = Arc::new(AtomicBool::new(false));
+        (
+            Arc::new(NotificationState::new(
+                "notes".into(),
+                Arc::clone(&dirty),
+                sender,
+            )),
+            dirty,
+        )
+    }
+
+    #[test]
+    fn dropped_subscription_reservation_is_released() {
+        let (state, _) = notification_state(None);
+        state.reserve_subscription("notes://doc").unwrap();
+        {
+            let _pending = SubscriptionReservation {
+                notifications: &state,
+                uri: "notes://doc",
+                committed: false,
+            };
+        }
+        assert!(!state.is_subscribed("notes://doc"));
+        assert_eq!(state.reserved_subscription_count(), 0);
+
+        state.reserve_subscription("notes://doc").unwrap();
+        {
+            let mut reservation = SubscriptionReservation {
+                notifications: &state,
+                uri: "notes://doc",
+                committed: false,
+            };
+            reservation.committed = true;
+        }
+        assert!(state.is_subscribed("notes://doc"));
+    }
+
+    #[test]
+    fn notifications_track_subscriptions_and_classify_methods() {
+        let (tx, mut rx) = tokio::sync::broadcast::channel(16);
+        let (state, dirty) = notification_state(Some(tx));
+        state.reserve_subscription("notes://doc").unwrap();
+        assert_eq!(state.reserved_subscription_count(), 1);
+        assert!(state.is_subscribed("notes://doc"));
+        assert_eq!(state.subscribed_resources(), vec!["notes://doc"]);
+
+        state.handle_notification(
+            "notifications/resources/updated",
+            &json!({ "uri": "notes://doc" }),
+        );
+        state.handle_notification(
+            "notifications/resources/updated",
+            &json!({ "uri": "notes://unsubscribed" }),
+        );
+        state.handle_notification(
+            "notifications/resources/updated",
+            &json!({ "uri": "ui://notes/preview" }),
+        );
+        state.handle_notification("notifications/resources/list_changed", &json!({}));
+        state.handle_notification("notifications/prompts/list_changed", &json!({}));
+        state.handle_notification("notifications/tools/list_changed", &json!({}));
+        state.handle_notification("notifications/progress", &json!({}));
+        assert!(dirty.load(Ordering::SeqCst));
+        assert!(state.resources_list_changed());
+        assert!(state.prompts_list_changed());
+        let expected = vec![
+            McpNotification::ResourceUpdated {
+                server: "notes".into(),
+                uri: "notes://doc".into(),
+            },
+            McpNotification::ResourcesListChanged {
+                server: "notes".into(),
+            },
+            McpNotification::PromptsListChanged {
+                server: "notes".into(),
+            },
+            McpNotification::ToolsListChanged {
+                server: "notes".into(),
+            },
+        ];
+        assert_eq!(state.take_pending(), expected);
+        assert!(state.take_pending().is_empty());
+        let received: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        assert_eq!(received, expected);
+
+        state.remove_subscription("notes://doc");
+        assert!(!state.is_subscribed("notes://doc"));
+        state.handle_notification(
+            "notifications/resources/updated",
+            &json!({ "uri": "notes://doc" }),
+        );
+        assert!(state.take_pending().is_empty());
+    }
+
+    #[test]
+    fn subscriptions_and_pending_notifications_are_capped() {
+        let (state, _) = notification_state(None);
+        for index in 0..MAX_RESOURCE_SUBSCRIPTIONS {
+            state
+                .reserve_subscription(&format!("notes://doc-{index}"))
+                .unwrap();
+        }
+        let error = state.reserve_subscription("notes://overflow").unwrap_err();
+        assert!(error.contains("limit"));
+        assert_eq!(
+            state.reserved_subscription_count(),
+            MAX_RESOURCE_SUBSCRIPTIONS
+        );
+
+        for _ in 0..(MAX_PENDING_NOTIFICATIONS + 10) {
+            state.handle_notification("notifications/resources/list_changed", &json!({}));
+        }
+        let pending = state.take_pending();
+        assert_eq!(pending.len(), MAX_PENDING_NOTIFICATIONS);
+        assert!(pending
+            .iter()
+            .all(|item| matches!(item, McpNotification::ResourcesListChanged { .. })));
+    }
+
+    #[test]
+    fn http_sse_collects_notifications_before_response() {
+        let body = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/resources/updated\",\"params\":{\"uri\":\"notes://doc\"}}\n\n\
+                    event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"prompts\":[]}}\n\n";
+        let (result, notifications) = parse_http_response_collect(body, 7);
+        assert_eq!(result.unwrap(), json!({ "prompts": [] }));
+        assert_eq!(
+            notifications,
+            vec![(
+                "notifications/resources/updated".to_string(),
+                json!({ "uri": "notes://doc" }),
+            )]
+        );
+    }
+
+    #[test]
+    fn http_batch_collects_notifications_and_finds_matching_response() {
+        let body = json!([
+            {"jsonrpc": "2.0", "method": "notifications/resources/list_changed"},
+            {"jsonrpc": "2.0", "id": 7, "result": {"tools": []}}
+        ])
+        .to_string();
+        let (result, notifications) = parse_http_response_collect(&body, 7);
+        assert_eq!(result.unwrap(), json!({ "tools": [] }));
+        assert_eq!(
+            notifications,
+            vec![(
+                "notifications/resources/list_changed".to_string(),
+                Value::Null,
+            )]
+        );
+    }
+
+    #[test]
+    fn notification_serialization_is_tagged_camel_case() {
+        let value = serde_json::to_value(McpNotification::ResourceUpdated {
+            server: "notes".into(),
+            uri: "notes://doc".into(),
+        })
+        .unwrap();
+        assert_eq!(
+            value,
+            json!({"kind": "resourceUpdated", "server": "notes", "uri": "notes://doc"})
         );
     }
 }

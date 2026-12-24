@@ -241,20 +241,13 @@ impl TimelineSettings {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, Hash, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum WebSearchEngine {
     #[default]
     Auto,
-    Bing,
-    DuckDuckGo,
-    Yahoo,
-    Baidu,
-    Sogou,
     Juejin,
     Csdn,
-    Mojeek,
-    Startpage,
     Mwmbl,
     Github,
     #[serde(rename = "github_issues")]
@@ -271,19 +264,47 @@ pub enum WebSearchEngine {
     Searxng,
 }
 
+impl<'de> Deserialize<'de> for WebSearchEngine {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        // Removed keyless engines (and unknown future values) migrate to Auto so existing
+        // settings files keep loading instead of failing the whole config.
+        Ok(Self::parse_name(&raw).unwrap_or(Self::Auto))
+    }
+}
+
 impl WebSearchEngine {
+    /// Strict parser for user/tool input; unlike settings deserialization, unknown names fail.
+    pub fn parse_name(raw: &str) -> Option<Self> {
+        Some(match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Self::Auto,
+            "juejin" => Self::Juejin,
+            "csdn" => Self::Csdn,
+            "mwmbl" => Self::Mwmbl,
+            "github" => Self::Github,
+            "github_issues" => Self::GithubIssues,
+            "stackoverflow" => Self::Stackoverflow,
+            "crates" => Self::Crates,
+            "npm" => Self::Npm,
+            "pypi" => Self::Pypi,
+            "tavily" => Self::Tavily,
+            "bocha" => Self::Bocha,
+            "brave" => Self::Brave,
+            "serper" => Self::Serper,
+            "exa" => Self::Exa,
+            "searxng" => Self::Searxng,
+            _ => return None,
+        })
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Auto => "auto",
-            Self::Bing => "bing",
-            Self::DuckDuckGo => "duckduckgo",
-            Self::Yahoo => "yahoo",
-            Self::Baidu => "baidu",
-            Self::Sogou => "sogou",
             Self::Juejin => "juejin",
             Self::Csdn => "csdn",
-            Self::Mojeek => "mojeek",
-            Self::Startpage => "startpage",
             Self::Mwmbl => "mwmbl",
             Self::Github => "github",
             Self::GithubIssues => "github_issues",
@@ -325,13 +346,16 @@ pub struct WebSearchSettings {
     pub timeout_secs: Option<u64>,
     /// Optional proxy URL override (e.g. `http://127.0.0.1:7890`); omit to use system proxy.
     pub proxy_url: Option<String>,
+    /// Sources the user explicitly disabled; skipped in automatic and fallback dispatch.
+    pub disabled_engines: Option<Vec<WebSearchEngine>>,
+    /// Preferred source order placed ahead of the default fallback order.
+    pub priority_engines: Option<Vec<WebSearchEngine>>,
 }
 
 impl WebSearchSettings {
     pub fn is_enabled(&self) -> bool {
         self.enabled.unwrap_or(true)
     }
-
     pub fn effective_engine(&self) -> WebSearchEngine {
         self.engine.unwrap_or(WebSearchEngine::Auto)
     }
@@ -342,6 +366,26 @@ impl WebSearchSettings {
 
     pub fn effective_timeout_secs(&self) -> u64 {
         self.timeout_secs.unwrap_or(15).clamp(3, 60)
+    }
+
+    pub fn disabled_engine_list(&self) -> Vec<WebSearchEngine> {
+        let mut result = Vec::new();
+        for engine in self.disabled_engines.as_deref().unwrap_or_default() {
+            if *engine != WebSearchEngine::Auto && !result.contains(engine) {
+                result.push(*engine);
+            }
+        }
+        result
+    }
+
+    pub fn priority_engine_list(&self) -> Vec<WebSearchEngine> {
+        let mut result = Vec::new();
+        for engine in self.priority_engines.as_deref().unwrap_or_default() {
+            if *engine != WebSearchEngine::Auto && !result.contains(engine) {
+                result.push(*engine);
+            }
+        }
+        result
     }
 }
 
@@ -455,6 +499,8 @@ pub struct PiSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub web_search: Option<WebSearchSettings>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage_budget: Option<UsageBudgetSettings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub default_max_goal_rounds: Option<u32>,
     /// Maximum combined byte size (in bytes) of discovered AGENTS.md instruction files (0 disables discovery).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -468,6 +514,16 @@ pub struct PiSettings {
     /// Preserves unknown fields from native Pi (extensions, packages, etc.)
     #[serde(flatten)]
     pub unknown_fields: HashMap<String, serde_json::Value>,
+}
+
+/// Optional daily/monthly usage budgets. Values are unset when the user has not configured a limit.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UsageBudgetSettings {
+    pub daily_cost_usd: Option<f64>,
+    pub monthly_cost_usd: Option<f64>,
+    pub daily_tokens: Option<u64>,
+    pub monthly_tokens: Option<u64>,
 }
 
 impl PiSettings {
@@ -985,6 +1041,33 @@ mod patch_tests {
             Some(ComputerUseObservation::Never)
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn removed_web_search_engines_deserialize_as_auto() {
+        for legacy in [
+            "bing",
+            "duckduckgo",
+            "yahoo",
+            "baidu",
+            "sogou",
+            "mojeek",
+            "startpage",
+        ] {
+            let settings: PiSettings =
+                serde_json::from_value(json!({"webSearch": {"engine": legacy}})).unwrap();
+            assert_eq!(
+                settings.web_search.unwrap().effective_engine(),
+                WebSearchEngine::Auto,
+                "{legacy} should migrate to auto"
+            );
+        }
+        let settings: PiSettings =
+            serde_json::from_value(json!({"webSearch": {"engine": "mwmbl"}})).unwrap();
+        assert_eq!(
+            settings.web_search.unwrap().effective_engine(),
+            WebSearchEngine::Mwmbl
+        );
     }
 
     #[test]

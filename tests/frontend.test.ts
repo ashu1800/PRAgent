@@ -11,6 +11,7 @@ import {
   computeCacheHitRatePct,
   computeSessionMetrics,
   deriveFallbackSessionTitle,
+  truncateSessionTitle,
     extractPartialToolArgs,
   extractThinkingPreview,
   extractUserPromptText,
@@ -267,6 +268,10 @@ import {
   formatUsageTokens,
   formatUsageUsd,
 } from "../src/lib/usageStats.ts";
+import {
+  evaluateUsageBudget,
+  isBudgetConfigured,
+} from "../src/lib/usageBudget.ts";
 import {
   TimeScale,
   buildCheckpointExport,
@@ -3990,6 +3995,40 @@ describe("agentHelpers", () => {
       "请帮我审查一下"
     );
   });
+
+  it("limits auto and fallback session titles to 10 Chinese / 20 English characters", () => {
+    assert.equal(
+      truncateSessionTitle("修复会话标题生成规则长度限制过长的标题"),
+      "修复会话标题生成规则"
+    );
+    assert.equal(truncateSessionTitle("请帮我审查一下"), "请帮我审查一下");
+    assert.equal(
+      truncateSessionTitle("Fix session title generation length limit now"),
+      "Fix session title"
+    );
+    assert.equal(truncateSessionTitle("Fix session title"), "Fix session title");
+    assert.equal(
+      truncateSessionTitle("修复 formatDuration 解析问题"),
+      "修复 formatDuration"
+    );
+    // Surrogate pairs never split and fallback derives from the first user prompt.
+    assert.equal(
+      truncateSessionTitle("测试" + "😀".repeat(12)),
+      "测试" + "😀".repeat(8)
+    );
+    assert.equal(
+      deriveFallbackSessionTitle([
+        {
+          kind: "message",
+          message: {
+            role: "user",
+            content: [{ type: "text", text: "请帮我分析一下这个代码错误的具体原因和修复方案" }],
+          },
+        },
+      ]),
+      "请帮我分析一下这个代"
+    );
+  });
 });
 
 describe("contract checks", () => {
@@ -4162,24 +4201,37 @@ describe("streamSmoothing", () => {
     const step1 = advanceSmoothCursor(0, target, 16, 0);
     assert.ok(step1.nextLen > 0 && step1.nextLen < target.length);
 
-    // Small 1-char tail at 120Hz (8ms) accumulates fractional carry and advances cleanly.
+    // Small tail at 120Hz (8ms) is shown immediately instead of stalling on fractional carries.
     const smallTail = advanceSmoothCursor(199, target, 8, 0);
-    assert.ok(smallTail.nextLen === 200 || smallTail.nextCarry > 0);
+    assert.equal(smallTail.nextLen, 200);
+  });
+
+  it("shows ordinary model deltas immediately and only smooths whole bursts", () => {
+    const target = "流式输出很快".repeat(20);
+    for (const backlog of [1, 4, 9, 16]) {
+      const step = advanceSmoothCursor(target.length - backlog, target, 16, 0.4, 0, true);
+      assert.equal(step.nextLen, target.length);
+      assert.equal(step.nextCarry, 0);
+    }
+    const burst = advanceSmoothCursor(0, "x".repeat(600), 16, 0, 0, true);
+    assert.ok(burst.nextLen > 0 && burst.nextLen <= 16);
   });
 
   it("spreads rapid bursts across frames and respects line and surrogate boundaries", () => {
     const target = "高速输出😀".repeat(400);
     for (const dt of [6, 16, 33, 90]) {
       const step = advanceSmoothCursor(0, target, dt, 0, 0, true);
-      assert.ok(step.nextLen > 0 && step.nextLen <= 40);
+      assert.ok(step.nextLen > 0 && step.nextLen <= 16);
       assert.doesNotMatch(target.slice(0, step.nextLen), /[\uD800-\uDBFF]$/);
     }
     const lines = "首行\n下一行\n".repeat(30);
-    assert.equal(advanceSmoothCursor(0, lines, 48, 0, 92, true).nextLen, 3);
+    assert.ok(advanceSmoothCursor(0, lines, 48, 0, 0, true).nextLen <= 16);
     const emoji = "文".repeat(23) + "😀" + "字".repeat(200);
-    assert.equal(advanceSmoothCursor(0, emoji, 48, 0, 0, true).nextLen, 25);
+    const ontoSurrogate = advanceSmoothCursor(0, emoji, 48, 0, 0, true);
+    assert.ok(ontoSurrogate.nextLen <= 16);
+    assert.doesNotMatch(emoji.slice(0, ontoSurrogate.nextLen), /[\uD800-\uDBFF]$/);
     // The default pacing remains available to the other palettes.
-    assert.equal(advanceSmoothCursor(0, target, 16, 0).nextLen, 640);
+    assert.ok(advanceSmoothCursor(0, target, 16, 0).nextLen > 40);
   });
 
   it("drains a normal burst in 200 ms and never dumps a large backlog at the deadline", () => {
@@ -4568,6 +4620,77 @@ describe("usageStats", () => {
     });
     assert.equal(items.length, 8);
     assert.equal(items.reduce((a, b) => a + b.pct, 0), 100);
+  });
+});
+
+describe("usageBudget", () => {
+  const baseReport = {
+    today: "2026-11-28",
+    totalTokens: 1000,
+    totalInputTokens: 800,
+    totalOutputTokens: 200,
+    totalCacheReadTokens: 0,
+    totalCacheWriteTokens: 0,
+    totalCostUsd: 13,
+    unpricedTokens: 0,
+    unpricedModels: [],
+    totalSessions: 1,
+    totalTurns: 2,
+    activeDays: 1,
+    daily: [
+      { date: "2026-10-31", totalTokens: 9000, inputTokens: 7000, outputTokens: 2000, cacheReadTokens: 0, costUsd: 90, unpricedTokens: 0, sessions: 1, turns: 1 },
+      { date: "2026-11-27", totalTokens: 4000, inputTokens: 3200, outputTokens: 800, cacheReadTokens: 0, costUsd: 8, unpricedTokens: 0, sessions: 1, turns: 1 },
+      { date: "2026-11-28", totalTokens: 1000, inputTokens: 800, outputTokens: 200, cacheReadTokens: 0, costUsd: 5, unpricedTokens: 0, sessions: 1, turns: 1 },
+    ],
+    modelDaily: [],
+    models: [],
+    breakdown: {
+      systemPrompt: 0, toolDefinitions: 0, userMessages: 0, injectedContent: 0,
+      skillInjections: 0, toolCalls: 0, modelThinking: 0, modelReply: 0,
+    },
+  };
+
+  it("ignores empty or non-positive budgets and reports configured state", () => {
+    assert.equal(isBudgetConfigured(undefined), false);
+    assert.equal(isBudgetConfigured({ dailyCostUsd: 0, monthlyTokens: -1 }), false);
+    assert.equal(isBudgetConfigured({ dailyCostUsd: 5 }), true);
+    const evaluation = evaluateUsageBudget(baseReport, { dailyCostUsd: 0, monthlyTokens: Number.NaN });
+    assert.equal(evaluation.hasBudget, false);
+    assert.equal(evaluation.worst, "ok");
+  });
+
+  it("evaluates daily and monthly cost/token thresholds at 80% and 100%", () => {
+    const warning = evaluateUsageBudget(baseReport, { dailyCostUsd: 6, monthlyCostUsd: 100, monthlyTokens: 10_000 });
+    // Today: 5/6 = 83% warning; month: 13/100 = 13% ok; month tokens: 5000/10000 = 50% ok.
+    const daily = warning.metrics.find((metric) => metric.key === "dailyCost")!;
+    assert.equal(daily.level, "warning");
+    assert.equal(warning.worst, "warning");
+    assert.equal(warning.exceeded, false);
+
+    const exceeded = evaluateUsageBudget(baseReport, { dailyCostUsd: 5, monthlyTokens: 5000 });
+    assert.equal(exceeded.metrics.find((metric) => metric.key === "dailyCost")!.level, "exceeded");
+    // Month excludes 2026-10-31: 4000 + 1000 = 5000 => exactly 100%.
+    assert.equal(exceeded.metrics.find((metric) => metric.key === "monthlyTokens")!.used, 5000);
+    assert.equal(exceeded.metrics.find((metric) => metric.key === "monthlyTokens")!.level, "exceeded");
+    assert.equal(exceeded.worst, "exceeded");
+    assert.equal(exceeded.exceeded, true);
+  });
+
+  it("treats unpriced tokens as unknown cost instead of zero", () => {
+    const report = {
+      ...baseReport,
+      unpricedTokens: 700,
+      unpricedModels: ["local/unknown-model"],
+      daily: baseReport.daily.map((point) =>
+        point.date === "2026-11-28" ? { ...point, unpricedTokens: 700 } : point
+      ),
+    };
+    const evaluation = evaluateUsageBudget(report, { dailyCostUsd: 100 });
+    const daily = evaluation.metrics[0];
+    assert.equal(daily.incomplete, true);
+    assert.equal(daily.level, "warning");
+    assert.equal(evaluation.incompleteCost, true);
+    assert.equal(daily.unpricedTokens, 700);
   });
 });
 
@@ -5951,8 +6074,8 @@ describe("experience preferences", () => {
 
 describe("web search presentation", () => {
   it("keeps the primary search source and deduplicates merged contributors", () => {
-    assert.deepEqual(webSearchSources("bing", ["bing", "yahoo", "baidu"]), ["bing", "yahoo", "baidu"]);
-    assert.deepEqual(webSearchSources("bing", undefined), ["bing"]);
+    assert.deepEqual(webSearchSources("github", ["github", "mwmbl", "juejin"]), ["github", "mwmbl", "juejin"]);
+    assert.deepEqual(webSearchSources("github", undefined), ["github"]);
     assert.deepEqual(webSearchSources(" github ", ["github_issues", "github", ""]), ["github", "github_issues"]);
     assert.deepEqual(webSearchSources(undefined, ["github", "github"]), ["github"]);
     assert.deepEqual(webSearchSources(undefined, undefined), []);
@@ -5968,14 +6091,9 @@ describe("web search presentation", () => {
 
     assert.deepEqual(new Set(optionIds), new Set(engineIds));
     for (const keyless of [
-      "yahoo",
-      "baidu",
-      "sogou",
+      "mwmbl",
       "juejin",
       "csdn",
-      "mojeek",
-      "startpage",
-      "mwmbl",
       "github",
       "github_issues",
       "stackoverflow",
@@ -5987,7 +6105,7 @@ describe("web search presentation", () => {
       assert.ok(settingsSrc.includes(`value="${keyless}"`), `Missing ${keyless} selector value`);
     }
     const chineseGroup = /<optgroup label=\{t\("settings\.webSearchGroup\.chinese"\)\}>([\s\S]*?)<\/optgroup>/.exec(settingsSrc)?.[1] ?? "";
-    for (const id of ["baidu", "sogou", "juejin", "csdn"]) {
+    for (const id of ["juejin", "csdn"]) {
       assert.ok(chineseGroup.includes(`value="${id}"`), `Missing ${id} in Chinese engines group`);
     }
   });

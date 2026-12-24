@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useI18n } from "@/lib/i18n";
 import { api } from "@/lib/tauri";
-import type { McpResourcePage, McpResourceRead } from "@/types/ipc";
+import type { McpNotification, McpResourcePage, McpResourceRead } from "@/types/ipc";
 
 type View = { templates: boolean; page: McpResourcePage; trail: (string | undefined)[] };
 
@@ -14,6 +14,9 @@ export function McpResourcesPanel({ serverId, disabled }: { serverId: string; di
   const [preview, setPreview] = useState<McpResourceRead | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+  const [subscribed, setSubscribed] = useState<string[]>([]);
+  const [updated, setUpdated] = useState<Set<string>>(new Set());
   const reqSeqRef = useRef(0);
   const mountedRef = useRef(true);
 
@@ -24,8 +27,39 @@ export function McpResourcesPanel({ serverId, disabled }: { serverId: string; di
     };
   }, []);
 
+  useEffect(() => {
+    api.mcpSubscribedResources(serverId).then((list) => {
+      if (mountedRef.current) setSubscribed(list);
+    }).catch(() => {});
+  }, [serverId]);
+
+  // Only poll while the panel is expanded; notifications are drained from a shared queue, so
+  // a closed panel would swallow updates meant for an open one.
+  useEffect(() => {
+    if (!open || disabled) return;
+    let cancelled = false;
+    const timer = window.setInterval(() => {
+      api.mcpDrainNotifications(serverId).then((items: McpNotification[]) => {
+        if (cancelled || !mountedRef.current) return;
+        const hits = items.filter((item) => item.kind === "resourceUpdated" && item.server === serverId && item.uri);
+        if (!hits.length) return;
+        setUpdated((prev) => {
+          const next = new Set(prev);
+          for (const hit of hits) if (hit.uri) next.add(hit.uri);
+          return next;
+        });
+      }).catch(() => {});
+    }, 2000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [open, disabled, serverId]);
+
   const busy = disabled || pending;
-  const canRead = !busy && Boolean(uri.trim()) && !/[{}]/.test(uri);
+  const trimmedUri = uri.trim();
+  const canRead = !busy && Boolean(trimmedUri) && !/[{}]/.test(trimmedUri);
+  const subscribedTarget = canRead && subscribed.includes(trimmedUri);
 
   async function list(templates: boolean, trail: View["trail"] = [undefined]) {
     const seq = ++reqSeqRef.current;
@@ -58,6 +92,12 @@ export function McpResourcesPanel({ serverId, disabled }: { serverId: string; di
       const nextPreview = await api.mcpReadResource(serverId, selectedUri);
       if (mountedRef.current && seq === reqSeqRef.current) {
         setPreview(nextPreview);
+        setUpdated((prev) => {
+          if (!prev.has(selectedUri)) return prev;
+          const next = new Set(prev);
+          next.delete(selectedUri);
+          return next;
+        });
       }
     } catch (err) {
       if (mountedRef.current && seq === reqSeqRef.current) {
@@ -70,8 +110,34 @@ export function McpResourcesPanel({ serverId, disabled }: { serverId: string; di
     }
   }
 
+  async function toggleSubscription(target: string, subscribe: boolean) {
+    setPending(true);
+    setError(null);
+    try {
+      if (subscribe) await api.mcpSubscribeResource(serverId, target);
+      else await api.mcpUnsubscribeResource(serverId, target);
+      if (!mountedRef.current) return;
+      setSubscribed((prev) => subscribe ? [...new Set([...prev, target])] : prev.filter((item) => item !== target));
+      if (!subscribe) {
+        setUpdated((prev) => {
+          if (!prev.has(target)) return prev;
+          const next = new Set(prev);
+          next.delete(target);
+          return next;
+        });
+      }
+    } catch (err) {
+      if (mountedRef.current) setError(`${t("mcp.resources.subscriptionError")}: ${String(err)}`);
+    } finally {
+      if (mountedRef.current) setPending(false);
+    }
+  }
+
   return (
-    <details className="mt-2 border-t border-bd-subtle pt-2">
+    <details
+      className="mt-2 border-t border-bd-subtle pt-2"
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
       <summary className="cursor-pointer rounded text-[12px] text-tx-secondary focus-visible:ring-2 focus-visible:ring-accent">
         {t("mcp.resources.title")}
       </summary>
@@ -119,13 +185,23 @@ export function McpResourcesPanel({ serverId, disabled }: { serverId: string; di
         )}
         <form className="flex flex-wrap items-end gap-2" onSubmit={(event) => {
           event.preventDefault();
-          if (canRead) void read(uri.trim());
+          if (canRead) void read(trimmedUri);
         }}>
           <label className="min-w-0 flex-1 basis-44 text-[12px] text-tx-secondary">
             <span className="mb-1 block">{t("mcp.resources.uri")}</span>
             <input value={uri} onChange={(event) => setUri(event.currentTarget.value)} maxLength={2048} spellCheck={false} className="w-full rounded-lg border border-bd-subtle bg-canvas px-2.5 py-1.5 font-mono text-xs focus:border-bd-focus focus:outline-none" />
           </label>
           <button type="submit" disabled={!canRead} className={buttonClass}>{t("mcp.resources.read")}</button>
+          {canRead && (
+            <button
+              type="button"
+              disabled={busy}
+              className={buttonClass}
+              onClick={() => void toggleSubscription(trimmedUri, !subscribedTarget)}
+            >
+              {t(subscribedTarget ? "mcp.resources.unsubscribe" : "mcp.resources.subscribe")}
+            </button>
+          )}
         </form>
         {pending && <p role="status" className="text-[12px] text-tx-muted">{t("mcp.resources.loading")}</p>}
         {error && <p role="alert" className="break-words text-[12px] text-danger">{error}</p>}
@@ -139,6 +215,33 @@ export function McpResourcesPanel({ serverId, disabled }: { serverId: string; di
               </div>
             ))}
           </section>
+        )}
+        {subscribed.length > 0 && (
+          <section aria-label={t("mcp.resources.subscriptions")} className="space-y-2 rounded-lg border border-bd-subtle p-2.5">
+            <div className="text-[12px] font-medium text-tx-primary">{t("mcp.resources.subscriptions")}</div>
+            <p className="text-[11px] text-tx-muted">{t("mcp.resources.subscriptionsHelp")}</p>
+            <ul className="space-y-1.5">
+              {subscribed.map((item) => (
+                <li key={item} className="flex flex-wrap items-center gap-2">
+                  <span className="min-w-0 flex-1 basis-40 break-all font-mono text-[11px] text-tx-primary">{item}</span>
+                  {updated.has(item) && (
+                    <span role="status" className="text-[11px] text-accent-ink">
+                      {t("mcp.resources.updated", { uri: item })}
+                    </span>
+                  )}
+                  <button type="button" disabled={busy} className={buttonClass} onClick={() => { setUri(item); void read(item); }}>
+                    {t("mcp.resources.preview")}
+                  </button>
+                  <button type="button" disabled={busy} className={buttonClass} onClick={() => void toggleSubscription(item, false)}>
+                    {t("mcp.resources.unsubscribe")}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+        {!subscribed.length && open && (
+          <p className="text-[12px] text-tx-muted">{t("mcp.resources.subscriptionsEmpty")}</p>
         )}
       </div>
     </details>

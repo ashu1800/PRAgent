@@ -12,6 +12,7 @@ import type {
   ComputerUseProbeRoute,
   ConfigBundle,
   DisplayEntry,
+  DiffHunk,
   DoctorReport,
   ExternalAgentSkillsGroup,
   FilePreviewPayload,
@@ -27,6 +28,9 @@ import type {
   ImportSkillsParams,
   ImportSkillsResult,
   JobWakeAck,
+  McpNotification,
+  McpPromptGet,
+  McpPromptPage,
   McpResourcePage,
   McpResourceRead,
   McpServerConfig,
@@ -46,6 +50,7 @@ import type {
   ResourcesBundle,
   RunReport,
   SaveSkillParams,
+  SearchEngineHealth,
   SessionLoadedState,
   SessionImportResult,
   SessionImportScan,
@@ -75,6 +80,7 @@ import type {
   TimelineControlDelivery,
   TimelinePriority,
   TimelineView,
+  TrayRunStatus,
   TrayUiState,
   UiPreferences,
   UpdateCheckResult,
@@ -545,6 +551,14 @@ export const api = {
     return invoke("config_test_web_search", opts);
   },
 
+  webSearchHealth(): Promise<SearchEngineHealth[]> {
+    return invoke("web_search_health");
+  },
+
+  resetWebSearchHealth(): Promise<void> {
+    return invoke("reset_web_search_health");
+  },
+
   /** Manually clears the smart-context cache; resolves to the number of cached results removed. Does not affect the current session's visible transcript. */
   smartContextClear(): Promise<number> {
     return invoke("smart_context_clear");
@@ -626,6 +640,30 @@ export const api = {
 
   mcpReadResource(id: string, uri: string): Promise<McpResourceRead> {
     return invoke("mcp_read_resource", { id, uri });
+  },
+
+  mcpListPrompts(id: string, cursor?: string): Promise<McpPromptPage> {
+    return invoke("mcp_list_prompts", { id, cursor });
+  },
+
+  mcpGetPrompt(id: string, name: string, args?: Record<string, string>): Promise<McpPromptGet> {
+    return invoke("mcp_get_prompt", { id, name, arguments: args ?? null });
+  },
+
+  mcpSubscribeResource(id: string, uri: string): Promise<void> {
+    return invoke("mcp_subscribe_resource", { id, uri });
+  },
+
+  mcpUnsubscribeResource(id: string, uri: string): Promise<void> {
+    return invoke("mcp_unsubscribe_resource", { id, uri });
+  },
+
+  mcpSubscribedResources(id: string): Promise<string[]> {
+    return invoke("mcp_subscribed_resources", { id });
+  },
+
+  mcpDrainNotifications(id?: string): Promise<McpNotification[]> {
+    return invoke("mcp_drain_notifications", id ? { id } : {});
   },
 
   mcpReadAppPreview(id: string, toolName: string, uri: string): Promise<string> {
@@ -765,6 +803,14 @@ export const api = {
 
   workspaceGitUnstage(cwd: string, path: string): Promise<void> {
     return invoke("workspace_git_unstage", { cwd, path });
+  },
+
+  workspaceGitStageHunk(cwd: string, path: string, hunk: DiffHunk): Promise<void> {
+    return invoke("workspace_git_stage_hunk", { cwd, path, hunk });
+  },
+
+  workspaceGitUnstageHunk(cwd: string, path: string, hunk: DiffHunk): Promise<void> {
+    return invoke("workspace_git_unstage_hunk", { cwd, path, hunk });
   },
 
   workspaceGitCommit(cwd: string, message: string, snapshot: string): Promise<GitCommitOutcome> {
@@ -920,6 +966,14 @@ export const api = {
 
   trayQuitApp(): Promise<void> {
     return invoke("tray_quit_app");
+  },
+
+  trayRunStatus(): Promise<TrayRunStatus> {
+    return invoke("tray_run_status");
+  },
+
+  trayOpenSession(sessionPath: string): Promise<void> {
+    return invoke("tray_open_session", { sessionPath });
   },
 
 };
