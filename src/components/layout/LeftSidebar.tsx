@@ -125,6 +125,9 @@ function WorkspaceStatusBadges({ sessions }: { sessions: SessionSummary[] }) {
       {wsStatus.errorCount > 0 && (
         <span
           data-ws-badge="error"
+          role="img"
+          aria-label={t("sidebar.sessionErrorHint")}
+          title={t("sidebar.sessionErrorHint")}
           className="h-2 w-2 rounded-full bg-danger shrink-0"
         />
       )}
