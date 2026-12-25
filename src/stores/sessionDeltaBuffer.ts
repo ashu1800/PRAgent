@@ -1,8 +1,8 @@
 import { extractPartialToolArgs } from "../lib/agentHelpers.ts";
 import type { AssistantContentPart } from "../types/ipc.ts";
-import type { StreamingAssistantState } from "./sessionRunState.ts";
+import type { StreamingAssistantState } from "./sessionStreamingState.ts";
 
-export type { StreamingAssistantState } from "./sessionRunState.ts";
+export type { StreamingAssistantState } from "./sessionStreamingState.ts";
 
 interface LiveToolState {
   arguments: Record<string, unknown>;

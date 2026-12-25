@@ -138,6 +138,11 @@ import {
   projectRunState,
 } from "../src/stores/sessionRunState.ts";
 import {
+  applyApprovalEvent,
+  createEmptyApprovalState,
+} from "../src/stores/sessionApprovalState.ts";
+import { createEmptyStreamingState } from "../src/stores/sessionStreamingState.ts";
+import {
   createToolResultEntry,
   finishToolExecution,
   readyToolCall,
@@ -949,6 +954,23 @@ describe("session run state", () => {
     });
     assert.notEqual(first.trace, second.trace);
     assert.notEqual(first.liveTools, second.liveTools);
+  });
+
+  it("keeps approval and streaming state isolated as separate boundaries", () => {
+    const approval = applyApprovalEvent(createEmptyApprovalState(), {
+      type: "toolApprovalRequested",
+      approvalId: "approval-1",
+      toolCallId: "call-1",
+      toolName: "write",
+      arguments: { path: "file.ts" },
+    }, "s1", "run-1");
+    const streaming = createEmptyStreamingState();
+
+    assert.equal(approval.pendingToolApproval?.approvalId, "approval-1");
+    assert.equal(streaming.streaming, null);
+    assert.deepEqual(streaming.liveTools, {});
+    assert.notEqual(approval, createEmptyApprovalState());
+    assert.notEqual(streaming.liveTools, createEmptyStreamingState().liveTools);
   });
 
   it("keeps Computer Use status scoped to one live run and ordered across tasks", () => {

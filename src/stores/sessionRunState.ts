@@ -1,66 +1,37 @@
 import type { TraceRow } from "../lib/runTrace.ts";
 import type {
-  AgentStreamEvent,
-  AssistantContentPart,
   CompactionProgressInfo,
   ComputerUseStatusEvent,
   DisplayEntry,
   QueuedInput,
-  ToolResultContentPart,
-  ToolResultDetails,
 } from "../types/ipc.ts";
+import {
+  createEmptyApprovalState,
+  type ApprovalState,
+} from "./sessionApprovalState.ts";
+import {
+  createEmptyStreamingState,
+  type StreamingState,
+} from "./sessionStreamingState.ts";
 
-export interface LiveToolExec {
-  toolCallId: string;
-  toolName: string;
-  arguments: Record<string, unknown>;
-  status: "streamingArgs" | "running" | "done" | "error";
-  output: string;
-  startedAt?: number;
-  durationMs?: number;
-  details?: ToolResultDetails;
-  resultContent?: ToolResultContentPart[];
-}
+export type {
+  ApprovalState,
+  PendingPlanReview,
+  PendingToolApproval,
+  PendingUserQuestion,
+} from "./sessionApprovalState.ts";
+export type {
+  LiveInlineBash,
+  LiveToolExec,
+  StreamingAssistantState,
+  StreamingState,
+} from "./sessionStreamingState.ts";
 
-export interface LiveInlineBash {
-  command: string;
-  excludeFromContext: boolean;
-  output: string;
-  startedAt?: number;
-}
-
-export interface PendingPlanReview {
-  reviewId: string;
-  title?: string;
-  plan: string;
-}
-
-export type PendingToolApproval = Omit<
-  Extract<AgentStreamEvent, { type: "toolApprovalRequested" }>,
-  "type"
->;
-
-export type PendingUserQuestion = Omit<
-  Extract<AgentStreamEvent, { type: "userQuestionRequested" }>,
-  "type"
-> & { sessionId: string };
-
-export interface StreamingAssistantState {
-  entryId: string;
-  parts: AssistantContentPart[];
-  startedAt: number;
-  firstTokenAt?: number;
-  thinkingStartedAt: Record<number, number>;
-  thinkingDurationMs: Record<number, number>;
-  toolArgsBuffers: Record<number, string>;
-}
-
-export interface SessionRunState {
+export interface SessionRunState extends ApprovalState, StreamingState {
   trace: TraceRow[];
   runId: string | null;
   isRunning: boolean;
   runStartedAt: number | null;
-  waitingForModel: boolean;
   lastRunStatus: "completed" | "aborted" | "error" | null;
   isCompacting: boolean;
   compactionStartedAt: number | null;
@@ -69,23 +40,18 @@ export interface SessionRunState {
   lastError: string | null;
   steeringQueue: QueuedInput[];
   followUpQueue: QueuedInput[];
-  streaming: StreamingAssistantState | null;
-  liveTools: Record<string, LiveToolExec>;
-  liveInlineBash: LiveInlineBash | null;
-  pendingPlanReview: PendingPlanReview | null;
-  pendingToolApproval: PendingToolApproval | null;
-  pendingUserQuestion: PendingUserQuestion | null;
   computerUse: ComputerUseStatusEvent | null;
   pendingEntries: DisplayEntry[];
 }
 
 export function createEmptyRunState(): SessionRunState {
+  const approval = createEmptyApprovalState();
+  const streaming = createEmptyStreamingState();
   return {
     trace: [],
     runId: null,
     isRunning: false,
     runStartedAt: null,
-    waitingForModel: false,
     lastRunStatus: null,
     isCompacting: false,
     compactionStartedAt: null,
@@ -94,18 +60,14 @@ export function createEmptyRunState(): SessionRunState {
     lastError: null,
     steeringQueue: [],
     followUpQueue: [],
-    streaming: null,
-    liveTools: {},
-    liveInlineBash: null,
-    pendingPlanReview: null,
-    pendingToolApproval: null,
-    pendingUserQuestion: null,
+    ...streaming,
+    ...approval,
     computerUse: null,
     pendingEntries: [],
   };
 }
 
-export type SessionLiveState = Pick<SessionRunState, "streaming" | "liveTools" | "liveInlineBash" | "waitingForModel">;
+export type SessionLiveState = StreamingState;
 export type SessionRunStatus = Omit<SessionRunState, keyof SessionLiveState>;
 
 export function projectRunState(sessionId: string | null | undefined, state?: SessionRunStatus) {

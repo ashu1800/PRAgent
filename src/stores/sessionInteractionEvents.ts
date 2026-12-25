@@ -1,4 +1,5 @@
 import type { AgentStreamEvent } from "../types/ipc.ts";
+import { applyApprovalEvent } from "./sessionApprovalState.ts";
 import type { SessionRunState } from "./sessionRunState.ts";
 
 type SessionInteractionEvent = Extract<
@@ -32,46 +33,13 @@ export function applySessionInteractionEvent(
       return updatePlanMode(state, event.planMode);
 
     case "planReviewRequested":
-      return {
-        ...state,
-        pendingPlanReview: {
-          reviewId: event.reviewId,
-          title: event.title,
-          plan: event.plan,
-        },
-      };
-
     case "planReviewResolved":
-      return state.pendingPlanReview?.reviewId === event.reviewId
-        ? { ...state, pendingPlanReview: null }
-        : state;
-
-    case "toolApprovalRequested": {
-      const { type: _, ...pendingToolApproval } = event;
-      return { ...state, pendingToolApproval };
-    }
-
+    case "toolApprovalRequested":
     case "toolApprovalResolved":
-      return state.pendingToolApproval?.approvalId === event.approvalId
-        ? { ...state, pendingToolApproval: null }
-        : state;
-
     case "userQuestionRequested":
-      if (event.runId !== state.runId) return state;
-      return {
-        ...state,
-        pendingUserQuestion: {
-          sessionId,
-          requestId: event.requestId,
-          runId: event.runId,
-          question: event.question,
-        },
-      };
-
-    case "userQuestionResolved":
-      if (event.runId !== state.runId) return state;
-      return state.pendingUserQuestion?.requestId === event.requestId
-        ? { ...state, pendingUserQuestion: null }
-        : state;
+    case "userQuestionResolved": {
+      const approval = applyApprovalEvent(state, event, sessionId, state.runId);
+      return approval === state ? state : { ...state, ...approval };
+    }
   }
 }
