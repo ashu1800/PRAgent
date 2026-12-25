@@ -88,6 +88,7 @@ import {
 import { createSessionPlanActions } from "@/stores/sessionPlanActions";
 import { createSessionGoalActions } from "@/stores/sessionGoalActions";
 import { createSessionReviewActions, type SessionReviewActions } from "@/stores/sessionReviewActions";
+import { finishCompaction as finishCompactionState } from "@/stores/sessionCompactionState";
 import { useSubagentStore } from "@/stores/useSubagentStore";
 import { useTimelineUiStore } from "@/stores/useTimelineUiStore";
 import {
@@ -523,9 +524,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   runStartedAt: null,
   lastRunStatus: null,
   runningSessionId: null,
-  isCompacting: false,
-  compactionStartedAt: null,
-  compactionProgress: null,
+               ...finishCompactionState(),
   retryInfo: null,
   lastError: null,
   steeringQueue: [],
@@ -1092,9 +1091,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
             (rs) => ({
               ...rs,
               isRunning: false,
-              isCompacting: false,
-              compactionStartedAt: null,
-              compactionProgress: null,
+             ...finishCompactionState(),
               runStartedAt: null,
               waitingForModel: false,
               lastRunStatus: "error",
@@ -1243,9 +1240,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
           (rs) => ({
             ...rs,
             isRunning: false,
-            isCompacting: false,
-            compactionStartedAt: null,
-            compactionProgress: null,
+         ...finishCompactionState(),
             runStartedAt: null,
             waitingForModel: false,
             lastRunStatus: "error",

@@ -143,6 +143,12 @@ import {
 } from "../src/stores/sessionApprovalState.ts";
 import { createEmptyStreamingState } from "../src/stores/sessionStreamingState.ts";
 import {
+  createEmptyCompactionState,
+  finishCompaction,
+  startCompaction,
+  updateCompactionProgress,
+} from "../src/stores/sessionCompactionState.ts";
+import {
   createToolResultEntry,
   finishToolExecution,
   readyToolCall,
@@ -971,6 +977,24 @@ describe("session run state", () => {
     assert.deepEqual(streaming.liveTools, {});
     assert.notEqual(approval, createEmptyApprovalState());
     assert.notEqual(streaming.liveTools, createEmptyStreamingState().liveTools);
+  });
+
+  it("keeps compaction timing stable while progress updates", () => {
+    const started = startCompaction(createEmptyCompactionState(), "manual", 10);
+    const progress = updateCompactionProgress(started, {
+      phase: "summarizing",
+      reason: "manual",
+      round: 1,
+      completedChunks: 1,
+      totalChunks: 2,
+      receivedChars: 12,
+      requestCount: 1,
+      splitCount: 0,
+    }, 20);
+    assert.equal(started.compactionStartedAt, 10);
+    assert.equal(progress.compactionStartedAt, 10);
+    assert.equal(progress.compactionProgress?.receivedChars, 12);
+    assert.deepEqual(finishCompaction(), createEmptyCompactionState());
   });
 
   it("keeps Computer Use status scoped to one live run and ordered across tasks", () => {

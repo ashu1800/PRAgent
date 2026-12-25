@@ -1,6 +1,11 @@
 import type { CompactionProgressInfo, QueuedInput } from "../types/ipc.ts";
 import { createEmptyRunState } from "./sessionRunState.ts";
 import type { SessionRunState } from "./sessionRunState.ts";
+import {
+  finishCompaction,
+  startCompaction,
+  updateCompactionProgress as updateCompactionState,
+} from "./sessionCompactionState.ts";
 
 export function startSessionRun(state: SessionRunState, runId: string, now: number): SessionRunState {
   return {
@@ -109,32 +114,9 @@ export function setSessionCompacting(
   isCompacting: boolean,
   reason: "auto" | "manual" = "auto",
 ): SessionRunState {
-  if (!isCompacting) {
-    return {
-      ...state,
-      isCompacting: false,
-      compactionStartedAt: null,
-      compactionProgress: null,
-    };
-  }
-  const alreadyCompacting = state.isCompacting && state.compactionStartedAt !== null;
   return {
     ...state,
-    isCompacting: true,
-    compactionStartedAt: alreadyCompacting ? state.compactionStartedAt : Date.now(),
-    compactionProgress:
-      alreadyCompacting && state.compactionProgress
-        ? state.compactionProgress
-        : {
-            phase: "preparing",
-            reason,
-            round: 1,
-            completedChunks: 0,
-            totalChunks: 0,
-            receivedChars: 0,
-            requestCount: 0,
-            splitCount: 0,
-          },
+    ...(isCompacting ? startCompaction(state, reason) : finishCompaction()),
   };
 }
 
@@ -144,8 +126,6 @@ export function updateCompactionProgress(
 ): SessionRunState {
   return {
     ...state,
-    isCompacting: true,
-    compactionStartedAt: state.compactionStartedAt ?? Date.now(),
-    compactionProgress: progress,
+    ...updateCompactionState(state, progress),
   };
 }

@@ -1,6 +1,5 @@
 import type { TraceRow } from "../lib/runTrace.ts";
 import type {
-  CompactionProgressInfo,
   ComputerUseStatusEvent,
   DisplayEntry,
   QueuedInput,
@@ -13,6 +12,10 @@ import {
   createEmptyStreamingState,
   type StreamingState,
 } from "./sessionStreamingState.ts";
+import {
+  createEmptyCompactionState,
+  type CompactionState,
+} from "./sessionCompactionState.ts";
 
 export type {
   ApprovalState,
@@ -26,16 +29,14 @@ export type {
   StreamingAssistantState,
   StreamingState,
 } from "./sessionStreamingState.ts";
+export type { CompactionState } from "./sessionCompactionState.ts";
 
-export interface SessionRunState extends ApprovalState, StreamingState {
+export interface SessionRunState extends ApprovalState, StreamingState, CompactionState {
   trace: TraceRow[];
   runId: string | null;
   isRunning: boolean;
   runStartedAt: number | null;
   lastRunStatus: "completed" | "aborted" | "error" | null;
-  isCompacting: boolean;
-  compactionStartedAt: number | null;
-  compactionProgress: CompactionProgressInfo | null;
   retryInfo: { attempt: number; maxAttempts: number; seconds: number } | null;
   lastError: string | null;
   steeringQueue: QueuedInput[];
@@ -47,21 +48,20 @@ export interface SessionRunState extends ApprovalState, StreamingState {
 export function createEmptyRunState(): SessionRunState {
   const approval = createEmptyApprovalState();
   const streaming = createEmptyStreamingState();
+  const compaction = createEmptyCompactionState();
   return {
     trace: [],
     runId: null,
     isRunning: false,
     runStartedAt: null,
     lastRunStatus: null,
-    isCompacting: false,
-    compactionStartedAt: null,
-    compactionProgress: null,
     retryInfo: null,
     lastError: null,
     steeringQueue: [],
     followUpQueue: [],
     ...streaming,
     ...approval,
+    ...compaction,
     computerUse: null,
     pendingEntries: [],
   };
