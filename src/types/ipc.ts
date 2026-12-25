@@ -1,4 +1,5 @@
 export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+export type PermissionMode = "full" | "confirm" | "readOnly";
 
 export type ApiProtocol =
   | "anthropic-messages"
@@ -1443,6 +1444,7 @@ export interface SessionLoadedState {
   activeProvider: string;
   activeModelId: string;
   thinkingLevel: ThinkingLevel;
+  permissionMode: PermissionMode;
   planMode: boolean;
   goalState?: GoalState | null;
   todoList?: TodoItem[];

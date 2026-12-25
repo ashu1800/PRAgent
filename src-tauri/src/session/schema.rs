@@ -290,6 +290,10 @@ pub enum SessionPayload {
         #[serde(rename = "planMode")]
         plan_mode: bool,
     },
+    PermissionModeChange {
+        #[serde(rename = "permissionMode")]
+        permission_mode: PermissionMode,
+    },
     GoalUpdate {
         goal: Option<GoalState>,
     },
@@ -398,6 +402,25 @@ pub enum SessionPayload {
     /// Preserves unknown custom/extension JSONL entries without breaking the parentId chain
     #[serde(other)]
     Unknown,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PermissionMode {
+    #[default]
+    Full,
+    Confirm,
+    ReadOnly,
+}
+
+impl PermissionMode {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Confirm => "confirm",
+            Self::ReadOnly => "readOnly",
+        }
+    }
 }
 
 impl SessionPayload {

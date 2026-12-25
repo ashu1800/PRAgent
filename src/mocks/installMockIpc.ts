@@ -2841,6 +2841,7 @@ export function installMockIpc() {
           ];
           const otherSession: SessionLoadedState = {
             ...base,
+            permissionMode: "full",
             sessionId: summary.sessionId,
             sessionPath: summary.sessionPath,
             cwd: summary.cwd,
@@ -3043,6 +3044,7 @@ export function installMockIpc() {
             activeModelId: target.activeModelId,
             thinkingLevel: target.thinkingLevel,
             planMode: false,
+            permissionMode: target.permissionMode,
             goalState: null,
             todoList: [],
             timelineView: base.timelineView,
@@ -3409,6 +3411,16 @@ export function installMockIpc() {
           return "medium";
         case "agent_set_plan_mode":
           return Boolean(p.enabled);
+        case "agent_set_permission_mode": {
+          const mode = p.permissionMode;
+          if (mode !== "full" && mode !== "confirm" && mode !== "readOnly") {
+            throw new Error("Invalid permission mode");
+          }
+          const target = loadedSession(p.sessionId);
+          if (!target) throw new Error("Session is not loaded");
+          target.permissionMode = mode;
+          return mode;
+        }
         case "agent_stop_computer_observation": {
           const stop = {
             sessionId: String(p.sessionId),

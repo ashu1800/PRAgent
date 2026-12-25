@@ -42,6 +42,7 @@ import type {
   NavigationRequest,
   NavigationResult,
   PiSettings,
+  PermissionMode,
   ProjectMcpStatus,
   PullRequestLookup,
   QueuedInput,
@@ -207,6 +208,10 @@ export const api = {
 
   agentSetPlanMode(sessionId: string, enabled: boolean): Promise<boolean> {
     return invoke("agent_set_plan_mode", { sessionId, enabled });
+  },
+
+  agentSetPermissionMode(sessionId: string, permissionMode: PermissionMode): Promise<PermissionMode> {
+    return invoke("agent_set_permission_mode", { sessionId, permissionMode });
   },
 
   agentResolvePlanReview(

@@ -181,11 +181,11 @@ test("localizes the /computer entry, argument preview and status in English", as
   await expect(strip).toContainText("Full permissions · Runs continuously without per-step approval");
 });
 
-test("普通会话直接执行命令，输入框和 Agent 设置不再提供权限选项", async ({ page }) => {
+test("普通会话直接执行命令，权限选择器只影响当前会话", async ({ page }) => {
   await open(page);
   await expect(page.locator(".pragent-composer-shell").getByRole("button", {
-    name: /完全权限|审批确认|只读模式|执行权限/,
-  })).toHaveCount(0);
+    name: /Agent 权限: 完全权限/,
+  })).toHaveCount(1);
   // 模拟旧版客户端发来的设置补丁，已移除的字段不应写回或影响本次运行。
   await page.evaluate(async () => {
     const ipc = window.__TAURI_INTERNALS__ as unknown as { invoke(cmd: string, args: unknown): Promise<void> };

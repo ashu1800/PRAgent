@@ -233,6 +233,7 @@ export function buildSession(scenario: MockScenario): SessionLoadedState {
     activeProvider: MOCK_PROVIDER,
     activeModelId: MOCK_MODEL,
     thinkingLevel: "medium",
+    permissionMode: "full",
     planMode: false,
     goalState: null,
     ...(todoList ? { todoList } : {}),

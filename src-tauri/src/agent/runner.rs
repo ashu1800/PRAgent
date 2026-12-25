@@ -423,7 +423,7 @@ pub struct AgentRunOptions {
 }
 
 impl AgentRunOptions {
-    // 普通会话固定为完全权限。受限工作区和子任务可以显式限定本次运行。
+    // 运行开始时固定权限；显式限定优先于会话设置。
     fn permission_mode(&self) -> String {
         self.permission_mode_override
             .as_deref()
@@ -561,13 +561,26 @@ pub async fn start_agent_run_with_sink(
     run_id: String,
     initial_user_msg: impl Into<InitialUserMessage>,
     handle: ActiveRunHandle,
-    options: AgentRunOptions,
+    mut options: AgentRunOptions,
     sink: EventSink,
 ) {
     let recorder = Arc::new(RunRecorder::new(&run_id));
     let transport = sink;
     let sink = EventSink::Recorded(Box::new(transport.clone()), Arc::clone(&recorder));
     handle.set_sink(sink.clone());
+    let lease = async {
+        let mut mgr = session_arc.lock().await;
+        let lease = match handle.take_run_lease() {
+            Some(lease) => Some(lease),
+            None => mgr.try_acquire_run_lease()?,
+        };
+        mgr.refresh_from_disk()?;
+        options
+            .permission_mode_override
+            .get_or_insert_with(|| mgr.permission_mode().as_str().to_owned());
+        Ok::<_, AppError>(lease)
+    }
+    .await;
     sink.send(AgentStreamEvent::RunStarted {
         session_id: session_id.clone(),
         run_id: run_id.clone(),
@@ -582,16 +595,6 @@ pub async fn start_agent_run_with_sink(
             .await;
     }
 
-    let lease = async {
-        let mut mgr = session_arc.lock().await;
-        let lease = match handle.take_run_lease() {
-            Some(lease) => Some(lease),
-            None => mgr.try_acquire_run_lease()?,
-        };
-        mgr.refresh_from_disk()?;
-        Ok::<_, AppError>(lease)
-    }
-    .await;
     let (lease, startup_error) = match lease {
         Ok(lease) => (lease, None),
         Err(error) => (None, Some(error)),

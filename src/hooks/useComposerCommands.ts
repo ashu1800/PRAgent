@@ -34,6 +34,7 @@ interface UseComposerCommandsOptions {
   setAcTrigger: React.Dispatch<React.SetStateAction<"slash" | "at" | null>>;
   suppressSlashAcRef: React.MutableRefObject<boolean>;
   applyAutocomplete: (item: AutocompleteItem) => void;
+  submissionBlocked?: boolean;
   t: (key: I18nKey, vars?: Record<string, string | number>) => string;
 }
 
@@ -53,6 +54,7 @@ export function useComposerCommands({
   setAcTrigger,
   suppressSlashAcRef,
   applyAutocomplete,
+  submissionBlocked = false,
   t,
 }: UseComposerCommandsOptions) {
   const sessionId = useSessionStore((s) => s.current?.sessionId);
@@ -86,6 +88,10 @@ export function useComposerCommands({
   };
 
   const handleSubmit = async (modeOverride?: "steer" | "followUp") => {
+    if (submissionBlocked) {
+      flashNotice(t("composer.permissionSaving"), true);
+      return;
+    }
     const { cwd, refreshTree, refreshGitDiff } = useWorkspaceStore.getState();
     if (!cwd) {
       onPickWorkspace?.();

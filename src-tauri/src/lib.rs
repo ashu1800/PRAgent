@@ -170,6 +170,7 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             commands::agent_cmd::agent_set_model,
             commands::agent_cmd::agent_set_thinking,
             commands::agent_cmd::agent_set_plan_mode,
+            commands::agent_cmd::agent_set_permission_mode,
             commands::agent_cmd::agent_resolve_plan_review,
             commands::agent_cmd::agent_resolve_tool_approval,
             commands::agent_cmd::agent_resolve_user_question,

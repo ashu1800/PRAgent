@@ -17,7 +17,8 @@ use crate::llm::{AgentMessage, AssistantContentPart, ToolResultContentPart, User
 use crate::session::goal::GoalState;
 use crate::session::path::{new_session_file_path, new_session_file_path_in};
 use crate::session::schema::{
-    CompactionDetails, DisplayEntry, SessionHeader, SessionLine, SessionPayload, SessionTreeNode,
+    CompactionDetails, DisplayEntry, PermissionMode, SessionHeader, SessionLine, SessionPayload,
+    SessionTreeNode,
 };
 use crate::session::team::{TeamState, TeamView};
 use crate::session::timeline::{TimelineState, TimelineView};
@@ -56,6 +57,8 @@ pub struct SessionLoadedState {
     pub active_model_id: String,
     pub thinking_level: ThinkingLevel,
     pub plan_mode: bool,
+    #[serde(default)]
+    pub permission_mode: PermissionMode,
     pub goal_state: Option<GoalState>,
     #[serde(default)]
     pub todo_list: Vec<TodoItem>,
@@ -523,6 +526,10 @@ impl SessionManager {
         push_entry(SessionPayload::ThinkingLevelChange {
             thinking_level: default_thinking,
         });
+        let permission_mode = self.permission_mode();
+        if permission_mode != PermissionMode::Full {
+            push_entry(SessionPayload::PermissionModeChange { permission_mode });
+        }
 
         let mut buf = format!("{}\n", serde_json::to_string(&next_header)?);
         for entry in &next_entries {
@@ -961,6 +968,18 @@ impl SessionManager {
         if self.persist {
             self.observed_len = expected_len;
         }
+    }
+
+    /// 权限属于整个会话，切换分支不能恢复早期的、更宽松的权限。
+    pub(crate) fn permission_mode(&self) -> PermissionMode {
+        self.entries
+            .iter()
+            .rev()
+            .find_map(|entry| match entry.payload {
+                SessionPayload::PermissionModeChange { permission_mode } => Some(permission_mode),
+                _ => None,
+            })
+            .unwrap_or_default()
     }
 
     pub fn active_path_entries(&self) -> Vec<&SessionLine> {
@@ -1472,6 +1491,7 @@ impl SessionManager {
             active_model_id: built.active_model_id,
             thinking_level: built.thinking_level,
             plan_mode: built.plan_mode,
+            permission_mode: self.permission_mode(),
             goal_state: built.goal_state,
             todo_list: built.todo_list,
             timeline_view: built.timeline_state.view,
@@ -1548,6 +1568,10 @@ impl SessionManager {
                     SessionPayload::ThinkingLevelChange { thinking_level } => (
                         "thinking_change",
                         format!("Thinking: {}", thinking_level.as_str()),
+                    ),
+                    SessionPayload::PermissionModeChange { permission_mode } => (
+                        "permission_mode",
+                        format!("Agent permissions: {}", permission_mode.as_str()),
                     ),
                     SessionPayload::PlanModeChange { plan_mode } => (
                         "plan_mode",
@@ -1825,6 +1849,10 @@ impl SessionManager {
             observed_len: 0,
             input_queue: SessionInputQueue::default(),
         };
+        let permission_mode = self.permission_mode();
+        if forked.permission_mode() != permission_mode {
+            forked.append_payload(SessionPayload::PermissionModeChange { permission_mode })?;
+        }
         let project = Path::new(self.header.project_cwd());
         if let Some((paths, revision)) = worktree {
             self.header.ensure_workspace_available()?;
@@ -3403,6 +3431,28 @@ mod tests {
             !can_rollback_append(99, 100, 150),
             "the file shrank below this transaction's baseline"
         );
+    }
+
+    #[test]
+    fn permission_mode_defaults_full_and_survives_reload_and_fork() {
+        let dir = std::env::temp_dir().join(format!("pragent_permission_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut mgr = persistent_mgr(&dir);
+        assert_eq!(mgr.permission_mode(), PermissionMode::Full);
+        let anchor = mgr.active_path_entries().last().unwrap().id.clone();
+        mgr.append_payload(SessionPayload::PermissionModeChange {
+            permission_mode: PermissionMode::ReadOnly,
+        })
+        .unwrap();
+        assert_eq!(
+            SessionManager::open(&mgr.file_path)
+                .unwrap()
+                .permission_mode(),
+            PermissionMode::ReadOnly
+        );
+        let forked = mgr.fork_from(&anchor).unwrap();
+        assert_eq!(forked.permission_mode(), PermissionMode::ReadOnly);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -1,8 +1,9 @@
 import { openSharedImage } from "@/lib/viewTransition";
-import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
   Check,
+  ChevronDown,
   Compass,
   Eye,
   EyeOff,
@@ -10,6 +11,7 @@ import {
   Maximize2,
   Minimize2,
   Plus,
+  ShieldCheck,
   NotebookPen,
   Paperclip,
   Terminal,
@@ -44,7 +46,7 @@ import { ComposerInput } from "./ComposerInput";
 import { ComposerMetricsBar } from "./ComposerMetricsBar";
 import { ComposerWidthResizeHandles } from "./ComposerWidthResizeHandles";
 import { MarkdownRenderer } from "./MarkdownRenderer";
-import type { ThinkingLevel } from "@/types/ipc";
+import type { PermissionMode, ThinkingLevel } from "@/types/ipc";
 
 const THINKING_OPTIONS: ThinkingOption[] = [
   { value: "off", label: "Off" },
@@ -54,6 +56,16 @@ const THINKING_OPTIONS: ThinkingOption[] = [
   { value: "high", label: "High" },
   { value: "xhigh", label: "XHigh" },
   { value: "max", label: "Max" },
+];
+
+const PERMISSION_OPTIONS: ReadonlyArray<{
+  mode: PermissionMode;
+  labelKey: "composer.permissionFull" | "composer.permissionConfirm" | "composer.permissionReadOnly";
+  hintKey: "composer.permissionFullHint" | "composer.permissionConfirmHint" | "composer.permissionReadOnlyHint";
+}> = [
+  { mode: "full", labelKey: "composer.permissionFull", hintKey: "composer.permissionFullHint" },
+  { mode: "confirm", labelKey: "composer.permissionConfirm", hintKey: "composer.permissionConfirmHint" },
+  { mode: "readOnly", labelKey: "composer.permissionReadOnly", hintKey: "composer.permissionReadOnlyHint" },
 ];
 
 interface ComposerProps {
@@ -77,6 +89,8 @@ export const Composer: React.FC<ComposerProps> = ({
   const activeModelId = useSessionStore((s) => s.current?.activeModelId);
   const sessionId = useSessionStore((s) => s.current?.sessionId);
   const currentPlanMode = useSessionStore((s) => s.current?.planMode);
+  const permissionMode = useSessionStore((s) => s.current?.permissionMode ?? "full");
+  const setPermissionMode = useSessionStore((s) => s.setPermissionMode);
   const thinkingLevel = useSessionStore((s) => s.current?.thinkingLevel);
   const { model: activeModelObj, contextStats } = useSessionModelContext();
   const isRunning = useSessionStore((s) => s.isRunning);
@@ -137,6 +151,8 @@ export const Composer: React.FC<ComposerProps> = ({
     setDraftShelfOpen(false);
   }, [draftScope, sessionId]);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [permissionMenuOpen, setPermissionMenuOpen] = useState(false);
+  const [permissionSavingSessionId, setPermissionSavingSessionId] = useState<string | null>(null);
   const [editorExpanded, setEditorExpanded] = useState(false);
   const metricsOpenRef = useRef(false);
   const [hoverDismissTick, setHoverDismissTick] = useState(0);
@@ -147,6 +163,9 @@ export const Composer: React.FC<ComposerProps> = ({
   const composerShellRef = useRef<HTMLDivElement>(null);
   const commandMenuRef = useRef<HTMLDivElement>(null);
   const plusMenuRef = useRef<HTMLDivElement>(null);
+  const permissionMenuRef = useRef<HTMLDivElement>(null);
+  const permissionTriggerRef = useRef<HTMLButtonElement>(null);
+  const permissionItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const bottomBarRef = useRef<HTMLDivElement>(null);
   const leftControlsRef = useRef<HTMLDivElement>(null);
   const rightControlsRef = useRef<HTMLDivElement>(null);
@@ -171,6 +190,18 @@ export const Composer: React.FC<ComposerProps> = ({
     }, 3200);
   };
 
+  const closePermissionMenu = useCallback((restoreFocus = false) => {
+    setPermissionMenuOpen(false);
+    if (restoreFocus) {
+      requestAnimationFrame(() => permissionTriggerRef.current?.focus());
+    }
+  }, []);
+
+  useEffect(() => {
+    closePermissionMenu();
+    permissionItemRefs.current = [];
+  }, [sessionId, closePermissionMenu]);
+
   useEffect(() => {
     if (!plusMenuOpen) return;
     const onGlobalKeyDown = (event: KeyboardEvent) => {
@@ -187,6 +218,33 @@ export const Composer: React.FC<ComposerProps> = ({
     window.addEventListener("keydown", onGlobalKeyDown, true);
     return () => window.removeEventListener("keydown", onGlobalKeyDown, true);
   }, [plusMenuOpen]);
+
+  useEffect(() => {
+    if (!permissionMenuOpen) return;
+    const onGlobalKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229 || event.key !== "Escape") return;
+      if (document.querySelector('[aria-modal="true"]')) return;
+      event.preventDefault();
+      closePermissionMenu(true);
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      if (!permissionMenuRef.current?.contains(event.target as Node | null)) {
+        setPermissionMenuOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onGlobalKeyDown, true);
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => {
+      window.removeEventListener("keydown", onGlobalKeyDown, true);
+      document.removeEventListener("pointerdown", onPointerDown);
+    };
+  }, [permissionMenuOpen, closePermissionMenu]);
+
+  useEffect(() => {
+    if (!permissionMenuOpen) return;
+    const index = PERMISSION_OPTIONS.findIndex(({ mode }) => mode === permissionMode);
+    requestAnimationFrame(() => permissionItemRefs.current[index >= 0 ? index : 0]?.focus());
+  }, [permissionMenuOpen, permissionMode]);
 
   const {
     acItems,
@@ -263,6 +321,7 @@ export const Composer: React.FC<ComposerProps> = ({
     setAcTrigger,
     suppressSlashAcRef,
     applyAutocomplete,
+    submissionBlocked: permissionSavingSessionId === sessionId,
     t,
   });
 
@@ -392,7 +451,11 @@ export const Composer: React.FC<ComposerProps> = ({
           aria-expanded={plusMenuOpen}
           onClick={(e) => {
             e.stopPropagation();
-            setPlusMenuOpen((open) => !open);
+            if (!plusMenuOpen) {
+              closePermissionMenu();
+              setModelMenuOpen(false);
+            }
+            setPlusMenuOpen(!plusMenuOpen);
           }}
           className="pragent-composer-pill grid h-7 w-7 shrink-0 cursor-pointer place-items-center p-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent disabled:opacity-40"
           aria-label={t("composer.actionsMenu")}
@@ -676,7 +739,7 @@ export const Composer: React.FC<ComposerProps> = ({
   const acOptionId = (id: string) => `${acListId}-${id}`;
   const showEditorTools =
     !isWorkspaceTrigger && (editorExpanded || longOrMultiline || hasMarkdownSyntax);
-  const anyMenuOpen = draftShelfOpen || acOpen || plusMenuOpen || modelMenuOpen;
+  const anyMenuOpen = draftShelfOpen || acOpen || plusMenuOpen || modelMenuOpen || permissionMenuOpen;
 
   useEffect(() => {
     if (acOpen) {
@@ -917,9 +980,12 @@ export const Composer: React.FC<ComposerProps> = ({
                     thinkingLevel={displayedThinkingLevel}
                     thinkingOptions={visibleThinkingOptions}
                     suppressed={draftShelfOpen || acOpen || plusMenuOpen}
-                    onOpenChange={(open) => {
-                      setModelMenuOpen(open);
-                      if (open) setPlusMenuOpen(false);
+                     onOpenChange={(open) => {
+                       setModelMenuOpen(open);
+                       if (open) {
+                         setPlusMenuOpen(false);
+                         closePermissionMenu();
+                       }
                     }}
                     onSelectModel={async (model) => {
                       if (!hasSession && cwd) {
@@ -996,6 +1062,112 @@ export const Composer: React.FC<ComposerProps> = ({
             )}
 
             <div ref={rightControlsRef} className="pragent-composer-actions relative ml-auto flex max-w-full items-center gap-1.5 shrink-0">
+              {hasSession && (
+                <div ref={permissionMenuRef} className="relative">
+                  <button
+                    ref={permissionTriggerRef}
+                    type="button"
+                    onClick={() => {
+                      if (permissionMenuOpen) {
+                        closePermissionMenu(true);
+                        return;
+                      }
+                      setPlusMenuOpen(false);
+                      setModelMenuOpen(false);
+                      setPermissionMenuOpen(true);
+                    }}
+                    className="pragent-composer-pill inline-flex h-7 items-center gap-1.5 px-2 text-[11.5px] font-medium leading-4 cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+                    aria-label={`${t("composer.permission")}: ${permissionMode === "confirm"
+                      ? t("composer.permissionConfirm")
+                      : permissionMode === "readOnly"
+                        ? t("composer.permissionReadOnly")
+                        : t("composer.permissionFull")}`}
+                    aria-haspopup="menu"
+                    aria-expanded={permissionMenuOpen}
+                    aria-controls="composer-permission-menu"
+                    title={t("composer.permissionNextRun")}
+                  >
+                    <ShieldCheck className="h-3.5 w-3.5" strokeWidth={1.7} />
+                    <span>
+                      {permissionMode === "confirm"
+                        ? t("composer.permissionConfirm")
+                        : permissionMode === "readOnly"
+                          ? t("composer.permissionReadOnly")
+                          : t("composer.permissionFull")}
+                    </span>
+                    <ChevronDown className="h-3 w-3 opacity-70" />
+                  </button>
+                  {permissionMenuOpen && (
+                    <div
+                      id="composer-permission-menu"
+                      role="menu"
+                      aria-label={t("composer.permission")}
+                      onKeyDown={(event) => {
+                        const currentIndex = permissionItemRefs.current.findIndex((item) => item === document.activeElement);
+                        if (event.key === "Escape") {
+                          event.preventDefault();
+                          closePermissionMenu(true);
+                          return;
+                        }
+                        if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Home" && event.key !== "End") return;
+                        event.preventDefault();
+                        const nextIndex = event.key === "Home"
+                          ? 0
+                          : event.key === "End"
+                            ? PERMISSION_OPTIONS.length - 1
+                            : (currentIndex + (event.key === "ArrowDown" ? 1 : -1) + PERMISSION_OPTIONS.length) % PERMISSION_OPTIONS.length;
+                        permissionItemRefs.current[nextIndex]?.focus();
+                      }}
+                      className="dsw-composer-menu pragent-animate-popover absolute bottom-full right-0 z-50 mb-2 text-xs"
+                    >
+                      {PERMISSION_OPTIONS.map(({ mode, labelKey, hintKey }, index) => (
+                        <button
+                          key={mode}
+                          ref={(element) => {
+                            permissionItemRefs.current[index] = element;
+                          }}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={permissionMode === mode}
+                          disabled={permissionSavingSessionId === sessionId}
+                          onClick={async () => {
+                            if (!sessionId || permissionSavingSessionId === sessionId) return;
+                            const saveSessionId = sessionId;
+                            setPermissionSavingSessionId(saveSessionId);
+                            closePermissionMenu(true);
+                            try {
+                              await setPermissionMode(mode);
+                              if (useSessionStore.getState().current?.sessionId === saveSessionId) {
+                                flashNotice(t("composer.permissionNextRun"));
+                              }
+                            } catch (err) {
+                              if (useSessionStore.getState().current?.sessionId === saveSessionId) {
+                                flashNotice(String(err), true);
+                              }
+                            } finally {
+                              setPermissionSavingSessionId((current) => current === saveSessionId ? null : current);
+                            }
+                          }}
+                          className="dsw-composer-menu-item cursor-pointer disabled:opacity-40"
+                        >
+                          <span className="dsw-composer-menu-main">
+                            <span className="dsw-composer-menu-icon">
+                              <ShieldCheck className="h-3.5 w-3.5" strokeWidth={1.6} />
+                            </span>
+                            <span className="min-w-0">
+                              <span className="block truncate font-medium">{t(labelKey)}</span>
+                              <span className="mt-0.5 block max-w-[220px] whitespace-normal text-[11px] leading-4 text-tx-secondary">{t(hintKey)}</span>
+                            </span>
+                          </span>
+                          <span className="mt-0.5 grid size-4 shrink-0 place-items-center rounded-full border border-bd-divider text-[10px] text-accent">
+                            {permissionMode === mode ? <Check className="h-3 w-3" strokeWidth={2.2} /> : null}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
               {actionControls}
             </div>
           </div>

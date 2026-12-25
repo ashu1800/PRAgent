@@ -107,6 +107,7 @@ import type {
   DisplayEntry,
   GoalState,
   ImageAttachment,
+  PermissionMode,
   QueuedInput,
   SessionLoadedState,
   SessionSummary,
@@ -223,6 +224,7 @@ interface SessionStoreState {
   setModel: (provider: string, modelId: string) => Promise<void>;
   setThinkingLevel: (level: ThinkingLevel) => Promise<void>;
   setPlanMode: (enabled: boolean) => Promise<boolean>;
+  setPermissionMode: (mode: PermissionMode) => Promise<void>;
   togglePlanMode: () => Promise<boolean>;
   resolvePlanReview: (approved: boolean, feedback?: string) => Promise<void>;
   resolveToolApproval: SessionReviewActions["resolveToolApproval"];
@@ -439,6 +441,16 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         )
       ),
   }),
+  async setPermissionMode(mode) {
+    const current = get().current;
+    if (!current || current.permissionMode === mode) return;
+    const permissionMode = await api.agentSetPermissionMode(current.sessionId, mode);
+    set((state) =>
+      state.current?.sessionId === current.sessionId
+        ? { current: { ...state.current, permissionMode } }
+        : state
+    );
+  },
   ...createSessionGoalActions({
     api,
     getCurrent: () => get().current,

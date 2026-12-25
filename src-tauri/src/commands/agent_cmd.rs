@@ -23,7 +23,7 @@ use crate::config::settings::{
 use crate::error::{AppError, AppResult};
 use crate::llm::{AgentMessage, ImageAttachment, ToolResultContentPart, UserContentPart};
 use crate::session::goal::{human_goal_action, GoalState, DEFAULT_MAX_GOAL_ROUNDS};
-use crate::session::schema::{DisplayEntry, SessionPayload};
+use crate::session::schema::{DisplayEntry, PermissionMode, SessionPayload};
 use crate::tools::bash::BashTool;
 use crate::tools::read::{image_mime_for_path, normalize_image_for_llm};
 use crate::tools::{truncate_utf8_prefix, AgentTool, ToolContext};
@@ -524,6 +524,21 @@ pub async fn agent_set_plan_mode(
         }
     }
     Ok(enabled)
+}
+
+#[tauri::command]
+pub async fn agent_set_permission_mode(
+    state: State<'_, Arc<AppRuntimeState>>,
+    session_id: String,
+    permission_mode: PermissionMode,
+) -> AppResult<PermissionMode> {
+    let session = loaded_session(&state, &session_id)?;
+    let mut mgr = session.lock().await;
+    mgr.refresh_from_disk()?;
+    if mgr.permission_mode() != permission_mode {
+        mgr.append_payload(SessionPayload::PermissionModeChange { permission_mode })?;
+    }
+    Ok(permission_mode)
 }
 
 #[tauri::command]
