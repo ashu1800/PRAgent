@@ -156,7 +156,8 @@ const SidebarSessionStatus: React.FC<{ badge: SidebarSessionBadgeKind | null }> 
     return null;
   }
   if (badge === "error") {
-    return <span className="h-2 w-2 rounded-full bg-danger shrink-0" />;
+    const label = t("sidebar.sessionErrorHint");
+    return <span role="img" aria-label={label} title={label} className="h-2 w-2 rounded-full bg-danger shrink-0" />;
   }
   if (badge === "completed") {
     return (
@@ -227,6 +228,16 @@ const SessionRowRightBadge: React.FC<{
       <span
         data-session-badge="error"
         className="shrink-0 rounded-[4px] bg-danger-bg px-1.5 py-[1px] text-[11px] leading-[15px] font-medium text-danger"
+      >
+        {t("sidebar.sessionErrorHint")}
+      </span>
+    );
+  }
+  if (badge === "error") {
+    return (
+      <span
+        data-session-badge="error"
+        className="shrink-0 rounded-[4px] bg-danger-bg px-1.5 py-[1px] text-[11.5px] leading-[15px] font-medium text-danger"
       >
         {t("sidebar.sessionErrorHint")}
       </span>

@@ -309,13 +309,20 @@ for (const palettePreset of ["aurora", "dusk"]) {
     await page.goto("/?scenario=session&theme=dark", { waitUntil: "domcontentloaded" });
     await expect(page.locator("[data-markdown-pending]").first()).toBeAttached();
     const stream = await startFastStream(page);
-    const text = "首次加载时保持已显示的文字。".repeat(120);
+    const text = "首次加载时保持已显示的文字。".repeat(16);
     const answer = page.locator("[data-stream-answer] .prose-dsh");
     let prefix: string;
     try {
-      await stream.evaluate((emit, delta) => emit({ type: "textDelta", contentIndex: 0, delta }), text);
+      prefix = await stream.evaluate(async (emit, delta) => {
+        emit({ type: "textDelta", contentIndex: 0, delta });
+        for (let frame = 0; frame < 10; frame++) {
+          await new Promise<void>((done) => requestAnimationFrame(() => done()));
+          const visible = document.querySelector("[data-stream-answer] [data-markdown-pending]")?.textContent;
+          if (visible) return visible;
+        }
+        return "";
+      }, text);
       await expect(answer).toHaveAttribute("data-markdown-pending", "true");
-      prefix = (await answer.textContent())!;
       expect(prefix.length).toBeGreaterThan(0);
       expect(prefix.length).toBeLessThan(text.length);
     } finally {
@@ -330,6 +337,55 @@ for (const palettePreset of ["aurora", "dusk"]) {
     await expect(page.locator("[data-turn-id]").last().locator(".prose-dsh")).toHaveText(text + "最后一包😀");
   });
 }
+
+test("small and large prose packets are complete in their first updated frame", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+  await expect(page.locator("html")).toHaveAttribute("data-palette", "aurora");
+  const stream = await startFastStream(page);
+  const prefix = "已经显示的正文。";
+  await stream.evaluate((emit, delta) => emit({ type: "textDelta", contentIndex: 1, delta }), prefix);
+  await expect(page.locator('[data-stream-answer="1"] .prose-dsh p')).toHaveText(prefix);
+
+  let expected = prefix;
+  for (const suffix of ["立即显示".repeat(8), "整批正文".repeat(500)]) {
+    const visible = await stream.evaluate(async (emit, delta) => {
+      const readText = () => document.querySelector('[data-stream-answer="1"] .prose-dsh')?.textContent;
+      const before = readText();
+      emit({ type: "textDelta", contentIndex: 1, delta });
+      for (let frame = 0; frame < 10; frame++) {
+        await new Promise<void>((done) => requestAnimationFrame(() => done()));
+        const text = readText();
+        if (text !== before) return text;
+      }
+      return before;
+    }, suffix);
+    expected += suffix;
+    expect(visible).toBe(expected);
+  }
+});
+
+test("a tool part shows the complete preceding prose in the same frame", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+  const stream = await startFastStream(page);
+  const prefix = "工具调用前随模型输出的正文。";
+  await stream.evaluate((emit, delta) => emit({ type: "textDelta", contentIndex: 1, delta }), prefix);
+  await expect(page.locator('[data-stream-answer="1"] .prose-dsh p')).toHaveText(prefix);
+
+  const tail = "最后一段说明。".repeat(40);
+  const visible = await stream.evaluate(async (emit, delta) => {
+    emit({ type: "textDelta", contentIndex: 1, delta });
+    emit({ type: "toolCallStart", contentIndex: 2, toolCallId: "after-prose", toolName: "write" });
+    for (let frame = 0; frame < 10; frame++) {
+      await new Promise<void>((done) => requestAnimationFrame(() => done()));
+      if (document.querySelector("[data-stream-turn] .pragent-tool-row")) {
+        return document.querySelector('[data-stream-answer="1"] .prose-dsh')?.textContent;
+      }
+    }
+    throw new Error("The streaming tool row did not appear");
+  }, tail);
+  expect(visible).toBe(prefix + tail);
+  await expect(page.locator("[data-stream-turn] .pragent-tool-row")).toBeVisible();
+});
 
 test("long streaming Markdown preserves the first paragraph and flushes a throttled code fence", async ({ page }) => {
   await open(page, "scenario=session&theme=dark");

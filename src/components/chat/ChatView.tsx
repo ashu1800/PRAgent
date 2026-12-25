@@ -183,9 +183,9 @@ function mergedProcessSelector(entries: DisplayEntry[], includeThinking: boolean
 }
 
 // Isolated so a per-frame smoothed-text update re-renders only this leaf, not StreamingTurnSection.
-const StreamText = memo<{ text: string; idx: number }>(({ text, idx }) => (
+const StreamText = memo<{ text: string; idx: number; revealPending: boolean }>(({ text, idx, revealPending }) => (
   <div data-stream-answer={idx}>
-    <MarkdownRenderer key={`st-tx-${idx}`} content={text} streaming enableLocalFileMenu />
+    <MarkdownRenderer key={`st-tx-${idx}`} content={text} streaming revealPending={revealPending} enableLocalFileMenu />
   </div>
 ));
 StreamText.displayName = "StreamText";
@@ -310,7 +310,17 @@ const StreamingTurnSection: React.FC<{
         });
       } else if (part.type === "text" && typeof part.text === "string" && part.text.trim()) {
         flushTools(false);
-        out.push(<StreamText key={`st-tx-${idx}`} text={part.text} idx={idx} />);
+        // Once another process part follows, this text is complete. Stop its
+        // reveal cursor immediately so a tool boundary cannot leave a tail
+        // waiting for the quiet-period fallback.
+        out.push(
+          <StreamText
+            key={`st-tx-${idx}`}
+            text={part.text}
+            idx={idx}
+            revealPending={idx === parts.length - 1}
+          />
+        );
       }
     });
     flushTools(true);
@@ -1852,6 +1862,9 @@ const ChatStatusBanners: React.FC = memo(() => {
     s.current ? s.runStates[s.current.sessionId]?.runId : null
   );
   const lastError = useSessionStore((s) => s.lastError);
+  const runFailed = useSessionStore((s) =>
+    s.current ? s.runStates[s.current.sessionId]?.lastRunStatus === "error" : false
+  );
   const clearError = useSessionStore((s) => s.clearError);
   const retryablePromptId = useSessionStore((s) => {
     if (!s.lastError || s.isRunning || s.isCompacting || s.retryInfo || !s.current || s.current.worktreeUnavailable) return null;
@@ -1912,7 +1925,7 @@ const ChatStatusBanners: React.FC = memo(() => {
         </div>
       )}
 
-      {lastError && (
+      {(lastError || runFailed) && (
         <div
           tabIndex={-1}
           data-task-reminder={lastRunId ? taskReminderKey({ kind: "failure", id: lastRunId }) : undefined}
@@ -1921,7 +1934,7 @@ const ChatStatusBanners: React.FC = memo(() => {
         >
           <div role="alert" className="flex min-w-0 flex-[1_1_18rem] items-start gap-2">
             <AlertTriangle aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-            <span className="min-w-0 whitespace-pre-wrap wrap-anywhere">{lastError}</span>
+            <span className="min-w-0 whitespace-pre-wrap wrap-anywhere">{lastError || t("chat.runFailed")}</span>
           </div>
           <div className="ml-auto flex shrink-0 items-center gap-1">
             {retryablePromptId && (

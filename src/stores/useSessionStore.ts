@@ -1498,7 +1498,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       return;
     }
     set((s) => ({
-      ...updateSessionRun(s, cur.sessionId, (rs) => ({ ...rs, lastError: null })),
+      ...updateSessionRun(s, cur.sessionId, (rs) => ({ ...rs, lastError: null, lastRunStatus: null })),
       taskAttention: updateTaskAttention(s.taskAttention, cur.sessionId, cur.sessionPath, ["failure"], []),
     }));
   },
