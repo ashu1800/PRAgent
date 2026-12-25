@@ -3,26 +3,19 @@ import { api } from "@/lib/tauri";
 import type { FileLineRange } from "@/lib/filePresentation";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useImagePreviewStore } from "@/stores/useImagePreviewStore";
-import type { FilePreviewPayload, FileTreeNode, GitWorkspaceDiff } from "@/types/ipc";
+import type { GitWorkspaceDiff } from "@/types/ipc";
+import {
+  applyGitDiffError,
+  applyGitDiffSuccess,
+  applyWorkspaceDirChildren,
+  applyWorkspaceTree,
+  createEmptyWorkspaceState,
+  resetWorkspaceForCwd,
+  setWorkspaceTreeSplitPct,
+  type WorkspaceState,
+} from "@/stores/workspaceState";
 
-interface WorkspaceStoreState {
-  cwd: string;
-  projectCwd: string;
-  tree: FileTreeNode[];
-  expandedDirs: Record<string, boolean>;
-  dirChildrenCache: Record<string, FileTreeNode[]>;
-  fileFilter: string;
-  treeSplitPct: number | null;
-  selectedChangeFile: string | null;
-  selectedFile: FilePreviewPayload | null;
-  selectedFileRange?: FileLineRange;
-  loadingTree: boolean;
-  loadingPreview: boolean;
-  gitDiff: GitWorkspaceDiff | null;
-  /** Workspace path the current `gitDiff` snapshot belongs to (preserved across refetches). */
-  gitDiffCwd: string | null;
-  loadingGitDiff: boolean;
-  gitDiffError: string | null;
+export interface WorkspaceStoreState extends WorkspaceState {
 
   setCwd: (cwd: string, projectCwd?: string) => Promise<void>;
   refreshTree: () => Promise<void>;
@@ -43,22 +36,7 @@ let diffSeq = 0;
 const pendingDirs = new Map<string, Promise<void>>();
 
 export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
-  cwd: "",
-  projectCwd: "",
-  tree: [],
-  expandedDirs: {},
-  dirChildrenCache: {},
-  fileFilter: "",
-  // 首次展示按面板宽度自适应，用户调宽后再沿用指定比例。
-  treeSplitPct: null,
-  selectedChangeFile: null,
-  selectedFile: null,
-  loadingTree: false,
-  loadingPreview: false,
-  gitDiff: null,
-  gitDiffCwd: null,
-  loadingGitDiff: false,
-  gitDiffError: null,
+  ...createEmptyWorkspaceState(),
 
   async setCwd(cwd, projectCwd = cwd) {
     const state = get();
@@ -72,23 +50,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
     ++cwdSeq;
     pendingDirs.clear();
     const configCwd = cwd || projectCwd || undefined;
-    set({
-      cwd,
-      projectCwd,
-      tree: [],
-      expandedDirs: {},
-      dirChildrenCache: {},
-      fileFilter: "",
-      selectedChangeFile: null,
-      selectedFile: null,
-      selectedFileRange: undefined,
-      loadingTree: Boolean(cwd),
-      loadingPreview: false,
-      gitDiff: null,
-      gitDiffCwd: null,
-      loadingGitDiff: Boolean(cwd),
-      gitDiffError: null,
-    });
+    set(resetWorkspaceForCwd(get(), cwd, projectCwd));
     await Promise.all([
       get().refreshTree(),
       get().refreshGitDiff(),
@@ -114,7 +76,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
       if (seq !== treeSeq || activeCwdSeq !== cwdSeq || get().cwd !== cwd) return;
       // 新树到达后，展开的目录按需重读；旧响应不能写回同名目录。
       pendingDirs.clear();
-      set({ tree, dirChildrenCache: {}, loadingTree: false });
+      set((state) => applyWorkspaceTree(state, tree));
     } catch {
       if (seq === treeSeq) set({ loadingTree: false });
     }
@@ -128,7 +90,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
 
     const request = api.workspaceListTree(cwd, relPath, 2).then((nodes) => {
       if (pendingDirs.get(relPath) !== request) return;
-      set((s) => ({ dirChildrenCache: { ...s.dirChildrenCache, [relPath]: nodes } }));
+      set((state) => applyWorkspaceDirChildren(state, relPath, nodes));
     }, (error) => {
       if (pendingDirs.get(relPath) === request) throw error;
     }).finally(() => {
@@ -149,7 +111,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
   },
 
   setTreeSplitPct(pct) {
-    set({ treeSplitPct: Math.max(18, Math.min(72, Math.round(pct))) });
+    set((state) => setWorkspaceTreeSplitPct(state, pct));
   },
 
   setSelectedChangeFile(selectedChangeFile) {
@@ -291,13 +253,10 @@ async function runGitDiffRefresh(
       if (get().loadingGitDiff) set({ loadingGitDiff: false });
       return;
     }
-    set({ gitDiff, gitDiffCwd: cwd, loadingGitDiff: false, gitDiffError: null });
+    set(applyGitDiffSuccess(get(), cwd, gitDiff));
   } catch (err) {
     if (seq === diffSeq && activeCwdSeq === cwdSeq && get().cwd === cwd) {
-      set({
-        loadingGitDiff: false,
-        gitDiffError: err instanceof Error ? err.message : String(err),
-      });
+      set(applyGitDiffError(get(), err instanceof Error ? err.message : String(err)));
     }
   }
 }

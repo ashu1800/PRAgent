@@ -204,6 +204,14 @@ import {
   removeSubagentSessionState,
   updateSubagentTreeState,
 } from "../src/stores/sessionSubagentState.ts";
+import {
+  applyGitDiffError,
+  applyGitDiffSuccess,
+  applyWorkspaceTree,
+  createEmptyWorkspaceState,
+  resetWorkspaceForCwd,
+  setWorkspaceTreeSplitPct,
+} from "../src/stores/workspaceState.ts";
 import { createSessionModelActions } from "../src/stores/sessionModelActions.ts";
 import { createSessionPlanActions } from "../src/stores/sessionPlanActions.ts";
 import { createSessionGoalActions } from "../src/stores/sessionGoalActions.ts";
@@ -213,7 +221,14 @@ import {
   DEFAULT_TIMELINE_UI,
   type TimelineUiStoreState,
 } from "../src/stores/timelineUiActions.ts";
-import type { DisplayEntry, GoalState, SubagentTreeSnapshot, ThinkingLevel, ToolResultDetails } from "../src/types/ipc.ts";
+import type {
+  DisplayEntry,
+  GitWorkspaceDiff,
+  GoalState,
+  SubagentTreeSnapshot,
+  ThinkingLevel,
+  ToolResultDetails,
+} from "../src/types/ipc.ts";
 import { filterDesktopChangedRegions } from "../src/types/ipc.ts";
 import {
   applySessionWorkspaceEvent,
@@ -2146,6 +2161,53 @@ describe("subagent store", () => {
     });
 
     assert.deepEqual(harness.get().subagentTrees, {});
+  });
+});
+
+describe("workspace state", () => {
+  it("resets transient workspace data when cwd changes and preserves bounded split values", () => {
+    const state = resetWorkspaceForCwd(
+      {
+        ...createEmptyWorkspaceState(),
+        tree: [{ name: "old", relPath: "old", isDir: true }],
+        selectedChangeFile: "old.ts",
+        fileFilter: "old",
+      },
+      "C:/project",
+      "C:/project",
+    );
+
+    assert.equal(state.cwd, "C:/project");
+    assert.deepEqual(state.tree, []);
+    assert.equal(state.selectedChangeFile, null);
+    assert.equal(state.loadingTree, true);
+    assert.equal(setWorkspaceTreeSplitPct(state, 999).treeSplitPct, 72);
+    assert.equal(setWorkspaceTreeSplitPct(state, 0).treeSplitPct, 18);
+  });
+
+  it("applies tree and git diff transitions without changing unrelated state", () => {
+    const initial = createEmptyWorkspaceState();
+    const tree = [{ name: "src", relPath: "src", isDir: true }];
+    const diff = {
+      isGitRepo: true,
+      branch: "main",
+      headSha: "abc",
+      files: [],
+      staged: [],
+      unstaged: [],
+    } as GitWorkspaceDiff;
+
+    const withTree = applyWorkspaceTree({ ...initial, fileFilter: "keep" }, tree);
+    const withDiff = applyGitDiffSuccess(withTree, "C:/project", diff);
+    const failed = applyGitDiffError(withDiff, "git unavailable");
+
+    assert.deepEqual(withTree.tree, tree);
+    assert.equal(withTree.fileFilter, "keep");
+    assert.equal(withDiff.gitDiff, diff);
+    assert.equal(withDiff.gitDiffCwd, "C:/project");
+    assert.equal(withDiff.loadingGitDiff, false);
+    assert.equal(failed.gitDiff, diff);
+    assert.equal(failed.gitDiffError, "git unavailable");
   });
 });
 
