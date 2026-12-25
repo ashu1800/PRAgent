@@ -1,13 +1,14 @@
 import type { SubagentTreeSnapshot } from "@/types/ipc";
+import {
+  removeSubagentSessionState,
+  setSubagentInspectorTarget,
+  updateSubagentTreeState,
+  type SubagentState,
+} from "./sessionSubagentState.ts";
 
-export interface SubagentInspectorTarget {
-  rootSessionId: string;
-  childId: string;
-}
+export type { SubagentInspectorTarget, SubagentState } from "./sessionSubagentState.ts";
 
-export interface SubagentStoreState {
-  subagentTrees: Record<string, SubagentTreeSnapshot>;
-  subagentInspectorTarget: SubagentInspectorTarget | null;
+export interface SubagentStoreState extends SubagentState {
   openSubagentInspector: (rootSessionId: string, childId: string) => void;
   closeSubagentInspector: () => void;
   updateSubagentTree: (sessionId: string, snapshot: SubagentTreeSnapshot) => void;
@@ -44,24 +45,18 @@ export function createSubagentActions(subagentApi: SubagentApi) {
     "subagentTrees" | "subagentInspectorTarget"
   > => ({
     openSubagentInspector(rootSessionId, childId) {
-      set({ subagentInspectorTarget: { rootSessionId, childId } });
+      set((state) => setSubagentInspectorTarget(state, { rootSessionId, childId }));
     },
 
     closeSubagentInspector() {
-      set({ subagentInspectorTarget: null });
+      set((state) => setSubagentInspectorTarget(state, null));
     },
 
     updateSubagentTree(sessionId, snapshot) {
       bumpTreeEpoch(sessionId);
       bumpTreeEpoch(snapshot.rootSessionId);
       if (deletedSessions.has(sessionId) || deletedSessions.has(snapshot.rootSessionId)) return;
-      set((state) => ({
-        subagentTrees: {
-          ...state.subagentTrees,
-          [sessionId]: snapshot,
-          [snapshot.rootSessionId]: snapshot,
-        },
-      }));
+      set((state) => updateSubagentTreeState(state, sessionId, snapshot));
     },
 
     removeSession(sessionId) {
@@ -71,19 +66,7 @@ export function createSubagentActions(subagentApi: SubagentApi) {
         for (const [key, snapshot] of Object.entries(state.subagentTrees)) {
           if (snapshot.rootSessionId === sessionId) bumpTreeEpoch(key);
         }
-        const subagentTrees = Object.fromEntries(
-          Object.entries(state.subagentTrees).filter(
-            ([key, snapshot]) => key !== sessionId && snapshot.rootSessionId !== sessionId
-          )
-        );
-        const target = state.subagentInspectorTarget;
-        return {
-          subagentTrees,
-          subagentInspectorTarget:
-            target?.rootSessionId === sessionId || target?.childId === sessionId
-              ? null
-              : target,
-        };
+        return removeSubagentSessionState(state, sessionId);
       });
     },
 
@@ -107,13 +90,7 @@ export function createSubagentActions(subagentApi: SubagentApi) {
         if (canWriteRoot && snapshot.rootSessionId !== sessionId) {
           treeEpoch.set(snapshot.rootSessionId, epoch);
         }
-        set((state) => ({
-          subagentTrees: {
-            ...state.subagentTrees,
-            [sessionId]: snapshot,
-            ...(canWriteRoot ? { [snapshot.rootSessionId]: snapshot } : {}),
-          },
-        }));
+        set((state) => updateSubagentTreeState(state, sessionId, snapshot, canWriteRoot));
         return snapshot;
       } catch {
         return null;

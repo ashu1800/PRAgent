@@ -199,6 +199,11 @@ import {
   isPluginPromptInvocation,
 } from "../src/lib/plugins.ts";
 import { createSubagentActions, type SubagentStoreState } from "../src/stores/subagentActions.ts";
+import {
+  createEmptySubagentState,
+  removeSubagentSessionState,
+  updateSubagentTreeState,
+} from "../src/stores/sessionSubagentState.ts";
 import { createSessionModelActions } from "../src/stores/sessionModelActions.ts";
 import { createSessionPlanActions } from "../src/stores/sessionPlanActions.ts";
 import { createSessionGoalActions } from "../src/stores/sessionGoalActions.ts";
@@ -2024,6 +2029,23 @@ describe("plugin permissions and compatibility", () => {
 });
 
 describe("subagent store", () => {
+  it("keeps tree aliases and inspector cleanup in pure subagent state transitions", () => {
+    const snapshot = { rootSessionId: "root", running: 1, limit: 4, subagents: [] };
+    const populated = updateSubagentTreeState(
+      {
+        ...createEmptySubagentState(),
+        subagentInspectorTarget: { rootSessionId: "root", childId: "child" },
+      },
+      "child",
+      snapshot,
+    );
+
+    assert.equal(populated.subagentTrees.child, snapshot);
+    assert.equal(populated.subagentTrees.root, snapshot);
+    assert.equal(removeSubagentSessionState(populated, "root").subagentInspectorTarget, null);
+    assert.deepEqual(removeSubagentSessionState(populated, "root").subagentTrees, {});
+  });
+
   function createStoreHarness(api: Parameters<typeof createSubagentActions>[0]) {
     let state: SubagentStoreState = {
       subagentTrees: {},
