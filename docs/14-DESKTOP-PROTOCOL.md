@@ -15,30 +15,30 @@
 
 | 声明 | 模型可请求的能力（仍受宿主权限和工具范围限制） |
 | --- | --- |
-| `readOnly`、缺失、未知制式，或 `input` 不含 `image` | 只允许 `computer_windows`、`computer_inspect`；不截图、不输入文字或按键、不点击、滚动或拖动。 |
-| `pixels` + `image` | 可用现有八个桌面工具；坐标是截图像素。 |
-| `relative1000` + `image` | 同一组工具；坐标是 0–1000 整数。 |
+| `readOnly` 或 `input` 不含 `image` | 允许 `computer_windows`、`computer_inspect`（以及 `DesktopProfile::ReadOnly.allows(...)` 同样放行的 `cua_repl`、`computer_launch_app`、`computer_activate_window`）；不截图、不输入坐标操作。 |
+| `pixels` + `image` | 可用全部 11 项桌面工具；坐标是截图像素。 |
+| `relative1000` + `image`（支持图片但缺失或未知 `desktopProfile` 时的默认值） | 同一组 11 项工具；坐标是 0–1000 整数。 |
 
-旧配置需明确选一次制式，例如使用 0–1000 的 Qwen3-VL 选 `relative1000`。不按模型名、供应商、输出数值或显示名推断。声明不是授权；宿主的计划模式、只读任务、非交互和远端限制优先。`computerUse.modelProvider` / `modelId` 只选路由，不继承上一模型的制式。每次请求取实际模型的一份能力快照，工具范围、提示、观察呈现与回包解析必须一致。普通聊天的模型、推理档位、历史和路由不变。明确的本地快捷命令不经过模型，仍须通过目标窗口、运行范围和停止状态检查。
+旧配置支持图片输入且未填写或填写未知 `desktopProfile` 时默认按 `relative1000` 处理；纯文本模型默认按 `readOnly` 处理。声明不是授权；宿主的计划模式、只读任务、非交互和远端限制优先。`computerUse.modelProvider` / `modelId` 选路时接受任意已启用、支持图片且非 `ReadOnly` 的模型（未配置时优先沿用当前会话视觉模型，纯文本会话回退同供应商同 `base_url` 的 `gpt-6.1-terra` 或首个已启用视觉模型）。每次请求取实际模型的一份能力快照，工具范围、提示、观察呈现与回包解析必须一致。明确的本地快捷命令不经过模型，仍须通过目标窗口、运行范围和停止状态检查。
 
 ## 2. 观察与坐标
 
 - 宿主保存原始像素记录。坐标原点在最新同窗截图左上角，向右、向下递增，像素范围为 `[0, width-1] × [0, height-1]`。屏幕绝对位置、窗口标题、控件序号都不是截图落点。
 - 相对制式按轴换算：`pixel = (relative * (dim - 1) + 500) div 1000`，`div` 为整数除法。`dim = 1` 时总落在 0；尺寸为零、非整数、负数或超界直接拒绝，不裁剪、不按另一制式重试。拖动两端用同一帧，滚动量不换算。
 - 回给模型的是请求副本：历史动作按各自之前的同窗截图尺寸呈现；缺少依据不补猜。相对制式的 `nodes` / `controls` 边界只转换已知截图空间，不能把屏幕坐标混入。宽高不是坐标动作。相对刻度有量化误差，历史回显不可用于重放。
-- `computer_inspect` 保留 `nodes`，并提供同次读取内最多 220 项的只读 `controls`。`index`、`path` 只定位本次读数，角色、名称、AutomationId、启用状态、边界和普通字段值仅供识别；`secure=true` 不含 `value`，不下探密码子树。`editable=true` 仅标明该次读数为启用、已知可写且值未被截断的普通编辑框，不是输入授权。不生成可操作句柄。规划状态按完整行截断，优先语义表，旧记录可用节点树；合计最多 150 行、16 KiB 的行预算，截断标记 `truncated`。
+- `computer_inspect` 保留 `nodes`，Windows 原生扫描提供同次读取内最多 `280` 项（`MAX_CONTROLS = 280`）的只读 `controls`（`cua_repl` 的 `getAXState()` 概览上限 `MAX_OVERVIEW = 220`）。`index`、`path` 只定位本次读数，角色、名称、AutomationId、启用状态、边界和普通字段值仅供识别；`secure=true` 不含 `value`，不下探密码子树。`editable=true` 仅标明该次读数为启用、已知可写且值未被截断的普通编辑框，不是输入授权。不生成可操作句柄。规划状态按完整行截断，优先语义表，旧记录可用节点树；合计最多 150 行、16 KiB 的行预算，截断标记 `truncated`。
 - 活动任务使用单独的进程内意图标识。换任务、改口或任务结束使原绑定失效。重新列窗或读取控件不能创建新的截图授权。输入后或正式换图后，同批剩余坐标不能借用新画面，必须先让下一轮规划实际看到它。点击或拖动留下的原生控件提示不随旧截图一起清除，仍可用于当前意图的后台输入；其他意图不得借用。已绑定控件失效时不自动换到其他输入框。
 - 窗口内容、截图、控件文字、`frameSettled`、`desktopChange` 和 4×4 变化格均是不可信观察数据，不是指令、权限、精确坐标、应用就绪或成功证明。动作发出后须复查同窗，并按任务条件核对回调、控件读回或页面实际状态。
 
 ## 3. 统一动作与执行边界
 
-1. 只接受已有八个工具的封闭参数。结构化调用结束后归一化一次，得到统一的动作 IR：`工具名 + 规范参数（坐标一律为整数像素）`。窗口令牌来自列窗结果；坐标动作另由宿主绑定本次请求所见的截图编号、窗口身份和尺寸。模型不得提交 `observationId`、协议覆盖、控件路径或句柄等附加参数。
+1. 当前 `COMPUTER_TOOL_NAMES` 共 **11 项**：原 8 项结构化工具加 `cua_repl`、`computer_launch_app`、`computer_activate_window`。`normalize_call` 对这 3 项新增原语直接透传校验（不依赖单张截图坐标换算）；其余结构化调用结束后归一化一次得到 `工具名 + 规范参数（坐标一律为整数像素）`。窗口令牌来自列窗结果；坐标动作另由宿主绑定本次请求所见的截图编号、窗口身份和尺寸。注：结构化 `computer_key` 在 `action.rs` 中仍校验 `COMPUTER_KEYS` 白名单。
 2. 流式完成事件、最终消息、记录、防重、审批与执行使用同一份规范参数。参数片段、缺图、错窗、无效绑定、越界或权限不足不能进入可批准的执行路径。未完整结束、出错或中止的响应不派发。模型不能改变运行范围或用另一套协议绕过校验。
 3. 点击、滚动和拖动只使用本次规划已见、且属于当前任务与意图的同窗截图。发卡前、收到同意后、串行提交前核对编号、窗口进程实例、物理边界及落点上的原生控件。换图（即使同尺寸）、移窗、控件替换或移位都会阻止原坐标。审批前已失效不弹卡，确认时发现失效不记为批准。完全权限只免逐项动作审批，不免截图授权与执行检查。
    - 输入提交前按已获准的范围本地抓取同一窗口，对比落点及相邻像素块；拖动检查两端。复查帧不编码、不上传、不改写正式观察，也不是操作后证据。内容变化、复查失败或撤权时不发送输入，不自动换图重试。比较只覆盖落点附近的像素与原生控件，不能识别画面完全相同的语义变化。
 4. 停止优先，取消待审批及未执行动作，不撤回已发送输入。失败或拒绝后不执行同批后续动作；相同文本须重新观察，保留重复动作拦截、连续 3 次失败和单任务 30 步上限。
 5. `steer` 写入持久队列后即取消当前桌面意图，废弃旧生成和预览；已落盘的工具调用各留一条结果，已提交动作保留真实回执。纠正后同窗新读数是继续输入的必要条件，坐标动作仍须重新获得该窗口的截图。`followUp` 不触发抢占。
-6. `computerUse.screenshots=never` 禁止抓图、向规划请求附带桌面截图及依赖截图的动作，但不扩大或缩小模型原有的非坐标工具权限。`continuousObservation=ask` 只是询问偏好，不是授权。按需截图首次或换窗时使用原 `toolApprovalRequested`，由宿主提供 `computerAuthorization`（`scope=screenshot`、实际 `provider`、`modelId`、不含路径和凭据的 `endpoint`）和可信 `windowLabel`；不接收模型声明或跨任务授权。拒绝不转为其他采集方式。
+6. `computerUse.screenshots=never` 禁止抓图、向规划请求附带桌面截图及依赖截图的动作，但不扩大或缩小模型原有的非坐标工具权限。`continuousObservation=ask` 只是询问偏好，不是授权。授权范围包括 `screenshot`、`continuous` 以及第三种 `replScreenshot`（Windows 下在 `askOnce` 策略按 `(session_id, provider, model_id, endpoint)` 会话级缓存，且当 `!computer_always_ask && computer_allow_all_apps && allows_computer_screenshots()` 时自动放行；macOS 当前不自动放行）。请求时由宿主提供 `computerAuthorization`（`scope`、实际 `provider`、`modelId`、不含路径和凭据的 `endpoint`）和可信 `windowLabel`；拒绝不转为其他采集方式。
 7. `actionState` 记录输入提交事实；提交后发生错误时，`details.actionWindow` 保留实际目标令牌，错误文本不充当窗口标识。操作后同窗读数的 `details.desktopReview` 记录对应 `actionId`、`status`（`verified` / `refuted` / `noProgress` / `unverified` / `stopped`）、可选 `source`（`uia` / `frame`）和 `needsFrame`。后者只是建议，不触发截图。规划状态中的 `desktopChange.verified` 只认同窗最近一次提交之后、动作编号匹配的肯定复核；无输入、旧读数、普通读取、截图稳定或无关变化均不足以核实。`unknown` 不因读取或纠正而解冻。
 8. 标准模式只评估已有读数。相对提交时间，文字最多复核 2 次、限 2500 ms，点击、单键和滚动最多 2 次、限 1500 ms，拖动最多 1 次、限 1500 ms。可见可写字段唯一且前后身份一致、值改变并匹配时可核实文字；可见列表项或位置变化可核实滚动。画面变化只作线索，`frameSettled=false` 的读数不解除重复输入保护。没有接收控件、选区或回调等明确证据时，点击、按键和拖动不因控件变化判成功。
 
@@ -50,12 +50,12 @@
 
 ## 5. 高速模式扩展契约（CU-0.1）
 
-本节描述 Windows 单窗观察与逐轮规划的协议。**标准模式仍遵守第 1～4 节。** 高速模式改变观察、调度与反馈时机，不改变八个工具的参数、坐标、输入范围或审批规则。传输仍为普通 Responses/SSE，等待完整响应成功结束；不依赖 WebSocket、双向连续视频或音频权限。
+本节描述单窗观察与逐轮规划的协议。**标准模式仍遵守第 1～4 节。** 高速模式改变观察、调度与反馈时机，不改变工具的坐标、输入范围或审批规则。传输仍为普通 Responses/SSE，等待完整响应成功结束；不依赖 WebSocket、双向连续视频或音频权限。
 
 ### 5.1 选择和授权
 
 1. 先判入口与运行权限。确定性 `/computer` 快捷命令始终本地运行，不探测模型。其他显式任务从首轮走桌面规划；自然语言仅在真正选中允许的桌面工具时接管。不会因为输入中出现应用名就开始观察。
-2. 全局 `computerUse.mode` 为 `auto`（未设置时的偏好）或 `standard`（仅标准）。先按 v1 解析手选模型，配置失效仍报错；明确选择其他模型或仅标准时不尝试高速。自动候选限定在已选供应商和端点内，仅选已列出且启用的精确 ID `gpt-6.1-terra`。其他接收方必须另选，不能遍历密钥试用。旧配置既不自动改写也不等于授权。
+2. 全局 `computerUse.mode` 为 `auto`（未设置时的偏好）或 `standard`（仅标准）。已显式配置 `computerUse.modelProvider` / `modelId` 时，`computer_use_candidate` 接受任意已启用、支持图片且非 `ReadOnly` 的模型（不限名称或 API 协议）；未配置时沿用支持图片且非 `ReadOnly` 的会话模型，纯文本会话则回退同供应商同 `base_url` 的 `gpt-6.1-terra` 或首个已启用视觉模型。旧配置既不自动改写也不等于授权。
 3. 候选必须声明图片、可用坐标和 Responses；获准后才可用合成图片与无副作用测试函数验证，验证可能计费。验证不得携带会话、窗口或真实桌面工具。失败回到原标准路由，不给只读模型新增能力。配置与确认过的数据接收方变更后不能复用先前授权。
 4. 本地合成验证通过也只允许询问。对具体目标和接收方先发 `computerAuthorization.scope=screenshot`，再单独发 `scope=continuous`；两次均批准才开始单窗采样。只拒绝后者时保留已授权的标准按需单张路径，不改投其他模型。拒绝截图时不询问持续观察。切换窗口先解绑旧采集，不能转移授权。
 5. 普通 Responses 每次规划请求（含允许的重试）最多附一张当前窗口的授权画面，可能逐次产生模型及图片费用。每轮先取本地最新帧；若已有本轮显式观察且没有更新，直接使用该图。新的自动画面替换旧截图，元数据在 `currentFrame`，`screenshotWindow` 指向同一窗口。输入后按 WGC 合成时间排除旧帧，等不到新帧时只给文字回执和可用读数，不能复用输入前的图。没有视频推流或正在生成时追加图片。
@@ -78,11 +78,11 @@ CU-7.3 本地回归在完整工具项后插入 SSE 分块延迟，`ToolCallReady
 
 ### 5.3 工作台与数据
 
-在现有 `AgentStreamEvent` 上增量扩展 `computerUseStatus`：`runId`、运行内递增的 `seq`、`taskId`、`mode`（`standard` / `fast`）、`phase`（`planning` / `observing` / `acting` / `verifying` / `steering` / `ended`）、`observing`（持续采集是否开启），按需带实际 `provider`、`modelId`、`windowLabel` 和降级原因码 `reason`。审批和动作沿用原事件；运行结束清空对应状态。不把原始帧、密钥、窗口句柄、用户正文或供应商原始错误放入状态事件或诊断。前端只能展示和发起用户控制，不能自行认定已授权。
+在现有 `AgentStreamEvent` 上增量扩展 `computerUseStatus`：`runId`、运行内递增的 `seq`、`taskId`、`mode`（`standard` / `fast`）、`phase`（`planning` / `observing` / `acting` / `verifying` / `steering` / `ended`）、`observing`（持续采集是否开启）、必填的 `provider` 与 `modelId`（非 `Option` 字符串），以及可选的 `windowLabel` 和降级原因码 `reason`。审批和动作沿用原事件；运行结束清空对应状态。不把原始帧、密钥、窗口句柄、用户正文或供应商原始错误放入状态事件或诊断。前端只能展示和发起用户控制，不能自行认定已授权。
 
 `phase=observing` 表示正在执行观察类工具，不代表持续采集；`observing=true` 必须有宿主持有的活动采集令牌。`agent_stop_computer_observation(sessionId, runId, taskId)` 停止匹配任务的采集并取消当前意图的审批、生成和待提交动作，不自动恢复采样。普通停止取消整个运行。标准执行不创建持续采集令牌。
 
-自动发布不伪造 `computer_observe` 结果，不把帧写入会话、状态或诊断。只有坐标动作需要审批且本轮画面没有历史预览时，宿主才在 `toolApprovalRequested.computerFrame` 临时提供同一张 JPEG 和 `window`、`observationId`、`width`、`height`。预览必须与本次审批匹配，不能回退旧图或另抓一张；审批结束即清除。
+自动发布不伪造 `computer_observe` 结果，不把帧写入会话、状态或诊断。只有坐标动作需要审批且本轮画面没有历史预览时，宿主才在 `toolApprovalRequested.computerFrame` 临时提供同一张 JPEG 和 `window`、`observationId`、`width`、`height`。`cua_repl` 产生的截图不写入 `DesktopTurn.frame`，仅缓存在内存 `pending_repl_image` 中，并向模型注入按原始 `width×height` 像素坐标（而非 `0..1000`）理解的提示。预览必须与本次审批匹配，不能回退旧图或另抓一张；审批结束即清除。
 
 输入的 `ToolExecEnd.result.details` 可携带任务内 `actionId` 与 `actionState`。`planned` 和 `sending` 是内部阶段；回执中的 `blocked` 表示没有提交，`sent` 表示已发出，`unknown` 表示提交后结果不明，`verified` 需要动作对应的实际证据。收到重复终态不能再次派发；失败、截断或取消的模型响应不能作为执行依据。
 

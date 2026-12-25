@@ -59,3 +59,27 @@ fn never_resubmit_successful_or_possibly_delivered_input() {
     assert!(dispatch.commit().is_err());
     assert!(!dispatch.can_retry_input("no receipt"));
 }
+
+#[test]
+fn detects_chromium_and_webview2_windows_for_foreground_click_routing() {
+    let base = Target {
+        hwnd: 1,
+        root_hwnd: 1,
+        webview: None,
+        pid: 1,
+        start_time: 1,
+        class: "Edit".into(),
+        title: "Notepad".into(),
+        process: "notepad.exe".into(),
+        bounds: [0, 0, 100, 100],
+        minimized: false,
+        foreground: false,
+    };
+    assert!(!is_chromium_window(&base));
+    let mut electron = base.clone();
+    electron.class = "Chrome_WidgetWin_1".into();
+    assert!(is_chromium_window(&electron));
+    let mut webview = base;
+    webview.webview = Some((2, 3, 4));
+    assert!(is_chromium_window(&webview));
+}

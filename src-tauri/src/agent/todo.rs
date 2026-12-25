@@ -28,13 +28,10 @@ pub struct TodoItem {
 
 pub const TODO_PLANNING_INSTRUCTIONS: &str = r#"## Task planning with todoList
 
-The built-in todoList tool (`todo_write`) is available for this session because the Timeline plugin is not enabled.
-- Use `todo_write` when the work has multiple substantial steps or deliverables that benefit from a visible plan. For a small self-contained question or a single localized edit, work directly without creating a todo list.
-- On the first todoList call, send the complete ordered list with unique short `id` values, concise outcome-based `content`, and a `status` of `pending`, `in_progress`, or `completed`.
-- Keep at most one item `in_progress` while working. Mark an item `completed` as soon as it is genuinely finished, and update the list at meaningful milestones or when scope changes.
-- Every `todo_write` call replaces the whole list. Always send all current items in the desired order, including unchanged and completed items; never patch only a subset.
-- Send an empty `todos` array only when the list should be cleared. Otherwise keep completed items so the final state remains visible.
-- Write todo content in the language of the user's current request. Do not mention the internal tool protocol or todoList UI unless the user asks."#;
+`todo_write` is available for tracking multi-step work. Use it only when a visible plan helps across several substantial steps or deliverables; skip it for simple questions or single localized edits.
+- Send the complete ordered list on every call (unchanged and completed items included) with unique short `id`, concise `content`, and `status` (`pending`, `in_progress`, or `completed`).
+- Keep at most one item `in_progress`, mark items `completed` once verified, and send an empty array only to clear the list.
+- Write items in the user's language and do not mention the internal todo protocol unless asked."#;
 
 pub fn todo_write_tool_definition() -> ToolDefinition {
     ToolDefinition {

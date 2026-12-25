@@ -1,8 +1,10 @@
 use std::collections::{BTreeSet, HashMap};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use futures::stream::{self, StreamExt, TryStreamExt};
+use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -26,6 +28,151 @@ struct AggregatedUsage {
 }
 
 type SharedUsageAccumulator = Arc<Mutex<AggregatedUsage>>;
+
+/// 实时压缩进度快照；供自动/手动压缩流式上报，不含摘要正文或凭据。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactionProgressInfo {
+    /// "preparing" | "summarizing" | "splitting" | "merging" | "committing"
+    pub phase: String,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens_before: Option<u32>,
+    pub round: u32,
+    pub completed_chunks: u32,
+    pub total_chunks: u32,
+    #[serde(default)]
+    pub received_chars: usize,
+    #[serde(default)]
+    pub request_count: u32,
+    #[serde(default)]
+    pub split_count: u32,
+}
+
+pub type CompactionProgressCallback = Arc<dyn Fn(CompactionProgressInfo) + Send + Sync>;
+
+struct CompactionTracker {
+    reason: String,
+    model: Option<String>,
+    tokens_before: Option<u32>,
+    round: AtomicU32,
+    completed_chunks: AtomicU32,
+    total_chunks: AtomicU32,
+    received_chars: AtomicUsize,
+    request_count: AtomicU32,
+    split_count: AtomicU32,
+    phase: Mutex<String>,
+    last_delta_emit: Mutex<Option<Instant>>,
+    callback: CompactionProgressCallback,
+}
+
+impl CompactionTracker {
+    fn new(
+        reason: &str,
+        model: Option<String>,
+        tokens_before: Option<u32>,
+        callback: CompactionProgressCallback,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            reason: reason.to_string(),
+            model,
+            tokens_before,
+            round: AtomicU32::new(1),
+            completed_chunks: AtomicU32::new(0),
+            total_chunks: AtomicU32::new(0),
+            received_chars: AtomicUsize::new(0),
+            request_count: AtomicU32::new(0),
+            split_count: AtomicU32::new(0),
+            phase: Mutex::new("summarizing".to_string()),
+            last_delta_emit: Mutex::new(None),
+            callback,
+        })
+    }
+
+    fn emit(&self, phase: &str) {
+        {
+            let mut cur = self.phase.lock().unwrap_or_else(|e| e.into_inner());
+            *cur = phase.to_string();
+        }
+        self.emit_current();
+    }
+
+    fn emit_current(&self) {
+        let phase = self.phase.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        (self.callback)(CompactionProgressInfo {
+            phase,
+            reason: self.reason.clone(),
+            model: self.model.clone(),
+            tokens_before: self.tokens_before,
+            round: self.round.load(Ordering::Relaxed),
+            completed_chunks: self.completed_chunks.load(Ordering::Relaxed),
+            total_chunks: self.total_chunks.load(Ordering::Relaxed),
+            received_chars: self.received_chars.load(Ordering::Relaxed),
+            request_count: self.request_count.load(Ordering::Relaxed),
+            split_count: self.split_count.load(Ordering::Relaxed),
+        });
+    }
+
+    fn set_round(&self, round: u32, total_chunks: usize, phase: &str) {
+        self.round.store(round, Ordering::Relaxed);
+        self.completed_chunks.store(0, Ordering::Relaxed);
+        self.total_chunks.store(
+            u32::try_from(total_chunks).unwrap_or(u32::MAX),
+            Ordering::Relaxed,
+        );
+        self.emit(phase);
+    }
+
+    fn on_request_started(&self) {
+        self.request_count.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn on_delta_chars(&self, delta_chars: usize) {
+        if delta_chars == 0 {
+            return;
+        }
+        self.received_chars
+            .fetch_add(delta_chars, Ordering::Relaxed);
+        let should_emit = {
+            let mut last = self
+                .last_delta_emit
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            match *last {
+                None => {
+                    *last = Some(Instant::now());
+                    true
+                }
+                Some(prev) if prev.elapsed() >= Duration::from_millis(450) => {
+                    *last = Some(Instant::now());
+                    true
+                }
+                Some(_) => false,
+            }
+        };
+        if should_emit {
+            self.emit_current();
+        }
+    }
+
+    fn on_chunk_complete(&self) {
+        self.completed_chunks.fetch_add(1, Ordering::Relaxed);
+        let phase = if self.round.load(Ordering::Relaxed) > 1 {
+            "merging"
+        } else {
+            "summarizing"
+        };
+        self.emit(phase);
+    }
+
+    fn on_chunk_split(&self) {
+        self.total_chunks.fetch_add(1, Ordering::Relaxed);
+        self.split_count.fetch_add(1, Ordering::Relaxed);
+        self.emit("splitting");
+    }
+}
 
 fn record_usage(accumulator: &SharedUsageAccumulator, usage: Option<TokenUsage>) {
     let Some(mut usage) = usage else {
@@ -414,6 +561,30 @@ pub async fn execute_compaction_job(
     custom_instructions: Option<&str>,
     cancel: CancellationToken,
 ) -> AppResult<ComputedCompactionSummary> {
+    execute_compaction_job_with_progress(
+        job,
+        provider,
+        model,
+        api_key,
+        custom_instructions,
+        cancel,
+        "manual",
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn execute_compaction_job_with_progress(
+    job: PreparedCompactionJob,
+    provider: &dyn LlmProvider,
+    model: &ResolvedModel,
+    api_key: Option<String>,
+    custom_instructions: Option<&str>,
+    cancel: CancellationToken,
+    reason: &str,
+    on_progress: Option<CompactionProgressCallback>,
+) -> AppResult<ComputedCompactionSummary> {
     let mut history_prompt = COMPACTION_PROMPT.to_owned();
     if let Some(extra) = custom_instructions.filter(|extra| !extra.trim().is_empty()) {
         history_prompt.push_str("\n\nAdditional focus instructions: ");
@@ -430,7 +601,10 @@ pub async fn execute_compaction_job(
         transcript.push_str(&job.prefix_transcript);
     }
     let usage_accumulator = Arc::new(Mutex::new(AggregatedUsage::default()));
-    let summary = summarize_transcript_with_usage(
+    let tracker = on_progress.map(|cb| {
+        CompactionTracker::new(reason, Some(model.id.clone()), Some(job.tokens_before), cb)
+    });
+    let summary = summarize_transcript_with_progress(
         provider,
         model,
         api_key,
@@ -439,6 +613,7 @@ pub async fn execute_compaction_job(
         &transcript,
         cancel,
         Some(Arc::clone(&usage_accumulator)),
+        tracker,
     )
     .await?;
 
@@ -640,6 +815,30 @@ pub(crate) async fn complete_text_attempt(
     max_tokens: u32,
     cancel: CancellationToken,
 ) -> Result<TextResponse, TextRequestError> {
+    complete_text_attempt_with_progress(
+        provider,
+        model,
+        api_key,
+        system_prompt,
+        prompt_text,
+        max_tokens,
+        cancel,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn complete_text_attempt_with_progress(
+    provider: &dyn LlmProvider,
+    model: &ResolvedModel,
+    api_key: Option<String>,
+    system_prompt: &str,
+    prompt_text: String,
+    max_tokens: u32,
+    cancel: CancellationToken,
+    on_delta_chars: Option<&(dyn Fn(usize) + Send + Sync)>,
+) -> Result<TextResponse, TextRequestError> {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let req = LlmRequest {
         model: model.clone(),
@@ -666,7 +865,12 @@ pub(crate) async fn complete_text_attempt(
     while let Some(ev) = rx.recv().await {
         match ev {
             LlmStreamEvent::ToolCallStart { .. } => requested_tool = true,
-            LlmStreamEvent::TextDelta { delta, .. } => output.push_str(&delta),
+            LlmStreamEvent::TextDelta { delta, .. } => {
+                if let Some(cb) = on_delta_chars {
+                    cb(delta.chars().count());
+                }
+                output.push_str(&delta);
+            }
             LlmStreamEvent::Error {
                 message,
                 retryable,
@@ -818,7 +1022,7 @@ async fn summarize_transcript(
     transcript: &str,
     cancel: CancellationToken,
 ) -> AppResult<Option<String>> {
-    summarize_transcript_with_usage(
+    summarize_transcript_with_progress(
         provider,
         model,
         api_key,
@@ -827,12 +1031,13 @@ async fn summarize_transcript(
         transcript,
         cancel,
         None,
+        None,
     )
     .await
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn summarize_transcript_with_usage(
+async fn summarize_transcript_with_progress(
     provider: &dyn LlmProvider,
     model: &ResolvedModel,
     api_key: Option<String>,
@@ -841,6 +1046,7 @@ async fn summarize_transcript_with_usage(
     transcript: &str,
     cancel: CancellationToken,
     usage_accumulator: Option<SharedUsageAccumulator>,
+    tracker: Option<Arc<CompactionTracker>>,
 ) -> AppResult<Option<String>> {
     const MIN_CHUNK_BYTES: usize = 1024;
     const MAX_REQUESTS: usize = 128;
@@ -857,6 +1063,7 @@ async fn summarize_transcript_with_usage(
     let mut summaries = pre_split_transcript(transcript, input_budget);
     let request_count = AtomicUsize::new(0);
     let mut directive = String::new();
+    let mut round = 1u32;
     let mut output_limit = if summaries.len() == 1 {
         final_output_limit
     } else {
@@ -868,6 +1075,10 @@ async fn summarize_transcript_with_usage(
             return Err(AppError::Aborted);
         }
         let prev_len = summaries.len();
+        if let Some(t) = &tracker {
+            let phase = if round == 1 { "summarizing" } else { "merging" };
+            t.set_round(round, prev_len, phase);
+        }
         let work = summaries
             .into_iter()
             .map(|(order, text)| SummaryChunk { order, text })
@@ -887,6 +1098,7 @@ async fn summarize_transcript_with_usage(
             &request_count,
             cancel.clone(),
             usage_accumulator.clone(),
+            tracker.clone(),
         )
         .await?;
         summaries.sort_by(|left, right| left.0.cmp(&right.0));
@@ -926,6 +1138,7 @@ async fn summarize_transcript_with_usage(
             grouped.push((vec![group_idx], group_parts.join("\n\n")));
         }
         summaries = grouped;
+        round = round.saturating_add(1);
         directive = "Merge these chronological checkpoints into one concise, internally consistent handoff. Newer facts override stale ones; preserve unresolved tasks, exact technical details, and verified versus unverified status.".to_string();
         output_limit = if summaries.len() == 1 {
             final_output_limit
@@ -974,6 +1187,7 @@ async fn summarize_chunks(
         request_count,
         cancel,
         None,
+        None,
     )
     .await
 }
@@ -994,6 +1208,7 @@ async fn summarize_chunks_with_usage(
     request_count: &AtomicUsize,
     cancel: CancellationToken,
     usage_accumulator: Option<SharedUsageAccumulator>,
+    tracker: Option<Arc<CompactionTracker>>,
 ) -> AppResult<Vec<(Vec<usize>, String)>> {
     let mut pending = chunks;
     let mut completed = Vec::new();
@@ -1011,6 +1226,7 @@ async fn summarize_chunks_with_usage(
             let closing_tag = closing_tag.clone();
             let escaped_closing_tag = escaped_closing_tag.clone();
             let usage_accumulator = usage_accumulator.clone();
+            let tracker = tracker.clone();
             async move {
                 if cancel.is_cancelled() {
                     return Err(AppError::Aborted);
@@ -1025,13 +1241,23 @@ async fn summarize_chunks_with_usage(
                         "Conversation history exceeded the compaction request budget".into(),
                     ));
                 }
+                if let Some(t) = &tracker {
+                    t.on_request_started();
+                }
                 let safe_text = chunk.text.replace(&closing_tag, &escaped_closing_tag);
                 let prompt = if directive.is_empty() {
                     format!("{instructions}\n\n<{tag}>\n{safe_text}\n{closing_tag}")
                 } else {
                     format!("{instructions}\n\n{directive}\n\n<{tag}>\n{safe_text}\n{closing_tag}")
                 };
-                match call_summarizer_with_usage(
+                let delta_cb = tracker.as_ref().map(|t| {
+                    let t = Arc::clone(t);
+                    move |chars: usize| t.on_delta_chars(chars)
+                });
+                let delta_ref = delta_cb
+                    .as_ref()
+                    .map(|f| f as &(dyn Fn(usize) + Send + Sync));
+                match call_summarizer_with_delta(
                     provider,
                     model,
                     api_key,
@@ -1039,10 +1265,16 @@ async fn summarize_chunks_with_usage(
                     max_tokens,
                     cancel,
                     usage_accumulator,
+                    delta_ref,
                 )
                 .await
                 {
-                    Ok(summary) => Ok(ChunkAttempt::Complete(chunk.order, summary)),
+                    Ok(summary) => {
+                        if let Some(t) = &tracker {
+                            t.on_chunk_complete();
+                        }
+                        Ok(ChunkAttempt::Complete(chunk.order, summary))
+                    }
                     Err(AppError::Llm(message))
                         if chunk.text.len() > min_chunk_bytes
                             && is_context_overflow_error(&message) =>
@@ -1050,6 +1282,9 @@ async fn summarize_chunks_with_usage(
                         let (left, right) = split_chunk(&chunk.text);
                         if left.is_empty() || right.is_empty() {
                             return Err(AppError::Llm(message));
+                        }
+                        if let Some(t) = &tracker {
+                            t.on_chunk_split();
                         }
                         let mut left_order = chunk.order.clone();
                         left_order.push(0);
@@ -1145,7 +1380,31 @@ async fn call_summarizer_with_usage(
     cancel: CancellationToken,
     usage_accumulator: Option<SharedUsageAccumulator>,
 ) -> AppResult<String> {
-    let (summary, usage) = complete_text_attempt(
+    call_summarizer_with_delta(
+        provider,
+        model,
+        api_key,
+        prompt_text,
+        max_tokens,
+        cancel,
+        usage_accumulator,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn call_summarizer_with_delta(
+    provider: &dyn LlmProvider,
+    model: &ResolvedModel,
+    api_key: Option<String>,
+    prompt_text: String,
+    max_tokens: u32,
+    cancel: CancellationToken,
+    usage_accumulator: Option<SharedUsageAccumulator>,
+    on_delta_chars: Option<&(dyn Fn(usize) + Send + Sync)>,
+) -> AppResult<String> {
+    let (summary, usage) = complete_text_attempt_with_progress(
         provider,
         model,
         api_key,
@@ -1153,6 +1412,7 @@ async fn call_summarizer_with_usage(
         prompt_text,
         max_tokens.min(model.max_tokens).max(1),
         cancel,
+        on_delta_chars,
     )
     .await
     .map_err(|failure| failure.error)?
@@ -2479,5 +2739,56 @@ mod speed_and_reliability_tests {
 
         assert!(summary.contains("Fixed context compaction budgeting"));
         assert!(!summary.contains("mid-wo"));
+    }
+
+    #[tokio::test]
+    async fn compaction_job_reports_progress_with_received_chars_and_chunks() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let captured = Arc::clone(&events);
+        let provider = CountingSummaryProvider {
+            calls: AtomicUsize::new(0),
+            max_prompt_bytes: AtomicUsize::new(0),
+            stop_reason: StopReason::Stop,
+            reply: "Compacted summary content".to_string(),
+        };
+        let job = PreparedCompactionJob {
+            plan: CompactionPlan {
+                prev_summary: None,
+                prev_details: CompactionDetails::default(),
+                history_entries: vec![],
+                turn_prefix_entries: vec![],
+                first_kept_entry_id: "e-keep".to_string(),
+                is_split_turn: false,
+            },
+            history_transcript: "Older conversation transcript".repeat(4),
+            prefix_transcript: String::new(),
+            tokens_before: 120_000,
+            details: CompactionDetails::default(),
+            prepared_leaf_id: Some("e-leaf".to_string()),
+        };
+
+        let _ = execute_compaction_job_with_progress(
+            job,
+            &provider,
+            &test_model(64_000),
+            None,
+            None,
+            CancellationToken::new(),
+            "auto",
+            Some(Arc::new(move |info| {
+                captured.lock().unwrap().push(info);
+            })),
+        )
+        .await
+        .unwrap();
+
+        let recorded = events.lock().unwrap();
+        assert!(!recorded.is_empty());
+        assert_eq!(recorded[0].phase, "summarizing");
+        assert_eq!(recorded[0].reason, "auto");
+        assert_eq!(recorded[0].tokens_before, Some(120_000));
+        assert!(recorded.iter().any(|ev| ev.received_chars > 0));
+        let last = recorded.last().unwrap();
+        assert_eq!(last.completed_chunks, last.total_chunks);
     }
 }

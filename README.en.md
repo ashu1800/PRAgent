@@ -42,7 +42,7 @@ PRAgent does not bundle a model service. Prepare your provider's API URL, protoc
 1. Open **App settings → Models → Add custom provider** in the bottom-left corner.
 2. Enter the **API URL**, choose the **API Protocol**, and enter an **API Key** if needed. We recommend a model that supports tool calling.
 3. Click **Fetch available models**, select the models, and click **Import selected**. If your provider does not offer a model list, click **Add model** and enter the model ID manually.
-4. Click **Save Configuration**, return to the chat, and select the model at the bottom right of the input box.
+4. Click **Save Configuration**, return to the chat, and select the model next to **＋** at the bottom left of the input box.
 
 <details>
 <summary>Which part of the API URL should I enter?</summary>
@@ -83,7 +83,7 @@ Review the plan first; once you are satisfied, click **Approve & Execute**. Afte
 | Compare two approaches | `/fork` branches the conversation while still sharing files. To edit two copies of the code at the same time, use `/tree` → [Fork to an isolated workspace](docs/12-WORKBENCH.md#独立工作区) to create a Git worktree. |
 | Verify delivered results | [Task receipt](docs/12-WORKBENCH.md#任务收据) brings together related edits and commands. Check the Git diff before committing, or use **PR checks** to view remote CI. |
 | Find details in long logs | [Smart context management](docs/12-WORKBENCH.md#智能上下文管理) stores large tool results locally. The model reads a preview first, then looks details up by keyword or line number. Tool cards keep the original output. |
-| Resume from an interruption | [Recover unsent follow-ups and background job logs](docs/12-WORKBENCH.md#中断与恢复). Jobs without a completion receipt are marked "outcome unknown" and are not rerun automatically. |
+| Resume from an interruption | [Recover unsent follow-ups and background job logs](docs/12-WORKBENCH.md#中断与恢复). Jobs interrupted by an abnormal exit are not rerun automatically; check the logs and current state first. |
 
 ### Permissions and extensions
 
@@ -91,7 +91,7 @@ Regular local sessions always use **full access**; the agent can read and write 
 
 - **Project rules**: Use `AGENTS.md`, Skills, and prompt templates to define project conventions. `AGENTS.md` loading is managed by the built-in Custom instructions plugin (disabled by default) and takes effect after enabling it under **Settings → Plugins**. Global data lives in `~/.pragent/` by default; see [Configuration and data directories](docs/12-WORKBENCH.md#配置与数据目录).
 - **External tools**: Connect local processes or HTTP services through [MCP](docs/05-MCP-SERVERS.md) and load tools on demand; extend commands and panels with the [Plugin SDK](docs/11-PLUGIN-SDK.md). Only enable plugins and services you trust.
-- **Desktop and remote**: [PRAgent Computer Use](docs/12-WORKBENCH.md#windows-桌面操作) supports operating Windows apps with `/computer <task>` or natural language, running continuously without step-by-step confirmation. You can set a dedicated global desktop model under **App settings → Agent** without changing the chat model. Choose screenshot pixels or 0–1000 relative coordinates for vision models according to the [Desktop Automation Protocol v1](docs/14-DESKTOP-PROTOCOL.md); without such a declaration, models can only list windows and read controls. Single window listings, reading controls by full window title, and restricted shortcut commands can run locally. Native `Ctrl+A` / `Ctrl+Z` and dragging within the same control have specific scopes of use; see the workbench guide. [Project MCP requests](docs/05-MCP-SERVERS.md#项目配置) still require approval each time. Agents in [WSL and SSH workspaces](docs/12-WORKBENCH.md#远端工作区) can only read the remote project.
+- **Desktop and remote**: [PRAgent Computer Use](docs/12-WORKBENCH.md#windows-与-macos-桌面操作) supports operating Windows and macOS apps with `/computer <task>`, `@computer`, or natural language via `cua_repl` or structured tools. You can set a dedicated global desktop model under **App settings → Agent** without changing the chat model. Per the [Desktop Automation Protocol v1](docs/14-DESKTOP-PROTOCOL.md), vision models default to `relative1000` (0–1000 relative coordinates) when unspecified or unknown, and can be switched to screenshot pixels or `readOnly`; text-only models are restricted to read-only inspection. Single window listings, reading controls by full window title, and restricted shortcut commands can run locally. [Project MCP requests](docs/05-MCP-SERVERS.md#项目配置) still require approval each time. Agents in [WSL and SSH workspaces](docs/12-WORKBENCH.md#远端工作区) can only read the remote project.
 
 ## Command line
 
@@ -179,7 +179,7 @@ See also the [CI workflow](.github/workflows/ci.yml) and [interactive Windows te
 
 ### Reporting issues
 
-When filing an [Issue](https://github.com/ashu1800/PRAgent/issues), include the app version, operating system, reproduction steps, and expected and actual results. For model request errors, copy the [redacted run report](docs/12-WORKBENCH.md#排查运行问题) from the **Context** panel. Do not paste keys or full private sessions.
+When filing an [Issue](https://github.com/ashu1800/PRAgent/issues), include the app version, operating system, reproduction steps, and expected and actual results. For model request errors, see the [troubleshooting notes](docs/12-WORKBENCH.md#排查运行问题) for collecting local logs or `pragent-cli doctor --json` output. Do not paste keys or full private sessions.
 
 ## License and acknowledgements
 

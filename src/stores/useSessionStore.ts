@@ -73,6 +73,7 @@ import {
   replaceSessionQueues,
   retrySessionRun,
   setSessionCompacting,
+  updateCompactionProgress,
   startAssistantMessage,
   startSessionRun,
   startSessionTurn,
@@ -102,13 +103,13 @@ import {
 } from "@/stores/sessionTaskAttention";
 import type {
   AgentStreamEvent,
+  CompactionProgressInfo,
   DisplayEntry,
   GoalState,
   ImageAttachment,
   QueuedInput,
   SessionLoadedState,
   SessionSummary,
-  SessionPurgeState,
   TeamView,
   ThinkingLevel,
   TimelineAnnotationTarget,
@@ -189,6 +190,7 @@ interface SessionStoreState {
   runningSessionId: string | null;
   isCompacting: boolean;
   compactionStartedAt: number | null;
+  compactionProgress: CompactionProgressInfo | null;
   retryInfo: { attempt: number; maxAttempts: number; seconds: number } | null;
   lastError: string | null;
   steeringQueue: QueuedInput[];
@@ -233,8 +235,6 @@ interface SessionStoreState {
   switchBranch: (targetEntryId: string, summarizeAbandoned: boolean, requiredEntryId?: string) => Promise<SessionLoadedState | undefined>;
   forkFrom: (entryId: string, draft?: DraftSnapshot, worktreeRevision?: string) => Promise<void>;
   setLabel: (targetId: string, label: string | null) => Promise<void>;
-  /** Mirrors a per-session purge change made through the purge panel or `/purge`. */
-  setSessionPurge: (sessionId: string, purge: SessionPurgeState) => void;
   sendPrompt: (
     text: string,
     images: ImageAttachment[],
@@ -513,6 +513,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   runningSessionId: null,
   isCompacting: false,
   compactionStartedAt: null,
+  compactionProgress: null,
   retryInfo: null,
   lastError: null,
   steeringQueue: [],
@@ -953,14 +954,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     await get().loadSessionList();
   },
 
-  setSessionPurge(sessionId, purge) {
-    set((s) =>
-      s.current && s.current.sessionId === sessionId
-        ? { current: { ...s.current, purge } }
-        : {}
-    );
-  },
-
   async setLabel(targetId, label) {
     const cur = get().current;
     if (!cur) return;
@@ -1089,6 +1082,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
               isRunning: false,
               isCompacting: false,
               compactionStartedAt: null,
+              compactionProgress: null,
               runStartedAt: null,
               waitingForModel: false,
               lastRunStatus: "error",
@@ -1239,6 +1233,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
             isRunning: false,
             isCompacting: false,
             compactionStartedAt: null,
+            compactionProgress: null,
             runStartedAt: null,
             waitingForModel: false,
             lastRunStatus: "error",
@@ -1387,6 +1382,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         isRunning: false,
         isCompacting: false,
         compactionStartedAt: null,
+        compactionProgress: null,
         waitingForModel: false,
         runStartedAt: null,
         lastRunStatus: "error",
@@ -1462,16 +1458,18 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     set((s) =>
       updateSessionRun(s, originSessionId, (rs) => ({
         ...rs,
-        isCompacting: true,
-        compactionStartedAt: Date.now(),
+        ...setSessionCompacting(rs, true, "manual"),
         lastError: null,
       }))
     );
     try {
       await api.sessionCompact(originSessionId, customInstructions, (ev) => {
-        if (ev.type === "compactionEnd" && !deletedSessionIds.has(originSessionId)) {
-          set((s) => finishCompaction(s, originSessionId, ev.contextStats));
-        }
+        if (deletedSessionIds.has(originSessionId)) return;
+          if (ev.type === "compactionProgress") {
+            set((s) => updateSessionRun(s, originSessionId, (rs) => updateCompactionProgress(rs, ev.progress)));
+          } else if (ev.type === "compactionEnd") {
+            set((s) => finishCompaction(s, originSessionId, ev.contextStats));
+          }
       });
       if (deletedSessionIds.has(originSessionId)) {
         return;
@@ -1705,7 +1703,11 @@ function handleStreamEvent(
       break;
 
     case "compactionStart":
-      set((s) => updateSessionRun(s, originSessionId, (rs) => setSessionCompacting(rs, true)));
+      set((s) => updateSessionRun(s, originSessionId, (rs) => setSessionCompacting(rs, true, ev.reason)));
+      break;
+
+    case "compactionProgress":
+      set((s) => updateSessionRun(s, originSessionId, (rs) => updateCompactionProgress(rs, ev.progress)));
       break;
 
     case "compactionEnd":

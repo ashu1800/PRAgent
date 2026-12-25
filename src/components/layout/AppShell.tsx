@@ -14,9 +14,6 @@ import { ChatSurface } from "@/components/chat/ChatSurface";
 import { useBackgroundJobCallbacks } from "@/hooks/useBackgroundJobCallbacks";
 import { useFullscreenHotkey } from "@/hooks/useFullscreenHotkey";
 
-const SessionSettingsDialog = lazy(() =>
-  import("@/components/settings/SessionSettingsDialog").then((m) => ({ default: m.SessionSettingsDialog }))
-);
 const RemoteWorkspaceDialog = lazy(() => import("@/components/workbench/RemoteWorkspaceDialog"));
 
 function matchesHotkey(e: KeyboardEvent, combo: string): boolean {
@@ -47,7 +44,6 @@ export const AppShell: React.FC = () => {
   // conversation is on screen (the run updates its own session and unread badge).
   useBackgroundJobCallbacks();
   useFullscreenHotkey();
-  const sessionSettingsOpen = useAppStore((s) => s.sessionSettingsOpen);
   const mobileDrawerOpen = useAppStore((s) => s.mobileDrawerOpen);
   const setMobileDrawerOpen = useAppStore((s) => s.setMobileDrawerOpen);
   const requestedView = useAppStore((s) => s.activeMainView);
@@ -119,10 +115,6 @@ export const AppShell: React.FC = () => {
           appState.closeSettings();
           return;
         }
-        if (appState.sessionSettingsOpen) {
-          appState.setSessionSettingsOpen(false);
-          return;
-        }
         if (appState.treeModalOpen) {
           appState.setTreeModalOpen(false);
           return;
@@ -137,7 +129,6 @@ export const AppShell: React.FC = () => {
           appState.treeModalOpen ||
           appState.commandPaletteOpen ||
           appState.shortcutsOpen ||
-          appState.sessionSettingsOpen ||
           document.querySelector('[aria-modal="true"]')
       );
 
@@ -298,7 +289,6 @@ export const AppShell: React.FC = () => {
   return (
     <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-canvas text-tx-primary">
       <TitleBar />
-      {sessionSettingsOpen && <Suspense fallback={null}><SessionSettingsDialog /></Suspense>}
       {remoteWorkspace && (
         <Suspense fallback={null}>
           <RemoteWorkspaceDialog

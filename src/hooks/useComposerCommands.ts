@@ -5,7 +5,6 @@ import { useSessionStore } from "@/stores/useSessionStore";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useAppStore } from "@/stores/useAppStore";
-import { usePurgeStore } from "@/stores/usePurgeStore";
 import { api } from "@/lib/tauri";
 import { isPluginPromptInvocation } from "@/lib/plugins";
 import { usePluginStore } from "@/stores/usePluginStore";
@@ -15,7 +14,7 @@ import { safeCopyText } from "@/lib/clipboard";
 import { appPrompt } from "@/components/ui/AppDialog";
 import { appToast } from "@/lib/toast";
 import type { I18nKey } from "@/lib/i18n";
-import type { ImageAttachment, PurgeMode, PurgeOverview } from "@/types/ipc";
+import type { ImageAttachment } from "@/types/ipc";
 import { getComposerOffsets, getComposerRange } from "@/lib/composerEditor";
 import { captureSendFlightSource } from "@/lib/sendFlight";
 import { invalidatePendingImagePastes } from "@/lib/imageAttachments";
@@ -100,7 +99,7 @@ export function useComposerCommands({
     } = useSessionStore.getState();
     const { refreshConfig, refreshResources } = useConfigStore.getState();
     const {
-      locale, openSettings, setTreeModalOpen, setSessionSettingsOpen, setActiveMainView, triggerSessionSearch,
+      locale, openSettings, setTreeModalOpen, setActiveMainView, triggerSessionSearch,
     } = useAppStore.getState();
     const raw = text.trim();
     if (!raw && images.length === 0) return;
@@ -196,72 +195,6 @@ export function useComposerCommands({
       if (raw === "/models") {
         setText("");
         openSettings("models");
-        return;
-      }
-      if (raw === "/purge" || raw.startsWith("/purge ")) {
-        const arg = raw.slice(6).trim();
-        const sessionId = useSessionStore.getState().current?.sessionId;
-        const syncSessionPurge = (ov: PurgeOverview | null) => {
-          if (ov?.purge && sessionId && (!ov.sessionId || ov.sessionId === sessionId)) {
-            useSessionStore.getState().setSessionPurge(sessionId, ov.purge);
-          }
-        };
-        clearDraftNow();
-        if (!arg) {
-          setSessionSettingsOpen(true);
-          return;
-        }
-        // The switch is per session: never touch another conversation's prompt.
-        if (!sessionId) {
-          flashNotice(t("purge.noSessionHint"), true);
-          return;
-        }
-        if (arg === "on" || arg === "off") {
-          const res = await usePurgeStore
-            .getState()
-            .updateSettings({ enabled: arg === "on" }, sessionId);
-          if (!res) {
-            flashNotice(usePurgeStore.getState().error || t("purge.cmdFailed"), true);
-            return;
-          }
-          syncSessionPurge(res);
-          flashNotice(arg === "on" ? t("purge.cmdEnabled") : t("purge.cmdDisabled"));
-          return;
-        }
-        if (arg === "status") {
-          const ov = await usePurgeStore.getState().refresh(sessionId);
-          if (!ov) {
-            flashNotice(usePurgeStore.getState().error || t("purge.statusFailed"), true);
-            return;
-          }
-          const purge = ov.purge;
-          flashNotice(
-            t("purge.cmdStatus", {
-              status: purge?.enabled ? t("purge.statusActive") : t("purge.statusOff"),
-              mode: purge?.mode ?? "strict",
-              chars: String(ov.personaChars),
-            })
-          );
-          return;
-        }
-        if (arg.startsWith("mode ")) {
-          const wanted = arg.slice(5).trim().toLowerCase();
-          if (wanted !== "strict" && wanted !== "replace" && wanted !== "append") {
-            flashNotice(t("purge.cmdModeUsage"), true);
-            return;
-          }
-          const res = await usePurgeStore
-            .getState()
-            .updateSettings({ mode: wanted as PurgeMode }, sessionId);
-          if (!res) {
-            flashNotice(usePurgeStore.getState().error || t("purge.cmdFailed"), true);
-            return;
-          }
-          syncSessionPurge(res);
-          flashNotice(t("purge.cmdModeChanged", { mode: wanted }));
-          return;
-        }
-        setSessionSettingsOpen(true);
         return;
       }
       if (raw === "/settings") {

@@ -16,7 +16,7 @@ PRAgent 本地插件 SDK，支持宿主 `apiVersion: 1`。包使用 ESM，附 Ty
 
 ## 从零跑通示例
 
-会话概览示例使用 PRAgent 1.0.9 新增的声明式配置。请在**外部空目录**中运行：
+会话概览示例使用 PRAgent 1.0.9 引入的声明式配置（当前仓库桌面端为 `1.1.1`，以下示例中的 `1.0.9` 均指最低兼容版本）。请在**外部空目录**中运行：
 
 ```bash
 npm init -y
@@ -77,7 +77,7 @@ test("没有已加载会话", async (t) => {
 ```
 
 - `pragent-plugin test [项目目录]` 使用 `node --test`，查找项目根目录、`test/`、`tests/` 下的 `*.test.mjs`、`*.test.js`、`*.test.cjs`，不递归。测试失败或找不到文件时退出码非零，适用于 CI。
-- `createPluginTest()` 默认预检 `dist`，首次请求才运行 `bundle.mjs`。同一实例串行处理调用；一次性命令每次启动新进程，服务复用进程。注册 `t.after(plugin.close)`，确保断言失败时也能关闭服务。
+- `createPluginTest()` 默认预检 `dist`，首次请求才运行 `bundle.mjs`。同一实例按串行方式逐个处理请求（不同于桌面宿主的并发调度 `perPluginConcurrency: 2` / `totalConcurrency: 4`）；一次性命令每次启动新进程，服务复用进程。注册 `t.after(plugin.close)`，确保断言失败时也能关闭服务。
 - `plugin.command`、`tool`、`hook`、`event`、`ui` 调用真实插件。`panel(id)` 返回面板通信桥，可测试握手、服务调用和状态推送，不渲染 HTML。`event` 只等待通知写入，异步处理结果需另行断言。
 - 用 `plugin.config.update()` 模拟用户修改配置，`plugin.settings` 查看私有设置，`plugin.calls` 查看宿主调用及拒绝记录，`plugin.stderr` 查看日志尾段。`mock` 只替换指定方法的返回值，不能绕过权限。测试工具只在测试文件导入，不要打进 `bundle.mjs`。
 
@@ -138,7 +138,7 @@ exit
 ```
 
 - 权限使用协议名：读取设置用 `settings/get`，保存另加 `settings/set`；订阅事件用 `event/notify`；面板发送消息用 `session.sendPrompt`。完整列表见包内 `plugin.schema.json`。缺少服务调用权限时，`HostCallError.code` 为 `-32003`，`dev` 的 `mock` 也不能覆盖这个限制。
-- 不需要受控调用就写 `"permissions": []`。省略该字段会保留旧版 v1 的调用能力。权限只限制宿主提供的接口，不限制 Node.js 直接读写文件、联网或启动进程。旧版桌面端可能忽略新增字段。
+- 不需要受控调用就写 `"permissions": []`。省略该字段会保留旧版 v1 的调用能力，**但桌面宿主对 `instructions/*` 强制要求显式声明，省略时仍会拒绝**（本地 `dev` / `createPluginTest` 的 `local-host.js` 目前未实现该例外，请始终显式声明权限）。权限只限制宿主提供的接口，不限制 Node.js 直接读写文件、联网或启动进程。旧版桌面端可能忽略新增字段。
 - 两个最低版本均可省略，采用 `X.Y.Z` 稳定版本号，按数字比较。`doctor`、`build`、`check`、`pack` 和 `dev` 会比对当前 SDK 版本；传 `--host-version` 后还会比对目标宿主版本。桌面端加载时检查自己的版本，不依赖用户另装 SDK。
 
 ## 给插件添加设置

@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -22,6 +23,15 @@ use super::window;
 
 const MAX_SHORTCUT_DEPTH: usize = 5;
 const MAX_APPS: usize = 200;
+const DISCOVERY_CACHE_TTL: Duration = Duration::from_secs(60);
+const DEFAULT_LAUNCH_WAIT_MS: u64 = 4000;
+
+type InstalledCache = Option<(Instant, Vec<DiscoveredApp>)>;
+
+fn installed_cache() -> &'static Mutex<InstalledCache> {
+    static CACHE: OnceLock<Mutex<InstalledCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
 
 #[derive(Debug, Clone)]
 pub(super) struct DiscoveredApp {
@@ -328,6 +338,13 @@ fn scan_apps_folder(seen: &mut HashSet<String>, out: &mut Vec<DiscoveredApp>) {
 }
 
 fn discover_installed() -> Vec<DiscoveredApp> {
+    if let Ok(guard) = installed_cache().lock() {
+        if let Some((at, cached)) = guard.as_ref() {
+            if at.elapsed() < DISCOVERY_CACHE_TTL {
+                return cached.clone();
+            }
+        }
+    }
     let mut seen = HashSet::new();
     let mut apps = Vec::new();
     for (source, root) in shortcut_roots() {
@@ -336,7 +353,34 @@ fn discover_installed() -> Vec<DiscoveredApp> {
     scan_app_paths(HKEY_CURRENT_USER, &mut seen, &mut apps);
     scan_app_paths(HKEY_LOCAL_MACHINE, &mut seen, &mut apps);
     scan_apps_folder(&mut seen, &mut apps);
+    if let Ok(mut guard) = installed_cache().lock() {
+        *guard = Some((Instant::now(), apps.clone()));
+    }
     apps
+}
+
+fn is_url_or_uri(raw: &str) -> bool {
+    let lower = raw.trim().to_lowercase();
+    lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("ms-settings:")
+        || lower.starts_with("explorer:")
+        || lower.starts_with("shell:appsfolder\\")
+        || lower.starts_with("steam://")
+        || lower.starts_with("tencent://")
+}
+
+fn matches_running_window(title: &str, process: &str, query_lower: &str, stem_lower: &str) -> bool {
+    let title_l = title.to_lowercase();
+    let proc_l = process.to_lowercase();
+    let proc_stem = proc_l.strip_suffix(".exe").unwrap_or(&proc_l);
+    let hit = |q: &str| {
+        if q.is_empty() {
+            return false;
+        }
+        proc_stem == q || title_l == q || title_l.contains(q) || proc_l.contains(q)
+    };
+    hit(query_lower) || hit(stem_lower)
 }
 
 fn matches_query(haystack: &str, query: &str) -> bool {
@@ -486,12 +530,44 @@ pub(super) fn open_url(url: &str) -> Result<Value, String> {
 }
 
 /// 启动应用并返回当前匹配到的新窗口/已有窗口（由调用方决定是否注册窗口令牌）。
+/// 当未传启动参数且目标不是 URL/URI 时，若已有匹配的运行中窗口则直接复用并激活，避免重复拉起或苦等。
 pub(super) fn launch_app(
     target: &str,
     args: Option<&str>,
     wait_ms: u64,
     activate: bool,
 ) -> Result<(String, Vec<super::Target>), String> {
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return Err("app target must not be empty".into());
+    }
+    let has_args = args.is_some_and(|s| !s.trim().is_empty());
+    let query_lower = trimmed
+        .to_lowercase()
+        .strip_suffix(".exe")
+        .unwrap_or(&trimmed.to_lowercase())
+        .to_string();
+    let stem_from_target = Path::new(trimmed)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_lowercase())
+        .unwrap_or_default();
+    if !has_args && !is_url_or_uri(trimmed) {
+        let existing: Vec<super::Target> = window::enumerate_all(true)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|w| {
+                matches_running_window(&w.title, &w.process, &query_lower, &stem_from_target)
+            })
+            .collect();
+        if !existing.is_empty() {
+            if activate {
+                let _ = window::activate_window(&existing[0]);
+            }
+            return Ok((format!("running:{}", existing[0].process), existing));
+        }
+    }
+
     let resolved = resolve_app_target(target);
     if resolved.is_empty() {
         return Err("app target must not be empty".into());
@@ -501,12 +577,6 @@ pub(super) fn launch_app(
         .into_iter()
         .map(|w| w.hwnd)
         .collect();
-    let query_lower = target
-        .trim()
-        .to_lowercase()
-        .strip_suffix(".exe")
-        .unwrap_or(&target.trim().to_lowercase())
-        .to_string();
     let stem_lower = Path::new(&resolved)
         .file_stem()
         .and_then(|s| s.to_str())
@@ -515,8 +585,8 @@ pub(super) fn launch_app(
 
     shell_execute_open(&resolved, args)?;
 
-    let wait_cap = wait_ms.min(15_000);
-    let deadline = Instant::now() + Duration::from_millis(wait_cap);
+    let effective_wait = if wait_ms == 0 { 0 } else { wait_ms.min(15_000) };
+    let deadline = Instant::now() + Duration::from_millis(effective_wait);
     let mut matched: Vec<super::Target>;
     loop {
         let all = window::enumerate_all(true).unwrap_or_default();
@@ -524,19 +594,13 @@ pub(super) fn launch_app(
             .into_iter()
             .filter(|w| {
                 let is_new = !before.contains(&w.hwnd);
-                let title_l = w.title.to_lowercase();
-                let proc_l = w.process.to_lowercase();
-                let name_hit = (!query_lower.is_empty()
-                    && (title_l.contains(&query_lower) || proc_l.contains(&query_lower)))
-                    || (!stem_lower.is_empty()
-                        && (title_l.contains(&stem_lower) || proc_l.contains(&stem_lower)));
-                is_new || name_hit
+                is_new || matches_running_window(&w.title, &w.process, &query_lower, &stem_lower)
             })
             .collect();
         if !matched.is_empty() || Instant::now() >= deadline {
             break;
         }
-        std::thread::sleep(Duration::from_millis(120));
+        std::thread::sleep(Duration::from_millis(100));
     }
     if activate {
         if let Some(first) = matched.first() {
@@ -544,6 +608,10 @@ pub(super) fn launch_app(
         }
     }
     Ok((resolved, matched))
+}
+
+pub(super) fn default_launch_wait_ms() -> u64 {
+    DEFAULT_LAUNCH_WAIT_MS
 }
 
 #[cfg(test)]
@@ -563,6 +631,33 @@ mod tests {
         assert!(open_url("file:///C:/Windows/System32/cmd.exe").is_err());
         assert!(open_url("javascript:alert(1)").is_err());
         assert!(open_url("not-a-url").is_err());
+    }
+
+    #[test]
+    fn running_window_match_supports_electron_names_and_process_stems() {
+        assert!(matches_running_window(
+            "CodeBuddy CN",
+            "CodeBuddy.exe",
+            "codebuddy cn",
+            "codebuddy cn"
+        ));
+        assert!(matches_running_window(
+            "Welcome - CodeBuddy",
+            "CodeBuddy CN.exe",
+            "codebuddy",
+            "codebuddy"
+        ));
+        assert!(!matches_running_window(
+            "Notepad",
+            "notepad.exe",
+            "codebuddy cn",
+            "codebuddy cn"
+        ));
+        assert!(is_url_or_uri("https://example.com"));
+        assert!(is_url_or_uri(
+            r"shell:AppsFolder\Microsoft.WindowsCalculator"
+        ));
+        assert!(!is_url_or_uri("CodeBuddy CN"));
     }
 
     #[test]

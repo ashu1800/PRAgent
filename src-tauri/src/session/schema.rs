@@ -1,6 +1,5 @@
 use serde::{Deserialize, Serialize};
 
-use crate::agent::purge::SessionPurgeState;
 use crate::agent::todo::TodoItem;
 use crate::config::settings::ThinkingLevel;
 use crate::llm::{AgentMessage, TokenUsage, UserContentPart};
@@ -291,11 +290,6 @@ pub enum SessionPayload {
         #[serde(rename = "planMode")]
         plan_mode: bool,
     },
-    /// Per-session prompt-purge state. Replayed along the active branch, so forks keep
-    /// the switch that was on when the branch was taken.
-    PurgeChange {
-        purge: SessionPurgeState,
-    },
     GoalUpdate {
         goal: Option<GoalState>,
     },
@@ -562,32 +556,16 @@ mod tests {
     }
 
     #[test]
-    fn purge_payload_round_trips_and_legacy_rules_entries_stay_loadable() {
-        use crate::agent::purge::PurgeMode;
-
-        let entry = line_with(SessionPayload::PurgeChange {
-            purge: SessionPurgeState {
-                enabled: true,
-                mode: PurgeMode::Replace,
-            },
-        });
-        let json = serde_json::to_string(&entry).unwrap();
-        let parsed = SessionLine::from_jsonl(&json).unwrap();
-        match parsed.payload {
-            SessionPayload::PurgeChange { purge } => {
-                assert!(purge.enabled);
-                assert_eq!(purge.mode, PurgeMode::Replace);
-            }
-            other => panic!("expected a purge payload, got {other:?}"),
-        }
-
-        // Sessions written before the port carry `rules_change` entries; they must load as
-        // unknown payloads instead of failing the whole session.
-        let legacy = SessionLine::from_jsonl(
+    fn retired_purge_and_legacy_rules_entries_stay_loadable() {
+        // Sessions written with the retired `purge_change` or legacy `rules_change` entries
+        // must load as unknown payloads instead of failing the whole session.
+        for line in [
+            r#"{"id":"entry-1","timestamp":"2026-01-01T00:00:00Z","type":"purge_change","purge":{"enabled":true,"mode":"replace"}}"#,
             r#"{"id":"entry-2","timestamp":"2026-01-01T00:00:00Z","type":"rules_change","rules":{"enabled":true,"mode":"normal"}}"#,
-        )
-        .unwrap();
-        assert!(matches!(legacy.payload, SessionPayload::Unknown));
+        ] {
+            let parsed = SessionLine::from_jsonl(line).unwrap();
+            assert!(matches!(parsed.payload, SessionPayload::Unknown));
+        }
     }
 
     #[test]

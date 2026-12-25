@@ -2,6 +2,7 @@ import type { TraceRow } from "../lib/runTrace.ts";
 import type {
   AgentStreamEvent,
   AssistantContentPart,
+  CompactionProgressInfo,
   ComputerUseStatusEvent,
   DisplayEntry,
   QueuedInput,
@@ -63,6 +64,7 @@ export interface SessionRunState {
   lastRunStatus: "completed" | "aborted" | "error" | null;
   isCompacting: boolean;
   compactionStartedAt: number | null;
+  compactionProgress: CompactionProgressInfo | null;
   retryInfo: { attempt: number; maxAttempts: number; seconds: number } | null;
   lastError: string | null;
   steeringQueue: QueuedInput[];
@@ -87,6 +89,7 @@ export function createEmptyRunState(): SessionRunState {
     lastRunStatus: null,
     isCompacting: false,
     compactionStartedAt: null,
+    compactionProgress: null,
     retryInfo: null,
     lastError: null,
     steeringQueue: [],
@@ -114,6 +117,7 @@ export function projectRunState(sessionId: string | null | undefined, state?: Se
     runningSessionId: active.isRunning && sessionId ? sessionId : null,
     isCompacting: active.isCompacting,
     compactionStartedAt: active.compactionStartedAt,
+    compactionProgress: active.compactionProgress,
     retryInfo: active.retryInfo,
     lastError: active.lastError,
     steeringQueue: active.steeringQueue,

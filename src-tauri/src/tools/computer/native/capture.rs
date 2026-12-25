@@ -1827,6 +1827,7 @@ impl Bgra {
         self.width == other.width && self.height == other.height && self.data == other.data
     }
 
+    #[cfg(test)]
     fn px(&self, x: u32, y: u32) -> &[u8] {
         let i = (y as usize * self.width as usize + x as usize) * 4;
         &self.data[i..i + 4]
@@ -1859,27 +1860,46 @@ fn fit_owned(raw: Bgra) -> Bgra {
 }
 
 fn resize(src: &Bgra, w: u32, h: u32) -> Bgra {
-    let mut data = vec![0u8; w as usize * h as usize * 4];
-    for y in 0..h {
-        let y0 = y as u64 * src.height as u64 / h as u64;
-        let y1 = ((y as u64 + 1) * src.height as u64 / h as u64).max(y0 + 1);
-        for x in 0..w {
-            let x0 = x as u64 * src.width as u64 / w as u64;
-            let x1 = ((x as u64 + 1) * src.width as u64 / w as u64).max(x0 + 1);
-            let mut acc = [0u64; 4];
+    let sw = src.width as usize;
+    let sh = src.height as usize;
+    let dw = w as usize;
+    let dh = h as usize;
+    let mut data = vec![0u8; dw * dh * 4];
+    // 预计算水平采样区间，配合行切片与 u32 累加避免 4K/双屏逐像素边界检查与 u64 除法。
+    let x_spans: Vec<(usize, usize)> = (0..dw)
+        .map(|x| {
+            let x0 = x * sw / dw;
+            let x1 = ((x + 1) * sw / dw).max(x0 + 1).min(sw);
+            (x0 * 4, x1 * 4)
+        })
+        .collect();
+    let src_stride = sw * 4;
+    for y in 0..dh {
+        let y0 = y * sh / dh;
+        let y1 = ((y + 1) * sh / dh).max(y0 + 1).min(sh);
+        let row_count = (y1 - y0) as u32;
+        let dst_row = &mut data[y * dw * 4..(y + 1) * dw * 4];
+        for (x, &(xb0, xb1)) in x_spans.iter().enumerate() {
+            let col_count = ((xb1 - xb0) / 4) as u32;
+            let n = row_count * col_count;
+            let mut b = 0u32;
+            let mut g = 0u32;
+            let mut r = 0u32;
+            let mut a = 0u32;
             for sy in y0..y1 {
-                for sx in x0..x1 {
-                    let p = src.px(sx as u32, sy as u32);
-                    for c in 0..4 {
-                        acc[c] += p[c] as u64;
-                    }
+                let row = &src.data[sy * src_stride + xb0..sy * src_stride + xb1];
+                for px in row.as_chunks::<4>().0 {
+                    b += px[0] as u32;
+                    g += px[1] as u32;
+                    r += px[2] as u32;
+                    a += px[3] as u32;
                 }
             }
-            let n = (y1 - y0) * (x1 - x0);
-            let i = (y as usize * w as usize + x as usize) * 4;
-            for c in 0..4 {
-                data[i + c] = (acc[c] / n) as u8;
-            }
+            let d = x * 4;
+            dst_row[d] = (b / n) as u8;
+            dst_row[d + 1] = (g / n) as u8;
+            dst_row[d + 2] = (r / n) as u8;
+            dst_row[d + 3] = (a / n) as u8;
         }
     }
     Bgra {

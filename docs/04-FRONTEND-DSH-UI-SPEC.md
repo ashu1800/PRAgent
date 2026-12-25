@@ -1,13 +1,16 @@
 # 04 — 前端视觉、Tailwind v4 主题映射与 DSH 交互规范
 
-> **视觉对齐原则**：100% 复刻 **DeepSeek Harness（DSH）Web UI** 的极简克制美学——**单色品牌主色调**（Light 下近黑、Dark 下近白）+ **DeepSeek Blue (`#4176E6`) 仅作为交互强调色（Accent）**；所有组件通过 CSS 变量语义化 Token（映射自 `--dsw-alias-*`）接入 **Tailwind CSS v4 `@theme`**，禁止在组件中硬编码颜色值，确保 Light / Dark / System 主题无缝零闪烁切换。
+> [!WARNING]
+> **历史设计稿（已由后续实现演进覆盖）**：本文保留早期 DSH 初始视觉方案供参考。当前实际实现已演进为 `--ui-*` 语义 token 体系（旧 `--dsw-*` 变量仅保留为别名指向 `--ui-*`）、6 套调色板（`claude` 定义于 `:root`，另含 `deepseek`、`aurora`（`index.html` 默认）、`forest`、`dusk`、`rose`）、Light/Dark 双模式（无 `System`）、5 个本地可变字体（`public/fonts/`）、`ui-prefs.json`（默认位于 `~/.pragent/`，可用 `PRAGENT_AGENT_DIR` 覆盖）以及无右侧 `RightWorkbench` 的 `TitleBar (40px)` + `LeftSidebar (288px, 216..420px)` + `MainViewHost` 布局。下文关键事实已同步修正，完整交互以[工作台指南](12-WORKBENCH.md)和[动效方案](15-MOTION.md)为准。
+
+> **视觉对齐原则**：早期原型复刻 **DeepSeek Harness（DSH）Web UI** 的极简克制美学——所有组件通过 CSS 变量语义化 Token（现为 `--ui-*`，旧 `--dsw-*` 已别名至 `--ui-*`）接入 **Tailwind CSS v4 `@theme`**，禁止在组件中硬编码颜色值，确保 Light / Dark 主题与多调色板无缝切换。
 
 ---
 
 ## 1. 设计 Token 与 Tailwind CSS v4 配置
 
 ### 1.1 `index.html` 防闪烁主题初始化脚本
-在 React 挂载前同步读取 `localStorage.getItem("pragent-theme")`（与后端 `dsh-ui.json` 保持同步）并设置 `<html data-theme="light|dark">` 与根字体缩放变量 `--dsw-font-size-base`（默认 `14px`，可调 `12px ~ 17px`），杜绝白屏闪烁（FOUC）。
+在 React 挂载前同步读取 `localStorage.getItem("pragent-theme")` 与调色板（默认 `data-palette="aurora"`，与后端 `~/.pragent/ui-prefs.json` 保持同步），设置 `<html data-theme="light|dark" data-palette="...">` 与根字体缩放变量（默认 `14px`，可调 `12px ~ 17px`），杜绝白屏闪烁（FOUC）。此外项目在 `public/fonts/` 下随包内置 5 个本地可变字体：`InterVariable.woff2`、`NotoSerifVariable.woff2`、`JetBrainsMonoVariable.woff2`、`JetBrainsMonoItalicVariable.woff2`、`ClaudeStylePixel.woff2`。
 
 ### 1.2 `src/styles/tokens.css`（DSH 语义色彩系统）
 ```css
@@ -155,32 +158,29 @@
 └───────────────────────────────────────────────────────────────────────────────┘
 ```
 
-### 精确几何规则（仿 DSH）
+### 精确几何规则（当前实现）
 1. **LeftSidebar**：
-   - 展开宽度：`260px`；折叠为 Rail 模式时平滑过渡至 **`56px`**（`transition-[width] duration-200`），Rail 下仅保留图标（新建、目录、历史、设置），无文字换行抖动。
-   - 视口 `< 768px` 时自动切换为**模态 Drawer 抽屉**，支持点击遮罩关闭与 `Esc` 关闭。
-   - 底部固定 `sidebar.settings` 入口按钮 + 主题快捷切换图标。
-2. **MainPane TopBar（高 `48px`）**：
-   - 左侧：当前工作区 `cwd` 路径徽章（点击可切换目录）+ 可双击重命名的会话标题。
-   - 右侧：
-     - **Session Tree 按钮**（显示分支指示器，如 `Branch · 36 nodes`，点击弹出 `SessionTreeModal`）；
-     - **Context 用量胶囊**（如 `42.1k / 200k · 21%`，点击可快速触发 `/compact` 或打开右侧 Context Tab）；
-     - **RightWorkbench 折叠/展开按钮**（快捷键 `Ctrl+B` / `Ctrl+\``）。
-3. **RightWorkbench（右侧多标签工作台）**：
-   - 左侧边缘有 `4px` 可拖拽 Splitter（鼠标悬停高亮 `--dsw-accent`），宽度范围 `320px ~ 65%` 视口，拖拽结束持久化到 `uiPrefs`。
-   - 4 个固定 Tab：`Files`（文件树 + 预览）、`Changes`（会话修改 / Git Diff）、`Terminal`（多 Tab `xterm.js`）、`Context`（Token 明细 / Skills / `AGENTS.md`）。
+   - 默认宽度：`288px`（可拖拽范围 `216px ~ 420px`）；折叠后收起至 **`width: 0`**（无 56px Rail 模式）。
+   - 视口 `< 768px` 时切换为模态 Drawer 抽屉，支持点击遮罩关闭与 `Esc` 关闭。
+   - 底部固定 `sidebar.appSettings` 入口、`ThemePicker` 调色板选择器与亮/暗主题切换按钮。
+2. **TitleBar（高 `--ui-titlebar-h: 40px`）**：
+   - 不包含工作区 `cwd` 切换器、Tree 按钮或 Context 用量胶囊（`SessionTreeModal` 通过 `Mod+Shift+T` 或 `/tree` 打开，上下文用量位于 `ComposerMetricsBar`）。
+   - 常用快捷键：`Ctrl+B` 切换侧栏、`Ctrl+\`` 切换终端、`Mod+\` 切换最近工具视图。
+3. **MainViewHost（无独立 `RightWorkbench`）**：
+   - 主区域切换不同视图：`chat`、`files`、`changes`（含 `PullRequestPanel`）、`terminal`、`plan`、`plugins` 以及插件页签；不再存在独立右侧分栏或 `ContextStatsTab`。
 
 ---
 
 ## 3. 核心交互与组件明细
 
 ### 3.1 主对话流与消息呈现 (`ChatView` & `MessageBubble`)
-- **自动贴底（Smart Auto-scroll）**：仅当用户本来就在底部（距离底部 `< 60px`）时随流式输出自动滚动；用户向上滚回查看历史时立即锁定滚动位置，并在右下角浮现“回到底部”胶囊按钮。
+- **自动贴底（Smart Auto-scroll）**：仅当用户本来就在底部（`BOTTOM_SLACK_PX = 64` px）时随流式输出自动滚动；用户向上滚回查看历史时立即锁定滚动位置，并在右下角浮现“回到底部”胶囊按钮。
 - **ThinkingBlock（思考折叠块）**：
   - 流式思考中：展开态只显示一个「正在分析请求」标题（不与内层「思考」标题重复），内容实时跟随；
   - 思考结束：自动收起为「深度思考完成，用时 X」+ 段落预览，严格遵守 `settings.hideThinkingBlock` 全局设置。
-- **Compaction / BranchSummary 分隔卡**：
-  - 居中横向虚线分隔 + 温和标签徽章（`Context compacted · 128k → 24k tokens`），点击可展开查看生成的结构化摘要正文。
+- **压缩进行中状态与分隔卡**：
+  - 执行压缩期间渲染 `CompactionStatusCard`（展示阶段、实时计时、动态状态说明、流式接收字数与真实分段进度）；
+  - 完成后渲染居中分隔标签徽章（`Context compacted · 128k → 24k tokens`），点击可展开查看生成的结构化摘要正文。
 - **MarkdownRenderer**：
   - 支持 GFM 表格、任务列表、KaTeX 公式、Shiki 代码语法高亮；
   - 每个代码块顶部栏展示语言名 + 一键复制按钮 + （可选）“在右侧预览/定位”图标。
@@ -216,39 +216,32 @@ DSH 风格工具卡片要求**紧凑、信息密度高、默认可折叠但关�
   - 输入 `@`：调用 `workspace_search_files` 实时模糊搜索工作区文件，选中后插入 `@path/to/file`（发送时也可由前端/后端提示模型读取，保持 Pi 原生语义）。
 - **图片附件支持**：支持粘贴剪贴板图片（`Ctrl+V`）或拖入图片文件，预览缩略图并转 Base64 随 `agent_prompt` 发送（仅当当前模型 `input` 包含 `"image"` 时激活或提示）。
 - **底部状态控制胶囊栏**：
-  - **Model Picker 胶囊**：显示当前 `provider / modelId`，点击弹出快速搜索切换面板（支持收藏/已启用模型过滤）。
-  - **Thinking Level 胶囊**：`Off / Minimal / Low / Medium / High / XHigh` 循环或下拉切换（根据当前模型 `reasoning: true/false` 自动置灰或启用）。
+  - 统一使用 `ModelEffortSelector`（位于 `+` 旁），合并选择当前 `provider / modelId` 与推理强度（`ThinkingLevel` 含 7 档：`off` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`，按模型 `reasoning` 能力启用）。
 
 ### 3.4 Session Tree 可视化分支选择器 (`SessionTreeModal`)
 1. 接收 `session_get_tree` 返回的节点列表，用 SVG/Canvas + 缩进树线渲染出清晰的多分支拓扑（类似 Git Graph）：
-   - 高亮当前 `activePath`（使用 `--dsw-accent` 连线）；
+   - 高亮当前 `activePath`（使用强调色连线）；
    - 显示节点类型图标（User / Assistant / Compaction / BranchSummary / Label 书签徽章）；
    - 顶部支持过滤开关：`All` / `User Prompts Only` / `Labeled`。
 2. 选中任意历史节点后的操作栏：
    - **Jump Here（切换分支）**：弹出可选复选框 `Summarize abandoned branch?` -> 调用 `session_switch_branch`；
    - **Fork New Session（分叉为独立新会话）**：调用 `session_fork`；
+   - **派生到独立工作区**：通过 `TreeTransferModal` 基于选定节点创建 Git linked worktree；
    - **Set Label（打书签）**：调用 `session_set_label`。
 
-### 3.5 右侧工作台 4 大 Tab (`RightWorkbench`)
-1. **`Files` Tab**：上方（或左侧子栏）为懒加载文件树（图标区分目录/语言），下方/右侧点击文件即用 Shiki 高亮预览代码、渲染 Markdown 或预览图片，带“复制路径 / 引用到对话 (`@file`)”快捷按钮。
-2. **`Changes` Tab**：汇总当前 Git 变更（若非 Git 仓库则显示本会话工具修改过的文件清单），点击文件展示完整 Unified Diff。
-3. **`Terminal` Tab**：
-   - 顶部 Tab 栏：`+` 新建终端、双击 Tab 重命名、`×` 销毁终端；
-   - 集成 `@xterm/xterm` + `FitAddon`（使用 `ResizeObserver` 监听右侧面板拖拽自动 `fit()` 并触发 `terminal_resize`）；
-   - 终端配色表（background, foreground, cursor, selection, ANSI 16 色）随 `[data-theme="light|dark"]` 动态更新，完美融入 DSH 视觉。
-4. **`Context` Tab**：
-   - 上下文进度条（System Prompt + `AGENTS.md` + 对话历史 / `contextWindow`）；
-   - 手动 `Compact Now` 按钮（支持填写 custom instructions）；
-   - 列出当前生效的 `AGENTS.md` 路径、可用 `Skills` 列表与 `Prompt Templates` 列表（只读排查非常实用）。
+### 3.5 工作台主视图 (`MainViewHost`)
+早期设计中的右侧 `RightWorkbench` 已演进为主区视图切换（无独立 `ContextStatsTab`）：
+1. **`files`**：懒加载文件树 + 代码/Markdown/图片预览与代码导航、引用到对话（`@file`）。
+2. **`changes`**：Git 暂存/未暂存审查、Unified Diff 选区引用与 `PullRequestPanel`（GitHub PR 检查）。
+3. **`terminal`**：多 Tab `@xterm/xterm` + `FitAddon`（`ResizeObserver` 自适应，配色随 `[data-theme]` 同步）。
+4. **`plan` / `plugins` / 插件页签**：计划查看、插件管理与插件自定义工作台视图。
 
 ### 3.6 Models & Settings 弹窗 (`SettingsModal` & `ModelsSettings`)
-采用现代化双栏布局：左侧为浅灰导航（搜索、分组、版本与配置目录），右侧为 24px 页面标题 + 分组卡片；分组标题位于卡片外，行内使用主题化胶囊与分段控件。
-- **General / Appearance**：主题（System / Light / Dark）、基础字号滑块（`12px ~ 17px`）、默认工作区目录、是否隐藏 Thinking 块。
-- **Agent & Compaction**：默认 Thinking 级别、思考 Token 预算（Minimal/Low/Medium/High）、自动压缩阈值（`thresholdPercent`，默认 90%）与 `keepRecentTokens`、默认 Shell（Windows 下可选 Git Bash / pwsh / powershell）。自动压缩始终启用，不提供开关。
-- **Providers & Models**：
-  - 左侧 Provider 列表（仅显示用户在 `models.json` 中自定义的 Provider；PRAgent 不内置任何供应商）；
-  - 右侧配置卡片：API Key 输入框（写入 `auth.json`，显示环境变数状态如 `Detected from $OPENAI_API_KEY`）、Base URL 覆盖、API 协议选择（`openai-completions` / `openai-responses` / `anthropic-messages` / `google-generative-ai`）、自定义模型增删改（`id`, `contextWindow`, `maxTokens`, `reasoning` 开关）——直接持久化至 `~/.pi/agent/models.json`。
-- **MCP Servers**：服务器列表与连接状态、工具数量/名称、重连与删除；支持新增/编辑 stdio 或 Streamable HTTP 服务器，配置持久化至 `~/.pi/agent/mcp.json`（详见 `docs/05-MCP-SERVERS.md`）。
+采用双栏布局：左侧为 3 组共 **8 项导航**（常规 / 智能体 / 模型 / 用量；扩展（`Skills` + `MCP`）/ 插件 / 快捷键；已归档），右侧为分组卡片设置页。
+- **常规 (`general`)**：主题模式（Light / Dark，无 `System`）、调色板、基础字号与是否隐藏 Thinking 块（无默认工作区目录项）。
+- **智能体 (`agent`)**：编程工具开关、桌面自动化配置、上下文压缩设置（UI 暴露 `thresholdPercent` 与 `compactionModel`；`keepRecentTokens` 可在 `settings.json` / `models.json` 配置）与默认 Shell。自动压缩始终启用，不提供关闭开关。
+- **模型管理 (`models`)**：按「已启用供应商 / 已禁用供应商」分组折叠，支持列表与紧凑卡片双视图切换；通过 `AddProviderDialog` / `EditProviderDialog` 增删改供应商与模型（API 协议支持 `openai-completions` / `openai-responses` / `anthropic-messages` / `google-generative-ai`），并含 `FingerprintReferenceSettings`；配置持久化至 `~/.pragent/models.json`，密钥存入 `auth.json`。
+- **扩展 (`extensions`)**：包含 `Skills` 与 `MCP Servers` 子页签，MCP 配置持久化至 `~/.pragent/mcp.json`（详见 `docs/05-MCP-SERVERS.md`）。
 
 ---
 

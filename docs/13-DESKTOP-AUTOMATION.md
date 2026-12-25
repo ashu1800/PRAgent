@@ -1,6 +1,9 @@
 # PRAgent Computer Use 迁移方案
 
-[工作台中的桌面操作](12-WORKBENCH.md#windows-桌面操作) · [现有移植声明](../src-tauri/third-party/Freefall-NOTICE.md) · [Rust 高速模式开发任务树](16-COMPUTER-USE-TASKS.md)
+> [!NOTE]
+> **当前实现更新摘要（高于下文早期验收记录）**：桌面自动化现已支持 **Windows 与 macOS**（`native/foreground.rs` / macOS `CGEventPost`），工具集扩至 **11 项 `COMPUTER_TOOL_NAMES`**（新增 `cua_repl`、`computer_launch_app`、`computer_activate_window`），`cua_repl` 支持 `launchApp`/`openUrl`/`listBrowserTabs`/`screen*`/`waitForUser`。`computerUse` 设置新增 `enabled`、`inputMode`（`auto`/`foreground`/`background`，默认 `auto` 后台优先并可自动回退前台）、`approvalPolicy`（`askOnce`/`alwaysAsk`/`allowAll`，默认 `askOnce`）、`allowApps`、`emergencyHotkey`（默认 `ctrl+alt+esc`）。支持图片输入的模型若未指定或未知 `desktopProfile`，默认回退为 **`relative1000`**（非 `readOnly`）。Windows `computer_inspect` 的 `controls` 上限为 **`280`**（`220` 为 `cua_repl` `getAXState()` 的 `MAX_OVERVIEW`）。下方 2026-12-19 ~ 2026-12-22 验收段落为历史阶段记录。
+
+[工作台中的桌面操作](12-WORKBENCH.md#windows-与-macos-桌面操作) · [现有移植声明](../src-tauri/third-party/Freefall-NOTICE.md) · [Rust 高速模式开发任务树](16-COMPUTER-USE-TASKS.md)
 
 **目标是让用户交代一次任务，看到操作落在哪个窗口、应用是否响应，并随时能停止。** 先对齐 Windows 后台操作，再扩展到其他模式与平台。只排除麦克风、语音识别、语音合成、语音唤醒及双向语音会话；文字、画面、实时反馈、任务与控制协议仍在范围内。阶段 0、1 是后台操作与桌面规划基线。阶段 2–4 只交付下表列明的部分能力，剩余条目和阶段 5 是后续路线。
 
@@ -21,12 +24,12 @@ PRAgent Computer Use 是工作台里的一种任务，不是另一个聊天窗�
 
 ## 数据流和边界
 
-模型接入以[桌面自动化协议 v1](14-DESKTOP-PROTOCOL.md)为准。`desktopProfile` 只声明本模型的坐标制式，既不选路由也不授予权限。未声明、未知制式或纯文本模型仅可列窗和读取控件；已支持的制式换模型只需配置，不增加模型名判断。
+模型接入以[桌面自动化协议 v1](14-DESKTOP-PROTOCOL.md)为准。`desktopProfile` 声明本模型的坐标制式：支持图片输入但缺失/未知 `desktopProfile` 时默认为 `relative1000`；纯文本模型仅可列窗和读取控件（`ReadOnly`）。
 
-1. `/computer` 的[单条快捷指令](12-WORKBENCH.md#windows-桌面操作)在本机解析和执行，不发起模型请求。其他 `/computer 任务` 从首个请求使用桌面模型和独立的规划上下文；自然语言先由普通聊天的主模型识别，实际选择桌面工具后的规划请求才使用桌面模型，不靠关键词猜测。专用模型由全局设置 `computerUse.modelProvider` 和 `computerUse.modelId` 共同指定，项目不能覆盖。指定模型未列出或提供商被停用时停止并提示重新选择，不自动回退。两条路径共用权限、审批、停止和本地记录。任务结束后普通聊天恢复原来的模型、推理与上下文；停止或拒绝后先确认界面现状，不撤销已发出的输入。只读、计划、远端和非交互入口不能借此获得操作能力。
+1. `/computer`（支持 `@computer` / `@Computer` 提及触发）的[单条快捷指令](12-WORKBENCH.md#windows-与-macos-桌面操作)在本机解析和执行，不发起模型请求。其他 `/computer 任务` 从首个请求使用桌面模型；当前 `allow_special_tools = tools_enabled` 不再隔离常规 Shell/文件/浏览器/MCP/子代理工具，保留完整系统提示词（含 `plugins.plugin_agent_prompt`，仍跳过 `plugins.request_context`），并按 OS、`has_cua_repl` 和 `DesktopProfile` 追加 `desktop::system_prompt`；`desktop::mixed_tool_results` 最多透传 4 条非桌面/`cua_repl` 工具结果（16 KiB）。专用模型 `computer_use_candidate` 在已显式配置时接受任意已启用、支持图片且非 `ReadOnly` 的模型（不限名称/API）；未配置时优先沿用支持图片且非 `ReadOnly` 的当前会话模型，纯文本会话模型则回退同供应商同 `base_url` 的 `gpt-6.1-terra` 或首个已启用视觉模型。两条路径共用权限、审批、停止和本地记录。只读、计划、远端和非交互入口不能借此获得操作能力。
 2. 在 Rust 宿主中组装任务状态，复用现有 Agent 请求、取消、工具队列和会话存储。前端负责展示目标窗口、动作和审批，不负责自动同意。工具只允许调用本次任务实际开放的能力。首期使用现有结构化工具，不执行模型生成中的半截参数。
 3. 观察和输入绑定到窗口进程实例、截图编号及几何信息。模型只提交结构化调用。调用完整后，宿主将 `pixels` 和 `relative1000` 两种制式一次性归一化为像素动作，预览、审批、记录与执行共用该动作；回传给模型的坐标必须与请求协议一致，避免二次换算。不能把另一会话刚拍的图当成本次规划所见的图。观察失效则要求重新观察；预览失败不自动截屏。输入已发送、观察到界面变化、任务已验证完成是三个不同的结果：「已发送，待核实」后需跟进复查，未核实或无进展时报告剩余事项，不重复发送同一次输入。
-4. **权限与操作模式分开。** 后台窗口操作不注入全局键鼠。普通会话的完全权限免去逐项操作审批，但仍需确认截图范围。停止后取消待审批和尚未执行的桌面操作，不宣称能撤销已发送的动作，也不声称清空现有用户聊天排队；拒绝只反馈建议，不自动截图或重试。项目 MCP 规则不变。后续才加入 Guide/Dry-run（永不注入输入）、前台接管、共享屏幕范围和外部调用方授权；这些不能由模型代选。
+4. **权限与操作模式分开。** `inputMode` 默认 `auto`（后台优先，必要时回退前台 `SendInput` / `CGEventPost`），也可设为 `background` 或 `foreground`。普通会话的完全权限免去逐项操作审批；在 Windows 上，当 `!computer_always_ask && computer_allow_all_apps && allows_computer_screenshots()` 时可跳过首次 `computer_observe` 截图与 `replScreenshot` 审批（`askOnce` 下 `replScreenshot` 按 `(session_id, provider, model_id, endpoint)` 会话级缓存；macOS 上两项自动放行标志当前固定为 `false`）。停止后取消待审批和尚未执行的桌面操作，不宣称能撤销已发送的动作；拒绝只反馈建议，不自动截图或重试。项目 MCP 规则不变。
 
 ## 自动选路、逐轮画面与候选验证
 

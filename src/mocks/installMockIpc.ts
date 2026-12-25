@@ -29,12 +29,9 @@ import type {
   McpToolExposure,
   ModelFingerprint,
   QueuedInput,
-  PurgeOverview,
   SearchEngineHealth,
-  PurgeSettingsPatch,
   ContextStats,
   SessionLoadedState,
-  SessionPurgeState,
   TerminalEvent,
   TodoItem,
   ToolResultContentPart,
@@ -170,25 +167,6 @@ const mockRuns = new Map<string, MockRun>();
 
 const mockRecovered = new Map<string, QueuedInput[]>();
 let mockActiveSession: SessionLoadedState | null = null;
-
-/**
- * Prompt purge mirrors the backend: the switch lives on the session object, so enabling
- * it in one conversation never affects another. The prompt itself is always the built-in
- * full persona, hence a fixed character count.
- */
-const MOCK_PURGE_PERSONA_CHARS = 20969;
-
-function buildMockPurgeOverview(
-  session?: { sessionId: string; purge?: SessionPurgeState } | null
-): PurgeOverview {
-  return {
-    sessionId: session?.sessionId ?? null,
-    // Copy: callers compare identity (zustand selectors), and the live session object is
-    // mutated in place, so handing out its reference would hide the change.
-    purge: session ? { ...(session.purge ?? { enabled: false, mode: "strict" }) } : null,
-    personaChars: MOCK_PURGE_PERSONA_CHARS,
-  };
-}
 
 function emitMockQueue(sessionId: string, run: NonNullable<ReturnType<typeof mockRuns.get>>) {
   run.emit({
@@ -1656,32 +1634,6 @@ export function installMockIpc() {
   const loadedSession = (id: string) => id === session.sessionId
     ? session
     : Array.from(addedSessions.values()).find((item) => item.sessionId === id) ?? otherSessions.get(id);
-  /**
-   * Purge state for sessions that are not materialised as loaded objects, keyed by id.
-   * Mirrors the backend: each conversation owns its switch and never inherits another's.
-   */
-  const mockSessionPurge = new Map<string, SessionPurgeState>();
-  const offPurge = (): SessionPurgeState => ({ enabled: false, mode: "strict" });
-  /** Resolves the purge owner for a session id (base, forked/added, or a sidebar summary). */
-  const resolveMockPurge = (
-    sessionId: unknown
-  ): { sessionId: string; purge: SessionPurgeState } | undefined => {
-    const id = typeof sessionId === "string" ? sessionId.trim() : "";
-    if (!id) return undefined;
-    const loaded = loadedSession(id);
-    if (loaded) {
-      if (!loaded.purge) loaded.purge = offPurge();
-      return { sessionId: id, purge: loaded.purge };
-    }
-    const summary = buildSessionList(scenario).find((item) => item.sessionId === id);
-    if (!summary) return undefined;
-    let purge = mockSessionPurge.get(id);
-    if (!purge) {
-      purge = offPurge();
-      mockSessionPurge.set(id, purge);
-    }
-    return { sessionId: id, purge };
-  };
   type MockLabel = { kind: "label"; id: string; timestamp: string; targetId: string; label: string | null };
   const appendedEntries = new Map<string, (DisplayEntry | MockLabel)[]>();
   const appendHistory = (id: string, entries: (DisplayEntry | MockLabel)[]) => {
@@ -2545,17 +2497,6 @@ export function installMockIpc() {
             ],
           };
         }
-        case "purge_get_state":
-          return buildMockPurgeOverview(resolveMockPurge(p.sessionId) ?? null);
-        case "purge_update_settings": {
-          const patch = (p.patch ?? {}) as PurgeSettingsPatch;
-          const target = resolveMockPurge(p.sessionId);
-          if (!target) throw new Error("Open a session before changing its purge switch");
-          // Mutate in place: the object is owned by the session (or the pending map).
-          if (typeof patch.enabled === "boolean") target.purge.enabled = patch.enabled;
-          if (patch.mode) target.purge.mode = patch.mode;
-          return buildMockPurgeOverview(target);
-        }
         case "skills_list_all":
           return currentSkillsOverview(p.cwd);
         case "skills_set_enabled": {
@@ -2907,8 +2848,6 @@ export function installMockIpc() {
             linearEntries: otherEntries,
             totalEntries: otherEntries.length,
             activeLeafId: otherAssistantId,
-            // Never inherit the previously open conversation's purge switch.
-            purge: resolveMockPurge(summary.sessionId)?.purge ?? offPurge(),
           };
           otherSessions.set(summary.sessionId, otherSession);
           return withHistory(otherSession);
@@ -3035,11 +2974,8 @@ export function installMockIpc() {
           const sessionId = isolated
             ? `mock-worktree-${addedSessions.size + 1}`
             : `mock-new-${addedSessions.size + 1}`;
-          const createdPurge = offPurge();
-          mockSessionPurge.set(sessionId, createdPurge);
           const created = {
             ...base,
-            purge: createdPurge,
             cwd,
             ...(isolated || {}),
             sessionId,
@@ -3091,8 +3027,6 @@ export function installMockIpc() {
           if (!target) throw new Error("Session is not loaded");
           if (probe.activeRuns > 0) throw new Error("Cannot clear a running session. Stop the run first.");
           const base = buildSession("empty");
-          const clearedPurge = offPurge();
-          mockSessionPurge.set(sid, clearedPurge);
           appendedEntries.delete(sid);
           mockRecovered.delete(sid);
           clearedSessionIds.add(sid);
@@ -3109,7 +3043,6 @@ export function installMockIpc() {
             activeModelId: target.activeModelId,
             thinkingLevel: target.thinkingLevel,
             planMode: false,
-            purge: clearedPurge,
             goalState: null,
             todoList: [],
             timelineView: base.timelineView,

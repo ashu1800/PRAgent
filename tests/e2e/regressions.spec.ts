@@ -355,6 +355,47 @@ test("long streaming Markdown preserves the first paragraph and flushes a thrott
   await expect(final).toContainText("临时结尾😀");
 });
 
+test("streaming prose shows new text while the Markdown worker is waiting", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+  const stream = await startFastStream(page);
+  const live = page.locator("[data-stream-answer] .prose-dsh");
+  const push = (delta: string) => stream.evaluate((emit, delta) => {
+    emit({ type: "textDelta", contentIndex: 0, delta });
+  }, delta);
+  const prefix = "已经排版的正文。".repeat(510);
+  await push(prefix);
+  await expect(live.locator("p")).toHaveText(prefix);
+  const workerGate = await page.evaluateHandle(() => {
+    const send = Worker.prototype.postMessage;
+    let pending: (() => void) | undefined;
+    Worker.prototype.postMessage = function (message) {
+      if (message.kind === "markdown" && message.input.streaming) {
+        pending = () => send.call(this, message);
+        return;
+      }
+      return send.call(this, message);
+    };
+    return {
+      waiting: () => pending !== undefined,
+      release: () => {
+        Worker.prototype.postMessage = send;
+        pending?.();
+      },
+    };
+  });
+  const suffix = "新的正文已经收到。";
+  try {
+    await push(suffix);
+    await expect.poll(() => workerGate.evaluate((gate) => gate.waiting())).toBe(true);
+    await expect(live).toContainText(suffix, { timeout: 2000 });
+    await expect(live.locator("p")).toHaveText(prefix);
+  } finally {
+    await workerGate.evaluate((gate) => gate.release());
+  }
+  await expect(live.locator("p")).toHaveText(prefix + suffix);
+  await expect(live.locator("[data-markdown-pending]")).toHaveCount(0);
+});
+
 test("streamed Markdown row patches preserve the reading position, committed DOM and final text", async ({ page }) => {
   await open(page, "scenario=session&theme=dark");
   const stream = await startFastStream(page);

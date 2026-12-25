@@ -1,6 +1,5 @@
 pub(crate) mod desktop;
 pub mod diagnostics;
-pub mod purge;
 pub mod runner;
 pub mod state;
 pub mod system_prompt;

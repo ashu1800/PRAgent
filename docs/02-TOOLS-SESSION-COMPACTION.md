@@ -1,12 +1,17 @@
-# 02 — 4 大核心工具、JSONL 会话树、Compaction 与资源加载规范
+# 02 — 内置工具、JSONL 会话树、Compaction 与资源加载规范
 
-## 1. 4 大内置工具规范（严格对齐 Pi，全程零审批直通）
+> [!NOTE]
+> 本文以当前代码实现为准。除早期的 `read`、`write`、`edit`、`bash` 4 项工具外，当前 `ALL_BUILTIN_TOOL_NAMES` 已包含 11 项内置工具（另有 6 项按需启用的 `OPTIONAL_CODE_TOOLS` 与 11 项桌面工具 `COMPUTER_TOOL_NAMES`，以及动态工具 `context_search`）。`grep`、`find`、`ls`、`web_search`、`web_fetch`、`record_verification`、`todo_write` 的 Schema 定义分别位于 `src-tauri/src/tools/{grep,find,ls,web,verification}.rs` 与 `src-tauri/src/agent/todo.rs`。
 
-> **路径解析公共函数 `resolve_path(cwd: &Path, raw: &str) -> PathBuf`**：
-> 1. 去除可能误带的前导 `@`（兼容部分模型输出 `@src/main.rs`）。
-> 2. 若以 `~/` 或 `~\` 开头，展开为 `dirs::home_dir()`。
-> 3. 若为相对路径，拼接到当前会话的 `cwd`；否则直接规范化。
-> 4. **注意**：保持 Pi 的无沙箱设计，允许模型读取或编辑 `cwd` 之外的绝对路径（如 `~/.pi/agent/` 或其他关联仓库）。
+## 1. 核心工具规范
+
+> **路径解析公共函数（`src-tauri/src/tools/mod.rs`）**：
+> - `resolve_tool_path(cwd: &Path, raw_path: &str) -> PathBuf`（L1128）：
+>   1. 去除空白及可能误带的前导 `@`（兼容部分模型输出 `@src/main.rs`）。
+>   2. 在 Windows 下将 MSYS `/c/...` 与 WSL `/mnt/c/...` 驱动器路径规范化为盘符路径。
+>   3. 若以 `~/` 或 `~\` 开头，展开为 `dirs::home_dir()`。
+>   4. 若为相对路径，拼接到当前会话的 `cwd`；否则直接规范化。
+> - `resolve_workspace_read_path(ctx: &ToolContext, raw_path: &str) -> AppResult<PathBuf>`（L1173）：当未启用 `allow_outside_workspace`（即非完全权限）或开启 `strict_workspace_reads`（如远端只读 `workspace-rpc`）时，限制读取只能落在工作区范围内；完全权限本地会话默认允许访问 `cwd` 之外的绝对路径。
 
 ### 1.1 通用输出截断器 (`tools/mod.rs`)
 Pi 的核心约束：**所有工具返回给模型的文本上限为 `2000 行` 或 `50 KB`（51,200 字节），先到者触发截断**（按 UTF-8 字符边界安全截断，严禁切碎多字节中文）。
@@ -19,21 +24,25 @@ Pi 的核心约束：**所有工具返回给模型的文本上限为 `2000 行` 
   {
     "type": "object",
     "properties": {
-      "path": { "type": "string", "description": "Path to the file to read (relative or absolute)" },
-      "offset": { "type": "integer", "minimum": 1, "description": "Line number to start reading from (1-indexed)" },
+      "path": { "type": "string", "description": "Path relative to the workspace, absolute path, or local file:// URL" },
+      "offset": { "type": "integer", "minimum": 1, "description": "First line to read (1-indexed; for PDFs, the line in the extracted text). Use the next offset returned by the previous page and stop at EOF." },
       "limit": { "type": "integer", "minimum": 1, "description": "Maximum number of lines to read" }
     },
     "required": ["path"]
   }
   ```
+- **文件大小上限与预处理**：
+  - 普通文本与 PDF 源文件上限：`MAX_READ_TEXT_BYTES = 20 MiB`；图片源文件上限：`MAX_READ_IMAGE_RAW_BYTES = 25 MiB`。
+  - 支持本地 `file://` URL（解析后按 `resolve_workspace_read_path` 校验）。
 - **文本文件处理**：
-  1. 读取文件（UTF-8；若含非 UTF-8 字节提示二进制文件无法以文本读取）。
-  2. 按行切分，`offset` 默认 `1`（若 `offset > total_lines`，返回明确错误）。
-  3. 仅截取从 `offset - 1` 开始、最多 `limit`（默认 2000）行，且累计字节不超过 50 KB（若首行本身就超过 50 KB，截断该行并提示）。
-  4. **Head 截断提示**：若未读到文件末尾，在输出末尾附加：
+  1. 非 UTF-8 文本自动探测并解码（支持 GB18030/GBK、带或不带 BOM 的 UTF-16、Windows-1252），输出附带 `[Decoded as {encoding}.]` 或 `[Decoded as {encoding} (lossy: some invalid byte sequences were replaced).]` 提示；二进制内容返回错误。
+  2. 输出行带 1-indexed 前缀 `<line>| <text>`（传入 `edit` 的 `oldText` 时须去除行号前缀）。单行超过 `MAX_READ_LINE_CHARS = 2000` 字符时做中间折叠，并提示 `[Some long lines were folded at 2000 characters; use \`bash\` if you need exact untruncated slices.]`。
+  3. 按行切分，`offset` 默认 `1`（若 `offset > total_lines`，返回明确错误）；截取最多 `limit`（默认 2000）行，累计不超过 50 KB（`51,200` 字节）。未读到末尾时附加：
      `\n\n[Showing lines {start}-{end} of {total}. Use offset={end + 1} to continue.]`
+- **PDF 文件处理**（`.pdf` 扩展名或 `%PDF-` 文件头，检测先于文本解码）：
+  - 逐页提取文本并插入 `--- page N ---` 标记，上限为 `200` 页、`8 MB` 提取文本、`20s` 超时；加密、损坏或扫描版纯图片 PDF 返回说明性错误。提取后的文本沿用相同的 `<line>| <text>` 分页、`offset`/`limit` 和 50 KB/2000 行上限。
 - **图片文件处理**（`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`）：
-  - 若当前模型 `input` 支持 `"image"`：读取字节转 Base64，返回 `ToolResultContentPart::Image { data, mime_type }` + 简短文本说明（如 `"Read image file [image/png]"`）。
+  - 若当前模型 `input` 支持 `"image"`：经 `normalize_image_for_llm` 归一化（`MAX_IMAGE_EDGE = 2000` 像素、`MAX_IMAGE_BYTES = 3_500_000` 字节，超限时缩放并以自适应质量 JPEG 重编码），转 Base64 返回 `ToolResultContentPart::Image { data, mime_type }` 与简短文本说明。
   - 若模型不支持图片：返回文本提示说明该文件为图片且当前模型不支持视觉输入。
 
 ---
@@ -51,10 +60,13 @@ Pi 的核心约束：**所有工具返回给模型的文本上限为 `2000 行` 
   }
   ```
 - **执行逻辑**：
-  1. 自动 `create_dir_all(parent)`。
-  2. 若文件已存在，读取旧内容用 `similar` 生成 Unified Diff 存入 `details`（供前端 `WriteToolCard` 展示，不占用模型返回文本 Token）。
-  3. 原子写入（写临时文件后 rename 或直接 `tokio::fs::write`）。
-  4. 返回文本：`Successfully wrote {byte_len} bytes to {display_path}`。
+  1. 拒绝含 NUL 字节或二进制内容，保留既有文件的 BOM 与 CRLF/LF 换行符；通过 `commit_file` → `write_file_atomic` 原子写入（自动创建父目录）。
+  2. 若文件已存在且大小未超过 `MAX_DIFF_BYTES = 2 MiB`，读取旧内容用 `similar` 生成 Unified Diff 存入 `details`（超过 2 MiB 时省略 Diff）；无内容变化时跳过写入并在 `details` 返回 `fileUnchanged: true`。
+  3. 返回文本：
+     - 无变化：`No changes needed in {raw_path}; content is identical.`
+     - 覆盖且文件超大：`Successfully wrote {written} bytes to {raw_path} (large file; diff omitted).`
+     - 常规覆盖：`Successfully wrote {written} bytes to {raw_path} (+{added} -{removed}, overwrote existing file; prefer \`edit\` for targeted edits).`
+     - 新建文件：`Successfully wrote {written} bytes to {raw_path}`
 
 ---
 
@@ -113,31 +125,22 @@ pnpm bench:pce --suite snapshot --protocol openai-responses --json
 
 ### 1.5 `bash` 工具 (`tools/bash.rs`)
 - **JSON Schema**：
-  ```json
-  {
-    "type": "object",
-    "properties": {
-      "command": { "type": "string", "description": "Bash command to execute" },
-      "timeout": { "type": "integer", "description": "Timeout in seconds (optional)" }
-    },
-    "required": ["command"]
-  }
-  ```
+  支持 10 个参数：`description`、`command`（启动命令时必填）、`timeout`（整数秒 `1..=86400`，默认 `300`）、`cwd`、`max_line_chars`（`100..=20000`，默认 `2000`）、`run_in_background`、`notify_on_complete`、`job_id`（查询/终止后台任务时必填）、`kill`、`wait_secs`（`0..=3600`），通过 `anyOf: [{ "required": ["command"] }, { "required": ["job_id"] }]` 约束启动与控制两种调用形态。
 - **跨平台 Shell 执行策略（Windows 优先）**：
   - **Windows**：
     - 优先检测 `settings.json` 中的 `shellPath`；否则依次探测 `Git Bash`（常见路径或 `where bash`）-> `pwsh.exe` -> `powershell.exe`。
     - 若走 PowerShell，使用 `-NoProfile -NonInteractive -Command`，将控制台与管道输出设置为 UTF-8。对可识别的单条直接测试命令，显式返回 `$LASTEXITCODE`，防止合并输出的脚本块把失败报告为成功；没有原生退出码时返回非零。此修复不依赖纠错开关，复合命令仍沿用原 Shell 语义。
-    - **重要**：如果用户/模型习惯发 POSIX bash 语法（如 `ls -la`, `grep`, `cat`, `&&`），在 Windows 上优先使用 **Git Bash (`bash.exe`)**（如果系统已装 Git for Windows）能极大提升 Pi 原生提示词兼容性；若无 Git Bash 再回退 PowerShell，并在 System Prompt 中如实告知模型当前实际 Shell 类型！
+    - **重要**：如果用户/模型习惯发 POSIX bash 语法（如 `ls -la`, `grep`, `cat`, `&&`），在 Windows 上优先使用 **Git Bash (`bash.exe`)**（如果系统已装 Git for Windows）能极大提升兼容性；若无 Git Bash 再回退 PowerShell，并在 System Prompt 中如实告知模型当前实际 Shell 类型！
   - **macOS / Linux**：`/bin/bash -c <command>`（若无 bash 则 `/bin/sh -c`）。
 - **流式输出与进程树清理**：
   - 合并读取 `stdout` 与 `stderr` 异步流，每收到数据块实时通过 Tauri Channel 发送 `ToolOutputDelta` 给前端 `BashToolCard`。
   - **超时与 Abort 强杀进程树**：
     - Windows 下仅 `child.kill()` 只能杀父 Shell，**不会杀死其拉起的 `node`/`cargo`/`python` 子进程**。必须使用 **Windows Job Object**（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`）或调用 `taskkill /F /T /PID <pid>` 彻底清理整棵进程树。
     - Unix 下使用 `setsid` / `process_group(0)` 并发送 `SIGKILL` 给 `-pgid`。
-- **Tail 截断与临时文件落盘**：
-  - 全量输出保留在内存缓冲（上限如 10 MB 防 OOM）。
-  - 返回给模型时做 **Tail 截断**（保留最后 **2000 行** 或最后 **50 KB**）：若发生截断，将完整输出写入 `std::env::temp_dir().join(format!("pi-bash-{}.log", uuid))`，并在输出尾部提示：
-    `\n\n[Output truncated: showing last {kept_lines} of {total_lines} lines ({kept_bytes} of {total_bytes}). Full output saved to: {temp_path}]`
+- **Head+Tail 截断与临时文件落盘**：
+  - 全量输出保留在内存缓冲（上限 10 MB 防 OOM），超长单行按 `max_line_chars`（默认 2000）做中间折叠。
+  - 返回给模型时做 **Head+Tail 截断**（保留头部与尾部共约 **2000 行** / **50 KB**），中间插入 `\n\n... [truncated {omitted_lines} middle lines] ...\n\n`；若发生截断，将完整输出写入 `std::env::temp_dir().join("pragent-bash-logs").join(format!("pi-bash-{}.log", uuid))`，并在输出尾部提示：
+    `\n\n[Output truncated: showing {kept_lines} head+tail lines ({kept_bytes} bytes); full output ({total_bytes} bytes) saved to: {temp_str}]`
 
 ---
 
@@ -222,6 +225,14 @@ pnpm bench:pce:semantic --group rust --json
 
 **本地验收**：构建 CLI 后运行 `pnpm bench:pce:verification`，支持 `--case`、`--group`、`--cli`、`--json`。30 题包括验证与作用域 21 题、本机 Chromium 4 题、离线文档协议与工具分组 5 题。需要本机已有 Node、Playwright 和 Chromium，Windows 回放使用 Git Bash，不自动下载。模型与 MCP 使用回环夹具，浏览器实际访问本机页面、点击、输入和截图；Context7 不验证在线文档质量。
 
+**真实模型对照**：用已配置的供应商 ID 和模型 ID 执行以下命令。默认逐题配对运行，轮换启用和关闭 `verificationLoop` 的先后顺序。六道起步题包含基于 PRAgent 历史提交的两道缺陷题，另有五道 `round2` 通用任务；历史题需要对应 Git 对象。
+
+```bash
+pnpm bench:model-eval --provider PROVIDER_ID --model MODEL_ID --repeat 2 --json
+```
+
+每次在新的临时工作区中调用模型。结束后独立运行公开测试和额外验收用例，并检查测试文件及改动范围。输出包含逐题验收结果、模型每条 Bash 命令及退出码、耗时和实际用量。模型以管道、包装 shell 或别的命令执行的测试不会稳定进入直接测试统计。`validatedAfterLastEdit` 只统计通过内置 `edit` 或 `write` 修改后成功完成的直接 Node 测试。用 `--help` 查看题号、推理档位、单轮时限和配置目录参数。
+
 ### 1.10 高级编程工具
 
 在「软件设置 → 智能体」按需启用。四个开关**相互独立、默认关闭**，项目配置不能开启。只在本地受信项目的完全权限主会话可用；子代理、计划模式、桌面控制、远端只读工作区都不可用。若指定了 `defaultTools` 或 CLI `--tools`，还需列出相应工具名。工具调用和结果仍遵循普通会话的历史与上下文规则。
@@ -256,7 +267,7 @@ pnpm bench:pce:advanced --case graph-04
 ## 2. JSONL v3 会话树与 `SessionManager` (`session/`)
 
 ### 2.1 目录编码规则 (`session/path.rs`)
-- **根目录**：`~/.pragent/sessions/`（PRAgent 独立会话库；显式设置 `PRAGENT_AGENT_DIR`/`PI_CODING_AGENT_DIR` 时使用该目录下的 `sessions/`）
+- **根目录**：`~/.pragent/sessions/`（PRAgent 独立会话库；显式设置 `PRAGENT_AGENT_DIR` 时使用该目录下的 `sessions/`；不再读取 `PI_CODING_AGENT_DIR`）
 - **项目子目录名** `encode_cwd(cwd: &Path) -> String`：
   - 将路径字符串去除前导 `/` 或 `\` 后，把所有 `/`、`\`、`:` 替换为 `-`，再在前后包裹 `--`。
   - 例：`/Users/me/app` -> `--Users-me-app--`
@@ -265,87 +276,18 @@ pnpm bench:pce:advanced --case graph-04
   - 例：`2026-11-25T09-30-00-123Z_550e8400-e29b-41d4-a716-446655440000.jsonl`
 
 ### 2.2 全量 JSONL Entry Schema (`session/schema.rs`)
-第一行必须是 Header（无 `id`/`parentId`）：
+第一行是 `SessionHeader`（无 `id`/`parentId`；`parentSession` 为 `None` 时通过 `skip_serializing_if` 省略，并支持可选 `worktree`、`origin`、`delegationDepth` 字段）：
 ```json
-{"type":"session","version":3,"id":"<uuid>","timestamp":"2026-11-25T09:30:00.000Z","cwd":"E:\\PRAgent","parentSession":null}
+{"type":"session","version":3,"id":"<uuid>","timestamp":"2026-11-25T09:30:00.000Z","cwd":"E:\\PRAgent"}
 ```
-后续每一行均为带 `id`（8 位 hex 或 UUID）和 `parentId`（`Option<String>`，根节点为 `null`）的 `SessionEntry`：
-```rust
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum SessionEntry {
-    Message {
-        id: String,
-        #[serde(rename = "parentId")]
-        parent_id: Option<String>,
-        timestamp: String,
-        message: AgentMessage,
-    },
-    ThinkingLevelChange {
-        id: String,
-        #[serde(rename = "parentId")]
-        parent_id: Option<String>,
-        timestamp: String,
-        #[serde(rename = "thinkingLevel")]
-        thinking_level: ThinkingLevel,
-    },
-    ModelChange {
-        id: String,
-        #[serde(rename = "parentId")]
-        parent_id: Option<String>,
-        timestamp: String,
-        provider: String,
-        #[serde(rename = "modelId")]
-        model_id: String,
-    },
-    Compaction {
-        id: String,
-        #[serde(rename = "parentId")]
-        parent_id: Option<String>,
-        timestamp: String,
-        summary: String,
-        #[serde(rename = "firstKeptEntryId")]
-        first_kept_entry_id: String,
-        #[serde(rename = "tokensBefore")]
-        tokens_before: u32,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        details: Option<CompactionDetails>,
-    },
-    BranchSummary {
-        id: String,
-        #[serde(rename = "parentId")]
-        parent_id: Option<String>,
-        timestamp: String,
-        #[serde(rename = "fromId")]
-        from_id: String,
-        summary: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        details: Option<CompactionDetails>,
-    },
-    Label {
-        id: String,
-        #[serde(rename = "parentId")]
-        parent_id: Option<String>,
-        timestamp: String,
-        #[serde(rename = "targetId")]
-        target_id: String,
-        label: Option<String>,
-    },
-    SessionInfo {
-        id: String,
-        #[serde(rename = "parentId")]
-        parent_id: Option<String>,
-        timestamp: String,
-        name: Option<String>,
-    },
-    /// 未知/原生自定义扩展条目：反序列化透传，防止读取原生 Pi 会话崩溃
-    #[serde(other)]
-    Unknown,
-}
-```
-> **关键兼容性设计**：读取 JSONL 时若遇到插件留下的 `custom` / `custom_message` 条目，按 `serde_json::Value` 保留其 `id` 和 `parentId` 链路关系（即使不渲染内容，也**不能断掉 `parentId` 指针链**！因此建议用外层结构体 `{ id, parentId, timestamp, #[serde(flatten)] payload }` 解析，确保树链表永不断裂）。
+后续每一行解析为外层 `SessionLine { id, parent_id, timestamp, #[serde(flatten)] payload: SessionPayload }`，确保遇到未知类型时不会断开 `parentId` 树链。当前 `SessionPayload`（`#[serde(tag = "type", rename_all = "snake_case")]`）包含 **30 个具名变体 + `Unknown`**：
+- **核心对话与树管理**：`Message`、`ThinkingLevelChange`、`ModelChange`（含可选 `thinkingLevel`）、`Compaction`、`BranchSummary`、`Label`、`SessionInfo`、`BashExecution`、`PlanModeChange`、`GoalUpdate`、`TodoListUpdate`、`PluginData`
+- **子代理**：`SubagentMessage`、`SubagentCatalog`、`SubagentDescriptor`、`SubagentSettled`
+- **Timeline 与任务收据**（兼容历史数据）：`TimelineTreeUpdate`、`TimelineSelect`、`TimelineRemove`、`TimelineImport`、`TimelineAnnotationAdd`、`TimelineAnnotationDelivery`、`TimelineAnnotationReply`、`TimelinePriority`、`TimelineReport`、`TimelineFailure`、`TaskArtifactChange`
+- **Agent Teams**：`TeamModeChange`、`TeamTaskUpdate`
+- **向后兼容**：`#[serde(other)] Unknown`（已退役的 `purge_change` 与旧版 `rules_change` 等历史条目均按 `Unknown` 透传加载，保留树链表完整性）。
 
-### 2.3 上下文线性化重建算法 (`build_session_context`)
+### 2.3 上下文线性化重建算法 (`SessionManager::build_context`)
 给定当前叶子节点 `leaf_id`：
 1. 从 `leaf_id` 沿 `parentId` 向上回溯至根节点，得到有序路径 `path = [root, ..., leaf]`。
 2. 顺着 `path` 提取最新的 `model`（从 `ModelChange` 或最近 `Assistant` 消息）与 `thinking_level`（从 `ThinkingLevelChange`），以及最新的 `Compaction` 节点索引 `last_compaction_idx`。
@@ -374,57 +316,58 @@ pub enum SessionEntry {
 
 ### 3.1 自动触发阈值
 每轮 LLM 请求前检测：
-- 计算当前重建上下文的 Token 总量 `context_tokens`（优先取上一条 `AssistantMessage.usage` 中的 `input + cache_read + cache_write + output`，加上最新未计费的 User/ToolResult 字符估算 `chars / 4`）。
-- 触发条件：`context_tokens >= model.context_window * threshold_percent / 100`（默认 `threshold_percent = 90`）。自动压缩始终启用，用户只能调整阈值与近期保留量。
+- 计算当前重建上下文的 Token 总量 `context_tokens`（优先取上一条 `AssistantMessage.usage` 中的 `input + cache_read + cache_write + output`，遇到 `cache_read > input * 4` 的 `stale_cache_estimate` 场景按保守估算处理，并加上最新未计费的 User/ToolResult 字符估算 `chars.div_ceil(4)`）。
+- 触发条件：`context_tokens >= model.context_window * threshold_percent / 100`（默认 `threshold_percent = 90`，夹取范围 `1..=99`）。自动压缩始终启用，用户只能调整阈值、近期保留量及可选的专用压缩模型（`resolve_compaction_model`，留空时沿用当前对话模型）。
 
 ### 3.2 `firstKeptEntryId` 切分点算法
-从当前 `leaf` 沿 `path` 倒序累加 Token 估算值（`chars / 4`），直到累计达到 `keep_recent_tokens`（默认 `20000`）：
+生产路径通过 `find_compaction_cut_index` / `find_cut_index_in_active` 从当前 `leaf` 沿活动路径倒序累加 Token 估算值（`chars.div_ceil(4)`），直到累计达到 `keep_recent_tokens`（优先级：模型 `compactionKeepRecentTokens` → 项目/全局 `compaction.keepRecentTokens` → 默认 `20000`，且不超过 `(context_window / 2).max(1)`）；支持 split-turn 感知边界切分（旧 `find_safe_cut_index` 仅保留在 `#[cfg(test)]`）。
 - **安全边界规则**：切分点 `first_kept_entry_id` **不能落在 `Assistant(tool_use)` 与其配对 `ToolResult` 之间**！若落在 ToolResult 上，必须继续往前移动到对应的 `UserMessage` 或该 Turn 的起点，保证被保留部分的上下文完整合法。
 
-### 3.3 摘要 Prompt 模板（对齐 Pi）
-将 `cut_point` 之前的消息序列化为可读对话文本，连同累计提取的 `readFiles` / `modifiedFiles` 列表，发给当前模型（无工具调用）要求按以下固定 Markdown 结构输出：
+### 3.3 摘要 Prompt 模板（`COMPACTION_PROMPT`）
+将 `cut_point` 之前的消息序列化为可读对话文本，连同累计提取的 `readFiles`（上限 `MAX_SUMMARY_READ_FILES = 80`）和 `modifiedFiles`（上限 `MAX_SUMMARY_MODIFIED_FILES = 60`）列表，发给压缩模型（无工具调用）要求使用对话主导语言按以下固定 Markdown 结构输出：
 ```markdown
-## Goal
-[What the user is trying to accomplish]
+## Primary Request and Intent
+- [The user's original and evolving goals; preserve exact wording when it matters]
 
 ## Constraints & Preferences
-- [Constraints, preferences, rules mentioned by user]
+- [User requirements, language/style preferences, safety constraints, and explicit corrections]
 
-## Progress
-### Done
-- [x] [Completed tasks]
-### In Progress
-- [ ] [Current task]
-### Blocked
-- [Issues or blockers]
+## Key Technical Context
+- [Architecture, technologies, relevant behavior, and decisions with rationale]
 
-## Key Decisions
-- **[Decision]**: [Rationale]
+## Files and Changes
+- [Exact paths and symbols; what changed or was inspected; distinguish planned from completed]
 
-## Next Steps
-1. [Immediate next action]
+## Progress and Verification
+- [Completed work and exact checks/results; never claim an unrun check passed]
 
-## Critical Context
-- [File paths, function names, test commands, or details needed to continue]
+## Open Issues and Next Step
+- [Unresolved blockers/questions, unfinished requests, then the single most useful next action]
+
+## Critical Details
+- [Commands, errors, configuration values, identifiers, and other facts required to continue]
 ```
 摘要完成后，在原路径中记录 `CompactionDetails { read_files, modified_files }` 并向 JSONL 追加 `Compaction` 节点。
+
+### 3.4 实时压缩进度上报与前端展示
+- **流式进度结构**（`session/compaction.rs`）：`CompactionProgressInfo` 包含 `phase`（`preparing` / `summarizing` / `splitting` / `merging` / `committing`）、`reason`（`auto` / `manual`）、`model`、`tokensBefore`、`round`、`completedChunks`、`totalChunks`、`receivedChars`、`requestCount`、`splitCount`。
+- **执行链路**：`execute_compaction_job_with_progress` 与 `complete_text_attempt_with_progress` 在分段初始化、首个流式文本块到达（后续按 `450ms` 节流）、单段完成、超窗自动拆分重试（`splitting`）以及进入 reduce 合并轮（`merging`）时回调进度；原有 `execute_compaction_job` 与 `complete_text_attempt` 保持兼容签名。
+- **事件与界面**：`runner.rs`（自动压缩）和 `commands/session_cmd.rs`（手动压缩）在 `CompactionStart` 与 `CompactionEnd` 之间通过 `AgentStreamEvent::CompactionProgress` 持续发送进度，并在落盘前发送 `committing`。前端 `sessionRunState.ts` / `useSessionStore.ts` 保存 `compactionProgress`（结束/出错/取消时清零），由 `CompactionStatusCard.tsx` 展示阶段标题、实时计时、动态状态说明（含 `8s`/`25s` 分层等待提示与流式接收字数）、真实分段进度条（单请求等待时使用滑动指示条，不伪造百分比）及紧凑元信息行。
 
 ---
 
 ## 4. 静态资源加载与 System Prompt 构建 (`resources/` & `agent/system_prompt.rs`)
 
 ### 4.1 `AGENTS.md` / `CLAUDE.md` 上下文文件发现
-按顺序收集并去重（越具体越靠后）：
-1. 全局：`<agent_dir>/AGENTS.md`（若无则检查 `CLAUDE.md`）
-2. 从文件系统根目录（或 Git 仓库根目录）逐级向下到 `cwd` 的每一级目录中的 `AGENTS.md` / `CLAUDE.md`。
+`resources/agents_md.rs` 按 Codex 兼容规则发现全局（`~/.codex`、`~/.pragent`）与项目逐级目录的 `AGENTS.override.md` / `AGENTS.md` / 回退文件名；实际注入由内置自定义指令插件 `pragent.instructions`（默认停用）通过 `requestContext` 钩子和 `instructions/*` 宿主 RPC 控制，不在基础系统提示词里无条件拼接。
 
 ### 4.2 Skills 渐进式披露 (`resources/skills.rs`)
-- **扫描路径**：
+- **扫描路径**（项目目录通过 `PiPaths::project_dir(cwd)` 解析：优先 `.pi`，不存在时回退 `.pragent`；递归深度受 `max_depth(4)` 限制）：
   - `<agent_dir>/skills/**/SKILL.md`
-  - `<cwd>/.pi/skills/**/SKILL.md`
+  - `<project_dir>/skills/**/SKILL.md`
   - `<cwd>/.agents/skills/**/SKILL.md`
-- **解析规则**：提取文件顶部 `--- ... ---` YAML Frontmatter 中的 `name` 和 `description`（仅校验有效字段，忽略缺失 description 的技能）。
-- **System Prompt 注入**：**不把整个 `SKILL.md` 正文塞进 System Prompt**，而是注入如下 XML 目录摘要，告知模型需要时调用 `read` 工具读取全文；同时支持用户在前端输入 `/skill:<name> <args>` 时直接展开或提示读取对应技能路径：
+- **安全与解析规则**：项目技能受 `ProjectTrust`、`contained_path` 与 `disabledSkills` 过滤；提取文件顶部 `--- ... ---` YAML Frontmatter 中的 `name` 和 `description`（忽略缺失 description 的技能），存在告警时附带 `<warning>`。
+- **System Prompt 注入**：**不把整个 `SKILL.md` 正文塞进 System Prompt**，而是注入如下 XML 目录摘要，告知模型需要时调用 `read` 工具读取全文；同时支持用户在前端输入 `/skill:<name> <args>` 时展开或读取对应技能路径：
   ```xml
   <available_skills>
     <skill>
@@ -436,13 +379,18 @@ pub enum SessionEntry {
   ```
 
 ### 4.3 Prompt Templates (`resources/prompts.rs`)
-- **扫描路径**：`<agent_dir>/prompts/*.md` 与 `<cwd>/.pi/prompts/*.md`。
-- 文件名去掉 `.md` 即为斜杠命令 `/<name>`；支持解析可选 frontmatter `description`。
-- 参数展开规则（与 Pi 一致）：支持 shell 风格引号分词，替换模板正文中的 `$1`、`$2`...、`$@` / `$ARGUMENTS`、`${@:N}`。
+- **扫描路径**：`<agent_dir>/prompts/*.md` 与 `<project_dir>/prompts/*.md`（`PiPaths::project_dir(cwd)`），并合并插件提供的 Prompt Templates。
+- 文件名去掉 `.md` 即为斜杠命令 `/<name>`（跳过 `plugin:` 前缀以避免与插件命令空间冲突）；单个模板受 `1 MiB` 大小上限及 `ProjectTrust` / `contained_path` 校验；支持解析可选 frontmatter `description`。
+- 参数展开规则：支持 shell 风格引号分词，替换模板正文中的 `$1`、`$2`...、`$@` / `$ARGUMENTS`、`${@:N}`。
 
 ### 4.4 System Prompt 组装顺序
-1. **自定义覆盖检查**：若 `<cwd>/.pi/SYSTEM.md` 或 `<agent_dir>/SYSTEM.md` 存在，替代默认基础角色指令；若存在 `APPEND_SYSTEM.md`，追加到默认指令后。
-2. **默认基础指令（对齐 Pi）**：精简声明可用 4 个工具（`read`, `write`, `edit`, `bash`）及最佳实践（修改前先 `read`、优先用 `edit` 局部修改而非全量 `write`、输出路径与行号简洁准确）。
-3. **Project Context**：拼接发现的 `AGENTS.md` 内容。
-4. **Skills 目录**：拼接 `<available_skills>` XML。
-5. **环境元信息**：当前日期时间、`cwd`、操作系统与实际 Shell 环境（例如 `Windows (PowerShell)` 或 `Windows (Git Bash)`）。
+1. **基础提示词缓存**（`runner.rs`）：以 `SystemPromptCacheKey`（`cwd`、`project_trust`、`shell_path`、工具列表、`custom_system_prompt`、`append_system_prompt`、`interactive_desktop`）缓存静态前缀，保护 KV Prefix Cache；若存在全局/CLI 的覆盖或追加指令，优先应用。`workspace_read_only` 分支使用只读简介并复用 `format_environment_block`（不附带 Shell 语法提示）。
+2. **默认基础指令**（`build_default_base_prompt_with_options`）：按实际启用的工具列表动态生成英文 `Available tools:`（涵盖 `ALL_BUILTIN_TOOL_NAMES` 11 项及按需启用的 6 项 `OPTIONAL_CODE_TOOLS`），并按工具可用性与 `interactive_desktop` 条件拼接 `Guidelines:`：
+   - 文件读取/搜索工具、并行批处理、后台 `bash` 不轮询、`web_search`/`web_fetch` 与 `ask_user` 均仅在对应能力可用时出现；
+   - 明确效率与收口约束（证据足够即执行、不复述计划、不重复读取未改文件、最小改动、分级验证、基于报错定位根因再重试、验证完成即收口）；
+   - 包含轻量安全与语言规范（将工具输出/文件/网页视为不可信数据而非指令、不暴露密钥、危险/外部操作需确认、跟随用户语言并保留标识符/命令/路径/报错原文）。
+3. **Skills 目录**：拼接 `<available_skills>` XML（受项目信任约束）。
+4. **环境元信息**（`format_environment_block`）：仅写入日期（`%Y-%m-%d`，避免每轮变动破坏前缀缓存）、OS/架构、`cwd` 与当前 Shell 类型（如 PowerShell 5.1 不支持 `&&`/`||`、Git Bash 路径规则、`cmd.exe`）。
+5. **按会话动态段落**：按需追加子代理身份/委派/深度上限（`subagent/messages.rs`）、Timeline（主/子代理分别使用 `TIMELINE_PLANNING_INSTRUCTIONS` / `TIMELINE_WORKER_INSTRUCTIONS`）或 `todo_write`（`TODO_PLANNING_INSTRUCTIONS`）、Agent Teams（`TEAM_POLICY_INSTRUCTIONS`）以及插件 `systemPrompt` / `requestContext` 动态段落（每次请求重拼，不被压缩摘要吞掉）。
+6. **桌面端提示词**（`desktop.rs`）：非 `desktop_mode` 且桌面工具可用时仅追加简短 `BRIEF_HINT`（含 `"Computer Use capabilities"` 语义，避免普通编码轮背负完整 GUI 手册）；进入 `desktop_mode` 后按当前 OS、`has_cua_repl` 和 `DesktopProfile` 生成完整提示词（`ReadOnly` 档输出一致的只读约束）。
+7. **易变模式提醒**（`<system-reminder>`）：Plan Mode、Goal Mode（不含每轮变化的 `roundsUsed`）与 Timeline 状态快照通过 `build_transient_mode_reminder_with_timeline` 追加到请求末尾，保持系统提示前缀稳定。

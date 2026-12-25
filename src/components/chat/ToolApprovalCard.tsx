@@ -3,7 +3,7 @@ import { ShieldAlert, Check, CheckCheck, X, Terminal, FileCode2 } from "lucide-r
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useI18n } from "@/lib/i18n";
 import { taskReminderKey } from "@/lib/taskReminders";
-import { computerApprovalIssue, computerAuthorizationIssue, computerToolAction, findComputerScreenshot, isComputerPointTool, isComputerToolName, sanitizeComputerUseEndpoint, type ComputerScreenshot } from "@/lib/computerTool";
+import { computerApprovalIssue, computerAuthorizationIssue, computerToolAction, findComputerScreenshot, isComputerPointTool, isComputerToolName, isWindowsDesktop, sanitizeComputerUseEndpoint, type ComputerScreenshot } from "@/lib/computerTool";
 import { readEditLineOps } from "@/lib/liveFileStats";
 import type { PendingToolApproval } from "@/stores/sessionRunState";
 import { ComputerApprovalPreview } from "./ComputerApprovalPreview";
@@ -36,6 +36,7 @@ function ApprovalRequest({ approval, sessionId }: { approval: PendingToolApprova
     (approval.toolName === "edit" || approval.toolName === "write") &&
     typeof args.path === "string";
   const isComputer = isComputerToolName(approval.toolName);
+  const canAllowComputerSession = isWindowsDesktop() && (replCapture || (!authorization && isComputer));
 
   let formattedArgs = "";
   if (!isBash && !isFileEdit) {
@@ -67,7 +68,7 @@ function ApprovalRequest({ approval, sessionId }: { approval: PendingToolApprova
     setError(null);
     try {
       const note = [suggestion, feedback.trim()].filter(Boolean).join("\n") || undefined;
-      await resolveToolApproval(approved, allowForSession && !authorization, note, {
+      await resolveToolApproval(approved, allowForSession && (!authorization || (isWindowsDesktop() && replCapture)), note, {
         sessionId, approvalId: approval.approvalId,
         observationId: approved && point && !authorization ? approval.observationId : undefined,
       });
@@ -115,7 +116,7 @@ function ApprovalRequest({ approval, sessionId }: { approval: PendingToolApprova
             <div className="text-tx-secondary">
               {t(authorization.scope === "continuous" ? "approval.computer.auth.stop" : "approval.computer.auth.stopTask")}
             </div>
-            <div className="font-medium text-warning">{t(replCapture ? "approval.computer.auth.replScope" : "approval.computer.auth.taskScope")}</div>
+            <div className="font-medium text-warning">{t(replCapture ? (isWindowsDesktop() ? "approval.computer.auth.replScopeWindows" : "approval.computer.auth.replScope") : "approval.computer.auth.taskScope")}</div>
           </div>
         </div>
       );
@@ -306,7 +307,7 @@ function ApprovalRequest({ approval, sessionId }: { approval: PendingToolApprova
               <Check className="w-3.5 h-3.5" />
               <span>{t("approval.approveOnceBtn")}</span>
             </button>
-            {!isComputer && !authorization && <button
+            {((!isComputer && !authorization) || (canAllowComputerSession && canApprove)) && <button
               type="button"
               disabled={submitting}
               onClick={() => handleDecision(true, true)}

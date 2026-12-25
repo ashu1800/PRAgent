@@ -333,9 +333,71 @@ fn format_js_err<'js>(ctx: &rquickjs::Ctx<'js>, err: rquickjs::Error) -> String 
     err.to_string()
 }
 
+/// 生成紧凑的单行控件摘要（借鉴 Windows-MCP / ARIA Snapshot），减少 `cua_repl` 返回的冗余 JSON token。
+fn format_ax_summary(controls: &[Value]) -> String {
+    let mut lines = Vec::with_capacity(controls.len().min(200));
+    for c in controls {
+        if c["secure"] == true {
+            continue;
+        }
+        let role = c["role"].as_str().unwrap_or("control");
+        let name = c["name"].as_str().unwrap_or_default().trim();
+        let id = c["id"].as_str().unwrap_or_default().trim();
+        let value = c["value"].as_str().unwrap_or_default().trim();
+        if role == "group" && name.is_empty() && id.is_empty() && value.is_empty() {
+            continue;
+        }
+        let idx = c["index"].as_u64().unwrap_or(0);
+        let mut line = format!("[{idx}] {role}");
+        if !name.is_empty() {
+            let clipped: String = name.chars().take(60).collect();
+            line.push_str(&format!(" \"{clipped}\""));
+        }
+        if !id.is_empty() {
+            line.push_str(&format!(" id={id}"));
+        }
+        if !value.is_empty() {
+            let clipped: String = value.chars().take(40).collect();
+            line.push_str(&format!(" val=\"{clipped}\""));
+        }
+        if c["editable"] == true {
+            line.push_str(" [editable]");
+        }
+        if c["enabled"] == false {
+            line.push_str(" [disabled]");
+        }
+        if let Some(b) = c["bounds"].as_object() {
+            if let (Some(x), Some(y), Some(w), Some(h)) = (
+                b.get("x").and_then(Value::as_i64),
+                b.get("y").and_then(Value::as_i64),
+                b.get("width").and_then(Value::as_i64),
+                b.get("height").and_then(Value::as_i64),
+            ) {
+                line.push_str(&format!(" ({x},{y},{w}x{h})"));
+            }
+        }
+        lines.push(line);
+        if lines.len() >= 200 {
+            break;
+        }
+    }
+    lines.join("\n")
+}
+
 fn inspect_for_repl(env: &CallEnv, params: &Value) -> Result<Value, String> {
     let token = super::require_window(params)?;
-    super::inspect_window_value(&token, Some(env.intent))
+    let mut payload = super::inspect_window_value(&token, Some(env.intent))?;
+    if let Some(obj) = payload.as_object_mut() {
+        // 移除与 `controls` 重复的嵌套 `nodes`，避免 `cua_repl` 输出体积翻倍被截断。
+        obj.remove("nodes");
+        if let Some(controls) = obj.get("controls").and_then(Value::as_array) {
+            let summary = format_ax_summary(controls);
+            if !summary.is_empty() {
+                obj.insert("summary".into(), json!(summary));
+            }
+        }
+    }
+    Ok(payload)
 }
 
 fn dispatch_rpc(env: &mut CallEnv, method: &str, params: &Value) -> Result<Value, String> {
@@ -406,7 +468,9 @@ fn dispatch_rpc(env: &mut CallEnv, method: &str, params: &Value) -> Result<Value
         "launch_app" => {
             let target = params["app"].as_str().unwrap_or_default();
             let args = params["args"].as_str();
-            let wait_ms = params["waitMs"].as_u64().unwrap_or(1500);
+            let wait_ms = params["waitMs"]
+                .as_u64()
+                .unwrap_or_else(apps::default_launch_wait_ms);
             let activate = params["activate"].as_bool().unwrap_or(true);
             let (resolved, matched) = apps::launch_app(target, args, wait_ms, activate)?;
             let windows = super::register_matched_windows(matched);
@@ -910,13 +974,16 @@ async fn await_repl_response(
         Ok(text) => {
             let mut body = text;
             if !resp.images.is_empty() {
-                let labels: Vec<String> = resp
-                    .images
-                    .iter()
-                    .enumerate()
-                    .map(|(i, (label, _))| format!("#{i} ({label})"))
-                    .collect();
-                body.push_str(&format!("\n\nAttached screenshots: {}", labels.join(", ")));
+                let last_idx = resp.images.len() - 1;
+                let (last_label, _) = &resp.images[last_idx];
+                if resp.images.len() == 1 {
+                    body.push_str(&format!("\n\nAttached screenshot: #0 ({last_label})"));
+                } else {
+                    body.push_str(&format!(
+                        "\n\nCaptured {} screenshots; only the latest (#{last_idx}: {last_label}) is forwarded to the model.",
+                        resp.images.len()
+                    ));
+                }
             }
             parts.push(ToolResultContentPart::Text { text: body });
             for (_, data) in resp.images {
@@ -1021,6 +1088,34 @@ mod tests {
             text.to_lowercase().contains("interrupt") || text.to_lowercase().contains("timeout"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn format_ax_summary_compacts_controls_and_skips_secure_or_empty_groups() {
+        let controls = vec![
+            json!({ "index": 0, "role": "group", "name": "", "id": "" }),
+            json!({ "index": 1, "role": "field", "name": "Password", "secure": true, "value": "secret" }),
+            json!({
+                "index": 2,
+                "role": "button",
+                "name": "New Chat",
+                "enabled": true,
+                "bounds": { "x": 10, "y": 20, "width": 80, "height": 30 }
+            }),
+            json!({
+                "index": 3,
+                "role": "field",
+                "name": "Prompt",
+                "editable": true,
+                "value": "你好",
+                "bounds": { "x": 100, "y": 400, "width": 300, "height": 40 }
+            }),
+        ];
+        let summary = format_ax_summary(&controls);
+        assert!(!summary.contains("secret"));
+        assert!(!summary.contains("[0]"));
+        assert!(summary.contains("[2] button \"New Chat\" (10,20,80x30)"));
+        assert!(summary.contains("[3] field \"Prompt\" val=\"你好\" [editable] (100,400,300x40)"));
     }
 
     #[test]

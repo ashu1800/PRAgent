@@ -933,6 +933,7 @@ describe("session run state", () => {
       lastRunStatus: null,
       isCompacting: false,
       compactionStartedAt: null,
+      compactionProgress: null,
       retryInfo: null,
       lastError: null,
       steeringQueue: [],
@@ -2826,7 +2827,8 @@ describe("桌面操作审批与结果", () => {
     assert.ok(cardSource.includes("computerAuthorizationIssue(approval)"));
     assert.ok(cardSource.includes("approval.computer.auth.replNotice"));
     assert.ok(cardSource.includes("approval.computer.auth.replScope"));
-    assert.ok(cardSource.includes("allowForSession && !authorization"));
+    assert.ok(cardSource.includes("approval.computer.auth.replScopeWindows"));
+    assert.ok(cardSource.includes("allowForSession && (!authorization || (isWindowsDesktop() && replCapture))"));
     assert.ok(cardSource.includes("sanitizeComputerUseEndpoint(authorization.endpoint)"));
     const i18nSource = fs.readFileSync(path.join(ROOT, "src/lib/i18n.ts"), "utf8");
     for (const key of [
@@ -2834,6 +2836,7 @@ describe("桌面操作审批与结果", () => {
       "settings.computerUseRecipientConfirmTitle", "approval.computer.auth.continuousTitle",
       "approval.computer.auth.screenshotTitle", "approval.computer.auth.replTitle",
       "approval.computer.auth.replTarget", "approval.computer.auth.replNotice", "approval.computer.auth.replScope",
+      "approval.computer.auth.replScopeWindows",
     ]) {
       assert.ok(i18nSource.includes(`"${key}":`), key);
     }

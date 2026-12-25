@@ -69,8 +69,8 @@ import { TurnNavigator } from "./TurnNavigator";
 import { ChatWidthResizeHandles } from "./ChatWidthResizeHandles";
 
 import { StickyRunningStatus } from "./StickyRunningStatus";
-import { LiveElapsedDuration } from "@/components/ui/LiveElapsedDuration";
 import { GoalBanner } from "./GoalBanner";
+import { CompactionStatusCard } from "./CompactionStatusCard";
 import { TodoDock } from "@/components/todo/TodoDock";
 import { PluginPanels } from "@/components/plugins/PluginPanels";
 import { Tooltip } from "@/components/ui/Tooltip";
@@ -1844,6 +1844,7 @@ const ChatStatusBanners: React.FC = memo(() => {
   const liveInlineBash = useSessionLive((s) => s.liveInlineBash);
   const isCompacting = useSessionStore((s) => s.isCompacting);
   const compactionStartedAt = useSessionStore((s) => s.compactionStartedAt);
+  const compactionProgress = useSessionStore((s) => s.compactionProgress);
   const retryInfo = useSessionStore((s) => s.retryInfo);
   const reviewing = useSessionStore((s) => Boolean(s.pendingPlanReview));
   const approving = useSessionStore((s) => Boolean(s.pendingToolApproval));
@@ -1898,17 +1899,10 @@ const ChatStatusBanners: React.FC = memo(() => {
       </React.Suspense>
 
       {isCompacting && (
-        <div role="status" className="pragent-run-notice my-3 flex w-full items-center justify-between gap-3 text-xs">
-          <div className="flex min-w-0 items-center gap-2">
-            <RefreshCw aria-hidden="true" className="size-3.5 shrink-0 animate-spin" />
-            <span className="truncate">{t("chat.compacting")}</span>
-          </div>
-          <LiveElapsedDuration
-            startedAt={compactionStartedAt ?? undefined}
-            active
-            className="shrink-0 font-mono text-[11px] leading-4 opacity-70 tabular-nums"
-          />
-        </div>
+        <CompactionStatusCard
+          startedAt={compactionStartedAt}
+          progress={compactionProgress}
+        />
       )}
 
       {retryInfo && (

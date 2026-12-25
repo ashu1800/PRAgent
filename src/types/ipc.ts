@@ -576,35 +576,6 @@ export interface PiSettings {
   [key: string]: unknown;
 }
 
-/**
- * How the built-in purge persona is composed with the host system prompt.
- * Ported from pi-purge (ffafeb9): `strict` drops the host prompt, `replace` cuts its
- * identity line, `append` only prepends the persona.
- */
-export type PurgeMode = "strict" | "replace" | "append";
-
-/**
- * Per-session prompt purge. Persisted on the session branch so switching it on in one
- * conversation never changes another one; defaults to off in `strict` mode.
- */
-export interface SessionPurgeState {
-  enabled: boolean;
-  mode: PurgeMode;
-}
-
-export interface PurgeOverview {
-  sessionId?: string | null;
-  /** Per-session purge; `null` when no session is open. */
-  purge?: SessionPurgeState | null;
-  /** Character count of the built-in persona (always the full prompt; no custom source). */
-  personaChars: number;
-}
-
-export interface PurgeSettingsPatch {
-  enabled?: boolean;
-  mode?: PurgeMode;
-}
-
 
 export interface ReasoningLevelOption {
   level: string;
@@ -1329,6 +1300,21 @@ export type DisplayEntry =
       summary: string;
     };
 
+export type CompactionPhase = "preparing" | "summarizing" | "splitting" | "merging" | "committing";
+
+export interface CompactionProgressInfo {
+  phase: CompactionPhase;
+  reason: "auto" | "manual";
+  model?: string;
+  tokensBefore?: number;
+  round: number;
+  completedChunks: number;
+  totalChunks: number;
+  receivedChars: number;
+  requestCount: number;
+  splitCount: number;
+}
+
 export interface ContextStats {
   estimatedTokens: number;
   contextWindow: number;
@@ -1458,8 +1444,6 @@ export interface SessionLoadedState {
   activeModelId: string;
   thinkingLevel: ThinkingLevel;
   planMode: boolean;
-  /** Per-session prompt purge; absent means off in strict mode. */
-  purge?: SessionPurgeState;
   goalState?: GoalState | null;
   todoList?: TodoItem[];
   timelineView?: TimelineView;
@@ -1773,6 +1757,7 @@ export type AgentStreamEvent =
   | { type: "queueUpdated"; steering: QueuedInput[]; followUp: QueuedInput[]; recovered?: QueuedInput[] }
   | { type: "retrying"; attempt: number; maxAttempts: number; delayMs: number; reason: string }
   | { type: "compactionStart"; reason: "auto" | "manual" }
+  | { type: "compactionProgress"; progress: CompactionProgressInfo }
   | { type: "compactionEnd"; entryId: string; summary: string; tokensBefore: number; firstKeptEntryId: string; contextStats?: ContextStats }
   | { type: "planModeChanged"; planMode: boolean }
   | { type: "planReviewRequested"; reviewId: string; title?: string; plan: string }

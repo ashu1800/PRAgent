@@ -34,6 +34,7 @@ struct Scan<'a> {
     next_index: usize,
     visits_left: usize,
     truncated: bool,
+    budget_exhausted: bool,
 }
 
 // 概览不带定位器，按既有契约返回普通字段值；定位时仅取候选需要的值。
@@ -48,8 +49,14 @@ impl Scan<'_> {
         } else {
             MAX_CONTROLS
         };
-        if depth >= MAX_DEPTH || self.next_index >= cap || self.visits_left == 0 {
-            // 预算或深度到顶，后续节点未检查，必须保留不完整标记。
+        if self.next_index >= cap || self.visits_left == 0 {
+            // 全局节点/访问预算耗尽，停止整棵树的后续遍历。
+            self.truncated = true;
+            self.budget_exhausted = true;
+            return false;
+        }
+        if depth >= MAX_DEPTH {
+            // 单支过深（常见于 Electron/VS Code 侧边栏）仅裁剪该子树，不能中断其余兄弟分支。
             self.truncated = true;
             return false;
         }
@@ -67,13 +74,17 @@ impl Scan<'_> {
         depth: usize,
         out: &mut Branch,
     ) -> Result<(), String> {
+        if depth >= MAX_DEPTH {
+            self.truncated = true;
+            return Ok(());
+        }
         let children = children_of(e).map_err(|_| INCOMPLETE)?;
         for child in children {
             if !self.can_visit(depth) {
                 break;
             }
             self.visit(&child.map_err(|_| INCOMPLETE)?, depth, out)?;
-            if self.truncated {
+            if self.budget_exhausted {
                 break;
             }
         }
@@ -247,6 +258,7 @@ pub(super) fn scan(
         controls: Vec::new(),
         next_index: 0,
         truncated: false,
+        budget_exhausted: false,
     };
     let mut root_branch = Branch::default();
     scan.visit(&root, 0, &mut root_branch)?;

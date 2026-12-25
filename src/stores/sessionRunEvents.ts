@@ -1,4 +1,4 @@
-import type { QueuedInput } from "../types/ipc.ts";
+import type { CompactionProgressInfo, QueuedInput } from "../types/ipc.ts";
 import { createEmptyRunState } from "./sessionRunState.ts";
 import type { SessionRunState } from "./sessionRunState.ts";
 
@@ -107,14 +107,45 @@ export function retrySessionRun(
 export function setSessionCompacting(
   state: SessionRunState,
   isCompacting: boolean,
+  reason: "auto" | "manual" = "auto",
+): SessionRunState {
+  if (!isCompacting) {
+    return {
+      ...state,
+      isCompacting: false,
+      compactionStartedAt: null,
+      compactionProgress: null,
+    };
+  }
+  const alreadyCompacting = state.isCompacting && state.compactionStartedAt !== null;
+  return {
+    ...state,
+    isCompacting: true,
+    compactionStartedAt: alreadyCompacting ? state.compactionStartedAt : Date.now(),
+    compactionProgress:
+      alreadyCompacting && state.compactionProgress
+        ? state.compactionProgress
+        : {
+            phase: "preparing",
+            reason,
+            round: 1,
+            completedChunks: 0,
+            totalChunks: 0,
+            receivedChars: 0,
+            requestCount: 0,
+            splitCount: 0,
+          },
+  };
+}
+
+export function updateCompactionProgress(
+  state: SessionRunState,
+  progress: CompactionProgressInfo,
 ): SessionRunState {
   return {
     ...state,
-    isCompacting,
-    compactionStartedAt: isCompacting
-      ? state.isCompacting && state.compactionStartedAt !== null
-        ? state.compactionStartedAt
-        : Date.now()
-      : null,
+    isCompacting: true,
+    compactionStartedAt: state.compactionStartedAt ?? Date.now(),
+    compactionProgress: progress,
   };
 }

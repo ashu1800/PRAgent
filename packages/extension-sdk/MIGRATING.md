@@ -15,9 +15,9 @@
 
 1. **保留原项目布局**。旧版 `index.mjs`、`build.mjs`、目录安装和开发链接仍可用。不在已有目录运行 `init`。想改用模板时先生成到新目录，再迁入业务代码和清单，保留插件 `id`、命令名和配置键。
 2. **升级开发依赖**。安装目标版本的 SDK（npm 包或本地 `.tgz`），用项目本地的 `npx pragent-plugin --version` 核对版本。Node 使用主入口，浏览器只用 `/ui`，测试只用 `/testing`。不要深层导入 `src/*`。TypeScript 和 esbuild 是开发依赖，用户无需安装它们。
-3. **核对权限和配置**。清点服务、事件和面板的受控调用后一次性写全 `permissions`。省略表示 v1 兼容，`[]` 表示不授权。服务读取声明式配置需要 `settings/get`，写入另需 `settings/set`。配置键改名用 `renamedFrom`；`host.settings` 中的私有数据不会自动转成声明式配置。
+3. **核对权限和配置**。清点服务、事件和面板的受控调用后一次性写全 `permissions`。省略表示 v1 兼容（桌面宿主中 `instructions/*` 例外，必须显式声明；本地 `dev` / `createPluginTest` 尚未同步该例外），`[]` 表示不授权。服务读取声明式配置需要 `settings/get`，写入另需 `settings/set`。配置键改名用 `renamedFrom`；`host.settings` 中的私有数据不会自动转成声明式配置。
 4. **改用结构化错误**。普通异常不会原样展示。业务提示使用 `PluginError`；反向调用检查 `HostCallError`。面板 RPC 不再依赖 `error.name === "Error"` 或匹配消息，改用 `PanelCallError.code`。原生 `postMessage` 异常在 `cause` 中。错误码与处理建议见 [README](./README.md#错误处理)。
-5. **对最低目标版本验证**。下面以 `1.0.9` 为例。先在可信项目中构建；旧布局仍可用 `node build.mjs`。只有提供了测试文件才运行 `test`。再在目标桌面端用开发链接验证真实权限、面板和停用行为。
+5. **对最低目标版本验证**。下面以 `1.0.9`（引入声明式配置、受控权限与单文件包的最低宿主版本；当前仓库桌面端为 `1.1.1`）为例。先在可信项目中构建；旧布局仍可用 `node build.mjs`。只有提供了测试文件才运行 `test`。再在目标桌面端用开发链接验证真实权限、面板和停用行为。
 
 ```bash
 npx pragent-plugin doctor --host-version 1.0.9

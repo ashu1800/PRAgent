@@ -427,40 +427,78 @@ pub(super) fn validate_identity(target: &Target) -> Result<RawWindow, String> {
     Ok(w)
 }
 
-/// 恢复最小化窗口并可靠置前（使用 `AttachThreadInput` 辅助突破 Windows 前台锁定）。
-pub(super) fn activate_window(target: &Target) -> Result<WindowState, String> {
+fn is_foreground_for_target(target: &Target, h: HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindow, GW_OWNER};
+    // SAFETY: plain foreground and owner queries.
+    unsafe {
+        let fg = GetForegroundWindow();
+        fg == h || owned_by(target, fg) || GetWindow(fg, GW_OWNER).is_ok_and(|owner| owner == h)
+    }
+}
+
+fn wait_for_foreground(target: &Target, h: HWND, timeout_ms: u64) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+    loop {
+        if is_foreground_for_target(target, h) {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+}
+
+fn try_set_foreground(h: HWND) {
     use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+        let fg = GetForegroundWindow();
+        let cur_tid = GetCurrentThreadId();
+        let fg_tid = GetWindowThreadProcessId(fg, None);
+        let target_tid = GetWindowThreadProcessId(h, None);
+        let attached_fg =
+            fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+        let attached_target = target_tid != 0
+            && target_tid != cur_tid
+            && target_tid != fg_tid
+            && AttachThreadInput(cur_tid, target_tid, true).as_bool();
+        let _ = BringWindowToTop(h);
+        let _ = SetForegroundWindow(h);
+        if attached_target {
+            let _ = AttachThreadInput(cur_tid, target_tid, false);
+        }
+        if attached_fg {
+            let _ = AttachThreadInput(cur_tid, fg_tid, false);
+        }
+    }
+}
+
+/// 恢复最小化窗口并可靠置前：已在前台时跳过等待，未成功置前时显式报错以防误输入其他窗口。
+pub(super) fn activate_window(target: &Target) -> Result<WindowState, String> {
     let w = validate_identity(target)?;
     let h = hwnd(target.hwnd);
     unsafe {
         if w.iconic {
             let _ = ShowWindow(h, SW_RESTORE);
-            std::thread::sleep(std::time::Duration::from_millis(80));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
+            while IsIconic(h).as_bool() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
         } else if !w.visible {
             let _ = ShowWindow(h, SW_SHOW);
         }
-        let _ = AllowSetForegroundWindow(ASFW_ANY);
-        let fg = GetForegroundWindow();
-        if fg != h {
-            let cur_tid = GetCurrentThreadId();
-            let fg_tid = GetWindowThreadProcessId(fg, None);
-            let target_tid = GetWindowThreadProcessId(h, None);
-            let attached_fg = fg_tid != 0
-                && fg_tid != cur_tid
-                && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
-            let attached_target = target_tid != 0
-                && target_tid != cur_tid
-                && target_tid != fg_tid
-                && AttachThreadInput(cur_tid, target_tid, true).as_bool();
-            let _ = BringWindowToTop(h);
-            let _ = SetForegroundWindow(h);
-            if attached_target {
-                let _ = AttachThreadInput(cur_tid, target_tid, false);
+    }
+    if !is_foreground_for_target(target, h) {
+        try_set_foreground(h);
+        if !wait_for_foreground(target, h, 180) {
+            unsafe {
+                let _ = ShowWindow(h, SW_SHOW);
             }
-            if attached_fg {
-                let _ = AttachThreadInput(cur_tid, fg_tid, false);
+            try_set_foreground(h);
+            if !wait_for_foreground(target, h, 180) {
+                return Err("Failed to bring target window to foreground (blocked by Windows foreground lock or elevated window); refusing to send foreground input to another window.".into());
             }
-            std::thread::sleep(std::time::Duration::from_millis(60));
         }
     }
     validate_target(target)

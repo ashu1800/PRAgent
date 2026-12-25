@@ -10,7 +10,7 @@ v1 保留已有顶层字段，只增加 `protocolVersion`，不会再套一层 `
 
 `pragent-cli --mode json --no-session "解释项目结构"` 启动一次 Agent 运行，需要可用模型配置。首行是 `type: "session"` 的会话头（含 `id`、`cwd`、会话格式 `version`）；后续为事件，正常开始后以 `runFinished` 结束。只有 `status: "completed"` 返回退出码 `0`；其它结果返回非零。没有终止事件时不要按成功处理。
 
-`--tools` 只限定模型可用的内置工具范围，不授予额外权限。`code_structure`、`code_refactor`、`code_advisor`、`code_graph`、`code_debug`、`team_coordination` 还需要各自的全局开关及相应的会话权限。它们使用已有的 `toolExecStart` / `toolExecEnd` 事件，不新增 RPC 命令。配置与示例见[工具说明](02-TOOLS-SESSION-COMPACTION.md#110-高级编程工具)。
+`--tools` 只限定模型可用的内置工具范围，不授予额外权限。`code_structure`、`code_refactor`、`code_advisor`、`code_graph`、`code_debug`、`team_coordination` 还需要各自的全局开关及相应的会话权限；`context_search` 在智能上下文管理启用且当前分支有可用索引时按需加入。它们使用已有的 `toolExecStart` / `toolExecEnd` 事件，不新增 RPC 命令。配置与示例见[工具说明](02-TOOLS-SESSION-COMPACTION.md#110-高级编程工具)。
 
 ## 交互：`--mode rpc`
 
@@ -31,14 +31,14 @@ v1 保留已有顶层字段，只增加 `protocolVersion`，不会再套一层 `
 | --- | --- | --- |
 | `get_protocol` | 无 | `protocol`, `version` |
 | `get_state` | 无 | `sessionId`, `sessionFile`, `sessionName`, `cwd`, `isStreaming`, `pendingMessageCount`, `recoveredInputs`, `hasUnknownToolOutcomes`, `model`, `thinkingLevel`, `planMode`, `goalState`, `messageCount`, `contextStats` |
-| `workspace_info` | 无 | `workspaceProtocol: 1`、运行端 OS、架构和活动工作区的规范路径；旧版没有此能力 |
+| `workspace_info` | 无 | `workspaceProtocol: 1`、`os`、`arch`、`cwd`（单数规范路径，受限会话额外返回 `agentMode: "readOnly"`）；旧版没有此能力 |
 | `workspace_tree` / `workspace_preview` | `path` 为工作区相对路径，只有 `workspace_tree` 可省略 | `{files}`（一层）／文件预览（最大 512 KiB；支持语义导航的完整文本含修订标识）；拒绝越界 |
 | `workspace_git_status` | 无 | `isGitRepo`、仓库的 `branch`、`headSha`、`files`（每项含 `path`、暂存和工作树状态字符）和 `omitted`；不生成提交快照 |
 | `get_messages` / `get_session_stats` / `get_commands` | 无 | `{messages}`（活动路径的显示记录）/ `contextStats` 对象 / `{commands}`（可用 Skills 和模板，不是 RPC 方法列表） |
 | `prompt` / `steer` / `follow_up` | `message`，可选 `images`（`data`, `mimeType`, 可选 `name`）；`prompt` 可选 `streamingBehavior`：`steer` / `followUp` | 已开始 `{runId, queued:false}` 或已排队 `{queued:true, mode}` |
 | `send_recovered` / `remove_recovered` | `itemId`；`remove_recovered` 需 `mode`：`steer` / `followUp` | 前者同启动运行，后者 `{removed}` |
-| `abort` / `abort_bash` | 无 | `{aborted:true}` 表示处理了停止命令，不保证运行已经停止 |
-| `set_model` / `cycle_model` | 前者 `provider`, `modelId` | `provider`, `modelId` |
+| `abort` / `abort_bash` | 无 | `abort` 返回 `{aborted:true, goal}`；`abort_bash` 返回 `{aborted:true}`（仅表示处理了停止命令，不保证运行已停止） |
+| `set_model` / `cycle_model` | 前者 `provider`, `modelId` | `provider`, `modelId`（`cycle_model` 另含 `name`） |
 | `set_thinking_level` / `cycle_thinking_level` | 前者 `level`（`off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`） | `thinkingLevel` |
 | `set_plan_mode` | `enabled` | `planMode` |
 | `resolve_plan_review` | `reviewId`, `approved`，可选 `feedback` | `{resolved:true}` |
@@ -56,7 +56,7 @@ RPC 不提供桌面的结构化问答回复、MCP 登录或 Git 提交界面。`
 
 ### 受限工作区会话
 
-`pragent-cli workspace-rpc --cwd <绝对路径>` 使用相同 JSONL v1，但固定到启动时的规范目录，`workspace_info` 额外返回 `agentMode: "readOnly"`。只接受协议探测、工作区查询、纯文本 `prompt`（最多 32 KiB）和 `abort`。不会展开 `@文件` 或项目提示模板，也不加载项目提示词。Agent 使用运行端配置的模型，仅可通过 `read`、`ls`、`find`、`grep` 读取工作区，所读内容可能发送给该模型。不允许 Shell、编辑、MCP、排队、切换目录或导出会话。此限制不是操作系统沙箱；连接方必须信任所运行的 CLI 与运行端。会话只保留在连接对应进程的内存中，stdin 关闭后停止运行，重连不重放提示。
+`pragent-cli workspace-rpc --cwd <绝对路径>` 使用相同 JSONL v1，但固定到启动时的规范目录，`workspace_info` 额外返回 `agentMode: "readOnly"`。只接受协议探测、工作区查询、纯文本 `prompt`（最多 32 KiB）和 `abort`。不会展开 `@文件` 或项目提示模板，也不加载项目提示词。Agent 使用运行端配置的模型；内部 `WORKSPACE_READ_TOOLS` 为 `["read", "ls", "find", "grep", "record_verification"]`（未启用 `bash`/`local_coding` 时 `verification::configure` 会保持 `record_verification` 不可用，因此实际可读工具为 `read`、`ls`、`find`、`grep`），所读内容可能发送给该模型。不允许 Shell、编辑、MCP、排队、切换目录或导出会话。此限制不是操作系统沙箱；连接方必须信任所运行的 CLI 与运行端。会话只保留在连接对应进程的内存中，stdin 关闭后停止运行，重连不重放提示。
 
 ## 事件
 
@@ -67,17 +67,18 @@ RPC 不提供桌面的结构化问答回复、MCP 登录或 Git 提交界面。`
 | `runStarted`, `runFinished` | `sessionId`, `runId`；结束事件还有 `status`, `error`（可为 `null`），可选 `errorKind` |
 | `turnStarted` | `turnIndex` |
 | `inlineBashStart`, `inlineBashDelta` | `command`, `excludeFromContext` / `delta` |
-| `messageStart`, `messageEnd` | `entryId`, `role` / `entryId`, `usage`, `stopReason`, `api`, `provider`, `modelId` |
+| `messageStart`, `messageEnd` | `entryId`, `role` / `entryId`, `usage`, `stopReason`, `api`, `provider`, `modelId`，可选 `contextTokens` |
 | `textDelta`, `thinkingStart`, `thinkingDelta` | `contentIndex`，增量事件含 `delta` |
 | `toolCallStart`, `toolCallArgsDelta`, `toolCallReady` | `contentIndex`, `toolCallId`, `toolName` / `contentIndex`, `partialJson` / `toolCallId`, `toolName`, `arguments` |
 | `toolExecStart`, `toolExecOutputDelta`, `toolExecEnd` | `toolCallId`；依次提供 `toolName` / `stream`, `chunk` / `toolName`, `isError`, `durationMs`, `result` |
 | `queueUpdated` | `steering`, `followUp`，可选 `recovered` |
 | `retrying` | `attempt`, `maxAttempts`, `delayMs`, `reason` |
-| `compactionStart`, `compactionEnd` | `reason` / `entryId`, `summary`, `tokensBefore`, `firstKeptEntryId` |
+| `compactionStart`, `compactionProgress`, `compactionEnd` | `reason` / `progress`（`CompactionProgressInfo`） / `entryId`, `summary`, `tokensBefore`, `firstKeptEntryId`，可选 `contextStats` |
 | `planModeChanged`, `planReviewRequested`, `planReviewResolved` | `planMode` / `reviewId`, `title`, `plan` / `reviewId`, `approved` |
-| `toolApprovalRequested`, `toolApprovalResolved` | `approvalId`, `toolCallId`, `toolName`, `arguments`，可选 `projectMcpUrl` / `approvalId`, `approved` |
+| `toolApprovalRequested`, `toolApprovalResolved` | `approvalId`, `toolCallId`, `toolName`, `arguments`，可选 `projectMcpUrl`、`computerAuthorization`、`computerFrame`、`windowLabel`、`observationId` / `approvalId`, `approved` |
 | `userQuestionRequested`, `userQuestionResolved` | `runId`, `requestId`，请求事件含 `question`；前端专属流程不保证在 CLI 出现 |
-| `goalUpdated`, `timelineUpdated`, `teamUpdated` | `goal`（可为 `null`） / `sessionId`, `timeline` / `sessionId`, `team` |
+| `goalUpdated`, `todoListUpdated`, `timelineUpdated`, `teamUpdated` | `goal`（可为 `null`） / `todos` / `sessionId`, `timeline` / `sessionId`, `team` |
+| `computerUseStatus` | `runId`, `seq`, `taskId`, `mode`, `phase`, `observing`, `provider`, `modelId`，可选 `windowLabel`, `reason` |
 | `subagentUpdated`, `subagentInboxAppended`, `userMessageAppended`, `sessionRenamed` | `rootSessionId`, `running`, `limit`, `subagents` / `sessionId`, `entry` / `entry` / `sessionId`, `name` |
 
 事件可能携带消息正文、绝对路径、工具参数和工具输出；不要直接上传 CI 日志或将其视为脱敏运行报告。

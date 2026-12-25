@@ -451,7 +451,10 @@ pub(super) fn launch_app_tool(args: &Value) -> Result<ToolExecutionOutput, Strin
         .filter(|s| !s.is_empty())
         .ok_or("launch_app requires a non-empty 'app' string (name, shortcut, executable path, or URL)")?;
     let launch_args = args.get("args").and_then(Value::as_str);
-    let wait_ms = args.get("waitMs").and_then(Value::as_u64).unwrap_or(1500);
+    let wait_ms = args
+        .get("waitMs")
+        .and_then(Value::as_u64)
+        .unwrap_or_else(apps::default_launch_wait_ms);
     let activate = args
         .get("activate")
         .and_then(Value::as_bool)
@@ -1174,7 +1177,11 @@ pub(super) struct HybridOpts<'a> {
     pub(super) hotkey: Option<&'a str>,
 }
 
-/// 混合点击：优先 UIA / 后台消息（后台模式时），`auto` 下不可达或 `foreground` 时切到前台 `SendInput`。
+/// 混合点击：优先 UIA / 后台消息（后台模式时），Chromium/Electron（`auto`）与 `foreground` 直达前台 `SendInput`。
+fn is_chromium_window(target: &Target) -> bool {
+    target.class == "Chrome_WidgetWin_1" || target.webview.is_some()
+}
+
 pub(super) fn hybrid_click(
     token: &str,
     x: i32,
@@ -1190,14 +1197,16 @@ pub(super) fn hybrid_click(
     let space = WindowInputSpace::for_entry(&entry, opts.intent)?;
     let point = space.point(x, y)?;
     let ordinary_click = button == foreground::MouseButton::Left && count == 1;
-    if mode != ComputerUseInputMode::Foreground && ordinary_click {
+    // Chromium/Electron 会静默吞掉后台 WM_LBUTTONDOWN/UP 且不切换焦点，auto 模式下直走前台 SendInput。
+    let prefer_foreground = mode == ComputerUseInputMode::Foreground
+        || (mode == ComputerUseInputMode::Auto && is_chromium_window(&entry.target));
+    if !prefer_foreground && ordinary_click {
         if let Some(obs) = space.observation {
             let dispatch = InputDispatch::new(cancel.clone(), None, opts.intent);
             let bg = with_com(|| {
                 input::click(&entry.target.content(), obs, x as u32, y as u32, &dispatch)
             });
             if let Some(res) = dispatch.background_result(bg, mode)? {
-                // 即使 Chromium 只返回窗口消息回执，也不能再补点一次。效果由后续读回确认。
                 if let Some(current) = lock_registry().get_mut(token) {
                     let owner = opts.intent.unwrap_or_else(Uuid::nil);
                     current.focus_hint = res.focus_hint.map(|h| (owner, h));
@@ -1251,8 +1260,7 @@ pub(super) fn hybrid_type(
     let needs_fg = mode == ComputerUseInputMode::Foreground
         || method.eq_ignore_ascii_case("paste")
         || text.chars().any(char::is_control)
-        || entry.target.class == "Chrome_WidgetWin_1"
-        || entry.target.webview.is_some();
+        || is_chromium_window(&entry.target);
     if !needs_fg {
         let dispatch = InputDispatch::new(cancel.clone(), None, None);
         let bg = with_com(|| input::type_text(&entry.target.content(), None, text, &dispatch));
@@ -1348,7 +1356,13 @@ pub(super) fn hybrid_scroll(
                 )
             });
             if let Some(via) = dispatch.background_result(bg, mode)? {
-                return Ok(via);
+                // Chromium/Electron 常忽略后台 WM_MOUSEWHEEL，仅信任 UIA 滚动结果，其余回退前台滚轮。
+                if via == "uia-scroll"
+                    || mode == ComputerUseInputMode::Background
+                    || !is_chromium_window(&entry.target)
+                {
+                    return Ok(via);
+                }
             }
         }
     }
@@ -1472,9 +1486,7 @@ pub(super) fn dispatch(
         "computer_inspect" => inspect(&require_window(args)?, dispatch.intent),
         "computer_click" => {
             let token = require_window(args)?;
-            let is_chromium = get_entry(&token).is_ok_and(|e| {
-                e.target.class == "Chrome_WidgetWin_1" || e.target.webview.is_some()
-            });
+            let is_chromium = get_entry(&token).is_ok_and(|e| is_chromium_window(&e.target));
             if dispatch.input_mode == crate::config::settings::ComputerUseInputMode::Foreground
                 || (dispatch.input_mode == crate::config::settings::ComputerUseInputMode::Auto
                     && is_chromium)
@@ -1590,9 +1602,7 @@ pub(super) fn dispatch(
         }),
         "computer_type" => {
             let token = require_window(args)?;
-            let is_chromium = get_entry(&token).is_ok_and(|e| {
-                e.target.class == "Chrome_WidgetWin_1" || e.target.webview.is_some()
-            });
+            let is_chromium = get_entry(&token).is_ok_and(|e| is_chromium_window(&e.target));
             let text = args.get("text").and_then(Value::as_str).unwrap_or_default();
             if dispatch.input_mode == crate::config::settings::ComputerUseInputMode::Foreground
                 || (dispatch.input_mode == crate::config::settings::ComputerUseInputMode::Auto

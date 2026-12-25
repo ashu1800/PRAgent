@@ -462,7 +462,7 @@ fn definition_for(name: &'static str) -> ToolDefinition {
             }),
         ),
         "computer_launch_app" => (
-            "Launch a Windows application by name (Chinese or English, e.g. '英雄联盟', 'WeGame', 'QQ', 'notepad'), Start Menu/Desktop shortcut, executable path, or http/https/ms-settings URL. Returns resolved path and matching window tokens.",
+            "Launch or focus a Windows application by name (Chinese or English, e.g. 'CodeBuddy CN', 'WeGame', 'QQ', 'notepad'), Start Menu/Desktop shortcut, executable path, or http/https/ms-settings URL. Reuses and activates an already-running matching window when `args` is omitted. Returns resolved path and matching window tokens.",
             json!({
                 "type": "object",
                 "additionalProperties": false,

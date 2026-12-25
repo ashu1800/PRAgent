@@ -118,7 +118,7 @@ npx pragent-plugin check example.session-status-1.0.0.pragent-plugin --host-vers
 | `id` | string | 插件唯一 id。小写 ASCII，首字符 `[a-z0-9]`，其余 `[a-z0-9._-]`，长度 ≤64；禁止冒号、路径分隔符、连续点、首尾点，禁止 Windows 保留名（`CON`、`PRN`、`AUX`、`NUL`、`COM1`–`COM9`、`LPT1`–`LPT9`），并保留 `state.json` 给宿主。 |
 | `name` | string | 非空，≤120 字符。 |
 | `version` | string | 插件自身版本。目录安装接受 ≤64 字符的非空文本；分发包和原地升级要求稳定版本 `X.Y.Z`。 |
-| `minHostVersion` | string | 可选，最低 PRAgent 桌面端版本，如 `1.0.9`。 |
+| `minHostVersion` | string | 可选，最低 PRAgent 桌面端版本；示例中 `1.0.9` 指首次引入声明式配置、受控权限与单文件包的最低版本（当前仓库桌面端为 `1.1.1`）。 |
 | `minSdkVersion` | string | 可选，最低开发工具版本，如 `0.1.0`。 |
 | `permissions` | string[] | 可选，允许使用的宿主能力，详见第 2.5 节。 |
 | `configuration` | array | 可选，1–32 个设置项，按声明顺序生成原生设置表单，详见第 2.6 节。 |
@@ -129,7 +129,7 @@ npx pragent-plugin check example.session-status-1.0.0.pragent-plugin --host-vers
 | `runtime` | string | `command`（默认）或 `service`。 |
 | `tools` / `agent` | array / object | 模型工具、系统提示与动态钩子，使用规则见第 11 节。 |
 
-外部安装或开发链接不能使用宿主内置的 `pragent.progress-rules`、`pragent.instructions` 插件 id。
+外部安装或开发链接不能使用宿主内置的 `pragent.progress-rules`、`pragent.instructions` 或已退役的 `pragent.timeline` 插件 id。
 
 `commands`、`prompts`、`panels`、`panels[].fields` 的 `id` 使用同一套规则：小写 ASCII，首字符 `[a-z0-9]`，其余 `[a-z0-9._-]`，≤64 字符，禁止连续点和首尾点。`commands` 与 `prompts` 是独立命名空间，允许同名。
 
@@ -196,7 +196,7 @@ npx pragent-plugin check example.session-status-1.0.0.pragent-plugin --host-vers
 }
 ```
 
-**新插件建议从 `permissions: []` 开始，按需添加。** 省略 `permissions` 表示 v1 兼容模式，保留原有调用能力；空数组则不允许下表中的任何操作。`null`、重复项、未知名称、错误的运行时或面板类型都不通过校验。名称严格匹配协议方法，不使用通配符。
+**新插件建议从 `permissions: []` 开始，按需添加。** 省略 `permissions` 表示 v1 兼容模式，保留原有调用能力——**但 `instructions/*` 是例外，桌面宿主强制要求显式声明，省略时仍默认拒绝**（见 `src-tauri/src/plugins/manifest.rs` 的 `allows`）。本地 `dev` 与 `createPluginTest` 的 `local-host.js` 目前未实现这一例外，因此调试时建议始终显式声明 `permissions`。空数组则不允许下表中的任何操作。`null`、重复项、未知名称、错误的运行时或面板类型都不通过校验。名称严格匹配协议方法，不使用通配符。
 
 | 适用范围 | 权限 | 用途 |
 | --- | --- | --- |
@@ -572,7 +572,7 @@ test("面板读取与命令相同的配置", async (t) => {
 | `plugin.config.get()` / `update(patch)` / `reset()` | 同步模拟用户操作，按清单校验并在有效值变化时通知有权限的运行中服务 |
 | `plugin.calls` / `plugin.settings` / `plugin.stderr` | 读取反向调用及受控面板操作记录（含拒绝错误）、私有设置快照和插件日志尾段 |
 
-同一实例按提交顺序调用。命令运行时每次创建进程，服务运行时复用进程；对服务请求可传 `cancelAfter`（毫秒）模拟取消，例如 `await assert.rejects(plugin.command("wait", { cancelAfter: 100 }), { code: -32800 })`。`await plugin.close()` 销毁面板桥并等待服务退出，可在关闭后检查停用日志。更改构建产物后需重新创建实例。
+同一实例按提交顺序串行调用（一次仅一个在途请求），不像桌面宿主那样并发调度（`perPluginConcurrency: 2`、`totalConcurrency: 4`）；因此并发竞态仍需在真实服务或桌面端另行验证。命令运行时每次创建进程，服务运行时复用进程；对服务请求可传 `cancelAfter`（毫秒）模拟取消，例如 `await assert.rejects(plugin.command("wait", { cancelAfter: 100 }), { code: -32800 })`。`await plugin.close()` 销毁面板桥并等待服务退出，可在关闭后检查停用日志。更改构建产物后需重新创建实例。
 
 ---
 
@@ -724,7 +724,7 @@ npm run pack:dry    # npm pack --dry-run，检查发布内容
 ```
 
 - `runtime`：`command`（缺省，一次性调用）或 `service`。声明 `tools`、`agent` 时需要 `service`。
-- `tools[]`：≤64 项，`name` 仅允许小写 ASCII、数字、`_`、`-`，不得与宿主内置工具冲突；`parameters` 是 JSON Schema 对象（≤64 KiB）；`scope` 为 `root`（缺省）、`subagent` 或 `all`。
+- `tools[]`：≤64 项，`name` 仅允许小写 ASCII、数字、`_`、`-`，不得与宿主保留工具冲突；`parameters` 是 JSON Schema 对象（≤64 KiB）；`scope` 为 `root`（缺省）、`subagent` 或 `all`。当前 `manifest.rs` 与 `manifest-core.js` 共同保留的工具名为：`read`、`write`、`edit`、`bash`、`grep`、`code_navigate`、`code_structure`、`code_refactor`、`code_advisor`、`code_graph`、`code_debug`、`team_coordination`、`find`、`ls`、`web_search`、`web_fetch`、`record_verification`、`context_search`、`ask_user`、`exit_plan_mode`、`get_goal`、`create_goal`、`update_goal`、`subagent`、`subagent_fork`、`list_subagent_models`、`list_agents`、`send_message`、`wait_agent`、`interrupt_agent`、`team_task_create`、`team_task_list`、`team_task_get`、`team_task_update`（注：`todo_write` 与 `cua_repl` / `computer_*` 目前尚未加入该校验集合，插件命名仍应主动避开）。
 - `agent`：`systemPrompt` / `workerSystemPrompt` 追加到对应系统提示（各 ≤64 KiB）；`beforeTurn: true` 时每回合向插件请求动态提醒；`requestContext: true` 时每次模型请求前调用 `hook/requestContext`，可返回临时系统提示词段落与临时提醒；`afterStep: true` 时每个助手步骤结束后调用 `hook/afterStep`，可返回 `blockTools` 拦截该步骤待执行的整批工具调用。`requestContext` / `afterStep` 的“根智能体/子智能体是否生效”由插件依据 `isSubagent` 自行决定，宿主只做通用调度。
 - `panels[].ui`：目前仅支持固定文件名 `ui.html`；面板不再只渲染表单 schema，而是加载沙箱 iframe。`placement`：`workbench`（缺省，插件工作台）、`tool-tab`（通过 `ui: "ui.html"` 声明的工具标签，由宿主动态加入标题栏标签栏和添加菜单，并以整页 iframe 渲染）、`chat-dock`（聊天底部 Dock）、`settings`（设置页，从「设置 → 插件管理」中该插件的卡片进入）。安装时宿主会复制 `ui.html` 并把它计入摘要；`ui.html` ≤2 MiB。
 

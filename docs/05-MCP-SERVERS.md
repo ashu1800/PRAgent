@@ -39,7 +39,7 @@ PRAgent 通过 Model Context Protocol（MCP）连接外部工具和资源。先�
 }
 ```
 
-- 省略 `transport` 时由 `command` 或 `url` 推断。可显式指定 `stdio` 或 `http`（也接受 `streamable-http`）。
+- 省略 `transport` 时由 `command` 或 `url` 推断。可显式指定 `stdio` 或 `http`（也接受 `streamable-http`、`streamable_http`；字段亦兼容别名 `type`）。
 - stdio 还可设置 `env` 和 `cwd`。启动本地服务会以当前用户权限执行命令，请核对可执行文件及参数。
 - Streamable HTTP 支持 JSON-RPC POST、SSE 响应和 `Mcp-Session-Id`。不支持旧式 HTTP+SSE 双向连接。静态请求头使用 `headers`，不要将带凭据的配置提交到项目。
 
@@ -117,7 +117,7 @@ pragent-cli mcp status notes
 
 PRAgent 发现 MCP 资源和授权服务器元数据，使用 PKCE S256 与 `127.0.0.1` 随机端口回调。预注册客户端须允许这种回调方式。暂不支持自定义固定回调或自动发布客户端元数据文档。
 
-令牌保存在全局数据目录的 `mcp-oauth/`，不写入 `mcp.json` 或会话。Windows 使用当前用户的 DPAPI，Unix 使用仅用户可读写的文件。
+令牌保存在全局数据目录的 `mcp-oauth/`，不写入 `mcp.json` 或会话。Windows 使用当前用户的 DPAPI（`dpapi:v1:...`）存入 `.token` / `.client` 文件；macOS / Linux 存入系统钥匙串（`com.pragent.desktop`：登录钥匙串 / Secret Service），文件中仅保存 `keyring:v1:<uuid>` 引用。
 
 需要退出时，点击「清除本机授权」或运行 `pragent-cli mcp logout notes`。此操作只清除本机令牌，不撤销服务端令牌或已发请求，也不删除客户端密钥。
 
@@ -129,7 +129,7 @@ PRAgent 发现 MCP 资源和授权服务器元数据，使用 PKCE S256 与 `127
 2. 填写预注册的 `clientId`、`issuer` 和完整 `tokenEndpoint`。手工配置对应 `oauth.tokenEndpointAuthMethod`、`oauth.clientId`、`oauth.issuer` 和 `oauth.tokenEndpoint`。发现结果须与固定的发行方和令牌端点匹配。远程端点必须使用 HTTPS，HTTP 仅用于数字回环地址上的本地服务。
 3. 保存后点击「设置客户端密钥」，再发起浏览器授权。更改资源地址、客户端 ID、认证方式或固定端点后，需重新保存密钥。
 
-客户端密钥单独保存在本机凭证文件中，保护方式与令牌相同。密钥不显示已有值，不进入 `mcp.json`、浏览器授权 URL 或 MCP 资源请求。它只在令牌交换或刷新时发往固定令牌端点，不跟随重定向。更换或删除密钥会清除本机登录令牌。
+客户端密钥单独保存在本机凭证存储中，保护方式与令牌相同。密钥不显示已有值，不进入 `mcp.json`、浏览器授权 URL 或 MCP 资源请求。它只在令牌交换或刷新时发往固定令牌端点，不跟随重定向。更换或删除密钥会清除本机登录令牌。
 
 | CLI 命令 | 操作 |
 | --- | --- |
@@ -155,6 +155,8 @@ pragent-cli mcp read notes "notes://guide/intro"
 ```
 
 PRAgent 把 URI 原样交给所选服务器，不在本机打开它。资源界面只显示纯文本，省略二进制和 MCP Apps。响应上限 2 MiB，每页最多 50 条，预览文本上限 40 KiB。
+
+> 另：后端 `commands/mcp_cmd.rs` 还注册了 Prompt 查询与资源订阅/通知 IPC（`mcp_list_prompts`、`mcp_get_prompt`、`mcp_subscribe_resource`、`mcp_unsubscribe_resource`、`mcp_subscribed_resources`、`mcp_drain_notifications`），以及项目审批状态/操作 IPC（`mcp_project_status`、`mcp_set_project_approval`）。
 
 ## MCP App 静态预览
 

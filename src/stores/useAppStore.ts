@@ -63,7 +63,6 @@ interface AppStoreState {
   activeMainView: MainView;
   currentSessionId: string | null;
   toolTabsBySession: Record<string, { order: ToolMainView[]; recent: ToolMainView }>;
-  sessionSettingsOpen: boolean;
   transcriptExpanded: boolean;
   groupToolCalls: boolean;
   settingsOpen: boolean;
@@ -113,7 +112,6 @@ interface AppStoreState {
   clearSessionTabs: (sessionId: string) => void;
   reconcileToolTabs: (validViews: ReadonlySet<string>) => void;
   toggleRecentToolView: () => void;
-  setSessionSettingsOpen: (open: boolean) => void;
   toggleTranscriptExpanded: () => void;
   setGroupToolCalls: (enabled: boolean) => void;
   openSettings: (section?: SettingsSection) => void;
@@ -385,7 +383,6 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   activeMainView: "chat",
   currentSessionId: null,
   toolTabsBySession: {},
-  sessionSettingsOpen: false,
   transcriptExpanded: false,
   groupToolCalls: true,
   settingsOpen: false,
@@ -565,7 +562,7 @@ export const useAppStore = create<AppStoreState>((set, get) => {
 
   setCurrentSessionId(sessionId) {
     if (get().currentSessionId === sessionId) return;
-    set({ currentSessionId: sessionId, activeMainView: "chat", sessionSettingsOpen: false });
+    set({ currentSessionId: sessionId, activeMainView: "chat" });
   },
 
   setActiveMainView(view) {
@@ -646,10 +643,6 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     const { activeMainView, currentSessionId, toolTabsBySession, setActiveMainView } = get();
     const recent = toolTabsBySession[currentSessionId ?? ""]?.recent;
     setActiveMainView(activeMainView === "chat" ? recent ?? "files" : "chat");
-  },
-
-  setSessionSettingsOpen(open) {
-    set({ sessionSettingsOpen: open });
   },
 
   toggleTranscriptExpanded() {

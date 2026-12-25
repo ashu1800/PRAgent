@@ -12,7 +12,6 @@ import {
   Plus,
   NotebookPen,
   Paperclip,
-  ShieldCheck,
   Terminal,
   X,
 } from "lucide-react";
@@ -129,12 +128,6 @@ export const Composer: React.FC<ComposerProps> = ({
   const cwd = useWorkspaceStore((s) => s.cwd);
   const projectCwd = useWorkspaceStore((s) => s.projectCwd);
   const { t } = useI18n();
-  // The purge switch belongs to one session: the pill must not reflect another one.
-  const sessionPurge = useSessionStore((s) => s.current?.purge);
-  const purgeActiveLabel = useMemo(
-    () => (sessionPurge?.enabled ? t("purge.pillActive") : null),
-    [sessionPurge, t]
-  );
 
   const [notice, setNotice] = useState<{ text: string; isError: boolean } | null>(null);
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
@@ -980,22 +973,6 @@ export const Composer: React.FC<ComposerProps> = ({
                   >
                     <Compass className="w-3.5 h-3.5" strokeWidth={1.6} />
                     <span>{t("plan.badgeOn")}</span>
-                  </button>
-                </Tooltip>
-              )}
-
-              {purgeActiveLabel && (
-                <Tooltip content={t("purge.pillTip")}>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      useAppStore.getState().setSessionSettingsOpen(true);
-                    }}
-                    className="inline-flex h-7 min-h-[var(--ui-control-h-sm)] items-center gap-1 rounded-[var(--ui-radius-pill)] border border-success/25 bg-success-bg/75 px-2 text-[11.5px] font-medium text-success transition-colors hover:bg-success-bg cursor-pointer"
-                  >
-                    <ShieldCheck className="w-3.5 h-3.5 shrink-0" strokeWidth={1.6} />
-                    <span className="max-w-[110px] truncate">{purgeActiveLabel}</span>
                   </button>
                 </Tooltip>
               )}

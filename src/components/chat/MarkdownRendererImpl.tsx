@@ -423,10 +423,12 @@ const MarkdownChunk = memo(({ content, streaming, container }: ChunkProps) => {
   }, [snapshot, streaming]);
   if (!content) return null;
   const previous = committed.current;
-  const tree = snapshot?.tree ?? (previous && content.startsWith(previous.source) ? previous.tree : undefined);
+  const formatted = snapshot ?? (previous && content.startsWith(previous.source) ? previous : undefined);
+  const pendingText = content.slice(formatted?.source.length ?? 0);
   return (
     <StreamingContext.Provider value={streaming || !snapshot}>
-      {tree ? <MarkdownTree tree={tree} /> : <span className="whitespace-pre-wrap" data-markdown-pending>{content}</span>}
+      {formatted && <MarkdownTree tree={formatted.tree} />}
+      {pendingText && <span className="whitespace-pre-wrap" data-markdown-pending>{pendingText}</span>}
     </StreamingContext.Provider>
   );
 });

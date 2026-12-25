@@ -591,18 +591,6 @@ export const api = {
     return invoke("resources_list", { cwd });
   },
 
-  // Session-Scoped Prompt Purge (pi-purge port)
-  purgeGetState(sessionId?: string): Promise<import("@/types/ipc").PurgeOverview> {
-    return invoke("purge_get_state", { sessionId });
-  },
-
-  purgeUpdateSettings(
-    patch: import("@/types/ipc").PurgeSettingsPatch,
-    sessionId?: string
-  ): Promise<import("@/types/ipc").PurgeOverview> {
-    return invoke("purge_update_settings", { patch, sessionId });
-  },
-
   // Skills Management
   skillsListAll(cwd?: string): Promise<SkillsOverview> {
     return invoke("skills_list_all", { cwd });

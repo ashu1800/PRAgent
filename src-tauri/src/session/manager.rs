@@ -7,7 +7,6 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
 use super::input_queue::SessionInputQueue;
-use crate::agent::purge::SessionPurgeState;
 use crate::agent::state::QueuedInput;
 use crate::agent::todo::{self, TodoItem};
 use crate::config::models::{resolve_session_model, ResolvedProvider};
@@ -57,8 +56,6 @@ pub struct SessionLoadedState {
     pub active_model_id: String,
     pub thinking_level: ThinkingLevel,
     pub plan_mode: bool,
-    /// Per-session prompt purge; defaults to off, strict mode.
-    pub purge: SessionPurgeState,
     pub goal_state: Option<GoalState>,
     #[serde(default)]
     pub todo_list: Vec<TodoItem>,
@@ -114,7 +111,6 @@ pub struct SessionContextBuild {
     pub active_model_id: String,
     pub thinking_level: ThinkingLevel,
     pub plan_mode: bool,
-    pub purge: SessionPurgeState,
     pub goal_state: Option<GoalState>,
     pub todo_list: Vec<TodoItem>,
     compacted_todo_reminder: Option<String>,
@@ -1103,7 +1099,6 @@ impl SessionManager {
         let mut active_model_id = settings.default_model.clone().unwrap_or_default();
         let mut thinking_level = settings.default_thinking_level.unwrap_or_default();
         let mut plan_mode = false;
-        let mut purge = SessionPurgeState::default();
         let mut goal_state: Option<GoalState> = None;
         let mut latest_todo = None;
         let mut todo_at_compaction = None;
@@ -1147,9 +1142,6 @@ impl SessionManager {
                 }
                 SessionPayload::PlanModeChange { plan_mode: pm } => {
                     plan_mode = *pm;
-                }
-                SessionPayload::PurgeChange { purge: next } => {
-                    purge = next.clone();
                 }
                 SessionPayload::GoalUpdate { goal } => {
                     goal_state = goal.clone();
@@ -1353,7 +1345,6 @@ impl SessionManager {
             active_model_id,
             thinking_level,
             plan_mode,
-            purge,
             goal_state,
             todo_list: latest_todo.map_or_else(Vec::new, |(_, todos)| todos.to_vec()),
             compacted_todo_reminder,
@@ -1369,28 +1360,6 @@ impl SessionManager {
             estimated_tokens,
             post_compaction_msg_start,
         }
-    }
-
-    /// Current per-session purge along the active branch (defaults to off / strict mode).
-    ///
-    /// Reads the raw entries instead of building the whole context so commands can answer
-    /// quickly without recomputing prompts or token estimates.
-    pub fn purge_state(&self) -> SessionPurgeState {
-        let mut purge = SessionPurgeState::default();
-        for entry in self.active_path_entries() {
-            if let SessionPayload::PurgeChange { purge: next } = &entry.payload {
-                purge = next.clone();
-            }
-        }
-        purge
-    }
-
-    /// Persists a purge change for this session and returns the applied state.
-    pub fn set_purge_state(&mut self, purge: SessionPurgeState) -> AppResult<SessionPurgeState> {
-        self.append_payload(SessionPayload::PurgeChange {
-            purge: purge.clone(),
-        })?;
-        Ok(purge)
     }
 
     pub fn to_loaded_state(
@@ -1503,7 +1472,6 @@ impl SessionManager {
             active_model_id: built.active_model_id,
             thinking_level: built.thinking_level,
             plan_mode: built.plan_mode,
-            purge: built.purge,
             goal_state: built.goal_state,
             todo_list: built.todo_list,
             timeline_view: built.timeline_state.view,

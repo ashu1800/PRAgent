@@ -20,8 +20,8 @@ use crate::config::settings::{
 use crate::error::{AppError, AppResult};
 use crate::llm::registry::ProviderRegistry;
 use crate::session::compaction::{
-    commit_compaction_summary, execute_compaction_job, keep_recent_tokens, prepare_compaction_job,
-    run_branch_summary, CompactionOutput,
+    commit_compaction_summary, execute_compaction_job_with_progress, keep_recent_tokens,
+    prepare_compaction_job, run_branch_summary, CompactionOutput, CompactionProgressInfo,
 };
 use crate::session::manager::{SessionLoadedState, SessionManager};
 use crate::session::path::{list_sessions, SessionSummary};
@@ -761,19 +761,44 @@ pub async fn session_compact(
         let job = prepare_compaction_job(&mgr, keep_recent)?;
         (lease, job, model, api_key, context_window, settings)
     };
+    let initial_progress = CompactionProgressInfo {
+        phase: "preparing".to_string(),
+        reason: "manual".to_string(),
+        model: Some(model.id.clone()),
+        tokens_before: Some(job.tokens_before),
+        round: 1,
+        completed_chunks: 0,
+        total_chunks: 0,
+        received_chars: 0,
+        request_count: 0,
+        split_count: 0,
+    };
     let _ = on_event.send(AgentStreamEvent::CompactionStart {
         reason: "manual".to_string(),
+    });
+    let _ = on_event.send(AgentStreamEvent::CompactionProgress {
+        progress: initial_progress.clone(),
+    });
+
+    let last_progress = Arc::new(std::sync::Mutex::new(initial_progress));
+    let progress_channel = on_event.clone();
+    let progress_slot = Arc::clone(&last_progress);
+    let on_progress = Arc::new(move |progress: CompactionProgressInfo| {
+        *progress_slot.lock().unwrap_or_else(|e| e.into_inner()) = progress.clone();
+        let _ = progress_channel.send(AgentStreamEvent::CompactionProgress { progress });
     });
 
     let reg = ProviderRegistry::new();
     let prov = reg.get(model.api);
-    let computed = match execute_compaction_job(
+    let computed = match execute_compaction_job_with_progress(
         job,
         prov.as_ref(),
         &model,
         api_key,
         custom_instructions.as_deref(),
         CancellationToken::new(),
+        "manual",
+        Some(on_progress),
     )
     .await
     {
@@ -789,6 +814,16 @@ pub async fn session_compact(
             return Err(e);
         }
     };
+
+    let mut committing = last_progress
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    committing.phase = "committing".to_string();
+    committing.completed_chunks = committing.total_chunks;
+    let _ = on_event.send(AgentStreamEvent::CompactionProgress {
+        progress: committing,
+    });
 
     let (out, context_stats) = {
         if state.is_running(&session_id) {

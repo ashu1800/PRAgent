@@ -249,7 +249,7 @@ export function ModelsSettings() {
         </div>
       )}
 
-      <div ref={listRef} data-provider-layout={providerLayout} className="space-y-5">
+      <div ref={listRef} data-provider-layout={providerLayout} className="@container space-y-5">
         {([
           ["enabled", enabledProviders, t("models.enabledProviders")],
           ["disabled", disabledProviders, t("models.disabledProviders")],
@@ -269,7 +269,7 @@ export function ModelsSettings() {
                 <span>{title}</span>
                 <span className="rounded-full bg-hover px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-tx-muted">{groupProviders.length}</span>
               </button>
-              <div id={groupId} className={collapsed ? "hidden" : providerLayout === "cards" ? "grid grid-cols-1 gap-3 min-[760px]:grid-cols-2" : "space-y-3"}>
+              <div id={groupId} className={collapsed ? "hidden" : providerLayout === "cards" ? "grid grid-cols-1 gap-2.5 @min-[640px]:grid-cols-2" : "space-y-3"}>
                 {groupProviders.length > 0 ? groupProviders.map((provider) => (
                   <ProviderCard
                     key={provider.id}
@@ -406,82 +406,127 @@ function ProviderCard({ providerId, providerName, config, authStatus, layout, on
     }
   })();
 
+  const countLabel = t("models.metaCount", { count: modelCount });
+  const metaTitle = [countLabel, protocolLabel, hostLabel].filter(Boolean).join(" · ");
+  const isCards = layout === "cards";
+
+  const providerIcon = (
+    <ProviderIcon
+      model={{
+        provider: providerId,
+        name: providerName,
+        baseUrl: config.baseUrl,
+        api: protocolId,
+      }}
+      size={18}
+    />
+  );
+
+  const identityMeta = (
+    <>
+      <span className="truncate text-[13.5px] font-medium text-tx-primary" title={providerName}>
+        {providerName}
+      </span>
+      <span className="rounded-[5px] border border-bd-divider bg-hover px-1.5 py-[1px] text-[11px] leading-4 text-tx-secondary shrink-0">
+        {t("models.customBadge")}
+      </span>
+      {authStatus?.configured && (
+        <span
+          className="h-2 w-2 rounded-full bg-success shrink-0"
+          title={authStatus.source || t("models.authConfiguredFallback")}
+        />
+      )}
+    </>
+  );
+
+  const actionControls = (
+    <div className={`flex items-center shrink-0 ${isCards ? "gap-1" : "gap-2"}`}>
+      <Tooltip content={t("models.editBtn")}>
+        <button
+          type="button"
+          aria-label={t("models.editBtn")}
+          aria-haspopup="dialog"
+          onClick={onEdit}
+          className={`${PROVIDER_ICON_BUTTON} text-tx-secondary hover:bg-hover hover:text-tx-primary`}
+        >
+          <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      </Tooltip>
+      <Tooltip content={t("models.deleteBtn")}>
+        <button
+          type="button"
+          aria-label={t("models.deleteProviderAction", { name: providerName })}
+          disabled={enabledSaving}
+          onClick={onDelete}
+          className={`${PROVIDER_ICON_BUTTON} text-danger hover:bg-danger-bg`}
+        >
+          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      </Tooltip>
+      <ToggleSwitch
+        checked={!config.disabled}
+        onChange={(enabled) => void handleToggleEnabled(enabled)}
+        disabled={enabledSaving}
+        ariaLabel={t("models.providerEnabled", { name: providerName })}
+        className={isCards ? "ml-1" : ""}
+      />
+    </div>
+  );
+
   return (
     <div
       data-provider-card={providerId}
-      className={`relative h-full overflow-hidden rounded-[14px] border border-bd-divider bg-surface/65 dsw-shadow-card ${layout === "cards" ? "min-h-[142px]" : ""}`}
+      className="relative h-full overflow-hidden rounded-[14px] border border-bd-divider bg-surface/65 dsw-shadow-card"
     >
-      <div className={layout === "cards" ? "relative flex h-full min-h-[142px] flex-col gap-4 px-4 py-3.5" : "flex items-center justify-between gap-3 px-4 py-3"}>
-        <div className={`flex items-center gap-2.5 min-w-0 ${layout === "cards" ? "pr-1" : ""}`}>
-          <ProviderIcon
-            model={{
-              provider: providerId,
-              name: providerName,
-              baseUrl: config.baseUrl,
-              api: protocolId,
-            }}
-            size={18}
-          />
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="truncate text-[13.5px] font-medium text-tx-primary">
-                {providerName}
-              </span>
-              <span className="rounded-[5px] border border-bd-divider bg-hover px-1.5 py-[1px] text-[11px] text-tx-secondary shrink-0">
-                {t("models.customBadge")}
-              </span>
-              {authStatus?.configured && (
-                <span
-                  className="h-2 w-2 rounded-full bg-success shrink-0"
-                  title={authStatus.source || t("models.authConfiguredFallback")}
-                />
-              )}
+      {isCards ? (
+        <div className="flex h-full flex-col justify-center gap-1.5 px-3.5 py-2.5">
+          <div className="flex min-w-0 items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              {providerIcon}
+              {identityMeta}
             </div>
-            <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[11px] leading-4 text-tx-muted">
-              <span className="tabular-nums">{t("models.metaCount", { count: modelCount })}</span>
-              <span aria-hidden="true">·</span>
-              <span className="truncate">{protocolLabel}</span>
-              {hostLabel && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="truncate font-mono text-[11px]">{hostLabel}</span>
-                </>
-              )}
-            </div>
+            {actionControls}
+          </div>
+          <div
+            className="flex min-w-0 items-center gap-x-1.5 overflow-hidden text-[11px] leading-4 text-tx-muted"
+            title={metaTitle}
+          >
+            <span className="shrink-0 tabular-nums">{countLabel}</span>
+            <span aria-hidden="true" className="shrink-0">·</span>
+            <span className="max-w-[180px] shrink-0 truncate">{protocolLabel}</span>
+            {hostLabel && (
+              <>
+                <span aria-hidden="true" className="shrink-0">·</span>
+                <span className="min-w-0 truncate font-mono text-[11px]">{hostLabel}</span>
+              </>
+            )}
           </div>
         </div>
+      ) : (
+        <div className="flex items-center justify-between gap-3 px-4 py-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            {providerIcon}
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 min-w-0">
+                {identityMeta}
+              </div>
+              <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[11px] leading-4 text-tx-muted">
+                <span className="tabular-nums">{countLabel}</span>
+                <span aria-hidden="true">·</span>
+                <span className="truncate">{protocolLabel}</span>
+                {hostLabel && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="truncate font-mono text-[11px]">{hostLabel}</span>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
 
-        <div className={layout === "cards" ? "mt-auto flex items-center justify-end gap-2 shrink-0" : "flex items-center gap-2 shrink-0"}>
-          <Tooltip content={t("models.editBtn")}>
-            <button
-              type="button"
-              aria-label={t("models.editBtn")}
-              aria-haspopup="dialog"
-              onClick={onEdit}
-              className={`${PROVIDER_ICON_BUTTON} text-tx-secondary hover:bg-hover hover:text-tx-primary`}
-            >
-              <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
-          </Tooltip>
-          <Tooltip content={t("models.deleteBtn")}>
-            <button
-              type="button"
-              aria-label={t("models.deleteProviderAction", { name: providerName })}
-              disabled={enabledSaving}
-              onClick={onDelete}
-              className={`${PROVIDER_ICON_BUTTON} text-danger hover:bg-danger-bg`}
-            >
-              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
-          </Tooltip>
-          <ToggleSwitch
-            checked={!config.disabled}
-            onChange={(enabled) => void handleToggleEnabled(enabled)}
-            disabled={enabledSaving}
-            ariaLabel={t("models.providerEnabled", { name: providerName })}
-          />
+          {actionControls}
         </div>
-      </div>
+      )}
     </div>
   );
 }

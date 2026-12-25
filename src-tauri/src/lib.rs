@@ -240,8 +240,6 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             commands::plugins_cmd::plugin_config_set,
             commands::plugins_cmd::plugin_ui_state,
             commands::plugins_cmd::plugin_ui_call,
-            commands::purge_cmd::purge_get_state,
-            commands::purge_cmd::purge_update_settings,
             commands::skills_cmd::skills_list_all,
             commands::skills_cmd::skills_set_enabled,
             commands::skills_cmd::skills_read_content,
@@ -2315,7 +2313,7 @@ mod tests {
         assert!(!eff.allows_model_selection());
 
         let guidance = build_delegation_guidance_section(&["subagent", "subagent_fork"], 4);
-        assert!(guidance.contains("concurrency limit of all the subagents is 4"));
+        assert!(guidance.contains("(limit: 4)"));
         assert!(build_depth_limit_notice("subagent", 1, 1).contains("remaining levels 0"));
         let id_ctx = build_identity_context("alpha/beta", Some("alpha"), true, true);
         assert!(id_ctx.contains("Your name is \"alpha/beta\""));

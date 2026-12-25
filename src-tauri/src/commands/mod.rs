@@ -9,7 +9,6 @@ pub mod fingerprint_reference;
 pub mod jobs_cmd;
 pub mod mcp_cmd;
 pub mod plugins_cmd;
-pub mod purge_cmd;
 pub mod remote_workspace_cmd;
 pub mod session_cmd;
 pub mod session_import_cmd;

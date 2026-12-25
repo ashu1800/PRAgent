@@ -4033,6 +4033,46 @@ a.pragent-file-chip code.pragent-file-chip > svg {
 .pragent-run-notice[data-tone="warning"] { --notice-tone: var(--ui-warning); }
 .pragent-run-notice button:not(:last-child) { color: inherit; }
 
+@keyframes pragent-compaction-slide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
+}
+.pragent-compaction-track {
+  position: relative;
+  height: 3px;
+  width: 100%;
+  overflow: hidden;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--ui-accent-ink) 14%, var(--ui-border-subtle));
+}
+.pragent-compaction-fill {
+  height: 100%;
+  border-radius: 9999px;
+  background: var(--ui-accent-ink);
+  transition: width 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.pragent-compaction-indeterminate {
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  width: 34%;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--ui-accent-ink) 78%, transparent);
+  animation: pragent-compaction-slide 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .pragent-compaction-indeterminate {
+    width: 100%;
+    opacity: 0.35;
+    animation: none;
+  }
+}
+[data-motion="reduced"] .pragent-compaction-indeterminate {
+  width: 100%;
+  opacity: 0.35;
+  animation: none;
+}
+
 :is(.queue-dock, [data-goal-attached], .pragent-run-notice) button {
   min-width: 26px;
   min-height: 26px;

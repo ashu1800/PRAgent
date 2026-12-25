@@ -1,18 +1,18 @@
 # 01 — Rust 后端核心架构、配置体系与多模型协议规范
 
-## 1. 目录发现与配置文件兼容（100% 对齐 Pi）
+## 1. 目录发现与配置文件兼容
 
 ### 1.1 Agent 全局目录与项目级目录解析 (`config/paths.rs`)
 1. **全局 Agent 目录 (`agent_dir`)**：
-   - 若环境变量 `PI_CODING_AGENT_DIR` 非空，使用其路径（支持 `~` 展开）；
-   - 否则默认：`dirs::home_dir().join(".pi").join("agent")`（Windows 下即 `%USERPROFILE%\.pi\agent\`）。
+   - 若环境变量 `PRAGENT_AGENT_DIR` 非空，使用其路径（支持 `~` 展开；代码中不再读取 `PI_CODING_AGENT_DIR`）；
+   - 否则默认：`dirs::home_dir().join(".pragent")`（首次启动可通过 `migrate_legacy_config` 从旧版 `~/.pi/agent/` 单次迁移，写入 `.migrated-from-pi` 标记）。
 2. **项目级目录 (`project_dir`)**：
-   - 当前会话工作区 `cwd` 下的 `.pi/` 目录（即 `<cwd>/.pi/`）。
+   - 当前会话工作区 `cwd` 下优先使用 `<cwd>/.pi/`；若 `.pi/` 不存在且 `<cwd>/.pragent/` 存在，则回退 `<cwd>/.pragent/`。
 3. **关键文件/目录路径**：
-   - `<agent_dir>/settings.json`（全局设置）与 `<cwd>/.pi/settings.json`（项目覆盖设置，合并时项目级字段覆盖全局字段；数组字段如 `enabledModels` 按项目级替换或根据设置语义合并）
+   - `<agent_dir>/settings.json`（全局设置）与项目级 `settings.json`（项目级覆盖受安全白名单限制：禁止覆盖 `defaultTools`、`shellPath`、`bashAutoBackgroundSecs`、`subagent`、`computerUse`、`smartContext`、`editMode`、`modelEditModes`、`diagnosticsAfterEdit`、`code*`、`verificationLoop`、`codingMcpHints`、`teamCoordination`、`defaultMaxGoalRounds`、`projectDoc*`、`enableCodexGlobalGuidance`、`schema`、`timeline`、`unknownFields`；`disabledSkills` 按并集合并）
    - `<agent_dir>/models.json`（自定义 Provider / 模型覆盖）
    - `<agent_dir>/auth.json`（凭据索引；Unix 下使用 `0o600`，已保护的 API Key 不以明文写入）
-   - `<agent_dir>/sessions/`（JSONL 会话根目录；默认实际使用独立的 `~/.pragent/sessions/`，不与 Pi 会话库共享）
+   - `<agent_dir>/sessions/`（`agent_dir.join("sessions")`，独立于 Pi 会话库）
    - `<agent_dir>/skills/` 与 `<cwd>/.pi/skills/`（及兼容 `<cwd>/.agents/skills/`）
    - `<agent_dir>/prompts/` 与 `<cwd>/.pi/prompts/`
 
@@ -38,7 +38,7 @@ pub struct PiSettings {
     pub hide_thinking_block: Option<bool>,
     pub compaction: Option<CompactionSettings>,
     pub retry: Option<RetrySettings>,
-    /// 保留原生 Pi 的 extensions / packages 等未实现字段，写回时不丢失
+    /// 保留未建模的扩展字段，写回时不丢失
     #[serde(flatten)]
     pub unknown_fields: HashMap<String, serde_json::Value>,
 }
@@ -48,6 +48,8 @@ pub struct PiSettings {
 pub struct CompactionSettings {
     pub threshold_percent: Option<u32>, // 默认 90（上下文窗口占比）
     pub keep_recent_tokens: Option<u32>,// 默认 20000
+    pub model_provider: Option<String>, // 可选专用压缩模型供应商
+    pub model_id: Option<String>,       // 可选专用压缩模型 ID
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -60,7 +62,9 @@ pub struct ThinkingBudgets {
 }
 ```
 
-> **UI 自身私有设置**（如 DSH 主题 `light/dark/system`、字体缩放 `12..17px`、左侧栏折叠、右侧栏宽度、常用工作区历史）建议存放在 `<agent_dir>/dsh-ui.json` 或 Tauri `app_data_dir/ui_state.json`，避免污染 Pi 原生 `settings.json` 校验。
+> 除上述核心字段外，`PiSettings`（`src-tauri/src/config/settings.rs`）还包含 `schema`（`$schema`）、`disabledSkills`、`defaultTools`、`shellPath`、`bashAutoBackgroundSecs`、`smartContext`、`editMode`、`modelEditModes`、`diagnosticsAfterEdit`、`codeStructure`、`codeStructureIndex`、`codeRefactor`、`verificationLoop`、`codingMcpHints`、`codeAdvisor`、`codeGraph`、`codeDebug`、`teamCoordination`、`computerUse`、`subagent`、`timeline`、`webSearch`、`usageBudget`、`defaultMaxGoalRounds`、`projectDocMaxBytes`、`projectDocFallbackFilenames`、`enableCodexGlobalGuidance`。
+>
+> **UI 自身私有设置**（主题 `light/dark`、调色板、字体缩放 `12..17px`、左侧栏宽度与折叠、常用工作区历史等）存放在 `<agent_dir>/ui-prefs.json`（`config/ui_prefs.rs`），不写入 `settings.json`。
 
 ### 2.2 `models.json` (`config/models.rs`)
 支持配置自定义 Provider、中转代理、本地 Ollama/vLLM 以及自定义模型参数：
@@ -69,6 +73,8 @@ pub struct ThinkingBudgets {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelsConfig {
+    #[serde(rename = "$schema", skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
     #[serde(default)]
     pub providers: HashMap<String, ProviderConfig>,
 }
@@ -80,14 +86,27 @@ pub struct ProviderConfig {
     pub base_url: String,
     /// "anthropic-messages" | "openai-completions" | "openai-responses" | "google-generative-ai"
     pub api: Option<ApiProtocol>,
-    /// 支持明文、"$ENV_VAR" 语法或 "!command" 占位（安全起见一期仅解析 "$ENV_VAR" 与字面量）
+    /// 支持明文或 "$ENV_VAR" 语法
     pub api_key: Option<String>,
+    #[serde(default)]
+    pub disabled: bool,
+    #[serde(default)]
+    pub api_keys: Vec<ApiKeyConfig>,
+    /// 仅 IPC 展示用
+    #[serde(default)]
+    pub has_api_key: bool,
     #[serde(default)]
     pub headers: HashMap<String, String>,
     #[serde(default)]
     pub auth_header: Option<bool>,
+    pub retry_policy: Option<String>,
+    pub retry_status_codes: Option<Vec<u16>>,
+    pub retry_status_max_retries: Option<u32>,
+    pub compat: Option<OpenAiCompat>,
     #[serde(default)]
     pub models: Vec<ModelDefinition>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -96,18 +115,24 @@ pub struct ModelDefinition {
     pub id: String,
     pub name: Option<String>,
     pub api: Option<ApiProtocol>,
+    pub api_key_id: Option<String>,
     #[serde(default)]
     pub reasoning: bool,
+    pub reasoning_levels: Option<Vec<ReasoningLevelOption>>,
     /// 默认 ["text"]，支持 ["text", "image"]
     pub input: Option<Vec<String>>,
     pub context_window: Option<u32>,
     pub max_tokens: Option<u32>,
+    pub compaction_keep_recent_tokens: Option<std::num::NonZeroU32>,
     pub cost: Option<ModelCost>,
     pub headers: Option<HashMap<String, String>>,
+    pub compat: Option<OpenAiCompat>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, serde_json::Value>,
 }
 ```
 
-**模型注册表**：PRAgent **不内置 Provider**，`config_get_state` 只返回 `models.json` 中用户实际配置的 Provider。全新安装需先在设置页添加自定义 Provider（例如 Anthropic、OpenAI、DeepSeek、Ollama 等），不会自动生成供应商或模型。
+**模型注册表**：PRAgent **不内置 Provider**，`config_get_state` 只返回 `models.json` 中用户实际配置的 Provider。解析出的 `ResolvedModel` 还携带 `desktop_profile`（`ReadOnly` | `Pixels` | `Relative1000`；视觉模型未指定或未知值时默认 `Relative1000`）。
 
 ### 2.3 `auth.json` 与密钥解析优先级 (`config/auth.rs`)
 ```rust
@@ -131,10 +156,10 @@ pub enum AuthCredential {
     },
 }
 ```
-**API Key 解析优先级（与 Pi 一致）**：
+**API Key 解析优先级**：
 1. 请求级临时覆盖（若有）
-2. `auth.json` 中对应 `provider_id` 的 `api_key`
-3. 标准环境变量（`ANTHROPIC_API_KEY`、`OPENAI_API_KEY`、`GEMINI_API_KEY`、`DEEPSEEK_API_KEY`、`OPENROUTER_API_KEY`）
+2. `auth.json` 中模型绑定密钥 `{provider}::key:{key_id}`（`resolve_api_key_for_model`），再回退对应 `provider_id` 的 `api_key`（网页搜索密钥另存为 `websearch:{engine}`）
+3. 标准环境变量（`ANTHROPIC_API_KEY`、`OPENAI_API_KEY`、`GEMINI_API_KEY` / `GOOGLE_API_KEY`、`DEEPSEEK_API_KEY`、`OPENROUTER_API_KEY`）
 4. `models.json` 中对应 Provider 的 `apiKey`（若以 `$` 开头则查环境变量，否则取字面量）
 
 PRAgent 保存的模型和网页搜索 API Key，以及 MCP OAuth 令牌和客户端密钥，使用 Windows DPAPI、macOS 登录钥匙串或 Linux Secret Service。macOS/Linux 文件只保存凭据引用；仅复制这些文件不能恢复密钥。macOS 首次从另一个 PRAgent 可执行文件读取凭据时，系统可能要求授权；Linux 需要当前用户的 D-Bus 会话和已解锁的 Secret Service（如 GNOME Keyring 或 KWallet 的 Secret Service 接口）。服务不可用时，保存报错，不会改写成明文。无桌面 Linux 可通过环境变量提供 API Key。
@@ -209,9 +234,10 @@ pub enum LlmStreamEvent {
     ToolCallStart { content_index: usize, id: String, name: String },
     ToolCallArgsDelta { content_index: usize, partial_json: String },
     ToolCallEnd { content_index: usize },
-    Usage(TokenUsage),
+    Usage(TokenUsage), // TokenUsage 另含可选 duration_ms 与 ttft_ms
     Done { stop_reason: StopReason },
     Error { message: String, retryable: bool, retry_after_ms: Option<u64> },
+    HttpError { message: String, retryable: bool, retry_after_ms: Option<u64>, status: u16 },
 }
 ```
 
@@ -220,27 +246,25 @@ pub enum LlmStreamEvent {
 ## 4. 四大 LLM 协议实现细节 (`llm/*.rs`)
 
 ### 4.1 `anthropic.rs` (`anthropic-messages`)
-- **Endpoint**：`{base_url}/v1/messages`（Header 含 `x-api-key`、`anthropic-version: 2023-06-01`、`content-type: application/json`；若启用思考或特定特性按需附加 `anthropic-beta`）。
-- **Prompt Caching**：自动为 `system` blocks 末尾及倒数第二条/最后一条消息的最后一个内容块注入 `cache_control: {"type": "ephemeral"}`，大幅降低长代码会话成本。
-- **Thinking 映射**：`ThinkingLevel != Off` 且模型支持 `reasoning` 时，设置 `thinking: { type: "enabled", budget_tokens }`（需确保 `max_tokens > budget_tokens`；或适配 adaptive thinking）。
+- **Endpoint**：`{base_url}/v1/messages`（默认使用 `x-api-key`，若 `auth_header == Some(true)` 改发 `Authorization: Bearer {api_key}`，`Some(false)` 不带鉴权头；附带 `anthropic-version: 2023-06-01` 与按需 `anthropic-beta`）。
+- **Prompt Caching**：最多在 `system`、最后一个 `tool`、`messages[len - 3]`（`len >= 3`）和最后一条非 `thinking` 消息上注入 `cache_control: {"type": "ephemeral"}`；`compat.cache_ttl == "1h"` 时附带 `ttl: "1h"` 与 `anthropic-beta: extended-cache-ttl-2025-04-11`。
+- **Thinking 映射**：`ThinkingLevel != Off` 且模型支持 `reasoning` 时，设置 `thinking: { type: "enabled", budget_tokens }`（需确保 `max_tokens > budget_tokens`）。
 - **Signature 保留**：SSE `content_block_delta` 中的 `signature_delta` 必须保存至 `AssistantContentPart::Thinking.thinking_signature`，**在后续轮次发回 Anthropic 时必须原样带上 `thinking` + `signature` 块**，否则 API 会报 400 校验错误。
 - **SSE 事件解析**：`message_start`（读 input/cache tokens）、`content_block_start`（`text` / `thinking` / `tool_use`）、`content_block_delta`（`text_delta` / `thinking_delta` / `signature_delta` / `input_json_delta`）、`message_delta`（`stop_reason` 与 output tokens）、`message_stop`、`error`。
 
 ### 4.2 `openai_chat.rs` (`openai-completions`)
-- **Endpoint**：`{base_url}/chat/completions`，`Authorization: Bearer {api_key}`，`stream: true`，`stream_options: { include_usage: true }`（若部分本地模型不支持 `stream_options` 报错 400，做一次降级重试或通过配置开关控制）。
-- **Tool Calling 映射**：将 `AssistantContentPart::ToolCall` 转为 `tool_calls`；将 `AgentMessage::ToolResult` 转为 `role: "tool"`（注：图片多模态在 `tool` 消息中若部分 OpenAI 兼容服务不支持，降级附带提示或紧跟一条 user image message）。
-- **DeepSeek / OpenRouter / vLLM Reasoning 兼容**：
-  - 同时兼容读取 `choices[0].delta.reasoning_content`（DeepSeek R1/V3.2 等）和 `choices[0].delta.reasoning`；
-  - 若是 DeepSeek Reasoner 多轮工具调用，在同一次 Turn 的工具续传时需将 `reasoning_content` 回传至 assistant message（新 User Turn 开始时按官方建议可清空旧 reasoning_content）。
-- **Thinking 参数映射**：OpenAI 推理模型传 `reasoning_effort: "low" | "medium" | "high"`。
+- **Endpoint**：`{base_url}/chat/completions`，`Authorization: Bearer {api_key}`，`stream: true`；除非 `compat.supports_usage_in_streaming == Some(false)`，否则发送 `stream_options: { include_usage: true }`（代码中没有针对 `stream_options` 的 400 降级重试；仅在 `desktop_task` 遇 OpenRouter 强制 reasoning 时有 400 重试）。
+- **Tool Calling 映射**：将 `AssistantContentPart::ToolCall` 转为 `tool_calls`；将 `AgentMessage::ToolResult` 转为 `role: "tool"`。
+- **Reasoning 兼容**：解析 `reasoning_content`、`reasoning`、`thinking`、`thought`、`reasoning_details` 数组，并拆分 `delta.content` 中的 `<think>` / `<thought>` 标签；对所有启用推理的非 OpenAI 端点（`req.model.reasoning && !is_openai_endpoint`）在同轮工具续传时回传 `reasoning_content`。
+- **Thinking 参数映射**：按模型 `reasoning_levels` 自定义值映射 `reasoning_effort`（含 `gpt-5` 回退 `"minimal"`、桌面任务低延迟档等）。
 
 ### 4.3 `openai_responses.rs` (`openai-responses`)
 - **Endpoint**：`{base_url}/responses`。
 - **Input 构造**：使用 `instructions` 传 system prompt；`input` 数组映射 `message`、`function_call`、`function_call_output` 及 `reasoning` items。
-- **SSE 事件解析**：`response.output_item.added`、`response.output_text.delta`、`response.reasoning_summary_text.delta`、`response.function_call_arguments.delta`、`response.completed`（提取 `usage` 和状态）。
+- **SSE 事件解析**：`response.output_item.added`、`response.output_item.done`、`response.output_text.delta`、`response.reasoning_summary_text.delta`、`response.reasoning_summary_text.done`、`response.reasoning_text.delta`、`response.reasoning_text.done`、`response.reasoning.delta`、`response.function_call_arguments.delta`、`response.function_call_arguments.done`、`response.completed`、`response.incomplete`、`response.failed`、`error`。
 
 ### 4.4 `gemini.rs` (`google-generative-ai`)
-- **Endpoint**：`{base_url}/models/{model}:streamGenerateContent?alt=sse`，Header `x-goog-api-key: {api_key}`。
+- **Endpoint**：`{base_url}/models/{model}:streamGenerateContent?alt=sse`（默认使用 `x-goog-api-key`，若 `auth_header == Some(true)` 改发 `Authorization: Bearer {api_key}`，`Some(false)` 不带鉴权头）。
 - **请求体**：`systemInstruction`、`contents`（注意 Gemini 要求 `role` 仅 `"user"` / `"model"`，工具返回 `functionResponse` 放在 `"user"` 角色下，工具调用 `functionCall` 放在 `"model"` 角色下）、`tools: [{ functionDeclarations }]`、`generationConfig.thinkingConfig`（按 `thinkingLevel` 映射 `thinkingBudget` 或 `thinkingLevel`）。
 - **Thought Signature**：Gemini 2.5/3 思考与工具调用若返回 `thoughtSignature`，同样存入 `thinking_signature` 并在后续轮次原样回传到对应 part 上！
 
@@ -259,7 +283,9 @@ pub enum LlmStreamEvent {
   ├─► 1. 线性化当前分支消息 -> 转换适配目标 Provider 格式 -> 调用 LlmProvider::stream()
   │     ├─ 收到增量 Delta -> 实时推送 Tauri Channel 给前端 + 累加当前 AssistantMessage
   │     ├─ 收到 Abort -> 标记 stop_reason="aborted"，保存部分消息，退出到 [Idle]
-  │     └─ 收到可重试错误 (429/502/503/529/网络抖动) -> 退避重试（最多 3 次，通知前端 Retry 状态）
+  │     └─ 收到可重试错误 (408/429/500/502/503/504/529/网络抖动) -> 按全局 `settings.retry` 或供应商 `retryPolicy` / `retryStatusCodes` / `retryStatusMaxRetries` 退避重试（默认最多 3 次，通知前端 Retry 状态）
+  │
+  │  此外循环还处理：紧急上下文溢出自动压缩重试（含 `CompactionProgress` 实时进度）、Plan Mode 审批（`PlanReviewRequested`）、工具审批（`ToolApprovalRequested`）、用户提问（`UserQuestionRequested`）、Goal / Todo / Subagent / Team / Timeline 状态更新与 Computer Use 状态事件。
   │
   ├─► 2. 落盘 AssistantMessage 到 SessionManager (JSONL append)
   │

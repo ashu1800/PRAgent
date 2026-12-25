@@ -10,7 +10,7 @@ v1 keeps existing top-level fields and only adds `protocolVersion`; it does not 
 
 `pragent-cli --mode json --no-session "Explain the project structure"` starts one agent run and requires a working model configuration. The first line is a session header with `type: "session"` (including `id`, `cwd`, and session format `version`); subsequent lines are events, and a run that starts normally ends with `runFinished`. Only `status: "completed"` returns exit code `0`; other outcomes return non-zero. Do not treat a run without a terminal event as successful.
 
-`--tools` only limits the set of built-in tools available to the model and grants no additional permissions. `code_structure`, `code_refactor`, `code_advisor`, `code_graph`, `code_debug`, and `team_coordination` also require their respective global switches and the corresponding session permissions. They use the existing `toolExecStart` / `toolExecEnd` events and add no new RPC commands. For configuration and examples, see the [tool documentation](02-TOOLS-SESSION-COMPACTION.md#110-高级编程工具).
+`--tools` only limits the set of built-in tools available to the model and grants no additional permissions. `code_structure`, `code_refactor`, `code_advisor`, `code_graph`, `code_debug`, and `team_coordination` also require their respective global switches and the corresponding session permissions; `context_search` is added dynamically when smart context is enabled and the active branch has indexed results. They use the existing `toolExecStart` / `toolExecEnd` events and add no new RPC commands. For configuration and examples, see the [tool documentation](02-TOOLS-SESSION-COMPACTION.md#110-高级编程工具).
 
 ## Interactive: `--mode rpc`
 
@@ -31,14 +31,14 @@ Normal commands echo `id` and the command name; success returns `data`, and fail
 | --- | --- | --- |
 | `get_protocol` | None | `protocol`, `version` |
 | `get_state` | None | `sessionId`, `sessionFile`, `sessionName`, `cwd`, `isStreaming`, `pendingMessageCount`, `recoveredInputs`, `hasUnknownToolOutcomes`, `model`, `thinkingLevel`, `planMode`, `goalState`, `messageCount`, `contextStats` |
-| `workspace_info` | None | `workspaceProtocol: 1`, the runtime OS, architecture, and canonical paths of active workspaces; older versions lack this capability |
+| `workspace_info` | None | `workspaceProtocol: 1`, `os`, `arch`, and `cwd` (singular canonical path; restricted sessions also return `agentMode: "readOnly"`); older versions lack this capability |
 | `workspace_tree` / `workspace_preview` | `path` is a workspace-relative path; optional only for `workspace_tree` | `{files}` (one level) / file preview (up to 512 KiB; full text with a revision identifier when semantic navigation is supported); out-of-bounds paths are rejected |
 | `workspace_git_status` | None | `isGitRepo`, the repository's `branch`, `headSha`, `files` (each with `path`, staged and worktree status characters), and `omitted`; does not create commit snapshots |
 | `get_messages` / `get_session_stats` / `get_commands` | None | `{messages}` (display records of the active path) / `contextStats` object / `{commands}` (available Skills and templates, not the RPC method list) |
 | `prompt` / `steer` / `follow_up` | `message`, optional `images` (`data`, `mimeType`, optional `name`); `prompt` accepts optional `streamingBehavior`: `steer` / `followUp` | started `{runId, queued:false}` or queued `{queued:true, mode}` |
 | `send_recovered` / `remove_recovered` | `itemId`; `remove_recovered` requires `mode`: `steer` / `followUp` | the former is the same as starting a run; the latter returns `{removed}` |
-| `abort` / `abort_bash` | None | `{aborted:true}` means the stop command was handled; it does not guarantee the run has already stopped |
-| `set_model` / `cycle_model` | the former takes `provider`, `modelId` | `provider`, `modelId` |
+| `abort` / `abort_bash` | None | `abort` returns `{aborted:true, goal}`; `abort_bash` returns `{aborted:true}` (only means the stop command was handled; does not guarantee the run has stopped) |
+| `set_model` / `cycle_model` | the former takes `provider`, `modelId` | `provider`, `modelId` (`cycle_model` also returns `name`) |
 | `set_thinking_level` / `cycle_thinking_level` | the former takes `level` (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`) | `thinkingLevel` |
 | `set_plan_mode` | `enabled` | `planMode` |
 | `resolve_plan_review` | `reviewId`, `approved`, optional `feedback` | `{resolved:true}` |
@@ -56,7 +56,7 @@ RPC does not provide the desktop's structured question replies, MCP login, or Gi
 
 ### Restricted workspace session
 
-`pragent-cli workspace-rpc --cwd <absolute path>` uses the same JSONL v1 but is pinned to the canonical directory at startup, and `workspace_info` additionally returns `agentMode: "readOnly"`. It accepts only protocol probes, workspace queries, plain-text `prompt` (up to 32 KiB), and `abort`. It does not expand `@file` references or project prompt templates, and does not load project prompts. The agent uses the model configured on the runtime endpoint and can read the workspace only through `read`, `ls`, `find`, and `grep`; what it reads may be sent to that model. Shell, editing, MCP, queueing, directory switching, and session export are not allowed. This restriction is not an OS sandbox; the connecting party must trust the CLI it runs and the runtime endpoint. The session lives only in the memory of the process associated with the connection, stops when stdin closes, and prompts are not replayed on reconnect.
+`pragent-cli workspace-rpc --cwd <absolute path>` uses the same JSONL v1 but is pinned to the canonical directory at startup, and `workspace_info` additionally returns `agentMode: "readOnly"`. It accepts only protocol probes, workspace queries, plain-text `prompt` (up to 32 KiB), and `abort`. It does not expand `@file` references or project prompt templates, and does not load project prompts. The agent uses the model configured on the runtime endpoint; `WORKSPACE_READ_TOOLS` is `["read", "ls", "find", "grep", "record_verification"]` (without `bash`/`local_coding`, `verification::configure` keeps `record_verification` inactive, so the effective read-only tools are `read`, `ls`, `find`, and `grep`), and what it reads may be sent to that model. Shell, editing, MCP, queueing, directory switching, and session export are not allowed. This restriction is not an OS sandbox; the connecting party must trust the CLI it runs and the runtime endpoint. The session lives only in the memory of the process associated with the connection, stops when stdin closes, and prompts are not replayed on reconnect.
 
 ## Events
 
@@ -67,17 +67,18 @@ Event `type` values are `camelCase` and are not acknowledgements of RPC commands
 | `runStarted`, `runFinished` | `sessionId`, `runId`; the end event also has `status`, `error` (may be `null`), and optional `errorKind` |
 | `turnStarted` | `turnIndex` |
 | `inlineBashStart`, `inlineBashDelta` | `command`, `excludeFromContext` / `delta` |
-| `messageStart`, `messageEnd` | `entryId`, `role` / `entryId`, `usage`, `stopReason`, `api`, `provider`, `modelId` |
+| `messageStart`, `messageEnd` | `entryId`, `role` / `entryId`, `usage`, `stopReason`, `api`, `provider`, `modelId`, optional `contextTokens` |
 | `textDelta`, `thinkingStart`, `thinkingDelta` | `contentIndex`; delta events include `delta` |
 | `toolCallStart`, `toolCallArgsDelta`, `toolCallReady` | `contentIndex`, `toolCallId`, `toolName` / `contentIndex`, `partialJson` / `toolCallId`, `toolName`, `arguments` |
 | `toolExecStart`, `toolExecOutputDelta`, `toolExecEnd` | `toolCallId`; they provide `toolName` / `stream`, `chunk` / `toolName`, `isError`, `durationMs`, `result` respectively |
 | `queueUpdated` | `steering`, `followUp`, optional `recovered` |
 | `retrying` | `attempt`, `maxAttempts`, `delayMs`, `reason` |
-| `compactionStart`, `compactionEnd` | `reason` / `entryId`, `summary`, `tokensBefore`, `firstKeptEntryId` |
+| `compactionStart`, `compactionProgress`, `compactionEnd` | `reason` / `progress` (`CompactionProgressInfo`) / `entryId`, `summary`, `tokensBefore`, `firstKeptEntryId`, optional `contextStats` |
 | `planModeChanged`, `planReviewRequested`, `planReviewResolved` | `planMode` / `reviewId`, `title`, `plan` / `reviewId`, `approved` |
-| `toolApprovalRequested`, `toolApprovalResolved` | `approvalId`, `toolCallId`, `toolName`, `arguments`, optional `projectMcpUrl` / `approvalId`, `approved` |
+| `toolApprovalRequested`, `toolApprovalResolved` | `approvalId`, `toolCallId`, `toolName`, `arguments`, optional `projectMcpUrl`, `computerAuthorization`, `computerFrame`, `windowLabel`, `observationId` / `approvalId`, `approved` |
 | `userQuestionRequested`, `userQuestionResolved` | `runId`, `requestId`; the request event includes `question`; frontend-specific flows are not guaranteed to appear in the CLI |
-| `goalUpdated`, `timelineUpdated`, `teamUpdated` | `goal` (may be `null`) / `sessionId`, `timeline` / `sessionId`, `team` |
+| `goalUpdated`, `todoListUpdated`, `timelineUpdated`, `teamUpdated` | `goal` (may be `null`) / `todos` / `sessionId`, `timeline` / `sessionId`, `team` |
+| `computerUseStatus` | `runId`, `seq`, `taskId`, `mode`, `phase`, `observing`, `provider`, `modelId`, optional `windowLabel`, `reason` |
 | `subagentUpdated`, `subagentInboxAppended`, `userMessageAppended`, `sessionRenamed` | `rootSessionId`, `running`, `limit`, `subagents` / `sessionId`, `entry` / `entry` / `sessionId`, `name` |
 
 Events may carry message bodies, absolute paths, tool arguments, and tool output; do not upload CI logs directly or treat them as a redacted run report.

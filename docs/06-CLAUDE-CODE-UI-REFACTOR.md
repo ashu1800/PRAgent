@@ -1,7 +1,9 @@
 # 06 · 前端重构：对齐 Claude Desktop「Code 标签页」
 
-> 状态：方案稿（2026-11-27）。范围只含 Code 标签页，不含普通聊天、Projects、Artifacts。
-> 本文取代 `04-FRONTEND-DSH-UI-SPEC.md` 作为视觉规范；04 只保留作历史参考。
+> [!NOTE]
+> **当前实现状态说明（本文为 2026-11-27 重构方案稿）**：重构主体已落地，但部分细节与初稿方案不同——实际 `--ui-titlebar-h` 为 `40px`（非 `36px`）；保留了全部 6 套 `data-palette` 调色板（`aurora` 为 `index.html` 默认，`claude` 定义在 `:root`）；`public/fonts/` 内置 5 个 `.woff2` 可变字体；无独立 `RightWorkbench` / `SessionPanel` / `ContextStatsTab` 右侧卡片栈；侧边栏底部为 `App settings` + `ThemePicker` + 明暗切换；`.claude/launch.json` 与 `src/mocks/installMockIpc.ts` / `VITE_MOCK_IPC` 已落地，测试采用 `node --experimental-strip-types --test` 与 Playwright（无 `vitest` / `@testing-library`）；`Mod+\` 切换最近工具视图，`DEFAULT_HOTKEYS` 中不存在 `Ctrl+W` 与 `Ctrl+Tab`。
+>
+> 以下保留原始参考测量记录，并对「现状差距」与部分步骤备注当前状态。
 
 ## 0. 依据与可信度
 
@@ -166,18 +168,16 @@
 3. 文字、描边、悬停全部用透明度叠加。迁移后要特别检查在不同底色上叠加的效果，尤其是右侧卡片、弹层、代码块。
 4. 侧边栏默认宽度按 288px 做，支持拖拽到 216px。
 
-## 2. 现状差距
+## 2. 当前代码对照（原为重构前差距表）
 
-| 区域 | PRAgent 现状 | 目标 | 改动量 |
-|---|---|---|---|
-| token | `--dsw-*` 两套调色板（DSH / Claude），无圆角/间距/控件高度/动效 token，字体首选 Anthropic | 一套中性灰 token + 几何/动效 token，系统字体栈 | 中 |
-| 标题栏 | `TitleBar.tsx` 503 行，左边距写死 8/112 | 36px，左段与侧边栏同色，按钮组 + 会话标题 caret + 右侧窗格按钮 | 中 |
-| 侧边栏 | `LeftSidebar.tsx` 806 行 | 默认 288px、可拖到 216px，行高 26px，New/Customize/More，按项目分组（caret + `+`），未读徽标，底部用户行 + 搜索 | 中 |
-| 对话区 | `ChatView` 内 `pr-[316px]` 写死 | 列宽 token 化，右面板宽度用变量推导 | 小 |
-| 输入框 | `Composer.tsx` 1219 行，逻辑与视图混写 | 圆角卡片 + 下方状态行；先抽 hook | 大 |
-| 右侧 | `RightWorkbench` 标签式工作台 + `SessionPanel` | 会话详情卡片栈（Environment / Context / Connectors / Outputs / Background tasks）+ 独立窗格（diff / terminal / file / plan / tasks） | 大 |
-| 消息与工具 | `MessageBubble` / `ToolCard` / `ToolCallGroup` | 〔待测〕 | 待定 |
-| 测试 | 只测纯函数 | 加组件行为测试 + 截图比对 | 中 |
+| 区域 | 当前实现 | 说明 |
+|---|---|---|
+| token | `--ui-*` + 6 套 `data-palette`（`aurora` 默认，`claude` 定义于 `:root`），旧 `--dsw-*` 保留为别名 | 未移除调色板开关；`public/fonts/` 随包内置 5 个 `.woff2` 可变字体 |
+| 标题栏 | `TitleBar.tsx`（约 633 行），`--ui-titlebar-h: 40px` | 实际高 40px（高于初稿 36px） |
+| 侧边栏 | `LeftSidebar.tsx`（约 2053 行），默认 288px、可拖 216–420px | 含 `sidebar.newSession`、`Workspaces` 头（`Import` + 本地/SSH/WSL 添加）、隐藏 `/resume` 搜索，底部为 `App settings` + `ThemePicker` + 明暗切换 |
+| 输入框 | `Composer.tsx`（约 1023 行），已抽出 `useComposerCommands` 等 hook | 底栏左侧 `+` 旁为统一 `ModelEffortSelector`（模型 + 推理强度） |
+| 工作区视图 | `MainViewHost` 切换 `chat`/`files`/`changes`/`terminal`/`plan`/`plugins`/插件页签 | 无 `RightWorkbench`、`SessionPanel` 组件或 `ContextStatsTab` 右侧卡片栈 |
+| 测试与 Mock | `.claude/launch.json`、`src/mocks/installMockIpc.ts` / `VITE_MOCK_IPC` 已存在 | 单测使用 `node --experimental-strip-types --test`，E2E 使用 Playwright（无 `vitest` / `@testing-library`） |
 
 ## 3. 分阶段步骤
 
@@ -241,9 +241,9 @@
 
 说明：「95% 相似」在这里定义为上表分区 SSIM ≥ 0.95 且色值、几何全部达标；字体替换造成的差异不计入。
 
-### 5.2 交互清单（逐条勾选）
+### 5.2 交互清单（原方案目标，部分已调整）
 
-Ctrl+B 折叠侧边栏、Alt+←/→、Ctrl+N 新建、Ctrl+W 关闭、Ctrl+Tab 切换会话、Esc 停止、Ctrl+Shift+I / E 打开模型和推理强度菜单且菜单内 1–9 可选、Ctrl+Shift+D diff 窗格、Ctrl+\` 终端、Ctrl+\\ 关闭焦点窗格、Ctrl+O 切换视图、Ctrl+/ 快捷键总表、输入框 `/` 与 `@` 弹层、附件缩略图、运行中消息排队。
+Ctrl+B 折叠侧边栏、Alt+←/→、Ctrl+N 新建、Esc 停止、Ctrl+Shift+I / E 打开模型和推理强度菜单且菜单内 1–9 可选、Ctrl+Shift+D diff 窗格、Ctrl+` 终端、`Mod+\` 切换最近工具视图（原方案 `Ctrl+W`、`Ctrl+Tab` 及「关闭焦点窗格」未进入 `DEFAULT_HOTKEYS`）、Ctrl+O 切换视图、Ctrl+/ 快捷键总表、输入框 `/` 与 `@` 弹层、附件缩略图、运行中消息排队。
 
 ### 5.3 回归清单（必须有自动化测试）
 

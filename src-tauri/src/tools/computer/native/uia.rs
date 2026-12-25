@@ -27,12 +27,12 @@ use windows::Win32::UI::WindowsAndMessaging::WindowFromPoint;
 use super::{window, Target};
 use crate::tools::computer::targets::{Query, MAX_NAME_CHARS};
 
-const MAX_CONTROLS: usize = 220;
-const MAX_VISITED: usize = 3000;
+const MAX_CONTROLS: usize = 280;
+const MAX_VISITED: usize = 6000;
 // 两种预算约束 Rust 侧的遍历，不改变 UIA 提供方的单次子树缓存请求。
 const MAX_LOCATOR_NODES: usize = 4096;
 const MAX_LOCATOR_VISITED: usize = 16_000;
-const MAX_DEPTH: usize = 32;
+const MAX_DEPTH: usize = 64;
 
 pub(super) enum PressOutcome {
     Pressed(&'static str),
