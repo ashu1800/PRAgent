@@ -11,6 +11,7 @@ mod browser;
 mod macos;
 #[cfg(windows)]
 mod native;
+mod targets;
 #[cfg(target_os = "macos")]
 use macos as native;
 
@@ -59,12 +60,133 @@ pub(crate) use native::continuous::FixtureWindow;
 #[cfg(windows)]
 pub use native::continuous::WindowObserver;
 
-/// All desktop tools share one queue so actions and screenshots from different runs cannot interleave.
+/// 输入和截图共享队列；不改变目标、焦点或画面的 REPL 查询可以与其他会话并行。
 static DESKTOP_ACTION_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[cfg(all(test, windows))]
 pub(crate) fn desktop_action_lock_is_free_for_test() -> bool {
     DESKTOP_ACTION_LOCK.try_lock().is_ok()
+}
+
+/// 每次脚本执行独立持有，不跨轮保存。进入操作或用户接管后直到本次脚本退出均独占输入，
+/// 但其他会话的纯 JS、应用发现和只读控件查询不必在登录/审批期间排队。
+#[derive(Default)]
+struct ReplActionLease(Option<tokio::sync::MutexGuard<'static, ()>>);
+
+impl ReplActionLease {
+    fn enter(
+        &mut self,
+        method: &str,
+        runtime: Option<&tokio::runtime::Handle>,
+        cancel: &CancellationToken,
+    ) -> Result<(), String> {
+        if self.0.is_some()
+            || matches!(
+                method,
+                "check_permissions"
+                    | "list_apps"
+                    | "list_windows"
+                    | "get_app"
+                    | "window_info"
+                    | "get_state"
+                    | "inspect"
+                    | "query"
+                    | "browser_tabs"
+                    | "clipboard_read"
+                    | "sleep"
+            )
+        {
+            return Ok(());
+        }
+        // 只在 QuickJS 专用线程等待；等待期间取消不能在锁变为可用时再执行。
+        let rt = runtime.ok_or("Desktop runtime unavailable")?;
+        self.0 = Some(rt.block_on(async {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => Err("cancelled"),
+                guard = DESKTOP_ACTION_LOCK.lock() => Ok(guard),
+            }
+        })?);
+        if cancel.is_cancelled() {
+            return Err("cancelled".into());
+        }
+        Ok(())
+    }
+
+    fn release(&mut self) {
+        self.0.take();
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn repl_wait_for_user_releases_input_until_resume() {
+    let rt = tokio::runtime::Handle::current();
+    let cancel = CancellationToken::new();
+    let (released_tx, released_rx) = tokio::sync::oneshot::channel();
+    let (resume_tx, resume_rx) = tokio::sync::oneshot::channel();
+    let worker = tokio::task::spawn_blocking(move || {
+        let mut lease = ReplActionLease::default();
+        lease.enter("click", Some(&rt), &cancel).unwrap();
+        lease.release();
+        released_tx.send(()).unwrap();
+        resume_rx.blocking_recv().unwrap();
+        lease
+            .enter("wait_for_user_resume", Some(&rt), &cancel)
+            .unwrap();
+        assert!(lease.0.is_some());
+        lease.release();
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), released_rx)
+        .await
+        .unwrap()
+        .unwrap();
+    // A different task can acquire the serialized input while this script is handed to the user.
+    let other_task = DESKTOP_ACTION_LOCK.lock().await;
+    resume_tx.send(()).unwrap();
+    tokio::task::yield_now().await;
+    assert!(
+        !worker.is_finished(),
+        "the resumed script must wait for the other task"
+    );
+    drop(other_task);
+    tokio::time::timeout(std::time::Duration::from_secs(5), worker)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn repl_discovery_proceeds_while_another_session_owns_input() {
+    let busy = DESKTOP_ACTION_LOCK.lock().await;
+    let rt = tokio::runtime::Handle::current();
+    let cancel = CancellationToken::new();
+    let worker_cancel = cancel.clone();
+    let (ready, received) = tokio::sync::oneshot::channel();
+    let worker = tokio::task::spawn_blocking(move || {
+        let mut lease = ReplActionLease::default();
+        for method in [
+            "list_windows",
+            "list_apps",
+            "inspect",
+            "query",
+            "check_permissions",
+        ] {
+            lease.enter(method, Some(&rt), &worker_cancel).unwrap();
+        }
+        assert!(lease.0.is_none());
+        ready.send(()).unwrap();
+        lease.enter("click", Some(&rt), &worker_cancel)
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), received)
+        .await
+        .unwrap()
+        .unwrap();
+    cancel.cancel();
+    let result = worker.await.unwrap();
+    assert_eq!(result.unwrap_err(), "cancelled");
+    drop(busy);
 }
 
 pub struct ComputerTool {
@@ -89,6 +211,56 @@ pub(crate) fn tools_for(
             }) as Box<dyn AgentTool>
         })
         .collect()
+}
+
+/// 仅后台是用户设置的上限，不允许脚本用 mode 覆盖，整屏输入没有后台目标。
+fn check_repl_input_mode(
+    configured: crate::config::settings::ComputerUseInputMode,
+    method: &str,
+    requested: Option<&str>,
+) -> Result<(), String> {
+    use crate::config::settings::ComputerUseInputMode;
+    let background_only = configured == ComputerUseInputMode::Background;
+    let requested = requested.unwrap_or_default().trim().to_ascii_lowercase();
+    let background = background_only || matches!(requested.as_str(), "background" | "bg");
+    if (background_only && matches!(requested.as_str(), "foreground" | "fg"))
+        || (background
+            && (matches!(
+                method,
+                "screen_click"
+                    | "screen_move_mouse"
+                    | "screen_drag"
+                    | "screen_scroll"
+                    | "screen_type"
+                    | "screen_hotkey"
+            ) || method == "move_mouse"))
+    {
+        return Err("Foreground input is disabled in background mode. Use a window-targeted background action instead.".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn background_repl_input_stays_window_scoped() {
+    use crate::config::settings::ComputerUseInputMode::{Auto, Background};
+    for method in [
+        "move_mouse",
+        "screen_click",
+        "screen_drag",
+        "screen_move_mouse",
+        "screen_scroll",
+        "screen_type",
+        "screen_hotkey",
+    ] {
+        assert!(check_repl_input_mode(Background, method, None).is_err());
+        assert!(check_repl_input_mode(Auto, method, Some("bg")).is_err());
+        assert!(check_repl_input_mode(Auto, method, None).is_ok());
+    }
+    assert!(check_repl_input_mode(Background, "click", Some(" FG ")).is_err());
+    assert!(check_repl_input_mode(Background, "click", None).is_ok());
+    assert!(check_repl_input_mode(Background, "screen_screenshot", None).is_ok());
+    assert!(check_repl_input_mode(Background, "wait_for_user", None).is_ok());
 }
 
 /// 将顶层行首的 `const ` / `let ` 改写为 `var `（仅在括号深度 0 且不在字符串/注释内），
@@ -276,7 +448,7 @@ fn definition_for(name: &'static str) -> ToolDefinition {
         || json!({ "type": "string", "description": "Opaque token from `computer_windows`." });
     let (description, parameters) = match name {
         "cua_repl" => (
-            "Persistent JavaScript REPL for Windows & macOS Computer Use (Codex-style `cua` global API). State persists across calls within the session. Supports top-level `await` and `console.log`. Key API: `await cua.checkPermissions()`, `await cua.openPermissionSettings('accessibility'|'screen')`, `await cua.listApps(query?)`, `await cua.launchApp(target, { args?, waitMs?, activate? })`, `await cua.openUrl(url)`, `await cua.listWindows({ includeMinimized?, query? })`, `await cua.getApp(tokenOrNameOrPid)`, `await cua.getState()`, `await cua.getScreenScreenshot()`, `await cua.listBrowserTabs(port?)`, `await cua.openBrowserTab(url, port?)`, `await cua.activateBrowserTab(id, port?)`, `await cua.closeBrowserTab(id, port?)`, `await cua.screenClick(x, y, { button?, count?, coordSpace? })`, `await cua.screenDoubleClick(x, y, opts?)`, `await cua.screenRightClick(x, y, opts?)`, `await cua.screenMoveMouse(x, y, opts?)`, `await cua.screenDrag([x1, y1], [x2, y2], opts?)`, `await cua.screenScroll(x, y, deltaY, deltaX?, opts?)`, `await cua.screenType(text, { method? })`, `await cua.screenKey(key)`, `await cua.screenHotkey(keys)`, `await cua.readClipboard()`, `await cua.writeClipboard(text)`, `await cua.sleep(ms)`, `await cua.waitForUser(message)` (pause for QR/password/CAPTCHA/UAC/permission prompts). Screen coordinates auto-scale from the latest `getScreenScreenshot()` (works accurately on 2K/4K/dual monitors). App handle methods: `app.activate()`, `app.restore()`, `app.minimize()`, `app.maximize()`, `app.close()`, `app.refresh()`, `app.getAXState()`, `app.getScreenshot()`, `app.getState({ includeText?, includeScreenshot? })`, `app.getAXStateAndScreenshot()`, `app.query({ role?, name?, id?, text?, limit? })`, `app.click(target, { button?, count?, mode? })`, `app.doubleClick(target)`, `app.rightClick(target)`, `app.hover(target)`, `app.moveMouse(x, y)`, `app.drag(from, to, opts?)`, `app.scroll(target, deltaY, opts?)`, `app.typeText(text, target?, opts?)`, `app.setValue(target, value)`, `app.pressKey(key, opts?)`, `app.hotkey(keys, opts?)`, `app.waitFor(selector, { timeoutMs?, intervalMs? })`, `app.waitForWindowClose(timeoutMs?)`. Targets can be `[x, y]`, `{ x, y }`, a control object from `app.query(...)`, a selector `{ role?, name?, id?, text? }`, or numeric control index. Screenshots returned by `getScreenshot()`/`getScreenScreenshot()`/`getState()` are automatically attached as images.",
+            "Persistent JavaScript REPL for Windows & macOS Computer Use (Codex-style `cua` global API). State persists across calls within the session. Supports top-level `await` and `console.log`. Key API: `await cua.checkPermissions()`, `await cua.openPermissionSettings('accessibility'|'screen')`, `await cua.listApps(query?)`, `await cua.launchApp(target, { args?, waitMs?, activate? })`, `await cua.openUrl(url)`, `await cua.listWindows({ includeMinimized?, query? })`, `await cua.getApp(tokenOrNameOrPid)` (or `{pid?,title?,process?}`; on AMBIGUOUS_WINDOW choose the exact window token), `await cua.getState()`, `await cua.getScreenScreenshot()`, `await cua.listBrowserTabs(port?)`, `await cua.openBrowserTab(url, port?)`, `await cua.activateBrowserTab(id, port?)`, `await cua.closeBrowserTab(id, port?)`, `await cua.screenClick(x, y, { button?, count?, coordSpace? })`, `await cua.screenDoubleClick(x, y, opts?)`, `await cua.screenRightClick(x, y, opts?)`, `await cua.screenMoveMouse(x, y, opts?)`, `await cua.screenDrag([x1, y1], [x2, y2], opts?)`, `await cua.screenScroll(x, y, deltaY, deltaX?, opts?)`, `await cua.screenType(text, { method? })`, `await cua.screenKey(key)`, `await cua.screenHotkey(keys)`, `await cua.readClipboard()`, `await cua.writeClipboard(text)`, `await cua.sleep(ms)`, `await cua.waitForUser(message)` (pause for QR/password/CAPTCHA/UAC/permission prompts). Screen coordinates auto-scale from the latest `getScreenScreenshot()` (works accurately on 2K/4K/dual monitors). App handle methods: `app.activate()`, `app.restore()`, `app.minimize()`, `app.maximize()`, `app.close()`, `app.refresh()`, `app.getAXState()`, `app.getScreenshot()`, `app.getState({ includeText?, includeScreenshot? })`, `app.getAXStateAndScreenshot()`, `app.query({ role?, name?, id?, text?, limit? })`, `app.click(target, { button?, count?, mode? })`, `app.doubleClick(target)`, `app.rightClick(target)`, `app.hover(target)`, `app.moveMouse(x, y)`, `app.drag(from, to, opts?)`, `app.scroll(target, deltaY, opts?)`, `app.typeText(text, target?, opts?)`, `app.setValue(target, value)`, `app.pressKey(key, opts?)`, `app.hotkey(keys, opts?)`, `app.waitFor(selector, { timeoutMs?, intervalMs?, stableMs? })`, `app.waitForAll([selector,...], opts?)` (1-16 unique matches in one scan, in order; wait for enabled:true or valueEquals:'literal' on a readable field, not text). After reflow use `await app.waitForAll([{control:field,valueEquals:wanted},{control:button,enabled:true}],{stableMs:250})` only for original wait results with canRelocate:true (same window, unique ID). Use the new objects; this only reads, never repeats input. Otherwise wait again by explicit selectors. `app.waitForWindowClose(timeoutMs?)`. Targets can be `[x, y]`, `{ x, y }`, a control object from `app.query(...)`, a selector `{ role?, name?, id?, text? }`, or numeric index from the last getAXState/getState. Selectors and waitFor require one match; exact:true matches whole strings. On AMBIGUOUS_TARGET inspect app.query() and choose explicitly; on STALE_TARGET read again. Use returned control objects directly, not copied coordinates. On Windows or macOS, query beyond a truncated overview with app.query(); a query index alone is not a target. snapshotTruncated:true marks partial candidates. INCOMPLETE_SNAPSHOT proves neither absence nor uniqueness; do not guess. On Windows prefer app.setValue(target, value) for fields, app.setChecked(target, true/false) for a desired checkbox state, and app.click(target) for buttons. Use app.selectOption(target, 'Exact label') for single-choice lists or supported comboboxes (role:'list' or 'combobox'); case and spaces matter. For an offscreen control in the Windows accessibility tree, use app.scrollIntoView(target) instead of guessing wheel steps. verified:true means at least partly in view, not clickable; refresh controls after scrolling. For Windows tree nodes use app.setExpanded({role:'treeitem',name:'Folder',exact:true}, true/false), then wait for the desired child after expanding; query results retain role:'row' with treeItem:true. setChecked, setExpanded, selectOption and scrollIntoView require auto/background controls, not coordinates. submitted:false with verified:true means already satisfied. Never use text entry as proof of selection. For a new exact status label use app.clickAndWait(target, 'Saved', {timeoutMs?,intervalMs?}) on Windows auto/background; statusObserved:true confirms the label, not task success. STATUS_ALREADY_PRESENT sends no click. Supported UIA patterns work without screenshots. Only verified:true confirms control state, not task success. After OUTCOME_UNKNOWN or READBACK_MISMATCH inspect the result, never blindly repeat. Screenshots returned by `getScreenshot()`/`getScreenScreenshot()`/`getState()` are automatically attached as images.",
             json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -447,12 +619,6 @@ impl AgentTool for ComputerTool {
                 .and_then(Value::as_u64)
                 .unwrap_or(60_000)
                 .clamp(1_000, 180_000);
-            let serial = tokio::select! {
-                biased;
-                _ = cancel.cancelled() => return Err(AppError::Aborted),
-                guard = DESKTOP_ACTION_LOCK.lock() => guard,
-            };
-            let _serial = serial;
             let mut ctx = ctx.clone();
             ctx.computer_allow_screenshots &= args["allowScreenshots"].as_bool() == Some(true);
             if ctx.computer_allow_screenshots {

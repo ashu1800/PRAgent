@@ -2757,6 +2757,19 @@ describe("桌面操作审批与结果", () => {
       },
     };
     assert.equal(computerAuthorizationIssue(base), null);
+    const repl = {
+      ...base, toolName: "cua_repl", windowLabel: undefined,
+      arguments: { code: "await cua.getScreenScreenshot()", allowScreenshots: true },
+      computerAuthorization: { ...base.computerAuthorization, scope: "replScreenshot" as const },
+    };
+    assert.equal(computerAuthorizationIssue(repl), null);
+    assert.equal(computerApprovalIssue(repl), null);
+    assert.equal(computerApprovalIssue({ ...repl, computerAuthorization: undefined }), "approval.computer.auth.invalid");
+    assert.equal(computerAuthorizationIssue({ ...repl, computerAuthorization: undefined }), "approval.computer.auth.invalid");
+    assert.equal(computerAuthorizationIssue({ ...repl, computerAuthorization: base.computerAuthorization }), "approval.computer.auth.invalid");
+    assert.equal(computerAuthorizationIssue({ ...repl, arguments: { code: "console.log(0)" } }), "approval.computer.auth.invalid");
+    assert.equal(computerAuthorizationIssue({ ...repl, toolName: "computer_observe" }), "approval.computer.auth.invalid");
+    assert.equal(computerAuthorizationIssue({ ...repl, computerAuthorization: { ...repl.computerAuthorization, endpoint: "" } }), "approval.computer.auth.noEndpoint");
     assert.equal(computerAuthorizationIssue({ ...base, computerAuthorization: { ...base.computerAuthorization, scope: "screenshot" } }), null);
     assert.equal(computerAuthorizationIssue({ ...base, toolName: "computer_click" }), "approval.computer.auth.invalid");
     assert.equal(computerAuthorizationIssue({ ...base, computerAuthorization: undefined }), "approval.computer.auth.invalid");
@@ -2810,14 +2823,17 @@ describe("桌面操作审批与结果", () => {
     assert.ok(settingsSource.includes("computerUseRecipientConfirmTitle"));
     assert.ok(settingsSource.includes("hasOtherPreferences"));
     const cardSource = fs.readFileSync(path.join(ROOT, "src/components/chat/ToolApprovalCard.tsx"), "utf8");
-    assert.ok(cardSource.includes('approval.toolName === "computer_observe" ? approval.computerAuthorization : undefined'));
+    assert.ok(cardSource.includes("computerAuthorizationIssue(approval)"));
+    assert.ok(cardSource.includes("approval.computer.auth.replNotice"));
+    assert.ok(cardSource.includes("approval.computer.auth.replScope"));
     assert.ok(cardSource.includes("allowForSession && !authorization"));
     assert.ok(cardSource.includes("sanitizeComputerUseEndpoint(authorization.endpoint)"));
     const i18nSource = fs.readFileSync(path.join(ROOT, "src/lib/i18n.ts"), "utf8");
     for (const key of [
       "settings.computerUseScreenshots", "settings.computerUseObservation", "settings.computerUseRecipient",
       "settings.computerUseRecipientConfirmTitle", "approval.computer.auth.continuousTitle",
-      "approval.computer.auth.screenshotTitle",
+      "approval.computer.auth.screenshotTitle", "approval.computer.auth.replTitle",
+      "approval.computer.auth.replTarget", "approval.computer.auth.replNotice", "approval.computer.auth.replScope",
     ]) {
       assert.ok(i18nSource.includes(`"${key}":`), key);
     }
@@ -5097,7 +5113,7 @@ describe("modelPricing", () => {
     assert.equal(m.turns, 1);
     assert.equal(m.steps, 1);
     assert.equal(m.assistantCalls, 1);
-    assert.equal(m.streamTokPerSec, 100); // 200 output / 2.0s generation
+    assert.equal(m.streamTokPerSec, 80); // 200 个输出词元 / 2.5 秒总耗时
     assert.equal(m.latestTtftMs, 500);
     assert.equal(m.latestStreamMs, 2000);
     assert.equal(m.cachePct, 90);
@@ -5148,7 +5164,7 @@ describe("modelPricing", () => {
     assert.equal(m.latestCacheWrite, 0);
   });
 
-  it("excludes first-token wait from output speed", () => {
+  it("matches sub2api output TPS with and without first-token timing", () => {
     const request = {
       kind: "message" as const,
       id: "a1",
@@ -5160,28 +5176,29 @@ describe("modelPricing", () => {
         provider: "mock",
         model: "mock",
         usage: {
-          input: 88701, output: 3099, cacheRead: 0, cacheWrite: 0, totalTokens: 91800,
-          durationMs: 31000, ttftMs: 30000,
+          input: 88701, output: 1000, cacheRead: 0, cacheWrite: 0, totalTokens: 89701,
+          durationMs: 20000, ttftMs: 10000,
         },
         stopReason: "toolUse" as const,
         timestamp: 31000,
       },
     };
     const m = summarizeComposerMetrics([request], undefined);
-    assert.equal(m.latestStreamMs, 1000);
-    assert.equal(m.streamTokPerSec, 3099);
-    assert.equal(m.totalTokens, 91800);
+    assert.equal(m.latestStreamMs, 10000);
+    assert.equal(m.streamTokPerSec, 50);
+    assert.equal(m.totalTokens, 89701);
 
     const untimed = {
       ...request,
       message: { ...request.message, usage: { ...request.message.usage, ttftMs: undefined } },
     };
     const withoutFirstToken = summarizeComposerMetrics([untimed], undefined);
-    assert.equal(withoutFirstToken.streamTokPerSec, undefined);
-    assert.equal(withoutFirstToken.latestTurnDurationMs, 31000);
+    assert.equal(withoutFirstToken.streamTokPerSec, 50);
+    assert.equal(withoutFirstToken.latestStreamMs, undefined);
+    assert.equal(withoutFirstToken.latestTurnDurationMs, 20000);
   });
 
-  it("weights all assistant calls in the session by their decode durations", () => {
+  it("weights session output TPS by full request durations and skips invalid samples", () => {
     const entries = Array.from({ length: 25 }, (_, i) => ({
       kind: "message" as const,
       id: `a${i}`,
@@ -5207,17 +5224,27 @@ describe("modelPricing", () => {
     }));
     const m = summarizeComposerMetrics(entries, undefined);
     assert.equal(m.assistantCalls, 25);
-    assert.equal(m.streamTokPerSec, 325 / 24.5);
+    assert.equal(m.streamTokPerSec, 325 / 26);
 
     const sample = entries[0];
-    const unreported = { ...sample.message.usage, totalTokens: 0, input: 0, output: 0 };
-    const zeroOutput = { ...sample.message.usage, totalTokens: 10, output: 0 };
-    const extra = [unreported, zeroOutput].map((usage, i) => ({
+    const extra = [
+      { totalTokens: 0, input: 0, output: 0 },
+      { totalTokens: 10, output: 0 },
+      { output: -1 },
+      { output: NaN },
+      { output: Infinity },
+      { durationMs: undefined },
+      { durationMs: 0 },
+      { durationMs: -1 },
+      { durationMs: NaN },
+      { durationMs: Infinity },
+    ].map((overrides, i) => ({
       ...sample,
       id: `extra${i}`,
-      message: { ...sample.message, usage },
+      message: { ...sample.message, usage: { ...sample.message.usage, ...overrides } },
     }));
-    assert.equal(summarizeComposerMetrics([...entries, ...extra], undefined).streamTokPerSec, 325 / 25.5);
+    assert.equal(summarizeComposerMetrics(extra, undefined).streamTokPerSec, undefined);
+    assert.equal(summarizeComposerMetrics([...entries, ...extra], undefined).streamTokPerSec, 325 / 26);
   });
 
   it("counts one step per model request rather than per tool result", () => {
@@ -6130,6 +6157,18 @@ describe("web search presentation", () => {
 describe("tool summary coverage", () => {
   const t = (key: string) => key;
 
+
+  it("distinguishes goal inspection from goal creation and update", () => {
+    const translate = (key: string) => key;
+    assert.equal(
+      describeRunningCall({ toolName: "get_goal", argumentsObj: { action: "inspect" }, status: "done" }, translate),
+      "tool.verb.getGoal"
+    );
+    assert.equal(
+      describeRunningCall({ toolName: "create_goal", argumentsObj: { objective: "Ship it" }, status: "done" }, translate),
+      "tool.running.goal · Ship it"
+    );
+  });
   it("maps every built-in tool verb and falls back for unknown tools", () => {
     const expected = new Map<string, string>([
       ["bash", "tool.verb.bash"],
@@ -6144,8 +6183,8 @@ describe("tool summary coverage", () => {
       ["record_verification", "tool.verb.recordVerification"],
       ["exit_plan_mode", "tool.verb.plan"],
       ["ask_user", "question.title"],
-      ["get_goal", "tool.verb.goal"],
-      ["create_goal", "tool.verb.goal"],
+      ["get_goal", "tool.verb.getGoal"],
+      ["create_goal", "tool.verb.createGoal"],
       ["update_goal", "tool.verb.goal"],
       ["timeline_tree", "tl.tool.verb.tree"],
       ["timeline_task_create", "tl.tool.verb.taskCreate"],
@@ -6217,7 +6256,7 @@ describe("tool summary coverage", () => {
       ],
       [{ toolName: "ls", argumentsObj: {} }, "tool.running.ls"],
       [{ toolName: "record_verification", argumentsObj: {} }, "tool.running.recordVerification"],
-      [{ toolName: "get_goal", argumentsObj: {} }, "tool.running.goal"],
+      [{ toolName: "get_goal", argumentsObj: {} }, "tool.verb.getGoal"],
       [{ toolName: "timeline_tree", argumentsObj: {} }, "tl.tool.running.tree"],
       [{ toolName: "timeline_task_create", argumentsObj: {} }, "tl.tool.running.taskCreate"],
       [{ toolName: "timeline_task_update", argumentsObj: {} }, "tl.tool.running.taskUpdate"],

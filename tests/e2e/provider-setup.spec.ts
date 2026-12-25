@@ -35,6 +35,31 @@ test("lists enabled providers first and reorders them after switching their stat
   await expect.poll(orderedProviders).toEqual(["启用 Alpha", "启用 Mock", "启用 Zeta"]);
 });
 
+test("switches provider layouts and collapses enabled groups", async ({ page }) => {
+  await page.setViewportSize({ width: 1200, height: 900 });
+  await page.goto("/?scenario=session&theme=light&multiProviders");
+  await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
+  const settings = page.getByRole("dialog", { name: "设置", exact: true });
+  await settings.getByRole("button", { name: "模型管理", exact: true }).click();
+
+  const addProvider = settings.getByRole("button", { name: "添加自定义提供商", exact: true });
+  await expect(addProvider).toHaveText("");
+  await expect(addProvider).toBeVisible();
+  await expect(settings.locator("[data-provider-layout]")).toHaveAttribute("data-provider-layout", "list");
+
+  await settings.getByRole("button", { name: "卡片布局", exact: true }).click();
+  await expect(settings.locator("[data-provider-layout]")).toHaveAttribute("data-provider-layout", "cards");
+  await expect(settings.locator("[data-provider-layout] #provider-group-enabled")).toBeVisible();
+
+  const disabledGroup = settings.locator('[data-provider-group="disabled"]');
+  const disabledToggle = disabledGroup.getByRole("button").first();
+  await expect(disabledToggle).toHaveAttribute("aria-expanded", "true");
+  await disabledToggle.click();
+  await expect(disabledToggle).toHaveAttribute("aria-expanded", "false");
+  await expect(disabledGroup.locator('[id="provider-group-disabled"]')).toBeHidden();
+});
+
+
 test("manual provider setup supports model catalog import and creation", async ({ page }) => {
   await page.goto("/?scenario=session");
   await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
@@ -75,7 +100,7 @@ test("manual provider setup supports model catalog import and creation", async (
   expect(await calls()).toContain("config_save_models");
   await settings.getByRole("button", { name: "关闭", exact: true }).click();
   await page.getByRole("button", { name: /Mock Sonnet/ }).click();
-  const ollamaModel = page.getByRole("menu").getByRole("menuitemradio", { name: /Mock Sonnet Ollama ·/ });
+  const ollamaModel = page.getByRole("menu").getByRole("menuitemradio", { name: /Mock Sonnet Ollama/ });
   await expect(ollamaModel).toHaveAttribute("title", /^Ollama \/ mock-sonnet ·/);
   await expect(ollamaModel).not.toContainText(/custom-\d+/);
   await page.keyboard.press("Escape");

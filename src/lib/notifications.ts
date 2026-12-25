@@ -17,8 +17,7 @@ export type SessionNotificationKind =
   | "error"
   | "question"
   | "approval"
-  | "plan"
-  | "job";
+  | "plan";
 
 export interface SessionNotificationRequest {
   kind: SessionNotificationKind;
@@ -132,12 +131,6 @@ export async function notifySessionAttention(
     case "plan":
       title = translate(locale, "notify.planTitle", { session });
       body = detail || translate(locale, "notify.planBody");
-      break;
-    case "job":
-      title = translate(locale, "notify.jobTitle", { session });
-      body = detail
-        ? translate(locale, "notify.jobBody", { command: detail })
-        : translate(locale, "notify.jobBody", { command: "" });
       break;
   }
 

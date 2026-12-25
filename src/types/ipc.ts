@@ -58,6 +58,8 @@ export type ComputerUseInputMode = "auto" | "foreground" | "background";
 export type ComputerUseApprovalPolicy = "askOnce" | "alwaysAsk" | "allowAll";
 
 export interface ComputerUseSettings {
+  /** Computer Use 总开关；缺省为开启，关闭后不会暴露或执行桌面工具。 */
+  enabled?: boolean;
   /** 全局桌面引擎偏好；不是持续采集或发送图像的授权。 */
   mode?: "auto" | "standard";
   /** 可选的桌面任务模型；省略时跟随当前对话模型。 */
@@ -77,7 +79,7 @@ export interface ComputerUseSettings {
   emergencyHotkey?: string;
 }
 
-export type ComputerUseAuthorizationScope = "continuous" | "screenshot";
+export type ComputerUseAuthorizationScope = "continuous" | "screenshot" | "replScreenshot";
 
 /** 宿主附加在审批事件上的单次采集/截图授权说明；不由模型参数或工具名推断。 */
 export interface ComputerUseAuthorization {
@@ -632,6 +634,7 @@ export type DesktopProfile = "readOnly" | "pixels" | "relative1000";
 export interface ModelDefinition {
   desktopProfile?: DesktopProfile;
   id: string;
+  apiKeyId?: string;
   name?: string;
   api?: ApiProtocol;
   reasoning: boolean;
@@ -645,6 +648,12 @@ export interface ModelDefinition {
   compat?: OpenAiCompat;
 }
 
+export interface ApiKeyConfig {
+  id: string;
+  name?: string;
+  hasApiKey?: boolean;
+}
+
 export interface ProviderConfig {
   name?: string;
   disabled?: boolean;
@@ -652,6 +661,7 @@ export interface ProviderConfig {
   api?: ApiProtocol;
   /** Never populated by `config_get_state` (redacted); set when the caller wants to store a new key. */
   apiKey?: string;
+  apiKeys?: ApiKeyConfig[];
   /** Read-only IPC hint from the backend: a key is stored in models.json but not sent to the webview. */
   hasApiKey?: boolean;
   retryPolicy?: string;

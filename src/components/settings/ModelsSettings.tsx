@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Fingerprint, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, Fingerprint, LayoutGrid, List, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
@@ -17,6 +17,28 @@ import { DEFAULT_PROVIDER_PROTOCOL, PROTOCOL_OPTIONS, generateProviderId, getPro
 import type { AuthStatusEntry, ProviderConfig } from "@/types/ipc";
 
 type ProviderDialogState = { kind: "add" } | { kind: "edit"; id: string; initialApiKey?: string } | null;
+type ProviderLayout = "cards" | "list";
+type ProviderGroupKey = "enabled" | "disabled";
+
+const PROVIDER_LAYOUT_STORAGE_KEY = "pragent-models-provider-layout-v1";
+const PROVIDER_GROUPS_STORAGE_KEY = "pragent-models-provider-groups-v1";
+
+function readProviderLayout(): ProviderLayout {
+  try {
+    return localStorage.getItem(PROVIDER_LAYOUT_STORAGE_KEY) === "cards" ? "cards" : "list";
+  } catch {
+    return "list";
+  }
+}
+
+function readCollapsedProviderGroups(): Record<ProviderGroupKey, boolean> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PROVIDER_GROUPS_STORAGE_KEY) ?? "null") as Partial<Record<ProviderGroupKey, unknown>> | null;
+    return { enabled: raw?.enabled === true, disabled: raw?.disabled === true };
+  } catch {
+    return { enabled: false, disabled: false };
+  }
+}
 
 const PROVIDER_ICON_BUTTON = "inline-flex h-7 w-7 items-center justify-center rounded-lg transition-colors focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer";
 
@@ -42,12 +64,39 @@ export function ModelsSettings() {
 
   const [dialog, setDialog] = useState<ProviderDialogState>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [providerLayout, setProviderLayout] = useState<ProviderLayout>(readProviderLayout);
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<ProviderGroupKey, boolean>>(readCollapsedProviderGroups);
   const listRef = useRef<HTMLDivElement>(null);
   const pendingFlipRef = useRef<{ tops: Map<string, number>; toggledId: string } | null>(null);
   const reduced = useReducedEffects();
   const runningFlipAnimationsRef = useRef<Map<string, Animation>>(new Map());
   const editing = dialog?.kind === "edit" ? providers.find((provider) => provider.id === dialog.id) : undefined;
   const closeDialog = () => setDialog(null);
+
+
+  const enabledProviders = providers.filter((provider) => !provider.config.disabled);
+  const disabledProviders = providers.filter((provider) => Boolean(provider.config.disabled));
+
+  const changeProviderLayout = (next: ProviderLayout) => {
+    setProviderLayout(next);
+    try {
+      localStorage.setItem(PROVIDER_LAYOUT_STORAGE_KEY, next);
+    } catch {
+      // 忽略受限环境中的本地存储失败。
+    }
+  };
+
+  const toggleProviderGroup = (group: ProviderGroupKey) => {
+    setCollapsedGroups((current) => {
+      const next = { ...current, [group]: !current[group] };
+      try {
+        localStorage.setItem(PROVIDER_GROUPS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // 忽略受限环境中的本地存储失败。
+      }
+      return next;
+    });
+  };
 
   const captureProviderTops = () => {
     const tops = new Map<string, number>();
@@ -150,6 +199,41 @@ export function ModelsSettings() {
     <div className="w-full space-y-6">
       <SettingsPageHeader
         title={t("models.pageTitle")}
+        actions={(
+          <div className="flex items-center gap-2">
+            <div role="group" aria-label={t("models.layoutLabel")} className="inline-flex items-center rounded-lg border border-bd-subtle bg-surface/60 p-0.5">
+              <button
+                type="button"
+                aria-label={t("models.cardLayout")}
+                aria-pressed={providerLayout === "cards"}
+                onClick={() => changeProviderLayout("cards")}
+                className={`grid size-7 place-items-center rounded-md transition-colors ${providerLayout === "cards" ? "bg-active text-accent-ink" : "text-tx-secondary hover:bg-hover hover:text-tx-primary"}`}
+              >
+                <LayoutGrid className="size-3.5" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                aria-label={t("models.listLayout")}
+                aria-pressed={providerLayout === "list"}
+                onClick={() => changeProviderLayout("list")}
+                className={`grid size-7 place-items-center rounded-md transition-colors ${providerLayout === "list" ? "bg-active text-accent-ink" : "text-tx-secondary hover:bg-hover hover:text-tx-primary"}`}
+              >
+                <List className="size-3.5" aria-hidden="true" />
+              </button>
+            </div>
+            <Tooltip content={t("models.addCustomProvider")}>
+              <button
+                type="button"
+                aria-label={t("models.addCustomProvider")}
+                aria-haspopup="dialog"
+                onClick={() => setDialog({ kind: "add" })}
+                className="grid size-8 place-items-center rounded-lg border border-bd-subtle bg-surface/60 text-tx-primary transition-colors hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent cursor-pointer"
+              >
+                <Plus className="size-4" aria-hidden="true" />
+              </button>
+            </Tooltip>
+          </div>
+        )}
       />
 
       {actionError && (
@@ -165,41 +249,57 @@ export function ModelsSettings() {
         </div>
       )}
 
-      <div ref={listRef} className="space-y-3">
-        {providers.map((provider) => (
-          <ProviderCard
-            key={provider.id}
-            providerId={provider.id}
-            providerName={provider.name}
-            config={provider.config}
-            authStatus={authStatuses.find((entry) => entry.provider === provider.id)}
-            onEdit={() => setDialog({ kind: "edit", id: provider.id })}
-            onDelete={() => handleDeleteProvider(provider)}
-            onToggleEnabled={async (enabled) => {
-              setActionError(null);
-              // 反向排序前先读当前视觉位置，取消旧动画后再测新布局。
-              pendingFlipRef.current = reduced ? null : { tops: captureProviderTops(), toggledId: provider.id };
-              clearProviderFlipAnimations();
-              try {
-                await updateProvider(provider.id, { disabled: !enabled });
-              } catch (err) {
-                pendingFlipRef.current = null;
-                setActionError(err instanceof Error ? err.message : String(err));
-              }
-            }}
-          />
-        ))}
+      <div ref={listRef} data-provider-layout={providerLayout} className="space-y-5">
+        {([
+          ["enabled", enabledProviders, t("models.enabledProviders")],
+          ["disabled", disabledProviders, t("models.disabledProviders")],
+        ] as const).map(([group, groupProviders, title]) => {
+          const collapsed = collapsedGroups[group];
+          const groupId = `provider-group-${group}`;
+          return (
+            <section key={group} data-provider-group={group}>
+              <button
+                type="button"
+                aria-expanded={!collapsed}
+                aria-controls={groupId}
+                onClick={() => toggleProviderGroup(group)}
+                className="mb-2 flex w-full items-center gap-2 rounded-lg px-1 py-1 text-left text-[12px] font-semibold text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary"
+              >
+                {collapsed ? <ChevronRight className="size-3.5" aria-hidden="true" /> : <ChevronDown className="size-3.5" aria-hidden="true" />}
+                <span>{title}</span>
+                <span className="rounded-full bg-hover px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-tx-muted">{groupProviders.length}</span>
+              </button>
+              <div id={groupId} className={collapsed ? "hidden" : providerLayout === "cards" ? "grid grid-cols-1 gap-3 min-[760px]:grid-cols-2" : "space-y-3"}>
+                {groupProviders.length > 0 ? groupProviders.map((provider) => (
+                  <ProviderCard
+                    key={provider.id}
+                    providerId={provider.id}
+                    providerName={provider.name}
+                    config={provider.config}
+                    authStatus={authStatuses.find((entry) => entry.provider === provider.id)}
+                    layout={providerLayout}
+                    onEdit={() => setDialog({ kind: "edit", id: provider.id })}
+                    onDelete={() => handleDeleteProvider(provider)}
+                    onToggleEnabled={async (enabled) => {
+                      setActionError(null);
+                      pendingFlipRef.current = reduced ? null : { tops: captureProviderTops(), toggledId: provider.id };
+                      clearProviderFlipAnimations();
+                      try {
+                        await updateProvider(provider.id, { disabled: !enabled });
+                      } catch (err) {
+                        pendingFlipRef.current = null;
+                        setActionError(err instanceof Error ? err.message : String(err));
+                      }
+                    }}
+                  />
+                )) : (
+                  <p className="rounded-xl border border-dashed border-bd-divider px-4 py-5 text-center text-xs text-tx-muted">{t("models.emptyProviders")}</p>
+                )}
+              </div>
+            </section>
+          );
+        })}
       </div>
-
-      <button
-        type="button"
-        aria-haspopup="dialog"
-        onClick={() => setDialog({ kind: "add" })}
-        className="inline-flex items-center gap-1.5 rounded-xl border border-bd-subtle bg-surface/60 px-3.5 py-2 text-[12.5px] font-medium text-tx-primary hover:bg-hover transition-colors cursor-pointer"
-      >
-        <Plus className="h-4 w-4" aria-hidden="true" />
-        {t("models.addCustomProvider")}
-      </button>
 
       <FingerprintReferenceSettings />
 
@@ -274,13 +374,14 @@ interface ProviderCardProps {
   providerId: string;
   providerName: string;
   config: ProviderConfig;
+  layout: ProviderLayout;
   authStatus?: AuthStatusEntry;
   onEdit: () => void;
   onDelete: () => void;
   onToggleEnabled: (enabled: boolean) => Promise<void>;
 }
 
-function ProviderCard({ providerId, providerName, config, authStatus, onEdit, onDelete, onToggleEnabled }: ProviderCardProps) {
+function ProviderCard({ providerId, providerName, config, authStatus, layout, onEdit, onDelete, onToggleEnabled }: ProviderCardProps) {
   const { t } = useI18n();
   const [enabledSaving, setEnabledSaving] = useState(false);
 
@@ -308,10 +409,10 @@ function ProviderCard({ providerId, providerName, config, authStatus, onEdit, on
   return (
     <div
       data-provider-card={providerId}
-      className="relative rounded-[14px] border border-bd-divider bg-surface/65 overflow-hidden dsw-shadow-card"
+      className={`relative h-full overflow-hidden rounded-[14px] border border-bd-divider bg-surface/65 dsw-shadow-card ${layout === "cards" ? "min-h-[142px]" : ""}`}
     >
-      <div className="flex items-center justify-between gap-3 px-4 py-3">
-        <div className="flex items-center gap-2.5 min-w-0">
+      <div className={layout === "cards" ? "relative flex h-full min-h-[142px] flex-col gap-4 px-4 py-3.5" : "flex items-center justify-between gap-3 px-4 py-3"}>
+        <div className={`flex items-center gap-2.5 min-w-0 ${layout === "cards" ? "pr-1" : ""}`}>
           <ProviderIcon
             model={{
               provider: providerId,
@@ -350,7 +451,7 @@ function ProviderCard({ providerId, providerName, config, authStatus, onEdit, on
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className={layout === "cards" ? "mt-auto flex items-center justify-end gap-2 shrink-0" : "flex items-center gap-2 shrink-0"}>
           <Tooltip content={t("models.editBtn")}>
             <button
               type="button"

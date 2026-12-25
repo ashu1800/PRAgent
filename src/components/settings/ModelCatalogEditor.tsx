@@ -18,7 +18,7 @@ import { ModelImportDialog } from "./ModelImportDialog";
 import { defaultGptContextWindow } from "./providerConfig";
 import { defaultReasoningLevelsForModel, inferModelCapabilities } from "@/lib/modelCapabilities";
 import { sameReasoningLevels } from "@/lib/modelPresets";
-import type { ApiProtocol, ModelDefinition } from "@/types/ipc";
+import type { ApiKeyConfig, ApiProtocol, ModelDefinition } from "@/types/ipc";
 
 interface ModelCatalogEditorProps {
   models: ModelDefinition[];
@@ -27,6 +27,7 @@ interface ModelCatalogEditorProps {
   protocol: ApiProtocol;
   apiKey?: string;
   providerId?: string;
+  keyProfiles?: ApiKeyConfig[];
   showCustomizedSubtitle?: boolean;
 }
 
@@ -69,6 +70,7 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
   protocol,
   apiKey,
   providerId,
+  keyProfiles = [],
   showCustomizedSubtitle = false,
 }) => {
   const { t } = useI18n();
@@ -187,6 +189,7 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
   const handleAddModel = () => {
     const created: ModelDefinition = {
       id: "",
+      apiKeyId: keyProfiles[0]?.id,
       name: "",
       reasoning: false,
       input: ["text"],
@@ -238,6 +241,7 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
       // 目录已按服务商声明和模型 ID 补齐能力，不能再用预设覆盖显式的 false。
       merged.push({
         ...fm,
+        apiKeyId: keyProfiles[0]?.id,
         name: fm.name || fm.id,
         contextWindow: fm.contextWindow || (defaultGptContextWindow(fm.id) ?? DEFAULT_CONTEXT_WINDOW),
         maxTokens: fm.maxTokens || DEFAULT_MAX_TOKENS,
@@ -390,6 +394,16 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
                       className="w-full min-w-0 rounded-lg border border-bd-subtle bg-canvas px-2.5 py-1.5 text-[12px] text-tx-primary placeholder:text-tx-muted focus:outline-none focus:border-bd-focus"
                     />
 
+                    {keyProfiles.length > 1 && (
+                      <Select
+                        ariaLabel="API 密钥"
+                        value={m.apiKeyId ?? keyProfiles[0]?.id ?? ""}
+                        onChange={(value) => onChange(models.map((item, itemIdx) => itemIdx === idx ? { ...item, apiKeyId: value || undefined } : item))}
+                        className="w-full min-w-0 rounded-lg border border-bd-subtle bg-canvas px-2.5 py-1.5 text-[12px] text-tx-primary"
+                      >
+                        {keyProfiles.map((profile, profileIdx) => <option key={profile.id} value={profile.id}>{profile.name || `密钥 ${profileIdx + 1}`}</option>)}
+                      </Select>
+                    )}
                     <button
                       type="button"
                       onClick={() => toggleExpand(uid)}

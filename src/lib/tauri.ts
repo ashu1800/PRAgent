@@ -151,6 +151,13 @@ export const api = {
   agentStopComputerObservation(sessionId: string, runId: string, taskId: string): Promise<boolean> {
     return invoke("agent_stop_computer_observation", { sessionId, runId, taskId });
   },
+  computerUseOverlayUpdate(payload: Record<string, unknown>): Promise<void> {
+    return invoke("computer_use_overlay_update", { payload });
+  },
+  computerUseOverlayHide(): Promise<void> {
+    return invoke("computer_use_overlay_hide");
+  },
+
 
   /**
    * Re-runs the run that failed right after `entryId`, reusing the persisted user
@@ -498,8 +505,8 @@ export const api = {
     return invoke("config_save_models", { models });
   },
 
-  configSaveAuthKey(provider: string, apiKey: string | null): Promise<void> {
-    return invoke("config_save_auth_key", { provider, apiKey });
+  configSaveAuthKey(provider: string, apiKey: string | null, keyId?: string | null): Promise<void> {
+    return invoke("config_save_auth_key", { provider, apiKey, keyId });
   },
 
   authLogout(provider: string): Promise<void> {

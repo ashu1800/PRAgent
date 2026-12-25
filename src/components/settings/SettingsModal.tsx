@@ -357,6 +357,7 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
   const compactionProviderIsAvailable = (bundle?.resolvedProviders ?? []).some(
     (provider) => provider.id === configuredCompactionProvider
   );
+  const computerUseEnabled = globalSettings.computerUse?.enabled ?? true;
   const computerUseMode = globalSettings.computerUse?.mode ?? "auto";
   const computerUseScreenshots = globalSettings.computerUse?.screenshots ?? "onDemand";
   const computerUseObservation = globalSettings.computerUse?.continuousObservation ?? "ask";
@@ -1196,6 +1197,13 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                     defaultOpen={false}
                     forceOpen={matchesSectionQuery(navSearch, COMPUTER_USE_SEARCH_KEYWORDS)}
                   >
+                    <SettingRow asLabel title={t("settings.computerUseEnabled")} status={t("settings.computerUseEnabledHint")}>
+                      <ToggleSwitch
+                        checked={computerUseEnabled}
+                        disabled={saving}
+                        onChange={(checked) => void updateGlobal({ computerUse: { enabled: checked } })}
+                      />
+                    </SettingRow>
                     <SettingRow
                       title={t("settings.computerUseMode")}
                       status={computerUseMode === "standard" ? t("settings.computerUseStandardHint") : (

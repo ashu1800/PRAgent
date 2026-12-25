@@ -119,6 +119,11 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
                     let _ = window.hide();
                     return;
                 }
+                if window.label() == commands::computer_use_cmd::WINDOW_LABEL {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    return;
+                }
                 if window.label() == "main" {
                     let should_exit = window
                         .app_handle()
@@ -146,6 +151,8 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             commands::remote_workspace_cmd::remote_workspace_prompt,
             commands::remote_workspace_cmd::remote_workspace_stop_prompt,
             commands::remote_workspace_cmd::remote_workspace_terminal,
+            commands::computer_use_cmd::computer_use_overlay_update,
+            commands::computer_use_cmd::computer_use_overlay_hide,
             commands::agent_cmd::agent_prompt,
             commands::agent_cmd::agent_retry,
             commands::clipboard_cmd::composer_clipboard_paths,
@@ -923,6 +930,7 @@ mod tests {
                 api: Some(ApiProtocol::OpenaiCompletions),
                 models: vec![ModelDefinition {
                     id: "m1".to_string(),
+                    api_key_id: None,
                     name: None,
                     api: None,
                     reasoning: true,
@@ -1740,6 +1748,7 @@ mod tests {
                 }),
                 models: vec![ModelDefinition {
                     id: "o3-mock".to_string(),
+                    api_key_id: None,
                     name: None,
                     api: None,
                     reasoning: true,

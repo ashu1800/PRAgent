@@ -26,7 +26,7 @@ interface ConfigStoreState {
   refreshResources: (cwd: string) => Promise<void>;
   saveSettings: (settings: PiSettings, scope: "global" | "project", cwd?: string) => Promise<void>;
   saveModels: <T>(update: (models: ModelsConfig) => T) => Promise<T>;
-  saveAuthKey: (provider: string, apiKey: string | null, cwd?: string) => Promise<void>;
+  saveAuthKey: (provider: string, apiKey: string | null, cwd?: string, keyId?: string | null) => Promise<void>;
 }
 
 let refreshSeq = 0;
@@ -153,9 +153,9 @@ export const useConfigStore = create<ConfigStoreState>((set, get) => ({
     return save;
   },
 
-  async saveAuthKey(provider, apiKey, cwd) {
+  async saveAuthKey(provider, apiKey, cwd, keyId) {
     const targetCwd = effectiveConfigCwd(cwd);
-    await api.configSaveAuthKey(provider, apiKey);
+    await api.configSaveAuthKey(provider, apiKey, keyId);
     if (effectiveConfigCwd() === targetCwd) {
       await get().refreshConfig(targetCwd);
     }

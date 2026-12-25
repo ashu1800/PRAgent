@@ -226,11 +226,19 @@ pub fn load_config_bundle(cwd: Option<&std::path::Path>) -> AppResult<ConfigBund
     // above still reflects them (masked), and `config_save_models` re-merges the on-disk
     // value by provider id, so stripping here is lossless for the UI round-trip.
     let mut redacted_models_config = models_config.clone();
-    for provider in redacted_models_config.providers.values_mut() {
+    for (provider_id, provider) in redacted_models_config.providers.iter_mut() {
         provider.has_api_key = provider
             .api_key
             .as_deref()
-            .is_some_and(|k| !k.trim().is_empty());
+            .is_some_and(|k| !k.trim().is_empty())
+            || provider.api_keys.iter().any(|profile| {
+                let entry = format!("{provider_id}::key:{}", profile.id);
+                auth_store.entries.contains_key(&entry)
+            });
+        for profile in &mut provider.api_keys {
+            let entry = format!("{provider_id}::key:{}", profile.id);
+            profile.has_api_key = auth_store.entries.contains_key(&entry);
+        }
         provider.api_key = None;
     }
 

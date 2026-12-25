@@ -120,9 +120,25 @@ body,
 
 html[data-window="tray-menu"],
 html[data-window="tray-menu"] body,
-html[data-window="tray-menu"] #root {
+html[data-window="tray-menu"] #root,
+html[data-window="computer-use-status"],
+html[data-window="computer-use-status"] body,
+html[data-window="computer-use-status"] #root {
   background: transparent !important;
   overflow: hidden;
+}
+
+.pragent-computer-overlay-root {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 4px 8px;
+}
+
+.pragent-computer-overlay-strip {
+  min-height: 50px;
+  box-sizing: border-box;
+  background: color-mix(in srgb, var(--ui-bg-elevated) 94%, var(--ui-accent) 6%);
+  backdrop-filter: blur(16px);
 }
 
 /* Conversation prose: editorial serif for Latin, sans CJK fall-through; 12px paragraph rhythm. */
@@ -3743,6 +3759,7 @@ html:not([data-palette]) .pragent-effort-motif-aurora {
   font-size: 10.5px;
   font-weight: 600;
   line-height: 1;
+  padding-bottom: 1px;
   font-variant-numeric: tabular-nums;
   transition: background-color var(--ui-dur-snap) var(--ui-ease-out);
 }

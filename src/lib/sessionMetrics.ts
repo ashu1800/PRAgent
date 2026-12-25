@@ -35,7 +35,7 @@ export interface ComposerSessionMetrics extends SessionPanelMetrics {
   latestTtftMs?: number;
   latestStreamMs?: number;
   latestDurationMs?: number;
-  /** 当前会话中有用量和首 token 计时的调用：总输出量 / 总解码秒数。 */
+  /** 会话内输出量和总耗时均为正的请求：累计输出词元 / 累计请求秒数（含首字等待）。 */
   streamTokPerSec?: number;
   latestThinkingPct: number;
   latestContentPct: number;
@@ -132,8 +132,8 @@ export function summarizeComposerMetrics(
   let latestStreamMs: number | undefined;
   let latestDurationMs: number | undefined;
 
-  let decodeTokens = 0;
-  let decodeMs = 0;
+  let tpsOutputTokens = 0;
+  let tpsDurationMs = 0;
 
   for (const entry of linearEntries ?? []) {
     if (entry.kind !== "message") continue;
@@ -204,11 +204,10 @@ export function summarizeComposerMetrics(
     latestStreamMs = streamMs;
     if (hasDuration) latestTurnDurationMs += durationMs;
 
-    // 服务商未上报用量时，后端保留计时但会把用量各项填为 0。
-    const hasUsage = usage.totalTokens > 0 || promptDenom + output + usage.cacheWrite > 0;
-    if (streamMs !== undefined && hasUsage && Number.isFinite(output) && output >= 0) {
-      decodeTokens += output;
-      decodeMs += streamMs;
+    // 与 sub2api 的 formatUsageOutputRate 一致：使用完整请求耗时，不扣除 TTFT。
+    if (hasDuration && durationMs > 0 && Number.isFinite(output) && output > 0) {
+      tpsOutputTokens += output;
+      tpsDurationMs += durationMs;
     }
 
     const providerKey = `${entry.message.provider}/${entry.message.model}`.toLowerCase();
@@ -255,7 +254,7 @@ export function summarizeComposerMetrics(
     latestTtftMs,
     latestStreamMs,
     latestDurationMs,
-    streamTokPerSec: decodeMs > 0 ? decodeTokens / (decodeMs / 1000) : undefined,
+    streamTokPerSec: tpsDurationMs > 0 ? (tpsOutputTokens * 1000) / tpsDurationMs : undefined,
     latestThinkingPct,
     latestContentPct,
     scProcessedBytes,

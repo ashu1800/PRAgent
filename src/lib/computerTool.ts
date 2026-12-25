@@ -316,6 +316,9 @@ export function findComputerScreenshot(
 
 export function computerApprovalIssue(approval: PendingToolApproval, shot?: ComputerScreenshot): I18nKey | null {
   const { toolName, arguments: args } = approval;
+  if (approval.computerAuthorization || (toolName === "cua_repl" && args?.allowScreenshots === true)) {
+    return computerAuthorizationIssue(approval);
+  }
   if (toolName === "computer_windows" || toolName === "cua_repl" || toolName === "computer_launch_app") return null;
   if (!approval.windowLabel || typeof args.window !== "string" || !args.window.trim()) return "approval.computer.noWindow";
   if (isComputerPointTool(toolName)) {
@@ -348,9 +351,19 @@ export function sanitizeComputerUseEndpoint(endpoint: string): string {
 /** 宿主的单次采集/截图授权说明是否完整；arguments 和工具名本身不是授权依据。 */
 export function computerAuthorizationIssue(approval: PendingToolApproval): I18nKey | null {
   const authorization = approval.computerAuthorization;
-  if (approval.toolName !== "computer_observe" || !authorization) return "approval.computer.auth.invalid";
-  if (authorization.scope !== "continuous" && authorization.scope !== "screenshot") return "approval.computer.auth.invalid";
-  if (!approval.windowLabel?.trim()) return "approval.computer.auth.noTarget";
+  if (!authorization) return "approval.computer.auth.invalid";
+  if (authorization.scope === "replScreenshot") {
+    if (approval.toolName !== "cua_repl" || approval.arguments?.allowScreenshots !== true ||
+        typeof approval.arguments.code !== "string" || !approval.arguments.code.trim()) {
+      return "approval.computer.auth.invalid";
+    }
+  } else {
+    if (approval.toolName !== "computer_observe" ||
+        (authorization.scope !== "continuous" && authorization.scope !== "screenshot")) {
+      return "approval.computer.auth.invalid";
+    }
+    if (!approval.windowLabel?.trim()) return "approval.computer.auth.noTarget";
+  }
   if (!authorization.provider.trim() || !authorization.modelId.trim()) return "approval.computer.auth.noRecipient";
   if (!sanitizeComputerUseEndpoint(authorization.endpoint)) return "approval.computer.auth.noEndpoint";
   return null;

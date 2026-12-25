@@ -44,7 +44,7 @@ const MAX_SCROLL_NOTCHES: i32 = 20;
 pub(super) const DRAG_MOVE_STEPS: u32 = 8;
 /// 每条移动消息之间的短暂间隔，让目标处理消息并让取消能中途生效。
 const DRAG_STEP_DELAY_MS: u64 = 12;
-const EDIT_MESSAGE_TIMEOUT_MS: u32 = 1500;
+const CONTROL_MESSAGE_TIMEOUT_MS: u32 = 1500;
 
 const VK_TAB: u16 = 0x09;
 const VK_RETURN: u16 = 0x0D;
@@ -181,10 +181,16 @@ fn is_native_edit_class(class: &str) -> bool {
     class.eq_ignore_ascii_case("Edit") || is_rich_edit_class(class)
 }
 
-/// 同步 Edit/RichEdit 消息；返回 0（超时、访问失败等）一律视为失败，不当作非密码或成功。
-fn send_sync(h: HWND, msg: u32, wparam: usize, lparam: isize, what: &str) -> Result<usize, String> {
+/// 只传标量的同步控件消息；返回 0（超时、访问失败等）一律视为失败。
+pub(super) fn send_sync(
+    h: HWND,
+    msg: u32,
+    wparam: usize,
+    lparam: isize,
+    what: &str,
+) -> Result<usize, String> {
     let mut result = 0usize;
-    // SAFETY: SendMessageTimeoutW only copies scalar arguments; h was validated as a local edit.
+    // SAFETY: 调用方已核验窗口归属，消息参数不含缓冲区指针。
     let ret = unsafe {
         SendMessageTimeoutW(
             h,
@@ -192,12 +198,12 @@ fn send_sync(h: HWND, msg: u32, wparam: usize, lparam: isize, what: &str) -> Res
             WPARAM(wparam),
             LPARAM(lparam),
             SMTO_BLOCK | SMTO_ABORTIFHUNG,
-            EDIT_MESSAGE_TIMEOUT_MS,
+            CONTROL_MESSAGE_TIMEOUT_MS,
             Some(&mut result),
         )
     };
     if ret.0 == 0 {
-        return Err(format!("edit control did not respond to {what}"));
+        return Err(format!("control did not respond to {what}"));
     }
     Ok(result)
 }
@@ -604,7 +610,7 @@ pub(super) fn type_text(
                 WPARAM(1),
                 LPARAM(wide.as_ptr() as isize),
                 SMTO_BLOCK | SMTO_ABORTIFHUNG,
-                EDIT_MESSAGE_TIMEOUT_MS,
+                CONTROL_MESSAGE_TIMEOUT_MS,
                 None,
             )
         };

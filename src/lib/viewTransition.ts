@@ -39,8 +39,15 @@ export function transitionView(
   scene: Scene,
   update: () => void,
   source?: HTMLElement,
-  origin?: ViewTransitionOrigin
+  _origin?: ViewTransitionOrigin
 ) {
+  // 主题只更新 CSS 变量，不捕获整页快照。整页 View Transition 会把画布、阴影和高亮一起栅格化，
+  // 在低性能设备上切换时容易出现明显掉帧；主题变化本身无需位移动画即可被感知。
+  if (scene === "theme") {
+    update();
+    return;
+  }
+
   skipViewTransition();
   if (typeof document === "undefined" || typeof document.startViewTransition !== "function" ||
     document.hidden || isMotionReduced()) {
@@ -58,16 +65,6 @@ export function transitionView(
     update();
   };
   root.dataset.viewTransition = scene;
-  if (scene === "theme" && origin && typeof window !== "undefined") {
-    const maxRadius = Math.hypot(
-      Math.max(origin.x, window.innerWidth - origin.x),
-      Math.max(origin.y, window.innerHeight - origin.y)
-    );
-    root.setAttribute("data-vt-origin", "true");
-    root.style.setProperty("--vt-x", `${Math.round(origin.x)}px`);
-    root.style.setProperty("--vt-y", `${Math.round(origin.y)}px`);
-    root.style.setProperty("--vt-r", `${Math.ceil(maxRadius)}px`);
-  }
   if (scene !== "image") root.setAttribute("data-view-capture", "");
   source?.setAttribute("data-shared-image", "");
   let transition: ViewTransition;

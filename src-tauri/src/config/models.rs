@@ -70,6 +70,8 @@ pub struct OpenAiCompat {
 pub struct ModelDefinition {
     pub id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_key_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub api: Option<ApiProtocol>,
@@ -97,6 +99,17 @@ pub struct ModelDefinition {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
+pub struct ApiKeyConfig {
+    pub id: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// IPC-only hint populated from auth.json; never persisted in models.json.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_api_key: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ProviderConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -107,6 +120,8 @@ pub struct ProviderConfig {
     pub api: Option<ApiProtocol>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub api_keys: Vec<ApiKeyConfig>,
     /// IPC-only hint: `config_get_state` strips `api_key` before sending `models.json` to the
     /// webview and reports whether a key is stored instead. Never written to disk.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

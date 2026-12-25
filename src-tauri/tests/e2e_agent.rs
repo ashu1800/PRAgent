@@ -294,6 +294,7 @@ fn write_mock_provider_config(
                 id: model_id.to_string(),
                 name: Some(model_id.to_string()),
                 api: Some(api),
+                api_key_id: None,
                 reasoning: true,
                 reasoning_levels: vec![],
                 input: Some(vec!["text".to_string()]),
@@ -1475,6 +1476,7 @@ async fn e2e_anthropic_responses_gemini_protocols() {
                     id: "m1".to_string(),
                     name: Some("m1".to_string()),
                     api: Some(api),
+                    api_key_id: None,
                     reasoning: true,
                     reasoning_levels: vec![],
                     input: Some(vec!["text".to_string()]),
@@ -3346,6 +3348,255 @@ async fn e2e_computer_use_shortcuts_obey_approval_without_model_requests() {
         }
         assert!(server.requests.lock().await.is_empty());
     }
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn e2e_computer_use_repl_image_approval_is_not_session_input_approval() {
+    let (base, dir, workspace) = new_temp_env("repl_approval");
+    let server = MockServer::start(vec![
+        openai_chat_tool_sse(vec![(
+            "ordinary",
+            "cua_repl",
+            json!({"code":"console.log(1)"}),
+        )]),
+        openai_chat_tool_sse(vec![(
+            "shot1",
+            "cua_repl",
+            json!({"code":"console.log(2)","allowScreenshots":true}),
+        )]),
+        openai_chat_tool_sse(vec![(
+            "shot2",
+            "cua_repl",
+            json!({"code":"console.log(3)","allowScreenshots":true}),
+        )]),
+        openai_chat_text_sse("Stopped."),
+    ])
+    .await;
+    write_computer_routes(&dir, &server.base_url, &server.base_url, false);
+    let session = Arc::new(tokio::sync::Mutex::new(
+        SessionManager::create_in_memory(&workspace, "chat", "chat-m", ThinkingLevel::Off, None)
+            .unwrap(),
+    ));
+    let mut approvals = Vec::new();
+    let (status, error) = run_route_observing(
+        &session,
+        &dir,
+        "/computer Check a fixture",
+        "repl-auth",
+        "confirm",
+        |event, handle| {
+            if let AgentStreamEvent::ToolApprovalRequested {
+                tool_call_id,
+                computer_authorization,
+                ..
+            } = event
+            {
+                approvals.push(tool_call_id.clone());
+                if tool_call_id == "ordinary" {
+                    assert!(computer_authorization.is_none());
+                } else {
+                    let auth = serde_json::to_value(computer_authorization).unwrap();
+                    assert_eq!(auth["scope"], "replScreenshot");
+                    assert_eq!(auth["modelId"], "desk-m");
+                    assert_eq!(auth["provider"], "desk");
+                }
+                handle
+                    .pending_tool_approval
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .unwrap()
+                    .responder
+                    .send(ToolApprovalDecision {
+                        approved: tool_call_id != "shot2",
+                        allow_for_session: true,
+                        feedback: None,
+                    })
+                    .unwrap();
+            }
+        },
+    )
+    .await;
+    assert_eq!(status, "completed", "{error:?}");
+    assert_eq!(approvals, ["ordinary", "shot1", "shot2"]);
+    assert!(!server
+        .requests
+        .lock()
+        .await
+        .iter()
+        .any(|r| r["messages"].to_string().contains("image_url")));
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn e2e_computer_use_mixed_tools_keep_task_and_results_after_takeover() {
+    let (base, dir, workspace) = new_temp_env("mixed_computer_tools");
+    std::fs::write(workspace.join("SKILL.md"), "skill-result-marker").unwrap();
+    let read = json!({"path": "SKILL.md"});
+    let server = MockServer::start(vec![
+        openai_chat_tool_sse(vec![
+            ("first-read", "read", read.clone()),
+            ("repl", "cua_repl", json!({"code":"console.log('permissions ok'); console.log('window-result-marker')"})),
+        ]),
+        openai_chat_tool_sse(vec![
+            ("second-read", "read", read),
+            ("windows", "computer_windows", json!({})),
+        ]),
+        openai_chat_text_sse("Stopped."),
+    ])
+    .await;
+    write_computer_test_config(
+        &dir,
+        json!({"providers":{"oai":{
+            "baseUrl": server.base_url, "apiKey": "mock",
+            "models": [{"id":"m", "input":["text","image"]}]
+        }}}),
+        json!({"computerUse":{"approvalPolicy":"alwaysAsk"}}),
+    );
+    let session = Arc::new(tokio::sync::Mutex::new(
+        SessionManager::create_in_memory(&workspace, "oai", "m", ThinkingLevel::Off, None).unwrap(),
+    ));
+    let task = "请读取说明并检查测试窗口";
+    let mut approvals = Vec::new();
+    let mut outcomes = Vec::new();
+    let (status, error) = run_route_observing(
+        &session,
+        &dir,
+        task,
+        "mixed",
+        "confirm",
+        |event, handle| match event {
+            AgentStreamEvent::ToolApprovalRequested { tool_call_id, .. } => {
+                // 只让 REPL 输出模拟数据；窗口枚举必须抵达审批，但不访问真实桌面。
+                approvals.push(tool_call_id.clone());
+                handle
+                    .pending_tool_approval
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .unwrap()
+                    .responder
+                    .send(ToolApprovalDecision {
+                        approved: tool_call_id == "repl",
+                        allow_for_session: false,
+                        feedback: None,
+                    })
+                    .unwrap();
+            }
+            AgentStreamEvent::ToolExecEnd {
+                tool_call_id,
+                is_error,
+                ..
+            } => {
+                outcomes.push((tool_call_id.clone(), *is_error));
+            }
+            _ => {}
+        },
+    )
+    .await;
+    assert_eq!(status, "completed", "{error:?}");
+    let requests = server.requests.lock().await;
+    assert_eq!(requests.len(), 3);
+    for request in requests.iter() {
+        assert!(request["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| { m["role"] == "user" && m["content"].to_string().contains(task) }));
+    }
+    let next = requests[1]["messages"].to_string();
+    assert!(
+        next.contains("SKILL.md")
+            && next.contains("skill-result-marker")
+            && next.contains("window-result-marker"),
+        "续轮缺少文件或 REPL 文本；审批：{approvals:?}，结果：{outcomes:?}"
+    );
+    assert_eq!(approvals, ["repl", "windows"]);
+    assert_eq!(
+        outcomes,
+        [
+            ("first-read".into(), false),
+            ("repl".into(), false),
+            ("second-read".into(), false),
+            ("windows".into(), true),
+        ]
+    );
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn e2e_computer_use_explicit_task_keeps_normal_tools_and_stops_on_real_failure() {
+    let (base, dir, workspace) = new_temp_env("explicit_mixed_tools");
+    std::fs::write(workspace.join("notes.txt"), "notes-result-marker").unwrap();
+    let server = MockServer::start(vec![
+        openai_chat_tool_sse(vec![("notes", "read", json!({"path":"notes.txt"}))]),
+        openai_chat_tool_sse(vec![
+            ("repl", "cua_repl", json!({"code":"console.log('test ok')"})),
+            ("missing", "read", json!({"path":"missing.txt"})),
+            (
+                "after-error",
+                "cua_repl",
+                json!({"code":"console.log('should not run')"}),
+            ),
+        ]),
+        openai_chat_text_sse("File not found."),
+    ])
+    .await;
+    write_mock_provider_config(
+        &dir,
+        "oai",
+        &server.base_url,
+        ApiProtocol::OpenaiCompletions,
+        "m",
+        128_000,
+    );
+    let session = Arc::new(tokio::sync::Mutex::new(
+        SessionManager::create_in_memory(&workspace, "oai", "m", ThinkingLevel::Off, None).unwrap(),
+    ));
+    let mut outcomes = Vec::new();
+    let (status, error) = run_route_observing(
+        &session,
+        &dir,
+        "/computer Check the test notes",
+        "explicit-mixed",
+        "full",
+        |event, _| {
+            if let AgentStreamEvent::ToolExecEnd {
+                tool_call_id,
+                is_error,
+                result,
+                ..
+            } = event
+            {
+                let skipped = result
+                    .details
+                    .as_ref()
+                    .is_some_and(|d| d["status"] == "skipped");
+                outcomes.push((tool_call_id.clone(), *is_error, skipped));
+            }
+        },
+    )
+    .await;
+    assert_eq!(status, "completed", "{error:?}");
+    assert_eq!(
+        outcomes,
+        [
+            ("notes".into(), false, false),
+            ("repl".into(), false, false),
+            ("missing".into(), true, false),
+            ("after-error".into(), true, true),
+        ]
+    );
+    let requests = server.requests.lock().await;
+    assert_eq!(requests.len(), 3);
+    assert!(requests[1]["messages"]
+        .to_string()
+        .contains("notes-result-marker"));
+    assert!(requests[2]["messages"].to_string().contains("missing.txt"));
     let _ = std::fs::remove_dir_all(base);
 }
 

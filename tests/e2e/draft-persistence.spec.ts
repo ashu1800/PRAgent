@@ -114,6 +114,24 @@ test("navigates drafts by keyboard and closes without stealing the next focus ta
   await expect(input).toHaveText("较早的草稿");
 });
 
+test("aligns the draft shelf bottom-left with the trigger top-left", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  const input = page.locator("[data-composer-input]");
+  await input.fill("用于测试弹窗锚点的草稿");
+  await saveCurrentDraft(page);
+
+  const trigger = draftShelfTrigger(page);
+  await trigger.click();
+  const panel = draftShelfPanel(page);
+  await expect(panel).toBeVisible();
+
+  const triggerBounds = (await trigger.boundingBox())!;
+  const panelBounds = (await panel.boundingBox())!;
+  expect(Math.abs(panelBounds.x - triggerBounds.x)).toBeLessThanOrEqual(1);
+  expect(Math.abs(panelBounds.y + panelBounds.height - triggerBounds.y)).toBeLessThanOrEqual(1);
+});
+
+
 test("keeps the draft panel inside a small window and scrolls the list independently", async ({ page }) => {
   await page.goto("/?scenario=session");
   await expect(page.getByRole("tab", { name: "修复 formatDuration", exact: true })).toBeVisible();

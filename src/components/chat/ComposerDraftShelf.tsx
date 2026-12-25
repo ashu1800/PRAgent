@@ -8,7 +8,6 @@ import { useDraftShelf } from "@/stores/useDraftShelf";
 
 const PANEL_WIDTH = 384;
 const PANEL_MAX_HEIGHT = 352;
-const PANEL_MIN_HEIGHT = 144;
 const PREVIEW_LIMIT = 360;
 
 interface DraftShelfProps {
@@ -90,21 +89,15 @@ function DraftShelfPanel({ id, anchor, composer, drafts, setOpen, restore }: {
     if (!button || !editor) return;
     const syncPosition = () => {
       const triggerRect = button.getBoundingClientRect();
-      // Align with the trigger but leave the input area available for editing.
-      const top = Math.min(triggerRect.top, editor.getBoundingClientRect().top);
-      const anchorRect = new DOMRect(triggerRect.left, top, triggerRect.width, triggerRect.bottom - top);
+      // 草稿面板以按钮左上角为锚点，底边与按钮顶边贴齐。
       const options = {
         menuWidth: Math.min(PANEL_WIDTH, window.innerWidth - 16),
         estimatedHeight: PANEL_MAX_HEIGHT,
         align: "left",
         preferAbove: true,
-        gap: 8,
+        gap: 0,
       } as const;
-      const preferred = computeAnchoredMenuStyle(anchorRect, options);
-      // If the editor nearly fills the window, keep the list usable above the trigger.
-      const next = preferred.maxHeight < PANEL_MIN_HEIGHT
-        ? computeAnchoredMenuStyle(triggerRect, options)
-        : preferred;
+      const next = computeAnchoredMenuStyle(triggerRect, options);
       setPosition((prev) =>
         prev?.top === next.top && prev?.bottom === next.bottom &&
         prev?.left === next.left && prev.maxHeight === next.maxHeight ? prev : next

@@ -25,23 +25,29 @@ use windows::Win32::UI::Accessibility::{
 use windows::Win32::UI::WindowsAndMessaging::WindowFromPoint;
 
 use super::{window, Target};
+use crate::tools::computer::targets::{Query, MAX_NAME_CHARS};
 
-const MAX_NODES: usize = 220;
-const MAX_CONTROLS: usize = MAX_NODES;
+const MAX_CONTROLS: usize = 220;
 const MAX_VISITED: usize = 3000;
+// 两种预算约束 Rust 侧的遍历，不改变 UIA 提供方的单次子树缓存请求。
+const MAX_LOCATOR_NODES: usize = 4096;
+const MAX_LOCATOR_VISITED: usize = 16_000;
 const MAX_DEPTH: usize = 32;
-const MAX_NAME_CHARS: usize = 200;
-const MAX_VALUE_CHARS: usize = 200;
 
 pub(super) enum PressOutcome {
     Pressed(&'static str),
     NotActionable,
 }
 
-struct Budget {
-    nodes_left: usize,
-    visited_left: usize,
-    truncated: bool,
+mod scan;
+mod tree;
+use scan::scan;
+pub(super) mod semantic;
+
+pub(super) enum View<'a> {
+    Inspect,
+    Query(&'a Query),
+    Action(&'a Value),
 }
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
@@ -81,15 +87,6 @@ fn cache_request(uia: &IUIAutomation) -> Result<IUIAutomationCacheRequest, Strin
     }
 }
 
-fn clip(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        return s.to_string();
-    }
-    let mut out: String = s.chars().take(max).collect();
-    out.push('…');
-    out
-}
-
 fn role(control_type: i32) -> &'static str {
     match control_type {
         50000 | 50031 => "button",
@@ -99,6 +96,7 @@ fn role(control_type: i32) -> &'static str {
         50019 => "tab",
         50011 => "menuitem",
         50029 => "cell",
+        50008 => "list",
         50007 | 50024 => "row",
         50002 => "checkbox",
         50013 => "radio",
@@ -136,163 +134,32 @@ fn node_bounds(rect: RECT, window_bounds: [i32; 4], dims: [u32; 2]) -> Option<Va
     Some(json!({ "x": x, "y": y, "width": w, "height": h }))
 }
 
-fn children_of(e: &IUIAutomationElement) -> Vec<IUIAutomationElement> {
-    // SAFETY: cached children of the element from this thread's UIA cache request.
-    let Ok(children) = (unsafe { e.GetCachedChildren() }) else {
-        return Vec::new();
-    };
-    let count = unsafe { children.Length() }.unwrap_or(0).max(0) as usize;
-    let mut out = Vec::with_capacity(count.min(256));
-    for i in 0..count {
-        if let Ok(child) = unsafe { children.GetElement(i as i32) } {
-            out.push(child);
-        }
-    }
-    out
-}
-
-fn push_children(
+// UIA 叶节点可能成功返回空指针，windows-rs 以 Error::empty() 表达它。
+// 真正的读取错误不能吞掉；按需逐个获取子项，不为宽列表预先复制全部 COM 引用。
+fn children_of(
     e: &IUIAutomationElement,
-    target_pid: u32,
-    window_bounds: [i32; 4],
-    dims: [u32; 2],
-    out: &mut Vec<Value>,
-    depth: usize,
-    budget: &mut Budget,
-) {
-    if depth > MAX_DEPTH {
-        return;
-    }
-    let children = children_of(e);
-    if children.is_empty() {
-        return;
-    }
-    if depth == MAX_DEPTH {
-        budget.truncated = true;
-        return;
-    }
-    for child in children {
-        if budget.visited_left == 0 || budget.nodes_left == 0 {
-            budget.truncated = true;
-            break;
-        }
-        visit(&child, target_pid, window_bounds, dims, out, depth, budget);
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn visit(
-    e: &IUIAutomationElement,
-    target_pid: u32,
-    window_bounds: [i32; 4],
-    dims: [u32; 2],
-    out: &mut Vec<Value>,
-    depth: usize,
-    budget: &mut Budget,
-) {
-    if budget.visited_left == 0 || budget.nodes_left == 0 {
-        budget.truncated = true;
-        return;
-    }
-    budget.visited_left -= 1;
-
-    // SAFETY: cached property reads on elements from this thread's UIA client.
-    let pid = unsafe { e.CachedProcessId() }
-        .map(|p| p as u32)
-        .unwrap_or(0);
-    if pid != target_pid {
-        return; // never expose or traverse another process's elements
-    }
-    let control_type = unsafe { e.CachedControlType() }.map(|c| c.0).unwrap_or(0);
-    let is_password = unsafe { e.CachedIsPassword() }
-        .map(|b| b.as_bool())
-        .unwrap_or(true);
-    let enabled = unsafe { e.CachedIsEnabled() }
-        .map(|b| b.as_bool())
-        .unwrap_or(false);
-    let name = unsafe { e.CachedName() }
-        .map(|s| s.to_string())
-        .unwrap_or_default();
-    let automation_id = unsafe { e.CachedAutomationId() }
-        .map(|s| s.to_string())
-        .unwrap_or_default();
-    let node_role = role(control_type);
-
-    // Unnamed generic containers add noise; keep their useful descendants.
-    if node_role == "group"
-        && name.trim().is_empty()
-        && automation_id.trim().is_empty()
-        && !is_password
-    {
-        push_children(e, target_pid, window_bounds, dims, out, depth + 1, budget);
-        return;
-    }
-    if budget.nodes_left == 0 {
-        budget.truncated = true;
-        return;
-    }
-    budget.nodes_left -= 1;
-
-    let mut obj = Map::new();
-    obj.insert("role".into(), json!(node_role));
-    if !name.trim().is_empty() {
-        obj.insert("name".into(), json!(clip(&name, MAX_NAME_CHARS)));
-    }
-    if !automation_id.trim().is_empty() {
-        obj.insert("id".into(), json!(clip(&automation_id, 120)));
-    }
-    if !enabled {
-        obj.insert("enabled".into(), json!(false));
-    }
-    if is_password {
-        obj.insert("secure".into(), json!(true));
-        out.push(Value::Object(obj));
-        return; // never read a value or descendants under a password field
-    }
-    if reads_value(control_type) {
-        // SAFETY: ValuePattern is read only for plain edit/combo fields, never password subtrees.
-        if let Ok(pattern) =
-            unsafe { e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) }
-        {
-            if let Ok(value) = unsafe { pattern.CurrentValue() } {
-                let value = value.to_string();
-                // Only a complete value from a known writable field is evidence for typing.
-                if node_role == "field"
-                    && enabled
-                    && value.chars().nth(MAX_VALUE_CHARS).is_none()
-                    && unsafe { pattern.CurrentIsReadOnly() }.is_ok_and(|flag| !flag.as_bool())
-                {
-                    obj.insert("editable".into(), json!(true));
-                }
-                obj.insert("value".into(), json!(clip(&value, MAX_VALUE_CHARS)));
+) -> windows::core::Result<impl Iterator<Item = windows::core::Result<IUIAutomationElement>>> {
+    // SAFETY: 子项来自同线程的缓存请求。迭代器在访问过程中持有子项数组。
+    let children = match unsafe { e.GetCachedChildren() } {
+        Ok(array) => {
+            let count = unsafe { array.Length()? };
+            if count < 0 {
+                return Err(windows::Win32::Foundation::E_UNEXPECTED.into());
             }
+            Some((array, count))
         }
-    }
-    if let Ok(rect) = unsafe { e.CachedBoundingRectangle() } {
-        if let Some(bounds) = node_bounds(rect, window_bounds, dims) {
-            obj.insert("bounds".into(), bounds);
-        }
-    }
-    let mut children = Vec::new();
-    push_children(
-        e,
-        target_pid,
-        window_bounds,
-        dims,
-        &mut children,
-        depth + 1,
-        budget,
-    );
-    if !children.is_empty() {
-        obj.insert("children".into(), Value::Array(children));
-    }
-    out.push(Value::Object(obj));
+        Err(e) if e.code() == windows::Win32::Foundation::S_OK => None,
+        Err(e) => return Err(e),
+    };
+    Ok(children
+        .into_iter()
+        .flat_map(|(array, count)| (0..count).map(move |i| unsafe { array.GetElement(i) })))
 }
 
-fn flatten_controls(nodes: &[Value]) -> Vec<Value> {
-    fn visit(nodes: &[Value], path: &mut Vec<usize>, out: &mut Vec<Value>) {
+fn flatten_controls(nodes: &[Value], max_controls: usize) -> Vec<Value> {
+    fn visit(nodes: &[Value], path: &mut Vec<usize>, out: &mut Vec<Value>, max_controls: usize) {
         for (index, node) in nodes.iter().enumerate() {
-            if out.len() >= MAX_CONTROLS {
+            if out.len() >= max_controls {
                 return;
             }
             let Some(object) = node.as_object() else {
@@ -314,13 +181,20 @@ fn flatten_controls(nodes: &[Value]) -> Vec<Value> {
                     .and_then(Value::as_bool)
                     .unwrap_or(true)),
             );
-            for key in ["role", "name", "id", "bounds"] {
+            for key in [
+                "role",
+                "treeItem",
+                "name",
+                "id",
+                "bounds",
+                "identityTruncated",
+            ] {
                 if let Some(value) = object.get(key) {
                     control.insert(key.to_string(), value.clone());
                 }
             }
             if !secure {
-                for key in ["value", "editable"] {
+                for key in ["value", "valueTruncated", "editable", "expandState"] {
                     if let Some(value) = object.get(key) {
                         control.insert(key.to_string(), value.clone());
                     }
@@ -329,7 +203,7 @@ fn flatten_controls(nodes: &[Value]) -> Vec<Value> {
             out.push(Value::Object(control));
             if !secure {
                 if let Some(children) = object.get("children").and_then(Value::as_array) {
-                    visit(children, path, out);
+                    visit(children, path, out, max_controls);
                 }
             }
             path.pop();
@@ -337,7 +211,7 @@ fn flatten_controls(nodes: &[Value]) -> Vec<Value> {
     }
 
     let mut controls = Vec::new();
-    visit(nodes, &mut Vec::new(), &mut controls);
+    visit(nodes, &mut Vec::new(), &mut controls, max_controls);
     controls
 }
 
@@ -347,37 +221,15 @@ pub(super) fn inspect(
     window_bounds: [i32; 4],
     dims: [u32; 2],
 ) -> Result<Value, String> {
-    let uia = create()?;
-    let cache = cache_request(&uia)?;
-    // SAFETY: target.root_hwnd is the validated UIA root of the selected window/process.
-    let root = unsafe { uia.ElementFromHandleBuildCache(window::hwnd(target.root_hwnd), &cache) }
-        .map_err(err("root window; it may be closing or elevated"))?;
-    let root_pid = unsafe { root.CachedProcessId() }
-        .map(|p| p as u32)
-        .unwrap_or(0);
-    if root_pid != target.pid {
-        return Err("uia: the window's accessibility root belongs to another process".into());
-    }
-    let mut budget = Budget {
-        nodes_left: MAX_NODES,
-        visited_left: MAX_VISITED,
-        truncated: false,
-    };
-    let mut nodes = Vec::new();
-    visit(
-        &root,
-        target.pid,
+    scan(
+        &create()?,
+        target,
         window_bounds,
         dims,
-        &mut nodes,
-        0,
-        &mut budget,
-    );
-    Ok(json!({
-        "nodes": nodes,
-        "controls": flatten_controls(&nodes),
-        "truncated": budget.truncated
-    }))
+        View::Inspect,
+        None,
+        None,
+    )
 }
 
 // 仅从已验证的窗口根向下查找。被遮挡时 ElementFromPoint 会返回别的应用。
@@ -396,14 +248,18 @@ fn path_at(target: &Target, point: POINT) -> Result<Vec<IUIAutomationElement>, S
             return Err("secure text fields cannot be operated by the desktop tools".into());
         }
         // GPU 绘图层可能覆盖整个视图，不能把它当作可操作控件。
-        let next = children_of(&node).into_iter().find(|child| {
-            if unsafe { child.CachedProcessId() }.ok() != Some(target.pid as i32) {
-                return false;
+        let mut next = None;
+        for child in children_of(&node).map_err(err("cached children"))? {
+            let child = child.map_err(err("cached child"))?;
+            if unsafe { child.CachedProcessId() }.ok() == Some(target.pid as i32)
+                && unsafe { child.CachedBoundingRectangle() }.is_ok_and(|r| {
+                    r.left <= point.x && point.x < r.right && r.top <= point.y && point.y < r.bottom
+                })
+            {
+                next = Some(child);
+                break;
             }
-            unsafe { child.CachedBoundingRectangle() }.is_ok_and(|r| {
-                r.left <= point.x && point.x < r.right && r.top <= point.y && point.y < r.bottom
-            })
-        });
+        }
         path.push(node);
         let Some(child) = next else { break };
         node = child;
@@ -697,86 +553,6 @@ pub(super) fn set_value_at(target: &Target, point: POINT, value: &str) -> Result
     Ok(false)
 }
 
-/// 在已扁平化的 `controls` 列表中按语义条件（role / name / id / text）过滤，返回含中心坐标的结果。
-pub(super) fn query_controls(
-    controls: &[Value],
-    role: Option<&str>,
-    name: Option<&str>,
-    id: Option<&str>,
-    text: Option<&str>,
-    limit: usize,
-) -> Vec<Value> {
-    let role_q = role
-        .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty());
-    let name_q = name
-        .map(|s| s.trim().to_lowercase())
-        .filter(|s| !s.is_empty());
-    let id_q = id
-        .map(|s| s.trim().to_lowercase())
-        .filter(|s| !s.is_empty());
-    let text_q = text
-        .map(|s| s.trim().to_lowercase())
-        .filter(|s| !s.is_empty());
-    let cap = limit.clamp(1, 100);
-    let mut out = Vec::new();
-    for ctrl in controls {
-        if out.len() >= cap {
-            break;
-        }
-        let c_role = ctrl
-            .get("role")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        let c_name = ctrl
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_lowercase();
-        let c_id = ctrl
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_lowercase();
-        let c_val = ctrl
-            .get("value")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_lowercase();
-        if role_q.as_deref().is_some_and(|q| c_role != q) {
-            continue;
-        }
-        if name_q.as_deref().is_some_and(|q| !c_name.contains(q)) {
-            continue;
-        }
-        if id_q.as_deref().is_some_and(|q| !c_id.contains(q)) {
-            continue;
-        }
-        if text_q
-            .as_deref()
-            .is_some_and(|q| !c_name.contains(q) && !c_val.contains(q) && !c_id.contains(q))
-        {
-            continue;
-        }
-        let mut item = ctrl.clone();
-        if let Some(bounds) = ctrl.get("bounds").and_then(Value::as_object) {
-            let x = bounds.get("x").and_then(Value::as_f64).unwrap_or(0.0);
-            let y = bounds.get("y").and_then(Value::as_f64).unwrap_or(0.0);
-            let w = bounds.get("width").and_then(Value::as_f64).unwrap_or(0.0);
-            let h = bounds.get("height").and_then(Value::as_f64).unwrap_or(0.0);
-            if w > 0.0 && h > 0.0 {
-                item["center"] = json!({
-                    "x": (x + w / 2.0).round() as i64,
-                    "y": (y + h / 2.0).round() as i64,
-                });
-            }
-        }
-        out.push(item);
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -787,6 +563,9 @@ mod tests {
         assert_eq!(role(50004), "field");
         assert_eq!(role(50030), "document");
         assert_eq!(role(50003), "combobox");
+        assert_eq!(role(50008), "list");
+        assert_eq!(role(50007), "row");
+        assert_eq!(role(50024), "row");
         assert_eq!(role(12345), "group");
         assert!(reads_value(50004));
         assert!(reads_value(50003));
@@ -806,7 +585,7 @@ mod tests {
             }),
             json!({ "role":"group", "children":[{"role":"button", "enabled":false,"name":"Submit"}] }),
         ];
-        let controls = flatten_controls(&nodes);
+        let controls = flatten_controls(&nodes, MAX_CONTROLS);
         assert_eq!(controls.len(), 3);
         assert!(!json!(controls).to_string().contains("must-not-appear"));
         assert_eq!(controls[0]["index"], 0);
@@ -823,13 +602,20 @@ mod tests {
         let nodes = (0..MAX_CONTROLS + 5)
             .map(|index| json!({ "role": "text", "name": format!("{index}") }))
             .collect::<Vec<_>>();
-        assert_eq!(flatten_controls(&nodes).len(), MAX_CONTROLS);
+        assert_eq!(flatten_controls(&nodes, MAX_CONTROLS).len(), MAX_CONTROLS);
     }
 
     #[test]
     fn long_names_are_clipped() {
         let s = "a".repeat(MAX_NAME_CHARS + 10);
-        assert_eq!(clip(&s, MAX_NAME_CHARS).chars().count(), MAX_NAME_CHARS + 1);
-        assert_eq!(clip("short", MAX_NAME_CHARS), "short");
+        let mut node = json!({});
+        crate::tools::computer::targets::describe(&mut node, &s, "short");
+        let control = &flatten_controls(&[node], 1)[0];
+        assert_eq!(
+            control["name"].as_str().unwrap().chars().count(),
+            MAX_NAME_CHARS + 1
+        );
+        assert_eq!(control["identityTruncated"], true);
+        assert_eq!(control["id"], "short");
     }
 }

@@ -14,7 +14,7 @@
 
 1. 若同一供应商、同一基础地址的 `gpt-6.1-terra` 通过本地合成验证，且截图与持续观察设置未设为「从不」，自动模式会把桌面请求路由到该候选；执行使用原八个工具与普通 Responses/SSE，每轮最多发送一张最新授权画面，不是连续视频。首次请求观察具体窗口时须分别确认截图和持续观察，两次授权后才在本地单窗采样；拒绝持续观察保留标准按需单张路径，不改投其他模型。没有合格候选时保留原模型。
 2. 窗口不明确时先询问，不猜。首次请求观察具体窗口时，分别确认截图和持续观察，并明确说明目标窗口、数据接收方、停止方式以及可能每轮发图和产生费用；未确定目标前不开始采样。
-3. 输入框上方保留原状态条。用户能看到实际模型、目标、当前动作、是否在持续观察，以及为何退回标准模式。画面更新不产生一串聊天气泡。
+3. Windows 运行时状态显示在屏幕顶部的独立置顶浮层中，不占用会话输入区。用户能看到实际模型、目标、当前动作、是否在持续观察，以及为何退回标准模式；会话正文只保留工具结果与审批记录。
 4. 点击后自动核对目标，确认能输入后才写字。输入后立即读回同一窗口的内容；已授权的下一轮规划可同时获得一张动作后的新画面，无须模型再请求一次观察。没有证据不说成功，不为了得到成功回复再写一遍。
 5. 用户在写入前插话「改成周四，不要发送」时，旧文字不得落入输入框；如果已经写了周五，应先核对现状再决定能否安全替换，不能把周四直接追加在后面。
 6. 用户点停止后，不再发起新输入、自动截图或模型请求。停止不能撤销已经投递的输入；最终告诉用户做到哪一步、哪一步未核实。结束后释放采集资源，下一条普通聊天沿用原模型和推理档位。
@@ -97,6 +97,8 @@ Computer Use
 | 拒绝持续观察 | 保留标准按需单张路径，不改投其他模型 | 若连截图也不允许，则不拍图、不做依赖截图的输入；未经授权不持续采样 |
 
 设置只需在现有全局 Computer Use 区域表达 **自动（默认）/ 仅标准** 和现有专用模型选择。既有 `computerUse.modelProvider`、`modelId` 是手选路由；不要用高速设置改写聊天模型。旧版未设专用模型的用户不因升级而静默增加数据接收方或开启持续录制。项目配置不能覆盖这些偏好。
+
+`computerUse.enabled` 是全局总开关，缺省值为 `true` 以兼容旧配置。关闭后宿主不向模型暴露 Computer Use 工具，显式 `/computer` 入口也会被拒绝，不会探测桌面模型或采集窗口。开关开启并不代表每条消息都可操作桌面：宿主只对 `/computer`、`@computer` 或包含明确操作动词与桌面目标（例如“帮我打开微信窗口”“click the browser button”）的任务暴露桌面能力；代码、问答、解释类请求不会因模型自行生成工具名而自动接管。
 
 ### 3.2 如何判断「能用」
 
@@ -348,6 +350,225 @@ UIA 指 Windows UI Automation。生产逐轮画面路径与高速模式对每次
 - 本地模拟先跑完整剧本；联网先做少量冒烟，预算获准后主场景建议至少 **30 对**热运行。样本不足只列观测值，不能据此宣称稳定的 p95。失败和超时计入总次数，不能只挑成功轮次。
 - `T首动作`：提交到首个真实输入回执，列窗/截图不是输入。`T核实`：提交到首次可证明任务条件成立的读回。另记最终答复时间、停止受理到最后一次新动作提交、采集资源释放时间。无证据时 `T核实` 记未核实，不填 0。
 - 分项记录采集、编码、网络、模型、排队、审批、输入、应用响应和读回；并发时看端到端实际时钟，不直接相加。记录请求数（含重试和探测）、图数、上传字节、token、可得费用和成功/总数。
+
+### 控件定位回归与离线微基准（Windows / macOS）
+
+`cua_repl` 的 `app.query()` 可以返回多个候选。`app.waitFor()`、`app.waitForAll()` 中的每个选择器和直接使用选择器的动作要求唯一匹配，默认名称、ID、文本按包含匹配，`exact: true` 改为整串匹配，角色始终整串匹配。`limit` 只限制查询返回的条数，不是唯一性证明。
+
+优先向 `cua.getApp` 传入已确认的窗口令牌。也支持标题或进程名、正整数 PID，以及 `{pid, title, process}` 中一项或多项的组合；对象中的条件必须全部满足。名称查询优先完整标题，其次完整进程名，再按包含匹配。`AMBIGUOUS_WINDOW` 说明有多个同优先级候选，`INCOMPLETE_WINDOW_LIST` 说明窗口列表不完整；都应核对候选并使用明确令牌，不直接选择列表中的第一项。
+
+同一窗口有多项条件时，使用 `await app.waitForAll([条件一, 条件二], {timeoutMs: 3000, intervalMs: 100})`，每轮只读一次窗口，按传入顺序返回控件。支持 1–16 项，不把不同轮次的结果拼起来。`waitFor` 和 `waitForAll` 支持 `enabled: true/false`，先确认唯一，再等启用状态；同名且仅一项可用时仍报歧义。就绪后如页面重排，动作仍须重新验证引用。
+
+- 匹配多项（`AMBIGUOUS_TARGET`）或树不完整（`INCOMPLETE_SNAPSHOT`）时，检查候选再决定，不要自动取首项。可以用 `await app.click({role: 'button', name: '保存', exact: true})` 缩小范围；仍无法区分则请用户确认。
+- 直接传回查询得到的控件对象，或用最近一次 `getAXState()` / 含文本的 `getState()` 的索引。输入锁内重新读树，发现窗口、位置或身份字段已变（`STALE_TARGET`）时不派发，重新读回后再决定。`waitForUser` 交还前的引用不再有效。不要把旧引用改写成裸坐标重试。
+- 动态表单即使只是字体变化，也可能在输入后移动 1 像素。输入已验证后，等页面校验完成，重新 `waitForAll` 同窗的输入框、启用的按钮和成功提示，检查已填内容再继续。不要用多步之前取得的控件对象点击下一步，也不要从第一步重放。
+- 这不是系统提供的永久控件 ID。控件属性、路径和几何信息完全相同的替换，以及读取后发生的外部界面变化仍可能无法分辨。直接传入坐标不会按选择器查找；macOS 的后台单击和按坐标 `setValue` 可能另做 AX 命中测试。派发不代表业务操作成功，仍需验证结果。
+
+```bash
+cargo test --manifest-path src-tauri/Cargo.toml --lib tools::computer::targets::
+cargo test --manifest-path src-tauri/Cargo.toml --lib tools::computer::targets::tests::offline_selector_benchmark -- --ignored --nocapture
+```
+
+QuickJS 联测以合成窗口替换系统 I/O，不读取桌面或调用模型。微基准只计 Rust 对预构建的 10、100、220 项控件表进行唯一匹配的时间，每组 500 次，目标在末尾；输出 JSON 包含 `runs`、`passed`、`p50_ns`、`p95_ns`、`debug`。仅在同机同构建配置下对比，不含 UIA / AX 采集、输入、应用响应或模型延迟，不能作为端到端指标。
+
+### Windows / macOS：在动态表单中继续，不重放输入
+
+输入后，校验提示可能把按钮往下推，按钮也可能先启用、再禁用。此时不能继续点旧位置，也不必从头填写。`waitFor` / `waitForAll` 支持只读地找回同窗控件、核对值并等待目标稳定。例如：
+
+```js
+// app 已绑定目标窗口，名称和 ID 来自该应用。这里只写一次，后续校验全部只读。
+const field = {role: 'field', id: 'draft', name: '同步草稿', exact: true};
+const button = {role: 'button', id: 'commit', name: '确认草稿', exact: true};
+const [draft, save] = await app.waitForAll([field, button]);
+if (!draft.canRelocate || !save.canRelocate) throw Error('请核对字段和按钮的唯一标识');
+const wanted = '本地草稿 🌱';
+await app.setValue(draft, wanted);
+const [current, live] = await app.waitForAll([
+  {control: draft, valueEquals: wanted},
+  {control: save, enabled: true},
+], {stableMs: 300, intervalMs: 50, timeoutMs: 4500});
+// 只使用新对象。示例只核对当前草稿，不提交；需要提交时还须有相应授权并单独确认结果。
+console.log(current.value === wanted, live.enabled);
+```
+
+- **找回原控件**：只有等待返回的 `canRelocate:true` 原始对象可传给 `{control: ...}`。初次等待必须看到了完整的非空原生 ID，且在该窗内唯一；名称或 ID 被截短（`identityTruncated:true`）、密码框、概览或普通 `query()` 候选都不能作为重定位依据。没有标记时先核对，再用明确选择器只读等待，不要拿名称猜测原控件。复制对象、跨窗口对象、用户接管前的对象均无效。
+- **允许布局变动，不允许身份漂移**：每轮先按 ID 整串消歧（不区分大小写），再逐字核对 ID、角色、名称（含原本无名称）。暂时消失可继续等；同 ID 多项、身份不符、读取不完整会停止。返回新对象，不更新旧对象或数字索引。用找回的对象执行动作时，还会在输入锁内再次确认 ID 唯一，并严格核对新序号、路径和位置；不会在点击时自动追踪移动目标。
+- **核对已填内容**：`valueEquals` 仅用于等待普通字段或可读组合框，区分大小写及首尾空白，允许空串，不可与 `text` 混用。先消歧，再看值和 `enabled`；名称、ID、占位文字或不可读的值不能替代读回值。只接受最多 200 个 Unicode 码点且不含 NUL 的预期值；被截短的值（`valueTruncated:true`）不会判为相等。禁止用来读取密码框。`text` 仍是搜索条件，不是读回校验。
+- **等待稳定**：`stableMs` 默认 0（首轮满足就返回），须小于 `timeoutMs`。默认每 250 ms 采样，间隔范围 50–2000 ms；等待超时默认 10 秒，范围 100 ms–60 秒，另受脚本总时限和取消约束。正数要求跨多轮都就绪且整组返回的标识、路径、位置、状态和可见值相同；缺失、未就绪或变动都重新计时。等待使用 Rust 单调时钟，每轮重新核对窗口，不跨轮拼接结果。采样看不到两轮之间的短暂状态，也不能保证后续业务完成；有明确校验完成提示时，把它作为另一条等待条件。
+- **不重试写操作**：超时、`OUTCOME_UNKNOWN` 或 `READBACK_MISMATCH` 后只核对同窗结果，不重新填写或提交。等待不会自动发出输入，不能证明内容已保存。即使 ID 相同也无法识别属性完全一致的控件替换，尤其在页面切换或列表复用时，应另外核对业务对象。
+
+### Windows：不截图的原生控件操作（`cua_repl`）
+
+在智能或仅后台模式中，给 `app.click` 传入控件或选择器（单次左键），Windows 会优先用选中元素的 UIA 模式执行。`app.setValue` 用于提供可写 ValuePattern 的普通文本框和组合框；`app.setChecked` 只用于支持 TogglePattern 的复选框。纯文本模型可用，不要求先取得截图。前台模式、双击、右击和裸坐标不走这条语义路径。操作前仍须满足原任务的授权和输入策略。
+
+```js
+// 示例：app 为已确认的 Windows 目标窗口；控件名称和 ID 按实际查询结果填写。
+const [field, box] = await app.waitForAll([
+  {role: 'field', id: '101', exact: true, enabled: true},
+  {role: 'checkbox', name: 'Preview', exact: true},
+]);
+const write = await app.setValue(field, '会议纪要');
+if (!write.verified) throw Error('请先核对输入内容');
+const preview = await app.setChecked(box, true);
+if (!preview.verified || !preview.checked) throw Error('预览状态未确认');
+```
+
+- `submitted` 表示本次是否提交了操作，`verified` 只表示控件状态已核实。相同文本已经存在于可写的 ValuePattern，或复选框已经处于要求的状态时，成功回执为 `submitted:false, verified:true`，不重复写入或切换。`setChecked` 需要布尔值及语义目标，不支持坐标、强制前台或无法确定的三态；跨平台脚本先检查 `typeof app.setChecked === 'function'`。
+- 对会**新增一条已知状态文字**的 Windows 操作，可用 `await app.clickAndWait({role:'button', name:'保存', exact:true}, '草稿已保存', {timeoutMs:3000, intervalMs:100})`。要求智能或后台、语义目标和 InvokePattern。首帧必须完整，目标状态在点击前不存在；状态已存在则报 `STATUS_ALREADY_PRESENT`，不点击。提交后只在同窗等待唯一的 `role:'text'` 完整名称（不区分大小写，最多 200 字符）。超时或结果不明不重发。`statusObserved:true` 只表示看到了新文字，仍有 `verified:false`，不能证明文件已落盘或远程服务已处理。
+- 普通按钮的 `uia-invoke` 返回 `submitted:true, verified:false`。要另行核对预期结果，例如等待状态文本出现或核对文件。`OUTCOME_UNKNOWN` / `READBACK_MISMATCH` 表示已发出操作但未核实，停止当前序列，检查结果，不要自动重发或切换到模拟输入再做一次。
+- 以下验收仅限有 UIA 会话的 Windows。测试进程创建自己的非激活窗口，不使用外部账号或模型。第一条从 Rust 执行，第二条从 `ComputerTool` 进入 QuickJS，并限制后台输入和关闭截图。验收时独立读取文本、勾选状态、按钮回调及状态标签。单次耗时仅作排查，不代表实际应用或模型的端到端速度。
+
+```bash
+cargo test --offline --manifest-path src-tauri/Cargo.toml --lib tools::computer::native::fixture_tests::fixture_semantic_no_capture -- --ignored --exact --nocapture --test-threads=1
+cargo test --offline --manifest-path src-tauri/Cargo.toml --lib tools::computer::native::fixture_tests::fixture_repl_semantic_round_trip -- --ignored --exact --nocapture --test-threads=1
+```
+
+### Windows：按名称选择单选列表或下拉框
+
+选择已有选项用 `app.selectOption(容器, 完整选项名, {mode?})`。**写入文本不等于选中了选项**。传 `list` 或 `combobox` 容器，而不是全窗搜索出来的 `row`。容器用原控件对象、当前整窗概览索引或唯一选择器指定，选项只在该容器内消歧。
+
+```js
+// app 已绑定目标窗口，ID 和选项名以该应用的可访问名称为准。
+if (typeof app.selectOption !== 'function') throw Error('此平台暂不支持原生选项选择');
+const region = await app.waitFor({role:'list', id:'area', exact:true, enabled:true});
+const receipt = await app.selectOption(region, '苏州');
+if (!receipt.verified) throw Error('请先核对选择结果');
+// 已经选对时 submitted:false，不会重复触发变更通知。
+```
+
+- 仅智能或后台模式。选项名按完整字符串比较，区分大小写、首尾空白，最多 200 个 Unicode 码点，不能是全空白或含 NUL。名称重复（即使一项禁用）报 `AMBIGUOUS_TARGET`。无匹配、禁用、多选分别报 `NO_MATCH`、`DISABLED_TARGET`、`MULTI_SELECT_TARGET`。不会清空多选，也不接受坐标、树节点、菜单项和密码控件。
+- UIA 路径要求列表或组合框的单一直属列表提供可核对的单选和子项模式，选项和容器都必须报告选中。标准 Win32 非自绘 `ListBox` 和收起的 `CBS_DROPDOWNLIST` 按实际序号和 MSAA 状态核对；后者只读取系统关联的隐藏列表。选中状态改变且控件要求通知时，向原父窗口发送一次 `LBN_SELCHANGE` 或 `CBN_SELCHANGE`。全程不主动展开、不用截图或模拟键鼠。
+- 每个容器最多检查 4096 个直接子项，无法核对的虚拟化、截断、隐藏或嵌套列表报 `INCOMPLETE_SNAPSHOT` 或 `UNSUPPORTED_PATTERN`。部分 WebView2 收起的 `<select>` 不暴露任何选项，不能仅凭显示值确认唯一性。遇到这些情况不要猜选第一项或改写文本；请核对界面，必要时交由用户操作。macOS 暂不提供该方法。
+- `via:'native-select-option', verified:true` 仅确认当时的选中状态，不保证后续保存或业务校验通过。`OUTCOME_UNKNOWN` / `READBACK_MISMATCH` 后停止、核对结果，不能自动补选。选择可能滚动列表或改变后续控件位置；继续操作前重新等待目标，支持重定位的旧对象可用 `app.waitFor({control:旧对象, enabled:true})` 换取新引用。
+
+以下用例只在测试进程创建的非激活窗口运行。Win32 分别核对普通列表和下拉框各通知一次、未设置 `LBS_NOTIFY` 的列表已选中且零通知、应用撤回选择时只通知一次并返回 `READBACK_MISMATCH`。WebView2 通过本地页面的 `change` 次数和实际选项检查：普通列表与暴露直属列表的组合框各变更一次，收起且不暴露选项的 `<select>`、其他同名选项和多选列表均不变。
+
+```bash
+cargo test --offline --manifest-path src-tauri/Cargo.toml --lib -- --ignored --exact tools::computer::native::fixture_tests::fixture_select_option --nocapture --test-threads=1
+cargo test --offline --manifest-path src-tauri/Cargo.toml --lib -- --ignored --exact tools::computer::native::web_tests::webview2_select_option --nocapture --test-threads=1
+```
+
+### Windows：把指定控件滚入视口
+
+已知目标但看不到它时，用 `app.scrollIntoView(控件, {mode?})`。例如在长列表中查看某一行，无须估算滚轮格数，也不必选中它。`app.scroll(目标, deltaY, ...)` 仍按原来的滚轮语义工作。
+
+```js
+if (typeof app.scrollIntoView !== 'function') throw Error('此平台暂不支持按控件滚动');
+const row = {role:'row', name:'第 29 项', exact:true};
+const receipt = await app.scrollIntoView(row);
+if (!receipt.verified) throw Error('请核对列表视口');
+// 滚动可能改变位置；后续操作用新引用，不沿用旧坐标或旧索引。
+const current = await app.waitFor(row);
+```
+
+- 仅限 Windows 智能或后台模式。传同窗的唯一选择器、原始控件对象或最近一次整窗概览中的索引。目标必须已出现在辅助功能树中；未加载的虚拟列表项无法据此找到。拒绝坐标、窗口本身、禁用或密码控件。重名时先用 `app.query()` 消歧，不能假定第一项就是目标。
+- 已有一部分在视口内时返回 `submitted:false, verified:true`。否则要求目标提供 UIA `ScrollItemPattern`，只提交一次，随后只读回。`via:'uia-scroll-item', verified:true` 表示当时目标明确报告不在屏幕外，父链没有报告屏幕外，且这些矩形与窗口有共同的正面积交集。仅在已绑定的 WebView2 中，文档外层、完整包住文档的宿主面板允许 UIA 明确返回“不支持”屏外属性。回执不表示完全可见、无遮挡、能点击或已选中。不截图、不模拟滚轮或键鼠，不自动置前。
+- 模式或视口证据不足时可能报 `UNSUPPORTED_PATTERN`。遇到 `OUTCOME_UNKNOWN` 或 `READBACK_MISMATCH` 时，先检查实际状态，不自动重发。如果原 `waitFor` 结果有 `canRelocate:true`，滚动后也可用 `app.waitFor({control:原对象})` 取得新引用。
+
+以下测试只操作自建非激活窗口。Win32 直接核对列表首项、目标矩形与客户区、选中项及焦点；WebView2 本地页面独立核对嵌套视口、同名按钮所在的另一滚动区和非滚动事件。
+
+```bash
+cargo test --offline --manifest-path src-tauri/Cargo.toml --lib scroll_into_view -- --ignored --nocapture --test-threads=1
+```
+
+### Windows：展开或收起树节点
+
+操作目录或分级导航时，用 `app.setExpanded(节点, true/false, {mode?})` 指定最终状态，不必猜小箭头的位置。展开成功不表示子项已加载；逐层等待下一项，再继续操作。
+
+```js
+if (typeof app.setExpanded !== 'function') throw Error('此平台暂不支持树节点操作');
+const folder = {role:'treeitem', name:'资料', exact:true};
+const opened = await app.setExpanded(folder, true);
+const child = await app.waitFor({role:'treeitem', name:'项目归档', exact:true, within: folder});
+console.log(opened.submitted, child.name);
+// 用完后按选择器重新定位父节点，不复用布局变化前的索引。
+await app.setExpanded(folder, false);
+```
+
+- `role:'treeitem'` 只匹配 UIA 树项。为兼容原脚本，返回对象仍为 `role:'row'`，并带 `treeItem:true`。能读取时，`expandState` 是 `collapsed`、`expanded`、`partiallyExpanded` 或 `leaf`。缺少此字段不能推断为收起。可用 `within: parentControl` 将 `app.query`、`app.waitFor` 和动作选择器限定到父控件的后代；父控件必须是本窗口当前返回的原始控件对象，父级移动或失效时会报 `STALE_TARGET`。
+- 仅支持 Windows 智能或后台模式。使用同窗选择器、原始控件对象或最近一次整窗概览的索引。拒绝坐标、普通列表项、组合框、禁用和密码控件。叶节点、部分展开、状态未知或不提供 UIA `ExpandCollapsePattern` 时不发送操作。不模拟按键或鼠标，不自动置前。
+- `via:'uia-expand-collapse', verified:true, expanded:true/false` 只确认该节点当时的展开状态。已经满足时 `submitted:false`，否则只提交一次，随后只读回。遇到 `OUTCOME_UNKNOWN` 或 `READBACK_MISMATCH` 要先核对应用实际状态，不自动重发。
+
+以下两个用例只操作自建非激活窗口。Win32 在展开、收起后分别读取 `TVIS_EXPANDED`，并检查选择和焦点；[首次展开后的通知可能被系统省略](https://learn.microsoft.com/en-us/windows/win32/controls/tvm-expand)，不能只按通知次数判定结果。WebView2 本地页面独立记录子项是否显示、目标触发次数及同名列表项是否被误操作。
+
+```bash
+cargo test --offline --manifest-path src-tauri/Cargo.toml --lib set_expanded -- --ignored --nocapture --test-threads=1
+```
+
+### Windows：表单查询对照
+
+Windows 收到已注册的窗口令牌时直接复核窗口及进程，不再枚举桌面。`app.query` 和等待接口按角色、名称及 ID 排除无关的输入框后再读值；引用或按名称、ID 定位的动作无须采集整窗输入值。`text` 仍可以匹配字段值，`getAXState()` 提供有界概览。每个写动作保留锁内复核，不跨动作复用旧的 UIA 树或 COM 指针。
+
+```bash
+cargo test --offline --manifest-path src-tauri/Cargo.toml --lib tools::computer::native::fixture_tests::fixture_query_batch_benchmark -- --ignored --exact --nocapture --test-threads=1
+```
+
+以上基准使用自建、非激活的 Win32 表单（13 个普通输入框，另含密码框），预热后交替跑 30 对。`sequential_full` 用原路径分别完整检查三次，`batch_filtered` 一次读取输入框、复选框和按钮三项。断言概览读到 13 个普通值、批量只读到 1 个值，密码框不含值；用完整表独立推导预期 ID 唯一性后，严格比较字段和顺序。统计 Rust 侧读窗、UIA 扫描和选择器匹配耗时，不含 QuickJS、模型、审批和应用输入；样本分位数只说明此夹具在该次运行中的表现。
+
+本地 Windows x64 Debug 样本（2026-12-24，`df51eeb` 加工作区改动）：此前逐项完整检查 p50 / p95 为 149.71 / 175.41 ms，批量按需读取为 45.21 / 52.95 ms。加入重定位并修复概览漏读后复测 30 对，全部匹配，逐项为 132.19 / 145.35 ms，批量为 38.53 / 44.83 ms。两条路径均无截图、模型调用和写操作。此对照同时改变了扫描次数和取值范围，不能据此单独归因或推算其他应用的提速。
+
+### Windows / macOS：大型 AX 窗口按需定位
+
+Windows 与 macOS 的 `getAXState()` 都保留最多 220 项的有界概览。概览中没有想找的控件且 `truncated:true` 时，仍可用 `app.query()`、`waitFor()`、`waitForAll()` 或选择器直接定位。把返回的**原始控件对象**传回动作，不要把其 `index` 当作结果数组下标或概览里可用的数字引用。
+
+- 两个平台的定位只访问绑定窗口，按需保留原始索引、路径和候选引用；Windows 使用一次 UIA 控制视图缓存，macOS 使用一次 AX 窗口树遍历。Windows 最多 4096 个可列出的控件、16000 个访问节点、32 层（含根）；macOS 最多 4096 个可列出的控件、16000 个访问节点、24 层（含根）。这些上限约束 Rust 侧的遍历和输出，不限制系统提供方创建缓存或返回子树的时间/内存。尚未加载或未暴露给辅助功能 API 的虚拟列表项不在查找范围内。
+- 定位不构造整棵 JSON 树。普通查询按 `limit` 保留候选（默认 20，最多 100）；需要唯一性的每个条件至多留两项，第二项用于识别重名。拖拽两端和动作目标在同一次扫描中判断；密码框不读值、不遍历子树。macOS 的 `setValue` 也不再先读取整窗字段，而只读取选择器可能需要的值。
+- 截断不能证明唯一或不存在。此时 `app.query()` 可以给出已见候选，并给每个候选加上 `snapshotTruncated:true`；零命中报 `INCOMPLETE_SNAPSHOT`，而非返回 `[]`。按 `limit` 主动停止不属于扫描失败；未出现截断标记也不代表唯一。选择器动作、等待和“状态原先不存在”的检查在证据不足时同样拒绝，不补点。明确选定且已在本次扫描中找到的原始对象无需同名唯一，但仍在输入锁内复核窗口、原始序号、路径、身份字段和位置。检测到引用变化时报 `STALE_TARGET`；不可区分的同位置同属性替换仍可能无法识别。
+
+macOS 的概览和定位共用先序遍历，路径保留匿名容器的子项序号，不再只看每个父节点的前 64 项。`AXIdentifier` 对应选择器 `id`；无标题的静态文本可用 `AXValue` 作为名称。后台单击按钮等可按压控件、用语义目标调用 `setValue` 时直接使用当次选中的 AX 元素，不按坐标重新找另一个控件。原生提交失败且结果不明时返回 `OUTCOME_UNKNOWN`，不再自动补点或重输；`submitted:true, verified:false` 不等于业务完成。按坐标 `setValue` 也要求命中可识别的 AX 字段或组合框，不再猜测焦点并全选重输。仅后台模式下不派发需要前台的 macOS 拖拽。
+
+```bash
+cargo test --offline --manifest-path src-tauri/Cargo.toml --lib -- tools::computer::targets::ax::tests:: --test-threads=1
+```
+
+上述合成树测试运行真实的 Rust 遍历与选择逻辑，替代的是系统 AX 属性来源，不操作个人窗口。覆盖宽树尾部、原始路径、重名、重排、密码边界、读取失败、取消和预算。交叉 `cargo check` 即使通过也不代表完成链接或实际调用了系统框架。
+
+**Mac 实机待验收**：在有 Apple SDK 的 Mac 上，使用常规环境（不设置 `DOCS_RS`）运行 `cargo check --manifest-path src-tauri/Cargo.toml --lib` 和上述测试。交互验收仅对自建测试进程开放辅助功能，禁用截图，使用明确的窗口令牌：
+
+1. 让测试应用提供两个窗口，各自记录回调。目标窗口在同一容器中放置 260 个按钮、一个带 `AXIdentifier` 的尾部文本框和一个只填合成内容的安全框。核对 `getAXState()` 的截断标记、`query` 返回的尾部对象和两个窗口的回调隔离。
+2. 在概览边界两侧放置同名按钮。按名操作应报 `AMBIGUOUS_TARGET`；给尾部文本框增加匿名父容器后，旧引用应报 `STALE_TARGET`。使用 `canRelocate:true` 的等待结果重新定位，读回一次写入的值并检查稳定条件；再人为加入同 ID 的另一个控件，等待和新引用动作均须拒绝。独立核对测试应用收到的内容与次数，安全框及另一个窗口不得发生写入或泄露值。
+3. 在 4096 项预算外再放一个同名项。按选择器操作和等待不得把已见项判为唯一；查询只在末尾存在的项应报 `INCOMPLETE_SNAPSHOT`。同时检查中途取消、被拒绝的拖拽和结果不明的提交不会补发输入。
+
+### Windows：应用兼容矩阵与实机验收
+
+| 应用/控件类型 | 当前隔离证据 | 状态 | 下一步实机检查 |
+| --- | --- | --- | --- |
+| Win32 标准控件（EDIT、BUTTON、LISTBOX、COMBOBOX） | 自建窗口覆盖文本读写、按钮回调、列表/下拉选择、禁用和密码拒绝 | 隔离验证通过 | 在目标软件的无敏感测试表单复核名称、ID、读回和动态重排 |
+| Win32 TreeView | 自建 `SysTreeView32` 覆盖展开/收起、选择与焦点保持 | 隔离验证通过 | 检查实际软件是否暴露 `ExpandCollapsePattern` 和可靠状态 |
+| WebView2 | 本地非激活页面覆盖动态表单、树、范围查询和大型控件树 | 隔离验证通过 | 抽查实际 WebView2 宿主的页面控件树、输入与状态读回 |
+| Electron | 有条件运行的窗口回归入口 | 尚未完成本机验收 | 在指定 Electron 应用版本运行相同操作清单 |
+| WPF / WinUI / UWP | 当前没有专用隔离夹具与实机记录 | 待覆盖 | 先建立对应框架的最小测试应用，再验收目标应用 |
+
+实机样本按“框架/应用版本、Windows 版本、控件类型、目标名称与 ID、动作回执、独立读回、重排/延迟行为、误操作次数、截图次数”记录。只使用自建文档或无敏感测试数据；遇到无法唯一定位、状态不明或结果不符时，记录为未通过并保留错误码，不重试写操作。隔离夹具通过不能替代第三方软件实机验收。
+
+以下范围定位回归只创建测试进程自己的 WebView2 窗口：两个项目都包含同名“文档”，限定 `within` 后只展开指定项目下的节点，并检查另一个分支不变。
+
+```bash
+cargo test --offline --manifest-path src-tauri/Cargo.toml --lib tools::computer::native::web_tests::webview2_scoped_tree_actions -- --ignored --exact --nocapture --test-threads=1
+```
+
+### Windows：动态与大型 WebView2 表单验收
+
+```bash
+cargo test --offline --manifest-path src-tauri/Cargo.toml --lib tools::computer::native::web_tests::webview2_background_semantic -- --ignored --exact --nocapture --test-threads=1
+cargo test --offline --manifest-path src-tauri/Cargo.toml --lib tools::computer::native::web_tests::webview2_reflow_recovery -- --ignored --exact --nocapture --test-threads=1
+cargo test --offline --manifest-path src-tauri/Cargo.toml --lib tools::computer::native::web_tests::webview2_reflow_ambiguity -- --ignored --exact --nocapture --test-threads=1
+```
+
+仅在有 WebView2 的 Windows 会话运行。测试进程创建不激活的窗口和临时配置目录，加载内嵌 HTML；输入只走 `ComputerTool → QuickJS → UIA`，页面脚本负责模拟业务和独立记录事件。填入中文和 Emoji 后，页面延迟 180 ms 添加校验提示并重新启用按钮；检查旧引用不能写入、重新取得的控件值一致、重复设值不再次触发输入。按钮点击后延迟 250 ms 显示新状态，DOM 单独回报 `inputs=1`、`clicks=1` 和文本一致。禁截图和前台回退，不代表普通浏览器、Electron 或其他第三方应用的兼容性。
+
+`webview2_reflow_recovery` 先让名称等于期望值、实际字段内容不同，验证不能误报成功（旧实现忽略新条件，报 `field label passed as value`）。再填写一次，页面立即重排、100 ms 后禁用按钮、再过 140 ms 插入提示并重新启用。要求 300 ms 稳定等待返回新引用，拒绝旧引用，最后只提交一次。页面独立核对 `inputs=1`、`clicks=1`、`early=0`，提前提交或值不符都会计入 `early`。
+
+`webview2_reflow_ambiguity` 在找回按钮后插入一个同 ID、不同名的禁用按钮，保持原按钮序号和位置不变。再次等待、单击和带状态确认的点击都应拒绝，名称已变的另一个控件也不应找回。额外检查密码框和截短值；仅允许点击独立计数按钮一次，页面核对 `inputs=1`、`reports=1`、`traps=0`。
+
+```bash
+cargo test --offline --manifest-path src-tauri/Cargo.toml --lib tools::computer::native::web_tests::webview2_locator_budget -- --ignored --exact --nocapture --test-threads=1
+```
+
+- 260 个干扰按钮：旧路径曾在写入前报 `tail target missing: overview=220, hits=0`。验证尾部字段和嵌套控件可查、跨概览边界的重名被拒绝、`limit:1` 不绕过消歧、密码值不泄露、重排后旧引用被拒绝。用 DOM 回调核对写入和提交次数。
+- 4100 个干扰按钮：同名按钮分处定位预算两侧。仅扩大预算的中间版本曾让 `app.query()` 对末尾独有按钮误报空数组，测试报 `incomplete scan accepted: empty discovery`。验证超预算时不猜测唯一性或状态缺失，不能误点隐藏重名项；前部计数按钮的查询结果必须带 `snapshotTruncated:true`，只允许按该原始引用点击一次。
+
+本地 WebView2 159.0.4402.78 动态表单回归得到 `complete|inputs=1|clicks=1|match=true`；260 项大窗口回归得到 `done|inputs=1|clicks=1|traps=0|match=true`；4100 项超预算回归得到 `checked|reports=1|traps=0`。三者均在自建非激活页面、禁截图及前台回退的 Debug 测试环境中执行；耗时只用于排查，不外推到普通浏览器、Electron、Office 或其他第三方应用。
 
 ### 离线标准基线口径（CU-0.2）
 

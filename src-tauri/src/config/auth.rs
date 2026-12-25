@@ -86,6 +86,19 @@ impl AuthStore {
     }
 
     pub fn set_api_key(path: &Path, provider: String, api_key: Option<String>) -> AppResult<bool> {
+        Self::set_api_key_profile(path, provider, None, api_key)
+    }
+
+    pub fn set_api_key_profile(
+        path: &Path,
+        provider: String,
+        key_id: Option<String>,
+        api_key: Option<String>,
+    ) -> AppResult<bool> {
+        let entry = key_id
+            .filter(|id| !id.trim().is_empty())
+            .map(|id| format!("{provider}::key:{id}"))
+            .unwrap_or(provider);
         Self::update(path, |store| {
             match api_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 Some(key) if is_protected(key) => Err(crate::error::AppError::InvalidArg(
@@ -93,14 +106,14 @@ impl AuthStore {
                 )),
                 Some(key) => {
                     store.entries.insert(
-                        provider,
+                        entry,
                         AuthCredential::ApiKey {
                             key: key.to_owned(),
                         },
                     );
                     Ok(true)
                 }
-                None => Ok(store.entries.remove(&provider).is_some()),
+                None => Ok(store.entries.remove(&entry).is_some()),
             }
         })
     }
@@ -150,6 +163,24 @@ impl AuthStore {
         provider: &str,
         models_cfg: &ModelsConfig,
     ) -> Option<(String, &'static str)> {
+        self.resolve_api_key_for_model(provider, None, models_cfg)
+    }
+
+    pub fn resolve_api_key_for_model(
+        &self,
+        provider: &str,
+        key_id: Option<&str>,
+        models_cfg: &ModelsConfig,
+    ) -> Option<(String, &'static str)> {
+        if let Some(key_id) = key_id.filter(|id| !id.trim().is_empty()) {
+            let profile_entry = format!("{provider}::key:{key_id}");
+            if let Some(AuthCredential::ApiKey { key }) = self.entries.get(&profile_entry) {
+                if let Some(plain) = read_secret(key).filter(|value| !value.trim().is_empty()) {
+                    return Some((plain, "auth.json"));
+                }
+            }
+        }
+
         // 1. auth.json API keys only. Legacy OAuth entries are tolerated on disk but never
         // resolved as credentials, so an old token cannot silently keep a provider working.
         if let Some(AuthCredential::ApiKey { key }) = self.entries.get(provider) {
@@ -339,6 +370,41 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[test]
+    fn key_profiles_are_saved_and_resolved_without_breaking_default_key() {
+        let dir =
+            std::env::temp_dir().join(format!("pragent-auth-profile-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("auth.json");
+        AuthStore::set_api_key(&path, "acme".into(), Some("default-key".into())).unwrap();
+        AuthStore::set_api_key_profile(
+            &path,
+            "acme".into(),
+            Some("team-b".into()),
+            Some("team-b-key".into()),
+        )
+        .unwrap();
+        let store = AuthStore::load(&path).unwrap();
+        let models = ModelsConfig::default();
+        assert_eq!(
+            store.resolve_api_key_for_model("acme", Some("team-b"), &models),
+            Some(("team-b-key".into(), "auth.json"))
+        );
+        assert_eq!(
+            store.resolve_api_key_for_model("acme", Some("default"), &models),
+            Some(("default-key".into(), "auth.json"))
+        );
+        AuthStore::set_api_key_profile(&path, "acme".into(), Some("team-b".into()), None).unwrap();
+        assert_eq!(
+            AuthStore::load(&path).unwrap().resolve_api_key_for_model(
+                "acme",
+                Some("team-b"),
+                &models
+            ),
+            Some(("default-key".into(), "auth.json"))
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn legacy_oauth_entries_are_tolerated_but_not_resolved() {
         let dir =

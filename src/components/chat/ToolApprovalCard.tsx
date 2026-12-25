@@ -24,8 +24,8 @@ function ApprovalRequest({ approval, sessionId }: { approval: PendingToolApprova
   const [error, setError] = useState<string | null>(null);
 
   const point = isComputerPointTool(approval.toolName);
-  const authorization =
-    approval.toolName === "computer_observe" ? approval.computerAuthorization : undefined;
+  const authorization = approval.computerAuthorization;
+  const replCapture = approval.toolName === "cua_repl" && approval.arguments?.allowScreenshots === true;
   const entries = useSessionStore((s) => point ? s.current?.linearEntries : undefined);
   const shot = useMemo(() => entries && findComputerScreenshot(entries, approval), [entries, approval]);
   const [viewed, setViewed] = useState<ComputerScreenshot["part"]>();
@@ -85,7 +85,7 @@ function ApprovalRequest({ approval, sessionId }: { approval: PendingToolApprova
       return (
         <div className="space-y-2">
           <p className="text-[12px] leading-[18px] text-tx-secondary">
-            {t(authorization.scope === "continuous"
+            {t(replCapture ? "approval.computer.auth.replNotice" : authorization.scope === "continuous"
               ? "approval.computer.auth.continuousNotice"
               : "approval.computer.auth.screenshotNotice")}
           </p>
@@ -97,7 +97,7 @@ function ApprovalRequest({ approval, sessionId }: { approval: PendingToolApprova
           <div className="space-y-1.5 rounded-xl border border-bd-divider bg-canvas p-3 text-[12px] leading-[18px]">
             <div className="break-words text-tx-primary">
               {t("approval.computer.auth.target", {
-                target: approval.windowLabel?.trim() || "—",
+                target: replCapture ? t("approval.computer.auth.replTarget") : approval.windowLabel?.trim() || "—",
               })}
             </div>
             <div className="break-words text-tx-primary">
@@ -109,11 +109,13 @@ function ApprovalRequest({ approval, sessionId }: { approval: PendingToolApprova
             <div className="break-all font-mono text-tx-primary">
               {t("approval.computer.auth.endpoint", { endpoint: endpoint || "—" })}
             </div>
-            <div className="text-tx-secondary">{t("approval.computer.auth.data")}</div>
+            {replCapture ? (
+              <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap break-all rounded-lg bg-code p-2 font-mono text-[11.5px]">{typeof args.code === "string" ? args.code : "—"}</pre>
+            ) : <div className="text-tx-secondary">{t("approval.computer.auth.data")}</div>}
             <div className="text-tx-secondary">
               {t(authorization.scope === "continuous" ? "approval.computer.auth.stop" : "approval.computer.auth.stopTask")}
             </div>
-            <div className="font-medium text-warning">{t("approval.computer.auth.taskScope")}</div>
+            <div className="font-medium text-warning">{t(replCapture ? "approval.computer.auth.replScope" : "approval.computer.auth.taskScope")}</div>
           </div>
         </div>
       );
@@ -221,7 +223,7 @@ function ApprovalRequest({ approval, sessionId }: { approval: PendingToolApprova
           <ShieldAlert className="w-4 h-4 text-warning shrink-0" />
           <span className="text-[13px] font-semibold text-tx-primary [overflow-wrap:anywhere]">
             {authorization
-              ? t(authorization.scope === "continuous"
+              ? t(replCapture ? "approval.computer.auth.replTitle" : authorization.scope === "continuous"
                   ? "approval.computer.auth.continuousTitle"
                   : "approval.computer.auth.screenshotTitle")
               : isComputer

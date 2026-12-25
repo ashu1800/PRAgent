@@ -366,7 +366,11 @@ impl DesktopRuntime {
             return;
         };
         // 同一批后续动作只见过原请求的画面，不能借用刚读到的新图或输入前的旧图。
-        if tool == "computer_observe" || super::is_input_tool(tool) {
+        if matches!(
+            tool,
+            "computer_observe" | "cua_repl" | "computer_launch_app" | "computer_activate_window"
+        ) || super::is_input_tool(tool)
+        {
             task.target = None;
             #[cfg(windows)]
             if tool != "computer_observe" || output.is_error {

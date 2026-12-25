@@ -1767,6 +1767,7 @@ function handleStreamEvent(
       set((s) =>
         updateSessionRun(s, originSessionId, (rs) => applyComputerUseStatus(rs, ev))
       );
+      void api.computerUseOverlayUpdate({ sessionId: originSessionId, ...ev }).catch(() => {});
       break;
 
     case "userQuestionRequested":

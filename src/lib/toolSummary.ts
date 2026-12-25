@@ -175,7 +175,11 @@ export function summarizeCompletedCalls(
         pushUnique(t("question.title"));
         break;
       case "get_goal":
+        pushUnique(t("tool.verb.getGoal"));
+        break;
       case "create_goal":
+        pushUnique(t("tool.verb.createGoal"));
+        break;
       case "update_goal":
         pushUnique(t("tool.verb.goal"));
         break;
@@ -252,7 +256,9 @@ export function describeRunningCall(
           ? typeof c.argumentsObj?.title === "string"
             ? c.argumentsObj.title
             : ""
-          : c.toolName === "create_goal"
+          : c.toolName === "get_goal"
+           ? ""
+           : c.toolName === "create_goal"
             ? typeof c.argumentsObj?.objective === "string"
               ? c.argumentsObj.objective
               : ""
@@ -320,7 +326,9 @@ export function describeRunningCall(
       case "exit_plan_mode":
         return t("tool.running.plan");
       case "get_goal":
+        return t("tool.verb.getGoal");
       case "create_goal":
+        return t("tool.running.goal");
       case "update_goal":
         return t("tool.running.goal");
       case "timeline_tree":

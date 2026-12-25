@@ -39,8 +39,7 @@ import { useComposerCommands } from "@/hooks/useComposerCommands";
 import { ModelEffortSelector, type ThinkingOption } from "./ModelEffortSelector";
 import { useDraftShelf, DraftShelfError, HERO_DRAFT_SCOPE } from "@/stores/useDraftShelf";
 import { ComposerCommandMenu } from "./ComposerCommandMenu";
-import { ComputerUseStatus } from "./ComputerUseStatus";
-import { computerRunInfo, observingComputerTasks } from "@/lib/computerTool";
+import { computerRunInfo } from "@/lib/computerTool";
 import { ComposerDraftShelf } from "./ComposerDraftShelf";
 import { ComposerInput } from "./ComposerInput";
 import { ComposerMetricsBar } from "./ComposerMetricsBar";
@@ -95,21 +94,6 @@ export const Composer: React.FC<ComposerProps> = ({
     })
   );
   const computerTaskRunning = computerRun.active;
-  const otherObservingTasks = useSessionStore(
-    useShallow((s) => observingComputerTasks(s.runStates, s.current?.sessionId ?? null))
-  );
-  const sessions = useSessionStore((s) => s.sessions);
-  const otherObserving = useMemo(
-    () =>
-      otherObservingTasks.map((task) => {
-        const summary = sessions.find((item) => item.sessionId === task.sessionId);
-        return {
-          ...task,
-          sessionLabel: summary?.name || summary?.previewText || task.sessionId,
-        };
-      }),
-    [otherObservingTasks, sessions]
-  );
   const liveInlineBash = useSessionLive((s) => Boolean(s.liveInlineBash), isRunning);
   const composerMarkdownEnabled = useAppStore((s) => s.experience.composerMarkdownEnabled);
   // 正文由编辑器订阅；普通续写不需要重新渲染工具栏、模型选择器和会话指标。
@@ -845,7 +829,6 @@ export const Composer: React.FC<ComposerProps> = ({
             <span aria-hidden="true" className="pragent-plan-brackets pointer-events-none" />
           )}
           {topSlot}
-          <ComputerUseStatus planMode={planMode} run={computerRun} otherObserving={otherObserving} />
           {imageRail}
           <div
             data-composer-box="true"

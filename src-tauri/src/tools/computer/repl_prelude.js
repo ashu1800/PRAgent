@@ -48,63 +48,164 @@
     });
   }
 
-  function centerOfBounds(b) {
-    if (!b || typeof b.x !== "number" || typeof b.y !== "number") return null;
-    const w = typeof b.width === "number" ? b.width : 0;
-    const h = typeof b.height === "number" ? b.height : 0;
-    return [Math.round(b.x + w / 2), Math.round(b.y + h / 2)];
+  // 独立保存原始目标，不信任脚本修改过的 index/center/bounds，也不缓存输入框的值。
+  let references = new WeakMap();
+  let snapshots = new WeakMap();
+
+  function remember(app, controls, full, filters) {
+    const index = full ? new Map() : null;
+    let i = 0;
+    for (const c of controls || []) {
+      const ref = {
+        window: app.token, index: c.index, role: c.role, treeItem: c.treeItem, name: c.name, id: c.id,
+        path: c.path && c.path.slice(), bounds: c.bounds && Object.assign({}, c.bounds),
+        secure: c.secure === true, canRelocate: c.canRelocate === true,
+        identityTruncated: c.identityTruncated === true,
+        recheckId: !!(filters && filters[i].reference),
+      };
+      i++;
+      references.set(c, ref);
+      if (index) index.set(c.index, ref);
+    }
+    if (index) snapshots.set(app, index);
+    return controls;
   }
 
-  function resolvePoint(app, target) {
-    if (Array.isArray(target) && target.length >= 2) {
-      return [Math.round(target[0]), Math.round(target[1])];
+  function inspect(app) {
+    snapshots.delete(app);
+    const ax = rpc("inspect", { window: app.token });
+    remember(app, ax.controls, true);
+    return ax;
+  }
+
+  function selector(filter, app) {
+    const f = filter || {};
+    let within;
+    if (f.within !== undefined) {
+      within = references.get(f.within);
+      if (!within || !app || within.window !== app.token) {
+        throw new Error("STALE_TARGET: within requires a current parent control from this window");
+      }
     }
+    return { role: f.role, name: f.name, id: f.id, text: f.text, exact: f.exact, within };
+  }
+
+  function waitOptions(opts) {
+    const o = opts || {};
+    function ms(key, fallback) {
+      const n = o[key] === undefined ? fallback : o[key];
+      if (!Number.isSafeInteger(n) || n < 0) throw new Error("INVALID_SELECTOR: invalid " + key);
+      return n;
+    }
+    const timeoutMs = Math.min(Math.max(ms("timeoutMs", 10000), 100), 60000);
+    const intervalMs = Math.min(Math.max(ms("intervalMs", 250), 50), 2000);
+    const stableMs = ms("stableMs", 0);
+    if (stableMs >= timeoutMs) throw new Error("INVALID_SELECTOR: stableMs must be shorter than timeoutMs");
+    return { timeoutMs, intervalMs, stableMs };
+  }
+
+  function waitCondition(app, filter) {
+    if (!filter || typeof filter !== "object" || Array.isArray(filter)) {
+      throw new Error("INVALID_SELECTOR: expected a selector or {control: original}");
+    }
+    const state = { enabled: filter.enabled, valueEquals: filter.valueEquals };
+    if ("enabled" in filter && typeof state.enabled !== "boolean") throw new Error("INVALID_SELECTOR: enabled must be boolean");
+    if ("valueEquals" in filter && typeof state.valueEquals !== "string") throw new Error("INVALID_SELECTOR: valueEquals must be a string");
+    if ("control" in filter) {
+      const reference = references.get(filter.control);
+      if (!reference || reference.window !== app.token) throw new Error("STALE_TARGET: use an original control from this window");
+      if (["role", "name", "id", "text", "exact"].some(key => key in filter)) {
+        throw new Error("INVALID_SELECTOR: wait for a control or a selector, not both");
+      }
+      return { reference, ...state };
+    }
+    if ("index" in filter || "bounds" in filter || "center" in filter || references.has(filter)) {
+      throw new Error("STALE_TARGET: use {control: original} to refresh a control");
+    }
+    return { ...selector(filter, app), ...state };
+  }
+
+  // 不在查询和动作之间传递裸坐标：Rust 持有输入锁时才进行最终定位。
+  function pointArgs(app, target, end) {
+    let reference;
     if (typeof target === "number") {
-      const ax = app._lastAX || rpc("inspect", { window: app.token });
-      app._lastAX = ax;
-      const list = (ax && ax.controls) || [];
-      const found = list.find(function (c) { return c.index === target; });
-      if (!found || !found.bounds) {
-        throw new Error("Control index " + target + " not found or has no bounds");
-      }
-      return centerOfBounds(found.bounds);
-    }
-    if (target && typeof target === "object") {
-      if (typeof target.x === "number" && typeof target.y === "number") {
-        return [Math.round(target.x), Math.round(target.y)];
-      }
-      if (target.center && typeof target.center.x === "number" && typeof target.center.y === "number") {
-        return [Math.round(target.center.x), Math.round(target.center.y)];
-      }
-      if (target.bounds) {
-        const c = centerOfBounds(target.bounds);
-        if (c) return c;
-      }
-      if (target.role || target.name || target.id || target.text) {
-        const hits = rpc("query", {
-          window: app.token,
-          role: target.role,
-          name: target.name,
-          id: target.id,
-          text: target.text,
-          limit: 5,
-        });
-        if (!hits || !hits.length) {
-          throw new Error("No UI element matched selector: " + JSON.stringify(target));
+      const index = snapshots.get(app);
+      reference = index && index.get(target);
+    } else if (target && typeof target === "object") {
+      reference = references.get(target);
+      if (!reference && !("index" in target || "bounds" in target || "center" in target)) {
+        if ("control" in target || "valueEquals" in target) {
+          throw new Error("INVALID_TARGET: pass the control returned by waitFor, not a wait condition");
         }
-        const first = hits[0];
-        if (first.center) return [Math.round(first.center.x), Math.round(first.center.y)];
-        if (first.bounds) return centerOfBounds(first.bounds);
-        throw new Error("Matched element has no screen bounds: " + JSON.stringify(first));
+        const [x, y] = Array.isArray(target) ? target : [target.x, target.y];
+        if (Number.isFinite(x) && Number.isFinite(y)) {
+          return end ? { toX: Math.round(x), toY: Math.round(y) } : { x: Math.round(x), y: Math.round(y) };
+        }
+        const spec = { selector: selector(target, app) };
+        return end ? { toTarget: spec } : { target: spec };
       }
     }
-    throw new Error("Invalid target: pass [x, y], { x, y }, control object, selector { role/name/id/text }, or numeric index");
+    if (!reference || reference.window !== app.token) {
+      throw new Error("STALE_TARGET: use a current index or an original control from this window; read again.");
+    }
+    return end ? { toTarget: { reference } } : { target: { reference } };
   }
 
   class AppHandle {
     constructor(info) {
       this._update(info);
-      this._lastAX = null;
+      if (info.supportsClickAndWait === true) {
+        this.clickAndWait = async (target, status, opts) => {
+          if (typeof status !== "string" || !status.trim()) throw new Error("INVALID_SELECTOR: expected status text");
+          const args = pointArgs(this, target);
+          if (!args.target) throw new Error("INVALID_TARGET: clickAndWait requires a control, not coordinates");
+          const wait = waitOptions(opts);
+          const name = status.trim();
+          const token = this.token;
+          const receipt = rpc("invoke_for_status", { window: token, target: args.target, status: name, mode: opts && opts.mode });
+          // 提交后只重新查询，超时、歧义或切窗均不能解释成操作没有发生。
+          try {
+            const label = await this.waitFor({ role: "text", name, exact: true }, wait);
+            if (label.secure || this.token !== token) throw new Error("unverified window or label");
+            return { ...receipt, statusObserved: true };
+          } catch (_) {
+            throw new Error("OUTCOME_UNKNOWN: click submitted but new status not confirmed. Inspect the result; do not repeat automatically.");
+          }
+        };
+      }
+      if (info.supportsSetExpanded === true) {
+        this.setExpanded = async (target, expanded, opts) => {
+          if (typeof expanded !== "boolean") throw new Error("setExpanded requires a boolean");
+          const args = pointArgs(this, target);
+          if (!args.target) throw new Error("INVALID_TARGET: setExpanded requires a tree item, not coordinates");
+          return rpc("set_expanded", { window: this.token, target: args.target, expanded, mode: opts && opts.mode });
+        };
+      }
+      if (info.supportsScrollIntoView === true) {
+        this.scrollIntoView = async (target, opts) => {
+          const args = pointArgs(this, target);
+          if (!args.target) throw new Error("INVALID_TARGET: scrollIntoView requires a control, not coordinates");
+          return rpc("scroll_into_view", { window: this.token, target: args.target, mode: opts && opts.mode });
+        };
+      }
+      if (info.supportsSelectOption === true) {
+        this.selectOption = async (target, label, opts) => {
+          if (typeof label !== "string" || !label.trim() || label.includes("\0")) {
+            throw new Error("INVALID_SELECTOR: expected a non-empty option label");
+          }
+          const args = pointArgs(this, target);
+          if (!args.target) throw new Error("INVALID_TARGET: selectOption requires a list or combobox, not coordinates");
+          return rpc("select_option", { window: this.token, target: args.target, label, mode: opts && opts.mode });
+        };
+      }
+      if (info.supportsSetChecked === true) {
+        this.setChecked = async (target, checked, opts) => {
+          if (typeof checked !== "boolean") throw new Error("setChecked requires a boolean");
+          const args = pointArgs(this, target);
+          if (!args.target) throw new Error("setChecked requires a control, not coordinates");
+          return rpc("set_checked", { window: this.token, target: args.target, checked, mode: opts && opts.mode });
+        };
+      }
     }
 
     _update(info) {
@@ -159,9 +260,7 @@
     }
 
     async getAXState() {
-      const ax = rpc("inspect", { window: this.token });
-      this._lastAX = ax;
-      return ax;
+      return inspect(this);
     }
 
     async getScreenshot() {
@@ -174,9 +273,7 @@
       const includeScreenshot = o.includeScreenshot !== false;
       const out = { window: this.token, info: this.info };
       if (includeText) {
-        const ax = rpc("inspect", { window: this.token });
-        this._lastAX = ax;
-        out.ax = ax;
+        out.ax = inspect(this);
       }
       if (includeScreenshot) {
         out.screenshot = rpc("screenshot", { window: this.token });
@@ -189,24 +286,18 @@
     }
 
     async query(filter) {
-      const f = filter || {};
-      return rpc("query", {
-        window: this.token,
-        role: f.role,
-        name: f.name,
-        id: f.id,
-        text: f.text,
-        limit: f.limit,
-      });
+      if (filter && typeof filter === "object" && ("control" in filter || "valueEquals" in filter)) {
+        throw new Error("INVALID_SELECTOR: use waitFor or waitForAll for conditions");
+      }
+      const hits = rpc("query", { window: this.token, ...selector(filter, this), limit: filter && filter.limit });
+      return remember(this, hits, false);
     }
 
     async click(target, opts) {
       const o = opts || {};
-      const pt = resolvePoint(this, target);
       return rpc("click", {
         window: this.token,
-        x: pt[0],
-        y: pt[1],
+        ...pointArgs(this, target),
         button: o.button || "left",
         count: o.count || 1,
         mode: o.mode,
@@ -222,8 +313,7 @@
     }
 
     async hover(target, opts) {
-      const pt = resolvePoint(this, target);
-      return this.moveMouse(pt[0], pt[1], opts);
+      return rpc("move_mouse", { window: this.token, ...pointArgs(this, target), mode: opts && opts.mode });
     }
 
     async moveMouse(x, y) {
@@ -236,14 +326,10 @@
 
     async drag(from, to, opts) {
       const o = opts || {};
-      const a = resolvePoint(this, from);
-      const b = resolvePoint(this, to);
       return rpc("drag", {
         window: this.token,
-        x: a[0],
-        y: a[1],
-        toX: b[0],
-        toY: b[1],
+        ...pointArgs(this, from),
+        ...pointArgs(this, to, true),
         button: o.button || "left",
         mode: o.mode,
       });
@@ -251,11 +337,9 @@
 
     async scroll(target, deltaY, opts) {
       const o = opts || {};
-      const pt = resolvePoint(this, target);
       return rpc("scroll", {
         window: this.token,
-        x: pt[0],
-        y: pt[1],
+        ...pointArgs(this, target),
         deltaY: Math.round(deltaY || 0),
         deltaX: Math.round(o.deltaX || 0),
         mode: o.mode,
@@ -278,11 +362,9 @@
 
     async setValue(target, value, opts) {
       const o = opts || {};
-      const pt = resolvePoint(this, target);
       return rpc("set_value", {
         window: this.token,
-        x: pt[0],
-        y: pt[1],
+        ...pointArgs(this, target),
         value: String(value),
         mode: o.mode,
       });
@@ -309,26 +391,20 @@
       });
     }
 
-    async waitFor(selector, opts) {
-      const o = opts || {};
-      const timeoutMs = Math.min(Math.max(o.timeoutMs || 10000, 100), 60000);
-      const intervalMs = Math.min(Math.max(o.intervalMs || 250, 50), 2000);
-      const start = Date.now();
-      while (true) {
-        const hits = rpc("query", {
-          window: this.token,
-          role: selector && selector.role,
-          name: selector && selector.name,
-          id: selector && selector.id,
-          text: selector && selector.text,
-          limit: 5,
-        });
-        if (hits && hits.length > 0) return hits[0];
-        if (Date.now() - start >= timeoutMs) {
-          throw new Error("Timed out waiting for element: " + JSON.stringify(selector));
-        }
-        rpc("sleep", { ms: intervalMs });
+    async waitFor(filter, opts) {
+      return (await this.waitForAll([filter], opts))[0];
+    }
+
+    async waitForAll(filters, opts) {
+      if (!Array.isArray(filters) || !filters.length || filters.length > 16) {
+        throw new Error("INVALID_SELECTOR: waitForAll requires 1-16 selectors");
       }
+      const window = this.token;
+      const wait = waitOptions(opts);
+      const conditions = Array.from(filters, filter => waitCondition(this, filter));
+      const hits = rpc("query", { window, filters: conditions, wait });
+      if (window !== this.token || hits.length !== conditions.length) throw new Error("STALE_TARGET: wait result changed");
+      return remember(this, hits, false, conditions);
     }
 
     async waitForWindowClose(timeoutMs) {
@@ -496,6 +572,8 @@
       return rpcAsync("sleep", { ms: Math.min(Math.max(ms || 0, 0), 30000) });
     },
     waitForUser: function (message) {
+      references = new WeakMap();
+      snapshots = new WeakMap();
       return rpcAsync("wait_for_user", { message: String(message || "请完成当前步骤后继续") });
     },
   };

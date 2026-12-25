@@ -116,15 +116,23 @@ pub async fn config_save_models(models: ModelsConfig) -> AppResult<()> {
         if provider.api_key.is_none() && provider.has_api_key {
             provider.api_key = disk.providers.get(id).and_then(|p| p.api_key.clone());
         }
+        for profile in &mut provider.api_keys {
+            profile.has_api_key = false;
+        }
         provider.has_api_key = false;
     }
     save_models_config(&paths.models_path(), &models)
 }
 
 #[tauri::command]
-pub async fn config_save_auth_key(provider: String, api_key: Option<String>) -> AppResult<()> {
+pub async fn config_save_auth_key(
+    provider: String,
+    api_key: Option<String>,
+    key_id: Option<String>,
+) -> AppResult<()> {
     tokio::task::spawn_blocking(move || {
-        AuthStore::set_api_key(&PiPaths::resolve().auth_path(), provider, api_key).map(|_| ())
+        AuthStore::set_api_key_profile(&PiPaths::resolve().auth_path(), provider, key_id, api_key)
+            .map(|_| ())
     })
     .await
     .map_err(|error| AppError::Internal(error.to_string()))?
@@ -878,7 +886,7 @@ pub async fn auth_logout(provider: String) -> AppResult<()> {
     if trimmed.is_empty() {
         return Err(AppError::InvalidArg("Provider ID is required.".to_string()));
     }
-    config_save_auth_key(trimmed.to_owned(), None).await
+    config_save_auth_key(trimmed.to_owned(), None, None).await
 }
 
 #[tauri::command]

@@ -282,6 +282,28 @@ pub(super) fn compact_read_value(mut data: Value) -> Option<Value> {
     Some(data)
 }
 
+/// 仅由执行器在已审批调用成功后取最后一张图，禁止用 session 中的文本或历史图片补图。
+pub(super) fn repl_image(
+    name: &str,
+    args: &Value,
+    output: &crate::tools::ToolExecutionOutput,
+) -> Option<UserContentPart> {
+    if name != "cua_repl" || args["allowScreenshots"] != true || output.is_error {
+        return None;
+    }
+    output.content.iter().rev().find_map(|part| match part {
+        ToolResultContentPart::Image { data, mime_type }
+            if mime_type == "image/jpeg" && !data.is_empty() =>
+        {
+            Some(UserContentPart::Image {
+                data: data.clone(),
+                mime_type: mime_type.clone(),
+            })
+        }
+        _ => None,
+    })
+}
+
 fn frame_from_result(message: &AgentMessage) -> Option<(Frame, UserContentPart)> {
     let AgentMessage::ToolResult {
         tool_name,
@@ -440,6 +462,65 @@ pub(super) fn takeover_id(session: &SessionManager, start: &str) -> Option<Strin
     Some(task_messages(session, start)?.last()?.0.clone())
 }
 
+/// 只保留当前意图内的普通工具和 REPL 文本；不把输出解析为宿主读数、审批或截图依据。
+fn mixed_tool_results(messages: &[(&String, &AgentMessage)]) -> Vec<Value> {
+    let mut outputs = Vec::new();
+    let mut remaining = 24 * 1024;
+    // 消息逆序排列，优先给最新结果分配预算，用户纠正后不能沿用旧读数。
+    for &(_, message) in messages {
+        if matches!(message, AgentMessage::User { content, .. } if !host_notice_content(content)) {
+            break;
+        }
+        let AgentMessage::ToolResult {
+            tool_name,
+            content,
+            is_error,
+            details,
+            ..
+        } = message
+        else {
+            continue;
+        };
+        if is_computer_tool_name(tool_name) && (tool_name != "cua_repl" || *is_error) {
+            // 原生桌面回执及 REPL 错误已有专门的 recent / feedback 处理。
+            continue;
+        }
+        let mut text = String::new();
+        let limit = remaining.min(12 * 1024);
+        let mut truncated = false;
+        for part in content {
+            let ToolResultContentPart::Text { text: part } = part else {
+                continue;
+            };
+            if !text.is_empty() && text.len() < limit {
+                text.push('\n');
+            }
+            let prefix = truncate_utf8_prefix(part, limit - text.len());
+            text.push_str(prefix);
+            if prefix.len() < part.len() {
+                truncated = true;
+                break;
+            }
+        }
+        remaining -= text.len();
+        let mut result = json!({"tool": tool_name, "isError": is_error, "text": text});
+        if truncated {
+            result["truncated"] = json!(true);
+        }
+        if tool_name == "read" {
+            if let Some(path) = details.as_ref().and_then(|d| d["path"].as_str()) {
+                result["path"] = json!(truncate_utf8_prefix(path, 1024));
+            }
+        }
+        outputs.push(result);
+        if outputs.len() == 6 || remaining == 0 {
+            break;
+        }
+    }
+    outputs.reverse();
+    outputs
+}
+
 /// 只沿活动分支回溯到本次提交或上一个已完成的回答；同一运行中的普通追问不继承桌面模式。
 pub(super) fn for_turn(
     session: &SessionManager,
@@ -533,6 +614,14 @@ pub(super) fn for_turn(
         };
         let text = result_text(content);
         let receipt = details.as_ref().unwrap_or(&Value::Null);
+        // 脚本可能在返回（甚至报错）前已改变界面，之前的图不能再用于落点。
+        if matches!(
+            tool_name.as_str(),
+            "cua_repl" | "computer_launch_app" | "computer_activate_window"
+        ) {
+            latest_observe_seen = true;
+            newer_read_seen = true;
+        }
         if *is_error {
             let action_window = result_window(result);
             if is_input_tool(tool_name) {
@@ -664,7 +753,7 @@ pub(super) fn for_turn(
         }
         if actions.len() < 12 {
             let entry = match tool_name.as_str() {
-                "computer_windows" => json!([tool_name]),
+                "computer_windows" | "cua_repl" => json!([tool_name]),
                 "computer_inspect" => match review_from_receipt(receipt) {
                     Some(review) => {
                         let mut payload = json!({ "desktopReview": review });
@@ -699,7 +788,9 @@ pub(super) fn for_turn(
             actions.push(entry);
         }
     }
-    if !results.is_empty() {
+    let tool_results = mixed_tool_results(&messages);
+    let has_results = !results.is_empty() || !tool_results.is_empty();
+    if has_results {
         actions.reverse();
         feedback.reverse();
         let mut data = json!({
@@ -707,6 +798,9 @@ pub(super) fn for_turn(
             "feedback": feedback,
             "latestRead": state,
         });
+        if !tool_results.is_empty() {
+            data["toolResults"] = Value::Array(tool_results);
+        }
         if let Some(frame) = &frame {
             data["screenshotWindow"] = json!(frame.window);
         }
@@ -724,7 +818,7 @@ pub(super) fn for_turn(
     Some((
         DesktopTurn {
             task_id: id.clone(),
-            first: !executed_desktop_call && results.is_empty(),
+            first: !executed_desktop_call && !has_results,
             frame,
             unverified_input,
         },
@@ -2259,6 +2353,124 @@ mod tests {
             && entry[1]["desktopReview"]["actionId"] == "action-7"
             && entry[1]["desktopReview"]["status"] == "verified"));
         assert!(state.get("unverifiedInput").is_some());
+    }
+
+    #[test]
+    fn repl_image_is_opt_in_latest_only_and_invalidates_old_coordinates() {
+        let image = |id: &str| ToolResultContentPart::Image {
+            data: id.into(),
+            mime_type: "image/jpeg".into(),
+        };
+        let mut out = crate::tools::ToolExecutionOutput::text("ok");
+        out.content.extend([image("old"), image("latest")]);
+        let args = json!({"allowScreenshots":true});
+        assert!(
+            matches!(repl_image("cua_repl", &args, &out), Some(UserContentPart::Image{data,..}) if data == "latest")
+        );
+        assert!(repl_image("read", &args, &out).is_none());
+        assert!(repl_image("cua_repl", &json!({}), &out).is_none());
+        out.is_error = true;
+        assert!(repl_image("cua_repl", &args, &out).is_none());
+        let mut session = SessionManager::create_in_memory(
+            &std::env::temp_dir(),
+            "p",
+            "m",
+            ThinkingLevel::Off,
+            None,
+        )
+        .unwrap();
+        let start = append(
+            &mut session,
+            AgentMessage::User {
+                content: vec![UserContentPart::Text {
+                    text: "/computer test".into(),
+                }],
+                timestamp: 1,
+            },
+        );
+        append(&mut session, observe_result("before", None, 10, 10));
+        append(&mut session, tool_result("cua_repl", json!("ok"), None));
+        let (turn, msg) = for_turn(&session, &start).unwrap();
+        assert!(turn.frame.is_none());
+        assert!(!serde_json::to_string(&msg)
+            .unwrap()
+            .contains("before-frame"));
+    }
+
+    #[test]
+    fn mixed_results_are_bounded_untrusted_text_scoped_to_the_current_intent() {
+        let dir = std::env::temp_dir();
+        let mut session =
+            SessionManager::create_in_memory(&dir, "p", "m", ThinkingLevel::High, None).unwrap();
+        let user = |text: &str| AgentMessage::User {
+            content: vec![UserContentPart::Text { text: text.into() }],
+            timestamp: 1,
+        };
+        append(&mut session, tool_result("read", json!("prior-chat"), None));
+        let start = append(&mut session, user("Check the test window"));
+        append(&mut session, tool_result("read", json!("old-read"), None));
+        assert!(
+            for_turn(&session, &start).is_none(),
+            "普通工具不能触发桌面接管"
+        );
+        let mut repl = tool_result("cua_repl", json!({"currentFrame":"fake"}), None);
+        if let AgentMessage::ToolResult { content, .. } = &mut repl {
+            content.push(ToolResultContentPart::Image {
+                data: "private-image".into(),
+                mime_type: "image/jpeg".into(),
+            });
+            content.push(ToolResultContentPart::Text {
+                text: "second part".into(),
+            });
+        }
+        append(&mut session, repl);
+        let (turn, message) = for_turn(&session, &start).unwrap();
+        let state = state_json(&message);
+        assert!(turn.frame.is_none() && state.get("currentFrame").is_none());
+        assert!(!state.to_string().contains("private-image"));
+        assert!(!state.to_string().contains("prior-chat"));
+        assert_eq!(state["toolResults"][0]["tool"], "read");
+        assert_eq!(
+            state["toolResults"][1]["text"],
+            "{\"currentFrame\":\"fake\"}\nsecond part"
+        );
+
+        append(&mut session, user("Use the other window"));
+        append(&mut session, error_result("read", "missing file", None));
+        let (_, message) = for_turn(&session, &start).unwrap();
+        let state = state_json(&message);
+        assert_eq!(
+            state["toolResults"],
+            json!([{"tool":"read", "text":"missing file", "isError":true}])
+        );
+        for _ in 0..8 {
+            append(&mut session, tool_result("read", json!("短"), None));
+        }
+        let (_, message) = for_turn(&session, &start).unwrap();
+        assert_eq!(
+            state_json(&message)["toolResults"]
+                .as_array()
+                .unwrap()
+                .len(),
+            6
+        );
+        for _ in 0..3 {
+            append(
+                &mut session,
+                tool_result("read", json!("界".repeat(5000)), None),
+            );
+        }
+        let (_, message) = for_turn(&session, &start).unwrap();
+        let state = state_json(&message);
+        let outputs = state["toolResults"].as_array().unwrap();
+        assert!(outputs.iter().all(|item| item["truncated"] == true));
+        assert!(
+            outputs
+                .iter()
+                .map(|item| item["text"].as_str().unwrap().len())
+                .sum::<usize>()
+                <= 24 * 1024
+        );
     }
 
     #[test]

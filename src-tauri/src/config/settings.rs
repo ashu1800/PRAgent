@@ -115,6 +115,9 @@ pub enum ComputerUseApprovalPolicy {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ComputerUseSettings {
+    /// Computer Use 总开关；缺省为 true 以兼容已有配置。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<ComputerUseMode>,
     /// 可选的 Windows 桌面规划专用模型。
@@ -143,6 +146,10 @@ pub struct ComputerUseSettings {
 }
 
 impl ComputerUseSettings {
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.unwrap_or(true)
+    }
+
     pub fn trimmed_route(&self) -> (&str, &str) {
         (
             self.model_provider.as_deref().unwrap_or_default().trim(),
@@ -1063,6 +1070,13 @@ mod patch_tests {
         }))
         .unwrap();
         let legacy_settings = legacy.computer_use.as_ref().unwrap();
+        assert_eq!(legacy_settings.enabled, None);
+        assert!(legacy_settings.is_enabled());
+        let disabled: PiSettings = serde_json::from_value(json!({
+            "computerUse": { "enabled": false }
+        }))
+        .unwrap();
+        assert!(!disabled.computer_use.as_ref().unwrap().is_enabled());
         assert_eq!(legacy_settings.screenshots, None);
         assert_eq!(legacy_settings.continuous_observation, None);
         assert_eq!(

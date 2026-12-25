@@ -1,3 +1,8 @@
+/* 主题切换不再捕获整页快照；保留规则仅兼容其他场景或旧浏览器状态。 */
+:root[data-view-transition="theme"]::view-transition {
+  display: none;
+}
+
 /* 主题与画布仅捕获旧画面。给新画布命名会让浏览器把首次按下发给它的父层。 */
 :root[data-view-transition]::view-transition { pointer-events: none; }
 :root[data-view-transition]:not([data-view-transition="theme"][data-view-capture]) {

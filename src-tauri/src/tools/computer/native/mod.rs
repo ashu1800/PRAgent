@@ -413,117 +413,33 @@ pub(super) fn register_matched_windows(listed: Vec<Target>) -> Vec<Value> {
     out
 }
 
-pub(super) fn resolve_window_token(identifier: &Value) -> Result<(String, Target), String> {
-    let windows = window::enumerate_all(true)?;
-    let all = register_matched_windows(windows);
-    let find_by_token = |tok: &str| -> Result<(String, Target), String> {
-        let entry = get_entry(tok)?;
-        Ok((tok.to_string(), entry.target))
-    };
-    if let Some(raw) = identifier.as_str() {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return Err("getApp identifier must not be empty".into());
-        }
-        if let Ok(found) = find_by_token(trimmed) {
-            return Ok(found);
-        }
-        let q = trimmed.to_lowercase();
-        let q_stem = q.strip_suffix(".exe").unwrap_or(&q);
-        let exact: Vec<&Value> = all
-            .iter()
-            .filter(|w| {
-                let title = w["title"].as_str().unwrap_or_default().to_lowercase();
-                let proc = w["process"].as_str().unwrap_or_default().to_lowercase();
-                let proc_stem = proc.strip_suffix(".exe").unwrap_or(&proc);
-                title == q || proc == q || proc_stem == q_stem
-            })
-            .collect();
-        let hits = if !exact.is_empty() {
-            exact
-        } else {
-            all.iter()
-                .filter(|w| {
-                    let title = w["title"].as_str().unwrap_or_default().to_lowercase();
-                    let proc = w["process"].as_str().unwrap_or_default().to_lowercase();
-                    title.contains(&q) || proc.contains(q_stem)
-                })
-                .collect()
-        };
-        if hits.is_empty() {
-            return Err(format!(
-                "No running window matches '{trimmed}'. Call cua.listWindows() or cua.launchApp('{trimmed}')."
-            ));
-        }
-        if hits.len() > 1 {
-            // 若唯一精确命中单个标题则直接使用，否则返回候选列表供消歧。
-            let unique_title: Vec<&&Value> = hits
-                .iter()
-                .filter(|w| w["title"].as_str().unwrap_or_default().to_lowercase() == q)
-                .collect();
-            if unique_title.len() == 1 {
-                if let Some(token) = unique_title[0]["window"].as_str() {
-                    return find_by_token(token);
-                }
-            }
-            let candidates: Vec<Value> = hits
-                .iter()
-                .take(8)
-                .map(|w| {
-                    json!({
-                        "window": w["window"],
-                        "title": w["title"],
-                        "process": w["process"],
-                        "pid": w["pid"],
-                        "foreground": w["foreground"],
-                    })
-                })
-                .collect();
-            return Err(format!(
-                "Ambiguous window query '{trimmed}' matched {} windows. Pass an exact opaque token or {{ pid }}. Candidates: {}",
-                hits.len(),
-                Value::Array(candidates)
-            ));
-        }
-        if let Some(token) = hits[0]["window"].as_str() {
-            return find_by_token(token);
-        }
-    } else if let Some(obj) = identifier.as_object() {
-        if let Some(tok) = obj.get("window").and_then(Value::as_str) {
-            return find_by_token(tok.trim());
-        }
-        let want_pid = obj.get("pid").and_then(Value::as_u64).map(|v| v as u32);
-        let want_title = obj
-            .get("title")
-            .and_then(Value::as_str)
-            .map(|s| s.to_lowercase());
-        let want_proc = obj
-            .get("process")
-            .and_then(Value::as_str)
-            .map(|s| s.to_lowercase());
-        let hit = all.iter().find(|w| {
-            let ok_pid = want_pid.is_none_or(|p| w["pid"].as_u64() == Some(p as u64));
-            let ok_title = want_title.as_deref().is_none_or(|t| {
-                w["title"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_lowercase()
-                    .contains(t)
-            });
-            let ok_proc = want_proc.as_deref().is_none_or(|p| {
-                w["process"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_lowercase()
-                    .contains(p)
-            });
-            ok_pid && ok_title && ok_proc
-        });
-        if let Some(token) = hit.and_then(|w| w["window"].as_str()) {
-            return find_by_token(token);
-        }
+/// 已绑定的令牌不需要重新枚举整个桌面，也不得在过期时改按标题匹配。
+fn registered_window(token: &str) -> Result<(String, Target), String> {
+    let mut target = get_entry(token)?.target;
+    let live = window::validate_identity(&target)?;
+    if !live.visible || live.cloaked {
+        return Err("target window is hidden; call computer_windows again".into());
     }
-    Err("No matching running window found. Pass a window token, title, process name, or { pid, title, process }.".into())
+    let [l, t, r, b] = live.bounds;
+    target.bounds = [l, t, (r - l).max(0), (b - t).max(0)];
+    target.title = live.title;
+    target.minimized = live.iconic;
+    target.foreground = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0
+        as isize
+        == target.hwnd;
+    Ok((token.to_string(), target))
+}
+
+pub(super) fn resolve_window_token(identifier: &Value) -> Result<(String, Target), String> {
+    crate::tools::computer::targets::windows::resolve(
+        identifier,
+        || {
+            let listed = window::enumerate_all(true)?;
+            let total = listed.len();
+            Ok((register_matched_windows(listed), total))
+        },
+        registered_window,
+    )
 }
 
 pub(super) fn launch_app_tool(args: &Value) -> Result<ToolExecutionOutput, String> {
@@ -769,6 +685,12 @@ fn publish_observation(
 }
 
 fn inspect(token: &str, intent: Option<Uuid>) -> Result<ToolExecutionOutput, String> {
+    let payload = inspect_window_value(token, intent)?;
+    Ok(ToolExecutionOutput::text(payload.to_string()))
+}
+
+/// 直接把 UIA 结果交给 REPL。仅文本工具出口需要序列化，不在每次复核时往返整个树。
+pub(super) fn inspect_window_value(token: &str, intent: Option<Uuid>) -> Result<Value, String> {
     let entry = get_entry(token)?;
     let state = window::validate_target(&entry.target)?;
     let (space, dims, note) = match entry.observation.filter(|obs| Some(obs.intent) == intent) {
@@ -784,7 +706,7 @@ fn inspect(token: &str, intent: Option<Uuid>) -> Result<ToolExecutionOutput, Str
             Some("call computer_observe before clicking; inspect bounds are in current window pixels."),
         ),
     };
-    let tree = with_com(|| uia::inspect(&entry.target.content(), state.bounds, dims))?;
+    let mut tree = with_com(|| uia::inspect(&entry.target.content(), state.bounds, dims))?;
     let bounds = state.bounds;
     let mut payload = json!({
         "window": token,
@@ -794,20 +716,21 @@ fn inspect(token: &str, intent: Option<Uuid>) -> Result<ToolExecutionOutput, Str
         "bounds": {
             "x": bounds[0], "y": bounds[1], "width": bounds[2], "height": bounds[3]
         },
-        "nodes": tree["nodes"],
-        "controls": tree["controls"],
         "truncated": tree["truncated"],
     });
+    payload["nodes"] = tree["nodes"].take();
+    payload["controls"] = tree["controls"].take();
     if let Some(note) = note {
         payload["note"] = json!(note);
     }
-    Ok(ToolExecutionOutput::text(payload.to_string()))
+    Ok(payload)
 }
 
 /// 只在桌面队列的阻塞线程内使用。读数、定位和安全校验不构成提交。
 pub(super) struct InputDispatch {
     cancel: CancellationToken,
-    submitted: Option<Arc<AtomicBool>>,
+    deadline: Option<std::time::Instant>,
+    submitted: Arc<AtomicBool>,
     intent: Option<Uuid>,
     landing: Option<(Landing, Option<std::path::PathBuf>)>,
     observer: Option<Arc<continuous::WindowObserver>>,
@@ -824,7 +747,8 @@ impl InputDispatch {
     ) -> Self {
         Self {
             cancel,
-            submitted,
+            deadline: None,
+            submitted: submitted.unwrap_or_default(),
             intent,
             landing: None,
             observer: None,
@@ -863,8 +787,16 @@ impl InputDispatch {
         Ok(())
     }
 
+    fn with_deadline(mut self, deadline: std::time::Instant) -> Self {
+        self.deadline = Some(deadline);
+        self
+    }
+
     fn is_cancelled(&self) -> bool {
         self.cancel.is_cancelled()
+            || self
+                .deadline
+                .is_some_and(|t| std::time::Instant::now() >= t)
     }
 
     fn commit(&self) -> Result<(), String> {
@@ -893,10 +825,33 @@ impl InputDispatch {
         if self.is_cancelled() {
             return Err("cancelled".into());
         }
-        if let Some(flag) = &self.submitted {
-            flag.store(true, Ordering::Release);
-        }
+        self.submitted.store(true, Ordering::Release);
         Ok(())
+    }
+
+    // 提交以后的错误可能意味着动作已生效。不能把未知结果当作未送达而重发。
+    fn can_retry_input(&self, error: &str) -> bool {
+        !self.submitted.load(Ordering::Acquire)
+            && !self.is_cancelled()
+            && !error.contains("secure text")
+            && !error.contains("cancelled")
+    }
+
+    fn background_result<T>(
+        &self,
+        result: Result<T, String>,
+        mode: crate::config::settings::ComputerUseInputMode,
+    ) -> Result<Option<T>, String> {
+        match result {
+            Ok(value) => Ok(Some(value)),
+            Err(error)
+                if mode == crate::config::settings::ComputerUseInputMode::Auto
+                    && self.can_retry_input(&error) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
     }
 }
 
@@ -1114,25 +1069,50 @@ pub(super) fn execute(
     )
 }
 
-/// 映射窗口内坐标到物理屏幕点：若有匹配当前尺寸的截图观察则按截图比例映射，否则按窗口物理尺寸直接映射。
-pub(super) fn resolve_window_point(
-    token: &str,
-    target: &Target,
-    x: i32,
-    y: i32,
-) -> Result<windows::Win32::Foundation::POINT, String> {
-    let state = window::validate_target(target)?;
-    if let Some(obs) = get_entry(token)?
-        .observation
-        .filter(|o| o.bounds == state.bounds)
-    {
-        if x >= 0 && y >= 0 && (x as u32) < obs.width && (y as u32) < obs.height {
-            return input::map_point(&obs, x as u32, y as u32);
+/// 同一次动作的映射和后台投递必须共用同一份观察。没有本任务的有效
+/// 观察时，REPL 的控件树返回的是窗口物理像素，不能套用其他任务的缩放。
+struct WindowInputSpace<'a> {
+    bounds: [i32; 4],
+    observation: Option<&'a Observation>,
+}
+
+impl<'a> WindowInputSpace<'a> {
+    fn new(bounds: [i32; 4], observation: Option<&'a Observation>, intent: Option<Uuid>) -> Self {
+        Self {
+            bounds,
+            observation: observation
+                .filter(|obs| Some(obs.intent) == intent && obs.bounds == bounds),
         }
     }
-    let px = (state.bounds[0] + x).clamp(state.bounds[0], state.bounds[0] + state.bounds[2] - 1);
-    let py = (state.bounds[1] + y).clamp(state.bounds[1], state.bounds[1] + state.bounds[3] - 1);
-    Ok(windows::Win32::Foundation::POINT { x: px, y: py })
+
+    fn for_entry(entry: &'a Entry, intent: Option<Uuid>) -> Result<Self, String> {
+        let bounds = window::validate_target(&entry.target)?.bounds;
+        Ok(Self::new(bounds, entry.observation.as_deref(), intent))
+    }
+
+    fn dims(&self) -> [u32; 2] {
+        self.observation
+            .map_or([self.bounds[2] as u32, self.bounds[3] as u32], |o| {
+                [o.width, o.height]
+            })
+    }
+
+    fn point(&self, x: i32, y: i32) -> Result<windows::Win32::Foundation::POINT, String> {
+        let [left, top, width, height] = self.bounds;
+        if x < 0 || y < 0 {
+            return Err("negative window coordinate".into());
+        }
+        if let Some(obs) = self.observation {
+            return input::map_point(obs, x as u32, y as u32);
+        }
+        if x >= width || y >= height {
+            return Err("coordinate outside target window; refresh the window state".into());
+        }
+        Ok(windows::Win32::Foundation::POINT {
+            x: left.checked_add(x).ok_or("invalid window x coordinate")?,
+            y: top.checked_add(y).ok_or("invalid window y coordinate")?,
+        })
+    }
 }
 
 /// 捕获虚拟桌面屏幕截图并编码为 JPEG，供 `cua.getScreenScreenshot()` 使用。
@@ -1186,19 +1166,10 @@ pub(super) fn observe_window_bytes(
     })
 }
 
-/// 读取窗口 UIA 树（同时返回与最新截图一致的坐标系）。
-pub(super) fn inspect_window_value(token: &str, intent: Option<Uuid>) -> Result<Value, String> {
-    let out = inspect(token, intent)?;
-    let text = match out.content.first() {
-        Some(ToolResultContentPart::Text { text }) => text.as_str(),
-        _ => "{}",
-    };
-    serde_json::from_str(text).map_err(|e| e.to_string())
-}
-
 /// 混合输入的模式与急停热键参数。
 #[derive(Clone, Copy)]
 pub(super) struct HybridOpts<'a> {
+    pub(super) intent: Option<Uuid>,
     pub(super) mode: crate::config::settings::ComputerUseInputMode,
     pub(super) hotkey: Option<&'a str>,
 }
@@ -1216,42 +1187,23 @@ pub(super) fn hybrid_click(
     use crate::config::settings::ComputerUseInputMode;
     let (mode, hotkey) = (opts.mode, opts.hotkey);
     let entry = get_entry(token)?;
-    let point = resolve_window_point(token, &entry.target, x, y)?;
-    let use_fg_only = mode == ComputerUseInputMode::Foreground
-        || button != foreground::MouseButton::Left
-        || count > 1;
-    if !use_fg_only {
-        if let Some(obs) = entry.observation.clone() {
-            let state = window::validate_target(&entry.target)?;
-            if state.bounds == obs.bounds
-                && x >= 0
-                && y >= 0
-                && (x as u32) < obs.width
-                && (y as u32) < obs.height
-            {
-                let bg = with_com(|| {
-                    let dispatch = InputDispatch::new(cancel.clone(), None, None);
-                    input::click(&entry.target.content(), &obs, x as u32, y as u32, &dispatch)
-                });
-                if let Ok(res) = bg {
-                    // 如果是纯窗口消息且目标为 Electron/Chromium，auto 模式下优先信任前台真实点击更稳妥。
-                    let is_chromium = entry.target.class == "Chrome_WidgetWin_1"
-                        || entry.target.webview.is_some();
-                    if !(mode == ComputerUseInputMode::Auto
-                        && res.via == "window-message"
-                        && is_chromium)
-                    {
-                        if let Some(current) = lock_registry().get_mut(token) {
-                            current.focus_hint = res.focus_hint.map(|h| (Uuid::nil(), h));
-                            current.focus_owner = res.focus_hint.map(|_| Uuid::nil());
-                        }
-                        return Ok(res.via);
-                    }
-                } else if mode == ComputerUseInputMode::Background {
-                    return bg.map(|r| r.via);
+    let space = WindowInputSpace::for_entry(&entry, opts.intent)?;
+    let point = space.point(x, y)?;
+    let ordinary_click = button == foreground::MouseButton::Left && count == 1;
+    if mode != ComputerUseInputMode::Foreground && ordinary_click {
+        if let Some(obs) = space.observation {
+            let dispatch = InputDispatch::new(cancel.clone(), None, opts.intent);
+            let bg = with_com(|| {
+                input::click(&entry.target.content(), obs, x as u32, y as u32, &dispatch)
+            });
+            if let Some(res) = dispatch.background_result(bg, mode)? {
+                // 即使 Chromium 只返回窗口消息回执，也不能再补点一次。效果由后续读回确认。
+                if let Some(current) = lock_registry().get_mut(token) {
+                    let owner = opts.intent.unwrap_or_else(Uuid::nil);
+                    current.focus_hint = res.focus_hint.map(|h| (owner, h));
+                    current.focus_owner = res.focus_hint.map(|_| owner);
                 }
-            } else if mode == ComputerUseInputMode::Background {
-                return Err("coordinate is outside the last observed screenshot".into());
+                return Ok(res.via);
             }
         } else if mode == ComputerUseInputMode::Background {
             return Err("call getScreenshot() before clicking in background mode".into());
@@ -1278,6 +1230,9 @@ pub(super) fn hybrid_click(
         )
     };
     foreground::ensure_foreground(&entry.target)?;
+    if cancel.is_cancelled() {
+        return Err("cancelled".into());
+    }
     foreground::click_at(point, button, count)?;
     Ok("foreground-sendinput")
 }
@@ -1299,15 +1254,10 @@ pub(super) fn hybrid_type(
         || entry.target.class == "Chrome_WidgetWin_1"
         || entry.target.webview.is_some();
     if !needs_fg {
-        let bg = with_com(|| {
-            let dispatch = InputDispatch::new(cancel.clone(), None, None);
-            input::type_text(&entry.target.content(), None, text, &dispatch)
-        });
-        if bg.is_ok() {
+        let dispatch = InputDispatch::new(cancel.clone(), None, None);
+        let bg = with_com(|| input::type_text(&entry.target.content(), None, text, &dispatch));
+        if dispatch.background_result(bg, mode)?.is_some() {
             return Ok("background-message");
-        }
-        if mode == ComputerUseInputMode::Background {
-            return bg.map(|_| "background-message");
         }
     }
     if mode == ComputerUseInputMode::Background {
@@ -1362,6 +1312,9 @@ pub(super) fn hybrid_hotkey(
         )
     };
     foreground::ensure_foreground(&entry.target)?;
+    if cancel.is_cancelled() {
+        return Err("cancelled".into());
+    }
     foreground::press_hotkey(keys)?;
     Ok("foreground-sendinput")
 }
@@ -1379,27 +1332,23 @@ pub(super) fn hybrid_scroll(
     use crate::config::settings::ComputerUseInputMode;
     let (mode, hotkey) = (opts.mode, opts.hotkey);
     let entry = get_entry(token)?;
-    let point = resolve_window_point(token, &entry.target, x, y)?;
+    let space = WindowInputSpace::for_entry(&entry, opts.intent)?;
+    let point = space.point(x, y)?;
     if mode != ComputerUseInputMode::Foreground && delta_x == 0 {
-        if let Some(obs) = entry.observation.clone() {
-            if x >= 0 && y >= 0 && (x as u32) < obs.width && (y as u32) < obs.height {
-                let bg = with_com(|| {
-                    let dispatch = InputDispatch::new(cancel.clone(), None, None);
-                    input::scroll(
-                        &entry.target.content(),
-                        &obs,
-                        x as u32,
-                        y as u32,
-                        delta_y,
-                        &dispatch,
-                    )
-                });
-                if let Ok(via) = bg {
-                    return Ok(via);
-                }
-                if mode == ComputerUseInputMode::Background {
-                    return bg;
-                }
+        if let Some(obs) = space.observation {
+            let dispatch = InputDispatch::new(cancel.clone(), None, opts.intent);
+            let bg = with_com(|| {
+                input::scroll(
+                    &entry.target.content(),
+                    obs,
+                    x as u32,
+                    y as u32,
+                    delta_y,
+                    &dispatch,
+                )
+            });
+            if let Some(via) = dispatch.background_result(bg, mode)? {
+                return Ok(via);
             }
         }
     }
@@ -1421,6 +1370,9 @@ pub(super) fn hybrid_scroll(
         )
     };
     foreground::ensure_foreground(&entry.target)?;
+    if cancel.is_cancelled() {
+        return Err("cancelled".into());
+    }
     foreground::scroll_at(point, delta_y, delta_x)?;
     Ok("foreground-sendinput")
 }
@@ -1431,26 +1383,27 @@ pub(super) fn hybrid_drag(
     from: (i32, i32),
     to: (i32, i32),
     button: foreground::MouseButton,
-    mode: crate::config::settings::ComputerUseInputMode,
-    hotkey: Option<&str>,
+    opts: HybridOpts<'_>,
     cancel: &CancellationToken,
 ) -> Result<&'static str, String> {
     use crate::config::settings::ComputerUseInputMode;
+    let (mode, hotkey) = (opts.mode, opts.hotkey);
     let entry = get_entry(token)?;
-    let p_from = resolve_window_point(token, &entry.target, from.0, from.1)?;
-    let p_to = resolve_window_point(token, &entry.target, to.0, to.1)?;
+    let space = WindowInputSpace::for_entry(&entry, opts.intent)?;
+    let p_from = space.point(from.0, from.1)?;
+    let p_to = space.point(to.0, to.1)?;
     if mode == ComputerUseInputMode::Background {
-        let obs = entry
+        let obs = space
             .observation
             .ok_or("call getScreenshot() before dragging in background mode")?;
-        let dispatch = InputDispatch::new(cancel.clone(), None, None);
+        let dispatch = InputDispatch::new(cancel.clone(), None, opts.intent);
         with_com(|| {
             input::drag(
                 &entry.target.content(),
                 &entry.target,
-                &obs,
-                (from.0.max(0) as u32, from.1.max(0) as u32),
-                (to.0.max(0) as u32, to.1.max(0) as u32),
+                obs,
+                (from.0 as u32, from.1 as u32),
+                (to.0 as u32, to.1 as u32),
                 &dispatch,
             )
         })?;
@@ -1471,6 +1424,9 @@ pub(super) fn hybrid_drag(
         )
     };
     foreground::ensure_foreground(&entry.target)?;
+    if cancel.is_cancelled() {
+        return Err("cancelled".into());
+    }
     foreground::drag_between(p_from, p_to, button, cancel)?;
     Ok("foreground-sendinput")
 }
@@ -1481,27 +1437,23 @@ pub(super) fn hybrid_set_value(
     x: i32,
     y: i32,
     value: &str,
-    mode: crate::config::settings::ComputerUseInputMode,
-    hotkey: Option<&str>,
+    opts: HybridOpts<'_>,
     cancel: &CancellationToken,
 ) -> Result<&'static str, String> {
+    let (mode, hotkey) = (opts.mode, opts.hotkey);
     let entry = get_entry(token)?;
-    let point = resolve_window_point(token, &entry.target, x, y)?;
-    if with_com(|| uia::set_value_at(&entry.target.content(), point, value)).unwrap_or(false) {
+    let space = WindowInputSpace::for_entry(&entry, opts.intent)?;
+    let point = space.point(x, y)?;
+    if with_com(|| uia::set_value_at(&entry.target.content(), point, value))? {
         return Ok("uia-set-value");
     }
-    let _ = hybrid_click(
-        token,
-        x,
-        y,
-        foreground::MouseButton::Left,
-        1,
-        HybridOpts { mode, hotkey },
-        cancel,
-    )?;
-    let _ = hybrid_hotkey(token, &["ctrl".into(), "a".into()], mode, hotkey, cancel);
+    let _ = hybrid_click(token, x, y, foreground::MouseButton::Left, 1, opts, cancel)?;
+    hybrid_hotkey(token, &["ctrl".into(), "a".into()], mode, hotkey, cancel)?;
     hybrid_type(token, value, "auto", mode, hotkey, cancel)
 }
+
+#[cfg(test)]
+mod hybrid_tests;
 
 /// Entry point called by `ComputerTool` on a blocking worker thread.
 pub(super) fn dispatch(
@@ -1537,6 +1489,7 @@ pub(super) fn dispatch(
                     foreground::MouseButton::Left,
                     1,
                     HybridOpts {
+                        intent: dispatch.intent,
                         mode: dispatch.input_mode,
                         hotkey: dispatch.emergency_hotkey.as_deref(),
                     },
@@ -1548,8 +1501,7 @@ pub(super) fn dispatch(
             }
             click(&token, args, dispatch).or_else(|err| {
                 if dispatch.input_mode == crate::config::settings::ComputerUseInputMode::Auto
-                    && !err.contains("secure text")
-                    && !err.contains("cancelled")
+                    && dispatch.can_retry_input(&err)
                 {
                     let token = require_window(args)?;
                     let x = require_coord(args, "x")? as i32;
@@ -1562,6 +1514,7 @@ pub(super) fn dispatch(
                         foreground::MouseButton::Left,
                         1,
                         HybridOpts {
+                            intent: dispatch.intent,
                             mode: crate::config::settings::ComputerUseInputMode::Foreground,
                             hotkey: dispatch.emergency_hotkey.as_deref(),
                         },
@@ -1577,8 +1530,7 @@ pub(super) fn dispatch(
         }
         "computer_drag" => drag(&require_window(args)?, args, dispatch).or_else(|err| {
             if dispatch.input_mode != crate::config::settings::ComputerUseInputMode::Background
-                && !err.contains("secure text")
-                && !err.contains("cancelled")
+                && dispatch.can_retry_input(&err)
             {
                 let token = require_window(args)?;
                 let x = require_coord(args, "x")? as i32;
@@ -1591,8 +1543,11 @@ pub(super) fn dispatch(
                     (x, y),
                     (to_x, to_y),
                     foreground::MouseButton::Left,
-                    crate::config::settings::ComputerUseInputMode::Foreground,
-                    dispatch.emergency_hotkey.as_deref(),
+                    HybridOpts {
+                        intent: dispatch.intent,
+                        mode: crate::config::settings::ComputerUseInputMode::Foreground,
+                        hotkey: dispatch.emergency_hotkey.as_deref(),
+                    },
                     &dispatch.cancel,
                 )?;
                 Ok(ToolExecutionOutput::text(
@@ -1605,8 +1560,7 @@ pub(super) fn dispatch(
         }),
         "computer_scroll" => scroll(&require_window(args)?, args, dispatch).or_else(|err| {
             if dispatch.input_mode != crate::config::settings::ComputerUseInputMode::Background
-                && !err.contains("secure text")
-                && !err.contains("cancelled")
+                && dispatch.can_retry_input(&err)
             {
                 let token = require_window(args)?;
                 let x = require_coord(args, "x")? as i32;
@@ -1620,6 +1574,7 @@ pub(super) fn dispatch(
                     delta,
                     0,
                     HybridOpts {
+                        intent: dispatch.intent,
                         mode: crate::config::settings::ComputerUseInputMode::Foreground,
                         hotkey: dispatch.emergency_hotkey.as_deref(),
                     },
@@ -1659,8 +1614,7 @@ pub(super) fn dispatch(
             }
             type_text(&token, args, dispatch).or_else(|err| {
                 if dispatch.input_mode != crate::config::settings::ComputerUseInputMode::Background
-                    && !err.contains("secure text")
-                    && !err.contains("cancelled")
+                    && dispatch.can_retry_input(&err)
                 {
                     let token = require_window(args)?;
                     let text = args.get("text").and_then(Value::as_str).unwrap_or_default();
@@ -1684,8 +1638,7 @@ pub(super) fn dispatch(
         }
         "computer_key" => press_key(&require_window(args)?, args, dispatch).or_else(|err| {
             if dispatch.input_mode != crate::config::settings::ComputerUseInputMode::Background
-                && !err.contains("secure text")
-                && !err.contains("cancelled")
+                && dispatch.can_retry_input(&err)
             {
                 let token = require_window(args)?;
                 let key = args.get("key").and_then(Value::as_str).unwrap_or_default();

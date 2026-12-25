@@ -25,7 +25,7 @@ use crate::error::{AppError, AppResult};
 use crate::llm::ToolResultContentPart;
 use crate::tools::{ComputerHandoff, ToolContext, ToolExecutionOutput};
 
-use super::{apps, foreground, uia, window};
+use super::{apps, foreground, window};
 
 const MAX_IMAGES_PER_EVAL: usize = 3;
 const REPL_MEMORY_LIMIT: usize = 64 * 1024 * 1024;
@@ -40,10 +40,12 @@ struct CallEnv {
     allow_screenshots: bool,
     supports_image: bool,
     cancel: CancellationToken,
+    deadline: Instant,
     handoff: Option<Arc<dyn ComputerHandoff>>,
     rt_handle: Option<tokio::runtime::Handle>,
     images: Vec<(String, String)>,
     last_screen: Option<crate::tools::computer::ScreenObs>,
+    action_lease: crate::tools::computer::ReplActionLease,
     emergency_hotkey: Option<String>,
     estop: Option<foreground::EmergencyStopGuard>,
     pill: Option<foreground::IndicatorGuard>,
@@ -56,6 +58,10 @@ impl Drop for CallEnv {
 }
 
 impl CallEnv {
+    fn stopped(&self) -> bool {
+        self.cancel.is_cancelled() || Instant::now() >= self.deadline
+    }
+
     fn ensure_foreground_guards(&mut self, label: &str) {
         if self.estop.is_none() {
             let hotkey = self.emergency_hotkey.as_deref();
@@ -125,7 +131,9 @@ impl CallEnv {
         {
             "foreground" | "fg" => ComputerUseInputMode::Foreground,
             "background" | "bg" => ComputerUseInputMode::Background,
-            "auto" => ComputerUseInputMode::Auto,
+            "auto" if self.input_mode != ComputerUseInputMode::Background => {
+                ComputerUseInputMode::Auto
+            }
             _ => self.input_mode,
         }
     }
@@ -226,8 +234,9 @@ fn spawn_worker() -> Result<ReplWorker, String> {
             }
             let _ = ready_tx.send(Ok(()));
 
-            while let Ok(req) = rx.recv() {
+            while let Ok(mut req) = rx.recv() {
                 let deadline = Instant::now() + Duration::from_millis(req.timeout_ms);
+                req.env.deadline = deadline;
                 {
                     let mut guard = thread_interrupt.lock().unwrap_or_else(|p| p.into_inner());
                     *guard = Some((req.interrupt.clone(), deadline));
@@ -324,9 +333,46 @@ fn format_js_err<'js>(ctx: &rquickjs::Ctx<'js>, err: rquickjs::Error) -> String 
     err.to_string()
 }
 
+fn inspect_for_repl(env: &CallEnv, params: &Value) -> Result<Value, String> {
+    let token = super::require_window(params)?;
+    super::inspect_window_value(&token, Some(env.intent))
+}
+
 fn dispatch_rpc(env: &mut CallEnv, method: &str, params: &Value) -> Result<Value, String> {
-    if env.cancel.is_cancelled() {
-        return Err("cancelled".into());
+    if env.stopped() {
+        return Err("cancelled or timed out".into());
+    }
+    crate::tools::computer::check_repl_input_mode(env.input_mode, method, params["mode"].as_str())?;
+    env.action_lease
+        .enter(method, env.rt_handle.as_ref(), &env.cancel)?;
+    if env.stopped() {
+        return Err("cancelled or timed out".into());
+    }
+    // 只在输入锁内选择原生目标。只有未发出任何输入且缺少对应模式时才允许坐标路径。
+    let mode = env.effective_mode(params["mode"].as_str());
+    let fallback = match super::uia::semantic::attempt(
+        method,
+        params,
+        mode,
+        env.intent,
+        &env.cancel,
+        env.deadline,
+    )? {
+        super::uia::semantic::Attempt::Done(receipt) => return Ok(receipt),
+        super::uia::semantic::Attempt::Coordinates(snapshot) => snapshot,
+    };
+    let resolved = crate::tools::computer::targets::prepare(method, params, || match fallback {
+        Some(snapshot) => Ok(snapshot),
+        None => super::uia::semantic::controls(
+            params,
+            env.intent,
+            &env.cancel,
+            super::uia::View::Action(params),
+        ),
+    })?;
+    let params = resolved.as_ref();
+    if env.stopped() {
+        return Err("cancelled or timed out".into());
     }
     match method {
         "check_permissions" => Ok(json!({
@@ -343,8 +389,8 @@ fn dispatch_rpc(env: &mut CallEnv, method: &str, params: &Value) -> Result<Value
             let ms = params["ms"].as_u64().unwrap_or(0).min(30_000);
             let deadline = Instant::now() + Duration::from_millis(ms);
             while Instant::now() < deadline {
-                if env.cancel.is_cancelled() {
-                    return Err("cancelled".into());
+                if env.stopped() {
+                    return Err("cancelled or timed out".into());
                 }
                 let slice = deadline
                     .saturating_duration_since(Instant::now())
@@ -381,6 +427,11 @@ fn dispatch_rpc(env: &mut CallEnv, method: &str, params: &Value) -> Result<Value
             let (token, target) = super::resolve_window_token(&params["identifier"])?;
             let b = &target.bounds;
             Ok(json!({
+                "supportsSetExpanded": true,
+                "supportsScrollIntoView": true,
+                "supportsSelectOption": true,
+                "supportsSetChecked": true,
+                "supportsClickAndWait": true,
                 "window": token,
                 "title": target.title,
                 "process": target.process,
@@ -435,24 +486,19 @@ fn dispatch_rpc(env: &mut CallEnv, method: &str, params: &Value) -> Result<Value
                 "windows": data["windows"],
             }))
         }
-        "inspect" => {
-            let token = super::require_window(params)?;
-            super::inspect_window_value(&token, Some(env.intent))
-        }
-        "query" => {
-            let token = super::require_window(params)?;
-            let data = super::inspect_window_value(&token, Some(env.intent))?;
-            let controls = data["controls"].as_array().cloned().unwrap_or_default();
-            let limit = params["limit"].as_u64().unwrap_or(20) as usize;
-            Ok(json!(uia::query_controls(
-                &controls,
-                params["role"].as_str(),
-                params["name"].as_str(),
-                params["id"].as_str(),
-                params["text"].as_str(),
-                limit,
-            )))
-        }
+        "inspect" => inspect_for_repl(env, params),
+        "query" => crate::tools::computer::targets::run_query(
+            params,
+            || env.stopped(),
+            |query| {
+                super::uia::semantic::controls(
+                    params,
+                    env.intent,
+                    &env.cancel,
+                    super::uia::View::Query(query),
+                )
+            },
+        ),
         "screenshot" => {
             env.require_screenshot_allowed()?;
             let token = super::require_window(params)?;
@@ -510,6 +556,7 @@ fn dispatch_rpc(env: &mut CallEnv, method: &str, params: &Value) -> Result<Value
                 button,
                 count,
                 super::HybridOpts {
+                    intent: Some(env.intent),
                     mode,
                     hotkey: env.emergency_hotkey.as_deref(),
                 },
@@ -522,9 +569,12 @@ fn dispatch_rpc(env: &mut CallEnv, method: &str, params: &Value) -> Result<Value
             let entry = super::get_entry(&token)?;
             let x = params["x"].as_i64().ok_or("move_mouse needs numeric x")? as i32;
             let y = params["y"].as_i64().ok_or("move_mouse needs numeric y")? as i32;
-            let pt = super::resolve_window_point(&token, &entry.target, x, y)?;
+            let pt = super::WindowInputSpace::for_entry(&entry, Some(env.intent))?.point(x, y)?;
             env.ensure_foreground_guards(&entry.target.process);
             foreground::ensure_foreground(&entry.target)?;
+            if env.cancel.is_cancelled() {
+                return Err("cancelled".into());
+            }
             foreground::move_mouse(pt)?;
             Ok(json!({ "ok": true, "x": x, "y": y }))
         }
@@ -548,8 +598,11 @@ fn dispatch_rpc(env: &mut CallEnv, method: &str, params: &Value) -> Result<Value
                 from,
                 to,
                 button,
-                mode,
-                env.emergency_hotkey.as_deref(),
+                super::HybridOpts {
+                    intent: Some(env.intent),
+                    mode,
+                    hotkey: env.emergency_hotkey.as_deref(),
+                },
                 &env.cancel,
             )?;
             Ok(json!({ "ok": true, "via": via }))
@@ -571,6 +624,7 @@ fn dispatch_rpc(env: &mut CallEnv, method: &str, params: &Value) -> Result<Value
                 dy,
                 dx,
                 super::HybridOpts {
+                    intent: Some(env.intent),
                     mode,
                     hotkey: env.emergency_hotkey.as_deref(),
                 },
@@ -610,8 +664,11 @@ fn dispatch_rpc(env: &mut CallEnv, method: &str, params: &Value) -> Result<Value
                 x,
                 y,
                 value,
-                mode,
-                env.emergency_hotkey.as_deref(),
+                super::HybridOpts {
+                    intent: Some(env.intent),
+                    mode,
+                    hotkey: env.emergency_hotkey.as_deref(),
+                },
                 &env.cancel,
             )?;
             Ok(json!({ "ok": true, "via": via }))
@@ -719,9 +776,15 @@ fn dispatch_rpc(env: &mut CallEnv, method: &str, params: &Value) -> Result<Value
                 return Err("Async runtime handle unavailable for waitForUser.".into());
             };
             env.release_foreground_guards();
+            // 接管会改变桌面；不沿用接管前的图或整屏坐标。
+            env.images.clear();
+            env.last_screen = None;
+            env.action_lease.release();
             let reply = rt_handle
                 .block_on(handoff.wait_for_user(message, &env.cancel))
                 .map_err(|e| e.to_string())?;
+            env.action_lease
+                .enter("wait_for_user_resume", env.rt_handle.as_ref(), &env.cancel)?;
             Ok(json!({ "resumed": true, "reply": reply }))
         }
         other => Err(format!("unknown cua method: {other}")),
@@ -744,7 +807,9 @@ pub(crate) async fn execute_repl(
         .session_id
         .clone()
         .unwrap_or_else(|| "default".to_string());
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     let env = CallEnv {
+        deadline,
         intent: ctx.computer_intent.unwrap_or_else(Uuid::new_v4),
         input_mode: ctx.computer_input_mode,
         allow_screenshots: ctx.computer_allow_screenshots,
@@ -754,6 +819,7 @@ pub(crate) async fn execute_repl(
         rt_handle: tokio::runtime::Handle::try_current().ok(),
         images: Vec::new(),
         last_screen: None,
+        action_lease: Default::default(),
         emergency_hotkey: ctx.computer_emergency_hotkey.clone(),
         estop: None,
         pill: None,
@@ -793,6 +859,7 @@ pub(crate) async fn execute_repl(
             .insert(session_key.clone(), worker);
         let (retry_tx, retry_rx) = mpsc::channel();
         let env2 = CallEnv {
+            deadline,
             intent: ctx.computer_intent.unwrap_or_else(Uuid::new_v4),
             input_mode: ctx.computer_input_mode,
             allow_screenshots: ctx.computer_allow_screenshots,
@@ -802,6 +869,7 @@ pub(crate) async fn execute_repl(
             rt_handle: tokio::runtime::Handle::try_current().ok(),
             images: Vec::new(),
             last_screen: None,
+            action_lease: Default::default(),
             emergency_hotkey: ctx.computer_emergency_hotkey.clone(),
             estop: None,
             pill: None,

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
-use windows::core::{w, PCWSTR};
+use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{ClientToScreen, COLOR_WINDOW, HBRUSH};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, LoadLibraryW};
@@ -17,8 +17,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     TranslateMessage, BS_PUSHBUTTON, ES_AUTOHSCROLL, ES_PASSWORD, HWND_TOPMOST, LBS_NOTIFY,
     LB_ADDSTRING, LB_GETTOPINDEX, MSG, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, WINDOW_EX_STYLE,
     WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_GETTEXT, WM_GETTEXTLENGTH, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WNDCLASSEXW, WS_BORDER, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
-    WS_VSCROLL,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_NOTIFY, WNDCLASSEXW, WS_BORDER, WS_CHILD, WS_OVERLAPPEDWINDOW,
+    WS_VISIBLE, WS_VSCROLL,
 };
 
 use super::{observation_id, window, window_label};
@@ -28,6 +28,12 @@ use crate::tools::{AgentTool, ToolContext, ToolExecutionOutput};
 pub(super) const FIXTURE_TITLE: &str = "PRAgent Native Fixture";
 const BUTTON_ID: usize = 102;
 static CLICKS: AtomicUsize = AtomicUsize::new(0);
+static LIST_CHANGES: AtomicUsize = AtomicUsize::new(0);
+static SILENT_CHANGES: AtomicUsize = AtomicUsize::new(0);
+static COMBO_CHANGES: AtomicUsize = AtomicUsize::new(0);
+static REVERTED_CHANGES: AtomicUsize = AtomicUsize::new(0);
+static TREE_EXPANDED: AtomicUsize = AtomicUsize::new(0);
+static TREE_SELECTED: AtomicUsize = AtomicUsize::new(0);
 /// 仅延迟态基线使用；0 保持原同步回调语义。
 static BUTTON_DELAY_MS: AtomicU64 = AtomicU64::new(0);
 static STATUS_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -144,6 +150,25 @@ unsafe extern "system" fn fixture_proc(
         WM_COMMAND => {
             let id = wparam.0 & 0xFFFF;
             let code = (wparam.0 >> 16) & 0xFFFF;
+            use windows::Win32::UI::WindowsAndMessaging::{
+                GetDlgItem, CBN_SELCHANGE, CB_SETCURSEL, LBN_SELCHANGE,
+            };
+            if code == LBN_SELCHANGE as usize && id == 105 {
+                LIST_CHANGES.fetch_add(1, Ordering::SeqCst);
+            }
+            if code == LBN_SELCHANGE as usize && id == 113 {
+                SILENT_CHANGES.fetch_add(1, Ordering::SeqCst);
+            }
+            if code == CBN_SELCHANGE as usize && id == 109 {
+                COMBO_CHANGES.fetch_add(1, Ordering::SeqCst);
+            }
+            if code == CBN_SELCHANGE as usize && id == 112 {
+                // 模拟应用校验不通过，在收到通知时立即撤回选择。
+                if let Ok(combo) = GetDlgItem(Some(hwnd), 112) {
+                    REVERTED_CHANGES.fetch_add(1, Ordering::SeqCst);
+                    SendMessageW(combo, CB_SETCURSEL, Some(WPARAM(0)), None);
+                }
+            }
             if id == BUTTON_ID && code == 0 {
                 // BN_CLICKED：默认同步更新状态；基线可显式模拟控件延迟回写。
                 let delay = BUTTON_DELAY_MS.load(Ordering::SeqCst);
@@ -167,6 +192,21 @@ unsafe extern "system" fn fixture_proc(
                     }
                 }
                 return LRESULT(0);
+            }
+            LRESULT(0)
+        }
+        WM_NOTIFY if wparam.0 == 114 && lparam.0 != 0 => {
+            use windows::Win32::UI::Controls::{
+                NMHDR, TVN_ITEMEXPANDEDA, TVN_ITEMEXPANDEDW, TVN_SELCHANGEDA, TVN_SELCHANGEDW,
+            };
+            // SAFETY: 只在夹具树控件的同步通知期间读取其 NMHDR。
+            let header = &*(lparam.0 as *const NMHDR);
+            if header.idFrom == 114 {
+                if header.code == TVN_ITEMEXPANDEDW || header.code == TVN_ITEMEXPANDEDA {
+                    TREE_EXPANDED.fetch_add(1, Ordering::SeqCst);
+                } else if header.code == TVN_SELCHANGEDW || header.code == TVN_SELCHANGEDA {
+                    TREE_SELECTED.fetch_add(1, Ordering::SeqCst);
+                }
             }
             LRESULT(0)
         }
@@ -265,7 +305,25 @@ fn register_fixture_class(wc: &WNDCLASSEXW) -> u16 {
     unsafe { RegisterClassExW(wc) }
 }
 
-fn build_fixture(with_extras: bool) -> Result<Ready, String> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Layout {
+    Standard,
+    Extras,
+    Semantic,
+    Form,
+    Choices,
+    Tree,
+}
+
+fn build_fixture(layout: Layout) -> Result<Ready, String> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        BS_AUTOCHECKBOX, HWND_BOTTOM, SWP_NOACTIVATE, WS_EX_NOACTIVATE,
+    };
+    let with_extras = layout == Layout::Extras;
+    let semantic = matches!(
+        layout,
+        Layout::Semantic | Layout::Form | Layout::Choices | Layout::Tree
+    );
     // SAFETY: calls run on the fixture UI thread with valid strings/objects that outlive each call.
     unsafe {
         let module = GetModuleHandleW(None).map_err(|e| format!("module handle: {e}"))?;
@@ -300,11 +358,20 @@ fn build_fixture(with_extras: bool) -> Result<Ready, String> {
                 LoadLibraryW(w!("Msftedit.dll")).map_err(|e| format!("load Msftedit.dll: {e}"))?;
         }
         let title = to_wide(FIXTURE_TITLE);
+        // 语义测试窗口不激活、不置顶、不向用户应用发送输入。
         let main = CreateWindowExW(
-            WINDOW_EX_STYLE(0),
+            if semantic {
+                WS_EX_NOACTIVATE
+            } else {
+                WINDOW_EX_STYLE(0)
+            },
             PCWSTR(class_name.as_ptr()),
             PCWSTR(title.as_ptr()),
-            WINDOW_STYLE(WS_OVERLAPPEDWINDOW.0 | WS_VISIBLE.0),
+            if semantic {
+                WS_OVERLAPPEDWINDOW
+            } else {
+                WINDOW_STYLE(WS_OVERLAPPEDWINDOW.0 | WS_VISIBLE.0)
+            },
             120,
             120,
             560,
@@ -409,15 +476,189 @@ fn build_fixture(with_extras: bool) -> Result<Ready, String> {
         } else {
             (0, 0)
         };
+        if semantic {
+            create_control(
+                w!("BUTTON"),
+                "Preview",
+                WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | BS_AUTOCHECKBOX as u32),
+                [340, 20, 160, 30],
+                main,
+                108,
+                instance,
+            )?;
+        }
+        if layout == Layout::Choices {
+            use windows::Win32::UI::WindowsAndMessaging::{
+                CBS_DROPDOWNLIST, CB_ADDSTRING, CB_SETCURSEL, LBS_MULTIPLESEL, WS_DISABLED,
+            };
+            for (id, y, style) in [(109, 60, 0), (110, 100, WS_DISABLED.0), (112, 300, 0)] {
+                let combo = create_control(
+                    w!("COMBOBOX"),
+                    "",
+                    WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | CBS_DROPDOWNLIST as u32 | style),
+                    [340, y, 160, 160],
+                    main,
+                    id,
+                    instance,
+                )?;
+                for name in ["默认", "item 29", "中文选项 🌱", "重复", "重复"] {
+                    let value = to_wide(name);
+                    assert!(
+                        SendMessageW(
+                            combo,
+                            CB_ADDSTRING,
+                            None,
+                            Some(LPARAM(value.as_ptr() as isize))
+                        )
+                        .0 >= 0
+                    );
+                }
+                assert_eq!(
+                    SendMessageW(combo, CB_SETCURSEL, Some(WPARAM(0)), None).0,
+                    0
+                );
+            }
+            let silent = create_control(
+                w!("LISTBOX"),
+                "",
+                WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0),
+                [20, 320, 200, 55],
+                main,
+                113,
+                instance,
+            )?;
+            let multiple = create_control(
+                w!("LISTBOX"),
+                "",
+                WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | LBS_MULTIPLESEL as u32),
+                [340, 160, 160, 120],
+                main,
+                111,
+                instance,
+            )?;
+            for name in ["item 29", "中文选项 🌱"] {
+                let value = to_wide(name);
+                for list in [multiple, silent] {
+                    assert!(
+                        SendMessageW(
+                            list,
+                            LB_ADDSTRING,
+                            None,
+                            Some(LPARAM(value.as_ptr() as isize)),
+                        )
+                        .0 >= 0
+                    );
+                }
+            }
+        }
+        if layout == Layout::Form {
+            // 同一表单上还有与本次操作无关的值；完整检查仍必须能读取这些输入框。
+            for i in 0..12 {
+                create_control(
+                    w!("EDIT"),
+                    &format!("form-{i}"),
+                    WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | WS_BORDER.0 | ES_AUTOHSCROLL as u32),
+                    [340, 60 + i * 26, 160, 22],
+                    main,
+                    (200 + i) as usize,
+                    instance,
+                )?;
+            }
+        }
+        if layout == Layout::Tree {
+            use windows::Win32::UI::Controls::{
+                InitCommonControlsEx, HTREEITEM, ICC_TREEVIEW_CLASSES, INITCOMMONCONTROLSEX,
+                TVE_EXPAND, TVGN_CARET, TVIF_CHILDREN, TVIF_TEXT, TVINSERTSTRUCTW,
+                TVINSERTSTRUCTW_0, TVITEMEXW, TVITEMEXW_CHILDREN, TVI_LAST, TVI_ROOT, TVM_EXPAND,
+                TVM_INSERTITEMW, TVM_SELECTITEM, TVS_HASBUTTONS, TVS_LINESATROOT,
+                TVS_SHOWSELALWAYS, WC_TREEVIEWW,
+            };
+            let icc = INITCOMMONCONTROLSEX {
+                dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
+                dwICC: ICC_TREEVIEW_CLASSES,
+            };
+            if !InitCommonControlsEx(&icc).as_bool() {
+                return Err("InitCommonControlsEx for tree view failed".into());
+            }
+            let tree = create_control(
+                WC_TREEVIEWW,
+                "",
+                WINDOW_STYLE(
+                    WS_CHILD.0
+                        | WS_VISIBLE.0
+                        | WS_BORDER.0
+                        | TVS_HASBUTTONS
+                        | TVS_LINESATROOT
+                        | TVS_SHOWSELALWAYS,
+                ),
+                [340, 60, 200, 300],
+                main,
+                114,
+                instance,
+            )?;
+            let insert = |parent: HTREEITEM, label: &str, has_children: bool| -> HTREEITEM {
+                let mut text = to_wide(label);
+                let item = TVITEMEXW {
+                    mask: TVIF_TEXT | TVIF_CHILDREN,
+                    pszText: PWSTR(text.as_mut_ptr()),
+                    cchTextMax: text.len() as i32,
+                    cChildren: TVITEMEXW_CHILDREN(i32::from(has_children)),
+                    ..Default::default()
+                };
+                let insert = TVINSERTSTRUCTW {
+                    hParent: parent,
+                    hInsertAfter: TVI_LAST,
+                    Anonymous: TVINSERTSTRUCTW_0 { itemex: item },
+                };
+                let result = SendMessageW(
+                    tree,
+                    TVM_INSERTITEMW,
+                    None,
+                    Some(LPARAM(&insert as *const TVINSERTSTRUCTW as isize)),
+                );
+                assert!(result.0 != 0, "TVM_INSERTITEMW failed for {label}");
+                HTREEITEM(result.0)
+            };
+            let root = insert(TVI_ROOT, "工作区", true);
+            let docs = insert(root, "文档", true);
+            let images = insert(root, "图片", true);
+            insert(root, "空分类", false);
+            insert(docs, "设计说明", false);
+            insert(images, "封面.png", false);
+            assert_ne!(
+                SendMessageW(
+                    tree,
+                    TVM_EXPAND,
+                    Some(WPARAM(TVE_EXPAND.0 as usize)),
+                    Some(LPARAM(root.0)),
+                )
+                .0,
+                0
+            );
+            assert_ne!(
+                SendMessageW(
+                    tree,
+                    TVM_SELECTITEM,
+                    Some(WPARAM(TVGN_CARET as usize)),
+                    Some(LPARAM(docs.0)),
+                )
+                .0,
+                0
+            );
+        }
         STATUS_HWND.store(status.0 as isize, Ordering::SeqCst);
         SetWindowPos(
             main,
-            Some(HWND_TOPMOST),
+            Some(if semantic { HWND_BOTTOM } else { HWND_TOPMOST }),
             0,
             0,
             0,
             0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+            if semantic {
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOACTIVATE
+            } else {
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW
+            },
         )
         .map_err(|e| format!("show fixture: {e}"))?;
         Ok(Ready {
@@ -441,12 +682,12 @@ pub(super) struct Fixture {
 
 impl Fixture {
     pub(super) fn spawn() -> Fixture {
-        Self::spawn_mode(false)
+        Self::spawn_mode(Layout::Standard)
     }
 
     /// 仅原生输入用例使用的扩展布局；既有桌面闭环保持原 fixture 控件不变。
     fn spawn_with_extras() -> Fixture {
-        Self::spawn_mode(true)
+        Self::spawn_mode(Layout::Extras)
     }
 
     pub(super) fn register_window(&self) -> String {
@@ -459,11 +700,11 @@ impl Fixture {
         windows[0]["window"].as_str().unwrap().to_owned()
     }
 
-    fn spawn_mode(with_extras: bool) -> Fixture {
+    fn spawn_mode(layout: Layout) -> Fixture {
         let lock = FIXTURE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (tx, rx) = mpsc::channel();
         let join = thread::spawn(move || {
-            match window::with_thread_dpi(|| build_fixture(with_extras)) {
+            match window::with_thread_dpi(|| build_fixture(layout)) {
                 Ok(ready) => {
                     let _ = tx.send(Ok(ready));
                     let mut msg = MSG::default();
@@ -592,6 +833,81 @@ pub(super) fn poll_until(mut condition: impl FnMut() -> bool, timeout: Duration)
         }
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+#[ignore = "requires a Windows UIA session; nonactivating test window only, no screenshot or physical input"]
+fn fixture_semantic_no_capture() {
+    use super::uia::semantic::{attempt, Attempt};
+    use crate::config::settings::ComputerUseInputMode::Background;
+    use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, BM_GETCHECK};
+
+    window::with_thread_dpi(|| {
+        let fixture = Fixture::spawn_mode(Layout::Semantic);
+        let token = fixture.register_window();
+        let cancel = CancellationToken::new();
+        let invoke = |method: &str, selector: Value, value: &str| {
+            let args = json!({"window":token,"target":{"selector":selector},"value":value});
+            attempt(
+                method,
+                &args,
+                Background,
+                super::FIXTURE_INTENT,
+                &cancel,
+                Instant::now() + Duration::from_secs(15),
+            )
+        };
+        let require_receipt = |result: Result<Attempt, String>, via: &str, verified: bool| {
+            let Attempt::Done(receipt) = result.unwrap() else {
+                panic!("unexpected coordinate fallback for {via}")
+            };
+            assert_eq!(receipt["via"], via);
+            assert_eq!(receipt["submitted"], true);
+            assert_eq!(receipt["verified"], verified);
+            assert!(receipt.get("value").is_none());
+        };
+        let edit = json!({"role":"field", "id":"101", "exact":true});
+        let push = json!({"role":"button", "name":"Push", "exact":true});
+        let checkbox = json!({"role":"checkbox", "name":"Preview", "exact":true});
+        assert!(observation_id(&token).is_none());
+        let clicks = button_clicks();
+        let denied = invoke(
+            "set_value",
+            json!({"role":"field","id":"103","exact":true}),
+            "blocked",
+        );
+        assert!(
+            matches!(denied, Err(ref e) if e.starts_with("SECURE_TARGET")),
+            "secure control was not rejected"
+        );
+        let ambiguous = invoke("set_value", json!({"role":"field"}), "blocked");
+        assert!(matches!(ambiguous, Err(ref e) if e.starts_with("AMBIGUOUS_TARGET")));
+        assert_eq!(fixture.ready.text(fixture.ready.edit), "");
+        let content = "会议纪要 2026 — 测试 🌱";
+        let start = Instant::now();
+        require_receipt(invoke("set_value", edit, content), "uia-set-value", true);
+        assert_eq!(fixture.ready.text(fixture.ready.edit), content);
+        let write = start.elapsed();
+        // SAFETY: 只读取当前测试线程所属进程创建的子控件，不查询其他窗口。
+        let check = unsafe { GetDlgItem(Some(as_hwnd(fixture.ready.hwnd)), 108) }.unwrap();
+        let checked = || unsafe { SendMessageW(check, BM_GETCHECK, None, None) }.0;
+        assert_eq!(checked(), 0);
+        require_receipt(invoke("click", checkbox, ""), "uia-toggle", true);
+        assert_eq!(checked(), 1);
+        require_receipt(invoke("click", push, ""), "uia-invoke", false);
+        assert!(poll_until(
+            || button_clicks() > clicks
+                && fixture.ready.text(fixture.ready.status) == format!("clicked {}", clicks + 1),
+            Duration::from_secs(2)
+        ));
+        assert_eq!(button_clicks(), clicks + 1);
+        assert_eq!(
+            fixture.ready.text(fixture.ready.status),
+            format!("clicked {}", clicks + 1)
+        );
+        assert!(observation_id(&token).is_none());
+        eprintln!("Win32 UIA: set and read {write:?}; three actions with independent checks {:?}; captures=0", start.elapsed());
+    });
 }
 
 #[test]
@@ -1522,4 +1838,487 @@ fn run_fixture_checks() {
         execute("computer_observe", &observe_args, &cancel).is_err(),
         "closed fixture window must not remain observable"
     );
+}
+
+/// 两类夹具共用用户实际调用的 ComputerTool 和 QuickJS。只允许本进程的窗口令牌，禁止截图和前台回退。
+pub(super) fn run_background_script(token: &str, body: &str) -> Duration {
+    use crate::config::settings::ComputerUseInputMode;
+    let target = super::get_entry(token).unwrap().target;
+    assert_eq!(target.pid, std::process::id());
+    window::validate_target(&target).expect("fixture must still match the registered window");
+    assert!(observation_id(token).is_none());
+    let ctx = ToolContext {
+        session_id: Some(format!("fixture-semantic-{}", uuid::Uuid::new_v4())),
+        computer_intent: Some(super::FIXTURE_INTENT),
+        computer_input_mode: ComputerUseInputMode::Background,
+        computer_allow_screenshots: false,
+        supports_image: false,
+        ..Default::default()
+    };
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let script = r#"
+        const app = await cua.getApp({window: __TOKEN__});
+        if (app.token !== __TOKEN__ || app.pid !== __PID__ || app.foreground) throw Error('wrong or active fixture');
+        __BODY__
+        console.log('verified-fixture');
+    "#.replace("__TOKEN__", &json!(token).to_string())
+        .replace("__PID__", &std::process::id().to_string())
+        .replace("__BODY__", body);
+    let tool = crate::tools::computer::ComputerTool {
+        name: "cua_repl",
+        settings_path: None,
+    };
+    let start = Instant::now();
+    let output = rt
+        .block_on(tool.execute(
+            json!({"code":script,"reset":true,"allowScreenshots":false,"timeoutMs":15000}),
+            &ctx,
+            CancellationToken::new(),
+        ))
+        .unwrap();
+    assert!(!output.is_error, "{output:?}");
+    assert!(
+        matches!(output.content.as_slice(), [ToolResultContentPart::Text { text }] if text.contains("verified-fixture"))
+    );
+    assert!(observation_id(token).is_none());
+    start.elapsed()
+}
+
+#[test]
+#[ignore = "requires Windows UIA; background only on this process's nonactivating fixture"]
+fn fixture_repl_semantic_round_trip() {
+    use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, BM_GETCHECK};
+    let fixture = Fixture::spawn_mode(Layout::Semantic);
+    let token = fixture.register_window();
+    let clicks = button_clicks();
+    let script = r#"
+        const [input, box, push] = await app.waitForAll([
+            {role:'field',id:'101',exact:true},
+            {role:'checkbox',name:'Preview',exact:true},
+            {role:'button',name:'Push',exact:true,enabled:true}
+        ],{timeoutMs:1500});
+        const written = await app.setValue(input, '清单 A — 测试 🌱');
+        if (!written.submitted || !written.verified || written.via !== 'uia-set-value') throw Error('no text readback');
+        const same = await app.setValue(input, '清单 A — 测试 🌱');
+        if (!same.verified || same.submitted !== false) throw Error('text replay');
+        const first = await app.setChecked(box,true);
+        const second = await app.setChecked(box,true);
+        if (!first.verified || !first.checked || !first.submitted || !second.verified || second.submitted !== false || !second.checked) throw Error('checkbox replay');
+        const pushed = await app.clickAndWait(push, 'clicked __COUNT__', {timeoutMs:2000, intervalMs:50});
+        if (pushed.via !== 'uia-invoke' || !pushed.statusObserved || pushed.verified !== false || !pushed.submitted) throw Error('invalid receipt');
+        let rejected = false;
+        try { await app.clickAndWait(push, 'clicked __COUNT__'); }
+        catch (e) { if (!e.message.startsWith('STATUS_ALREADY_PRESENT')) throw e; rejected = true; }
+        if (!rejected) throw Error('unexpected repeat');
+        await app.waitForAll([{role:'text', name:'clicked __COUNT__', exact:true}, {role:'field', text:'清单 A — 测试 🌱',exact:true}], {timeoutMs:2000, intervalMs:50});
+    "#.replace("__COUNT__", &(clicks+1).to_string());
+    let elapsed = run_background_script(&token, &script);
+    assert_eq!(fixture.ready.text(fixture.ready.edit), "清单 A — 测试 🌱");
+    // SAFETY: 只访问本进程自建窗口的复选框。
+    let check = unsafe { GetDlgItem(Some(as_hwnd(fixture.ready.hwnd)), 108) }.unwrap();
+    assert_eq!(unsafe { SendMessageW(check, BM_GETCHECK, None, None) }.0, 1);
+    assert_eq!(button_clicks(), clicks + 1);
+    assert_eq!(
+        fixture.ready.text(fixture.ready.status),
+        format!("clicked {}", clicks + 1)
+    );
+    assert!(observation_id(&token).is_none());
+    eprintln!("Win32 ComputerTool + QuickJS + UIA: {elapsed:?}, captures=0, button callbacks=1");
+    // 失效的令牌不能再被解释为窗口标题或进程名。
+    drop(fixture);
+    assert!(super::resolve_window_token(&json!(&token)).is_err());
+    assert!(super::resolve_window_token(&json!({"window":token})).is_err());
+}
+
+/// 标准列表只滚动视口，不选择条目或更改焦点。
+#[test]
+#[ignore = "requires Windows UIA; nonactivating list viewport, no screenshots or physical input"]
+fn fixture_scroll_into_view() {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetDlgItem, GetGUIThreadInfo, GetWindowThreadProcessId, GUITHREADINFO, LB_GETCURSEL,
+        LB_GETITEMRECT, LB_SETCURSEL,
+    };
+    let fixture = Fixture::spawn_mode(Layout::Semantic);
+    let token = fixture.register_window();
+    let main = as_hwnd(fixture.ready.hwnd);
+    // SAFETY: 只有本进程拥有的非激活夹具子控件收到这些消息。
+    let list = unsafe { GetDlgItem(Some(main), 105).unwrap() };
+    let state = |message| unsafe { SendMessageW(list, message, None, None).0 };
+    let gui_focus = || {
+        let mut info = GUITHREADINFO {
+            cbSize: size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        unsafe {
+            let tid = GetWindowThreadProcessId(main, None);
+            assert_ne!(tid, 0);
+            GetGUIThreadInfo(tid, &mut info).unwrap();
+        }
+        info.hwndFocus
+    };
+    unsafe { SendMessageW(list, LB_SETCURSEL, Some(WPARAM(1)), None) };
+    let before_focus = gui_focus();
+    let before_events = LIST_CHANGES.load(Ordering::SeqCst);
+    assert_eq!(state(LB_GETTOPINDEX), 0);
+    assert_eq!(state(LB_GETCURSEL), 1);
+    let elapsed = run_background_script(
+        &token,
+        r#"
+        async function denied(p, code) {
+            try {await p;} catch(e) {if (e.message.startsWith(code)) return; throw e;}
+            throw Error('missing refusal: '+code);
+        }
+        const first = {role:'row',name:'item 1',exact:true};
+        const far = {role:'row',name:'item 29',exact:true};
+        await denied(app.scrollIntoView([100,200]), 'INVALID_TARGET');
+        await denied(app.scrollIntoView({role:'row',name:'item'}), 'AMBIGUOUS_TARGET');
+        await denied(app.scrollIntoView({role:'row',name:'missing',exact:true}), 'NO_MATCH');
+        await denied(app.scrollIntoView({role:'window'}), 'INVALID_TARGET');
+        await denied(app.scrollIntoView({id:'103',exact:true}), 'SECURE_TARGET');
+        const visible = await app.scrollIntoView(first);
+        if (!visible.verified || visible.submitted !== false) throw Error('already visible item was scrolled');
+        const sent = await app.scrollIntoView(far);
+        if (sent.via !== 'uia-scroll-item' || !sent.verified || !sent.submitted || 'bounds' in sent) throw Error('invalid viewport receipt');
+        const again = await app.scrollIntoView(far);
+        if (!again.verified || again.submitted !== false) throw Error('repeated scroll');
+        if ((await app.refresh()).foreground) throw Error('fixture was activated');
+        "#,
+    );
+    let top = state(LB_GETTOPINDEX);
+    assert!(top > 0 && top <= 28);
+    let mut item = RECT::default();
+    let mut client = RECT::default();
+    // SAFETY: 这些矩形在同步调用返回前保持有效；列表和消息均属于自建夹具。
+    unsafe {
+        assert_ne!(
+            SendMessageW(
+                list,
+                LB_GETITEMRECT,
+                Some(WPARAM(28)),
+                Some(LPARAM(&mut item as *mut RECT as isize))
+            )
+            .0,
+            -1
+        );
+        GetClientRect(list, &mut client).unwrap();
+    }
+    assert!(item.top < client.bottom && item.bottom > client.top);
+    assert_eq!(state(LB_GETCURSEL), 1);
+    assert_eq!(LIST_CHANGES.load(Ordering::SeqCst), before_events);
+    assert_eq!(gui_focus(), before_focus);
+    assert!(observation_id(&token).is_none());
+    eprintln!("Win32 viewport: {elapsed:?}, top={top}, revealed=28, selection=1, focus unchanged, captures=0");
+}
+
+/// 原生树控件按目标状态展开或收起，不改变选择、焦点，也不重复提交。
+#[test]
+#[ignore = "requires Windows UIA; nonactivating tree control, no screenshots or physical input"]
+fn fixture_set_expanded() {
+    use windows::Win32::UI::Controls::{
+        TVGN_CARET, TVGN_CHILD, TVGN_NEXT, TVGN_ROOT, TVIS_EXPANDED, TVM_GETCOUNT,
+        TVM_GETITEMSTATE, TVM_GETNEXTITEM,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetDlgItem, GetGUIThreadInfo, GetWindowThreadProcessId, GUITHREADINFO,
+    };
+    let fixture = Fixture::spawn_mode(Layout::Tree);
+    let token = fixture.register_window();
+    let main = as_hwnd(fixture.ready.hwnd);
+    // SAFETY: 只检查本进程自建的非激活夹具子控件。
+    let tree = unsafe { GetDlgItem(Some(main), 114).unwrap() };
+    let next_item = |flag: u32, item: isize| {
+        // SAFETY: 只向自建夹具树控件发送只读查询消息。
+        unsafe {
+            SendMessageW(
+                tree,
+                TVM_GETNEXTITEM,
+                Some(WPARAM(flag as usize)),
+                Some(LPARAM(item)),
+            )
+            .0
+        }
+    };
+    let root = next_item(TVGN_ROOT, 0);
+    let docs = next_item(TVGN_CHILD, root);
+    let images = next_item(TVGN_NEXT, docs);
+    let leaf = next_item(TVGN_NEXT, images);
+    assert!(root != 0 && docs != 0 && images != 0 && leaf != 0);
+    let is_expanded = |item: isize| {
+        // SAFETY: 只向自建夹具树控件发送只读状态查询消息。
+        unsafe {
+            (SendMessageW(
+                tree,
+                TVM_GETITEMSTATE,
+                Some(WPARAM(item as usize)),
+                Some(LPARAM(TVIS_EXPANDED.0 as isize)),
+            )
+            .0 & (TVIS_EXPANDED.0 as isize))
+                != 0
+        }
+    };
+    let selected = || next_item(TVGN_CARET, 0);
+    let count = || {
+        // SAFETY: 只向自建夹具树控件发送只读计数查询消息。
+        unsafe { SendMessageW(tree, TVM_GETCOUNT, None, None).0 }
+    };
+    let gui_focus = || {
+        let mut info = GUITHREADINFO {
+            cbSize: size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: 只读取本进程夹具线程的焦点窗口。
+        unsafe {
+            let tid = GetWindowThreadProcessId(main, None);
+            assert_ne!(tid, 0);
+            GetGUIThreadInfo(tid, &mut info).unwrap();
+        }
+        info.hwndFocus
+    };
+    assert!(is_expanded(root));
+    assert!(!is_expanded(docs));
+    assert!(!is_expanded(images));
+    assert_eq!(selected(), docs);
+    assert_eq!(count(), 6);
+    let before_focus = gui_focus();
+    let before_events = TREE_EXPANDED.load(Ordering::SeqCst);
+    let before_selections = TREE_SELECTED.load(Ordering::SeqCst);
+    let elapsed = run_background_script(
+        &token,
+        r#"
+        async function denied(p, code) {
+            try { await p; } catch (e) { if (e.message.startsWith(code)) return; throw e; }
+            throw Error('missing refusal: ' + code);
+        }
+        if (typeof app.setExpanded !== 'function') throw Error('missing setExpanded');
+        const item = name => ({role:'treeitem', name, exact:true});
+        const [root, docs, images, leaf] = await app.waitForAll(['工作区','文档','图片','空分类'].map(item));
+        if (root.role !== 'row' || root.treeItem !== true || root.expandState !== 'expanded') throw Error('root state mismatch: ' + JSON.stringify(root));
+        if (docs.expandState !== 'collapsed' || images.expandState !== 'collapsed' || leaf.expandState !== 'leaf') throw Error('initial state mismatch: ' + JSON.stringify([docs, images, leaf]));
+        // 非树项、坐标、前台、安全目标及状态不明的目标都不提交。
+        await denied(app.setExpanded([100,200], true), 'INVALID_TARGET');
+        await denied(app.setExpanded({role:'button', name:'Push', exact:true}, true), 'INVALID_TARGET');
+        await denied(app.setExpanded({role:'row', name:'item 1', exact:true}, true), 'INVALID_TARGET');
+        await denied(app.setExpanded({role:'window'}, true), 'INVALID_TARGET');
+        await denied(app.setExpanded({id:'103', exact:true}, true), 'SECURE_TARGET');
+        await denied(app.setExpanded({role:'treeitem', name:'不存在', exact:true}, true), 'NO_MATCH');
+        await denied(app.setExpanded({role:'treeitem'}, true), 'AMBIGUOUS_TARGET');
+        await denied(app.setExpanded(docs, 'true'), 'setExpanded requires a boolean');
+        await denied(app.setExpanded(docs, true, {mode:'foreground'}), 'Foreground input is disabled');
+        await denied(app.setExpanded(leaf, true), 'UNSUPPORTED_PATTERN');
+        await denied(app.setExpanded(leaf, false), 'UNSUPPORTED_PATTERN');
+        const opened = await app.setExpanded(docs, true);
+        if (opened.via !== 'uia-expand-collapse' || opened.submitted !== true || opened.verified !== true || opened.expanded !== true) throw Error('invalid expand receipt: ' + JSON.stringify(opened));
+        if ('bounds' in opened) throw Error('receipt leaked bounds');
+        const repeated = await app.setExpanded({role:'treeitem', name:'文档', exact:true}, true);
+        if (repeated.via !== 'uia-expand-collapse' || repeated.submitted !== false || repeated.verified !== true || repeated.expanded !== true) throw Error('repeat expand submitted: ' + JSON.stringify(repeated));
+        const [child, openedAgain, sibling] = await app.waitForAll(['设计说明','文档','图片'].map(item));
+        if (child.expandState !== 'leaf') throw Error('expanded child missing: ' + JSON.stringify(child));
+        if (openedAgain.expandState !== 'expanded') throw Error('expand state not read back: ' + JSON.stringify(openedAgain));
+        if (sibling.expandState !== 'collapsed') throw Error('sibling changed: ' + JSON.stringify(sibling));
+        if ((await app.refresh()).foreground) throw Error('fixture was activated');
+    "#,
+    );
+    // UIA 状态之外，直接向树控件核对中间状态，防止未执行任何操作也通过最终收起检查。
+    assert!(is_expanded(docs));
+    assert!(!is_expanded(images));
+    assert_eq!(selected(), docs);
+    assert_eq!(gui_focus(), before_focus);
+    let elapsed = elapsed
+        + run_background_script(
+            &token,
+            r#"
+        const closed = await app.setExpanded({role:'treeitem', name:'文档', exact:true}, false);
+        if (closed.via !== 'uia-expand-collapse' || closed.submitted !== true || closed.verified !== true || closed.expanded !== false) throw Error('invalid collapse receipt: ' + JSON.stringify(closed));
+        const repeatedClose = await app.setExpanded({role:'treeitem', name:'文档', exact:true}, false);
+        if (repeatedClose.via !== 'uia-expand-collapse' || repeatedClose.submitted !== false || repeatedClose.verified !== true || repeatedClose.expanded !== false) throw Error('repeat collapse submitted: ' + JSON.stringify(repeatedClose));
+        const collapsedAgain = await app.waitFor({role:'treeitem', name:'文档', exact:true});
+        if (collapsedAgain.expandState !== 'collapsed') throw Error('collapse state not read back: ' + JSON.stringify(collapsedAgain));
+        const children = await app.query({role:'treeitem', name:'设计说明', exact:true});
+        if (children.length) throw Error('collapsed child still exposed');
+        if ((await app.refresh()).foreground) throw Error('fixture was activated');
+    "#,
+        );
+    assert_eq!(selected(), docs);
+    assert_eq!(count(), 6);
+    assert!(is_expanded(root));
+    assert!(!is_expanded(docs));
+    assert!(!is_expanded(images));
+    // TVIS_EXPANDEDONCE 置位后，后续 TVM_EXPAND 可以不再触发 TVN_ITEMEXPANDED。
+    let notifications = TREE_EXPANDED.load(Ordering::SeqCst) - before_events;
+    assert!(
+        (1..=2).contains(&notifications),
+        "notifications={notifications}"
+    );
+    assert_eq!(TREE_SELECTED.load(Ordering::SeqCst), before_selections);
+    assert_eq!(gui_focus(), before_focus);
+    assert!(observation_id(&token).is_none());
+    eprintln!("Win32 tree: {elapsed:?}, collapsed -> expanded -> collapsed, notifications={notifications}, selection unchanged, focus unchanged, captures=0");
+}
+
+#[test]
+#[ignore = "requires Windows UIA; choices on this process's nonactivating fixture only"]
+fn fixture_select_option() {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetDlgItem, CB_GETCURSEL, CB_GETDROPPEDSTATE, LB_GETCURSEL, LB_GETSELCOUNT,
+    };
+    let fixture = Fixture::spawn_mode(Layout::Choices);
+    let token = fixture.register_window();
+    let list_before = LIST_CHANGES.load(Ordering::SeqCst);
+    let silent_before = SILENT_CHANGES.load(Ordering::SeqCst);
+    let combo_before = COMBO_CHANGES.load(Ordering::SeqCst);
+    let rejected_before = REVERTED_CHANGES.load(Ordering::SeqCst);
+    let elapsed = run_background_script(
+        &token,
+        r#"
+        async function denied(p, code) {
+            try {await p;} catch(e) {if (e.message.startsWith(code)) return; throw e;}
+            throw Error('missing refusal: '+code);
+        }
+        const list = {role:'list',id:'105',exact:true};
+        const combo = await app.waitFor({role:'combobox',id:'109',exact:true});
+        await denied(app.selectOption(combo,'重复'), 'AMBIGUOUS_TARGET');
+        await denied(app.selectOption(combo,'中文选项'), 'NO_MATCH');
+        await denied(app.selectOption({id:'110',exact:true},'item 29'), 'DISABLED_TARGET');
+        await denied(app.selectOption({id:'111',exact:true},'item 29'), 'MULTI_SELECT_TARGET');
+        await denied(app.selectOption({id:'103',exact:true},'item 29'), 'SECURE_TARGET');
+        await denied(app.selectOption({id:'101',exact:true},'item 29'), 'INVALID_TARGET');
+        await denied(app.selectOption({role:'list'},'item 29'), 'AMBIGUOUS_TARGET');
+        await denied(app.selectOption({role:'row',name:'item 1',exact:true},'item 29'), 'INVALID_TARGET');
+        async function selectOnce(target,label) {
+            const first = await app.selectOption(target,label);
+            const same = await app.selectOption(target,label);
+            if (first.via!=='native-select-option' || !first.submitted || !first.verified || same.submitted!==false || !same.verified) throw Error('invalid selection receipt');
+        }
+        await selectOnce(list,'item 29');
+        // 列表滚动后，滚动条的子节点和后续控件序号可能改变。只重读下拉框，不重复输入。
+        const current = await app.waitFor({control:combo, enabled:true});
+        await selectOnce(current,'中文选项 🌱');
+        await selectOnce({role:'list',id:'113',exact:true},'中文选项 🌱');
+        await denied(app.selectOption({id:'112',exact:true},'item 29'), 'READBACK_MISMATCH');
+        if ((await app.refresh()).foreground) throw Error('fixture was activated');
+    "#,
+    );
+    // SAFETY: 仅检查自建测试窗原生子控件的真实状态。
+    let state = |id, msg| unsafe {
+        let control = GetDlgItem(Some(as_hwnd(fixture.ready.hwnd)), id).unwrap();
+        SendMessageW(control, msg, None, None).0
+    };
+    assert_eq!(SILENT_CHANGES.load(Ordering::SeqCst), silent_before);
+    assert_eq!(state(113, LB_GETCURSEL), 1);
+    assert_eq!(LIST_CHANGES.load(Ordering::SeqCst), list_before + 1);
+    assert_eq!(COMBO_CHANGES.load(Ordering::SeqCst), combo_before + 1);
+    assert_eq!(REVERTED_CHANGES.load(Ordering::SeqCst), rejected_before + 1);
+    assert_eq!(state(112, CB_GETCURSEL), 0);
+    assert_eq!(state(105, LB_GETCURSEL), 28);
+    assert_eq!(state(109, CB_GETCURSEL), 2);
+    assert_eq!(state(109, CB_GETDROPPEDSTATE), 0);
+    assert_eq!(state(110, CB_GETCURSEL), 0);
+    assert_eq!(state(111, LB_GETSELCOUNT), 0);
+    assert!(observation_id(&token).is_none());
+    eprintln!("Win32 choices: {elapsed:?}, list=28, combo=2, dropdown=closed, notifications=1,1, reverted=1, captures=0");
+}
+
+#[test]
+#[ignore = "paired UIA benchmark; nonactivating form only, no screenshots or physical input"]
+fn fixture_query_batch_benchmark() {
+    use super::uia::{semantic::controls, View};
+    use crate::tools::computer::targets::Query;
+    window::with_thread_dpi(|| {
+        let fixture = Fixture::spawn_mode(Layout::Form);
+        let token = fixture.register_window();
+        let cancel = CancellationToken::new();
+        let filters = [
+            json!({"role":"field","id":"101","exact":true}),
+            json!({"role":"checkbox","name":"Preview","exact":true}),
+            json!({"role":"button","name":"Push","exact":true}),
+        ];
+        let batch = json!({"window":token,"filters":filters});
+        let inspect = || super::inspect_window_value(&token, Some(super::FIXTURE_INTENT)).unwrap();
+        let full = inspect();
+        assert_eq!(full["truncated"], false);
+        let password = full["controls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == "103")
+            .unwrap();
+        assert_eq!(password["secure"], true);
+        assert!(password.get("value").is_none() && password.get("editable").is_none());
+        assert_eq!(
+            full["controls"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|c| c.get("value").is_some())
+                .count(),
+            13
+        );
+        let single = |filter: &Value| {
+            let mut request = filter.clone();
+            request["unique"] = json!(true);
+            let query = Query::parse(&request).unwrap();
+            let frame = inspect();
+            let mut hit = query.collect(&frame).unwrap()[0].take();
+            // 概览没有等待专用的重定位标记。独立用完整表核实每个预期 ID，
+            // 再与按需扫描的结果逐字段比较，不能丢掉身份、内容或顺序的断言。
+            let id = hit["id"].as_str().unwrap();
+            assert!(!id.is_empty() && hit["secure"] == false && hit["identityTruncated"] != true);
+            assert_eq!(
+                frame["controls"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|c| c["id"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(id)))
+                    .count(),
+                1
+            );
+            hit["canRelocate"] = json!(true);
+            hit
+        };
+        let baseline = || Value::Array(filters.iter().map(single).collect());
+        let grouped = || {
+            let query = Query::parse(&batch).unwrap();
+            let snapshot =
+                controls(&batch, super::FIXTURE_INTENT, &cancel, View::Query(&query)).unwrap();
+            query.collect(&snapshot).unwrap()
+        };
+        let expected = baseline();
+        assert!(expected.as_array().unwrap().iter().all(Value::is_object));
+        assert_eq!(grouped(), expected);
+        let query = Query::parse(&batch).unwrap();
+        let sliced = controls(&batch, super::FIXTURE_INTENT, &cancel, View::Query(&query)).unwrap();
+        assert!(sliced.get("nodes").is_none());
+        assert_eq!(sliced["controls"].as_array().unwrap().len(), filters.len());
+        assert_eq!(
+            sliced["controls"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|c| c.get("value").is_some())
+                .count(),
+            1
+        );
+        let mut samples = [Vec::new(), Vec::new()];
+        for pair in 0..30 {
+            // 交替先后，两个分支都读取真实窗口。匹配、取值或顺序不一致时直接失败。
+            for arm in [pair % 2, 1 - pair % 2] {
+                let start = Instant::now();
+                let actual = if arm == 0 { baseline() } else { grouped() };
+                samples[arm].push(start.elapsed().as_micros());
+                assert_eq!(actual, expected);
+            }
+        }
+        for (i, times) in samples.iter_mut().enumerate() {
+            times.sort_unstable();
+            let mode = ["sequential_full", "batch_filtered"][i];
+            eprintln!(
+                "{}",
+                json!({"scope":"win32_form_uia", "mode":mode, "runs":times.len(),"p50_us":times[14],"p95_us":times[28],"debug":cfg!(debug_assertions)})
+            );
+        }
+        assert!(observation_id(&token).is_none());
+    });
 }

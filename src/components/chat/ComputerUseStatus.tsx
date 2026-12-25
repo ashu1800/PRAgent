@@ -23,6 +23,9 @@ interface ComputerUseStatusProps {
   planMode: boolean;
   run: ComputerRunInfo;
   otherObserving?: Array<ObservingComputerTask & { sessionLabel: string }>;
+  /** 浮层窗口使用事件中的会话，而不是当前主窗口会话。 */
+  sessionIdOverride?: string | null;
+  floating?: boolean;
 }
 
 const ISSUE_ICON: Record<string, typeof Monitor> = {
@@ -133,9 +136,16 @@ function ComputerUseRoute({ status }: { status: ComputerUseStatusEvent }) {
 }
 
 /** Composer 顶部的紧凑薄条：输入 /computer 时说明独立任务与权限，运行时显示任务级路由、阶段和观察状态。 */
-export function ComputerUseStatus({ planMode, run, otherObserving = [] }: ComputerUseStatusProps) {
+export function ComputerUseStatus({
+  planMode,
+  run,
+  otherObserving = [],
+  sessionIdOverride,
+  floating = false,
+}: ComputerUseStatusProps) {
   const { t } = useI18n();
   const currentSessionId = useSessionStore((s) => s.current?.sessionId ?? null);
+  const sessionId = sessionIdOverride === undefined ? currentSessionId : sessionIdOverride;
   const draftKind = useSessionStore((s) => {
     const raw = s.composerDraft.trim();
     if (!isComputerCommand(raw)) return null;
@@ -167,7 +177,7 @@ export function ComputerUseStatus({ planMode, run, otherObserving = [] }: Comput
         data-task-id={status?.taskId}
         data-seq={status?.seq}
         role="status"
-        className={`pragent-computer-strip flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 border-b border-bd-divider bg-accent-subtle/40 px-3.5 py-1.5 text-xs ${firstClass(strips.length)}`}
+        className={`pragent-computer-strip flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 border-b border-bd-divider bg-accent-subtle/40 px-3.5 py-1.5 text-xs ${floating ? "pragent-computer-overlay-strip rounded-xl border border-accent/40 shadow-xl" : firstClass(strips.length)}`}
       >
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
           <Monitor aria-hidden="true" className="size-3.5 shrink-0 text-accent-ink" strokeWidth={1.6} />
@@ -205,7 +215,7 @@ export function ComputerUseStatus({ planMode, run, otherObserving = [] }: Comput
           {status && (
             <StopObservationButton
               key={`${status.runId}:${status.taskId}`}
-              sessionId={currentSessionId}
+              sessionId={sessionId}
               status={status}
               t={t}
             />

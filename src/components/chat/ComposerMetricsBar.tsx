@@ -13,8 +13,7 @@ import type { ContextStats, ResolvedModel, ThinkingLevel } from "@/types/ipc";
 
 function splitSpeedParts(tokPerSec: number | undefined, unit: string): { value: string; unit: string } {
   if (tokPerSec === undefined) return { value: "—", unit: "" };
-  const rounded = tokPerSec >= 10 ? Math.round(tokPerSec) : Math.round(tokPerSec * 10) / 10;
-  return { value: String(rounded), unit };
+  return { value: tokPerSec.toFixed(1), unit };
 }
 
 function formatCacheCompact(pct: number): string {

@@ -67,6 +67,9 @@ pub(super) const K_CG_EVENT_FLAG_MASK_ALTERNATE: CGEventFlags = 0x0008_0000;
 pub(super) const K_CG_EVENT_FLAG_MASK_COMMAND: CGEventFlags = 0x0010_0000;
 
 pub(super) const K_AX_ERROR_SUCCESS: AXError = 0;
+const K_AX_ERROR_FAILURE: AXError = -25200;
+const K_AX_ERROR_ATTRIBUTE_UNSUPPORTED: AXError = -25205;
+const K_AX_ERROR_NO_VALUE: AXError = -25212;
 pub(super) const K_AX_VALUE_TYPE_CG_POINT: AXValueType = 1;
 pub(super) const K_AX_VALUE_TYPE_CG_SIZE: AXValueType = 2;
 
@@ -182,6 +185,8 @@ extern "C" {
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
     pub(super) fn AXIsProcessTrusted() -> u8;
+    pub(super) fn AXUIElementGetTypeID() -> CFTypeID;
+    pub(super) fn AXValueGetTypeID() -> CFTypeID;
     pub(super) fn AXUIElementCreateApplication(pid: i32) -> AXUIElementRef;
     pub(super) fn AXUIElementCopyAttributeValue(
         element: AXUIElementRef,
@@ -253,7 +258,9 @@ pub(super) unsafe fn read_cf_string(ptr: CFTypeRef) -> Option<String> {
         return None;
     }
     let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-    String::from_utf8(buf[..end].to_vec()).ok()
+    // CFString 允许内嵌 NUL。不能将 C 字符串的前缀当作完整标识或完整读回值。
+    let text = String::from_utf8(buf[..end].to_vec()).ok()?;
+    (text.encode_utf16().count() == len as usize).then_some(text)
 }
 
 pub(super) unsafe fn read_cf_i64(ptr: CFTypeRef) -> Option<i64> {
@@ -283,18 +290,29 @@ pub(super) unsafe fn dict_get(dict: CFDictionaryRef, key: &str) -> CFTypeRef {
     CFDictionaryGetValue(dict, k.as_ptr())
 }
 
-pub(super) unsafe fn ax_attr(element: AXUIElementRef, attr: &str) -> Option<CfOwned> {
-    let name = cf_string(attr)?;
+/// 只有不支持的可选属性或无值才是正常缺失。通信失败、元素失效不能证明子树为空。
+pub(super) unsafe fn ax_attr_checked(
+    element: AXUIElementRef,
+    attr: &str,
+) -> Result<Option<CfOwned>, AXError> {
+    let name = cf_string(attr).ok_or(K_AX_ERROR_FAILURE)?;
     let mut out: CFTypeRef = ptr::null();
-    let err = AXUIElementCopyAttributeValue(element, name.as_ptr(), &mut out);
-    if err != K_AX_ERROR_SUCCESS {
-        return None;
+    match AXUIElementCopyAttributeValue(element, name.as_ptr(), &mut out) {
+        K_AX_ERROR_SUCCESS => CfOwned::from_owned(out).map(Some).ok_or(K_AX_ERROR_FAILURE),
+        K_AX_ERROR_ATTRIBUTE_UNSUPPORTED | K_AX_ERROR_NO_VALUE => Ok(None),
+        err => Err(err),
     }
-    CfOwned::from_owned(out)
+}
+
+pub(super) unsafe fn ax_attr(element: AXUIElementRef, attr: &str) -> Option<CfOwned> {
+    ax_attr_checked(element, attr).ok().flatten()
 }
 
 pub(super) unsafe fn ax_point(element: AXUIElementRef, attr: &str) -> Option<CGPoint> {
     let val = ax_attr(element, attr)?;
+    if CFGetTypeID(val.as_ptr()) != AXValueGetTypeID() {
+        return None;
+    }
     let mut pt = CGPoint::default();
     (AXValueGetValue(
         val.as_ptr(),
@@ -306,6 +324,9 @@ pub(super) unsafe fn ax_point(element: AXUIElementRef, attr: &str) -> Option<CGP
 
 pub(super) unsafe fn ax_size(element: AXUIElementRef, attr: &str) -> Option<CGSize> {
     let val = ax_attr(element, attr)?;
+    if CFGetTypeID(val.as_ptr()) != AXValueGetTypeID() {
+        return None;
+    }
     let mut sz = CGSize::default();
     (AXValueGetValue(
         val.as_ptr(),

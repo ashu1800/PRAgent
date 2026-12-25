@@ -7,6 +7,9 @@
 //! - **统一 `cua_repl`**：与 Windows 共享同一份 QuickJS `cua` + `AppHandle` API（`repl_prelude.js`）。
 
 mod ffi;
+mod tree;
+
+use super::targets::{self, Locator};
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -21,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use rquickjs::{Context, Function, Promise, Runtime, Value as JsValue};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -36,8 +39,6 @@ pub(super) const STALE_FRAME: &str =
     "Missing or changed screenshot; call computer_observe again before clicking, dragging or scrolling";
 const MAX_WINDOW_TOKENS: usize = 256;
 const MAX_APPS: usize = 200;
-const MAX_NODES: usize = 220;
-const MAX_DEPTH: usize = 24;
 const MAX_EDGE: u32 = 1920;
 const MAX_IMAGES_PER_EVAL: usize = 3;
 const REPL_MEMORY_LIMIT: usize = 64 * 1024 * 1024;
@@ -268,7 +269,7 @@ fn register_windows(listed: Vec<MacTarget>) -> Vec<Value> {
 }
 
 fn get_entry(token: &str) -> Result<MacEntry, String> {
-    let entry = registry()
+    let mut entry = registry()
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .get(token.trim())
@@ -276,13 +277,16 @@ fn get_entry(token: &str) -> Result<MacEntry, String> {
         .ok_or_else(|| {
             "unknown or expired window token; call computer_windows again".to_string()
         })?;
-    if !enumerate_windows(true).iter().any(|target| {
-        target.window_id == entry.target.window_id
-            && target.pid == entry.target.pid
-            && target.process == entry.target.process
-    }) {
-        return Err("Selected window is no longer available; call computer_windows again.".into());
-    }
+    let live = enumerate_windows(true)
+        .into_iter()
+        .find(|target| {
+            target.window_id == entry.target.window_id
+                && target.pid == entry.target.pid
+                && target.process == entry.target.process
+        })
+        .ok_or("Selected window is no longer available; call computer_windows again.")?;
+    entry.observation = entry.observation.filter(|o| o.bounds == live.bounds);
+    entry.target = live;
     Ok(entry)
 }
 
@@ -523,18 +527,19 @@ fn find_ax_window(target: &MacTarget) -> Result<CfOwned, String> {
         .ok_or("AXUIElementCreateApplication returned null")?;
     let windows = unsafe { ax_attr(app.as_ptr(), "AXWindows") }
         .ok_or("Target application exposes no accessibility windows")?;
+    if unsafe { CFGetTypeID(windows.as_ptr()) != CFArrayGetTypeID() } {
+        return Err("INCOMPLETE_WINDOW_LIST: invalid AXWindows array".into());
+    }
     let count = unsafe { CFArrayGetCount(windows.as_ptr()) };
     let mut matches = Vec::new();
     let mut title_matches = Vec::new();
     for i in 0..count {
         let ptr = unsafe { CFArrayGetValueAtIndex(windows.as_ptr(), i) };
-        if ptr.is_null() {
-            continue;
+        if ptr.is_null() || unsafe { CFGetTypeID(ptr) != AXUIElementGetTypeID() } {
+            return Err("INCOMPLETE_WINDOW_LIST: unreadable AX window".into());
         }
-        unsafe { CFRetain(ptr) };
-        let Some(window) = (unsafe { CfOwned::from_owned(ptr) }) else {
-            continue;
-        };
+        let window = unsafe { CfOwned::from_owned(CFRetain(ptr)) }
+            .ok_or("INCOMPLETE_WINDOW_LIST: failed to retain AX window")?;
         let title = unsafe {
             ax_attr(window.as_ptr(), "AXTitle")
                 .and_then(|value| read_cf_string(value.as_ptr()))
@@ -690,186 +695,6 @@ fn capture_screen_bytes() -> Result<(Vec<u8>, u32, u32, [i32; 4]), String> {
     }
     let (jpeg, w, h) = encode_resized_jpeg(&tmp.0)?;
     Ok((jpeg, w, h, rect))
-}
-
-fn inspect_ax(target: &MacTarget, dims: [u32; 2]) -> Result<Value, String> {
-    if unsafe { AXIsProcessTrusted() == 0 } {
-        return Err(
-            "Accessibility permission required. Enable PRAgent in System Settings → Privacy & Security → Accessibility, or call cua.openPermissionSettings('accessibility')."
-                .into(),
-        );
-    }
-    let app = unsafe { CfOwned::from_owned(AXUIElementCreateApplication(target.pid)) }
-        .ok_or("AXUIElementCreateApplication returned null")?;
-    let mut controls = Vec::new();
-    let mut truncated = false;
-    let [bx, by, bw, bh] = target.bounds;
-    let sx = if bw > 0 {
-        dims[0] as f64 / bw as f64
-    } else {
-        1.0
-    };
-    let sy = if bh > 0 {
-        dims[1] as f64 / bh as f64
-    } else {
-        1.0
-    };
-
-    unsafe {
-        if let Some(windows) = ax_attr(app.as_ptr(), "AXWindows") {
-            let count = CFArrayGetCount(windows.as_ptr()).min(4);
-            for i in 0..count {
-                let win = CFArrayGetValueAtIndex(windows.as_ptr(), i);
-                if win.is_null() {
-                    continue;
-                }
-                walk_ax(
-                    win,
-                    0,
-                    [bx as f64, by as f64, sx, sy],
-                    &mut controls,
-                    &mut truncated,
-                );
-            }
-        }
-    }
-    Ok(json!({
-        "controls": controls,
-        "truncated": truncated,
-    }))
-}
-
-unsafe fn walk_ax(
-    el: AXUIElementRef,
-    depth: usize,
-    xf: [f64; 4],
-    out: &mut Vec<Value>,
-    truncated: &mut bool,
-) {
-    if depth > MAX_DEPTH || out.len() >= MAX_NODES {
-        *truncated = true;
-        return;
-    }
-    let role_raw = ax_attr(el, "AXRole")
-        .and_then(|v| read_cf_string(v.as_ptr()))
-        .unwrap_or_default();
-    let subrole = ax_attr(el, "AXSubrole")
-        .and_then(|v| read_cf_string(v.as_ptr()))
-        .unwrap_or_default();
-    let secure = role_raw == "AXSecureTextField" || subrole == "AXSecureTextField";
-    let role = match role_raw.as_str() {
-        "AXButton" => "button",
-        "AXTextField" | "AXTextArea" | "AXSecureTextField" => "field",
-        "AXStaticText" => "text",
-        "AXLink" => "link",
-        "AXCheckBox" => "checkbox",
-        "AXRadioButton" => "radio",
-        "AXPopUpButton" | "AXComboBox" => "combobox",
-        "AXMenuItem" => "menuitem",
-        "AXTab" => "tab",
-        "AXImage" => "image",
-        "AXWindow" => "window",
-        _ => "group",
-    };
-    let name = ax_attr(el, "AXTitle")
-        .or_else(|| ax_attr(el, "AXDescription"))
-        .and_then(|v| read_cf_string(v.as_ptr()))
-        .unwrap_or_default();
-    let enabled = ax_attr(el, "AXEnabled")
-        .and_then(|v| read_cf_bool(v.as_ptr()))
-        .unwrap_or(true);
-    let mut item = Map::new();
-    let include = !matches!(role, "group") || !name.trim().is_empty() || secure;
-    if include {
-        item.insert("index".into(), json!(out.len()));
-        item.insert("role".into(), json!(role));
-        item.insert("enabled".into(), json!(enabled));
-        if !name.trim().is_empty() {
-            item.insert(
-                "name".into(),
-                json!(name.chars().take(200).collect::<String>()),
-            );
-        }
-        if secure {
-            item.insert("secure".into(), json!(true));
-        } else if role == "field" {
-            if let Some(val) = ax_attr(el, "AXValue").and_then(|v| read_cf_string(v.as_ptr())) {
-                item.insert(
-                    "value".into(),
-                    json!(val.chars().take(200).collect::<String>()),
-                );
-            }
-        }
-        if let (Some(pos), Some(sz)) = (ax_point(el, "AXPosition"), ax_size(el, "AXSize")) {
-            let x = ((pos.x - xf[0]) * xf[2]).round() as i64;
-            let y = ((pos.y - xf[1]) * xf[3]).round() as i64;
-            let w = (sz.width * xf[2]).round() as i64;
-            let h = (sz.height * xf[3]).round() as i64;
-            if w > 0 && h > 0 {
-                item.insert(
-                    "bounds".into(),
-                    json!({ "x": x, "y": y, "width": w, "height": h }),
-                );
-                item.insert("center".into(), json!({ "x": x + w / 2, "y": y + h / 2 }));
-            }
-        }
-        out.push(Value::Object(item));
-    }
-    if secure {
-        return;
-    }
-    if let Some(children) = ax_attr(el, "AXChildren") {
-        let count = CFArrayGetCount(children.as_ptr()).min(64);
-        for i in 0..count {
-            if out.len() >= MAX_NODES {
-                *truncated = true;
-                break;
-            }
-            let child = CFArrayGetValueAtIndex(children.as_ptr(), i);
-            if !child.is_null() {
-                walk_ax(child, depth + 1, xf, out, truncated);
-            }
-        }
-    }
-}
-
-fn query_controls(
-    controls: &[Value],
-    role: Option<&str>,
-    name: Option<&str>,
-    id: Option<&str>,
-    text: Option<&str>,
-    limit: usize,
-) -> Vec<Value> {
-    let role_q = role
-        .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty());
-    let name_q = name
-        .map(|s| s.trim().to_lowercase())
-        .filter(|s| !s.is_empty());
-    let id_q = id
-        .map(|s| s.trim().to_lowercase())
-        .filter(|s| !s.is_empty());
-    let text_q = text
-        .map(|s| s.trim().to_lowercase())
-        .filter(|s| !s.is_empty());
-    controls
-        .iter()
-        .filter(|c| {
-            let cr = c["role"].as_str().unwrap_or_default().to_ascii_lowercase();
-            let cn = c["name"].as_str().unwrap_or_default().to_lowercase();
-            let cid = c["id"].as_str().unwrap_or_default().to_lowercase();
-            let cv = c["value"].as_str().unwrap_or_default().to_lowercase();
-            role_q.as_deref().is_none_or(|q| cr == q)
-                && name_q.as_deref().is_none_or(|q| cn.contains(q))
-                && id_q.as_deref().is_none_or(|q| cid.contains(q))
-                && text_q
-                    .as_deref()
-                    .is_none_or(|q| cn.contains(q) || cv.contains(q) || cid.contains(q))
-        })
-        .take(limit.clamp(1, 100))
-        .cloned()
-        .collect()
 }
 
 fn keycode_for(raw: &str) -> Result<(CGKeyCode, CGEventFlags), String> {
@@ -1160,163 +985,16 @@ fn cg_drag(from: CGPoint, to: CGPoint, button: &str) {
     }
 }
 
-unsafe fn find_ax_at(el: AXUIElementRef, pt: CGPoint, depth: usize) -> Option<CfOwned> {
-    if depth > MAX_DEPTH {
-        return None;
-    }
-    let pos = ax_point(el, "AXPosition");
-    let sz = ax_size(el, "AXSize");
-    if let (Some(p), Some(s)) = (pos, sz) {
-        if pt.x < p.x || pt.y < p.y || pt.x > p.x + s.width || pt.y > p.y + s.height {
-            return None;
-        }
-    }
-    if let Some(children) = ax_attr(el, "AXChildren") {
-        let count = CFArrayGetCount(children.as_ptr()).min(64);
-        for i in (0..count).rev() {
-            let child = CFArrayGetValueAtIndex(children.as_ptr(), i);
-            if !child.is_null() {
-                if let Some(hit) = find_ax_at(child, pt, depth + 1) {
-                    return Some(hit);
-                }
-            }
-        }
-    }
-    let role = ax_attr(el, "AXRole")
-        .and_then(|v| read_cf_string(v.as_ptr()))
-        .unwrap_or_default();
-    if role == "AXSecureTextField" {
-        return None;
-    }
-    if pos.is_some() && sz.is_some() {
-        CFRetain(el);
-        CfOwned::from_owned(el)
-    } else {
-        None
-    }
-}
-
-fn ax_press_at(target: &MacTarget, pt: CGPoint) -> bool {
-    let Ok(window) = find_ax_window(target) else {
-        return false;
-    };
-    unsafe {
-        if let Some(hit) = find_ax_at(window.as_ptr(), pt, 0) {
-            return ax_perform_action(hit.as_ptr(), "AXPress").is_ok();
-        }
-    }
-    false
-}
-
-fn ax_set_value_at(target: &MacTarget, pt: CGPoint, value: &str) -> bool {
-    let Ok(window) = find_ax_window(target) else {
-        return false;
-    };
-    unsafe {
-        if let Some(hit) = find_ax_at(window.as_ptr(), pt, 0) {
-            let role = ax_attr(hit.as_ptr(), "AXRole")
-                .and_then(|v| read_cf_string(v.as_ptr()))
-                .unwrap_or_default();
-            let subrole = ax_attr(hit.as_ptr(), "AXSubrole")
-                .and_then(|v| read_cf_string(v.as_ptr()))
-                .unwrap_or_default();
-            if role == "AXSecureTextField" || subrole == "AXSecureTextField" {
-                return false;
-            }
-            return ax_set_string(hit.as_ptr(), "AXValue", value).is_ok();
-        }
-    }
-    false
-}
-
 fn resolve_window_token(identifier: &Value) -> Result<(String, MacTarget), String> {
-    let all = register_windows(enumerate_windows(true));
-    let get = |tok: &str| get_entry(tok).map(|e| (tok.to_string(), e.target));
-    if let Some(raw) = identifier.as_str() {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return Err("getApp identifier must not be empty".into());
-        }
-        if let Ok(found) = get(trimmed) {
-            return Ok(found);
-        }
-        let q = trimmed.to_lowercase();
-        let exact: Vec<&Value> = all
-            .iter()
-            .filter(|w| {
-                w["process"].as_str().unwrap_or_default().to_lowercase() == q
-                    || w["title"].as_str().unwrap_or_default().to_lowercase() == q
-            })
-            .collect();
-        let hits = if !exact.is_empty() {
-            exact
-        } else {
-            all.iter()
-                .filter(|w| {
-                    w["process"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_lowercase()
-                        .contains(&q)
-                        || w["title"]
-                            .as_str()
-                            .unwrap_or_default()
-                            .to_lowercase()
-                            .contains(&q)
-                })
-                .collect()
-        };
-        if hits.is_empty() {
-            return Err(format!(
-                "No running macOS window matches '{trimmed}'. Call cua.listWindows() or cua.launchApp('{trimmed}')."
-            ));
-        }
-        if hits.len() > 1 {
-            let unique_title: Vec<&&Value> = hits
-                .iter()
-                .filter(|w| w["title"].as_str().unwrap_or_default().to_lowercase() == q)
-                .collect();
-            if unique_title.len() == 1 {
-                if let Some(tok) = unique_title[0]["window"].as_str() {
-                    return get(tok);
-                }
-            }
-            let candidates: Vec<Value> = hits
-                .iter()
-                .take(8)
-                .map(|w| {
-                    json!({
-                        "window": w["window"],
-                        "title": w["title"],
-                        "process": w["process"],
-                        "pid": w["pid"],
-                        "foreground": w["foreground"],
-                    })
-                })
-                .collect();
-            return Err(format!(
-                "Ambiguous window query '{trimmed}' matched {} windows. Pass an exact opaque token or {{ pid }}. Candidates: {}",
-                hits.len(),
-                Value::Array(candidates)
-            ));
-        }
-        if let Some(tok) = hits[0]["window"].as_str() {
-            return get(tok);
-        }
-    }
-    if let Some(obj) = identifier.as_object() {
-        if let Some(tok) = obj.get("window").and_then(Value::as_str) {
-            return get(tok);
-        }
-        let pid = obj.get("pid").and_then(Value::as_i64);
-        let hit = all
-            .iter()
-            .find(|w| pid.is_none_or(|p| w["pid"].as_i64() == Some(p)));
-        if let Some(tok) = hit.and_then(|w| w["window"].as_str()) {
-            return get(tok);
-        }
-    }
-    Err("Invalid identifier for cua.getApp()".into())
+    crate::tools::computer::targets::windows::resolve(
+        identifier,
+        || {
+            let listed = enumerate_windows(true);
+            let total = listed.len();
+            Ok((register_windows(listed), total))
+        },
+        |token| get_entry(token).map(|e| (token.to_string(), e.target)),
+    )
 }
 
 pub(super) fn dispatch(
@@ -1405,17 +1083,9 @@ pub(super) fn dispatch(
         "computer_inspect" => {
             let token = require_window(args)?;
             let entry = get_entry(&token)?;
-            let b = &entry.target.bounds;
-            let dims = entry
-                .observation
-                .as_ref()
-                .map_or([b[2].max(1) as u32, b[3].max(1) as u32], |o| {
-                    [o.width, o.height]
-                });
-            let mut ax = inspect_ax(&entry.target, dims)?;
-            ax["window"] = json!(token);
-            ax["width"] = json!(dims[0]);
-            ax["height"] = json!(dims[1]);
+            let ax = entry
+                .scan_ax(&token, None, &|| dispatch.cancel.is_cancelled())?
+                .data;
             Ok(ToolExecutionOutput::text(ax.to_string()))
         }
         "computer_click" => {
@@ -1486,6 +1156,9 @@ pub(super) fn dispatch(
             ))
         }
         "computer_drag" => {
+            if dispatch.input_mode == ComputerUseInputMode::Background {
+                return Err("macOS drag requires foreground input".into());
+            }
             let token = require_window(args)?;
             let entry = get_entry(&token)?;
             let from = resolve_point(
@@ -1524,9 +1197,15 @@ pub(crate) mod repl {
         rt_handle: Option<tokio::runtime::Handle>,
         images: Vec<(String, String)>,
         last_screen: Option<crate::tools::computer::ScreenObs>,
+        action_lease: crate::tools::computer::ReplActionLease,
+        deadline: Instant,
     }
 
     impl CallEnv {
+        fn stopped(&self) -> bool {
+            self.cancel.is_cancelled() || Instant::now() >= self.deadline
+        }
+
         fn resolve_screen_xy(&self, params: &Value, x_key: &str, y_key: &str) -> (f64, f64) {
             let x = params[x_key].as_f64().unwrap_or(0.0).round() as i32;
             let y = params[y_key].as_f64().unwrap_or(0.0).round() as i32;
@@ -1593,10 +1272,65 @@ pub(crate) mod repl {
 
     static SESSIONS: OnceLock<Mutex<HashMap<String, ReplWorker>>> = OnceLock::new();
 
+    fn repl_entry(token: &str, intent: Uuid) -> Result<MacEntry, String> {
+        let mut entry = get_entry(token)?;
+        entry.observation = entry.observation.filter(|obs| obs.intent == Some(intent));
+        Ok(entry)
+    }
+
     fn dispatch_rpc(env: &mut CallEnv, method: &str, params: &Value) -> Result<Value, String> {
         if env.cancel.is_cancelled() {
             return Err("cancelled".into());
         }
+        crate::tools::computer::check_repl_input_mode(
+            env.input_mode,
+            method,
+            params["mode"].as_str(),
+        )?;
+        if method == "drag"
+            && (env.input_mode == ComputerUseInputMode::Background
+                || params["mode"].as_str().is_some_and(|s| {
+                    matches!(s.trim().to_ascii_lowercase().as_str(), "background" | "bg")
+                }))
+        {
+            return Err("macOS drag requires foreground input".into());
+        }
+        env.action_lease
+            .enter(method, env.rt_handle.as_ref(), &env.cancel)?;
+        if env.stopped() {
+            return Err("cancelled or timed out".into());
+        }
+        // 原生操作直接使用当次选中的 AX 元素。只有需要指针的动作才换算中心点。
+        let mut scanned = None;
+        let resolved = if targets::needs_snapshot(method, params) {
+            let tok = require_window(params)?;
+            let entry = repl_entry(&tok, env.intent)?;
+            let mut snapshot =
+                entry.scan_ax(&tok, Some(Locator::action(params)?), &|| env.stopped())?;
+            let background = env
+                .effective_pid(params["mode"].as_str(), entry.target.pid)
+                .is_some();
+            let native = snapshot.take_native(method, params, background)?;
+            let live = repl_entry(&tok, env.intent)?;
+            if live.target.bounds != entry.target.bounds || live.dimensions() != entry.dimensions()
+            {
+                return Err(
+                    "STALE_TARGET: window or coordinate space changed during AX scan".into(),
+                );
+            }
+            if env.stopped() {
+                return Err("cancelled or timed out".into());
+            }
+            if let Some(element) = native {
+                return element.submit(method, params);
+            }
+            scanned = Some(live);
+            targets::prepare(method, params, || Ok(snapshot.data))?
+        } else {
+            std::borrow::Cow::Borrowed(params)
+        };
+        let params = resolved.as_ref();
+        let input_entry = |token: &str| scanned.map_or_else(|| repl_entry(token, env.intent), Ok);
         match method {
             "check_permissions" => Ok(check_permissions()),
             "open_permission_settings" => {
@@ -1664,7 +1398,7 @@ pub(crate) mod repl {
             }
             "window_info" => {
                 let tok = require_window(params)?;
-                let e = get_entry(&tok)?;
+                let e = repl_entry(&tok, env.intent)?;
                 let b = &e.target.bounds;
                 Ok(
                     json!({ "window": tok, "title": e.target.title, "process": e.target.process, "pid": e.target.pid, "minimized": e.target.minimized, "foreground": e.target.foreground, "bounds": { "x": b[0], "y": b[1], "width": b[2], "height": b[3] } }),
@@ -1672,7 +1406,7 @@ pub(crate) mod repl {
             }
             "window_action" => {
                 let tok = require_window(params)?;
-                let e = get_entry(&tok)?;
+                let e = repl_entry(&tok, env.intent)?;
                 window_action(&e.target, params["action"].as_str().unwrap_or("activate"))
             }
             "get_state" => {
@@ -1687,45 +1421,24 @@ pub(crate) mod repl {
                     "windows": windows,
                 }))
             }
-            "inspect" => {
+            "inspect" | "query" => {
                 let tok = require_window(params)?;
-                let e = get_entry(&tok)?;
-                let b = &e.target.bounds;
-                let dims = e
-                    .observation
-                    .as_ref()
-                    .map_or([b[2].max(1) as u32, b[3].max(1) as u32], |o| {
-                        [o.width, o.height]
-                    });
-                let mut ax = inspect_ax(&e.target, dims)?;
-                ax["window"] = json!(tok);
-                Ok(ax)
-            }
-            "query" => {
-                let tok = require_window(params)?;
-                let e = get_entry(&tok)?;
-                let b = &e.target.bounds;
-                let dims = e
-                    .observation
-                    .as_ref()
-                    .map_or([b[2].max(1) as u32, b[3].max(1) as u32], |o| {
-                        [o.width, o.height]
-                    });
-                let ax = inspect_ax(&e.target, dims)?;
-                let controls = ax["controls"].as_array().cloned().unwrap_or_default();
-                Ok(json!(query_controls(
-                    &controls,
-                    params["role"].as_str(),
-                    params["name"].as_str(),
-                    params["id"].as_str(),
-                    params["text"].as_str(),
-                    params["limit"].as_u64().unwrap_or(20) as usize,
-                )))
+                let scan = |locator| {
+                    let entry = repl_entry(&tok, env.intent)?;
+                    entry
+                        .scan_ax(&tok, locator, &|| env.stopped())
+                        .map(|s| s.data)
+                };
+                if method == "query" {
+                    targets::run_query(params, || env.stopped(), |q| scan(Some(Locator::query(q))))
+                } else {
+                    scan(None)
+                }
             }
             "screenshot" => {
                 env.require_screenshot()?;
                 let tok = require_window(params)?;
-                let e = get_entry(&tok)?;
+                let e = repl_entry(&tok, env.intent)?;
                 let (jpeg, w, h, engine) = capture_window_bytes(&e.target)?;
                 if let Some(cur) = registry()
                     .lock()
@@ -1775,22 +1488,34 @@ pub(crate) mod repl {
             }
             "click" => {
                 let tok = require_window(params)?;
-                let e = get_entry(&tok)?;
+                let e = input_entry(&tok)?;
                 let x = params["x"].as_i64().unwrap_or(0) as i32;
                 let y = params["y"].as_i64().unwrap_or(0) as i32;
                 let pt = resolve_point(&e, x, y);
                 let button = params["button"].as_str().unwrap_or("left");
                 let count = params["count"].as_u64().unwrap_or(1) as u32;
                 let pid = env.effective_pid(params["mode"].as_str(), e.target.pid);
-                if pid.is_some()
+                if params.get("target").is_none()
+                    && pid.is_some()
                     && button.eq_ignore_ascii_case("left")
                     && count == 1
-                    && ax_press_at(&e.target, pt)
                 {
-                    return Ok(json!({ "ok": true, "x": x, "y": y, "via": "ax-press" }));
+                    let hit = e.element_at(pt, method, &|| env.stopped())?;
+                    if env.stopped() {
+                        return Err("cancelled or timed out".into());
+                    }
+                    if let Some(hit) = hit {
+                        let mut receipt = hit.submit(method, params)?;
+                        receipt["x"] = json!(x);
+                        receipt["y"] = json!(y);
+                        return Ok(receipt);
+                    }
                 }
                 if pid.is_none() {
                     activate_pid(e.target.pid)?;
+                }
+                if env.stopped() {
+                    return Err("cancelled or timed out".into());
                 }
                 cg_click(pt, button, count, pid);
                 Ok(
@@ -1799,7 +1524,7 @@ pub(crate) mod repl {
             }
             "move_mouse" => {
                 let tok = require_window(params)?;
-                let e = get_entry(&tok)?;
+                let e = input_entry(&tok)?;
                 let pt = resolve_point(
                     &e,
                     params["x"].as_i64().unwrap_or(0) as i32,
@@ -1820,7 +1545,7 @@ pub(crate) mod repl {
             }
             "drag" => {
                 let tok = require_window(params)?;
-                let e = get_entry(&tok)?;
+                let e = input_entry(&tok)?;
                 let from = resolve_point(
                     &e,
                     params["x"].as_i64().unwrap_or(0) as i32,
@@ -1832,12 +1557,15 @@ pub(crate) mod repl {
                     params["toY"].as_i64().unwrap_or(0) as i32,
                 );
                 activate_pid(e.target.pid)?;
+                if env.stopped() {
+                    return Err("cancelled or timed out".into());
+                }
                 cg_drag(from, to, params["button"].as_str().unwrap_or("left"));
                 Ok(json!({ "ok": true, "via": "cgevent-drag" }))
             }
             "scroll" => {
                 let tok = require_window(params)?;
-                let e = get_entry(&tok)?;
+                let e = input_entry(&tok)?;
                 let pt = resolve_point(
                     &e,
                     params["x"].as_i64().unwrap_or(0) as i32,
@@ -1854,7 +1582,7 @@ pub(crate) mod repl {
             }
             "type_text" => {
                 let tok = require_window(params)?;
-                let e = get_entry(&tok)?;
+                let e = input_entry(&tok)?;
                 let text = params["text"].as_str().unwrap_or_default();
                 let pid = env.effective_pid(params["mode"].as_str(), e.target.pid);
                 if pid.is_none() {
@@ -1865,25 +1593,23 @@ pub(crate) mod repl {
             }
             "set_value" => {
                 let tok = require_window(params)?;
-                let e = get_entry(&tok)?;
-                let val = params["value"].as_str().unwrap_or_default();
+                let e = input_entry(&tok)?;
                 let pt = resolve_point(
                     &e,
-                    params["x"].as_i64().unwrap_or(0) as i32,
-                    params["y"].as_i64().unwrap_or(0) as i32,
+                    params["x"].as_i64().ok_or("setValue requires x")? as i32,
+                    params["y"].as_i64().ok_or("setValue requires y")? as i32,
                 );
-                if ax_set_value_at(&e.target, pt, val) {
-                    return Ok(json!({ "ok": true, "via": "ax-set-value" }));
+                let hit = e
+                    .element_at(pt, method, &|| env.stopped())?
+                    .ok_or("INVALID_TARGET: use setValue on an editable AX field")?;
+                if env.stopped() {
+                    return Err("cancelled or timed out".into());
                 }
-                let pid = env.effective_pid(params["mode"].as_str(), e.target.pid);
-                cg_click(pt, "left", 1, pid);
-                let _ = cg_hotkey(&["cmd".into(), "a".into()], pid);
-                let via = cg_type(val, "auto", pid)?;
-                Ok(json!({ "ok": true, "via": via }))
+                hit.submit(method, params)
             }
             "hotkey" => {
                 let tok = require_window(params)?;
-                let e = get_entry(&tok)?;
+                let e = input_entry(&tok)?;
                 let keys: Vec<String> = params["keys"]
                     .as_array()
                     .ok_or("hotkey needs keys array")?
@@ -1985,9 +1711,18 @@ pub(crate) mod repl {
                     .clone()
                     .ok_or("Interactive user handoff unavailable")?;
                 let rt = env.rt_handle.clone().ok_or("Async runtime unavailable")?;
+                // 接管会改变桌面；不沿用接管前的图或整屏坐标。
+                env.images.clear();
+                env.last_screen = None;
+                env.action_lease.release();
                 let reply = rt
                     .block_on(handoff.wait_for_user(message, &env.cancel))
                     .map_err(|e| e.to_string())?;
+                env.action_lease.enter(
+                    "wait_for_user_resume",
+                    env.rt_handle.as_ref(),
+                    &env.cancel,
+                )?;
                 Ok(json!({ "resumed": true, "reply": reply }))
             }
             other => Err(format!("unknown cua method: {other}")),
@@ -2052,8 +1787,9 @@ pub(crate) mod repl {
                 }
                 let _ = ready_tx.send(Ok(()));
 
-                while let Ok(req) = rx.recv() {
+                while let Ok(mut req) = rx.recv() {
                     let deadline = Instant::now() + Duration::from_millis(req.timeout_ms);
+                    req.env.deadline = deadline;
                     *thread_interrupt.lock().unwrap_or_else(|p| p.into_inner()) =
                         Some((req.interrupt.clone(), deadline));
                     *shared_env.borrow_mut() = Some(req.env);
@@ -2143,6 +1879,8 @@ pub(crate) mod repl {
             rt_handle: tokio::runtime::Handle::try_current().ok(),
             images: Vec::new(),
             last_screen: None,
+            action_lease: Default::default(),
+            deadline: Instant::now() + Duration::from_millis(timeout_ms),
         };
         let interrupt = Arc::new(AtomicBool::new(false));
         let (reply_tx, reply_rx) = mpsc::channel();
