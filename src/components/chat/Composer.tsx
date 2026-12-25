@@ -12,10 +12,12 @@ import {
   Minimize2,
   Plus,
   ShieldCheck,
+  ShieldAlert,
   NotebookPen,
   Paperclip,
   Terminal,
   X,
+  type LucideIcon,
 } from "lucide-react";
 import { FileTypeIcon } from "@/components/ui/FileTypeIcon";
 import { ImagePreviewModal } from "@/components/ui/ImagePreviewModal";
@@ -61,11 +63,11 @@ const THINKING_OPTIONS: ThinkingOption[] = [
 const PERMISSION_OPTIONS: ReadonlyArray<{
   mode: PermissionMode;
   labelKey: "composer.permissionFull" | "composer.permissionConfirm" | "composer.permissionReadOnly";
-  hintKey: "composer.permissionFullHint" | "composer.permissionConfirmHint" | "composer.permissionReadOnlyHint";
+  icon: LucideIcon;
 }> = [
-  { mode: "full", labelKey: "composer.permissionFull", hintKey: "composer.permissionFullHint" },
-  { mode: "confirm", labelKey: "composer.permissionConfirm", hintKey: "composer.permissionConfirmHint" },
-  { mode: "readOnly", labelKey: "composer.permissionReadOnly", hintKey: "composer.permissionReadOnlyHint" },
+  { mode: "full", labelKey: "composer.permissionFull", icon: ShieldCheck },
+  { mode: "confirm", labelKey: "composer.permissionConfirm", icon: ShieldAlert },
+  { mode: "readOnly", labelKey: "composer.permissionReadOnly", icon: EyeOff },
 ];
 
 interface ComposerProps {
@@ -91,6 +93,7 @@ export const Composer: React.FC<ComposerProps> = ({
   const currentPlanMode = useSessionStore((s) => s.current?.planMode);
   const permissionMode = useSessionStore((s) => s.current?.permissionMode ?? "full");
   const setPermissionMode = useSessionStore((s) => s.setPermissionMode);
+  const PermissionIcon = PERMISSION_OPTIONS.find(({ mode }) => mode === permissionMode)?.icon ?? ShieldCheck;
   const thinkingLevel = useSessionStore((s) => s.current?.thinkingLevel);
   const { model: activeModelObj, contextStats } = useSessionModelContext();
   const isRunning = useSessionStore((s) => s.isRunning);
@@ -1087,7 +1090,7 @@ export const Composer: React.FC<ComposerProps> = ({
                     aria-controls="composer-permission-menu"
                     title={t("composer.permissionNextRun")}
                   >
-                    <ShieldCheck className="h-3.5 w-3.5" strokeWidth={1.7} />
+                    <PermissionIcon className="h-3.5 w-3.5" strokeWidth={1.7} />
                     <span>
                       {permissionMode === "confirm"
                         ? t("composer.permissionConfirm")
@@ -1120,7 +1123,7 @@ export const Composer: React.FC<ComposerProps> = ({
                       }}
                       className="dsw-composer-menu pragent-animate-popover absolute bottom-full right-0 z-50 mb-2 text-xs"
                     >
-                      {PERMISSION_OPTIONS.map(({ mode, labelKey, hintKey }, index) => (
+                      {PERMISSION_OPTIONS.map(({ mode, labelKey, icon: ModeIcon }, index) => (
                         <button
                           key={mode}
                           ref={(element) => {
@@ -1152,11 +1155,10 @@ export const Composer: React.FC<ComposerProps> = ({
                         >
                           <span className="dsw-composer-menu-main">
                             <span className="dsw-composer-menu-icon">
-                              <ShieldCheck className="h-3.5 w-3.5" strokeWidth={1.6} />
+                              <ModeIcon className="h-3.5 w-3.5" strokeWidth={1.6} />
                             </span>
                             <span className="min-w-0">
                               <span className="block truncate font-medium">{t(labelKey)}</span>
-                              <span className="mt-0.5 block max-w-[220px] whitespace-normal text-[11px] leading-4 text-tx-secondary">{t(hintKey)}</span>
                             </span>
                           </span>
                           <span className="mt-0.5 grid size-4 shrink-0 place-items-center rounded-full border border-bd-divider text-[10px] text-accent">
