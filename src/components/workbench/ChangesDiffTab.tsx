@@ -16,6 +16,7 @@ import { api } from "@/lib/tauri";
 import type { DiffHunk, GitFileDiff } from "@/types/ipc";
 import { PullRequestPanel } from "./PullRequestPanel";
 import { WorkbenchPath } from "./WorkbenchPath";
+import { FileTerminalButton } from "./FileTerminalButton";
 
 const DIFF_GROUPS = ["staged", "unstaged"] as const;
 type DiffGroup = (typeof DIFF_GROUPS)[number];
@@ -368,6 +369,7 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
               data-testid="changes-diff-pane" className="pragent-changes-diff flex-1 min-w-0 min-h-0 overflow-hidden flex flex-col bg-code">
               <div className="pragent-wb-bar">
                 <WorkbenchPath path={activeDiff.path} status={activeDiff.status} />
+                {activeDiff.status !== "D" && <FileTerminalButton path={activeDiff.path} />}
                 <Tooltip content={t("changes.openFile")}>
                   <button
                     type="button"

@@ -29,6 +29,7 @@ import { Tooltip } from "@/components/ui/Tooltip";
 import type { FilePreviewPayload, FileTreeNode } from "@/types/ipc";
 import { SourceNavigation, supportsNavigationPath } from "./SourceNavigation";
 import { WorkbenchPath } from "./WorkbenchPath";
+import { FileTerminalButton } from "./FileTerminalButton";
 
 const TREE_ROW = "button[data-tree-path]";
 const MAX_READING_POSITIONS = 16;
@@ -467,6 +468,7 @@ export const FileTreeTab: React.FC<{ visible: boolean }> = ({ visible }) => {
                   </button>
                 </Tooltip>
               )}
+              <FileTerminalButton path={selectedFile.relPath} />
               <Tooltip content={t("files.quoteToChat")}>
                 <button
                   type="button"

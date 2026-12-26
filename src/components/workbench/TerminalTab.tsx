@@ -199,7 +199,7 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
     setEditValue("");
   };
 
-  const handleSpawn = async () => {
+  const handleSpawn = async (directory = "") => {
     const { projectCwd } = useWorkspaceStore.getState();
     const store = useTerminalStore.getState();
     if (!cwd || !store.beginSpawn(cwd, projectCwd || cwd)) return;
@@ -214,7 +214,9 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
           useTerminalStore.getState().appendPendingChunk(id, chunk);
         }
       };
-      const spawned = await api.terminalSpawn(cwd, 80, 24, (ev) => {
+      // 子目录只作为进程启动参数，标签仍由工作树管理，不向已有终端写入命令。
+      const startDir = directory ? `${cwd.replace(/[\\/]+$/, "")}/${directory}` : cwd;
+      const spawned = await api.terminalSpawn(startDir, 80, 24, (ev) => {
         if (ev.type === "data") {
           if (!terminalId) {
             pendingChunks.push(ev.chunk);
@@ -233,7 +235,7 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
       terminalId = spawned.terminalId;
       addTab({
         id: spawned.terminalId,
-        title: spawned.shellName,
+        title: directory ? `${spawned.shellName} · ${directory}` : spawned.shellName,
         shellName: spawned.shellName,
         cwd,
         projectCwd: projectCwd || cwd,
@@ -267,6 +269,15 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
     if (!visible || !cwd) {
       autoSpawnedCwdRef.current = null;
       return;
+    }
+    const request = useTerminalStore.getState().directoryRequest;
+    if (request) {
+      useTerminalStore.setState({ directoryRequest: null });
+      if (request.cwd === cwd) {
+        autoSpawnedCwdRef.current = cwdKey;
+        void handleSpawn(request.directory);
+        return;
+      }
     }
     if (autoSpawnedCwdRef.current === cwdKey) return;
     autoSpawnedCwdRef.current = cwdKey;
@@ -366,7 +377,7 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
         <Tooltip content={t("term.new")}>
           <button
             type="button"
-            onClick={handleSpawn}
+            onClick={() => void handleSpawn()}
             className="pragent-wb-icon"
             aria-label={t("term.new")}
           >

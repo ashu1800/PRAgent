@@ -445,7 +445,8 @@ test("returns to the same source position unless the content or destination chan
   await expect.poll(position).toEqual(saved);
 
   await openView(page, "对话");
-  await page.keyboard.press("Control+o");
+  await expect(page.locator("#main-view-chat")).toBeVisible();
+  await page.locator("[data-turn-id] .pragent-task-toggle[aria-expanded=false]").first().click();
   await page.getByRole("link", { name: "查看第 120–220 行" }).click();
   const lines = code.locator('pre.shiki mark[data-source-line="120"] .line');
   await expect(lines).toHaveCount(101);
@@ -592,7 +593,7 @@ test("files and changes prioritize content at the minimum window size", async ({
   const filter = tree.getByRole("textbox", { name: "过滤文件名..." });
   const preview = page.getByTestId("files-preview-pane");
   const source = preview.getByRole("region", { name: "src/lib/format.ts" });
-  const directory = preview.getByRole("button", { name: "目录" });
+  const directory = preview.getByRole("button", { name: "目录", exact: true });
   const currentFile = tree.getByRole("button", { name: "format.ts", exact: true });
   await filter.fill("format.ts");
   await filter.press("Enter");
@@ -610,6 +611,7 @@ test("files and changes prioritize content at the minimum window size", async ({
     await expect(tree).toBeHidden();
     await expect(directory).toBeFocused();
     await expect(source).toBeVisible();
+    await expect(preview.getByRole("button", { name: "在文件所在目录新建终端" })).toBeInViewport({ ratio: 1 });
   }
   await directory.press("Space");
   await filter.fill(".ts");
@@ -651,6 +653,7 @@ test("files and changes prioritize content at the minimum window size", async ({
   await expect(changesList).toBeHidden();
   await expect(diff.getByRole("group", { name: "代码差异" })).toBeFocused();
   await expect(diff.getByText("format.ts", { exact: true })).toBeVisible();
+  await expect(diff.getByRole("button", { name: "在文件所在目录新建终端" })).toBeInViewport({ ratio: 1 });
   await listToggle.press("Enter");
   await expect(format).toBeFocused();
 });

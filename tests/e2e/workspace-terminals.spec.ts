@@ -24,6 +24,26 @@ async function removeHome(page: Page) {
   return page.getByRole("alertdialog");
 }
 
+test("从变更和文件预览启动子目录终端，不向已有进程发送命令", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  await openMainView(page, "变更");
+  const changes = page.locator("#main-view-changes");
+  await changes.getByRole("button", { name: /^src\/lib\/format\.ts/ }).click();
+  const launch = { name: "在文件所在目录新建终端" };
+  await changes.getByRole("button", launch).click();
+  const tabs = panel(page).getByRole("tab");
+  await expect(tabs).toHaveCount(1);
+  await expect(panel(page).locator(".xterm:visible")).toContainText("pragent-sample/src/lib");
+  await openMainView(page, "变更");
+  await changes.getByRole("button", { name: "在文件视图中打开" }).click();
+  await page.locator("#main-view-files").getByRole("button", launch).click();
+  await expect(tabs.nth(1)).toHaveAttribute("aria-selected", "true");
+  await expect(tabs.nth(1)).toContainText("src/lib");
+  expect(await calls(page, "terminal_spawn")).toBe(2);
+  expect(await calls(page, "terminal_write")).toBe(0);
+  expect(await calls(page, "terminal_kill")).toBe(0);
+});
+
 test("工作区往返保留活动终端、历史和后台输出，取消关闭不终止进程", async ({ page }) => {
   await page.goto("/?scenario=session");
   await openMainView(page, "终端");

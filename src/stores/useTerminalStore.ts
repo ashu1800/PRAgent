@@ -15,6 +15,7 @@ export interface TerminalTabItem {
 }
 
 interface TerminalStoreState {
+  directoryRequest: { cwd: string; directory: string } | null;
   tabs: TerminalTabItem[];
   activeByCwd: ReadonlyMap<string, string>;
   spawning: ReadonlyMap<string, string>;
@@ -34,6 +35,7 @@ interface TerminalStoreState {
 }
 
 export const useTerminalStore = create<TerminalStoreState>((set, get) => ({
+  directoryRequest: null,
   tabs: [],
   activeByCwd: new Map(),
   spawning: new Map(),
