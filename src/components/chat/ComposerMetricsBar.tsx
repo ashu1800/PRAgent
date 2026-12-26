@@ -152,6 +152,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
     style,
     onPopoverOpenChange,
   }) => {
+    const running = useSessionStore((s) => s.isRunning && s.runningSessionId === s.current?.sessionId);
     const linearEntries = useSessionStore((s) => s.current?.linearEntries);
     const resolvedProviders = useConfigStore((s) => s.bundle?.resolvedProviders);
     const palettePreset = useAppStore((s) => s.experience.palettePreset);
@@ -196,10 +197,6 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
       if (!available || !full || !compact) return;
 
       const measure = () => {
-        if (!hasMetrics) {
-          setLayout("ctx");
-          return;
-        }
         const availableWidth = available.getBoundingClientRect().width;
         setLayout(
           availableWidth >= full.getBoundingClientRect().width
@@ -216,7 +213,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
       observer.observe(full);
       observer.observe(compact);
       return () => observer.disconnect();
-    }, [hasMetrics, hasAnyContent]);
+    }, [hasAnyContent]);
 
     if (!hasAnyContent) return null;
 
@@ -227,8 +224,11 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
     const pct = Math.min(100, Math.round(ratio * 100));
     const remainingPct = Math.max(0, 100 - pct);
     const arc = describeRingArc(ratio, METER_CENTER, METER_CENTER, METER_RADIUS);
+    const pressure = pct > 85;
+    const priority = pressure ? t("stats.composer.remaining", { pct: remainingPct })
+      : running ? t("session.status.running") : null;
     const ringColor =
-      pct > 85
+      pressure
         ? "var(--dsh-claude-context-ring-danger, var(--ui-danger))"
         : pct > 65
           ? "var(--dsh-claude-context-ring-warn, var(--ui-warning))"
@@ -305,12 +305,15 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
 
     const renderCapsuleBody = (mode: MetricsLayout, id?: string) => (
       <span id={id} className="inline-flex items-center gap-1.5 whitespace-nowrap">
-        {hasMetrics && (mode === "full" || mode === "compact") && (
+        {priority && mode !== "ctx" && (
+          <span className={pressure ? "text-danger font-medium tabular-nums" : "text-tx-secondary"}>{priority}</span>
+        )}
+        {hasMetrics && (mode === "full" || (mode === "compact" && !priority)) && (
           <span className="dsw-metric-tokens inline-flex items-center gap-1 font-mono tabular-nums text-tx-primary">
             <span className="font-semibold">{totalTokensLabel}</span>
           </span>
         )}
-        {hasMetrics && mode === "full" && (
+        {hasMetrics && !priority && mode === "full" && (
           <>
             <span className="size-[2px] rounded-full bg-tx-muted/60" aria-hidden="true" />
             <span className="dsw-metric-speed inline-flex items-center gap-0.5 tabular-nums">
@@ -323,7 +326,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
             </span>
           </>
         )}
-        {hasMetrics && (mode === "full" || mode === "compact") && (
+        {hasMetrics && !priority && mode !== "ctx" && (
           <>
             <span className="size-[2px] rounded-full bg-tx-muted/60" aria-hidden="true" />
             <span className="dsw-metric-cache inline-flex items-center gap-1 tabular-nums">
@@ -334,7 +337,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
             </span>
           </>
         )}
-        {hasMetrics && (mode === "full" || mode === "compact") && contextStats && (
+        {(hasMetrics || priority) && mode !== "ctx" && contextStats && (
           <span className="size-[2px] rounded-full bg-tx-muted/60" aria-hidden="true" />
         )}
         {renderRingChip()}
@@ -377,7 +380,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
 
     const showMetrics = hasMetrics && (layout !== "ctx" || !contextStats);
     const triggerLabel = contextStats
-      ? `${t("stats.ctxUsedTitle")} ${pct}%`
+      ? [t("stats.ctxUsedTitle") + ` ${pct}%`, priority].filter(Boolean).join(" · ")
       : t("stats.composer.cacheAndCost");
 
     return (

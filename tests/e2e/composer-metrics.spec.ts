@@ -51,6 +51,56 @@ test("composer unified metrics capsule collapses groups in priority order as wid
   await expect(trigger.locator(".dsw-metric-speed")).toBeVisible();
 });
 
+test("运行时收起历史指标，上下文紧张时优先显示余量，恢复后还原", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  const trigger = page.locator("button.pragent-metrics-trigger");
+  await expect(trigger.locator(".dsw-metric-speed")).toBeVisible();
+  const setState = await page.evaluateHandle(async () => {
+    const path = "/src/stores/useSessionStore.ts";
+    const { useSessionStore: store } = await import(path);
+    const { current } = store.getState();
+    return (ratio: number | null) => store.setState({
+      runningSessionId: ratio == null ? null : current.sessionId,
+      isRunning: ratio != null,
+      current: ratio == null ? current : { ...current, contextStats: {
+        ...current.contextStats, usageRatio: ratio, estimatedTokens: current.contextStats.contextWindow * ratio,
+      } },
+    });
+  });
+  await setState.evaluate((set) => set(0.2));
+  await expect(trigger).toContainText("运行中");
+  await expect(trigger.locator(".dsw-metric-speed, .dsw-metric-cache")).toHaveCount(0);
+  await setState.evaluate((set) => set(0.9));
+  await expect(trigger).toContainText("上下文剩余 10%");
+  await expect(trigger.locator(".pragent-ctx-chip")).toHaveText("90%");
+  await trigger.hover();
+  await expect(page.getByRole("tooltip")).toContainText("平均缓存");
+  await page.keyboard.press("Escape");
+  await setState.evaluate((set) => set(null));
+  await expect(trigger.locator(".dsw-metric-speed")).toBeVisible();
+  await expect(trigger.locator(".dsw-metric-cache")).toBeVisible();
+});
+
+test("没有历史指标时仍提示高占用，窄屏保留可访问的剩余量", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  const metrics = page.locator("[data-composer-metrics]");
+  await expect(metrics).toBeVisible();
+  await page.evaluate(async () => {
+    const path = "/src/stores/useSessionStore.ts";
+    const { useSessionStore: store } = await import(path);
+    const { current } = store.getState();
+    store.setState({ current: { ...current, linearEntries: [], totalEntries: 0, contextStats: {
+      ...current.contextStats, usageRatio: 0.95, estimatedTokens: current.contextStats.contextWindow * 0.95,
+    } } });
+  });
+  const trigger = metrics.locator("button.pragent-metrics-trigger");
+  await expect(trigger).toContainText("上下文剩余 5%");
+  await expect(trigger.locator(".dsw-metric-tokens")).toHaveCount(0);
+  await metrics.locator(":scope > .flex").evaluate((el) => { (el as HTMLElement).style.width = "60px"; });
+  await expect(metrics).toHaveAttribute("data-metrics-layout", "ctx");
+  await expect(trigger).toHaveAccessibleName("上下文已用 95% · 上下文剩余 5%");
+});
+
 test("typing dismisses an open metrics popover without moving focus", async ({ page }) => {
   await page.goto("/?scenario=session");
   const editor = page.locator("[data-composer-input]");
