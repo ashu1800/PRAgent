@@ -59,10 +59,20 @@ function formatWaitClock(ms: number): string {
   return `${m}m${String(s).padStart(2, "0")}s`;
 }
 
+function useDocumentVisible() {
+  const [documentVisible, setDocumentVisible] = useState(() => typeof document === "undefined" || !document.hidden);
+  useEffect(() => {
+    const sync = () => setDocumentVisible(!document.hidden);
+    document.addEventListener("visibilitychange", sync);
+    return () => document.removeEventListener("visibilitychange", sync);
+  }, []);
+  return documentVisible;
+}
+
 /**
  * 4-mode dot loader (`bounce` -> `line` -> `orbit` -> `cross`) with `680ms` polar swirl handover.
  */
-const PolarWaitLoader: React.FC = () => {
+const PolarWaitLoader: React.FC<{ active: boolean }> = ({ active }) => {
   const dotRefs = useRef<(HTMLSpanElement | null)[]>([]);
   const reduced = isMotionReduced();
 
@@ -94,7 +104,7 @@ const PolarWaitLoader: React.FC = () => {
       }
     };
 
-    if (reduced) {
+    if (reduced || !active) {
       applyDots(LOADER_MODES[0], 0, false);
       return;
     }
@@ -114,7 +124,7 @@ const PolarWaitLoader: React.FC = () => {
       window.clearInterval(modeTimer);
       window.cancelAnimationFrame(raf);
     };
-  }, [reduced]);
+  }, [reduced, active]);
 
   return (
     <span className="relative inline-flex h-5 w-6 shrink-0 items-center justify-center" aria-hidden="true">
@@ -139,8 +149,8 @@ const PolarWaitLoader: React.FC = () => {
 /**
  * Palette-tailored 14px activity loader for StickyRunningStatus; respects reduced-motion.
  */
-const PaletteWaitLoader: React.FC<{ palettePreset: PalettePreset }> = ({ palettePreset }) => {
-  const reduced = isMotionReduced();
+const PaletteWaitLoader: React.FC<{ palettePreset: PalettePreset; active: boolean }> = ({ palettePreset, active }) => {
+  const reduced = !active || isMotionReduced();
 
   if (palettePreset === "deepseek") {
     return (
@@ -267,7 +277,7 @@ const PaletteWaitLoader: React.FC<{ palettePreset: PalettePreset }> = ({ palette
     );
   }
 
-  return <PolarWaitLoader />;
+  return <PolarWaitLoader active={active} />;
 };
 
 interface StickyRunningStatusProps {
@@ -275,6 +285,7 @@ interface StickyRunningStatusProps {
 }
 
 export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = React.memo(({ visible }) => {
+  const documentVisible = useDocumentVisible();
   const { t } = useI18n();
   const palettePreset = useAppStore((s) => s.experience.palettePreset);
   const activity = useSessionLive((s) => {
@@ -305,6 +316,7 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = React.mem
   const runStartRef = useRef<number>(Date.now());
   const wasVisibleRef = useRef(false);
   const sessionRef = useRef<string | undefined>(sessionId);
+  const startedAtRef = useRef(startedAt);
   const ttftAvgRef = useRef<number>(WAIT_TTFT_BASELINE_MS);
   /** When the current silent wait began; 0 while the run is visibly active. */
   const waitStartedAtRef = useRef(0);
@@ -320,8 +332,9 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = React.mem
   // Switching to another running session must restart the clock instead of continuing the old one.
   useEffect(() => {
     const switched = sessionRef.current !== sessionId;
-    sessionRef.current = sessionId;
     if (!visible) {
+      sessionRef.current = sessionId;
+      startedAtRef.current = startedAt;
       wasVisibleRef.current = false;
       waitStartedAtRef.current = 0;
       prevSilentWaitRef.current = false;
@@ -331,7 +344,11 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = React.mem
       setPhraseSettled(true);
       return;
     }
-    if (switched || !wasVisibleRef.current) {
+    if (!documentVisible) return;
+    const runChanged = startedAtRef.current !== startedAt;
+    sessionRef.current = sessionId;
+    startedAtRef.current = startedAt;
+    if (switched || runChanged || !wasVisibleRef.current) {
       wasVisibleRef.current = true;
       runStartRef.current = startedAt ?? Date.now();
       waitStartedAtRef.current = 0;
@@ -343,7 +360,7 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = React.mem
     setNowMs(Date.now());
     const timer = window.setInterval(() => setNowMs(Date.now()), 200);
     return () => window.clearInterval(timer);
-  }, [visible, startedAt, sessionId]);
+  }, [visible, documentVisible, startedAt, sessionId]);
 
   /** Single source of truth for "which live tool is the status line about". */
   const activeLiveTool = useMemo(() => {
@@ -508,9 +525,9 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = React.mem
       className="pragent-live-status pointer-events-auto inline-flex max-w-full items-center gap-2.5 rounded-[var(--ui-radius-composer)] border bg-elevated px-3 py-1 text-[11.5px] text-tx-secondary"
     >
       <div className="flex min-w-0 items-center gap-2">
-        <PaletteWaitLoader palettePreset={palettePreset} />
+        <PaletteWaitLoader palettePreset={palettePreset} active={documentVisible} />
         <span className="truncate font-medium text-tx-primary">
-          <TextShimmer active={phraseSettled} shimmerText={displayPhrase}>
+          <TextShimmer active={phraseSettled && documentVisible} shimmerText={displayPhrase}>
             <SwappingText text={displayPhrase} className="pragent-live-phrase" />
           </TextShimmer>
         </span>
