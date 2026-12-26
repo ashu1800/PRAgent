@@ -6276,12 +6276,15 @@ describe("web search presentation", () => {
     const i18nSrc = fs.readFileSync(path.join(root, "src/lib/i18n.ts"), "utf8");
 
     assert.ok(settingsSrc.includes('t("settings.webSearchDesc")'), "Search description should be visible in settings");
-    assert.match(i18nSrc, /"settings\.webSearchDesc": "[^"]*deep=true[^"]*前三个公开网页/);
-    assert.match(i18nSrc, /"settings\.webSearchDesc": "[^"]*deep=true[^"]*first three public pages/);
-    assert.match(i18nSrc, /"settings\.webSearchEngine\.juejin": "[^"]*juejin\.cn[^"]*通用免 Key 引擎/);
-    assert.match(i18nSrc, /"settings\.webSearchEngine\.csdn": "[^"]*csdn\.net[^"]*通用免 Key 引擎/);
-    assert.match(i18nSrc, /"settings\.webSearchEngine\.juejin": "[^"]*juejin\.cn[^"]*via general keyless engine/);
-    assert.match(i18nSrc, /"settings\.webSearchEngine\.csdn": "[^"]*csdn\.net[^"]*via general keyless engine/);
+    const guide = fs.readFileSync(path.join(root, "docs/12-WORKBENCH.md"), "utf8");
+    assert.match(guide, /`deep=true`.*预读最多 3 个公开结果页.*默认不预读/);
+    assert.match(guide, /掘金和 CSDN.*通用引擎限定域名补搜/);
+    assert.match(i18nSrc, /"settings\.webSearchDesc": "[^"]*(?:搜索互联网|多引擎检索)[^"]*(?:读取网页|网页正文提取)/);
+    assert.match(i18nSrc, /"settings\.webSearchDesc": "[^"]*search[^"]*(?:read page content|page extraction)/);
+    assert.match(i18nSrc, /"settings\.webSearchEngine\.juejin": "掘金[^"]*(?:站内|仅 juejin\.cn)/);
+    assert.match(i18nSrc, /"settings\.webSearchEngine\.csdn": "CSDN[^"]*(?:站内|仅 csdn\.net)/);
+    assert.match(i18nSrc, /"settings\.webSearchEngine\.juejin": "Juejin[^"]*(?:Site only|juejin\.cn only)/);
+    assert.match(i18nSrc, /"settings\.webSearchEngine\.csdn": "CSDN[^"]*(?:Site only|csdn\.net only)/);
     assert.ok(!i18nSrc.includes("国内外直连可用"));
     assert.ok(!i18nSrc.includes("works globally and in CN"));
   });

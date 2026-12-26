@@ -27,7 +27,7 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
   test("home workspace menu keeps long lists on screen and returns keyboard focus", async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 550 });
     await page.goto("/?scenario=empty");
-    const trigger = page.locator(".pragent-workspace-tray button");
+    const trigger = page.getByRole("tabpanel").getByRole("button", { name: "pragent-sample", exact: true });
     await expect(trigger).toBeVisible();
     await page.evaluate(async () => {
       const { useAppStore } = await import("/src/stores/useAppStore.ts");
@@ -232,7 +232,7 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     await model.click();
     const menu = shell.locator(".pragent-model-popover");
     await expect(menu).toBeInViewport({ ratio: 1 });
-    expect(await menu.evaluate((el) => el.offsetWidth)).toBeLessThanOrEqual(328);
+    expect(await menu.evaluate((el: HTMLElement) => el.offsetWidth)).toBeLessThanOrEqual(328);
     await expect.poll(async () => (await menu.boundingBox())?.x).toBeCloseTo(modelBox.x, 0);
     await page.keyboard.press("Escape");
     await expect(menu).toHaveCount(0);
@@ -272,8 +272,8 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     const slider = panel.getByRole("slider");
     await expect(rows).toHaveCount(8);
     await expect(rows.nth(4)).toContainText("Studio");
-    expect(await panel.evaluate((el) => el.offsetWidth)).toBeLessThanOrEqual(352);
-    expect(await panel.evaluate((el) => el.offsetHeight)).toBeLessThanOrEqual(332);
+    expect(await panel.evaluate((el: HTMLElement) => el.offsetWidth)).toBeLessThanOrEqual(352);
+    expect(await panel.evaluate((el: HTMLElement) => el.offsetHeight)).toBeLessThanOrEqual(332);
     await expect(rows.nth(4)).toBeInViewport({ ratio: 1 });
     await page.setViewportSize({ width: 360, height: 420 });
     await page.keyboard.press("End");

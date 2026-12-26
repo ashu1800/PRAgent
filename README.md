@@ -159,9 +159,12 @@ pnpm test:bundle
 
 ```bash
 pnpm exec playwright install chromium
+pnpm test:performance
 pnpm test:e2e
 pnpm test:visual
 ```
+
+`pnpm test:performance` 单独运行增量索引、用量统计和搜索测试，再串行验证长会话与后台页签。浏览器使用模拟数据，覆盖单轮 3,200 / 10,000 步和多轮 3,200 / 5,000 步。从写入会话状态到第二次动画帧回调，首次更新须低于 2.5 秒，连续 3 次追加每次须低于 1 秒。计时不含应用启动和样本构造；请避开并行构建等高负载任务。
 
 先完成前端构建，再运行 Rust 与 CLI 检查。MCP 端到端测试需要 Python 3；只读 RPC 冒烟测试无需 API 密钥。
 

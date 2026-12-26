@@ -39,7 +39,10 @@ async function exercise(page: Page, singleTurn: boolean, steps = 3200) {
     }
     return { mount, append, nodes: document.querySelectorAll('[data-turn-id] *').length, marks: document.querySelectorAll('[data-turn-nav-mark]').length };
   }, { single: singleTurn, steps });
-  console.log(`${steps} 次工具调用，更新至第二帧（毫秒）及节点数`, metrics);
+  const sample = `${singleTurn ? "单轮" : "多轮"} ${steps} 步`;
+  console.log(`${sample}，更新至第二帧（毫秒）及节点数`, metrics);
+  expect(metrics.mount, `${sample} 首次更新`).toBeLessThan(2500);
+  expect(Math.max(...metrics.append), `${sample} 最慢一次增量更新`).toBeLessThan(1000);
   return metrics;
 }
 
