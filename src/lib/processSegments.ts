@@ -2,21 +2,39 @@ import { isComputerToolName } from "./computerTool.ts";
 import { isBackgroundJobNoticeEntry } from "./agentHelpers.ts";
 import type { AssistantContentPart, DisplayEntry, ToolResultDetails } from "@/types/ipc";
 
-/** 仅用于折叠摘要，不改变命令详情或后端的错误状态。 */
-export function isToolSummaryError({ status, toolName, details }: {
+interface ToolOutcomeInput {
   status: string;
   toolName: string;
   details?: ToolResultDetails;
-}): boolean {
-  if (status !== "error") return false;
-  if (isComputerToolName(toolName) && details?.status === "denied") return false;
-  if (toolName !== "bash" || !details) return true;
+  missingResult?: boolean;
+}
 
-  const { exitCode, signal, timedOut, aborted, cancelled } = details;
-  // Bash 把非零退出码也标记为错误，但进程正常退出不代表工具调用出错。
-  const exitedNormally = typeof exitCode === "number" && exitCode !== 0 && signal == null &&
-    !timedOut && !aborted && !cancelled && details.status !== "timed_out" && details.status !== "cancelled";
-  return !exitedNormally;
+// 按结果元数据补齐历史记录，不把命令的正常非零退出误判为工具故障。
+export function toolOutcome({ status, toolName, details, missingResult }: ToolOutcomeInput) {
+  if (status === "running" || status === "streamingArgs") return "active";
+  if (missingResult) return "missing";
+  if (isComputerToolName(toolName) && details?.status === "denied") return "denied";
+  if (details?.timedOut || details?.status === "timed_out" || details?.status === "timedOut") return "timeout";
+  if (details?.aborted || details?.cancelled || details?.status === "cancelled" || details?.status === "aborted") return "interrupted";
+  if (toolName === "bash" && details?.signal != null) return "failed";
+  if (toolName === "bash" && typeof details?.exitCode === "number" && details.exitCode !== 0) return "nonzero";
+  return status === "error" || (toolName === "bash" && (details?.status === "failed" || details?.status === "error")) ? "failed" : "done";
+}
+
+export function isToolSummaryError(call: ToolOutcomeInput): boolean {
+  const outcome = toolOutcome(call);
+  return outcome === "failed" || outcome === "timeout" || outcome === "interrupted" || outcome === "missing";
+}
+
+export function summarizeToolOutcomes(calls: readonly (ToolOutcomeInput & { durationMs?: number })[]) {
+  const counts = { failed: 0, timeout: 0, incomplete: 0, nonzero: 0, duration: 0 };
+  for (const call of calls) {
+    counts.duration += call.durationMs ?? 0;
+    const result = toolOutcome(call);
+    if (result === "missing" || result === "interrupted") counts.incomplete++;
+    else if (result === "failed" || result === "timeout" || result === "nonzero") counts[result]++;
+  }
+  return { ...counts, errorCount: counts.failed + counts.timeout + counts.incomplete };
 }
 
 export type ProcessPart = Extract<AssistantContentPart, { type: "thinking" | "toolCall" }>;

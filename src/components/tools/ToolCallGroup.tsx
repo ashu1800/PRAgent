@@ -6,11 +6,11 @@ import { describeRunningCall, summarizeCompletedCalls } from "@/lib/toolSummary"
 import { resolveSummaryIconKind } from "@/lib/processIcon";
 import { markUserLayoutIntent } from "@/lib/layoutIntent";
 import { mergeFileToolCalls } from "@/lib/fileRowMerge";
-import { isToolSummaryError } from "@/lib/processSegments";
+import { summarizeToolOutcomes } from "@/lib/processSegments";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useAppStore } from "@/stores/useAppStore";
 import { ProcessActionIcon } from "./ProcessActionIcon";
-import { ToolCard, toolStopLabel, type ToolCardProps } from "./ToolCard";
+import { ToolCard, type ToolCardProps } from "./ToolCard";
 import { ToolResultImages } from "./ToolResultImages";
 import { LiveFileProgress } from "./LiveFileProgress";
 import { useCommandGroup } from "@/components/chat/commandTarget";
@@ -64,6 +64,20 @@ export const CallsDiffStat: React.FC<{
   );
 };
 
+export function ToolGroupStatus({ counts }: { counts: ReturnType<typeof summarizeToolOutcomes> }) {
+  const { t } = useI18n();
+  const labels = [
+    counts.failed && t("tool.failedCount", { count: counts.failed }),
+    counts.timeout && t("tool.timeoutCount", { count: counts.timeout }),
+    counts.incomplete && t("tool.incompleteCount", { count: counts.incomplete }),
+    counts.nonzero && t("tool.nonzeroCount", { count: counts.nonzero }),
+  ].filter(Boolean).join(" · ");
+  const elapsed = counts.duration > 0 ? formatToolDuration(counts.duration) : "";
+  if (!labels) return elapsed;
+  return <span className="pragent-tool-status max-w-full" data-tone={counts.failed || counts.timeout ? "error" : "aborted"}
+    title={[labels, elapsed].filter(Boolean).join(" · ")}><span className="truncate">{labels}</span></span>;
+}
+
 export const ToolCallGroup: React.FC<ToolCallGroupProps> = memo(({ calls, awaitingFollowup = false }) => {
   const groupToolCalls = useAppStore((s) => s.groupToolCalls);
 
@@ -83,13 +97,11 @@ export const ToolCallGroup: React.FC<ToolCallGroupProps> = memo(({ calls, awaiti
   const runningCall = calls.find(
     (c) => c.status === "running" || c.status === "streamingArgs"
   );
-  const errorCount = calls.filter(isToolSummaryError).length;
 
   return (
     <GroupedCallsInner
       calls={calls}
       runningCall={runningCall}
-      errorCount={errorCount}
       awaitingFollowup={awaitingFollowup && !runningCall}
     />
   );
@@ -99,9 +111,8 @@ ToolCallGroup.displayName = "ToolCallGroup";
 const GroupedCallsInner: React.FC<{
   calls: ToolCardProps[];
   runningCall?: ToolCardProps;
-  errorCount: number;
   awaitingFollowup: boolean;
-}> = ({ calls, runningCall, errorCount, awaitingFollowup }) => {
+}> = ({ calls, runningCall, awaitingFollowup }) => {
   const [open, setOpen] = useState(false);
   const { locating, call: selected } = useCommandGroup(calls, setOpen);
   const { locale, t } = useI18n();
@@ -114,13 +125,13 @@ const GroupedCallsInner: React.FC<{
     : awaitingFollowup
       ? t("thinking.analyzing")
       : summarizeCompletedCalls(calls, t, locale);
-  const totalDurationMs = calls.reduce((acc, c) => acc + (c.durationMs ?? 0), 0);
+  const counts = useMemo(() => summarizeToolOutcomes(calls), [calls]);
   const isRunning = Boolean(runningCall || awaitingFollowup);
   const diffStat = isRunning ? null : summarizeCallsDiff(calls);
   const summaryIconKind = resolveSummaryIconKind({
     runningToolName: runningCall?.toolName,
     awaitingFollowup,
-    errorCount: isRunning ? 0 : errorCount,
+    errorCount: isRunning ? 0 : counts.errorCount,
     toolNames: calls.map((c) => c.toolName),
   });
 
@@ -154,15 +165,11 @@ const GroupedCallsInner: React.FC<{
         ) : (
           <CallsDiffStat diff={diffStat} />
         )}
-        <span className="ml-auto shrink-0 text-[12px] tabular-nums text-tx-secondary">
+        <span className="ml-auto max-w-[55%] shrink-0 text-[12px] tabular-nums text-tx-secondary">
           {runningCall?.status === "streamingArgs" ? (
             <span className="pragent-tool-status" data-tone="running">{t("tool.status.preparing")}</span>
           ) : !isRunning && (
-            errorCount > 0 ? (
-              <span className="pragent-tool-status" data-tone="error">
-                {t(calls.some(toolStopLabel) ? "tool.incompleteCount" : "tool.failedCount", { count: errorCount })}
-              </span>
-            ) : totalDurationMs > 0 ? formatToolDuration(totalDurationMs) : null
+            <ToolGroupStatus counts={counts} />
           )}
         </span>
         <ChevronRight aria-hidden="true" className="pragent-process-chevron" />

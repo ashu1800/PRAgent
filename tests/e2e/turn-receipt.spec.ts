@@ -37,11 +37,15 @@ test("纯命令回执按批展示，失败筛选可定位到早期分页内的�
   await expect(rows).toHaveCount(3);
   await expect(rows.first()).toContainText("退出码 7");
   await expect(rows.last()).toContainText("失败或中断，无退出码");
-  for (const [index, id] of [2, 80].entries()) {
+  for (const [index, id] of [2, 80, 110].entries()) {
     await rows.nth(index).getByRole("button", { name: /定位命令输出/ }).click();
     const target = page.locator(`[data-result-id="r${id}"]`);
     await expect(target).toBeFocused();
     await expect(target).toHaveAttribute("aria-expanded", "true");
+    const status = ["exit 7", "已中断", "已超时"][index];
+    await expect(target).toHaveAccessibleDescription(new RegExp(status));
+    await expect(page.locator(`[data-tool-result="r${id}"] .pragent-tool-status`).first()).toContainText(status);
+    await expect(page.locator(".pragent-process-toggle").filter({ hasText: ["1 条非零退出", "1 未完成", "1 条超时"][index] }).first()).toBeVisible();
     await expect(page.getByText(`marker-${id}-output`, { exact: true })).toBeInViewport();
   }
 });

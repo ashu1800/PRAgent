@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ChevronRight } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
-import { formatToolDuration } from "@/lib/agentHelpers";
 import { markUserLayoutIntent } from "@/lib/layoutIntent";
 import { mergeFileToolCalls } from "@/lib/fileRowMerge";
 import { resolveSummaryIconKind } from "@/lib/processIcon";
@@ -11,17 +10,18 @@ import { useAppStore } from "@/stores/useAppStore";
 import { useSessionLive, useSessionStore, type LiveToolExec } from "@/stores/useSessionStore";
 import {
   findActiveThinkingIndex,
-  isToolSummaryError,
+  summarizeToolOutcomes,
   LIVE_PROCESS_ENTRY_ID,
   type ProcessSegment,
 } from "@/lib/processSegments";
 import { ProcessActionIcon } from "@/components/tools/ProcessActionIcon";
-import { ToolCard, toolStopLabel, type ToolCardProps } from "@/components/tools/ToolCard";
+import { ToolCard, type ToolCardProps } from "@/components/tools/ToolCard";
 import { ToolResultImages } from "@/components/tools/ToolResultImages";
 import { Collapse } from "@/components/ui/Collapse";
 import { LiveFileProgress } from "@/components/tools/LiveFileProgress";
 import {
   CallsDiffStat,
+  ToolGroupStatus,
   describeRunningCall,
   summarizeCallsDiff,
   summarizeCompletedCalls,
@@ -308,15 +308,14 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = React.memo(({
   }, [items, mergedCallMap]);
 
   const runningCall = calls.find((c) => c.status === "running" || c.status === "streamingArgs");
-  const errorCount = calls.filter(isToolSummaryError).length;
-  const totalDurationMs = calls.reduce((acc, c) => acc + (c.durationMs ?? 0), 0);
+  const counts = useMemo(() => summarizeToolOutcomes(calls), [calls]);
   const diffStat = runningCall || awaitingFollowup || liveThinkingActive ? null : summarizeCallsDiff(calls);
   const isActive = Boolean(runningCall || awaitingFollowup || liveThinkingActive);
   const summaryIconKind = resolveSummaryIconKind({
     runningToolName: runningCall?.toolName,
     liveThinking: liveThinkingActive,
     awaitingFollowup,
-    errorCount: isActive ? 0 : errorCount,
+    errorCount: isActive ? 0 : counts.errorCount,
     toolNames: calls.map((c) => c.toolName),
     hasThinking: thinkingChars > 0,
   });
@@ -362,15 +361,11 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = React.memo(({
           ) : (
             <CallsDiffStat diff={diffStat} />
           ))}
-        <span className="ml-auto shrink-0 text-[12px] tabular-nums text-tx-secondary">
+        <span className="ml-auto max-w-[55%] shrink-0 text-[12px] tabular-nums text-tx-secondary">
           {runningCall?.status === "streamingArgs" ? (
             <span className="pragent-tool-status" data-tone="running">{t("tool.status.preparing")}</span>
           ) : !isActive && calls.length > 0 && (
-            errorCount > 0 ? (
-              <span className="pragent-tool-status" data-tone="error">
-                {t(calls.some(toolStopLabel) ? "tool.incompleteCount" : "tool.failedCount", { count: errorCount })}
-              </span>
-            ) : totalDurationMs > 0 ? formatToolDuration(totalDurationMs) : null
+            <ToolGroupStatus counts={counts} />
           )}
         </span>
         <ChevronRight aria-hidden="true" className="pragent-process-chevron" />

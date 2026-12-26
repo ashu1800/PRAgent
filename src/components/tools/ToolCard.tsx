@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { toolOutcome } from "@/lib/processSegments";
 import { CommandTarget, useCommandTarget } from "@/components/chat/commandTarget";
 import { copyWithFeedback, openFolderWithFeedback, sendCommandWithFeedback } from "@/lib/actionFeedback";
 import { appToast } from "@/lib/toast";
@@ -257,15 +258,10 @@ export interface ToolCardProps {
   mergedFileCalls?: ToolCardProps[];
 }
 
-// 只区分已有的结果提示，不改变执行状态和摘要的错误计数。
-export function toolStopLabel({ status, details, missingResult, toolName }: Pick<ToolCardProps, "status" | "details" | "missingResult" | "toolName">) {
-  if (status !== "error") return null;
-  if (details?.status === "denied" && isComputerToolName(toolName)) return "computer.denied";
-  if (missingResult) return "tool.status.missing";
-  return details?.aborted || details?.cancelled || details?.status === "cancelled"
-    ? "tool.status.interrupted"
-    : null;
-}
+const stopLabels = {
+  denied: "computer.denied", missing: "tool.status.missing", timeout: "tool.status.timeout",
+  interrupted: "tool.status.interrupted", failed: null, active: null, done: null, nonzero: null,
+} as const;
 
 function formatToolElapsed(ms: number): string {
   const sec = Math.max(0, ms / 1000);
@@ -375,9 +371,10 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
     ? mergedFileCalls!.reduce((acc, c) => acc + (c.durationMs ?? 0), 0) || durationMs
     : durationMs;
   const isRunning = effectiveRunning;
-  const isError = effectiveError;
+  const outcome = toolOutcome({ status, details, missingResult, toolName });
+  const isError = effectiveError || (!isMergedFile && (outcome === "failed" || outcome === "timeout"));
   const snapshot = isError ? undefined : smartContextSnapshot(details);
-  const stopLabel = isMergedFile ? null : toolStopLabel({ status, details, missingResult, toolName });
+  const stopLabel = isMergedFile ? null : stopLabels[outcome];
   const isComputer = isComputerToolName(toolName);
   const receipt = isComputer && computerReceiptLabel(toolName, status, details);
   const pending = useSessionStore((s) => isComputer && isRunning && s.pendingToolApproval?.toolCallId === toolCallId);
@@ -870,7 +867,8 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
           data-result-id={resultEntryId}
           aria-expanded={expanded}
           aria-label={titleLabel}
-          aria-description={summaryText}
+          aria-description={[summaryText, stopLabel && t(stopLabel), details?.exitCode != null && `exit ${details.exitCode}`,
+            effectiveDurationMs !== undefined && formatToolDuration(effectiveDurationMs)].filter(Boolean).join(" · ")}
           onClick={() => {
             markUserLayoutIntent();
             markCollapseBusy(durations.standard + 32);
@@ -1006,15 +1004,15 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
           ) : null}
 
           {stopLabel && !questionResult ? (
-            <span className="pragent-tool-status" data-tone="aborted">
+            <span className="pragent-tool-status" data-tone={outcome === "timeout" ? "error" : "aborted"}>
               {t(stopLabel)}{details?.exitCode != null && ` · exit ${details.exitCode}`}
             </span>
           ) : details?.exitCode !== undefined && details.exitCode !== null ? (
             <span
               className="pragent-tool-status font-mono"
-              data-tone={details.exitCode === 0 ? "completed" : "error"}
+              data-tone={details.exitCode === 0 && !isError ? "completed" : "error"}
             >
-              {details.exitCode === 0 && <Check className="size-[13px]" />}
+              {details.exitCode === 0 && (isError ? t("tool.status.error") : <Check className="size-[13px]" />)}
               exit {details.exitCode}
             </span>
           ) : questionResult ? (
