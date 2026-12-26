@@ -2054,7 +2054,7 @@ async function holdNextIpcResponse(page: Page, command: string) {
 
 test("a late file link does not interrupt the next workspace", async ({ page }) => {
   await open(page, "scenario=session&lineLinks");
-  await page.keyboard.press("Control+o");
+  await page.locator("[data-turn-id] button[aria-expanded=false]").first().click();
   const preview = await holdNextIpcResponse(page, "workspace_read_file_preview");
   await page.getByRole("link", { name: "查看第 2–3 行" }).click();
   await preview.waitForCapture();
@@ -2408,6 +2408,13 @@ test("switching theme synchronizes xterm palette", async ({ page }) => {
 
 test("main view shortcuts respect editors and terminal input", async ({ page }) => {
   await open(page, "scenario=session&theme=dark");
+  await page.evaluate(async () => {
+    const path = "/src/stores/useAppStore.ts";
+    (await import(path)).useAppStore.setState({ hotkeys: {
+      toggleWorkbench: "Mod+\\", toggleDiffPane: "Mod+Shift+D",
+      toggleTerminalPane: "Mod+`", toggleTranscriptView: "Mod+O",
+    } });
+  });
 
   await page.keyboard.press("Control+Shift+D");
   await expect(page.locator("#main-view-changes")).toBeVisible();

@@ -542,6 +542,7 @@ test("compact terminals keep the active tab and actions reachable while switchin
   await input.press("Escape");
   await expect(search).toBeFocused();
   await panel.getByRole("button", { name: "关闭终端" }).first().click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "关闭终端" }).click();
   await expect(tabs).toHaveCount(4);
   expect(errors).toEqual([]);
 });

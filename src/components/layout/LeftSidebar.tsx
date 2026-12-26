@@ -31,6 +31,7 @@ import { SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, useAppStor
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
+import { useTerminalStore } from "@/stores/useTerminalStore";
 import { api } from "@/lib/tauri";
 import { getTransitionOrigin } from "@/lib/viewTransition";
 import {
@@ -1195,12 +1196,30 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const handleRemoveWorkspace = async (group: { wsKey: string; wsPath: string; label: string }) => {
     rowMenu?.trigger.focus({ preventScroll: true });
     setRowMenu(null);
+    const { projectTabs, projectStarting, closeTab } = useTerminalStore.getState();
+    if (projectStarting(group.wsKey)) {
+      appToast.info(t("term.starting"));
+      return;
+    }
+    const terminalTabs = projectTabs(group.wsKey);
+    const warning = terminalTabs.length ? `\n${t("term.closeProject", { count: terminalTabs.length })}` : "";
     const ok = await appConfirm({
       title: t("sidebar.deleteWorkspace"),
-      message: t("sidebar.deleteWorkspaceConfirm", { name: group.label }),
+      message: t("sidebar.deleteWorkspaceConfirm", { name: group.label }) + warning,
       destructive: true,
     });
     if (!ok) return;
+    try {
+      await Promise.all(terminalTabs.map((tab) => closeTab(tab.id)));
+    } catch (err) {
+      appToast.error(err instanceof Error ? err.message : String(err));
+      return;
+    }
+    // 等待确认或 IPC 时新开的终端不在本次授权范围内。
+    if (projectStarting(group.wsKey) || projectTabs(group.wsKey).length) {
+      appToast.info(t("term.changed"));
+      return;
+    }
     removeWorkspace(group.wsKey);
     if (cwd && normWs(cwd) === group.wsKey) {
       useSessionStore.setState({

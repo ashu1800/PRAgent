@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { api } from "@/lib/tauri";
+import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
 
 const MAX_PENDING_CHUNK_CHARS = 2_000_000;
 
@@ -8,13 +9,17 @@ export interface TerminalTabItem {
   title: string;
   shellName: string;
   cwd: string;
+  projectCwd: string;
   exited: boolean;
   exitCode?: number;
 }
 
 interface TerminalStoreState {
   tabs: TerminalTabItem[];
-  activeTabId: string | null;
+  activeByCwd: ReadonlyMap<string, string>;
+  spawning: ReadonlyMap<string, string>;
+  beginSpawn: (cwd: string, projectCwd: string) => boolean;
+  finishSpawn: (cwd: string) => void;
   pendingChunks: Record<string, string[]>;
 
   addTab: (tab: TerminalTabItem) => void;
@@ -24,17 +29,31 @@ interface TerminalStoreState {
   setActiveTab: (id: string) => void;
   markExited: (id: string, exitCode?: number) => void;
   closeTab: (id: string) => Promise<void>;
+  projectTabs: (project: string) => TerminalTabItem[];
+  projectStarting: (project: string) => boolean;
 }
 
 export const useTerminalStore = create<TerminalStoreState>((set, get) => ({
   tabs: [],
-  activeTabId: null,
+  activeByCwd: new Map(),
+  spawning: new Map(),
+  beginSpawn(cwd, projectCwd) {
+    const key = normalizeWorkspacePathKey(cwd);
+    if (get().spawning.has(key)) return false;
+    set({ spawning: new Map(get().spawning).set(key, normalizeWorkspacePathKey(projectCwd)) });
+    return true;
+  },
+  finishSpawn(cwd) {
+    const spawning = new Map(get().spawning);
+    spawning.delete(normalizeWorkspacePathKey(cwd));
+    set({ spawning });
+  },
   pendingChunks: {},
 
   addTab(tab) {
     set((s) => ({
       tabs: [...s.tabs, tab],
-      activeTabId: tab.id,
+      activeByCwd: new Map(s.activeByCwd).set(normalizeWorkspacePathKey(tab.cwd), tab.id),
     }));
   },
 
@@ -85,7 +104,8 @@ export const useTerminalStore = create<TerminalStoreState>((set, get) => ({
   },
 
   setActiveTab(id) {
-    set({ activeTabId: id });
+    const tab = get().tabs.find((item) => item.id === id);
+    if (tab) set({ activeByCwd: new Map(get().activeByCwd).set(normalizeWorkspacePathKey(tab.cwd), id) });
   },
 
   markExited(id, exitCode) {
@@ -94,15 +114,32 @@ export const useTerminalStore = create<TerminalStoreState>((set, get) => ({
     }));
   },
 
+  projectTabs(project) {
+    const key = normalizeWorkspacePathKey(project);
+    return get().tabs.filter((tab) => normalizeWorkspacePathKey(tab.projectCwd) === key);
+  },
+
+  projectStarting(project) {
+    return [...get().spawning.values()].includes(normalizeWorkspacePathKey(project));
+  },
+
   async closeTab(id) {
+    const tab = get().tabs.find((item) => item.id === id);
+    if (!tab) return;
+    if (!tab.exited) await api.terminalKill(id);
     set((s) => {
       const remaining = s.tabs.filter((t) => t.id !== id);
-      const nextActive =
-        s.activeTabId === id ? remaining[remaining.length - 1]?.id || null : s.activeTabId;
+      const activeByCwd = new Map(s.activeByCwd);
+      const key = normalizeWorkspacePathKey(tab.cwd);
+      if (activeByCwd.get(key) === id) {
+        const siblings = remaining.filter((item) => normalizeWorkspacePathKey(item.cwd) === key);
+        const next = siblings[siblings.length - 1];
+        if (next) activeByCwd.set(key, next.id);
+        else activeByCwd.delete(key);
+      }
       const nextChunks = { ...s.pendingChunks };
       delete nextChunks[id];
-      return { tabs: remaining, activeTabId: nextActive, pendingChunks: nextChunks };
+      return { tabs: remaining, activeByCwd, pendingChunks: nextChunks };
     });
-    await api.terminalKill(id).catch(() => {});
   },
 }));

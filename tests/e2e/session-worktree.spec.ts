@@ -24,6 +24,10 @@ test("workspace menu keeps rename and moves the platform file manager into the o
 });
 
 async function openWorktreeFork(page: Page) {
+  await page.evaluate(async () => {
+    const path = "/src/stores/useAppStore.ts";
+    (await import(path)).useAppStore.setState({ hotkeys: { openTree: "Mod+Shift+T" } });
+  });
   await page.keyboard.press("Control+Shift+T");
   const tree = page.getByRole("dialog", { name: "会话分支树 (/tree)" });
   await expect(tree).toBeVisible();
@@ -56,12 +60,17 @@ test("isolated sessions stay under the project while file tree, changes and term
   await original.click();
   await expect(original).toHaveAttribute("aria-current", "page");
   await expect(page.locator("#main-view-chat")).toBeVisible();
-  await expect(page.locator(".xterm-rows")).not.toContainText("worktrees/isolated-1");
+  await openMainView(page, "终端");
+  await expect(page.locator(".xterm-rows:visible")).toContainText("pragent-sample");
+  await expect(page.locator(".xterm-rows:visible")).not.toContainText("worktrees/isolated-1");
   await isolated.click();
   await expect(isolated).toHaveAttribute("aria-current", "page");
   await expect(page.locator("#main-view-chat")).toBeVisible();
   await openMainView(page, "终端");
-  await expect(page.locator(".xterm-rows")).toContainText("worktrees/isolated-1");
+  await expect(page.locator(".xterm-rows:visible")).toContainText("worktrees/isolated-1");
+  await projectRow(page).getByRole("button", { name: "pragent-sample", exact: true }).locator("xpath=..").getByRole("button", { name: "更多工作区操作" }).click();
+  await page.getByRole("menuitem", { name: "删除工作区" }).click();
+  await expect(page.getByRole("alertdialog")).toContainText("2 个终端");
 });
 
 test("cancel and invalid revisions keep the original session; an unavailable worktree does not fall back", async ({ page }) => {

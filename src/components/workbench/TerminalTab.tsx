@@ -16,7 +16,8 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import "@xterm/xterm/css/xterm.css";
 
-import { useTerminalStore } from "@/stores/useTerminalStore";
+import { appConfirm } from "@/components/ui/AppDialog";
+import { useTerminalStore, type TerminalTabItem } from "@/stores/useTerminalStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useAppStore } from "@/stores/useAppStore";
 import { useI18n } from "@/lib/i18n";
@@ -50,14 +51,13 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
   const allTabs = useTerminalStore((s) => s.tabs);
   const cwdKey = normalizeWorkspacePathKey(cwd);
   const tabs = useMemo(() => allTabs.filter((tab) => normalizeWorkspacePathKey(tab.cwd) === cwdKey), [allTabs, cwdKey]);
-  const activeTabId = useTerminalStore((s) => s.activeTabId);
+  const activeTabId = useTerminalStore((s) => cwd && s.activeByCwd.get(cwdKey));
   const addTab = useTerminalStore((s) => s.addTab);
   const setActiveTab = useTerminalStore((s) => s.setActiveTab);
   const renameTab = useTerminalStore((s) => s.renameTab);
   const closeTab = useTerminalStore((s) => s.closeTab);
   const markExited = useTerminalStore((s) => s.markExited);
 
-  const spawningRef = useRef(new Set<string>());
   const autoSpawnedCwdRef = useRef<string | null>(null);
   const [editingTabId, setEditingTabId] = useState<string | null>(null);
   const [editValue, setEditValue] = useState("");
@@ -199,13 +199,13 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
   };
 
   const handleSpawn = async () => {
-    if (!cwd || spawningRef.current.has(cwdKey)) return;
-    spawningRef.current.add(cwdKey);
+    const { projectCwd } = useWorkspaceStore.getState();
+    const store = useTerminalStore.getState();
+    if (!cwd || !store.beginSpawn(cwd, projectCwd || cwd)) return;
     try {
       let terminalId = "";
-      let discarded = false;
       const pendingChunks: string[] = [];
-      let pendingExit: number | null = null;
+      let pendingExit: { exitCode?: number } | undefined;
       const deliver = (id: string, chunk: string) => {
         if (mountedTerminalPanes.has(id)) {
           window.dispatchEvent(new CustomEvent(`pty-data-${id}`, { detail: chunk }));
@@ -214,7 +214,6 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
         }
       };
       const spawned = await api.terminalSpawn(cwd, 80, 24, (ev) => {
-        if (discarded) return;
         if (ev.type === "data") {
           if (!terminalId) {
             pendingChunks.push(ev.chunk);
@@ -223,70 +222,64 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
           }
         } else if (ev.type === "exit") {
           if (!terminalId) {
-            pendingExit = ev.exitCode ?? null;
+            pendingExit = ev;
           } else {
             markExited(terminalId, ev.exitCode);
           }
         }
       });
-      if (normalizeWorkspacePathKey(useWorkspaceStore.getState().cwd) !== cwdKey) {
-        discarded = true;
-        await api.terminalKill(spawned.terminalId).catch(() => {});
-        return;
-      }
+      // 启动期间即使切换目录，进程仍归最初的项目和工作树。
       terminalId = spawned.terminalId;
       addTab({
         id: spawned.terminalId,
         title: spawned.shellName,
         shellName: spawned.shellName,
         cwd,
-        exited: false,
+        projectCwd: projectCwd || cwd,
+        exited: !!pendingExit,
+        exitCode: pendingExit?.exitCode,
       });
       for (const chunk of pendingChunks) deliver(terminalId, chunk);
-      if (pendingExit !== null) markExited(terminalId, pendingExit);
+      pendingChunks.length = 0;
     } catch (err) {
       appToast.error(err instanceof Error ? err.message : String(err));
     } finally {
-      spawningRef.current.delete(cwdKey);
+      store.finishSpawn(cwd);
     }
   };
 
-  // Shells belong to the workspace they were spawned in. When the workspace changes,
-  // retire terminals from the old cwd so the auto-spawn below can open one for the new one.
-  useEffect(() => {
-    for (const tab of useTerminalStore.getState().tabs) {
-      if (normalizeWorkspacePathKey(tab.cwd) !== normalizeWorkspacePathKey(cwd)) {
-        void closeTab(tab.id);
-      }
+  const handleClose = async (tab: TerminalTabItem) => {
+    if (!tab.exited && !await appConfirm({
+      title: t("term.close"),
+      message: t("term.closeConfirm", { name: tab.title }),
+      confirmLabel: t("term.close"),
+      destructive: true,
+    })) return;
+    try {
+      await closeTab(tab.id);
+    } catch (err) {
+      appToast.error(err instanceof Error ? err.message : String(err));
     }
-  }, [cwd, closeTab]);
+  };
 
   useEffect(() => {
     if (!visible || !cwd) {
       autoSpawnedCwdRef.current = null;
       return;
     }
-    if (tabs.length === 0 && autoSpawnedCwdRef.current !== cwdKey) {
-      autoSpawnedCwdRef.current = cwdKey;
-      handleSpawn().catch(() => {});
-    }
+    if (autoSpawnedCwdRef.current === cwdKey) return;
+    autoSpawnedCwdRef.current = cwdKey;
+    if (!tabs.length) void handleSpawn();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- handleSpawn closes over cwd only
   }, [visible, cwd, cwdKey, tabs.length]);
 
-  if (!cwd) {
-    return (
-      <div className="pragent-wb-state h-full p-4">
-        {t("term.openWs")}
-      </div>
-    );
-  }
-
   return (
     <div className="pragent-terminal flex h-full min-w-0 flex-col">
-      <div className="pragent-wb-bar pragent-term-bar">
+      {!cwd && <div className="pragent-wb-state h-full p-4">{t("term.openWs")}</div>}
+      <div className="pragent-wb-bar pragent-term-bar" style={!cwd ? { display: "none" } : undefined}>
         <div
           ref={stripRef}
-          className="pragent-term-strip no-scrollbar grid min-w-0 grid-flow-col auto-cols-max items-center gap-x-1 overflow-x-auto"
+          className="pragent-term-strip no-scrollbar grid min-w-0 px-0.5 scroll-px-0.5 grid-flow-col auto-cols-max items-center gap-x-1 overflow-x-auto"
           onWheel={(e) => { if (!e.deltaX && !e.ctrlKey) e.currentTarget.scrollLeft += e.deltaY; }}
         >
           {/* 关闭键和重命名输入框与标签同列，但不属于 tablist。 */}
@@ -360,7 +353,7 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
                 style={{ gridColumn: tabIdx + 1 }}
                 aria-label={t("term.close")}
                 aria-description={tab.title}
-                onClick={() => closeTab(tab.id)}
+                onClick={() => void handleClose(tab)}
                 className="pragent-wb-icon pragent-term-close row-start-1 mr-[3px] justify-self-end"
               >
                 <X aria-hidden="true" />
@@ -504,9 +497,9 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
         </div>
       )}
 
-      {/* Xterm Instances */}
+      {/* 工作区切换只隐藏画布，保留输出和滚动位置。 */}
       <div className="relative flex-1 min-h-0">
-        {tabs.map((tab) => (
+        {allTabs.map((tab) => (
           <XtermPane
             key={tab.id}
             terminalId={tab.id}

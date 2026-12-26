@@ -413,9 +413,9 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
   const handleSendToTerminal = (command: string) => {
     setActiveMainView("terminal");
     const termState = useTerminalStore.getState();
-    const activeTerm = termState.tabs.find(
-      (tab) => tab.id === termState.activeTabId && !tab.exited
-    );
+    const cwd = useWorkspaceStore.getState().cwd;
+    const activeId = cwd && termState.activeByCwd.get(normalizeWorkspacePathKey(cwd));
+    const activeTerm = termState.tabs.find((tab) => tab.id === activeId && !tab.exited);
     if (activeTerm) {
       void api.terminalWrite(activeTerm.id, command).catch(() => {});
     } else {
