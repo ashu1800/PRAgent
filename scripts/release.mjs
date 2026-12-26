@@ -28,7 +28,9 @@ const SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)$/;
 export const NO_PUBLISH_TAG_MARKER = "<!-- pragent-release:publish=false -->";
 
 export const REQUIRED_RELEASE_PLATFORMS = Object.freeze([
-  "windows-x86_64", "linux-x86_64", "darwin-aarch64", "darwin-x86_64",
+  "windows-x86_64", "linux-x86_64",
+  // GitHub Actions 额度恢复后，取消下一行的注释即可恢复两种 macOS 架构。
+  // "darwin-aarch64", "darwin-x86_64",
 ]);
 
 export function requiredReleasePlatforms() {
@@ -772,7 +774,7 @@ export function validateReleaseChecksumManifest({ tag, assetNames, manifestText 
 /**
  * Validates a release before it becomes Latest: latest.json must exist, declare
  * the release version, carry all required platform/arch entries with signatures
- * (Windows, Linux and both macOS architectures), each
+ * for every enabled target. Each
  * referenced asset plus an installer for every target must be uploaded, and
  * SHA256SUMS.txt must cover every uploaded release asset.
  */
@@ -929,7 +931,7 @@ Options:
   --no-publish           Build and upload, but keep the GitHub Release as Draft in both dispatch and tag-push fallback paths
   --wait-all             Wait for all platforms and GitHub Latest (default: Windows ready)
   --promote <tag>        Promote an existing GitHub Draft Release (vX.Y.Z) to Latest after checking assets
-  --verify-assets <tag>  Verify latest.json, SHA256SUMS.txt and required platform assets (Windows, Linux and both macOS architectures), then exit
+  --verify-assets <tag>  Verify latest.json, SHA256SUMS.txt and required platform assets (${requiredReleasePlatforms().join(", ")}), then exit
   --verify-published <tag>  Verify a release is published and is GitHub's actual Latest, then exit
   --release-state <tag>  Report whether a release is missing/incomplete/complete, then exit
   --format-release-notes <tag>  Print cleaned release body from the tag or commit, then exit
@@ -952,7 +954,7 @@ Workflow:
   4. Commits changes, creates annotated tag vX.Y.Z, and pushes branch + tag atomically to origin
   5. Publishes verified platforms independently. Returns when Windows is ready.
      --wait-all waits for the complete release. --no-publish waits for the draft.
-     The workflow creates the release and promotes it to Latest after all four builds.`);
+     The workflow creates the release and promotes it to Latest after all enabled builds.`);
 }
 
 function runInherit(cmd, args, cwd) {
@@ -1648,7 +1650,7 @@ async function main() {
   const statusOutput = runCapture("git", ["status", "--short"], rootDir);
   console.log(`Branch:  ${branch}`);
   console.log(`Version: ${manifests.currentVersion} -> ${nextVersion} (tag: ${tag})`);
-  console.log("Targets: Windows x64, Linux x64, macOS (aarch64 + x86_64)");
+  console.log(`Targets: ${requiredReleasePlatforms().join(", ")}`);
   console.log(`Commit:  ${commitMsg}`);
   if (notes) {
     console.log(`Notes:   ${notes.split("\n").length} line(s) of Markdown`);

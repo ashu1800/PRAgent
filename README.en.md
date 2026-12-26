@@ -29,11 +29,11 @@ Download the installer matching your system from **Assets** on [GitHub Releases]
 | --- | --- |
 | Windows x64 | `-setup.exe` installer or `.msi` |
 | Linux x86_64 | `.AppImage`, `.deb`, or `.rpm` |
-| macOS | `aarch64.dmg` for Apple silicon, `x64.dmg` for Intel. Some older versions have no macOS installer. |
+| macOS | New builds are paused. In [past releases](https://github.com/ashu1800/PRAgent/releases), choose `aarch64.dmg` for Apple silicon or `x64.dmg` for Intel. |
 
 You can verify the installer against `SHA256SUMS.txt` from the same version. No suitable installer? You can [run from source](#build-from-source).
 
-**Automatic updates roll out per platform.** Once a platform's update package passes signature and integrity verification, clients receive it on their next check. At that point, the corresponding version on GitHub may still be marked as a prerelease. The version becomes Latest only after all platforms are ready. Older clients still have to wait for a complete release for their first upgrade.
+**Automatic updates roll out per platform.** Once a platform's update package passes signature and integrity verification, clients receive it on their next check. At that point, the corresponding version on GitHub may still be marked as a prerelease. The version becomes Latest only after both Windows and Linux are ready. Older clients still have to wait for a complete release for their first upgrade.
 
 ### 2. Connect a model
 
@@ -101,7 +101,7 @@ Download the CLI for your target machine and `SHA256SUMS.txt` from the [matching
 | --- | --- |
 | Windows x64 | `pragent-cli-windows-x86_64.exe` |
 | Linux x64, WSL x64 | `pragent-cli-linux-x86_64` |
-| macOS Apple silicon / Intel | `pragent-cli-darwin-aarch64` / `pragent-cli-darwin-x86_64` |
+| macOS Apple silicon / Intel (past releases only) | `pragent-cli-darwin-aarch64` / `pragent-cli-darwin-x86_64` |
 
 Verify and install from the download directory. Linux / WSL example (on macOS, use the matching filename and `shasum -a 256` instead of `sha256sum`):
 

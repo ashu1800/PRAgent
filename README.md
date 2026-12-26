@@ -29,11 +29,11 @@
 | --- | --- |
 | Windows x64 | `-setup.exe` 安装程序或 `.msi` |
 | Linux x86_64 | `.AppImage`、`.deb` 或 `.rpm` |
-| macOS | Apple 芯片选 `aarch64.dmg`，Intel 选 `x64.dmg`。部分旧版本没有 macOS 安装包。 |
+| macOS | 暂停发布新版本。[历史版本](https://github.com/ashu1800/PRAgent/releases)中，Apple 芯片选 `aarch64.dmg`，Intel 选 `x64.dmg`。 |
 
 安装包可对照同一版本的 `SHA256SUMS.txt` 校验。没有适用的安装包？可以[从源码运行](#源码构建)。
 
-**自动更新按平台开放。** 各平台的更新包通过签名和完整性校验后，客户端即可在下一次检查时收到更新。此时 GitHub 上的对应版本可能仍标为预发布。所有平台就绪后，该版本才会成为 Latest。旧客户端首次升级仍需等待完整版本。
+**自动更新按平台开放。** 各平台的更新包通过签名和完整性校验后，客户端即可在下一次检查时收到更新。此时 GitHub 上的对应版本可能仍标为预发布。Windows 和 Linux 均就绪后，该版本才会成为 Latest。旧客户端首次升级仍需等待完整版本。
 
 ### 2. 连接模型
 
@@ -101,7 +101,7 @@ PRAgent 不内置模型服务。准备好服务商的 API 地址、协议和所�
 | --- | --- |
 | Windows x64 | `pragent-cli-windows-x86_64.exe` |
 | Linux x64、WSL x64 | `pragent-cli-linux-x86_64` |
-| macOS Apple 芯片 / Intel | `pragent-cli-darwin-aarch64` / `pragent-cli-darwin-x86_64` |
+| macOS Apple 芯片 / Intel（仅历史版本） | `pragent-cli-darwin-aarch64` / `pragent-cli-darwin-x86_64` |
 
 在下载目录校验后安装。Linux / WSL 示例（macOS 改为对应文件名，使用 `shasum -a 256` 代替 `sha256sum`）：
 

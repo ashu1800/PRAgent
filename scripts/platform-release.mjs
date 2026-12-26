@@ -235,6 +235,7 @@ export function createPublisher({ gh, view, read, latestTag }) {
   }
 
   function ship(tag, publish, key, paths, publicKey) {
+    if (!requiredReleasePlatforms().includes(key)) throw new Error(`发布目标未启用：${key}`);
     assertPromotionForward(tag, latestTag());
     const rel = view(tag);
     if (rel.isDraft === publish || (!rel.isDraft && !rel.isPrerelease)) throw new Error(`Cannot upload to ${tag}`);
@@ -263,7 +264,7 @@ export function createPublisher({ gh, view, read, latestTag }) {
     const latest = assemble(rel, manifests);
     uploadText(tag, "latest.json", json(latest));
     // Each bundle was already hashed on its builder. Compare the receipts with
-    // GitHub's digests again, without downloading all installers on a fifth host.
+    // GitHub's digests again, without downloading all installers on another host.
     const uploaded = view(tag);
     for (const [key, manifest] of Object.entries(manifests)) {
       validatePlatform(uploaded, key, manifest);

@@ -72,12 +72,14 @@ function fixture(t, publish) {
 it("ships Windows first, isolates failure, retries missing builds and merges all installers", t => {
   const { view, read, api, prepare, ship, build } = fixture(t, true);
   const { include } = prepare();
-  assert.deepEqual(include.map(entry => entry.key), requiredReleasePlatforms());
-  assert.deepEqual(include.map(entry => entry.target), ["", "", "aarch64-apple-darwin", "x86_64-apple-darwin"]);
-  assert.deepEqual(include.map(entry => entry.args), [
-    "", "", "--target aarch64-apple-darwin", "--target x86_64-apple-darwin",
+  const [win, linux] = requiredReleasePlatforms();
+  assert.deepEqual(include, [
+    { key: win, platform: "windows-latest", target: "", args: "" },
+    { key: linux, platform: "ubuntu-latest", target: "", args: "" },
   ]);
-  const [win, linux, arm, intel] = requiredReleasePlatforms();
+  for (const key of ["darwin-aarch64", "darwin-x86_64"]) {
+    assert.throws(() => ship(key, []), /发布目标未启用/);
+  }
   ship(win);
   assert.deepEqual(view("updater").assets.map(a => a.name), [`${win}.json`]);
   assert.equal(view(tag).isPrerelease, true);
@@ -87,8 +89,6 @@ it("ships Windows first, isolates failure, retries missing builds and merges all
   const bad = build(linux);
   fs.appendFileSync(bad[0], "tampered");
   assert.throws(() => ship(linux, bad), /signature verification failed/);
-  ship(intel);
-  ship(arm);
   assert.throws(() => api.finalize(tag, true), /Missing linux/);
   assert.throws(() => read(tag, "latest.json"), /Missing/);
   assert.deepEqual(prepare().include.map(entry => entry.key), [linux]);
@@ -96,9 +96,9 @@ it("ships Windows first, isolates failure, retries missing builds and merges all
   api.finalize(tag, true);
   const latest = JSON.parse(read(tag, "latest.json"));
   assert.equal(latest.version, "1.2.3");
-  assert.equal(Object.keys(latest.platforms).length, 11);
-  assert.equal(latest.platforms[arm].url, `${base}/download/${tag}/PRAgent_aarch64.app.tar.gz`);
-  assert.equal(latest.platforms[intel].url, `${base}/download/${tag}/PRAgent_x64.app.tar.gz`);
+  assert.deepEqual(Object.keys(latest.platforms).sort(), [
+    win, `${win}-msi`, `${win}-nsis`, linux, `${linux}-appimage`, `${linux}-deb`, `${linux}-rpm`,
+  ].sort());
   assert.equal(latest.notes, "修复更新提示");
   const checksums = read(tag, "SHA256SUMS.txt");
   verifyUploadedDigests(view(tag).assets, checksums);
@@ -143,8 +143,7 @@ it("restores an interrupted channel upload without rebuilding Windows", t => {
   channel.state = "starter";
   channel.bytes = Buffer.alloc(0);
   const { include } = prepare();
-  assert.equal(include.length, 3);
-  assert.ok(include.every(item => item.key !== "windows-x86_64"));
+  assert.deepEqual(include.map(item => item.key), ["linux-x86_64"]);
   assert.equal(read("updater", name), read(tag, name));
 });
 
@@ -158,7 +157,7 @@ it("keeps drafts private until promotion and pins URLs to the final tag", t => {
   view(tag).isDraft = false;
   view(tag).url = `${base}/tag/${tag}`;
   api.publishAllChannels(tag);
-  assert.equal(view("updater").assets.length, 4);
+  assert.deepEqual(view("updater").assets.map(a => a.name), ["windows-x86_64.json", "linux-x86_64.json"]);
   assert.ok(read("updater", "windows-x86_64.json").includes(`/download/${tag}/`));
 });
 

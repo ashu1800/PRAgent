@@ -36,7 +36,7 @@ pnpm release 0.4.0 -- --message "新增 Agent Team 共享任务看板"
 # Return after push and dispatch. Actions continues publishing in the background.
 pnpm release -- --no-wait --message "完全权限模式下内置工具不再受工作区边界限制"
 
-# Wait for all four targets and confirm the GitHub Latest release.
+# 等待所有启用的目标完成，并确认 GitHub Latest。
 pnpm release -- --wait-all --message "..."
 
 # Build a private draft without publishing any updates.
@@ -65,7 +65,8 @@ pnpm release -- --dry-run
 
 - The `--message` text (Chinese, see above) is the single source for the release summary: it lands in the commit title, the tag annotation, and the GitHub Release. Do not rewrite it into English at any of those steps.
 - **发布新版本时禁止在 GitHub Actions 上运行 E2E 测试（包括 Browser E2E 与 Windows Browser E2E Smoke）。** 发布工作流不调用可复用 CI，也不设置 GitHub 端的测试/校验门禁；发布工作流只做签名校验、构建、校验和清单生成与发布提升。前端与 Rust 检查在本地发布脚本中执行，本地仍可按需手动运行 E2E。
-- Every `v*` release builds Windows x64, Linux x64 and both macOS architectures in parallel. `--macos` remains accepted for compatibility. The workflow creates a public prerelease for the version and a persistent `updater` prerelease for platform manifests. Keep release assets mutable. Each job checks Tauri signatures and GitHub SHA-256 digests before advertising its own platform.
-- Only after all four targets succeed does the workflow merge `latest.json`, generate `SHA256SUMS.txt` and promote the version to Latest. Clients predating this change need that first complete release. Later versions check `updater/{{target}}-{{arch}}.json` first and use the complete release as a fallback.
+- `v*` 版本只并行发布 Windows x64 和 Linux x64。为节省 GitHub Actions 额度，暂停 macOS 桌面版与 CLI 发布；旧参数 `--macos` 不会重新启用。恢复时在 `scripts/release.mjs` 的 `REQUIRED_RELEASE_PLATFORMS` 中重新启用两项 `darwin-*`，同步更新发布测试和下载说明。
+- The workflow creates a public prerelease for the version and a persistent `updater` prerelease for platform manifests. Keep release assets mutable. Each job checks Tauri signatures and GitHub SHA-256 digests before advertising its own platform.
+- Only after all enabled targets succeed does the workflow merge `latest.json`, generate `SHA256SUMS.txt` and promote the version to Latest. Clients predating this change need that first complete release. Later versions check `updater/{{target}}-{{arch}}.json` first and use the complete release as a fallback.
 - If a platform fails, rerun the failed jobs or dispatch `release.yml` for the same tag. Verified platform manifests are reused and older versions cannot replace newer channels. A failed run may already have live updates on other platforms. Publish a higher version for code fixes.
 - `--no-publish` keeps the version private and leaves all channels untouched. Use `--promote vX.Y.Z` after draft completion to publish it and refresh the channels. Do not pre-create releases manually.

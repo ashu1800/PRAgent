@@ -42,7 +42,6 @@ import {
 
 const cliFiles = [
   "pragent-cli-windows-x86_64.exe", "pragent-cli-linux-x86_64",
-  "pragent-cli-darwin-aarch64", "pragent-cli-darwin-x86_64",
 ].flatMap(name => [name, `${name}.sig`]);
 
 function checksumManifestFor(names) {
@@ -395,7 +394,7 @@ describe("release workflow coordination", () => {
     assert.ok(matrix.includes('platform-release.mjs ship "$PLATFORM_KEY"'));
     assert.ok(matrix.includes('Build & Publish (${{ matrix.key }})'));
     assert.ok(workflow.includes("--prerelease=false --draft=false"));
-    assert.deepEqual(requiredReleasePlatforms(), ["windows-x86_64", "linux-x86_64", "darwin-aarch64", "darwin-x86_64"]);
+    assert.deepEqual(requiredReleasePlatforms(), ["windows-x86_64", "linux-x86_64"]);
   });
 
   it("builds directly from the tagged source without a GitHub CI release gate", () => {
@@ -568,11 +567,11 @@ describe("release state classification", () => {
     assert.equal(classifyReleaseState({ tag, releaseExists: false }), "missing");
   });
 
-  it("requires all four platforms to report a complete release", () => {
+  it("仅 Windows 和 Linux 即可发布，也兼容旧版 macOS 产物", () => {
     assert.equal(classifyReleaseState({
       tag, releaseExists: true, assetNames: baseAssets, updaterManifest: baseManifest(),
       checksumManifest: checksumManifestFor(baseAssets),
-    }), "incomplete");
+    }), "complete");
     assert.equal(classifyReleaseState({
       tag, releaseExists: true, assetNames: assets, updaterManifest: manifest(),
       checksumManifest: checksumManifestFor(assets),
@@ -827,25 +826,20 @@ describe("release asset verification", () => {
     return base;
   };
 
-  it("requires all four desktop targets and a complete checksum manifest", () => {
+  it("仅校验启用的桌面目标，所有已上传文件仍需校验和", () => {
     const result = validateReleaseAssetSet({
       tag, assetNames, updaterManifest: manifest(), checksumManifest: checksumManifestFor(assetNames),
     });
     assert.equal(result.version, "0.4.56");
     assert.deepEqual(result.platforms, [...REQUIRED_RELEASE_PLATFORMS]);
-    assert.equal(result.assets.length, 4);
+    assert.deepEqual(result.assets, ["PRAgent_0.4.56_x64-setup.exe", "PRAgent_0.4.56_amd64.AppImage"]);
     assert.equal(result.checksums.length, assetNames.length - 1);
     assert.ok(result.checksums.includes("latest.json"));
-    assert.throws(
-      () =>
-        validateReleaseAssetSet({
-          tag,
-          assetNames: baseAssetNames,
-          updaterManifest: baseManifest(),
-          checksumManifest: checksumManifestFor(baseAssetNames),
-        }),
-      /missing platform entries: darwin-aarch64, darwin-x86_64/
-    );
+    const current = validateReleaseAssetSet({
+      tag, assetNames: baseAssetNames, updaterManifest: baseManifest(),
+      checksumManifest: checksumManifestFor(baseAssetNames),
+    });
+    assert.deepEqual(current.assets, result.assets);
   });
 
   it("requires CLI assets separately from the desktop updater", () => {
@@ -897,7 +891,7 @@ describe("release asset verification", () => {
       updaterManifest: realManifest,
       checksumManifest: checksumManifestFor(realNames),
     });
-    assert.equal(result.assets.length, 4);
+    assert.equal(result.assets.length, 2);
   });
 
   it("ignores additional installers and signature assets", () => {
@@ -915,7 +909,7 @@ describe("release asset verification", () => {
       updaterManifest: manifest(),
       checksumManifest: checksumManifestFor(withExtras),
     });
-    assert.equal(result.assets.length, 4);
+    assert.equal(result.assets.length, 2);
   });
 
   it("rejects an empty release", () => {
@@ -1031,7 +1025,7 @@ describe("release asset verification", () => {
 
   it("rejects platform entries that point at the same asset", () => {
     const duplicated = manifest();
-    duplicated.platforms["darwin-x86_64"].url = `${baseUrl}/PRAgent_0.4.56_aarch64.app.tar.gz`;
+    duplicated.platforms["linux-x86_64"].url = duplicated.platforms["windows-x86_64"].url;
     assert.throws(
       () =>
         validateReleaseAssetSet({
@@ -1040,7 +1034,7 @@ describe("release asset verification", () => {
           updaterManifest: duplicated,
           checksumManifest: checksumManifestFor(assetNames),
         }),
-      /reuses asset "PRAgent_0\.4\.56_aarch64\.app\.tar\.gz" already used by darwin-aarch64/
+      /reuses asset "PRAgent_0\.4\.56_x64-setup\.exe" already used by windows-x86_64/
     );
   });
 
