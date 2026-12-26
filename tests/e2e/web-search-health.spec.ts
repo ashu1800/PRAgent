@@ -5,7 +5,21 @@ test("web search settings show source health and allow pinning and disabling sou
   await page.getByRole("button", { name: /设置|Settings/i }).first().click();
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("button", { name: "智能体", exact: true }).click();
-  await dialog.getByRole("button", { name: /展开联网搜索设置|Expand web search settings/i }).click();
+  const connection = dialog.getByRole("button", { name: /连接设置|Connection settings/i });
+  const keyDraft = dialog.getByPlaceholder(/输入 API Key|Enter API key/i);
+  await expect(connection).toHaveAttribute("aria-expanded", "false");
+  await expect(keyDraft).toBeHidden();
+
+  const search = dialog.getByPlaceholder(/搜索设置|Search settings/i);
+  await search.fill("密钥");
+  await expect(connection).toHaveAttribute("aria-expanded", "true");
+  await expect(keyDraft).toBeVisible();
+  await search.fill("");
+  await expect(connection).toHaveAttribute("aria-expanded", "false");
+  await expect(keyDraft).toBeHidden();
+
+  await connection.click();
+  await expect(keyDraft).toBeVisible();
   await expect(dialog.getByText("搜索来源健康度")).toBeVisible();
 
   const row = dialog.locator('[data-health-engine="mwmbl"]');

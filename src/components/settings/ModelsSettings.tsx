@@ -42,7 +42,7 @@ function readCollapsedProviderGroups(): Record<ProviderGroupKey, boolean> {
 
 const PROVIDER_ICON_BUTTON = "inline-flex h-7 w-7 items-center justify-center rounded-lg transition-colors focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer";
 
-export function ModelsSettings() {
+export function ModelsSettings({ searchTarget }: { searchTarget?: string } = {}) {
   const bundle = useConfigStore((s) => s.bundle);
   const saveAuthKey = useConfigStore((s) => s.saveAuthKey);
   const saveModels = useConfigStore((s) => s.saveModels);
@@ -76,6 +76,11 @@ export function ModelsSettings() {
 
   const enabledProviders = providers.filter((provider) => !provider.config.disabled);
   const disabledProviders = providers.filter((provider) => Boolean(provider.config.disabled));
+  const credentialsSearch = searchTarget === "model.credentials";
+  const providerGroups = [
+    { id: "enabled" as const, providers: enabledProviders, title: t("models.enabledProviders") },
+    { id: "disabled" as const, providers: disabledProviders, title: t("models.disabledProviders") },
+  ].filter((group) => group.id !== "disabled" || group.providers.length > 0);
 
   const changeProviderLayout = (next: ProviderLayout) => {
     setProviderLayout(next);
@@ -198,7 +203,7 @@ export function ModelsSettings() {
   return (
     <div className="w-full space-y-6">
       <SettingsPageHeader
-        title={t("models.pageTitle")}
+        title={t("settings.nav.models")}
         actions={(
           <div className="flex items-center gap-2">
             <div role="group" aria-label={t("models.layoutLabel")} className="inline-flex items-center rounded-lg border border-bd-subtle bg-surface/60 p-0.5">
@@ -249,12 +254,10 @@ export function ModelsSettings() {
         </div>
       )}
 
-      <div ref={listRef} data-provider-layout={providerLayout} className="@container space-y-5">
-        {([
-          ["enabled", enabledProviders, t("models.enabledProviders")],
-          ["disabled", disabledProviders, t("models.disabledProviders")],
-        ] as const).map(([group, groupProviders, title]) => {
-          const collapsed = collapsedGroups[group];
+      <div ref={listRef} data-setting="model.credentials" data-provider-layout={providerLayout} className="@container space-y-5">
+        {providerGroups.map(({ id: group, providers: groupProviders, title }) => {
+          const forcedOpen = credentialsSearch && group === "enabled";
+          const collapsed = collapsedGroups[group] && !forcedOpen;
           const groupId = `provider-group-${group}`;
           return (
             <section key={group} data-provider-group={group}>
@@ -262,7 +265,8 @@ export function ModelsSettings() {
                 type="button"
                 aria-expanded={!collapsed}
                 aria-controls={groupId}
-                onClick={() => toggleProviderGroup(group)}
+                aria-disabled={forcedOpen || undefined}
+                onClick={() => { if (!forcedOpen) toggleProviderGroup(group); }}
                 className="mb-2 flex w-full items-center gap-2 rounded-lg px-1 py-1 text-left text-[12px] font-semibold text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary"
               >
                 {collapsed ? <ChevronRight className="size-3.5" aria-hidden="true" /> : <ChevronDown className="size-3.5" aria-hidden="true" />}
@@ -301,7 +305,7 @@ export function ModelsSettings() {
         })}
       </div>
 
-      <FingerprintReferenceSettings />
+      <FingerprintReferenceSettings searchTarget={searchTarget} />
 
       {dialog?.kind === "add" && (
         <AddProviderDialog
@@ -329,7 +333,7 @@ export function ModelsSettings() {
   );
 }
 
-function FingerprintReferenceSettings() {
+function FingerprintReferenceSettings({ searchTarget }: { searchTarget?: string }) {
   const { t, locale } = useI18n();
   const reference = useConfigStore((s) => s.fingerprintReference);
   const checking = useConfigStore((s) => s.checkingReference);
@@ -341,7 +345,13 @@ function FingerprintReferenceSettings() {
     : t(recent ? "settings.updates.upToDate" : "fingerprint.installed");
 
   return (
-    <SettingsGroup title={t("fingerprint.library")}>
+    <SettingsGroup
+      title={t("fingerprint.library")}
+      setting="model.fingerprint"
+      collapsible
+      defaultOpen={false}
+      forceOpen={searchTarget === "model.fingerprint"}
+    >
       <div className="pragent-setting-row">
         <div className="space-y-1 text-xs text-tx-secondary">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">

@@ -379,3 +379,50 @@ test("key storage failure can be retried without recreating provider settings", 
   expect(calls.filter((call) => call === "config_save_models")).toHaveLength(configSaves);
   expect(calls.filter((call) => call === "config_save_auth_key")).toHaveLength(3);
 });
+
+test("空停用供应商分组默认隐藏，停用供应商后才显示", async ({ page }) => {
+  await page.goto("/?scenario=session&theme=light");
+  await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
+  const settings = page.getByRole("dialog", { name: "设置", exact: true });
+  await settings.getByRole("button", { name: "模型管理", exact: true }).click();
+
+  await expect(settings.locator('[data-provider-group="disabled"]')).toHaveCount(0);
+  await expect(settings.getByRole("button", { name: /已禁用供应商/ })).toHaveCount(0);
+  await settings.getByRole("switch", { name: "启用 Mock", exact: true }).click();
+  const disabledGroup = settings.locator('[data-provider-group="disabled"]');
+  await expect(disabledGroup).toHaveCount(1);
+  await expect(disabledGroup.getByRole("button", { name: /已禁用供应商.*1/ })).toBeVisible();
+});
+
+test("模型管理标题与导航一致，搜索定位供应商配置和参考库但不自动打开弹窗", async ({ page }) => {
+  await page.goto("/?scenario=session&theme=light");
+  await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
+  const settings = page.getByRole("dialog", { name: "设置", exact: true });
+  await settings.getByRole("button", { name: "模型管理", exact: true }).click();
+  const heading = settings.getByRole("heading", { level: 1 });
+  await expect(heading).toHaveCount(1);
+  await expect(heading).toHaveText("模型管理");
+
+  const search = settings.getByPlaceholder(/搜索设置/);
+  const match = settings.locator("[data-search-match]");
+  await search.fill("API Key");
+  await search.press("Enter");
+  await expect(match).toHaveAttribute("data-setting", "model.credentials");
+  await expect(match).toBeInViewport();
+  await expect(match.getByRole("button", { name: "编辑", exact: true }).first()).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "添加自定义提供商", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("dialog", { name: /^编辑提供商/ })).toHaveCount(0);
+
+  const library = settings.locator('[data-setting="model.fingerprint"]');
+  await expect(library).toHaveAttribute("aria-expanded", "false");
+  await expect(settings.getByRole("button", { name: "检查参考库更新", exact: true })).toHaveCount(0);
+  await search.fill("参考库");
+  await search.press("Enter");
+  await expect(match).toHaveAttribute("data-setting", "model.fingerprint");
+  await expect(match).toHaveAttribute("aria-expanded", "true");
+  await expect(match).toBeInViewport();
+  await expect(settings.getByRole("button", { name: "检查参考库更新", exact: true })).toBeVisible();
+  await search.clear();
+  await expect(settings.locator("[data-search-match]")).toHaveCount(0);
+  await expect(library).toHaveAttribute("aria-expanded", "false");
+});

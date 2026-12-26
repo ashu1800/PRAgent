@@ -9,7 +9,25 @@ test("智能上下文设置分别保存，在关闭后仍可确认或取消清�
   const enabled = settings.getByRole("switch", { name: "智能上下文管理" });
   await expect(enabled).toBeChecked();
   const panel = settings.locator("section").filter({ has: page.getByRole("switch", { name: "智能上下文管理" }) }).last();
-  await panel.getByRole("button", { name: "展开详情" }).click();
+  await expect(panel.getByText("减少长内容占用的上下文，需要时自动回查原文。", { exact: true })).toBeVisible();
+  await expect(panel.getByText("自动平衡上下文占用与细节。", { exact: true })).toBeVisible();
+  const modeDetails = panel.locator('details[data-setting="settings.smartContextModeDetails"]');
+  await expect(modeDetails).not.toHaveAttribute("open", "");
+  await expect(panel.getByText(/16 KiB/)).toBeHidden();
+  await modeDetails.locator("summary").click();
+  await expect(modeDetails).toHaveAttribute("open", "");
+  await expect(modeDetails).toContainText("超过 16 KiB 时先发送约 4 KiB 预览");
+  await modeDetails.locator("summary").click();
+  await expect(panel.getByText(/16 KiB/)).toBeHidden();
+  const search = settings.getByPlaceholder(/搜索设置/);
+  const cacheToggle = panel.getByRole("button", { name: "缓存管理" });
+  await search.fill("缓存");
+  await expect(cacheToggle).toHaveAttribute("aria-expanded", "true");
+  await expect(panel.getByRole("button", { name: "清理缓存", exact: true })).toBeVisible();
+  await search.fill("");
+  await expect(cacheToggle).toHaveAttribute("aria-expanded", "false");
+  await expect(panel.getByRole("combobox", { name: "模式", exact: true })).toBeVisible();
+  await panel.getByRole("button", { name: "缓存管理" }).click();
   const mode = panel.getByRole("combobox", { name: "模式", exact: true });
   await expect(mode).toHaveAttribute("data-value", "auto");
   await expect(panel.getByRole("switch", { name: /文件读取/ })).toHaveCount(0);
@@ -17,8 +35,10 @@ test("智能上下文设置分别保存，在关闭后仍可确认或取消清�
   await expect(panel.getByRole("spinbutton", { name: "保留天数" })).toHaveCount(0);
   await pickOption(page, mode, "economy");
   await expect(mode).toHaveAttribute("data-value", "economy");
+  await expect(panel.getByText("更节省上下文，适合长日志和大量输出。", { exact: true })).toBeVisible();
   await enabled.uncheck();
   await expect(mode).toHaveAttribute("data-value", "off");
+  await expect(panel.getByText("停止索引和回查，保留已有缓存。", { exact: true })).toBeVisible();
 
   const clears = () => page.evaluate(() => window.__PRAGENT_MOCK__!.calls.filter((cmd) => cmd === "smart_context_clear").length);
   const clear = panel.getByRole("button", { name: "清理缓存", exact: true });

@@ -336,6 +336,16 @@ export const api = {
     return invoke("session_import_apply", { source, ids, target, cwd });
   },
 
+  /** 导出 PRAgent 专属 .pragent 单会话文件；true 成功，false 用户取消。 */
+  sessionExportPragent(sessionId: string): Promise<boolean> {
+    return invoke("session_export_pragent", { sessionId });
+  },
+
+  /** 导入 .pragent 单会话文件为新副本；返回新会话 id，null 为用户取消。 */
+  sessionImportPragent(): Promise<string | null> {
+    return invoke("session_import_pragent");
+  },
+
   sessionCreate(
     cwd: string,
     provider?: string,

@@ -22,9 +22,11 @@ import {
   Pencil,
   Code2,
   Archive,
+  BarChart3,
   Trash2,
   AlertCircle,
   Import as ImportIcon,
+  FileUp,
   Terminal,
 } from "lucide-react";
 import { SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, useAppStore } from "@/stores/useAppStore";
@@ -313,6 +315,7 @@ interface SessionRowProps {
   onCloseMenu: () => void;
   onTogglePin: (sessionId: string, nextPinned: boolean) => void;
   onRename: (sessionId: string, sessionPath: string, name: string) => void;
+  onExport: (sessionId: string) => void;
   onArchive: (sessionId: string, trigger: HTMLButtonElement) => void;
 }
 
@@ -335,6 +338,7 @@ const SessionRow: React.FC<SessionRowProps> = memo(
     onCloseMenu,
     onTogglePin,
     onRename,
+    onExport,
     onArchive,
   }) => {
     const { t } = useI18n();
@@ -453,6 +457,18 @@ const SessionRow: React.FC<SessionRowProps> = memo(
               <Pencil className="w-3.5 h-3.5" />
               <span>{t("sidebar.renameSession")}</span>
             </button>
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="sidebar-export-pragent"
+              onClick={() => {
+                menu.trigger.focus({ preventScroll: true });
+                onExport(sessionId);
+              }}
+            >
+              <FileUp className="w-3.5 h-3.5" />
+              <span>{t("sidebar.exportSessionFile")}</span>
+            </button>
           </div>,
           document.body
         )}
@@ -524,6 +540,20 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const theme = useAppStore((s) => s.theme);
   const setTheme = useAppStore((s) => s.setTheme);
   const openSettings = useAppStore((s) => s.openSettings);
+  const toolsRef = useRef<HTMLDivElement>(null);
+  const [toolsOpen, setToolsOpen] = useState(false);
+  useEffect(() => {
+    if (!toolsOpen) return;
+    const dismiss = (event: Event) => {
+      if (event.target instanceof Node && !toolsRef.current?.contains(event.target)) setToolsOpen(false);
+    };
+    document.addEventListener("pointerdown", dismiss);
+    document.addEventListener("focusin", dismiss);
+    return () => {
+      document.removeEventListener("pointerdown", dismiss);
+      document.removeEventListener("focusin", dismiss);
+    };
+  }, [toolsOpen]);
   const setSessionImportOpen = useAppStore((s) => s.setSessionImportOpen);
   const lastProvider = useAppStore((s) => s.lastProvider);
   const recentCwds = useAppStore((s) => s.recentCwds);
@@ -564,6 +594,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const hiddenWorkspaces = useAppStore((s) => s.hiddenWorkspaces);
   const pinSession = useAppStore((s) => s.pinSession);
   const archiveSession = useAppStore((s) => s.archiveSession);
+  const unarchiveSession = useAppStore((s) => s.unarchiveSession);
   const renameWorkspace = useAppStore((s) => s.renameWorkspace);
   const setWorkspaceOrder = useAppStore((s) => s.setWorkspaceOrder);
   const removeWorkspace = useAppStore((s) => s.removeWorkspace);
@@ -1208,6 +1239,28 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       destructive: true,
     });
     if (!ok) return;
+    // 侧栏只加载最近 200 条；工作树会话按所属项目归档，不能只查目录。
+    let allSessions: SessionSummary[];
+    try {
+      allSessions = await api.sessionList(undefined, Number.MAX_SAFE_INTEGER);
+    } catch (err) {
+      appToast.error(err instanceof Error ? err.message : String(err));
+      return;
+    }
+    const state = useSessionStore.getState();
+    const ids = new Set(allSessions
+      .filter((s) => normWs(s.projectCwd ?? s.cwd) === group.wsKey)
+      .map((s) => s.sessionId));
+    const activeCwd = useWorkspaceStore.getState().projectCwd;
+    const removingCurrent = activeCwd && normWs(activeCwd) === group.wsKey;
+    const currentProject = state.current?.worktree?.projectCwd ?? state.current?.cwd;
+    if (state.current && currentProject && normWs(currentProject) === group.wsKey) {
+      ids.add(state.current.sessionId);
+    }
+    if ([...ids].some((id) => state.runStates[id]?.isRunning || state.activeRunSessionIds[id])) {
+      await appAlert({ title: t("sidebar.deleteWorkspace"), message: t("sidebar.archiveRunning") });
+      return;
+    }
     try {
       await Promise.all(terminalTabs.map((tab) => closeTab(tab.id)));
     } catch (err) {
@@ -1219,8 +1272,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       appToast.info(t("term.changed"));
       return;
     }
-    removeWorkspace(group.wsKey);
-    if (cwd && normWs(cwd) === group.wsKey) {
+    removeWorkspace(group.wsKey, ids);
+    if (removingCurrent) {
       useSessionStore.setState({
         current: null,
         composerDraft: "",
@@ -1261,25 +1314,45 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     [t, currentSessionId, renameSession, loadSessionList]
   );
 
-  const handleArchiveSession = useCallback(
-    async (sessionId: string, trigger: HTMLButtonElement) => {
+  const handleExportSession = useCallback(
+    async (sessionId: string) => {
       setRowMenu(null);
-      if (useSessionStore.getState().runStates[sessionId]?.isRunning) {
+      try {
+        const exported = await api.sessionExportPragent(sessionId);
+        // 只有后端确认已真实写入时才提示成功；用户取消时不提示并直接返回。
+        if (!exported) return;
+        appToast.success(t("sidebar.exportSessionFileDone"));
+      } catch (err) {
+        appToast.error(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [t]
+  );
+
+  const handleArchiveSession = useCallback(
+    (sessionId: string, trigger: HTMLButtonElement) => {
+      setRowMenu(null);
+      const sessionBeforeArchive = useSessionStore.getState();
+      if (sessionBeforeArchive.runStates[sessionId]?.isRunning) {
         void appAlert({
           title: t("sidebar.archiveSession"),
           message: t("sidebar.archiveRunning"),
         });
         return;
       }
-      const confirmed = await appConfirm({
-        title: t("sidebar.archiveSession"),
-        confirmLabel: t("sidebar.archiveConfirmAction"),
-        anchorRect: trigger.getBoundingClientRect(),
-      });
-      if (!confirmed) return;
-      // 确认框已交还焦点，而归档行即将退出。优先留在相邻的会话上。
+
       const sidebar = trigger.closest("aside");
       const row = trigger.closest("[data-session-row]");
+      const wasPinned = useAppStore.getState().pinnedSessionIds.includes(sessionId);
+      const wasCurrent = sessionBeforeArchive.current?.sessionId === sessionId;
+      const currentSnapshot = wasCurrent
+        ? {
+            current: sessionBeforeArchive.current,
+            composerDraft: sessionBeforeArchive.composerDraft,
+            composerImages: sessionBeforeArchive.composerImages,
+            sessionModifiedFiles: sessionBeforeArchive.sessionModifiedFiles,
+          }
+        : null;
       if (sidebar && row && (row.contains(document.activeElement) || document.activeElement === document.body)) {
         const rows = Array.from(sidebar.querySelectorAll("[data-session-row]")).filter((el) => !el.closest("[inert]"));
         const index = rows.indexOf(row);
@@ -1287,8 +1360,9 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         const next = adjacent?.querySelector("button") ?? sidebar.querySelector<HTMLButtonElement>('[data-testid="sidebar-top-actions"] button');
         next?.focus({ preventScroll: true });
       }
+
       archiveSession(sessionId);
-      if (currentSessionId === sessionId) {
+      if (wasCurrent) {
         useSessionStore.setState({
           current: null,
           composerDraft: "",
@@ -1297,8 +1371,27 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           ...projectRunState(null),
         });
       }
+      appToast.success(t("sidebar.archiveDone"), {
+        durationMs: 2000,
+        placement: "bottom-center",
+        pauseOnInteraction: false,
+        action: {
+          label: t("common.undo"),
+          onClick: () => {
+            unarchiveSession(sessionId);
+            if (wasPinned) pinSession(sessionId, true);
+            const session = useSessionStore.getState();
+            if (currentSnapshot && !session.current && !session.composerDraft && !session.composerImages.length && !session.sessionModifiedFiles.length) {
+              useSessionStore.setState({
+                ...currentSnapshot,
+                ...projectRunState(sessionId, session.runStates[sessionId]),
+              });
+            }
+          },
+        },
+      });
     },
-    [t, currentSessionId, archiveSession]
+    [t, archiveSession, unarchiveSession, pinSession]
   );
 
   const handleOpenInIde = useCallback(async (dir: string, ideId: string) => {
@@ -1609,6 +1702,9 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                   </Select>
                 </div>
               </div>
+              <button type="button" className="flex items-center gap-1.5 self-start rounded-md px-1 py-1 text-[12px] text-tx-secondary hover:bg-hover hover:text-tx-primary cursor-pointer" onClick={() => openSettings("archived")}>
+                <Archive size={14} aria-hidden="true" />{t("sidebar.manageArchived")}
+              </button>
               <div className="flex items-center justify-between gap-2 pt-0.5">
                 <label className="flex items-center gap-1.5 text-[12px] text-tx-secondary cursor-pointer select-none">
                   <input
@@ -1746,6 +1842,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                   onCloseMenu={closeRowMenu}
                   onTogglePin={handleTogglePin}
                   onRename={handleRenameFromMenu}
+                  onExport={handleExportSession}
                   onArchive={handleArchiveSession}
                 />
               );
@@ -2060,11 +2157,37 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           >
             <BrandLogo variant="badge" size={23} className="rounded-[6px]" />
             <span className="truncate">{activeProviderLabel}</span>
-            <ChevronDown className="w-3.5 h-3.5 shrink-0 text-tx-tertiary" strokeWidth={1.5} />
+
           </button>
         </Tooltip>
 
         <div className="flex items-center gap-0.5 shrink-0">
+          <div ref={toolsRef} className="relative" onKeyDown={(event) => {
+            if (event.key === "Escape" && toolsOpen) {
+              event.stopPropagation();
+              setToolsOpen(false);
+              toolsRef.current?.querySelector("button")?.focus();
+            }
+          }}>
+            <button type="button" aria-label={t("sidebar.tools")} title={t("sidebar.tools")} aria-expanded={toolsOpen}
+              className="grid size-8 cursor-pointer place-items-center rounded-lg text-tx-secondary hover:bg-hover hover:text-tx-primary"
+              onClick={() => setToolsOpen(!toolsOpen)}>
+              <MoreHorizontal size={17} aria-hidden="true" />
+            </button>
+            {toolsOpen && <div className="absolute bottom-full right-0 z-30 mb-2 w-40 rounded-xl border border-bd-subtle bg-surface p-1 shadow-lg">
+              {(["usage", "archived"] as const).map((id) => (
+                <button key={id} type="button" className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-[13px] text-tx-primary hover:bg-hover"
+                  onClick={() => {
+                    toolsRef.current?.querySelector("button")?.focus();
+                    setToolsOpen(false);
+                    openSettings(id);
+                  }}>
+                  {id === "usage" ? <BarChart3 size={15} aria-hidden="true" /> : <Archive size={15} aria-hidden="true" />}
+                  {t(id === "usage" ? "settings.nav.usage" : "sidebar.manageArchived")}
+                </button>
+              ))}
+            </div>}
+          </div>
           {!collapsed && <ThemePicker />}
           <Tooltip content={`${t("settings.theme")}: ${themeLabel}`}>
             <button

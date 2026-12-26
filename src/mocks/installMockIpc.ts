@@ -85,6 +85,8 @@ interface MockProbe {
   externalGitDiff?: GitWorkspaceDiff;
   openedInIde?: { path: string; ideId: string };
   openedFile?: { action: "browser" | "default" | "reveal"; path: string };
+  exportedPragentSessionIds?: string[];
+  importPragentSessionId?: string;
 }
 
 declare global {
@@ -1688,9 +1690,10 @@ export function installMockIpc() {
     };
   };
   /** `?sessions=many` seeds a long workspace; shared by list + load so every row is openable. */
+  const bulkCount = new URLSearchParams(window.location.search).has("archiveOverflow") ? 205 : 9;
   const bulkSessionSummaries = () =>
     new URLSearchParams(window.location.search).get("sessions") === "many"
-      ? Array.from({ length: 9 }, (_, i) => ({
+      ? Array.from({ length: bulkCount }, (_, i) => ({
           sessionId: `mock-bulk-${i}`,
           sessionPath: `${MOCK_CWD}/.pragent/sessions/mock-bulk-${i}.jsonl`,
           cwd: MOCK_CWD,
@@ -1910,6 +1913,16 @@ export function installMockIpc() {
             if (p.contentIndex === 2) return PORTRAIT_PNG;
           }
           throw new Error("Image missing");
+        case "session_get_tool_text": {
+          const entries = rawHistoryEntries(loadedSession(String(p.sessionId)) ?? session);
+          for (const entry of entries) {
+            if (entry.kind !== "message" || entry.id !== p.entryId) continue;
+            if (entry.message.role !== "toolResult") continue;
+            const part = entry.message.content[Number(p.contentIndex)];
+            if (part?.type === "text") return part.text;
+          }
+          throw new Error("Tool text missing");
+        }
         case "preview_remote_image":
           if (p.url !== "https://example.org/example.png") throw new Error("Image missing");
           return { mimeType: "image/png", data: LANDSCAPE_PNG };
@@ -2724,7 +2737,7 @@ export function installMockIpc() {
 
         // Sessions
         case "session_list": {
-          // `?sessions=many` seeds a long workspace so the sidebar's 5-session preview fold
+          // `?sessions=many` seeds a long workspace so the sidebar's 3-session preview fold
           // and its "show the rest" affordance can be exercised.
           const manySessions = bulkSessionSummaries();
           const ids = Array.isArray(p.sessionIds) ? new Set(p.sessionIds) : null;
@@ -2967,6 +2980,38 @@ export function installMockIpc() {
               ? ["导入时仅保留了有效前缀"]
               : [],
           };
+        }
+        case "session_export_pragent": {
+          const sessionId = String(p.sessionId ?? "");
+          probe.exportedPragentSessionIds = [...(probe.exportedPragentSessionIds ?? []), sessionId];
+          const mode = new URLSearchParams(window.location.search).get("pragentExport");
+          if (mode === "fail") throw new Error("无法写入 PRAgent 会话文件");
+          // 浏览器 mock 默认按取消处理，不替普通用户伪造真实写盘成功；测试用 ?pragentExport=ok 明确启用。
+          return mode === "ok";
+        }
+        case "session_import_pragent": {
+          const mode = new URLSearchParams(window.location.search).get("pragentImport");
+          if (mode === "fail") throw new Error("PRAgent 会话文件损坏或版本不兼容");
+          if (mode !== "ok") return null;
+          const base = buildSession("session");
+          const sequence =
+            Array.from(addedSessions.values()).filter((item) =>
+              item.sessionId.startsWith("mock-import-")
+            ).length + 1;
+          const sessionId = `mock-import-${sequence}`;
+          const sessionPath = `${MOCK_CWD}/.pragent/sessions/${sessionId}.jsonl`;
+          const imported: SessionLoadedState = {
+            ...base,
+            sessionId,
+            sessionPath,
+            cwd: MOCK_CWD,
+            name: "导入的 PRAgent 会话",
+            // 导入为新副本：不继承执行授权，也不恢复文件快照。
+            permissionMode: "confirm",
+          };
+          addedSessions.set(sessionPath, imported);
+          probe.importPragentSessionId = sessionId;
+          return sessionId;
         }
         case "session_create": {
           const base = buildSession("empty");

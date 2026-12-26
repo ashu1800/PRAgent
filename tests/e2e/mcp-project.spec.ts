@@ -6,6 +6,7 @@ test("project MCP approval is independent and can be revoked", async ({ page }) 
   const openMcp = async () => {
     await page.getByRole("button", { name: "扩展能力", exact: true }).click();
     await page.getByRole("button", { name: "MCP", exact: true }).click();
+    await page.getByRole("button", { name: "当前项目", exact: true }).click();
   };
   const project = page.getByRole("region", { name: "项目 MCP 配置" });
   const approvalButton = project.getByRole("button", { name: "批准此版本" });

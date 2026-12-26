@@ -55,6 +55,7 @@ pub async fn config_save_settings(
 ) -> AppResult<()> {
     let paths = PiPaths::resolve();
     settings.remove("permissionMode");
+    settings.remove("usageBudget");
     if scope == "global" {
         return update_global_settings(&paths.global_settings_path(), |_| {
             serde_json::Value::Object(settings)
@@ -96,8 +97,6 @@ pub async fn config_save_settings(
     settings.code_debug = None;
     settings.team_coordination = None;
     settings.web_search = None;
-    // Usage budgets are a user-level safeguard; a project cannot raise or lower them.
-    settings.usage_budget = None;
     settings.default_max_goal_rounds = None;
     settings.project_doc_max_bytes = None;
     settings.project_doc_fallback_filenames = None;

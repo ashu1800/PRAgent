@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { RefreshCw } from "lucide-react";
+import { LoaderCircle } from "lucide-react";
 import { LiveElapsedDuration } from "@/components/ui/LiveElapsedDuration";
 import { formatContextTokens } from "@/lib/contextStats";
 import { useI18n } from "@/lib/i18n";
@@ -132,25 +132,27 @@ export const CompactionStatusCard: React.FC<CompactionStatusCardProps> = ({
     <div
       role="status"
       data-compaction-phase={phase}
-      className="pragent-run-notice my-3 w-full space-y-2 px-3.5 py-2.5 text-xs"
+      className="pragent-run-notice pragent-compaction-card my-3 w-full space-y-3 px-3.5 py-3 text-xs"
     >
       <div className="flex items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2">
-          <RefreshCw aria-hidden="true" className="size-3.5 shrink-0 animate-spin" />
-          <span className="truncate text-[12.5px] font-medium text-tx-primary">{title}</span>
+          <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-[color-mix(in_srgb,var(--notice-tone)_12%,transparent)] text-[color:var(--notice-tone)]">
+            <LoaderCircle aria-hidden="true" className="size-3.5 motion-safe:animate-spin" />
+          </span>
+          <span className="truncate text-[13px] font-semibold tracking-[-0.01em] text-tx-primary">{title}</span>
         </div>
         <LiveElapsedDuration
           startedAt={startedAt ?? undefined}
           active
-          className="shrink-0 font-mono text-[11px] leading-4 opacity-75 tabular-nums"
+          className="shrink-0 font-mono text-[11px] leading-4 text-tx-muted tabular-nums"
         />
       </div>
 
-      <p className="pl-[22px] text-[11.5px] leading-relaxed text-tx-secondary">
+      <p className="pl-[30px] text-[11.5px] leading-[18px] text-tx-secondary">
         {description}
       </p>
 
-      <div className="pl-[22px]">
+      <div className="pl-[30px]">
         <div
           className="pragent-compaction-track"
           role="progressbar"
@@ -167,7 +169,7 @@ export const CompactionStatusCard: React.FC<CompactionStatusCardProps> = ({
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 pl-[22px] text-[11px] leading-4 text-tx-muted tabular-nums">
+      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 pl-[30px] text-[10.5px] leading-4 text-tx-muted tabular-nums">
         {metaItems.map((item, idx) => (
           <React.Fragment key={item.key}>
             {idx > 0 && <span aria-hidden="true">·</span>}

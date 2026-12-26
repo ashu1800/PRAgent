@@ -20,7 +20,7 @@ const ToastCard: React.FC<{
   const { t } = useI18n();
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
-  const paused = visible && (hovered || focused);
+  const paused = item.pauseOnInteraction !== false && visible && (hovered || focused);
   const remaining = useRef(item.durationMs);
   const Icon = icons[item.tone];
 
@@ -57,7 +57,7 @@ const ToastCard: React.FC<{
       layout={enabled && visible ? "position" : false}
       initial={enabled ? { opacity: 0, y: -6 } : false}
       animate={{ opacity: 1, y: 0 }}
-      exit={enabled && visible ? { opacity: 0, y: -4, transition: { duration: durations.fast / 1000 } } : undefined}
+      exit={enabled && visible && item.pauseOnInteraction !== false ? { opacity: 0, y: -4, transition: { duration: durations.fast / 1000 } } : undefined}
       transition={enabled ? { layout: springs.natural, y: springs.snappy, opacity: { duration: durations.fast / 1000 } } : { duration: 0 }}
       inert={!visible || !present}
       data-exiting={(!present && visible) || undefined}
@@ -116,12 +116,21 @@ export const ToastHost: React.FC = () => {
   const items = useToastStore((s) => s.items);
   const dismiss = useToastStore((s) => s.dismiss);
   return (
-    <div aria-live="polite" className="pragent-toast-stack">
-      <AnimatePresence initial={false} mode="popLayout">
-        {items.map((item, index) => (
-          <ToastCard key={item.id} item={item} visible={index >= items.length - 3} onDismiss={dismiss} />
-        ))}
-      </AnimatePresence>
-    </div>
+    <>
+      <div aria-live="polite" className="pragent-toast-stack">
+        <AnimatePresence initial={false} mode="popLayout">
+          {items.filter((item) => item.placement !== "bottom-center").map((item, index, visibleItems) => (
+            <ToastCard key={item.id} item={item} visible={index >= visibleItems.length - 3} onDismiss={dismiss} />
+          ))}
+        </AnimatePresence>
+      </div>
+      <div aria-live="polite" className="pragent-toast-bottom-center">
+        <AnimatePresence initial={false} mode="popLayout">
+          {items.filter((item) => item.placement === "bottom-center").map((item) => (
+            <ToastCard key={item.id} item={item} visible onDismiss={dismiss} />
+          ))}
+        </AnimatePresence>
+      </div>
+    </>
   );
 };

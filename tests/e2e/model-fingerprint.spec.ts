@@ -272,6 +272,11 @@ test("参考库可手动同步并保留旧评级，自动更新保持内置开�
     await settings.getByRole("button", { name: "模型管理", exact: true }).click();
   };
   await openModels();
+  const reference = settings.locator('[data-setting="model.fingerprint"]');
+  await expect(reference).toHaveAttribute("aria-expanded", "false");
+  await expect(settings.getByRole("button", { name: "检查参考库更新", exact: true })).toHaveCount(0);
+  await reference.click();
+  await expect(reference).toHaveAttribute("aria-expanded", "true");
   const check = settings.getByRole("button", { name: "检查参考库更新", exact: true });
   await expect(settings.getByRole("switch", { name: "自动更新参考库" })).toHaveCount(0);
   await expect(settings.getByText("84 个模型", { exact: true })).toBeVisible();

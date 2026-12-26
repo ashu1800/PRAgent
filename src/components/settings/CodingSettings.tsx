@@ -7,15 +7,15 @@ import { safeCopyText } from "@/lib/clipboard";
 import { api } from "@/lib/tauri";
 import { isWindowsDesktop } from "@/lib/computerTool";
 import type { CodingToolStatus, EditMode, PiSettings } from "@/types/ipc";
+import { SettingsGroup } from "./SettingsGroup";
 
-const toolRows = [
-  ["diagnosticsAfterEdit", "verificationLoop"],
-  ["codeStructure", "codeStructureIndex"],
-  ["codeRefactor", "codeGraph"],
-  ["codeAdvisor", "codeDebug"],
-  ["codingMcpHints", "teamCoordination"],
+const commonTools = ["diagnosticsAfterEdit", "codeStructure"] as const;
+const advancedGroups = [
+  { title: "edit", tools: ["verificationLoop", "codeRefactor"] },
+  { title: "explore", tools: ["codeStructureIndex", "codeGraph"] },
+  { title: "optional", tools: ["codeAdvisor", "codeDebug", "codingMcpHints", "teamCoordination"] },
 ] as const;
-const tools = toolRows.flat();
+const tools = [...commonTools, ...advancedGroups.flatMap(group => group.tools)];
 
 type Tool = typeof tools[number];
 type Dependency = keyof CodingToolStatus;
@@ -166,9 +166,26 @@ const keywords = [
   "代码关系图 代码关系 声明关系 语义引用 本机脚本调试 脚本调试 调试 断点 栈 局部变量 团队协作建议 团队协作 团队 可并行 写入冲突 依赖 收据 收据核验 核验 ast-grep rust-analyzer tsserver gopls pyright-langserver debugpy gh GitHub CLI",
 ].join(" ").toLowerCase();
 
+export function codingSearchTarget(query: string, t: Translate) {
+  if (!query) return undefined;
+  if (matchesDependencySearch(query) || t("settings.codingDependency.title").toLowerCase() === query ||
+      dependencies.some(id => t(`settings.codingDependency.${id}`).toLowerCase() === query)) return "settings.codingDependency.title";
+  if (["编辑后自动诊断", "自动诊断", "diagnose after edit"].includes(query)) return "settings.diagnosticsAfterEdit";
+  if (["代码结构工具", "code structure tools"].includes(query)) return "settings.codeStructure";
+  if (["editmode", "exact", "snapshot", "行号", "快照", "精确替换"].includes(query) ||
+      t("settings.editMode").toLowerCase().includes(query)) return "settings.editMode";
+  const name = query.replaceAll("_", "");
+  const tool = tools.find(key => key.toLowerCase() === name || t(`settings.${key}`).toLowerCase().includes(query));
+  if (tool) return `settings.${tool}`;
+  if (codingPresets.some(({ id }) => t(`settings.codingPreset.${id}`).toLowerCase().includes(query))) return "settings.codingPreset.title";
+  if (t("settings.codingAdvanced").toLowerCase().includes(query)) return "settings.codingAdvanced";
+  return undefined;
+}
+
 export function matchesCodingSettings(query: string, t: Translate) {
   const q = query.trim().toLowerCase();
   return Boolean(q) && (
+    Boolean(codingSearchTarget(q, t)) ||
     keywords.includes(q) || t("settings.codingTools").toLowerCase().includes(q) ||
     t("settings.editMode").toLowerCase().includes(q) || t("settings.editModeDesc").toLowerCase().includes(q) ||
     tools.some((key) => [t(`settings.${key}`), t(`settings.${key}Desc`), t(`settings.${key}Summary`)]
@@ -192,24 +209,32 @@ const dependencyKeywords = [
 
 function matchesDependencySearch(query: string) {
   const q = query.trim().toLowerCase();
-  return Boolean(q) && dependencyKeywords.some((keyword) => keyword.includes(q) || q.includes(keyword));
+  return Boolean(q) && dependencyKeywords.some(keyword => keyword === q || (q.length >= 3 && keyword.includes(q)));
 }
 
 export const CodingSettings: React.FC<CodingSettingsProps> = ({ settings, saving, updateGlobal, search, cwd }) => {
   const { t } = useI18n();
   const panelId = useId();
   const depPanelId = useId();
-  const [open, setOpen] = useState(false);
-  const [dependenciesOpen, setDependenciesOpen] = useState(false);
+
+  const target = codingSearchTarget(search.trim().toLowerCase(), t);
+  const forceAdvanced = matchesCodingSettings(search, t) && target !== "settings.codingPreset.title" &&
+    !commonTools.some(key => target === `settings.${key}`) && search.trim() !== t("settings.codingTools");
+  const activePreset = codingPresets.find(({ patch }) => (settings.editMode ?? "auto") === patch.editMode &&
+    tools.every(key => Boolean(settings[key]) === patch[key]));
+  const [showDependencies, setDependenciesOpen] = useState(false);
+  const forceDependencies = target === "settings.codingDependency.title";
+  const dependenciesOpen = showDependencies || forceDependencies;
+  const activeImpacts = [settings.codeDebug && t("settings.impact.localExecution"), settings.codeAdvisor && t("settings.impact.extraModel")].filter(Boolean).join(" · ");
   const [detail, setDetail] = useState<Tool | "editMode" | null>(null);
   const [status, setStatus] = useState<CodingToolStatus | null>(null);
   const [statusError, setStatusError] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [copiedId, setCopiedId] = useState<Dependency | null>(null);
   const [copyFailedId, setCopyFailedId] = useState<Dependency | null>(null);
-  const count = tools.filter((key) => settings[key]).length;
 
   useEffect(() => {
+    if (!dependenciesOpen) return;
     let active = true;
     setStatus(null);
     setStatusError(false);
@@ -219,12 +244,7 @@ export const CodingSettings: React.FC<CodingSettingsProps> = ({ settings, saving
       if (active) setStatusError(true);
     });
     return () => { active = false; };
-  }, [cwd, refresh]);
-
-  useEffect(() => {
-    if (matchesCodingSettings(search, t)) setOpen(true);
-    if (matchesDependencySearch(search)) setDependenciesOpen(true);
-  }, [search, t]);
+  }, [cwd, refresh, dependenciesOpen]);
 
   const dependencyCount = status ? dependencies.filter((key) => status[key]).length : null;
   const dependencySummary = statusError
@@ -239,35 +259,59 @@ export const CodingSettings: React.FC<CodingSettingsProps> = ({ settings, saving
     setCopyFailedId(copied ? null : id);
   };
 
-  const toolLabel = (key: Tool | "editMode") => {
+  const toolGrid = (keys: readonly Tool[]) => (
+    <div className="grid grid-cols-1 gap-x-9 @min-[570px]:grid-cols-2">
+      {keys.map((key) => (
+        <React.Fragment key={key}>
+          <div data-setting={`settings.${key}`} className="flex min-w-0 items-center justify-between gap-3 border-t border-bd-subtle py-2.5">
+            {toolLabel(key, keys === commonTools)}
+            <ToggleSwitch
+              checked={Boolean(settings[key])}
+              disabled={saving || (key === "codeStructureIndex" && !settings.codeStructure)}
+              ariaLabel={t(`settings.${key}`)}
+              ariaDescribedBy={`${panelId}-${key}-summary`}
+              onChange={(checked) => void updateGlobal({ [key]: checked })}
+            />
+          </div>
+          {explanation(key)}
+        </React.Fragment>
+      ))}
+    </div>
+  );
+
+  const toolLabel = (key: Tool | "editMode", simple = false) => {
     const title = t(`settings.${key}`);
     const expanded = detail === key;
     const id = `${panelId}-${key}`;
     return (
       <div className="min-w-0 [overflow-wrap:anywhere]">
-        <button
-          type="button"
-          aria-label={t("settings.codingHelp", { name: title })}
-          aria-expanded={expanded}
-          aria-controls={id}
-          onClick={() => setDetail(expanded ? null : key)}
-          className="group flex min-h-6 cursor-pointer items-center gap-1.5 rounded text-left text-[13px] font-medium leading-5 text-tx-primary hover:text-accent-ink focus-visible:outline-2 focus-visible:outline-accent-ink aria-expanded:text-accent-ink"
-        >
-          {title}
-          <span className={`rounded px-1.5 py-0.5 text-[10px] font-normal leading-4 ${
-            recommendations[key] === "recommended"
-              ? "bg-accent/10 text-accent-ink"
-              : recommendations[key] === "conditional"
-                ? "bg-warning/10 text-warning"
-                : "bg-canvas text-tx-muted"
-          }`}>{t(`settings.recommendation.${recommendations[key]}`)}</span>
-          {impacts[key]?.map((impact) => (
-            <span key={impact} className={`rounded px-1.5 py-0.5 text-[10px] font-normal leading-4 ${impactClass[impact]}`}>
-              {t(`settings.impact.${impact}`)}
-            </span>
-          ))}
-          <Info aria-hidden="true" className={`size-3.5 shrink-0 group-hover:text-accent-ink ${expanded ? "text-accent-ink" : "text-tx-muted"}`} />
-        </button>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            aria-label={t("settings.codingHelp", { name: title })}
+            aria-expanded={expanded}
+            aria-controls={id}
+            onClick={() => setDetail(expanded ? null : key)}
+            className="group flex min-h-6 cursor-pointer items-center gap-1.5 rounded text-left text-[13px] font-medium leading-5 text-tx-primary hover:text-accent-ink focus-visible:outline-2 focus-visible:outline-accent-ink aria-expanded:text-accent-ink"
+          >
+            {title}
+            <Info aria-hidden="true" className={`size-3.5 shrink-0 group-hover:text-accent-ink ${expanded ? "text-accent-ink" : "text-tx-muted"}`} />
+          </button>
+          {!simple && <>
+            <span className={`rounded px-1.5 py-0.5 text-[10px] font-normal leading-4 ${
+              recommendations[key] === "recommended"
+                ? "bg-accent/10 text-accent-ink"
+                : recommendations[key] === "conditional"
+                  ? "bg-warning/10 text-warning"
+                  : "bg-canvas text-tx-muted"
+            }`}>{t(`settings.recommendation.${recommendations[key]}`)}</span>
+            {impacts[key]?.map((impact) => (
+              <span key={impact} className={`rounded px-1.5 py-0.5 text-[10px] font-normal leading-4 ${impactClass[impact]}`}>
+                {t(`settings.impact.${impact}`)}
+              </span>
+            ))}
+          </>}
+        </div>
         {key !== "editMode" && (
           <p id={`${id}-summary`} className="text-[12px] leading-[18px] text-tx-secondary">{t(`settings.${key}Summary`)}</p>
         )}
@@ -286,146 +330,123 @@ export const CodingSettings: React.FC<CodingSettingsProps> = ({ settings, saving
   );
 
   return (
-    <section className="@container rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)] px-4">
-      <button
-        type="button"
-        aria-expanded={open}
-        aria-controls={panelId}
-        onClick={() => setOpen(!open)}
-        className="group flex min-h-[56px] w-full cursor-pointer items-center gap-2.5 rounded-lg py-2 text-left text-tx-primary focus-visible:outline-2 focus-visible:outline-accent-ink"
-      >
+    <section className="@container border-t border-bd-subtle">
+      <h2 className="flex min-h-[56px] items-center gap-2.5 py-2">
         <CodeXml className="size-4 shrink-0 text-accent" aria-hidden="true" />
         <span className="min-w-0 flex-1 text-[14px] font-medium leading-5 text-tx-primary">{t("settings.codingTools")}</span>
-        <span className="flex shrink-0 flex-col items-end text-right text-[11px] leading-4 text-tx-secondary">
-          <span className="text-[12px] tabular-nums">{t("settings.codingEnabled", { count, total: tools.length })}</span>
-          <span aria-live="polite">{dependencySummary}</span>
+        <span aria-live="polite" className="text-[12px] text-tx-secondary">
+          {activePreset ? t(`settings.codingPreset.${activePreset.id}`) : t(tools.some(key => settings[key]) || (settings.editMode ?? "auto") !== "auto" ? "settings.codingPreset.custom" : "settings.codingPreset.basic")}
         </span>
-        <span className="flex size-8 shrink-0 items-center justify-center rounded-lg text-tx-secondary group-hover:bg-hover group-hover:text-tx-primary">
-          <ChevronDown aria-hidden="true" className={`size-4 motion-safe:transition-transform ${open ? "rotate-180" : ""}`} />
-        </span>
-      </button>
-      <div id={panelId} hidden={!open}>
-        <p className="border-t border-bd-subtle px-1 py-2.5 text-[12px] leading-[18px] text-tx-secondary">{t("settings.codingToolsScope")}</p>
-        <section aria-label={t("settings.codingPreset.title")} className="border-t border-bd-subtle py-3">
-          <h3 className="text-[13px] font-medium text-tx-primary">{t("settings.codingPreset.title")}</h3>
+      </h2>
+      <div id={panelId}>
+        <section data-setting="settings.codingPreset.title" aria-label={t("settings.codingPreset.title")} className="pb-3">
           <p className="mt-0.5 text-[12px] leading-[18px] text-tx-secondary">{t("settings.codingPreset.desc")}</p>
           <div className="mt-2 flex flex-wrap gap-1.5">
             {codingPresets.map((preset) => (
               <button
                 key={preset.id}
                 type="button"
+                aria-pressed={activePreset === preset}
                 disabled={saving}
                 onClick={() => void updateGlobal(preset.patch)}
-                className="inline-flex min-h-8 cursor-pointer items-center rounded-md border border-bd-subtle px-2.5 text-[12px] text-tx-secondary hover:border-accent/50 hover:bg-hover hover:text-tx-primary disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-accent-ink"
+                className="aria-pressed:border-accent aria-pressed:bg-accent/10 aria-pressed:text-accent-ink inline-flex min-h-8 cursor-pointer items-center rounded-md border border-bd-subtle px-2.5 text-[12px] text-tx-secondary hover:border-accent/50 hover:bg-hover hover:text-tx-primary disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-accent-ink"
               >
                 {t(`settings.codingPreset.${preset.id}`)}
               </button>
             ))}
           </div>
         </section>
-        <section aria-label={t("settings.codingDependency.title")} className="border-t border-bd-subtle py-2">
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              aria-expanded={dependenciesOpen}
-              aria-controls={depPanelId}
-              onClick={() => setDependenciesOpen((value) => !value)}
-              className="group flex min-h-10 min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 rounded-lg px-1 text-left focus-visible:outline-2 focus-visible:outline-accent-ink"
+        {toolGrid(commonTools)}
+        <SettingsGroup title={t("settings.codingAdvanced")} setting="settings.codingAdvanced" frameless
+          collapsible defaultOpen={false} forceOpen={forceAdvanced}
+          summary={activeImpacts}>
+          <div data-setting="settings.editMode" className="flex flex-wrap items-center justify-between gap-2 border-t border-bd-subtle py-3">
+            {toolLabel("editMode")}
+            <Select
+              ariaLabel={t("settings.editMode")}
+              disabled={saving}
+              value={settings.editMode ?? "auto"}
+              onChange={(value) => void updateGlobal({ editMode: value as EditMode })}
+              optionClassName="pragent-settings-option"
+              className="pragent-input w-[180px] max-w-full px-3 text-[13px] text-tx-primary disabled:opacity-60"
             >
-              <span className="text-[13px] font-medium text-tx-primary">{t("settings.codingDependency.title")}</span>
-              <span className="flex shrink-0 items-center gap-1.5 text-[11.5px] text-tx-secondary" aria-live="polite">
-                <span>{dependencySummary}</span>
-                <ChevronDown aria-hidden="true" className={`size-4 motion-safe:transition-transform ${dependenciesOpen ? "rotate-180" : ""}`} />
-              </span>
-            </button>
-            {dependenciesOpen && (
+              <option value="auto">{t("settings.editMode.auto")}</option>
+              <option value="exact">{t("settings.editMode.exact")}</option>
+              <option value="snapshot">{t("settings.editMode.snapshot")}</option>
+            </Select>
+          </div>
+          {explanation("editMode")}
+          {advancedGroups.map(group => (
+            <React.Fragment key={group.title}>
+              <h3 className="border-t border-bd-subtle pt-3 text-[12px] font-medium text-tx-secondary">{t(`settings.codingGroup.${group.title}`)}</h3>
+              {toolGrid(group.tools)}
+            </React.Fragment>
+          ))}
+          <section data-setting="settings.codingDependency.title" aria-label={t("settings.codingDependency.title")} className="border-t border-bd-subtle py-2">
+            <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => { setCopiedId(null); setCopyFailedId(null); setRefresh((value) => value + 1); }}
-                className="inline-flex min-h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 text-[12px] text-tx-secondary hover:bg-hover hover:text-tx-primary focus-visible:outline-2 focus-visible:outline-accent-ink"
+                aria-expanded={dependenciesOpen}
+                aria-controls={depPanelId}
+                aria-disabled={forceDependencies || undefined}
+                onClick={() => { if (!forceDependencies) setDependenciesOpen(value => !value); }}
+                className="group flex min-h-10 min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 rounded-lg px-1 text-left focus-visible:outline-2 focus-visible:outline-accent-ink"
               >
-                <RefreshCw aria-hidden="true" className="size-3.5" />
-                {t("settings.codingDependency.refresh")}
+                <span className="text-[13px] font-medium text-tx-primary">{t("settings.codingDependency.title")}</span>
+                <span className="flex shrink-0 items-center gap-1.5 text-[11.5px] text-tx-secondary" aria-live="polite">
+                  {dependenciesOpen && <span>{dependencySummary}</span>}
+                  <ChevronDown aria-hidden="true" className={`size-4 motion-safe:transition-transform ${dependenciesOpen ? "rotate-180" : ""}`} />
+                </span>
               </button>
-            )}
-          </div>
-          <div id={depPanelId} hidden={!dependenciesOpen} className="mt-2 pb-1">
-            <p className="mb-2 px-1 text-[12px] leading-[18px] text-tx-secondary">{t("settings.codingDependency.desc")}</p>
-            {statusError && <p role="alert" className="mb-2 text-[12px] text-danger">{t("settings.codingDependency.failed")}</p>}
-            {status && <ul className="grid grid-cols-1 gap-1.5 @min-[570px]:grid-cols-2">
-              {dependencies.map((id) => {
-                const ready = status[id];
-                return (
-                  <li key={id} className="flex min-w-0 items-center gap-2 rounded-lg bg-canvas/50 px-2.5 py-2">
-                    {ready
-                      ? <BadgeCheck aria-hidden="true" className="size-4 shrink-0 text-accent-ink" />
-                      : <CircleAlert aria-hidden="true" className="size-4 shrink-0 text-tx-muted" />}
-                    <div className="min-w-0 flex-1">
-                      <div className="text-[12px] font-medium text-tx-primary">{t(`settings.codingDependency.${id}`)}</div>
-                      <div className={`text-[11px] leading-4 ${ready ? "text-accent-ink" : "text-tx-secondary"}`}>
-                        {t(ready ? "settings.codingDependency.ready" : "settings.codingDependency.missing")}
-                      </div>
-                    </div>
-                    {!ready && <button
-                      type="button"
-                      aria-label={t("settings.codingDependency.copy", { name: t(`settings.codingDependency.${id}`) })}
-                      onClick={() => void copyInstall(id)}
-                      className="inline-flex min-h-8 shrink-0 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] text-tx-secondary hover:bg-hover hover:text-tx-primary focus-visible:outline-2 focus-visible:outline-accent-ink"
-                    >
-                      <Copy aria-hidden="true" className="size-3.5" />
-                      {copiedId === id
-                        ? t("settings.codingDependency.copied")
-                        : copyFailedId === id
-                          ? t("settings.codingDependency.copyFailed")
-                          : t("settings.codingDependency.copyShort")}
-                    </button>}
-                  </li>
-                );
-              })}
-            </ul>}
-            {status && <p className="mt-2 text-[11px] leading-4 text-tx-muted">{t("settings.codingDependency.envHint")}</p>}
-          </div>
-        </section>
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-bd-subtle py-3">
-          {toolLabel("editMode")}
-          <Select
-            ariaLabel={t("settings.editMode")}
-            disabled={saving}
-            value={settings.editMode ?? "auto"}
-            onChange={(value) => void updateGlobal({ editMode: value as EditMode })}
-            optionClassName="pragent-settings-option"
-            className="pragent-input w-[180px] max-w-full px-3 text-[13px] text-tx-primary disabled:opacity-60"
-          >
-            <option value="auto">{t("settings.editMode.auto")}</option>
-            <option value="exact">{t("settings.editMode.exact")}</option>
-            <option value="snapshot">{t("settings.editMode.snapshot")}</option>
-          </Select>
-        </div>
-        {explanation("editMode")}
-        {toolRows.map((row, rowIndex) => (
-          <React.Fragment key={row[0]}>
-            {rowIndex === 0 && <h3 className="border-t border-bd-subtle px-1 pt-3 text-[12px] font-medium text-tx-secondary">{t("settings.codingGroup.edit")}</h3>}
-            {rowIndex === 1 && <h3 className="border-t border-bd-subtle px-1 pt-3 text-[12px] font-medium text-tx-secondary">{t("settings.codingGroup.explore")}</h3>}
-            {rowIndex === 3 && <h3 className="border-t border-bd-subtle px-1 pt-3 text-[12px] font-medium text-tx-secondary">{t("settings.codingGroup.optional")}</h3>}
-            <div className="grid grid-cols-1 gap-x-9 last:pb-1 @min-[570px]:grid-cols-2">
-            {row.map((key) => (
-              <React.Fragment key={key}>
-                <div className="flex min-w-0 items-center justify-between gap-3 border-t border-bd-subtle py-2.5">
-                  {toolLabel(key)}
-                  <ToggleSwitch
-                    checked={Boolean(settings[key])}
-                    disabled={saving || (key === "codeStructureIndex" && !settings.codeStructure)}
-                    ariaLabel={t(`settings.${key}`)}
-                    ariaDescribedBy={`${panelId}-${key}-summary`}
-                    onChange={(checked) => void updateGlobal({ [key]: checked })}
-                  />
-                </div>
-                {explanation(key)}
-              </React.Fragment>
-            ))}
+              {dependenciesOpen && (
+                <button
+                  type="button"
+                  onClick={() => { setCopiedId(null); setCopyFailedId(null); setRefresh((value) => value + 1); }}
+                  className="inline-flex min-h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 text-[12px] text-tx-secondary hover:bg-hover hover:text-tx-primary focus-visible:outline-2 focus-visible:outline-accent-ink"
+                >
+                  <RefreshCw aria-hidden="true" className="size-3.5" />
+                  {t("settings.codingDependency.refresh")}
+                </button>
+              )}
             </div>
-          </React.Fragment>
-        ))}
+            <div id={depPanelId} hidden={!dependenciesOpen} className="mt-2 pb-1">
+              <p className="mb-2 px-1 text-[12px] leading-[18px] text-tx-secondary">{t("settings.codingDependency.desc")}</p>
+              {statusError && <p role="alert" className="mb-2 text-[12px] text-danger">{t("settings.codingDependency.failed")}</p>}
+              {status && <ul className="grid grid-cols-1 gap-1.5 @min-[570px]:grid-cols-2">
+                {dependencies.map((id) => {
+                  const ready = status[id];
+                  return (
+                    <li key={id} className="flex min-w-0 items-center gap-2 rounded-lg bg-canvas/50 px-2.5 py-2">
+                      {ready
+                        ? <BadgeCheck aria-hidden="true" className="size-4 shrink-0 text-accent-ink" />
+                        : <CircleAlert aria-hidden="true" className="size-4 shrink-0 text-tx-muted" />}
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[12px] font-medium text-tx-primary">{t(`settings.codingDependency.${id}`)}</div>
+                        <div className={`text-[11px] leading-4 ${ready ? "text-accent-ink" : "text-tx-secondary"}`}>
+                          {t(ready ? "settings.codingDependency.ready" : "settings.codingDependency.missing")}
+                        </div>
+                      </div>
+                      {!ready && <button
+                        type="button"
+                        aria-label={t("settings.codingDependency.copy", { name: t(`settings.codingDependency.${id}`) })}
+                        onClick={() => void copyInstall(id)}
+                        className="inline-flex min-h-8 shrink-0 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] text-tx-secondary hover:bg-hover hover:text-tx-primary focus-visible:outline-2 focus-visible:outline-accent-ink"
+                      >
+                        <Copy aria-hidden="true" className="size-3.5" />
+                        {copiedId === id
+                          ? t("settings.codingDependency.copied")
+                          : copyFailedId === id
+                            ? t("settings.codingDependency.copyFailed")
+                            : t("settings.codingDependency.copyShort")}
+                      </button>}
+                    </li>
+                  );
+                })}
+              </ul>}
+              {status && <p className="mt-2 text-[11px] leading-4 text-tx-muted">{t("settings.codingDependency.envHint")}</p>}
+            </div>
+          </section>
+        </SettingsGroup>
       </div>
     </section>
   );

@@ -1,4 +1,5 @@
 pub mod compaction;
+pub mod context_compact;
 pub mod export;
 pub mod file_rewind;
 mod input_queue;
@@ -8,6 +9,7 @@ pub mod goal;
 pub mod manager;
 pub mod path;
 pub(crate) mod pi_import;
+pub mod pragent;
 pub mod schema;
 pub mod search;
 pub mod task_artifacts;

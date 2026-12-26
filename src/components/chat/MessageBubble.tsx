@@ -56,7 +56,7 @@ import { useI18n } from "@/lib/i18n";
 import { appPrompt } from "@/components/ui/AppDialog";
 import { appToast } from "@/lib/toast";
 import { focusComposer } from "@/lib/composerDraft";
-import { getRevisionChain } from "@/lib/revisionHistory";
+import { getRevisionChain, recordRevision } from "@/lib/revisionHistory";
 import { ImagePreviewModal, type PreviewImageData } from "@/components/ui/ImagePreviewModal";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { UserFileReferenceButton } from "@/components/ui/UserFileReference";
@@ -404,6 +404,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
   const [inlineEditing, setInlineEditing] = useState(false);
   const [inlineDraft, setInlineDraft] = useState("");
   const [rewindReq, setRewindReq] = useState<RewindRequest | null>(null);
+  const [rewinding, setRewinding] = useState(false);
   const [revisionsOpen, setRevisionsOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
@@ -682,17 +683,26 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
                   type="button"
                   aria-label={t("chat.action.retract")}
                   className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
+                  disabled={rewinding}
                   onClick={() => {
-                    if (!currentSessionId) return;
-                    setRewindReq({
-                      mode: "retract",
-                      sessionId: currentSessionId,
-                      sessionPath: currentSessionPath,
-                      entryId: entry.id,
-                      title: copyText.slice(0, 60) || "Retracted prompt",
-                      draftText: copyText,
-                      draftImages: userImagesForDraft,
-                    });
+                    const state = useSessionStore.getState();
+                    if (!currentSessionId || state.current?.sessionId !== currentSessionId || state.isRunning || rewinding) return;
+                    setRewinding(true);
+                    void forkFrom(entry.id, { text: copyText, images: userImagesForDraft })
+                      .then((nextSession) => {
+                        if (!nextSession || nextSession.sessionPath === currentSessionPath) return;
+                        recordRevision({
+                          sessionId: nextSession.sessionId,
+                          sessionPath: nextSession.sessionPath,
+                          title: copyText.slice(0, 60) || "Retracted prompt",
+                          parentSessionPath: currentSessionPath,
+                          parentEntryId: entry.id,
+                          kind: "retract",
+                          createdAt: Date.now(),
+                        });
+                      })
+                      .catch((err) => appToast.error(err instanceof Error ? err.message : String(err)))
+                      .finally(() => setRewinding(false));
                   }}
                 >
                   <Undo2 className="size-3.5" />

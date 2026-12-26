@@ -152,33 +152,6 @@ export async function notifySessionAttention(
   }
 }
 
-/**
- * Emits a system notification for usage budget warnings/exceeded states.
- * Unlike session notifications, this is not tied to a single session.
- */
-export async function notifyUsageBudgetAlert(
-  level: "warning" | "exceeded",
-  body: string
-): Promise<void> {
-  if (!hasTauriRuntime()) return;
-  const { systemNotifications, locale } = useAppStore.getState();
-  if (!systemNotifications) return;
-  const permitted = await ensureNotificationPermission();
-  if (!permitted) return;
-  const title = translate(
-    locale,
-    level === "exceeded" ? "notify.budgetExceededTitle" : "notify.budgetWarningTitle"
-  );
-  try {
-    sendNotification({
-      title,
-      body: summarizeNotificationText(body, 180),
-      autoCancel: true,
-    });
-  } catch {
-    // Best-effort OS notification.
-  }
-}
 
 /**
  * Registers a native notification click handler to restore the main window

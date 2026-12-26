@@ -1,7 +1,8 @@
-import React, { useEffect, useId, useState } from "react";
+import React, { useId, useState } from "react";
 import { ChevronDown } from "lucide-react";
 
 export const SettingsGroup: React.FC<{
+  setting?: string;
   title: React.ReactNode;
   icon?: React.ReactNode;
   summary?: React.ReactNode;
@@ -15,6 +16,7 @@ export const SettingsGroup: React.FC<{
   children: React.ReactNode;
 }> = ({
   title,
+  setting,
   icon,
   summary,
   action,
@@ -24,22 +26,21 @@ export const SettingsGroup: React.FC<{
   frameless = false,
   children,
 }) => {
-  const [open, setOpen] = useState(defaultOpen);
+  const [expanded, setOpen] = useState(defaultOpen);
+  const open = !collapsible || expanded || forceOpen;
   const contentId = useId();
-
-  useEffect(() => {
-    if (forceOpen) setOpen(true);
-  }, [forceOpen]);
 
   if (collapsible) {
     const header = (
       <h2 className="m-0 min-w-0 flex-1">
         <button
+          data-setting={setting}
           type="button"
-          onClick={() => setOpen((value) => !value)}
+          aria-disabled={forceOpen || undefined}
+          onClick={() => { if (!forceOpen) setOpen((value) => !value); }}
           aria-expanded={open}
           aria-controls={open ? contentId : undefined}
-          className="group flex min-h-[56px] w-full cursor-pointer items-center gap-2.5 rounded-[var(--ui-radius-card)] px-4 py-2 text-left transition-colors focus-visible:outline-2 focus-visible:outline-accent-ink"
+          className="group flex min-h-[56px] w-full cursor-pointer items-center gap-2.5 rounded-[var(--ui-radius-card)] py-2 text-left transition-colors focus-visible:outline-2 focus-visible:outline-accent-ink"
         >
           {icon && (
             <span className="flex size-4 shrink-0 items-center justify-center text-accent" aria-hidden="true">
@@ -67,7 +68,7 @@ export const SettingsGroup: React.FC<{
     if (frameless) {
       return (
         <section className="space-y-[10px]">
-          <div className="flex items-center gap-3 rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)]">
+          <div className="flex items-center gap-3 border-t border-bd-subtle">
             {header}
             {action && <div className="shrink-0 pr-4">{action}</div>}
           </div>
@@ -77,13 +78,13 @@ export const SettingsGroup: React.FC<{
     }
 
     return (
-      <section className="rounded-[var(--ui-radius-card)] border border-[var(--ui-border-card)] bg-[var(--ui-bg-card)]">
+      <section className="border-t border-bd-subtle">
         <div className="flex items-center gap-3">
           {header}
           {action && <div className="shrink-0 pr-4">{action}</div>}
         </div>
         {open && (
-          <div id={contentId} className="pragent-collapse-body border-t border-bd-subtle px-4">
+          <div id={contentId} className="pragent-collapse-body border-t border-bd-subtle">
             {children}
           </div>
         )}

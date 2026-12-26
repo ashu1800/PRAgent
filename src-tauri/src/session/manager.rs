@@ -39,6 +39,12 @@ pub struct ContextStats {
     pub cache_read_tokens: u64,
     pub cache_write_tokens: u64,
     pub output_tokens: u64,
+    #[serde(default)]
+    pub local_compacted_results: usize,
+    #[serde(default)]
+    pub local_compaction_saved_chars: usize,
+    #[serde(default)]
+    pub local_shadow_files: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -163,6 +169,7 @@ pub struct SessionContextBuild {
     pub compaction_count: usize,
     pub prompt_cache_key: String,
     pub estimated_tokens: u32,
+    pub local_compact_stats: crate::session::context_compact::ContextCompactStats,
     /// Index in `llm_messages` where messages after the latest compaction boundary start.
     /// Everything before it is compaction summary + kept history, not sent as-is to the LLM.
     pub post_compaction_msg_start: usize,
@@ -1375,6 +1382,18 @@ impl SessionManager {
                     &llm_messages[post_compaction_msg_start..],
                 )
         });
+        let local_compact_stats = if include_display_entries {
+            crate::session::context_compact::compact_tool_results(&mut llm_messages)
+        } else {
+            let shadow_root = crate::config::paths::PiPaths::resolve()
+                .agent_dir
+                .join("compaction-shadow");
+            crate::session::context_compact::compact_tool_results_with_shadow(
+                &mut llm_messages,
+                Some(&self.header.id),
+                Some(&shadow_root),
+            )
+        };
         let estimated_tokens =
             estimate_messages_tokens_from(&llm_messages, post_compaction_msg_start);
 
@@ -1417,6 +1436,7 @@ impl SessionManager {
                 |idx| format!("{}-{}", self.header.id, path[idx].id),
             ),
             estimated_tokens,
+            local_compact_stats,
             post_compaction_msg_start,
         }
     }
@@ -1509,6 +1529,9 @@ impl SessionManager {
             cache_read_tokens,
             cache_write_tokens,
             output_tokens,
+            local_compacted_results: built.local_compact_stats.compacted_results,
+            local_compaction_saved_chars: built.local_compact_stats.saved_chars,
+            local_shadow_files: built.local_compact_stats.shadow_files.len(),
         }
     }
 

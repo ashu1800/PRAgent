@@ -568,7 +568,6 @@ export interface PiSettings {
   subagent?: SubagentSettings;
   timeline?: TimelineSettings;
   webSearch?: WebSearchSettings;
-  usageBudget?: UsageBudgetSettings;
   smartContext?: SmartContextSettings;
   defaultMaxGoalRounds?: number;
   projectDocMaxBytes?: number;
@@ -951,13 +950,6 @@ export interface UsageTokenBreakdown {
   modelReply: number;
 }
 
-export interface UsageBudgetSettings {
-  dailyCostUsd?: number;
-  monthlyCostUsd?: number;
-  dailyTokens?: number;
-  monthlyTokens?: number;
-}
-
 export interface UsageStatsReport {
   today: string;
   totalTokens: number;
@@ -1331,6 +1323,9 @@ export interface ContextStats {
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
   outputTokens?: number;
+  localCompactedResults?: number;
+  localCompactionSavedChars?: number;
+  localShadowFiles?: number;
 }
 
 export interface SessionSearchHit {

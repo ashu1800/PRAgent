@@ -47,7 +47,7 @@ test("dedicated compaction model can be set and reset without changing other set
   await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
   await settings.getByRole("button", { name: "智能体", exact: true }).click();
-  await settings.getByRole("button", { name: "高级运行时", exact: true }).click();
+  await settings.getByRole("button", { name: "上下文压缩", exact: true }).click();
 
   const savedSettings = () => page.evaluate(async () => {
     const ipc = (window as unknown as {

@@ -47,7 +47,10 @@ function isHostView(value: unknown): value is MainView {
 
 const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   "general",
+  "experience",
   "agent",
+  "computerUse",
+  "about",
   "models",
   "usage",
   "extensions",

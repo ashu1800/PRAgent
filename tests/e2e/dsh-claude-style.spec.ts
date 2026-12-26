@@ -13,10 +13,11 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     const dialog = page.getByRole("dialog", { name: /设置|Settings/i });
     await expect(dialog).toBeVisible();
 
+    await dialog.getByRole("button", { name: "外观与对话", exact: true }).click();
     await dialog.getByRole("button", { name: /澄蓝网格|DeepSeek Blue/i }).click();
     await expect(page.locator("html")).toHaveAttribute("data-palette", "deepseek");
 
-    await dialog.getByRole("button", { name: /外观预设与交互|Presets & Interaction/i }).click();
+    await dialog.getByRole("button", { name: /排版与布局细节|Typography and layout details/i }).click();
     await dialog.getByRole("button", { name: /^工作台$|^Studio$/i }).click();
     await page.keyboard.press("Escape");
 

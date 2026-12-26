@@ -1,5 +1,20 @@
 import { expect, test } from "@playwright/test";
 
+test("retract immediately restores the prompt as a draft without reverting files", async ({ page }) => {
+  await page.goto("/?scenario=session&rewind=ok");
+  await page.getByRole("button", { name: "撤回编辑", exact: true }).first().click();
+
+  await expect(page.getByRole("dialog", { name: "回退确认" })).toHaveCount(0);
+  await expect(page.locator("[data-composer-input]")).toHaveText(
+    "`formatDuration` 处理负数和超过一分钟的时长都不对，帮我修一下并补测试。"
+  );
+  await expect(page.locator("[data-turn-id]")).toHaveCount(0);
+  const calls = await page.evaluate(() => window.__PRAGENT_MOCK__?.calls ?? []);
+  expect(calls.filter((call) => call === "session_fork")).toHaveLength(1);
+  expect(calls).not.toContain("session_preview_file_rewind");
+  expect(calls).not.toContain("session_apply_file_rewind");
+  expect(calls).not.toContain("agent_prompt");
+});
 test("undo previews the exact files, requires confirmation and preserves the transcript", async ({ page }) => {
   await page.goto("/?scenario=session&rewind=ok");
   const receipt = page.getByRole("region", { name: "本轮变更与命令" });

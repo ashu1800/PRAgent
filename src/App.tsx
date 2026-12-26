@@ -15,7 +15,6 @@ import { useUpdateStore } from "@/stores/useUpdateStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { api } from "@/lib/tauri";
 import { initNotificationActionListener } from "@/lib/notifications";
-import { checkUsageBudgetReminder } from "@/lib/usageBudgetReminder";
 import { useI18n } from "@/lib/i18n";
 import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
 import type { CliStartupOptions, UiPreferences } from "@/types/ipc";
@@ -188,18 +187,6 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  useEffect(() => {
-    const checkBudget = () => {
-      void checkUsageBudgetReminder();
-    };
-    checkBudget();
-    const timer = window.setInterval(checkBudget, 5 * 60 * 1000);
-    window.addEventListener("focus", checkBudget);
-    return () => {
-      window.clearInterval(timer);
-      window.removeEventListener("focus", checkBudget);
-    };
-  }, []);
 
   useEffect(() => {
     const syncFocus = () => {

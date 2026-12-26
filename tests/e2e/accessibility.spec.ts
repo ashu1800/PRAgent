@@ -93,13 +93,14 @@ for (const theme of THEMES) {
 
     // 森野的选中项在两种亮度下都出现过文字对比度不足，弹层挂载在对话框外。
     const settings = page.getByRole("dialog", { name: "设置", exact: true });
+    await settings.getByRole("button", { name: "外观与对话", exact: true }).click();
     await settings.getByRole("button", { name: /森野苔绿/ }).click();
     await expect(page.locator("html")).toHaveAttribute("data-palette", "forest");
-    await settings.getByRole("button", { name: "外观预设与交互" }).click();
+    await settings.getByRole("button", { name: "排版与布局细节" }).click();
     await expect(settings.locator(".prose-dsh pre code")).toBeVisible();
     await expectNoAxeViolations(page, `settings-typography-${theme}`);
     await settings.getByRole("button", { name: "智能体", exact: true }).click();
-    await settings.getByRole("button", { name: "高级运行时", exact: true }).click();
+    await settings.getByRole("button", { name: "上下文压缩", exact: true }).click();
     const select = settings.getByRole("combobox", { name: "压缩模型" });
     await select.press("ArrowDown");
     await expect(page.getByRole("option", { selected: true })).toBeFocused();

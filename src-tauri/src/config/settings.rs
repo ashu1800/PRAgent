@@ -557,8 +557,6 @@ pub struct PiSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub web_search: Option<WebSearchSettings>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub usage_budget: Option<UsageBudgetSettings>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub default_max_goal_rounds: Option<u32>,
     /// Maximum combined byte size (in bytes) of discovered AGENTS.md instruction files (0 disables discovery).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -572,16 +570,6 @@ pub struct PiSettings {
     /// Preserves unknown fields from native Pi (extensions, packages, etc.)
     #[serde(flatten)]
     pub unknown_fields: HashMap<String, serde_json::Value>,
-}
-
-/// Optional daily/monthly usage budgets. Values are unset when the user has not configured a limit.
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
-#[serde(rename_all = "camelCase", default)]
-pub struct UsageBudgetSettings {
-    pub daily_cost_usd: Option<f64>,
-    pub monthly_cost_usd: Option<f64>,
-    pub daily_tokens: Option<u64>,
-    pub monthly_tokens: Option<u64>,
 }
 
 impl PiSettings {
@@ -686,7 +674,9 @@ impl PiSettings {
 
 pub fn load_settings(path: &Path) -> AppResult<PiSettings> {
     let content = read_settings_text(path)?;
-    Ok(serde_json::from_str(settings_json(&content))?)
+    let mut settings: PiSettings = serde_json::from_str(settings_json(&content))?;
+    settings.unknown_fields.remove("usageBudget");
+    Ok(settings)
 }
 
 fn read_settings_text(path: &Path) -> AppResult<String> {
@@ -726,13 +716,15 @@ pub(crate) fn update_global_settings(
 
     let content = read_settings_text(path)?;
     let json = settings_json(&content);
-    let current: PiSettings = serde_json::from_str(json)?;
+    let mut current: PiSettings = serde_json::from_str(json)?;
+    current.unknown_fields.remove("usageBudget");
     let mut document: serde_json::Value = serde_json::from_str(json)?;
     if !document.is_object() {
         return Err(crate::error::AppError::Config(
             "Global settings must be a JSON object".into(),
         ));
     }
+
     let patch = make_patch(&current);
     let fields = patch.as_object().ok_or_else(|| {
         crate::error::AppError::InvalidArg("Settings patch must be a JSON object".into())
@@ -741,6 +733,7 @@ pub(crate) fn update_global_settings(
         return Ok(());
     }
     merge_settings_patch(&mut document, patch);
+    document.as_object_mut().unwrap().remove("usageBudget");
     // 校验结果，同时保留其他客户端或更新版本写入的未知字段。
     PiSettings::deserialize(&document)?;
     let json = serde_json::to_vec_pretty(&document)?;
@@ -889,6 +882,37 @@ pub fn merge_settings(global: &PiSettings, project: Option<&PiSettings>) -> PiSe
 mod patch_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn legacy_usage_budget_is_removed_on_load_and_next_global_save() {
+        let dir = std::env::temp_dir().join(format!("pragent-settings-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(
+            &path,
+            r#"{"usageBudget":{"dailyCostUsd":12},"futureSetting":{"enabled":true}}"#,
+        )
+        .unwrap();
+
+        let loaded = load_settings(&path).unwrap();
+        assert!(!loaded.unknown_fields.contains_key("usageBudget"));
+        assert!(loaded.unknown_fields.contains_key("futureSetting"));
+
+        update_global_settings(&path, |_| json!({})).unwrap();
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("usageBudget"));
+        update_global_settings(&path, |current| {
+            assert!(!current.unknown_fields.contains_key("usageBudget"));
+            json!({"shellPath": "example-shell"})
+        })
+        .unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(saved.get("usageBudget").is_none());
+        assert_eq!(saved["futureSetting"]["enabled"], true);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn global_patches_preserve_unrelated_settings_and_bom_files() {

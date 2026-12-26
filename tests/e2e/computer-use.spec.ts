@@ -204,7 +204,7 @@ test("普通会话直接执行命令，权限选择器只影响当前会话", as
   await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
   await settings.getByRole("button", { name: "智能体", exact: true }).click();
-  await settings.getByRole("button", { name: "高级运行时", exact: true }).click();
+  await settings.getByRole("button", { name: "上下文压缩", exact: true }).click();
   await expect(settings.getByRole("combobox", { name: "压缩模型", exact: true })).toBeVisible();
   await expect(settings.getByText(/执行权限|完全权限|审批确认|只读模式/)).toHaveCount(0);
   expect(await savedSettings(page)).not.toHaveProperty("permissionMode");
@@ -559,10 +559,10 @@ test.describe("non-Windows platform", () => {
     await page.keyboard.press("Control+Comma");
     const settings = page.getByRole("dialog", { name: "设置", exact: true });
     await settings.getByRole("button", { name: "智能体", exact: true }).click();
-    await expect(settings.getByRole("combobox", { name: "Computer Use 模式", exact: true })).toHaveCount(0);
-    await expect(settings.getByRole("combobox", { name: "Computer Use 模型", exact: true })).toHaveCount(0);
-    await expect(settings.getByText("Computer Use 模型", { exact: true })).toHaveCount(0);
-    await settings.getByRole("button", { name: "高级运行时", exact: true }).click();
+    await expect(settings.getByRole("combobox", { name: "运行模式", exact: true })).toHaveCount(0);
+    await expect(settings.getByRole("combobox", { name: "桌面模型", exact: true })).toHaveCount(0);
+    await expect(settings.getByText("桌面模型", { exact: true })).toHaveCount(0);
+    await settings.getByRole("button", { name: "上下文压缩", exact: true }).click();
     await expect(settings.getByRole("combobox", { name: "压缩模型", exact: true })).toBeVisible();
   });
 });
@@ -615,18 +615,17 @@ test("Computer Use model classifies vision and text-only options, saves separate
   await open(page, "scenario=session&computerUseModels");
   await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
-  await settings.getByRole("button", { name: "智能体", exact: true }).click();
-  await settings.getByRole("button", { name: /^桌面自动化 \(Computer Use\)/ }).click();
+  await settings.getByRole("button", { name: "桌面自动化", exact: true }).click();
 
-  const model = settings.getByRole("combobox", { name: "Computer Use 模型", exact: true });
+  const model = settings.getByRole("combobox", { name: "桌面模型", exact: true });
   await expect(model).toHaveAttribute("data-value", "");
-  await expect(settings.getByText(/\/computer 从首轮使用/)).toBeVisible();
+  await expect(settings.getByText("仅用于桌面任务，需支持工具调用。")).toBeVisible();
   const before = await savedSettings(page);
   expect(before.computerUse).toBeUndefined();
 
   await model.focus();
   await model.press("ArrowDown");
-  const listbox = page.getByRole("listbox", { name: "Computer Use 模型", exact: true });
+  const listbox = page.getByRole("listbox", { name: "桌面模型", exact: true });
   await expect(listbox).toBeVisible();
   await expect(listbox.getByRole("option", { name: "沿用当前对话模型", exact: true })).toBeFocused();
   await page.keyboard.press("ArrowDown");
@@ -667,10 +666,9 @@ test("Computer Use 仅标准偏好独立于模型，验证候选需要确认接�
   await open(page, "scenario=session&computerUseModels&computerUseCandidate");
   await page.keyboard.press("Control+Comma");
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
-  await settings.getByRole("button", { name: "智能体", exact: true }).click();
-  await settings.getByRole("button", { name: /^桌面自动化 \(Computer Use\)/ }).click();
-  const mode = settings.getByRole("combobox", { name: "Computer Use 模式" });
-  const model = settings.getByRole("combobox", { name: "Computer Use 模型" });
+  await settings.getByRole("button", { name: "桌面自动化", exact: true }).click();
+  const mode = settings.getByRole("combobox", { name: "运行模式" });
+  const model = settings.getByRole("combobox", { name: "桌面模型" });
   const check = settings.getByRole("button", { name: "验证高速候选" });
   const checks = async () => (await probe(page)).calls.filter((c) => c === "config_probe_computer_use").length;
   await expect(mode).toHaveAttribute("data-value", "auto");
@@ -707,8 +705,7 @@ test("取消进行中的合成图验证，不启动桌面任务", async ({ page 
   await open(page, "scenario=session&computerUseCandidate&computerUseSlowProbe");
   await page.keyboard.press("Control+Comma");
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
-  await settings.getByRole("button", { name: "智能体", exact: true }).click();
-  await settings.getByRole("button", { name: /^桌面自动化 \(Computer Use\)/ }).click();
+  await settings.getByRole("button", { name: "桌面自动化", exact: true }).click();
   await settings.getByRole("button", { name: "验证高速候选" }).click();
   await page.getByRole("button", { name: "开始验证" }).click();
   await settings.getByRole("button", { name: "取消", exact: true }).click();
@@ -730,25 +727,17 @@ test("English settings search finds Computer Use model and keeps an unavailable 
   const settings = page.getByRole("dialog", { name: "Settings", exact: true });
   const search = settings.getByPlaceholder("Search settings...");
   await search.fill("computer use");
-  await expect(settings.getByRole("button", { name: "Agent", exact: true })).toBeVisible();
+  await expect(settings.getByRole("button", { name: "Desktop Automation", exact: true })).toBeVisible();
   await expect(settings.getByRole("button", { name: "General", exact: true })).toBeHidden();
   await search.press("Enter");
-  await expect(settings.getByRole("heading", { level: 1, name: "Agent", exact: true })).toBeVisible();
+  await expect(settings.getByRole("heading", { level: 1, name: "Desktop Automation", exact: true })).toBeVisible();
 
-  const model = settings.getByRole("combobox", { name: "Computer Use model", exact: true });
+  const model = settings.getByRole("combobox", { name: "Desktop model", exact: true });
   await expect(model).toBeVisible();
-  await expect(
-    settings.getByText(
-      "/computer uses this model from the first turn. Ordinary chat switches after a desktop tool is selected. Screenshots and input require tool calling, image input and a desktop coordinate profile in Models.",
-      { exact: true }
-    )
-  ).toBeVisible();
-  await expect(
-    settings.getByText(/ordinary Responses\/SSE sends at most one latest authorized image per turn, not continuous video; model requests and images may be billed each turn/)
-  ).toBeVisible();
+  await expect(settings.getByText("For desktop tasks only. Requires tool calling.")).toBeVisible();
+  await expect(settings.getByText(/Model requests and images may be billed per turn/)).toBeVisible();
   await expect(model).toContainText("Unavailable: mock/removed-model");
   await expect(model).toHaveAttribute("data-value", JSON.stringify(["mock", "removed-model"]));
-  await expect(settings.getByText(/\/computer uses this model from the first turn/)).toBeVisible();
   await expect
     .poll(async () => (await savedSettings(page)).computerUse)
     .toEqual({ modelProvider: "mock", modelId: "removed-model" });
@@ -772,10 +761,16 @@ test("Computer Use 设置展示接收方与停止方式，偏好独立保存并�
   await open(page, "scenario=session&computerUseModels&computerUseSecretEndpoint");
   await page.keyboard.press("Control+Comma");
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
-  await settings.getByRole("button", { name: "智能体", exact: true }).click();
-  await settings.getByRole("button", { name: /^桌面自动化 \(Computer Use\)/ }).click();
+  await settings.getByRole("button", { name: "桌面自动化", exact: true }).click();
 
   const recipientRow = settings.locator(".pragent-setting-row").filter({ hasText: "数据接收方" });
+  await expect(recipientRow.getByText("Mock · Mock Sonnet")).toBeVisible();
+  await expect(recipientRow.getByText(/模型请求和图片可能按轮计费/)).toBeVisible();
+  await expect(settings.getByText(/每轮最多发送一张最新截图/)).toBeVisible();
+  await expect(settings.getByText(/需单独授权.*更换窗口或接收方/)).toBeVisible();
+  await expect(recipientRow.getByText(/端点：https/)).toBeHidden();
+  await recipientRow.getByText("查看详情", { exact: true }).click();
+  await expect(recipientRow.getByText(/端点：https/)).toBeVisible();
   await expect(recipientRow).toContainText("供应商：Mock（mock）");
   await expect(recipientRow).toContainText("模型：Mock Sonnet（mock-sonnet）");
   await expect(recipientRow).toContainText("端点：https://example.invalid");
@@ -783,22 +778,21 @@ test("Computer Use 设置展示接收方与停止方式，偏好独立保存并�
   await expect(recipientRow).not.toContainText("tok-123");
   await expect(recipientRow).not.toContainText("api_key");
   await expect(recipientRow).toContainText("图片输入；坐标制式：仅读取窗口和控件");
-  await expect(recipientRow).toContainText("费用：桌面任务每轮可能发送一张最新授权画面并产生模型与图片费用");
-  await expect(recipientRow).toContainText("停止观察");
-  await expect(recipientRow).toContainText("停止按钮");
-  await expect(recipientRow).toContainText("终止本次桌面任务意图并停止采样");
-  await expect(settings.getByText(/每轮最多发送一张最新授权画面，不是连续视频，模型请求与图片可能逐轮计费/)).toBeVisible();
-  await expect(settings.getByText(/授权后普通 Responses\/SSE 每轮最多把一张最新授权画面发送给下方接收方，可能逐轮产生模型请求与图片费用/)).toBeVisible();
-  await expect(settings.getByText(/在截图授权之外再单独确认一次.*每轮最多发送一张最新授权画面，不是连续视频，可能逐轮产生模型请求与图片费用/)).toBeVisible();
+  await expect(recipientRow.getByText(/图片输入；坐标制式：仅读取窗口和控件/)).toBeVisible();
+  await expect(recipientRow.getByText(/停止观察.*停止采集.*停止按钮/)).toBeVisible();
+  await expect(recipientRow.getByText(/合成图.*最多请求两次，可能收费/)).toBeVisible();
 
-  const mode = settings.getByRole("combobox", { name: "Computer Use 模式", exact: true });
-  const model = settings.getByRole("combobox", { name: "Computer Use 模型", exact: true });
+  const mode = settings.getByRole("combobox", { name: "运行模式", exact: true });
+  const model = settings.getByRole("combobox", { name: "桌面模型", exact: true });
   const screenshots = settings.getByRole("combobox", { name: "截图与图片输入", exact: true });
   const observation = settings.getByRole("combobox", { name: "持续观察", exact: true });
   await expect(screenshots).toHaveAttribute("data-value", "onDemand");
   await expect(observation).toHaveAttribute("data-value", "ask");
 
   await pickOptionByName(page, screenshots, "从不截图");
+  await expect(settings.getByText("不截取或发送图片，依赖截图的操作不可用。")).toBeVisible();
+  await expect(recipientRow.getByText(/模型请求可能收费/)).toBeVisible();
+  await expect(recipientRow.getByText(/模型请求和图片可能按轮计费/)).toHaveCount(0);
   await expect.poll(async () => (await savedSettings(page)).computerUse).toEqual({ screenshots: "never" });
   await pickOptionByName(page, observation, "从不持续观察");
   await expect.poll(async () => (await savedSettings(page)).computerUse).toEqual({
@@ -818,7 +812,7 @@ test("Computer Use 设置展示接收方与停止方式，偏好独立保存并�
     mode: "standard", screenshots: "onDemand", continuousObservation: "ask",
   });
   await expect(
-    settings.getByText("只用下方选择的模型，不检查高速候选，也不启动持续采样；按需截图仍需单独授权，每次请求最多携带一张最新授权画面。", { exact: true })
+    settings.getByText("只使用下方模型，不持续观察窗口。", { exact: true })
   ).toBeVisible();
   await expect(settings.getByRole("button", { name: "验证高速候选" })).toHaveCount(0);
 

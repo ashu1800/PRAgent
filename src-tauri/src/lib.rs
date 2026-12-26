@@ -205,6 +205,8 @@ pub fn run_with_startup(startup: Option<CliStartupOptions>) {
             commands::session_cmd::session_delete,
             commands::session_cmd::session_clear,
             commands::session_cmd::session_export_html,
+            commands::session_cmd::session_export_pragent,
+            commands::session_cmd::session_import_pragent,
             commands::config_cmd::config_get_state,
             commands::config_cmd::config_get_startup_options,
             commands::config_cmd::config_save_settings,

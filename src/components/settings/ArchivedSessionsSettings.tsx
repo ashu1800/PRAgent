@@ -202,7 +202,7 @@ export const ArchivedSessionsSettings: React.FC = () => {
                       disabled={busy}
                       aria-describedby={titleId}
                       onClick={() => {
-                        unarchiveSession(session.sessionId);
+                        unarchiveSession(session.sessionId, session.projectCwd ?? session.cwd);
                         appToast.success(t("settings.archived.restored"));
                       }}
                       className="pragent-archive-restore"

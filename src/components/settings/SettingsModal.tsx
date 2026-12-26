@@ -14,12 +14,12 @@ import {
   SlidersHorizontal,
   Bot,
   Cpu,
-  BarChart3,
+  Info,
   Sparkles,
   Keyboard,
-  Archive,
   Puzzle,
   Monitor,
+  Palette,
   Users,
 } from "lucide-react";
 import {
@@ -34,7 +34,7 @@ import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { getTransitionOrigin } from "@/lib/viewTransition";
-import { useI18n } from "@/lib/i18n";
+import { useI18n, type I18nKey } from "@/lib/i18n";
 import { isDesktopComputerUseSupported, computerUseRecipientKey, resolveComputerUseRecipient } from "@/lib/computerTool";
 import { appConfirm } from "@/components/ui/AppDialog";
 import { useFocusTrap } from "@/lib/useFocusTrap";
@@ -50,10 +50,10 @@ import { PluginsSettings } from "./PluginsSettings";
 import { UsageSettings } from "./UsageSettings";
 import { ArchivedSessionsSettings } from "./ArchivedSessionsSettings";
 import { WebSearchSettings } from "./WebSearchSettings";
-import { CodingSettings, matchesCodingSettings } from "./CodingSettings";
+import { CodingSettings, matchesCodingSettings, codingSearchTarget } from "./CodingSettings";
 import { ComputerUseProbe } from "./ComputerUseProbe";
 import { SmartContextSettings } from "./SmartContextSettings";
-import { ExperienceSettingsSection, PalettePresetGrid, TypographySettings } from "./ExperienceSettingsSection";
+import { TypographyPreview, ChatWidthSetting, ExperienceSettingsSection, PalettePresetGrid, TypographySettings } from "./ExperienceSettingsSection";
 import { SettingsGroup } from "./SettingsGroup";
 import { SettingsPageHeader } from "./SettingsPageHeader";
 import type { PiSettings, ShellOption, ThinkingLevel } from "@/types/ipc";
@@ -65,35 +65,36 @@ import "./settings-motion.css";
 const PROJECT_HOME_URL = "https://github.com/ashu1800/PRAgent";
 
 interface NavItem {
-  id: SettingsSection;
+  id: Exclude<SettingsSection, "archived" | "usage">;
   labelKey:
     | "settings.nav.general"
+    | "settings.nav.experience"
     | "settings.nav.agent"
+    | "settings.nav.computerUse"
     | "settings.nav.models"
-    | "settings.nav.usage"
     | "settings.nav.extensions"
     | "settings.nav.hotkeys"
     | "settings.nav.plugins"
-    | "settings.nav.archived";
+    | "settings.nav.about";
   keywords: string;
 }
 
-const SETTINGS_NAV_ICONS: Record<SettingsSection, React.FC<{ className?: string; strokeWidth?: number }>> = {
+const SETTINGS_NAV_ICONS: Record<Exclude<SettingsSection, "archived" | "usage">, React.FC<{ className?: string; strokeWidth?: number }>> = {
   general: SlidersHorizontal,
+  experience: Palette,
   agent: Bot,
+  computerUse: Monitor,
   models: Cpu,
-  usage: BarChart3,
+  about: Info,
   extensions: Sparkles,
   plugins: Puzzle,
   hotkeys: Keyboard,
-  archived: Archive,
 };
 
 const SETTINGS_NAV_GROUPS: ReadonlyArray<{
   groupKey:
     | "settings.group.settings"
-    | "settings.group.system"
-    | "settings.group.data";
+    | "settings.group.system";
   items: ReadonlyArray<NavItem>;
 }> = [
   {
@@ -102,23 +103,28 @@ const SETTINGS_NAV_GROUPS: ReadonlyArray<{
       {
         id: "general",
         labelKey: "settings.nav.general",
-        keywords: "general language theme appearance palette font size ligatures layout width motion notifications thinking update github release version 通用 语言 主题 外观 字体 字号 排版 连字 布局 正文 宽度 动效 通知 思考 更新 版本 检查更新 自动更新 自动下载 基础设置 外观预设与交互 对话与行为 关于与更新",
+        keywords: "general language notifications 通用 语言 通知",
+      },
+      {
+        id: "experience",
+        labelKey: "settings.nav.experience",
+        keywords: "appearance chat theme palette font size ligatures layout width motion thinking tool calls 外观 对话 主题 配色 字体 字号 连字 布局 宽度 动效 思考 工具调用",
       },
       {
         id: "agent",
         labelKey: "settings.nav.agent",
         keywords:
-          "agent compaction tools subagent shell project web search web_search web_fetch auto background computer use computerUse vision screenshot desktop smart context smartContext context_search cache economy full off bash grep read mcp 后台 命令转后台 正文 压缩 高级运行时 工具 子代理 并发 子智能体 搜索 自动后台 桌面 电脑 视觉 截图 智能上下文 上下文管理 清理缓存 经济 完整 关闭",
+          "agent compaction tools subagent shell project web search web_search web_fetch auto background smart context smartContext context_search cache economy full off bash grep read mcp 后台 命令转后台 正文 压缩 高级运行时 工具 子代理 并发 子智能体 搜索 自动后台 智能上下文 上下文管理 清理缓存 经济 完整 关闭",
+      },
+      {
+        id: "computerUse",
+        labelKey: "settings.nav.computerUse",
+        keywords: "desktop computer use computerUse vision screenshot 观察 数据接收方 操作授权 急停",
       },
       {
         id: "models",
         labelKey: "settings.nav.models",
         keywords: "models api key provider 模型 密钥 提供商",
-      },
-      {
-        id: "usage",
-        labelKey: "settings.nav.usage",
-        keywords: "usage statistics tokens models model id breakdown cost cache 用量统计 模型 模型id 分布 花费 缓存 明细 token",
       },
     ],
   },
@@ -144,34 +150,72 @@ const SETTINGS_NAV_GROUPS: ReadonlyArray<{
       },
     ],
   },
-  {
-    groupKey: "settings.group.data",
-    items: [
-      {
-        id: "archived",
-        labelKey: "settings.nav.archived",
-        keywords: "archived sessions 归档 会话",
-      },
-    ],
-  },
+
 ];
 
-function matchesSectionQuery(query: string, keywords: readonly string[]): boolean {
-  const q = query.trim().toLowerCase();
-  return Boolean(q) && keywords.some((kw) => kw.includes(q) || q.includes(kw));
+const typographyRows: I18nKey[] = [
+  "settings.experience.title", "settings.customSansFont", "settings.customMonoFont",
+  "settings.experience.proseFont", "exp.toggle.codeLigatures", "settings.experience.homeLayout",
+  "settings.experience.processLayout", "settings.experience.collapseTiming", "settings.experience.turnNavPosition",
+  "exp.toggle.messageFoldEnabled", "exp.toggle.chatRevealEnabled",
+];
+const connectionRows: I18nKey[] = [
+  "settings.webSearchConnection", "settings.webSearchTimeout", "settings.webSearchProxyPlaceholder",
+  "settings.webSearchTest", "settings.webSearchHealth", "settings.webSearchKeys",
+];
+const searchRows: Partial<Record<NavItem["id"], I18nKey[]>> = {
+  general: ["settings.language", "settings.systemNotifications"],
+  experience: [
+    "settings.theme", "settings.experience.palette", "settings.fontSize", "settings.motion",
+    "settings.experience.chatWidth", "settings.hideThinking", "settings.groupToolCalls", ...typographyRows,
+  ],
+  agent: [
+    "settings.bashAutoBackground", "settings.shellPath", "settings.webSearch", "settings.webSearchEngine", ...connectionRows,
+    "settings.smartContext", "settings.smartContextMode", "settings.smartContextClear", "settings.smartContextCache",
+    "settings.subagentEnabled", "settings.subagentTeamEnabled", "settings.subagentDefaultModel",
+    "settings.subagentDefaultThinking", "settings.subagentMaxActive", "settings.subagentAdvanced",
+    "settings.group.agentAdvancedRuntime", "settings.compactionThreshold", "settings.compactionModel",
+  ],
+  computerUse: ["settings.computerUseModel", "settings.computerUseEnabled", "settings.computerUseMode", "settings.computerUseRecipient", "settings.computerUseScreenshots", "settings.computerUseObservation", "settings.computerUseInputMode", "settings.computerUseApprovalPolicy", "settings.computerUseAllowApps", "settings.computerUseEmergencyHotkey"],
+  about: ["settings.updates.autoCheck", "settings.updates.checkNow"],
+};
+const aliases: Partial<Record<I18nKey, string>> = {
+  "settings.updates.autoCheck": "自动更新 自动下载 auto update",
+  "settings.compactionThreshold": "threshold 压缩阈值", "settings.compactionModel": "compaction model",
+  "settings.subagentMaxActive": "concurrency concurrent 并发上限", "settings.webSearchTimeout": "timeout 超时",
+  "settings.webSearchKeys": "搜索密钥 搜索引擎密钥 引擎密钥 search api key websearch key engine keys tavily bocha brave serper searxng",
+  "settings.webSearchProxyPlaceholder": "proxy 代理", "settings.smartContextClear": "cache 缓存",
+  "settings.computerUseModel": "computer use computeruse", "settings.computerUseEmergencyHotkey": "emergency 急停",
+  "settings.experience.chatWidth": "width 宽度", "exp.toggle.codeLigatures": "ligatures 连字",
+  "settings.customMonoFont": "mono font", "settings.customSansFont": "sans font", "settings.shellPath": "shell",
+};
+const aboutItem: NavItem = { id: "about", labelKey: "settings.nav.about", keywords: "about update version github 更新 版本 关于" };
+
+const sessionKeys: HotkeyAction[] = ["newSession", "openTree", "focusComposer", "abortRun", "compactSession"];
+const modelKeys: HotkeyAction[] = ["togglePlanMode", "cycleModelForward", "cycleModelBackward"];
+const allKeys = Object.keys(DEFAULT_HOTKEYS) as HotkeyAction[];
+const hotkeyGroups = [
+  { title: "hotkeys.session", actions: sessionKeys },
+  { title: "hotkeys.model", actions: modelKeys },
+  { title: "hotkeys.workspace", actions: allKeys.filter(key => !sessionKeys.includes(key) && !modelKeys.includes(key)) },
+] as const;
+
+function displayHotkey(combo: string) {
+  const mac = typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.platform);
+  return combo.replace(/\bMod\b/g, mac ? "⌘" : "Ctrl").replace(/\bEscape\b/g, "Esc");
 }
 
-const COMPUTER_USE_SEARCH_KEYWORDS = [
-  "computer use", "computeruse", "desktop", "screenshot", "vision", "observation", "recipient",
-  "桌面", "桌面自动化", "电脑", "视觉", "截图", "持续观察", "数据接收方", "高速候选",
-] as const;
+function hotkeyValue(hotkeys: Record<string, string>, action: HotkeyAction): string {
+  return hotkeys[action] ?? DEFAULT_HOTKEYS[action];
+}
 
-const COMPACTION_SEARCH_KEYWORDS = [
-  "compaction", "threshold", "高级运行时", "自动压缩", "压缩", "压缩阈值", "压缩模型", "overflow",
-] as const;
-
-const SUBAGENT_SEARCH_KEYWORDS = [
-  "subagent", "team", "delegate", "concurrent", "concurrency", "子智能体", "子代理", "团队", "委派", "并发", "并发上限",
+const managementTargets = [
+  ["models", "model.credentials", "api key apikey api密钥 密钥 提供商 供应商 provider"],
+  ["models", "model.fingerprint", "模型指纹参考库 模型指纹 指纹库 fingerprint reference"],
+  ["extensions", "extension.skills", "技能 skills skill 导入技能"],
+  ["extensions", "extension.mcp", "mcp mcp服务器 mcp servers connectors 连接器"],
+  ["plugins", "plugin.install", "安装本地插件 安装插件 install plugin"],
+  ["plugins", "plugin.localize", "连接开发目录 开发目录 development directory"],
 ] as const;
 
 function formatComboFromKeyEvent(e: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">): string | null {
@@ -187,14 +231,15 @@ function formatComboFromKeyEvent(e: Pick<KeyboardEvent, "key" | "ctrlKey" | "met
 }
 
 const SettingRow: React.FC<{
+  setting?: I18nKey;
   title: React.ReactNode;
   status?: React.ReactNode;
   children: React.ReactNode;
   asLabel?: boolean;
-}> = ({ title, status, children, asLabel = false }) => {
+}> = ({ title, status, children, setting, asLabel = false }) => {
   const Row = asLabel ? "label" : "div";
   return (
-    <Row className="pragent-setting-row">
+    <Row data-setting={setting} className="pragent-setting-row">
       <div className="min-w-0">
         <div className="text-[13.5px] leading-[20px] text-tx-primary">{title}</div>
         {status && <div className="mt-[4px] text-[12px] leading-[18px] text-tx-secondary">{status}</div>}
@@ -258,6 +303,15 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
   const activeSessionModelId = useSessionStore((s) => s.current?.activeModelId);
   const { locale, setLocale, t } = useI18n();
 
+  const handleUpdate = () => {
+    if (updateStatus === "available" || updateStatus === "downloading" || updateStatus === "ready") {
+      openUpdateModal();
+      return;
+    }
+    void checkForUpdates(false).then((result) => {
+      if (result?.available) openUpdateModal();
+    });
+  };
   const updateStatusLabel =
     updateStatus === "checking"
       ? t("settings.updates.checking")
@@ -582,19 +636,52 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
     setSettingsDirty,
   ]);
 
+  const targets = useMemo(() => {
+    const q = navSearch.trim().toLowerCase();
+    const result = new Map<NavItem["id"], string>();
+    if (!q) return result;
+    for (const item of [...SETTINGS_NAV_GROUPS.flatMap(group => group.items), aboutItem]) {
+      const rows = searchRows[item.id] ?? [];
+      const match = rows.find(key => t(key).toLowerCase() === q) ?? rows.find(key =>
+        t(key).toLowerCase().includes(q) || aliases[key]?.includes(q));
+      if (match) result.set(item.id, match);
+    }
+    for (const [page, id, terms] of managementTargets) {
+      if (q.length >= 2 && terms.includes(q) && !result.has(page)) result.set(page, id);
+    }
+    const action = allKeys.find(key =>
+      t(`hotkeys.action.${key}`).toLowerCase().includes(q) ||
+      displayHotkey(hotkeyValue(hotkeys, key)).toLowerCase() === q ||
+      (!hotkeyValue(hotkeys, key) && t("hotkeys.notSet").toLowerCase() === q));
+    if (action) result.set("hotkeys", `hotkeys.action.${action}`);
+    const tool = codingSearchTarget(q, t);
+    if (tool) result.set("agent", tool);
+    return result;
+  }, [navSearch, t, hotkeys]);
+  const target = section === "usage" || section === "archived" ? undefined : targets.get(section);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const pane = scrollRef.current;
+    if (!open || !target || !pane) return;
+    const row = pane.querySelector<HTMLElement>(`[data-setting="${target}"]`);
+    if (!row) return;
+    row.dataset.searchMatch = "true";
+    pane.scrollTop += row.getBoundingClientRect().top - pane.getBoundingClientRect().top - 16;
+    return () => { delete row.dataset.searchMatch; };
+  }, [open, section, target, navSearch, locale]);
   const filteredNavGroups = useMemo(() => {
     const q = navSearch.trim().toLowerCase();
     if (!q) return SETTINGS_NAV_GROUPS;
     return SETTINGS_NAV_GROUPS.map((group) => ({
       ...group,
-      items: group.items.filter(
+      items: (group.groupKey === "settings.group.system" ? [...group.items, aboutItem] : group.items).filter(
         (item) =>
-          t(item.labelKey).toLowerCase().includes(q) ||
+          targets.has(item.id) || t(item.labelKey).toLowerCase().includes(q) ||
           item.keywords.toLowerCase().includes(q) ||
           (item.id === "agent" && matchesCodingSettings(q, t))
       ),
     })).filter((group) => group.items.length > 0);
-  }, [navSearch, t]);
+  }, [navSearch, t, targets]);
 
   // 清除筛选、切页或横竖布局切换时，只露出当前分类，不转移搜索焦点。
   useLayoutEffect(() => {
@@ -606,10 +693,10 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
   }, [open, section, navSearch, locale]);
 
   const activeNavItem = useMemo(
-    () => SETTINGS_NAV_GROUPS.flatMap((group) => group.items).find((item) => item.id === section),
+    () => section === "about" ? { labelKey: "settings.nav.about" as const } : SETTINGS_NAV_GROUPS.flatMap((group) => group.items).find((item) => item.id === section),
     [section]
   );
-  const shellPageHeader = section === "general" || section === "agent";
+  const shellPageHeader = section === "about" || section === "general" || section === "experience" || section === "agent" || section === "computerUse";
 
   if (!open && !exitPending) return null;
 
@@ -680,7 +767,10 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
               onKeyDown={(e) => {
                 if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (e.key === "Enter" && filteredNavGroups[0]?.items[0]) {
-                  openSettings(filteredNavGroups[0].items[0].id);
+                  const items = filteredNavGroups.flatMap(group => group.items);
+                  const exactPage = items.find(item => t(item.labelKey).toLowerCase() === navSearch.trim().toLowerCase());
+                  const management = items.find(item => managementTargets.some(([id, key]) => item.id === id && targets.get(id) === key));
+                  openSettings((exactPage ?? management ?? items.find(item => targets.has(item.id)) ?? items[0]).id);
                 }
               }}
               placeholder={t("settings.searchPlaceholder")}
@@ -756,7 +846,7 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                   ? ` · ${downloadingVersion ? `v${downloadingVersion} · ` : ""}${updateProgressPct}%`
                   : ""
               }${updateStatus === "ready" && downloadedVersion ? ` · v${downloadedVersion}` : ""}`}
-              onClick={openUpdateModal}
+              onClick={() => openSettings("about")}
               className="absolute inset-0 cursor-pointer rounded-[11px] transition-colors hover:bg-hover/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
             />
             <BrandLogo variant="badge" size={28} className="pointer-events-none relative row-span-2 shrink-0 rounded-[7px]" />
@@ -778,15 +868,7 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                 disabled={updateStatus === "checking" || updateStatus === "installing"}
                 aria-label={updateStatus === "checking" ? t("settings.updates.checking") : t("settings.updates.checkNow")}
                 title={updateStatus === "checking" ? t("settings.updates.checking") : t("settings.updates.checkNow")}
-                onClick={() => {
-                  if (updateStatus === "available" || updateStatus === "downloading" || updateStatus === "ready") {
-                    openUpdateModal();
-                    return;
-                  }
-                  void checkForUpdates(false).then((result) => {
-                    if (result?.available) openUpdateModal();
-                  });
-                }}
+                onClick={handleUpdate}
                 className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/50"
               >
                 {updateStatus === "checking" || updateStatus === "downloading" ? (
@@ -825,6 +907,7 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
 
           <m.div
             key={section}
+            ref={scrollRef}
             initial={motionEnabled ? { y: 8 } : false}
             animate={{ y: 0 }}
             transition={motionEnabled ? springs.natural : undefined}
@@ -851,10 +934,23 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
               </div>
             )}
 
-            {section === "general" && (
+            {section === "about" && (
+              <div className="pragent-settings-stack max-w-[720px]">
+                <SettingRow setting="settings.updates.checkNow" title={`PRAgent v${currentVersion}`} status={<span role="status" className={updateStatusClass}>{updateStatusLabel}</span>}>
+                  <button type="button" className="rounded-lg border border-bd-subtle px-3 py-2 hover:bg-hover disabled:opacity-50" onClick={handleUpdate}
+                    disabled={updateStatus === "checking" || updateStatus === "installing"}>
+                    {updateStatus === "ready" ? t("settings.updates.relaunch") : t("settings.updates.checkNow")}
+                  </button>
+                </SettingRow>
+                <SettingRow asLabel setting="settings.updates.autoCheck" title={t("settings.updates.autoCheck")} status={t("settings.updates.autoCheckDesc")}>
+                  <ToggleSwitch checked={autoCheckUpdates} onChange={setAutoCheckUpdates} />
+                </SettingRow>
+              </div>
+            )}
+            {(section === "general" || section === "experience") && (
               <div className="pragent-settings-stack pragent-general max-w-[720px] space-y-[22px]">
-                <SettingsGroup title={t("settings.group.basics")}>
-                  <SettingRow title={t("settings.language")}>
+                {section === "general" && <div>
+                  <SettingRow setting="settings.language" title={t("settings.language")}>
                     <div className={segmentedWrap} role="group" aria-label={t("settings.language")}>
                       {(
                         [
@@ -875,8 +971,19 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                       ))}
                     </div>
                   </SettingRow>
+                  <SettingRow asLabel setting="settings.systemNotifications" title={t("settings.systemNotifications")}>
+                    <ToggleSwitch
+                      checked={systemNotifications}
+                      onChange={(checked) => {
+                        setSystemNotifications(checked);
+                        if (checked) void ensureNotificationPermission();
+                      }}
+                    />
+                  </SettingRow>
+                </div>}
 
-                  <SettingRow title={t("settings.theme")}>
+                {section === "experience" && <SettingsGroup title={t("settings.experience.palette")} frameless>
+                  <SettingRow setting="settings.theme" title={t("settings.theme")}>
                     <div className={segmentedWrap} role="group" aria-label={t("settings.theme")}>
                       {(
                         [
@@ -899,7 +1006,9 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                     </div>
                   </SettingRow>
 
-                  <SettingRow title={t("settings.fontSize")}>
+                  <PalettePresetGrid />
+                  <TypographyPreview />
+                  <SettingRow setting="settings.fontSize" title={t("settings.fontSize")}>
                     <div className="pragent-stepper">
                       <span className="pragent-setting-value" aria-hidden="true">{fontSize} px</span>
                       <button
@@ -934,7 +1043,7 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                     </div>
                   </SettingRow>
 
-                  <SettingRow title={t("settings.motion")}>
+                  <SettingRow setting="settings.motion" title={t("settings.motion")}>
                     <div className={segmentedWrap} role="group" aria-label={t("settings.motion")}>
                       {(
                         [
@@ -955,23 +1064,19 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                       ))}
                     </div>
                   </SettingRow>
-                </SettingsGroup>
+                </SettingsGroup>}
 
-                <SettingsGroup title={t("settings.experience.palette")} frameless>
-                  <PalettePresetGrid />
-                </SettingsGroup>
-
-                <SettingsGroup
-                  title={t("settings.experience.title")}
+                {section === "experience" && <SettingsGroup
+                  title={t("settings.experience.title")} setting="settings.experience.title"
                   icon={<SlidersHorizontal className="size-4" />}
                   collapsible
                   frameless
                   defaultOpen={false}
-                  forceOpen={Boolean(navSearch.trim())}
+                  forceOpen={typographyRows.some(key => key === target)}
                 >
                   <div className="pragent-settings-panel">
                     <TypographySettings />
-                    <SettingRow title={t("settings.customSansFont")}>
+                    <SettingRow setting="settings.customSansFont" title={t("settings.customSansFont")}>
                       <input
                         type="text"
                         aria-label={t("settings.customSansFont")}
@@ -981,7 +1086,7 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                         className="pragent-input w-[260px] px-2.5 text-tx-primary placeholder:text-tx-secondary"
                       />
                     </SettingRow>
-                    <SettingRow title={t("settings.customMonoFont")}>
+                    <SettingRow setting="settings.customMonoFont" title={t("settings.customMonoFont")}>
                       <input
                         type="text"
                         aria-label={t("settings.customMonoFont")}
@@ -993,15 +1098,15 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                     </SettingRow>
                   </div>
                   <ExperienceSettingsSection />
-                </SettingsGroup>
+                </SettingsGroup>}
 
-                <SettingsGroup
+                {section === "experience" && <SettingsGroup
                   title={t("settings.section.behavior")}
-                  forceOpen={Boolean(navSearch.trim())}
                 >
+                  <ChatWidthSetting />
                   <SettingRow
                     asLabel
-                    title={t("settings.hideThinking")}
+                    setting="settings.hideThinking" title={t("settings.hideThinking")}
                   >
                     <ToggleSwitch
                       disabled={saving}
@@ -1012,49 +1117,26 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
 
                   <SettingRow
                     asLabel
-                    title={t("settings.groupToolCalls")}
+                    setting="settings.groupToolCalls" title={t("settings.groupToolCalls")}
                   >
                     <ToggleSwitch
                       checked={groupToolCalls}
                       onChange={(checked) => setGroupToolCalls(checked)}
                     />
                   </SettingRow>
+                </SettingsGroup>}
 
-                  <SettingRow
-                    asLabel
-                    title={t("settings.systemNotifications")}
-                  >
-                    <ToggleSwitch
-                      checked={systemNotifications}
-                      onChange={(checked) => {
-                        setSystemNotifications(checked);
-                        if (checked) void ensureNotificationPermission();
-                      }}
-                    />
-                  </SettingRow>
-
-                  <SettingRow
-                    asLabel
-                    title={t("settings.updates.autoCheck")}
-                    status={t("settings.updates.autoCheckDesc")}
-                  >
-                    <ToggleSwitch
-                      checked={autoCheckUpdates}
-                      onChange={(checked) => setAutoCheckUpdates(checked)}
-                    />
-                  </SettingRow>
-                </SettingsGroup>
               </div>
             )}
 
-            {section === "agent" && (
+            {(section === "agent" || section === "computerUse") && (
               <div className="pragent-settings-stack max-w-[720px] space-y-[22px]">
+                {section === "agent" && <>
                 <SettingsGroup
                   title={t("settings.group.agentRuntime")}
-                  forceOpen={Boolean(navSearch.trim())}
                 >
                   <div>
-                    <SettingRow title={t("settings.bashAutoBackground")}>
+                    <SettingRow setting="settings.bashAutoBackground" title={t("settings.bashAutoBackground")}>
                       <Select
                         ariaLabel={t("settings.bashAutoBackground")}
                         disabled={saving}
@@ -1077,7 +1159,7 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                     </SettingRow>
 
                     <div className="space-y-2">
-                      <div className="pragent-setting-row">
+                      <div className="pragent-setting-row" data-setting="settings.shellPath">
                         <div className="text-[13.5px] font-medium text-tx-primary">
                           {t("settings.shellPath")}
                         </div>
@@ -1178,26 +1260,15 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                   </div>
                 </SettingsGroup>
 
-                <WebSearchSettings saving={saving} updateGlobal={updateGlobal} onDirtyChange={setWebSearchDirty} />
-                <SmartContextSettings saving={saving} updateGlobal={updateGlobal} />
+                <WebSearchSettings forceOpen={connectionRows.some(key => key === target)} saving={saving} updateGlobal={updateGlobal} onDirtyChange={setWebSearchDirty} />
+                <SmartContextSettings forceOpen={target === "settings.smartContextClear" || target === "settings.smartContextCache"} saving={saving} updateGlobal={updateGlobal} />
+                </>}
 
-                {isDesktopComputerUseSupported() && (
-                  <SettingsGroup
-                    title={t("settings.computerUse")}
-                    icon={<Monitor className="size-4" />}
-                    summary={
-                      <>
-                        {t(computerUseMode === "standard" ? "settings.computerUseStandard" : "settings.computerUseAuto")}
-                        {computerUseRecipient?.available
-                          ? ` · ${computerUseRecipient.modelName || computerUseRecipient.modelId}`
-                          : ""}
-                      </>
-                    }
-                    collapsible
-                    defaultOpen={false}
-                    forceOpen={matchesSectionQuery(navSearch, COMPUTER_USE_SEARCH_KEYWORDS)}
-                  >
-                    <SettingRow asLabel title={t("settings.computerUseEnabled")} status={t("settings.computerUseEnabledHint")}>
+                {section === "computerUse" && !isDesktopComputerUseSupported() && <p>{t("settings.computerUseUnsupported")}</p>}
+                {section === "computerUse" && isDesktopComputerUseSupported() && (
+                  <>
+                  <SettingsGroup title={t("settings.computerUseTasks")}>
+                    <SettingRow asLabel setting="settings.computerUseEnabled" title={t("settings.computerUseEnabled")} status={t("settings.computerUseEnabledHint")}>
                       <ToggleSwitch
                         checked={computerUseEnabled}
                         disabled={saving}
@@ -1205,7 +1276,7 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                       />
                     </SettingRow>
                     <SettingRow
-                      title={t("settings.computerUseMode")}
+                      setting="settings.computerUseMode" title={t("settings.computerUseMode")}
                       status={computerUseMode === "standard" ? t("settings.computerUseStandardHint") : (
                         <>
                           {t("settings.computerUseAutoHint")}
@@ -1226,21 +1297,9 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                     </SettingRow>
 
                     <SettingRow
-                      title={t("settings.computerUseModel")}
-                      status={
-                        <>
-                          <div>{t("settings.computerUseModelDesc")}</div>
-                          {selectedComputerUseOption && (
-                            <div className="mt-[2px] text-tx-secondary">
-                              {selectedComputerUseOption.supportsImage
-                                ? t(selectedComputerUseOption.desktopProfile === "pixels" ? "models.desktopPixels"
-                                  : selectedComputerUseOption.desktopProfile === "relative1000" ? "models.desktopRelative"
-                                  : "models.desktopReadOnly")
-                                : t("settings.computerUseModelTextOnlyHint")}
-                            </div>
-                          )}
-                        </>
-                      }
+                      setting="settings.computerUseModel" title={t("settings.computerUseModel")}
+                      status={t(selectedComputerUseOption && !selectedComputerUseOption.supportsImage
+                        ? "settings.computerUseModelTextOnlyHint" : "settings.computerUseModelDesc")}
                     >
                       <Select
                         ariaLabel={t("settings.computerUseModel")}
@@ -1270,63 +1329,66 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                         ))}
                       </Select>
                     </SettingRow>
-
+                  </SettingsGroup>
+                  <SettingsGroup title={t("settings.computerUsePrivacy")}>
                     <SettingRow
-                      title={t("settings.computerUseRecipient")}
+                      setting="settings.computerUseRecipient" title={t("settings.computerUseRecipient")}
                       status={
                         <>
-                          <div>{t("settings.computerUseRecipientDesc")}</div>
-                          {computerUseRecipient ? (
-                            <div className="mt-[4px] space-y-[2px]">
-                              {!computerUseRecipient.available && (
-                                <div className="text-warning">
-                                  {t("settings.computerUseRecipientUnavailable")}
+                          <div>{t(computerUseScreenshots === "never" ? "settings.computerUseRecipientNoImages" : "settings.computerUseRecipientDesc")}</div>
+                          {computerUseScreenshots !== "never" && <div>{t("settings.computerUseRecipientCost")}</div>}
+                          {!computerUseRecipient?.available && (
+                            <div className="text-warning">{t("settings.computerUseRecipientUnavailable")}</div>
+                          )}
+                          {computerUseRecipient && (
+                            <div className="mt-1 break-words">
+                              {computerUseRecipient.available && <div className="text-tx-primary">
+                                {computerUseRecipient.providerName || computerUseRecipient.provider} · {computerUseRecipient.modelName || computerUseRecipient.modelId}
+                              </div>}
+                              <details className="mt-1 space-y-1">
+                                <summary className="cursor-pointer text-accent-ink">{t("settings.computerUseDetails")}</summary>
+                                {computerUseMode === "auto" && <div>{t("settings.computerUseAutoDetails")}</div>}
+                                <div>{t("settings.computerUseModelDetails")}</div>
+                                <div>
+                                  {t("settings.computerUseRecipientProvider", {
+                                    provider:
+                                      computerUseRecipient.providerName ||
+                                      computerUseRecipient.provider ||
+                                      "—",
+                                    id: computerUseRecipient.provider || "—",
+                                  })}
                                 </div>
-                              )}
-                              <div>
-                                {t("settings.computerUseRecipientProvider", {
-                                  provider:
-                                    computerUseRecipient.providerName ||
-                                    computerUseRecipient.provider ||
-                                    "—",
-                                  id: computerUseRecipient.provider || "—",
-                                })}
-                              </div>
-                              <div>
-                                {t("settings.computerUseRecipientModel", {
-                                  model:
-                                    computerUseRecipient.modelName ||
-                                    computerUseRecipient.modelId ||
-                                    "—",
-                                  id: computerUseRecipient.modelId || "—",
-                                })}
-                              </div>
-                              <div className="break-all">
-                                {t("settings.computerUseRecipientEndpoint", {
-                                  endpoint:
-                                    computerUseRecipient.endpoint ||
-                                    t("settings.computerUseRecipientEndpointMissing"),
-                                })}
-                              </div>
-                              <div>
-                                {computerUseRecipient.supportsImage
-                                  ? t("settings.computerUseRecipientCapabilityImage", {
-                                      profile: t(
-                                        computerUseRecipient.desktopProfile === "pixels"
-                                          ? "models.desktopPixels"
-                                          : computerUseRecipient.desktopProfile === "relative1000"
-                                            ? "models.desktopRelative"
-                                            : "models.desktopReadOnly"
-                                      ),
-                                    })
-                                  : t("settings.computerUseRecipientCapabilityReadOnly")}
-                              </div>
-                              <div>{t("settings.computerUseRecipientCost")}</div>
-                              <div>{t("settings.computerUseRecipientStop")}</div>
-                            </div>
-                          ) : (
-                            <div className="mt-[4px]">
-                              {t("settings.computerUseRecipientUnavailable")}
+                                <div>
+                                  {t("settings.computerUseRecipientModel", {
+                                    model:
+                                      computerUseRecipient.modelName ||
+                                      computerUseRecipient.modelId ||
+                                      "—",
+                                    id: computerUseRecipient.modelId || "—",
+                                  })}
+                                </div>
+                                <div className="break-all">
+                                  {t("settings.computerUseRecipientEndpoint", {
+                                    endpoint:
+                                      computerUseRecipient.endpoint ||
+                                      t("settings.computerUseRecipientEndpointMissing"),
+                                  })}
+                                </div>
+                                <div>
+                                  {computerUseRecipient.supportsImage
+                                    ? t("settings.computerUseRecipientCapabilityImage", {
+                                        profile: t(
+                                          computerUseRecipient.desktopProfile === "pixels"
+                                            ? "models.desktopPixels"
+                                            : computerUseRecipient.desktopProfile === "relative1000"
+                                              ? "models.desktopRelative"
+                                              : "models.desktopReadOnly"
+                                        ),
+                                      })
+                                    : t("settings.computerUseRecipientCapabilityReadOnly")}
+                                </div>
+                                <div>{t("settings.computerUseRecipientStop")}</div>
+                              </details>
                             </div>
                           )}
                         </>
@@ -1348,8 +1410,8 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                     </SettingRow>
 
                     <SettingRow
-                      title={t("settings.computerUseScreenshots")}
-                      status={t("settings.computerUseScreenshotsHint")}
+                      setting="settings.computerUseScreenshots" title={t("settings.computerUseScreenshots")}
+                      status={t(computerUseScreenshots === "never" ? "settings.computerUseScreenshotsOff" : "settings.computerUseScreenshotsHint")}
                     >
                       <Select
                         ariaLabel={t("settings.computerUseScreenshots")}
@@ -1368,8 +1430,9 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                     </SettingRow>
 
                     <SettingRow
-                      title={t("settings.computerUseObservation")}
-                      status={t("settings.computerUseObservationHint")}
+                      setting="settings.computerUseObservation" title={t("settings.computerUseObservation")}
+                      status={t(computerUseMode === "standard" || computerUseScreenshots === "never" || computerUseObservation === "never"
+                        ? "settings.computerUseObservationOff" : "settings.computerUseObservationHint")}
                     >
                       <Select
                         ariaLabel={t("settings.computerUseObservation")}
@@ -1388,10 +1451,12 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                         <option value="never">{t("settings.computerUseObservationNever")}</option>
                       </Select>
                     </SettingRow>
-
+                  </SettingsGroup>
+                  <SettingsGroup title={t("settings.computerUseControls")}>
                     <SettingRow
-                      title={t("settings.computerUseInputMode")}
-                      status={t("settings.computerUseInputModeHint")}
+                      setting="settings.computerUseInputMode" title={t("settings.computerUseInputMode")}
+                      status={t(computerUseInputMode === "auto" ? "settings.computerUseInputModeHint"
+                        : computerUseInputMode === "foreground" ? "settings.computerUseForegroundHint" : "settings.computerUseBackgroundHint")}
                     >
                       <Select
                         ariaLabel={t("settings.computerUseInputMode")}
@@ -1414,7 +1479,7 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                     </SettingRow>
 
                     <SettingRow
-                      title={t("settings.computerUseApprovalPolicy")}
+                      setting="settings.computerUseApprovalPolicy" title={t("settings.computerUseApprovalPolicy")}
                       status={t("settings.computerUseApprovalPolicyHint")}
                     >
                       <Select
@@ -1438,7 +1503,7 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                     </SettingRow>
 
                     <SettingRow
-                      title={t("settings.computerUseAllowApps")}
+                      setting="settings.computerUseAllowApps" title={t("settings.computerUseAllowApps")}
                       status={t("settings.computerUseAllowAppsHint")}
                     >
                       <input
@@ -1460,7 +1525,7 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                     </SettingRow>
 
                     <SettingRow
-                      title={t("settings.computerUseEmergencyHotkey")}
+                      setting="settings.computerUseEmergencyHotkey" title={t("settings.computerUseEmergencyHotkey")}
                       status={t("settings.computerUseEmergencyHotkeyHint")}
                     >
                       <input
@@ -1481,8 +1546,10 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                       />
                     </SettingRow>
                   </SettingsGroup>
+                  </>
                 )}
 
+                {section === "agent" && <>
                 <CodingSettings
                   settings={globalSettings}
                   saving={saving}
@@ -1495,12 +1562,11 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                 <SettingsGroup
                   title={t("settings.subagent")}
                   icon={<Users className="size-4" />}
-                  collapsible
-                  defaultOpen={false}
-                  forceOpen={matchesSectionQuery(navSearch, SUBAGENT_SEARCH_KEYWORDS)}
+                  frameless
                 >
 
-                  <SettingRow asLabel title={t("settings.subagentEnabled")}>
+
+                  <SettingRow asLabel setting="settings.subagentEnabled" title={t("settings.subagentEnabled")}>
                     <ToggleSwitch
                       checked={globalSettings.subagent?.enabled ?? true}
                       disabled={saving}
@@ -1516,7 +1582,7 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
 
                   <SettingRow
                     asLabel
-                    title={t("settings.subagentTeamEnabled")}
+                    setting="settings.subagentTeamEnabled" title={t("settings.subagentTeamEnabled")}
                   >
                     <ToggleSwitch
                       checked={globalSettings.subagent?.teamEnabled ?? true}
@@ -1531,8 +1597,10 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                     />
                   </SettingRow>
 
+                  <SettingsGroup title={t("settings.subagentAdvanced")} setting="settings.subagentAdvanced" collapsible defaultOpen={false}
+                    forceOpen={Boolean(target?.startsWith("settings.subagent") && !target.endsWith("Enabled"))}>
                   <SettingRow
-                    title={t("settings.subagentDefaultModel")}
+                    setting="settings.subagentDefaultModel" title={t("settings.subagentDefaultModel")}
                   >
                     {(() => {
                       const providers = bundle?.resolvedProviders ?? [];
@@ -1597,7 +1665,7 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                   </SettingRow>
 
                   <SettingRow
-                    title={t("settings.subagentDefaultThinking")}
+                    setting="settings.subagentDefaultThinking" title={t("settings.subagentDefaultThinking")}
                   >
                     <Select
                       ariaLabel={t("settings.subagentDefaultThinking")}
@@ -1624,7 +1692,7 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                     </Select>
                   </SettingRow>
 
-                  <SettingRow title={t("settings.subagentMaxActive")}>
+                  <SettingRow setting="settings.subagentMaxActive" title={t("settings.subagentMaxActive")}>
                     <input
                       type="number"
                       min={1}
@@ -1649,16 +1717,17 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                       className="w-24 rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-composer px-2.5 py-1 text-right font-mono text-[12px] text-tx-primary outline-none focus:border-accent"
                     />
                   </SettingRow>
+                  </SettingsGroup>
                 </SettingsGroup>
 
                 <SettingsGroup
-                  title={t("settings.group.agentAdvancedRuntime")}
+                  title={t("settings.group.agentAdvancedRuntime")} setting="settings.group.agentAdvancedRuntime"
                   icon={<Cpu className="size-4" />}
                   collapsible
                   defaultOpen={false}
-                  forceOpen={matchesSectionQuery(navSearch, COMPACTION_SEARCH_KEYWORDS)}
+                  forceOpen={target === "settings.group.agentAdvancedRuntime" || Boolean(target?.startsWith("settings.compaction"))}
                 >
-                  <SettingRow title={t("settings.compactionThreshold")}>
+                  <SettingRow setting="settings.compactionThreshold" title={t("settings.compactionThreshold")}>
                     <div className="flex items-center gap-1.5">
                       <input
                         type="number"
@@ -1687,7 +1756,7 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                   </SettingRow>
 
                   <SettingRow
-                    title={t("settings.compactionModel")}
+                    setting="settings.compactionModel" title={t("settings.compactionModel")}
                     status={t("settings.compactionModelDesc")}
                   >
                     <Select
@@ -1730,6 +1799,7 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                     </Select>
                   </SettingRow>
                 </SettingsGroup>
+                </>}
               </div>
             )}
 
@@ -1751,61 +1821,62 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                   }
                 />
 
-                <div className="pragent-settings-panel pragent-settings-keys divide-y divide-bd-divider">
-                  {(Object.keys(DEFAULT_HOTKEYS) as HotkeyAction[]).map((action) => {
-                    const currentCombo = hotkeys[action] || DEFAULT_HOTKEYS[action];
-                    const isMac =
-                      typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.platform ?? "");
-                    const displayCombo = currentCombo
-                      .replace(/\bMod\b/g, isMac ? "⌘" : "Ctrl")
-                      .replace(/\bEscape\b/g, "Esc");
-                    const listening = capturingAction === action;
-                    return (
-                      <div
-                        key={action}
-                        className="flex min-h-[46px] flex-wrap items-center justify-between gap-x-[12px] gap-y-[4px] py-[7px]"
-                      >
-                        <span className="text-[13px] font-medium text-tx-primary">
-                          {t(`hotkeys.action.${action}` as const)}
-                        </span>
-                        <button
-                          type="button"
-                          aria-pressed={listening}
-                          aria-label={`${t(`hotkeys.action.${action}` as const)}: ${listening ? t("hotkeys.pressKeys") : displayCombo}`}
-                          onClick={() => setCapturingAction(listening ? null : action)}
-                          onBlur={() => setCapturingAction(null)}
-                          className="ml-auto inline-flex min-h-[30px] cursor-pointer items-center rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                        >
-                          {listening ? (
-                            <span className="inline-flex min-h-[24px] items-center rounded-md bg-accent-subtle px-2 text-[12px] font-medium text-accent-ink ring-1 ring-accent/50">
-                              {t("hotkeys.pressKeys")}
+                {hotkeyGroups.map(group => (
+                  <SettingsGroup key={group.title} title={t(group.title)} frameless>
+                    <div className="pragent-settings-keys divide-y divide-bd-divider">
+                      {group.actions.map((action) => {
+                        const displayCombo = displayHotkey(hotkeyValue(hotkeys, action));
+                        const comboLabel = displayCombo || t("hotkeys.notSet");
+                        const listening = capturingAction === action;
+                        return (
+                          <div
+                            key={action}
+                            data-setting={`hotkeys.action.${action}`}
+                            className="flex min-h-[46px] flex-wrap items-center justify-between gap-x-[12px] gap-y-[4px] py-[7px]"
+                          >
+                            <span className="text-[13px] font-medium text-tx-primary">
+                              {t(`hotkeys.action.${action}` as const)}
                             </span>
-                          ) : (
-                            <Kbd className="px-2 py-[2px] text-[11px] text-tx-secondary hover:border-bd-strong hover:text-tx-primary">
-                              {displayCombo}
-                            </Kbd>
-                          )}
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
+                            <button
+                              type="button"
+                              aria-pressed={listening}
+                              aria-label={`${t(`hotkeys.action.${action}` as const)}: ${listening ? t("hotkeys.pressKeys") : comboLabel}`}
+                              onClick={() => setCapturingAction(listening ? null : action)}
+                              onBlur={() => setCapturingAction(null)}
+                              className="ml-auto inline-flex min-h-[30px] cursor-pointer items-center rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                            >
+                              {listening ? (
+                                <span className="inline-flex min-h-[24px] items-center rounded-md bg-accent-subtle px-2 text-[12px] font-medium text-accent-ink ring-1 ring-accent/50">
+                                  {t("hotkeys.pressKeys")}
+                                </span>
+                              ) : (
+                                <Kbd className="px-2 py-[2px] text-[11px] text-tx-secondary hover:border-bd-strong hover:text-tx-primary">
+                                  {comboLabel}
+                                </Kbd>
+                              )}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </SettingsGroup>
+                ))}
               </div>
             )}
 
             {section === "models" && (
-              <div className="w-full">
-                <ModelsSettings />
+              <div className="w-full max-w-[720px]">
+                <ModelsSettings searchTarget={target} />
               </div>
             )}
             {section === "extensions" && (
               <div className="max-w-[720px]">
-                <ExtensionsSettings initialTab={/mcp/i.test(navSearch) ? "mcp" : "skills"} />
+                <ExtensionsSettings initialTab={target === "extension.mcp" ? "mcp" : target === "extension.skills" ? "skills" : undefined} />
               </div>
             )}
             {section === "plugins" && (
               <div className="max-w-[720px]">
-                <PluginsSettings />
+                <PluginsSettings searchTarget={target} />
               </div>
             )}
             {section === "archived" && (

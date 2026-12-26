@@ -300,10 +300,6 @@ import {
   formatUsageUsd,
 } from "../src/lib/usageStats.ts";
 import {
-  evaluateUsageBudget,
-  isBudgetConfigured,
-} from "../src/lib/usageBudget.ts";
-import {
   TimeScale,
   buildCheckpointExport,
   formatProgress,
@@ -3326,18 +3322,18 @@ describe("sidebar session preview", () => {
   const make = (count: number) =>
     Array.from({ length: count }, (_, i) => ({ sessionId: `s${i}`, updatedAt: i }));
 
-  it("previews the newest five sessions and folds the rest", () => {
+  it("previews the newest three sessions and folds the rest", () => {
     const slice = splitSidebarSessions(make(9));
-    assert.deepEqual(slice.visible.map((s) => s.sessionId), ["s0", "s1", "s2", "s3", "s4"]);
-    assert.deepEqual(slice.hidden.map((s) => s.sessionId), ["s5", "s6", "s7", "s8"]);
+    assert.deepEqual(slice.visible.map((s) => s.sessionId), ["s0", "s1", "s2"]);
+    assert.deepEqual(slice.hidden.map((s) => s.sessionId), ["s3", "s4", "s5", "s6", "s7", "s8"]);
     assert.equal(slice.truncated, true);
   });
 
   it("shows everything when the workspace fits or the user expands it", () => {
-    const five = splitSidebarSessions(make(5));
-    assert.equal(five.visible.length, 5);
-    assert.deepEqual(five.hidden, []);
-    assert.equal(five.truncated, false);
+    const three = splitSidebarSessions(make(3));
+    assert.equal(three.visible.length, 3);
+    assert.deepEqual(three.hidden, []);
+    assert.equal(three.truncated, false);
 
     const expanded = splitSidebarSessions(make(9), { expanded: true });
     assert.equal(expanded.visible.length, 9);
@@ -3356,27 +3352,26 @@ describe("sidebar session preview", () => {
     });
     assert.deepEqual(
       slice.visible.map((s) => s.sessionId),
-      ["s0", "s1", "s2", "s3", "s4", "s6", "s8"],
+      ["s0", "s1", "s2", "s6", "s8"],
       "folded rows keep their original order around the kept ones"
     );
-    assert.deepEqual(slice.hidden.map((s) => s.sessionId), ["s5", "s7"]);
+    assert.deepEqual(slice.hidden.map((s) => s.sessionId), ["s3", "s4", "s5", "s7"]);
   });
 
-  it("hides the fold toggle when the active session fills the preview", () => {
-    // 6 sessions, the oldest is open: every row fits in the preview, so a
-    // "show the other 0 sessions" row would be dead UI.
+  it("keeps the active session visible without exceeding the preview when possible", () => {
+    // 6 sessions, the oldest is open: the active row is kept in addition to the newest three.
     const slice = splitSidebarSessions(make(6), { activeSessionId: "s5" });
-    assert.equal(slice.visible.length, 6);
-    assert.deepEqual(slice.hidden, []);
+    assert.equal(slice.visible.length, 4);
+    assert.deepEqual(slice.hidden.map((s) => s.sessionId), ["s3", "s4"]);
     assert.equal(slice.truncated, true);
-    assert.equal(shouldShowSidebarSessionFold(slice, false), false);
+    assert.equal(shouldShowSidebarSessionFold(slice, false), true);
     // Once expanded, the toggle stays so the user can collapse the list again.
     assert.equal(shouldShowSidebarSessionFold(slice, true), true);
 
     const folded = splitSidebarSessions(make(9));
     assert.equal(shouldShowSidebarSessionFold(folded, false), true);
     assert.equal(shouldShowSidebarSessionFold(folded, true), true);
-    const fits = splitSidebarSessions(make(5));
+    const fits = splitSidebarSessions(make(3));
     assert.equal(shouldShowSidebarSessionFold(fits, false), false);
   });
 });
@@ -4769,77 +4764,6 @@ describe("usageStats", () => {
     });
     assert.equal(items.length, 8);
     assert.equal(items.reduce((a, b) => a + b.pct, 0), 100);
-  });
-});
-
-describe("usageBudget", () => {
-  const baseReport = {
-    today: "2026-11-28",
-    totalTokens: 1000,
-    totalInputTokens: 800,
-    totalOutputTokens: 200,
-    totalCacheReadTokens: 0,
-    totalCacheWriteTokens: 0,
-    totalCostUsd: 13,
-    unpricedTokens: 0,
-    unpricedModels: [],
-    totalSessions: 1,
-    totalTurns: 2,
-    activeDays: 1,
-    daily: [
-      { date: "2026-10-31", totalTokens: 9000, inputTokens: 7000, outputTokens: 2000, cacheReadTokens: 0, costUsd: 90, unpricedTokens: 0, sessions: 1, turns: 1 },
-      { date: "2026-11-27", totalTokens: 4000, inputTokens: 3200, outputTokens: 800, cacheReadTokens: 0, costUsd: 8, unpricedTokens: 0, sessions: 1, turns: 1 },
-      { date: "2026-11-28", totalTokens: 1000, inputTokens: 800, outputTokens: 200, cacheReadTokens: 0, costUsd: 5, unpricedTokens: 0, sessions: 1, turns: 1 },
-    ],
-    modelDaily: [],
-    models: [],
-    breakdown: {
-      systemPrompt: 0, toolDefinitions: 0, userMessages: 0, injectedContent: 0,
-      skillInjections: 0, toolCalls: 0, modelThinking: 0, modelReply: 0,
-    },
-  };
-
-  it("ignores empty or non-positive budgets and reports configured state", () => {
-    assert.equal(isBudgetConfigured(undefined), false);
-    assert.equal(isBudgetConfigured({ dailyCostUsd: 0, monthlyTokens: -1 }), false);
-    assert.equal(isBudgetConfigured({ dailyCostUsd: 5 }), true);
-    const evaluation = evaluateUsageBudget(baseReport, { dailyCostUsd: 0, monthlyTokens: Number.NaN });
-    assert.equal(evaluation.hasBudget, false);
-    assert.equal(evaluation.worst, "ok");
-  });
-
-  it("evaluates daily and monthly cost/token thresholds at 80% and 100%", () => {
-    const warning = evaluateUsageBudget(baseReport, { dailyCostUsd: 6, monthlyCostUsd: 100, monthlyTokens: 10_000 });
-    // Today: 5/6 = 83% warning; month: 13/100 = 13% ok; month tokens: 5000/10000 = 50% ok.
-    const daily = warning.metrics.find((metric) => metric.key === "dailyCost")!;
-    assert.equal(daily.level, "warning");
-    assert.equal(warning.worst, "warning");
-    assert.equal(warning.exceeded, false);
-
-    const exceeded = evaluateUsageBudget(baseReport, { dailyCostUsd: 5, monthlyTokens: 5000 });
-    assert.equal(exceeded.metrics.find((metric) => metric.key === "dailyCost")!.level, "exceeded");
-    // Month excludes 2026-10-31: 4000 + 1000 = 5000 => exactly 100%.
-    assert.equal(exceeded.metrics.find((metric) => metric.key === "monthlyTokens")!.used, 5000);
-    assert.equal(exceeded.metrics.find((metric) => metric.key === "monthlyTokens")!.level, "exceeded");
-    assert.equal(exceeded.worst, "exceeded");
-    assert.equal(exceeded.exceeded, true);
-  });
-
-  it("treats unpriced tokens as unknown cost instead of zero", () => {
-    const report = {
-      ...baseReport,
-      unpricedTokens: 700,
-      unpricedModels: ["local/unknown-model"],
-      daily: baseReport.daily.map((point) =>
-        point.date === "2026-11-28" ? { ...point, unpricedTokens: 700 } : point
-      ),
-    };
-    const evaluation = evaluateUsageBudget(report, { dailyCostUsd: 100 });
-    const daily = evaluation.metrics[0];
-    assert.equal(daily.incomplete, true);
-    assert.equal(daily.level, "warning");
-    assert.equal(evaluation.incompleteCost, true);
-    assert.equal(daily.unpricedTokens, 700);
   });
 });
 

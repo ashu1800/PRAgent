@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use tauri::ipc::Channel;
-use tauri::State;
+use tauri::{AppHandle, State};
+use tauri_plugin_dialog::DialogExt;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::runner::AgentStreamEvent;
@@ -910,11 +911,68 @@ pub async fn session_export_html(
     Ok(out_path)
 }
 
-/// Validates that a session transcript and its sibling input queue both live under
-/// `sessions_dir` and returns the canonical transcript (when it still exists) plus the
-/// queue path to remove. The transcript may already be gone (a partially deleted session),
-/// but its canonical parent still has to be inside the sessions tree so deleting a missing
-/// path can never remove a `.queue.json` outside it.
+#[tauri::command]
+pub async fn session_export_pragent(
+    state: State<'_, Arc<AppRuntimeState>>,
+    app: AppHandle,
+    session_id: String,
+) -> AppResult<bool> {
+    let session_arc = state
+        .sessions
+        .get(&session_id)
+        .map(|entry| Arc::clone(entry.value()))
+        .ok_or_else(|| AppError::NotFound(format!("Session not loaded: {session_id}")))?;
+    let file_path = session_arc.lock().await.file_path.clone();
+    let picked = tokio::task::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_file_name("pragent-session.pragent")
+            .add_filter("PRAgent 会话", &["pragent"])
+            .blocking_save_file()
+    })
+    .await
+    .map_err(|e| AppError::Tool(format!("session export picker failed: {e}")))?;
+    let Some(destination) = picked else {
+        return Ok(false);
+    };
+    let destination = PathBuf::from(destination.to_string());
+    tokio::task::spawn_blocking(move || {
+        crate::session::pragent::export_to_file(&file_path, &destination)
+    })
+    .await
+    .map_err(|e| AppError::Session(format!("PRAgent export failed: {e}")))??;
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn session_import_pragent(app: AppHandle) -> AppResult<Option<String>> {
+    let picked = tokio::task::spawn_blocking(move || {
+        let file = app
+            .dialog()
+            .file()
+            .add_filter("PRAgent 会话", &["pragent"])
+            .blocking_pick_file()?;
+        let cwd = app.dialog().file().blocking_pick_folder();
+        cwd.map(|cwd| (file.to_string(), cwd.to_string()))
+    })
+    .await
+    .map_err(|e| AppError::Tool(format!("session import picker failed: {e}")))?;
+    let Some((source, cwd)) = picked else {
+        return Ok(None);
+    };
+    tokio::task::spawn_blocking(move || {
+        crate::session::pragent::import_from_file(Path::new(&source), Path::new(&cwd))
+    })
+    .await
+    .map_err(|e| AppError::Session(format!("PRAgent import failed: {e}")))
+    .and_then(|result| result.map(Some))
+}
+
+/// Validates that a session transcript and its sibling input queue both live under `sessions_dir`
+/// and returns the canonical transcript (when it still exists) plus the queue path to remove.
+/// The transcript may already be gone (a partially deleted session), but its canonical parent
+/// still has to be inside the sessions tree so deleting a missing path can never remove a
+/// `.queue.json` outside it.
 fn resolve_deletable_session_paths(
     sessions_dir: &Path,
     session_path: &Path,

@@ -66,7 +66,7 @@ function skillDescription(text: string, query: string, expanded: boolean) {
   );
 }
 
-export const SkillsSettings: React.FC = () => {
+export const SkillsSettings: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
   const { t } = useI18n();
   const cwd = useWorkspaceStore((s) => s.cwd);
   const refreshConfig = useConfigStore((s) => s.refreshConfig);
@@ -469,51 +469,56 @@ export const SkillsSettings: React.FC = () => {
     setSelectedSources(next);
   };
 
+  const enabledBadge = allSkills.length > 0 ? (
+    <span className="text-[13px] tabular-nums text-tx-secondary">
+      {t("skills.enabledCount", { enabled: enabledTotal, total: allSkills.length })}
+    </span>
+  ) : undefined;
+
+  const headerActions = (
+    <>
+      <Tooltip content={t("skills.refresh")} wrapperClassName="inline-flex">
+        <button
+          type="button"
+          onClick={() => void loadSkills()}
+          aria-label={t("skills.refresh")}
+          disabled={loading || !!busyKey || savingForm || importing}
+          className="pragent-dismiss disabled:opacity-50"
+        >
+          <RefreshCw aria-hidden="true" className={loading ? "motion-safe:animate-spin" : ""} />
+        </button>
+      </Tooltip>
+      <button
+        type="button"
+        onClick={openImportPanel}
+        disabled={!!busyKey || savingForm || importing}
+        className="inline-flex items-center gap-1.5 border border-bd-subtle bg-elevated text-tx-primary hover:bg-hover disabled:opacity-50"
+      >
+        <Download aria-hidden="true" />
+        <span>{t("skills.import")}</span>
+      </button>
+      <button
+        type="button"
+        onClick={(e) => void openCreateForm(e.currentTarget)}
+        disabled={!!busyKey || savingForm || importing}
+        className="pragent-btn-primary inline-flex items-center gap-1.5"
+      >
+        <Plus aria-hidden="true" />
+        <span>{t("skills.add")}</span>
+      </button>
+    </>
+  );
+
   return (
     <div className="pragent-extension-page pragent-skills-page space-y-4">
-      <SettingsPageHeader
-        title={t("skills.title")}
-        badge={
-          allSkills.length > 0 ? (
-            <span className="text-[13px] tabular-nums text-tx-secondary">
-              {t("skills.enabledCount", { enabled: enabledTotal, total: allSkills.length })}
-            </span>
-          ) : undefined
-        }
-        actions={
-          <>
-            <Tooltip content={t("skills.refresh")} wrapperClassName="inline-flex">
-              <button
-                type="button"
-                onClick={() => void loadSkills()}
-                aria-label={t("skills.refresh")}
-                disabled={loading || !!busyKey || savingForm || importing}
-                className="pragent-dismiss disabled:opacity-50"
-              >
-                <RefreshCw aria-hidden="true" className={loading ? "motion-safe:animate-spin" : ""} />
-              </button>
-            </Tooltip>
-            <button
-              type="button"
-              onClick={openImportPanel}
-              disabled={!!busyKey || savingForm || importing}
-              className="inline-flex items-center gap-1.5 border border-bd-subtle bg-elevated text-tx-primary hover:bg-hover disabled:opacity-50"
-            >
-              <Download aria-hidden="true" />
-              <span>{t("skills.import")}</span>
-            </button>
-            <button
-              type="button"
-              onClick={(e) => void openCreateForm(e.currentTarget)}
-              disabled={!!busyKey || savingForm || importing}
-              className="pragent-btn-primary inline-flex items-center gap-1.5"
-            >
-              <Plus aria-hidden="true" />
-              <span>{t("skills.add")}</span>
-            </button>
-          </>
-        }
-      />
+      {embedded ? (
+        <header className="flex flex-wrap items-center justify-between gap-2">
+          {enabledBadge}
+          <div className="ml-auto flex flex-wrap items-center gap-2">{headerActions}</div>
+        </header>
+      ) : (
+        <SettingsPageHeader title={t("skills.title")} badge={enabledBadge} actions={headerActions} />
+      )}
 
       {notice && (
         <div role="status" className="pragent-extension-notice">

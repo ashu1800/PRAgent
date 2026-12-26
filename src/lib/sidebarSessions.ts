@@ -1,5 +1,5 @@
 /** How many recent sessions a workspace shows before the rest fold away. */
-export const SIDEBAR_SESSION_PREVIEW_LIMIT = 5;
+export const SIDEBAR_SESSION_PREVIEW_LIMIT = 3;
 
 export interface SidebarSessionSliceOptions {
   /** Pinned sessions always stay visible, wherever they sort in the list. */

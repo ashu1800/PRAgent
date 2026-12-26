@@ -25,8 +25,10 @@ export const ShortcutCheatsheetModal: React.FC = () => {
 
   if (!open) return null;
 
-  const comboFor = (action: HotkeyAction) =>
-    formatComboDisplay(hotkeys[action] || DEFAULT_HOTKEYS[action]);
+  const comboFor = (action: HotkeyAction) => {
+    const combo = hotkeys[action] ?? DEFAULT_HOTKEYS[action];
+    return formatComboDisplay(combo) || t("hotkeys.notSet");
+  };
 
   const groups = [
     {

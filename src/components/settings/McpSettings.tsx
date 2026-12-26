@@ -166,7 +166,7 @@ function statusMeta(status: McpServerStatus) {
   }
 }
 
-export const McpSettings: React.FC = () => {
+export const McpSettings: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
   const { t } = useI18n();
   const [state, setState] = useState<McpState | null>(null);
   const [loading, setLoading] = useState(true);
@@ -411,38 +411,41 @@ export const McpSettings: React.FC = () => {
     }
   };
 
+  const headerActions = (
+    <>
+      <button
+        type="button"
+        onClick={() => void reconnectAll()}
+        disabled={busyId !== null}
+        className="inline-flex items-center gap-1.5 rounded-lg bg-hover px-2.5 py-1.5 text-[11px] text-tx-secondary hover:bg-hover-solid disabled:opacity-50"
+      >
+        <RefreshCw className={`h-3.5 w-3.5 ${busyId === "*" ? "animate-spin" : ""}`} />
+        {t("mcp.refreshAll")}
+      </button>
+      <button
+        type="button"
+        onClick={async () => {
+          if (!(await confirmDiscardDraft())) return;
+          const fresh = { ...EMPTY_DRAFT };
+          setEditingId(null);
+          setDraftBaseline(fresh);
+          setDraft(fresh);
+        }}
+        className="pragent-btn-primary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11.5px] font-medium cursor-pointer"
+      >
+        <Plus className="h-3.5 w-3.5" />
+        {t("mcp.add")}
+      </button>
+    </>
+  );
+
   return (
     <div className="pragent-extension-page space-y-4">
-      <SettingsPageHeader
-        title={t("mcp.title")}
-        actions={
-          <>
-            <button
-              type="button"
-              onClick={() => void reconnectAll()}
-              disabled={busyId !== null}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-hover px-2.5 py-1.5 text-[11px] text-tx-secondary hover:bg-hover-solid disabled:opacity-50"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${busyId === "*" ? "animate-spin" : ""}`} />
-              {t("mcp.refreshAll")}
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                if (!(await confirmDiscardDraft())) return;
-                const fresh = { ...EMPTY_DRAFT };
-                setEditingId(null);
-                setDraftBaseline(fresh);
-                setDraft(fresh);
-              }}
-              className="pragent-btn-primary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11.5px] font-medium cursor-pointer"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              {t("mcp.add")}
-            </button>
-          </>
-        }
-      />
+      {embedded ? (
+        <header className="flex flex-wrap items-center justify-end gap-2">{headerActions}</header>
+      ) : (
+        <SettingsPageHeader title={t("mcp.title")} actions={headerActions} />
+      )}
       {state && (
         <span className="block font-mono text-[11.5px] leading-[18px] text-tx-secondary">
           {t("mcp.configPath")}: {state.configPath}

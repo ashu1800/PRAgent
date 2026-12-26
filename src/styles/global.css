@@ -2861,10 +2861,10 @@ pre.pragent-tool-stream { max-height: 12lh; }
 /* File diff 3D flip digits (features/chat-files/chat-files.css) */
 @keyframes dsh-claude-file-roll-out {
   from { transform: translateY(0) rotateX(0deg); opacity: 1; }
-  to { transform: translateY(0.45em) rotateX(90deg); opacity: 0; }
+  to { transform: translateY(-0.45em) rotateX(-90deg); opacity: 0; }
 }
 @keyframes dsh-claude-file-roll-in {
-  from { transform: translateY(-0.45em) rotateX(-90deg); opacity: 0; }
+  from { transform: translateY(0.45em) rotateX(90deg); opacity: 0; }
   to { transform: translateY(0) rotateX(0deg); opacity: 1; }
 }
 
@@ -4029,6 +4029,12 @@ a.pragent-file-chip code.pragent-file-chip > svg {
   line-height: 1.55;
 }
 .pragent-run-notice { padding: 8px 10px; }
+.pragent-compaction-card {
+  padding-block: 12px;
+  border-color: color-mix(in srgb, var(--notice-tone) 24%, var(--ui-border-subtle));
+  background: color-mix(in srgb, var(--notice-tone) 5%, var(--ui-bg-elevated));
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--ui-shadow-card) 18%, transparent);
+}
 .pragent-run-notice[role="status"] { --notice-tone: var(--ui-accent-ink); }
 .pragent-run-notice[data-tone="warning"] { --notice-tone: var(--ui-warning); }
 .pragent-run-notice button:not(:last-child) { color: inherit; }
@@ -5283,6 +5289,21 @@ a.pragent-file-chip code.pragent-file-chip > svg {
   }
 }
 .pragent-settings-stack { container: settings / inline-size; }
+.pragent-settings-stack .pragent-settings-panel {
+  padding-inline: 0;
+  border: none;
+  background: transparent;
+}
+.pragent-settings-scroll [data-search-match] {
+  outline: 2px solid var(--ui-accent);
+  outline-offset: 3px;
+  border-radius: 6px;
+}
+.pragent-settings-stack [data-setting="settings.computerUseRecipient"] {
+  padding-inline: 12px;
+  background: var(--ui-bg-card);
+  border-radius: 10px;
+}
 
 /* 预览仅在缩略图内应用各套配色，界面本身仍使用当前主题。 */
 .pragent-theme-picker[data-side="above"] { --enter-y: 3px; }
@@ -6295,6 +6316,19 @@ input:focus-visible + :is(.pragent-checkbox-box, .pragent-switch-track) {
   gap: 8px;
   width: min(356px, 100vw - 32px);
   max-height: calc(100dvh - var(--toast-top) - 12px);
+  pointer-events: none;
+}
+.pragent-toast-bottom-center {
+  position: fixed;
+  z-index: 120;
+  right: 0;
+  bottom: 16px;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(356px, 100vw - 32px);
+  margin-inline: auto;
   pointer-events: none;
 }
 /* 文件操作通知沿用右下角位置，指定右上角的通知单独排在顶部。 */
@@ -9586,7 +9620,6 @@ details[open]::details-content {
 
 /* 5. 图片灯箱悬浮底栏轻质液态玻璃药丸（1px 内高光 + 极微边缘光泽，文字保持锐利） */
 .pragent-liquid-pill {
-  position: relative;
   background: rgba(18, 20, 26, 0.52);
   -webkit-backdrop-filter: blur(14px) saturate(1.45) brightness(1.04);
   backdrop-filter: blur(14px) saturate(1.45) brightness(1.04);

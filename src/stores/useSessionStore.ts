@@ -10,7 +10,6 @@ import { mergePendingEntries } from "@/lib/chatTurns";
 import { appendTraceEvent } from "@/lib/runTrace";
 import { applyComputerUseStatus } from "@/lib/computerTool";
 import { notifySessionAttention } from "@/lib/notifications";
-import { checkUsageBudgetReminder } from "@/lib/usageBudgetReminder";
 import {
   HERO_DRAFT_KEY,
   loadPersistedDrafts,
@@ -238,7 +237,7 @@ interface SessionStoreState {
     maxGoalRounds?: number
   ) => Promise<GoalState | null>;
   switchBranch: (targetEntryId: string, summarizeAbandoned: boolean, requiredEntryId?: string) => Promise<SessionLoadedState | undefined>;
-  forkFrom: (entryId: string, draft?: DraftSnapshot, worktreeRevision?: string) => Promise<void>;
+  forkFrom: (entryId: string, draft?: DraftSnapshot, worktreeRevision?: string) => Promise<SessionLoadedState | undefined>;
   setLabel: (targetId: string, label: string | null) => Promise<void>;
   sendPrompt: (
     text: string,
@@ -347,7 +346,6 @@ export function getLoadedSessionToolText(
 ): string | undefined {
   return resolvedToolTexts.get(sessionToolTextKey(sessionId, entryId, contentIndex));
 }
-
 
 function activateSessionWorkspace(session: SessionLoadedState) {
   const project = session.worktree?.projectCwd ?? session.cwd;
@@ -1024,6 +1022,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       void activateSessionWorkspace(loaded);
     }
     await get().loadSessionList();
+    return loaded;
   },
 
   async setLabel(targetId, label) {
@@ -1935,7 +1934,6 @@ function handleStreamEvent(
           isBackgroundSession: isBg,
           detailText: ev.status === "error" ? (errMsg ?? undefined) : undefined,
         });
-        if (ev.status === "completed") void checkUsageBudgetReminder({ skipThrottle: true });
       }
       void reloadCurrentSession(originSessionId, get, set).catch(() => {});
       {

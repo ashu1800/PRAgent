@@ -49,6 +49,22 @@ function pluginHasConfigForm(plugin: PluginInfo): boolean {
   return Boolean(plugin.configuration?.length);
 }
 
+/** 直接向用户提示涉及会话、模型、工作区文本或全局文件的受控能力。 */
+const sensitiveCapabilities = new Set([
+  "session/info",
+  "session/messages",
+  "session/entries",
+  "session/plugin-log",
+  "session/plugin-append",
+  "session/enqueue",
+  "sessions/loaded",
+  "llm/complete",
+  "workspace/read-text",
+  "instructions/save-global-file",
+  "instructions/delete-global-file",
+  "session.sendPrompt",
+]);
+
 const PluginPermissionsSummary: React.FC<{ plugin: PluginInfo; showNote?: boolean }> = ({
   plugin,
   showNote = false,
@@ -78,7 +94,7 @@ const PluginPermissionsSummary: React.FC<{ plugin: PluginInfo; showNote?: boolea
   );
 };
 
-export const PluginsSettings: React.FC = () => {
+export const PluginsSettings: React.FC<{ searchTarget?: string }> = ({ searchTarget }) => {
   const { t } = useI18n();
   const plugins = usePluginStore((s) => s.plugins);
   const loading = usePluginStore((s) => s.loading);
@@ -319,7 +335,7 @@ export const PluginsSettings: React.FC = () => {
   return (
     <div className="pragent-extension-page space-y-4">
       <SettingsPageHeader
-        title={t("plugins.title")}
+        title={t("settings.nav.plugins")}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -333,6 +349,8 @@ export const PluginsSettings: React.FC = () => {
             </button>
             <button
               type="button"
+              data-setting="plugin.localize"
+              data-search-match={searchTarget === "plugin.localize" ? "true" : undefined}
               onClick={() => void pickAndInspect("development")}
               disabled={inspecting !== null || installing}
               className="inline-flex items-center gap-1.5 rounded-lg bg-hover px-2.5 py-1.5 text-[11.5px] text-tx-secondary transition-colors hover:bg-hover-solid hover:text-tx-primary disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
@@ -359,6 +377,8 @@ export const PluginsSettings: React.FC = () => {
             </button>
             <button
               type="button"
+              data-setting="plugin.install"
+              data-search-match={searchTarget === "plugin.install" ? "true" : undefined}
               onClick={() => void pickAndInspect("directory")}
               disabled={inspecting !== null || installing}
               className="pragent-btn-primary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11.5px] font-medium disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
@@ -532,6 +552,8 @@ export const PluginsSettings: React.FC = () => {
               prompts: plugin.prompts?.length ?? 0,
               panels: plugin.panels?.length ?? 0,
             };
+            const sensitivePermissions =
+              plugin.permissions?.filter((permission) => sensitiveCapabilities.has(permission)) ?? [];
             return (
               <li
                 key={plugin.id}
@@ -556,63 +578,56 @@ export const PluginsSettings: React.FC = () => {
                       <Puzzle className="h-4 w-4" strokeWidth={1.65} aria-hidden="true" />
                     </div>
                     <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="text-[14px] font-semibold text-tx-primary">
-                        {name}
-                      </h3>
-                      <span className="font-mono text-[11.5px] text-tx-secondary">
-                        v{plugin.version}
-                      </span>
-                      {plugin.developmentPath && (
-                        <span className="pragent-extension-tag">
-                          {t("plugins.dev.label")}
-                        </span>
-                      )}
-                      {plugin.isBuiltin && (
-                        <span className="pragent-extension-tag">
-                          {t("plugins.builtin")}
-                        </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-[14px] font-semibold text-tx-primary">
+                          {name}
+                        </h3>
+                        {plugin.developmentPath && (
+                          <span className="pragent-extension-tag">
+                            {t("plugins.dev.label")}
+                          </span>
+                        )}
+                        {plugin.isBuiltin && (
+                          <span className="pragent-extension-tag">
+                            {t("plugins.builtin")}
+                          </span>
+                        )}
+                        {plugin.legacyBuiltinIdConflict && (
+                          <span className="rounded-full bg-warning/15 px-1.5 py-0.5 text-[11px] text-warning">
+                            {t("plugins.legacyIdConflictBadge")}
+                          </span>
+                        )}
+                      </div>
+                      {description && (
+                        <p className="mt-1 max-w-[620px] text-[13px] leading-[20px] text-tx-primary">
+                          {description}
+                        </p>
                       )}
                       {plugin.legacyBuiltinIdConflict && (
-                        <span className="rounded-full bg-warning/15 px-1.5 py-0.5 text-[11px] text-warning">
-                          {t("plugins.legacyIdConflictBadge")}
-                        </span>
+                        <p className="mt-1 max-w-[620px] text-[11px] leading-relaxed text-warning">
+                          {t("plugins.legacyIdConflict")}
+                        </p>
                       )}
-                      <span className="inline-flex items-center gap-1.5 text-[11.5px] text-tx-secondary">
-                        <span
-                          aria-hidden="true"
-                          className={`h-1.5 w-1.5 rounded-full ${
-                            plugin.enabled ? "bg-success" : "bg-tx-muted/60"
-                          }`}
-                        />
-                        {plugin.enabled ? t("plugins.enabled") : t("plugins.disabled")}
-                      </span>
-                    </div>
-                    <p className="mt-1 font-mono text-[11.5px] text-tx-secondary">
-                      {plugin.id}
-                    </p>
-                    {plugin.developmentPath && (
-                      <p className="font-mono text-[11.5px] text-accent-ink">{plugin.developmentPath}</p>
-                    )}
-                    {description && (
-                      <p className="mt-1 max-w-[620px] text-[13px] leading-[20px] text-tx-primary">
-                        {description}
-                      </p>
-                    )}
-                    {plugin.legacyBuiltinIdConflict && (
-                      <p className="mt-1 max-w-[620px] text-[11px] leading-relaxed text-warning">
-                        {t("plugins.legacyIdConflict")}
-                      </p>
-                    )}
-                    <p className="mt-1.5 text-[12px] text-tx-secondary tabular-nums">
-                      {t("plugins.contents", counts)}
-                    </p>
-                    <div className="mt-1.5">
-                      <PluginPermissionsSummary plugin={plugin} />
-                    </div>
-                    {plugin.error && (
-                      <p className="mt-1 break-words text-[11px] text-danger">{plugin.error}</p>
-                    )}
+                      {plugin.permissions === undefined ? (
+                        <p className="mt-1.5 flex max-w-[620px] items-start gap-1.5 text-[11.5px] leading-[18px] text-warning">
+                          <AlertTriangle aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                          <span>{t("plugins.permissions.legacy")}</span>
+                        </p>
+                      ) : sensitivePermissions.length > 0 ? (
+                        <p className="mt-1.5 flex max-w-[620px] items-start gap-1.5 text-[11.5px] leading-[18px] text-warning">
+                          <AlertTriangle aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                          <span>
+                            {t("plugins.permissions.detail", {
+                              value: sensitivePermissions
+                                .map((permission) => pluginCapabilityLabel(permission, t))
+                                .join(t("plugins.permissions.listSeparator")),
+                            })}
+                          </span>
+                        </p>
+                      ) : null}
+                      {plugin.error && (
+                        <p className="mt-1 break-words text-[11px] text-danger">{plugin.error}</p>
+                      )}
                     </div>
                   </div>
 
@@ -655,31 +670,45 @@ export const PluginsSettings: React.FC = () => {
                   </div>
                 </div>
 
-                {(plugin.commands?.length ||
-                  plugin.prompts?.length ||
-                  plugin.panels?.length) ? (
-                  <div
-                    className={`pragent-plugin-contributions mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11.5px] text-tx-secondary ${
-                      hasDetailPage ? "pointer-events-none relative z-10" : ""
-                    }`}
-                  >
-                    {plugin.commands?.map((command) => (
-                      <span key={`command-${command.id}`} className="font-mono">
-                        /plugin:{plugin.id}:{command.id}
-                      </span>
-                    ))}
-                    {plugin.prompts?.map((prompt) => (
-                      <span key={`prompt-${prompt.id}`} className="font-mono">
-                        /plugin:{plugin.id}:prompt:{prompt.id}
-                      </span>
-                    ))}
-                    {plugin.panels?.map((panel) => (
-                      <span key={`panel-${panel.id}`}>
-                        {panel.title}
-                      </span>
-                    ))}
+                <details className="group/details pointer-events-none relative z-10 mt-2 text-[11.5px] text-tx-secondary">
+                  <summary className="pointer-events-auto inline-flex cursor-pointer list-none items-center gap-1 rounded-sm hover:text-tx-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent [&::-webkit-details-marker]:hidden">
+                    <ChevronRight aria-hidden="true" className="h-3.5 w-3.5 transition-transform group-open/details:rotate-90" />
+                    <span>{t("plugins.previewTitle")}</span>
+                  </summary>
+                  <div className="pointer-events-auto mt-2 space-y-1.5 leading-relaxed">
+                    <p className="flex flex-wrap items-center gap-x-1.5 font-mono">
+                      <span>v{plugin.version}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="break-all">{plugin.id}</span>
+                    </p>
+                    {plugin.developmentPath && (
+                      <p className="break-all font-mono text-accent-ink">
+                        {t("plugins.source")}：{plugin.developmentPath}
+                      </p>
+                    )}
+                    <p>{t("plugins.contents", counts)}</p>
+                    {plugin.permissions !== undefined && <PluginPermissionsSummary plugin={plugin} />}
+                    {(plugin.commands?.length || plugin.prompts?.length || plugin.panels?.length) ? (
+                      <div className="flex flex-wrap gap-x-4 gap-y-1 pt-0.5">
+                        {plugin.commands?.map((command) => (
+                          <span key={`command-${command.id}`} className="font-mono">
+                            /plugin:{plugin.id}:{command.id}
+                          </span>
+                        ))}
+                        {plugin.prompts?.map((prompt) => (
+                          <span key={`prompt-${prompt.id}`} className="font-mono">
+                            /plugin:{plugin.id}:prompt:{prompt.id}
+                          </span>
+                        ))}
+                        {plugin.panels?.map((panel) => (
+                          <span key={`panel-${panel.id}`}>
+                            {panel.title}
+                          </span>
+                        ))}
+                      </div>
+                    ) : null}
                   </div>
-                ) : null}
+                </details>
 
                 {plugin.enabled && (
                   <PluginRuntimeDiagnostics

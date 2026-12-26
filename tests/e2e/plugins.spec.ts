@@ -1,5 +1,21 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { openMainView } from "./main-view-helpers";
+
+async function setPluginDetailsOpen(card: Locator, open: boolean) {
+  const summary = card.locator("summary").filter({ hasText: "插件信息" });
+  const details = summary.locator("..");
+  const current = await details.evaluate((node) => (node as HTMLDetailsElement).open);
+  if (current !== open) await summary.click();
+}
+
+async function expectPluginDetails(card: Locator, text: string) {
+  await setPluginDetailsOpen(card, true);
+  try {
+    await expect(card.getByText(text, { exact: true })).toBeVisible();
+  } finally {
+    await setPluginDetailsOpen(card, false);
+  }
+}
 
 test("connects a development directory, shows debug output, and disconnects without deleting its source", async ({ page }) => {
   await page.goto("/?scenario=session&pluginFixture=1");
@@ -15,8 +31,9 @@ test("connects a development directory, shows debug output, and disconnects with
   await expect(settings.getByRole("region", { name: "开发插件目录预览" })).toContainText("后续保存和构建");
   await settings.getByRole("button", { name: "连接并保持停用", exact: true }).click();
   await expect(settings.getByText("开发链接", { exact: true })).toBeVisible();
-  const devCard = settings.getByRole("listitem").filter({ hasText: "test.fixture" });
-  await expect(devCard.getByText("已停用", { exact: true })).toBeVisible();
+  const devCard = settings.getByRole("listitem").filter({ hasText: "测试夹具" });
+  await expect(devCard.getByRole("switch", { name: "启用插件 测试夹具" })).not.toBeChecked();
+  await expect(devCard.getByText("未声明（旧版插件，不限制受控能力）", { exact: true })).toBeVisible();
 
   await settings.getByRole("switch", { name: "启用插件 测试夹具" }).click();
   const enable = page.getByRole("alertdialog", { name: /启用插件/ });
@@ -56,7 +73,7 @@ test("installs, enables, invokes, and removes a local extension through its publ
   await expect(composer).toBeVisible();
 
   const settings = page.getByRole("dialog", { name: "设置" });
-  const fixturePlugin = settings.getByRole("listitem").filter({ hasText: "test.fixture" });
+  const fixturePlugin = settings.getByRole("listitem").filter({ hasText: "测试夹具" });
   const openPlugins = async () => {
     await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
     await settings.getByRole("button", { name: "插件管理", exact: true }).click();
@@ -71,7 +88,7 @@ test("installs, enables, invokes, and removes a local extension through its publ
   await expect(preview.getByText("读取插件设置", { exact: true })).toBeVisible();
   await expect(preview).toContainText(/最低宿主版本.*1\.0\.8/);
   await settings.getByRole("button", { name: "安装", exact: true }).click();
-  await expect(fixturePlugin.getByText("已停用", { exact: true })).toBeVisible();
+  await expect(fixturePlugin.getByRole("switch", { name: "启用插件 测试夹具" })).not.toBeChecked();
   expect(await calls("plugin_invoke")).toBe(0);
 
   await settings.getByRole("switch", { name: "启用插件 测试夹具" }).click();
@@ -80,7 +97,7 @@ test("installs, enables, invokes, and removes a local extension through its publ
   await expect(enable).toContainText("读取插件设置");
   await expect(enable).toContainText("1.0.8");
   await enable.getByRole("button", { name: "启用插件", exact: true }).click();
-  await expect(fixturePlugin.getByText("已启用", { exact: true })).toBeVisible();
+  await expect(fixturePlugin.getByRole("switch", { name: "停用插件 测试夹具" })).toBeChecked();
   await page.keyboard.press("Escape");
 
   await composer.fill("已有输入");
@@ -153,7 +170,7 @@ test("installs, enables, invokes, and removes a local extension through its publ
   await expect(page.getByText("/plugin:test.fixture:prompt:template", { exact: true })).toBeVisible();
   await openPlugins();
   await settings.getByRole("switch", { name: "停用插件 测试夹具" }).click();
-  await expect(fixturePlugin.getByText("已停用", { exact: true })).toBeVisible();
+  await expect(fixturePlugin.getByRole("switch", { name: "启用插件 测试夹具" })).not.toBeChecked();
   await page.keyboard.press("Escape");
   await expect(page.getByText("夹具面板", { exact: true })).toHaveCount(0);
   await composer.fill("/plugin:test.fixture:verify 再次运行");
@@ -176,11 +193,11 @@ test("插件配置：增量保存、校验、同步外部修改和重置", async
   await settings.getByRole("button", { name: "安装本地插件", exact: true }).click();
   await expect(settings.getByText("测试夹具", { exact: true })).toBeVisible();
   await settings.getByRole("button", { name: "安装", exact: true }).click();
-  const fixtureCard = settings.getByRole("listitem").filter({ hasText: "test.fixture" });
-  await expect(fixtureCard.getByText("已停用", { exact: true })).toBeVisible();
+  const fixtureCard = settings.getByRole("listitem").filter({ hasText: "测试夹具" });
+  await expect(fixtureCard.getByRole("switch", { name: "启用插件 测试夹具" })).not.toBeChecked();
   await settings.getByRole("switch", { name: "启用插件 测试夹具" }).click();
   await page.getByRole("alertdialog", { name: /启用插件/ }).getByRole("button", { name: "启用插件", exact: true }).click();
-  await expect(fixtureCard.getByText("已启用", { exact: true })).toBeVisible();
+  await expect(fixtureCard.getByRole("switch", { name: "停用插件 测试夹具" })).toBeChecked();
 
   await settings.getByRole("button", { name: "打开插件页面 测试夹具", exact: true }).click();
   const config = settings.getByRole("region", { name: "插件配置", exact: true });
@@ -293,14 +310,14 @@ async function openPluginsWithFixture(page: Page) {
   await settings.getByRole("button", { name: "安装本地插件", exact: true }).click();
   await expect(settings.getByText("测试夹具", { exact: true })).toBeVisible();
   await settings.getByRole("button", { name: "安装", exact: true }).click();
-  const fixtureCard = settings.getByRole("listitem").filter({ hasText: "test.fixture" });
-  await expect(fixtureCard.getByText("已停用", { exact: true })).toBeVisible();
+  const fixtureCard = settings.getByRole("listitem").filter({ hasText: "测试夹具" });
+  await expect(fixtureCard.getByRole("switch", { name: "启用插件 测试夹具" })).not.toBeChecked();
   await settings.getByRole("switch", { name: "启用插件 测试夹具" }).click();
   await page
     .getByRole("alertdialog", { name: /启用插件/ })
     .getByRole("button", { name: "启用插件", exact: true })
     .click();
-  await expect(fixtureCard.getByText("已启用", { exact: true })).toBeVisible();
+  await expect(fixtureCard.getByRole("switch", { name: "停用插件 测试夹具" })).toBeChecked();
   return { settings, fixtureCard };
 }
 
@@ -310,7 +327,7 @@ const runtimeField = (region: ReturnType<Page["getByRole"]>, label: string) =>
 test("插件运行诊断：服务状态、手动刷新与二次确认重启", async ({ page }) => {
   await page.goto("/?scenario=session&pluginFixture=permissions");
   const { fixtureCard } = await openPluginsWithFixture(page);
-  const summary = fixtureCard.locator("summary");
+  const summary = fixtureCard.locator("summary").filter({ hasText: "运行诊断" });
   await expect(summary).toContainText("运行诊断");
   expect(await mockCommandCalls(page, "plugin_runtime_status")).toBe(0);
 
@@ -349,7 +366,7 @@ test("插件运行诊断：服务状态、手动刷新与二次确认重启", as
 test("插件运行诊断：一次性命令按需查询、避免重复并仅显示基础数据", async ({ page }) => {
   await page.goto("/?scenario=session&pluginFixture=config");
   const { fixtureCard } = await openPluginsWithFixture(page);
-  const summary = fixtureCard.locator("summary");
+  const summary = fixtureCard.locator("summary").filter({ hasText: "运行诊断" });
   expect(await mockCommandCalls(page, "plugin_runtime_status")).toBe(0);
 
   await page.evaluate(() => {
@@ -439,15 +456,15 @@ async function enableFixturePlugin(
   const dialog = page.getByRole("alertdialog", { name: /启用插件/ });
   if (verifyDialog) await verifyDialog(dialog);
   await dialog.getByRole("button", { name: "启用插件", exact: true }).click();
-  await expect(fixtureCard.getByText("已启用", { exact: true })).toBeVisible();
+  await expect(fixtureCard.getByRole("switch", { name: "停用插件 测试夹具" })).toBeChecked();
 }
 
 async function setupEnabledFixturePackage(page: Page) {
   const settings = await openPluginSettings(page);
   const preview = await pickPluginPackage(settings);
   await installPickedPluginPackage(settings, preview);
-  const fixtureCard = settings.getByRole("listitem").filter({ hasText: "test.fixture" });
-  await expect(fixtureCard.getByText("v1.0.0", { exact: true })).toBeVisible();
+  const fixtureCard = settings.getByRole("listitem").filter({ hasText: "测试夹具" });
+  await expectPluginDetails(fixtureCard, "v1.0.0");
   await enableFixturePlugin(page, settings, fixtureCard);
   return { settings, fixtureCard };
 }
@@ -461,9 +478,10 @@ test("插件包：安装、取消升级与新增权限后重新启用", async ({
   await expect(preview).toContainText("不是来源签名");
   await installPickedPluginPackage(settings, preview);
   await expect(settings.getByText("测试夹具", { exact: true })).toBeVisible();
-  const fixtureCard = settings.getByRole("listitem").filter({ hasText: "test.fixture" });
-  await expect(fixtureCard.getByText("v1.0.0", { exact: true })).toBeVisible();
-  await expect(fixtureCard.getByText("已停用", { exact: true })).toBeVisible();
+  const fixtureCard = settings.getByRole("listitem").filter({ hasText: "测试夹具" });
+  await expect(fixtureCard.getByText("v1.0.0", { exact: true })).toBeHidden();
+  await expectPluginDetails(fixtureCard, "v1.0.0");
+  await expect(fixtureCard.getByRole("switch", { name: "启用插件 测试夹具" })).not.toBeChecked();
   await enableFixturePlugin(page, settings, fixtureCard, async (dialog) => {
     await expect(dialog).toContainText("读取插件设置");
   });
@@ -489,8 +507,8 @@ test("插件包：安装、取消升级与新增权限后重新启用", async ({
   await settings.getByRole("button", { name: "取消", exact: true }).click();
   await expect(upgradePreview).toHaveCount(0);
   expect(await mockCommandCalls(page, "plugin_update")).toBe(0);
-  await expect(fixtureCard.getByText("v1.0.0", { exact: true })).toBeVisible();
-  await expect(fixtureCard.getByText("已启用", { exact: true })).toBeVisible();
+  await expectPluginDetails(fixtureCard, "v1.0.0");
+  await expect(fixtureCard.getByRole("switch", { name: "停用插件 测试夹具" })).toBeChecked();
 
   upgradePreview = await pickPluginPackage(settings);
   await settings.getByRole("button", { name: "更新插件", exact: true }).click();
@@ -498,8 +516,9 @@ test("插件包：安装、取消升级与新增权限后重新启用", async ({
   await expect(
     settings.getByText("已更新插件「测试夹具」，插件已停用，请重新启用并确认权限说明。", { exact: true })
   ).toBeVisible();
-  await expect(fixtureCard.getByText("v2.0.0", { exact: true })).toBeVisible();
-  await expect(fixtureCard.getByText("已停用", { exact: true })).toBeVisible();
+  await expect(fixtureCard.getByRole("switch", { name: "启用插件 测试夹具" })).not.toBeChecked();
+  await expect(fixtureCard.getByText("能力权限：读取会话信息", { exact: true })).toBeVisible();
+  await expectPluginDetails(fixtureCard, "v2.0.0");
   expect(await mockCommandCalls(page, "plugin_update")).toBe(1);
 
   await enableFixturePlugin(page, settings, fixtureCard, async (dialog) => {
@@ -524,7 +543,7 @@ test("插件包：旧版权限模式警示与取消升级", async ({ page }) => 
   await settings.getByRole("button", { name: "取消", exact: true }).click();
   await expect(upgradePreview).toHaveCount(0);
   expect(await mockCommandCalls(page, "plugin_update")).toBe(0);
-  await expect(fixtureCard.getByText("v1.0.0", { exact: true })).toBeVisible();
+  await expectPluginDetails(fixtureCard, "v1.0.0");
 });
 
 test("插件包：无新增权限升级保留启用状态", async ({ page }) => {
@@ -539,8 +558,8 @@ test("插件包：无新增权限升级保留启用状态", async ({ page }) => 
   await expect(
     settings.getByText("已更新插件「测试夹具」，插件保持启用。", { exact: true })
   ).toBeVisible();
-  await expect(fixtureCard.getByText("v2.0.0", { exact: true })).toBeVisible();
-  await expect(fixtureCard.getByText("已启用", { exact: true })).toBeVisible();
+  await expectPluginDetails(fixtureCard, "v2.0.0");
+  await expect(fixtureCard.getByRole("switch", { name: "停用插件 测试夹具" })).toBeChecked();
 });
 
 test("内置自定义指令插件默认停用，启用状态可持久保存", async ({ page }) => {
@@ -552,18 +571,51 @@ test("内置自定义指令插件默认停用，启用状态可持久保存", as
   };
 
   await openPlugins();
-  const card = settings.getByRole("listitem").filter({ hasText: "pragent.instructions" });
+  const card = settings.getByRole("listitem").filter({ hasText: "自定义指令" });
   await expect(card).toContainText("自定义指令");
-  await expect(card).toContainText("已停用");
   const enable = card.getByRole("switch", { name: "启用插件 自定义指令" });
   await expect(enable).not.toBeChecked();
   await enable.click();
-  await expect(card).toContainText("已启用");
   await expect(card.getByRole("switch", { name: "停用插件 自定义指令" })).toBeChecked();
 
   await page.reload();
   await openPlugins();
-  const reopened = settings.getByRole("listitem").filter({ hasText: "pragent.instructions" });
-  await expect(reopened).toContainText("已启用");
+  const reopened = settings.getByRole("listitem").filter({ hasText: "自定义指令" });
   await expect(reopened.getByRole("switch", { name: "停用插件 自定义指令" })).toBeChecked();
+});
+
+test("插件卡片默认精简：敏感权限可见，详情与搜索目标可按需定位", async ({ page }) => {
+  await page.goto("/?scenario=session&pluginFixture=permissions");
+  const settings = page.getByRole("dialog", { name: "设置", exact: true });
+  await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
+  await settings.getByRole("button", { name: "插件管理", exact: true }).click();
+  await expect(settings.getByRole("heading", { name: "插件管理", exact: true })).toBeVisible();
+
+  const instructions = settings.getByRole("listitem").filter({ hasText: "自定义指令" });
+  await expect(instructions.getByText("v1.0.0", { exact: true })).toBeHidden();
+  await expect(
+    instructions.getByText("能力权限：读取会话信息、保存全局指令文件、删除全局指令文件", { exact: true })
+  ).toBeVisible();
+  await expect(instructions.getByText("读取插件设置", { exact: true })).toBeHidden();
+
+  const details = instructions.locator("summary").filter({ hasText: "插件信息" });
+  await details.click();
+  await expect(details.locator("svg")).toHaveClass(/group-open\/details:rotate-90/);
+  await expect(instructions.getByText("v1.0.0", { exact: true })).toBeVisible();
+  await expect(instructions.getByText("pragent.instructions", { exact: true })).toBeVisible();
+  await expect(instructions.getByText("读取插件设置", { exact: true })).toBeVisible();
+  await details.click();
+
+  const search = settings.getByPlaceholder(/搜索设置/);
+  await search.fill("安装本地插件");
+  await search.press("Enter");
+  const install = settings.getByRole("button", { name: "安装本地插件", exact: true });
+  await expect(install).toHaveAttribute("data-setting", "plugin.install");
+  await expect(install).toHaveAttribute("data-search-match", "true");
+
+  await search.fill("连接开发目录");
+  await search.press("Enter");
+  const localize = settings.getByRole("button", { name: "连接开发目录", exact: true });
+  await expect(localize).toHaveAttribute("data-setting", "plugin.localize");
+  await expect(localize).toHaveAttribute("data-search-match", "true");
 });

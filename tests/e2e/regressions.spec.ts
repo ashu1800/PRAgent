@@ -1765,7 +1765,10 @@ test("sidebar row menus are exclusive and restore keyboard focus through the IDE
   await more.press("ArrowDown");
   const sessionMenu = page.getByRole("menu", { name: "更多会话操作" });
   await expect(sessionMenu.getByRole("menuitem").first()).toBeFocused();
-  await expect(sessionMenu.getByRole("menuitem")).toHaveCount(2);
+  await expect(sessionMenu.getByRole("menuitem")).toHaveCount(3);
+  await expect(
+    sessionMenu.getByRole("menuitem", { name: "导出 PRAgent 会话文件", exact: true })
+  ).toBeVisible();
   await expect(sessionMenu.getByRole("menuitem", { name: "打开应用", exact: true })).toHaveCount(0);
   await expect(sessionMenu.getByRole("menuitem", { name: "应用中打开", exact: true })).toHaveCount(0);
   await page.keyboard.press("Escape");
@@ -1835,7 +1838,8 @@ test("sidebar drawer keeps the IDE submenu separate and inside the viewport", as
   }
 });
 
-test("session archive confirmation keeps its primary action near the trigger", async ({ page }) => {
+test("session archives immediately and can be undone from a two-second toast", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await open(page, "scenario=session&theme=dark");
   const sidebar = page.locator("aside").first();
   const row = sidebar
@@ -1854,29 +1858,35 @@ test("session archive confirmation keeps its primary action near the trigger", a
   expect(moreBox).not.toBeNull();
   expect(archiveBox!.x + archiveBox!.width).toBeLessThanOrEqual(moreBox!.x);
 
+  await page.clock.install();
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 2_000));
   await archive.click();
-  const dialog = page.getByRole("alertdialog", { name: "归档会话" });
-  const confirm = dialog.getByRole("button", { name: "归档", exact: true });
-  await expect(confirm).toBeVisible();
-  const confirmBox = (await confirm.boundingBox())!;
-  expect(Math.hypot(
-    confirmBox.x + confirmBox.width / 2 - (archiveBox!.x + archiveBox!.width / 2),
-    confirmBox.y + confirmBox.height / 2 - (archiveBox!.y + archiveBox!.height / 2),
-  )).toBeLessThan(72);
-  const dialogBox = (await dialog.boundingBox())!;
-  expect(dialogBox.x).toBeGreaterThanOrEqual(archiveBox!.x + archiveBox!.width);
-  expect(dialogBox.width).toBeLessThanOrEqual(176);
-  expect(dialogBox.height).toBeLessThanOrEqual(64);
-  await expect(dialog).toHaveText(/^归档\s*取消$/);
-  await dialog.getByRole("button", { name: "取消", exact: true }).click();
-  await expect(row).toBeVisible();
-  await expect(archive).toBeFocused();
-
-  await row.getByRole("button").first().hover();
-  await archive.click();
-  await confirm.click();
   await expect(row).toHaveCount(0);
+  await expect(page.getByRole("alertdialog", { name: "归档会话" })).toHaveCount(0);
   await expect(sidebar.locator("[data-session-row] button:focus")).toHaveCount(1);
+  const toast = page.locator(".pragent-toast-bottom-center").getByRole("status");
+  const undo = toast.getByRole("button", { name: "撤销", exact: true });
+  await expect(toast).toContainText("会话已归档");
+  await expect(undo).toBeVisible();
+  const toastBox = (await toast.boundingBox())!;
+  const viewport = page.viewportSize()!;
+  expect(toastBox.x + toastBox.width / 2).toBeCloseTo(viewport.width / 2, 0);
+  expect(toastBox.y + toastBox.height).toBeCloseTo(viewport.height - 16, 0);
+  await undo.click();
+  await expect(row).toBeVisible();
+  await expect(toast).toHaveCount(0);
+
+  await row.hover();
+  await archive.click();
+  await expect(row).toHaveCount(0);
+  await expect(toast).toBeVisible();
+  await toast.hover();
+  await undo.focus();
+  await page.clock.runFor(1999);
+  await expect(toast).toBeVisible();
+  await page.clock.runFor(1);
+  await expect(toast).toHaveCount(0);
+  await expect(row).toHaveCount(0);
 });
 
 test("session card actions hide after mouse leaves and remain keyboard accessible", async ({ page }) => {
@@ -1914,6 +1924,47 @@ test("session card actions hide after mouse leaves and remain keyboard accessibl
   await expect(orb).toBeVisible();
 });
 
+test("移除工作区归档全部会话，保留其他工作区并支持单条恢复", async ({ page }) => {
+  await page.addInitScript(() => {
+    if (!localStorage.getItem("pragent-mock-ui-prefs")) {
+      localStorage.setItem("pragent-mock-ui-prefs", JSON.stringify({
+        archivedSessionIds: ["mock-other-1"], pinnedSessionIds: ["mock-session", "mock-other-3"],
+      }));
+    }
+  });
+  await open(page, "scenario=session&sessions=many&archiveOverflow");
+  const sidebar = page.locator("aside").first();
+  const workspace = sidebar.getByRole("button", { name: "pragent-sample", exact: true });
+  await workspace.locator("..").getByRole("button", { name: "更多工作区操作" }).click();
+  await page.getByRole("menuitem", { name: "删除工作区" }).click();
+  const confirm = page.getByRole("alertdialog");
+  await expect(confirm).toContainText("归档其中的全部会话");
+  await confirm.getByRole("button", { name: "确定", exact: true }).click();
+  await expect(workspace).toHaveCount(0);
+  await expect(sidebar.getByRole("button", { name: "another-repo", exact: true })).toBeVisible();
+  const prefs = () => page.evaluate(() => JSON.parse(localStorage.getItem("pragent-mock-ui-prefs")!));
+  await expect.poll(async () => (await prefs()).archivedSessionIds.length).toBe(208);
+  const saved = await prefs();
+  expect(saved.archivedSessionIds).toContain("mock-bulk-204");
+  expect(saved.archivedSessionIds).not.toContain("mock-other-3");
+  expect(saved.pinnedSessionIds).toEqual(["mock-other-3"]);
+  await page.reload();
+  await expect(sidebar.getByRole("button", { name: "another-repo", exact: true })).toBeVisible();
+  expect((await prefs()).archivedSessionIds).toEqual(saved.archivedSessionIds);
+  await page.getByRole("button", { name: "应用工具", exact: true }).click();
+  await page.getByRole("button", { name: "管理归档会话", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "设置", exact: true });
+  await expect(dialog).toBeVisible({ timeout: 15000 });
+  const rows = dialog.getByRole("list", { name: "归档会话" }).getByRole("listitem");
+  await expect(rows).toHaveCount(208, { timeout: 15000 });
+  await rows.filter({ hasText: "修复 formatDuration" }).getByRole("button", { name: "撤销归档" }).click();
+  await expect(rows).toHaveCount(207);
+  await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+  await expect(workspace).toBeVisible();
+  if (await workspace.getAttribute("aria-expanded") === "false") await workspace.click();
+  await expect(sidebar.getByText("修复 formatDuration", { exact: true })).toBeVisible();
+});
+
 test("archives many sessions in a row and keeps them archived after a reload", async ({ page }) => {
   await page.goto("/?scenario=session&theme=dark");
   const sidebar = page.locator("aside").first();
@@ -1923,7 +1974,6 @@ test("archives many sessions in a row and keeps them archived after a reload", a
     await expect(row).toBeVisible();
     await row.hover();
     await row.getByRole("button", { name: "归档会话", exact: true }).click();
-    await page.getByRole("alertdialog").getByRole("button", { name: /^归档$/ }).click();
     await expect(row).toHaveCount(0);
   }
   const saved = await page.evaluate(() => localStorage.getItem("pragent-mock-ui-prefs"));
@@ -1945,9 +1995,9 @@ test("归档会话可按标题和工作区筛选，清除搜索后才能全部�
     archivedSessionIds: ["mock-other-1", "mock-other-2", "mock-other-3"],
   })));
   await open(page, "scenario=session&theme=light");
-  await page.keyboard.press("Control+Comma");
+  await page.getByRole("button", { name: "应用工具", exact: true }).click();
+  await page.getByRole("button", { name: "管理归档会话", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
-  await settings.getByRole("button", { name: "归档会话", exact: true }).click();
   const list = settings.getByRole("list", { name: "归档会话" });
   const search = settings.getByRole("searchbox", { name: "搜索标题或工作区" });
   const all = settings.getByRole("button", { name: "全部删除" });
@@ -1982,9 +2032,9 @@ test("全部删除只处理归档会话，失败的记录可单独重试", async
     archivedSessionIds: ["mock-other-1", "mock-other-2", "mock-other-3"],
   })));
   await open(page, "scenario=session&theme=dark");
-  await page.keyboard.press("Control+Comma");
+  await page.getByRole("button", { name: "应用工具", exact: true }).click();
+  await page.getByRole("button", { name: "管理归档会话", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
-  await settings.getByRole("button", { name: "归档会话", exact: true }).click();
   const list = settings.getByRole("list", { name: "归档会话" });
   await settings.getByRole("button", { name: "全部删除" }).click();
   const calls = await page.evaluateHandle(() => {
@@ -2479,6 +2529,7 @@ test("font preferences use bundled variable fonts and apply custom fonts live", 
   await page.keyboard.press("Control+Comma");
   const settings = page.getByRole("dialog", { name: /设置|Settings/i });
   await expect(settings).toBeVisible();
+  await settings.getByRole("button", { name: "外观与对话", exact: true }).click();
   await settings.getByRole("button", { name: /暖陶纸韵|Claude Editorial/ }).click();
   await expect(root).toHaveAttribute("data-palette", "claude");
   const initialFonts = await page.evaluate(() => {
@@ -2494,7 +2545,7 @@ test("font preferences use bundled variable fonts and apply custom fonts live", 
   expect(initialFonts.serif).toContain("Claude Style Noto Serif");
   expect(initialFonts.proseFamily).toContain("Claude Style Noto Serif");
 
-  await settings.getByRole("button", { name: /外观预设与交互|Presets & Interaction/i }).click();
+  await settings.getByRole("button", { name: /排版与布局细节|Typography and layout details/i }).click();
   await expect(settings.locator(".prose-dsh")).toHaveCSS("font-family", /Claude Style Noto Serif/);
   await expect(settings.getByText(/优先使用本机已安装的 Anthropic 字体|Prefer locally installed Anthropic fonts/i)).toHaveCount(0);
 
@@ -2531,6 +2582,7 @@ test("settings modal supports nav search filtering, theme buttons, and reduced m
   await expect(settings).toBeVisible();
 
   // Theme segmented control updates aria-pressed & document theme
+  await settings.getByRole("button", { name: "外观与对话", exact: true }).click();
   const lightBtn = settings.getByRole("button", { name: /^浅色$|^Light$/i });
   await lightBtn.click();
   await expect(lightBtn).toHaveAttribute("aria-pressed", "true");
@@ -2552,7 +2604,7 @@ test("settings modal supports nav search filtering, theme buttons, and reduced m
 
   // A folded group is revealed by search instead of hiding the matching setting.
   await searchInput.fill("自动更新");
-  await expect(settings.getByRole("button", { name: /通用|General/i })).toBeVisible();
+  await expect(settings.getByRole("button", { name: "关于与更新" })).toBeVisible();
   await searchInput.press("Enter");
   await expect(
     settings.getByText(/启动时自动检查并下载更新|Check and download updates automatically/i)
@@ -2567,6 +2619,7 @@ test("narrow settings keep navigation, presets and switches usable across font s
   const nav = settings.getByRole("navigation");
   const body = settings.locator(".pragent-settings-scroll");
   await expect(nav.getByRole("button", { name: "通用设置" })).toBeInViewport();
+  await nav.getByRole("button", { name: "外观与对话" }).click();
   await expect(settings.locator(".pragent-settings-preset")).toHaveCount(6);
   const size = settings.getByRole("slider", { name: "基础字号" });
   for (const [key, value] of [["Home", "12"], ["End", "17"]] as const) {
@@ -2592,6 +2645,7 @@ test("narrow settings keep navigation, presets and switches usable across font s
     }
   }
   await body.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  await settings.getByTestId("settings-about-update-card").click();
   await expect(settings.getByText("启动时自动检查并下载更新")).toBeInViewport();
   await nav.getByRole("button", { name: "快捷键" }).click();
   await expect(settings.getByRole("heading", { level: 1, name: "快捷键" })).toBeInViewport();
@@ -2630,28 +2684,82 @@ test("settings release shortcut recording on blur and restore search focus after
   await expect(record).toHaveText(original);
 });
 
+test("设置搜索只临时展开目标行并保持手动展开状态", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+  await page.keyboard.press("Control+Comma");
+  const dialog = page.getByRole("dialog", { name: "设置", exact: true });
+  const search = dialog.getByPlaceholder(/搜索设置/);
+  await search.fill("压缩阈值");
+  await search.press("Enter");
+  const threshold = dialog.getByRole("spinbutton", { name: "自动压缩阈值" });
+  const connection = dialog.getByRole("button", { name: "连接设置", exact: true });
+  await expect(threshold).toBeInViewport();
+  await expect(connection).toHaveAttribute("aria-expanded", "false");
+  await search.fill("");
+  await expect(threshold).toBeHidden();
+  await connection.click();
+  await search.fill("代理");
+  await expect(dialog.getByRole("textbox", { name: /可选代理地址/ })).toBeInViewport();
+  await search.fill("");
+  await expect(connection).toHaveAttribute("aria-expanded", "true");
+});
+
 test("settings pages render a single page-level heading", async ({ page }) => {
   await open(page, "scenario=session&theme=light");
   await page.keyboard.press("Control+Comma");
   const settings = page.getByRole("dialog", { name: /设置|Settings/i });
   await expect(settings).toBeVisible();
 
-  for (const [nav, title] of [
-    ["通用设置", "通用设置"],
-    ["智能体", "智能体"],
-    ["模型管理", "模型"],
-    ["用量统计", "用量统计"],
-    ["扩展能力", "Skills 管理"],
-    ["插件管理", "插件"],
-    ["快捷键", "快捷键"],
-    ["归档会话", "归档会话"],
-  ] as const) {
+  await expect(settings.getByRole("heading", { name: "基础设置" })).toHaveCount(0);
+  for (const nav of ["通用设置", "智能体", "模型管理", "外观与对话", "桌面自动化", "扩展能力", "插件管理", "快捷键"]) {
     await settings.getByRole("button", { name: nav, exact: true }).click();
     const heading = settings.getByRole("heading", { level: 1 });
     await expect(heading).toHaveCount(1);
-    await expect(heading).toHaveText(title);
+    await expect(heading).toHaveText(nav);
   }
   await expect(settings.getByRole("button", { name: "指令", exact: true })).toHaveCount(0);
+  await expect(settings.getByRole("navigation").getByRole("button", { name: /用量统计|归档会话/ })).toHaveCount(0);
+});
+
+test("快捷键默认只保留常用操作，其余显示未设置", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+  await page.keyboard.press("Control+Comma");
+  const settings = page.getByRole("dialog", { name: "设置", exact: true });
+  await settings.getByRole("button", { name: "快捷键", exact: true }).click();
+
+  await expect(settings.getByRole("button", { name: "展开 / 收起左侧边栏: Ctrl+B", exact: true })).toBeVisible();
+  await expect(settings.getByRole("button", { name: "新建会话: Ctrl+N", exact: true })).toBeVisible();
+  await expect(settings.getByRole("button", { name: "打开设置: Ctrl+,", exact: true })).toBeVisible();
+  await expect(settings.getByRole("button", { name: "聚焦输入框: Ctrl+L", exact: true })).toBeVisible();
+  await expect(settings.getByRole("button", { name: "中断当前生成: Esc", exact: true })).toBeVisible();
+  await expect(settings.getByRole("button", { name: "切换 / 取消计划模式: 未设置", exact: true })).toBeVisible();
+  await expect(settings.getByRole("button", { name: "往返最近使用的工具与对话: 未设置", exact: true })).toBeVisible();
+});
+test("设置搜索定位管理入口和已改绑的快捷键", async ({ page }) => {
+  await open(page, "scenario=session&theme=light");
+  await page.keyboard.press("Control+Comma");
+  const dialog = page.getByRole("dialog", { name: "设置", exact: true });
+  const search = dialog.getByPlaceholder(/搜索设置/);
+  const match = dialog.locator("[data-search-match]");
+  for (const [query, id] of [
+    ["API Key", "model.credentials"], ["参考库", "model.fingerprint"],
+    ["搜索密钥", "settings.webSearchKeys"],
+    ["技能", "extension.skills"], ["MCP", "extension.mcp"],
+    ["安装本地插件", "plugin.install"], ["打开终端视图", "hotkeys.action.toggleTerminalPane"],
+  ]) {
+    await search.fill(query);
+    await search.press("Enter");
+    await expect(match).toHaveAttribute("data-setting", id);
+    await expect(match).toBeInViewport();
+  }
+  await match.getByRole("button").click();
+  await page.keyboard.press("Control+Shift+Y");
+  await search.fill("Ctrl+Shift+Y");
+  await search.press("Enter");
+  await expect(match).toContainText("打开终端视图");
+  await search.clear();
+  await expect(match).toHaveCount(0);
+  await expect(dialog.getByRole("heading", { level: 2 })).toHaveCount(3);
 });
 
 test("settings keep palette presets visible while secondary options are folded", async ({ page }) => {
@@ -2660,7 +2768,8 @@ test("settings keep palette presets visible while secondary options are folded",
   const settings = page.getByRole("dialog", { name: /设置|Settings/i });
   await expect(settings).toBeVisible();
 
-  const presets = settings.getByRole("button", { name: /外观预设与交互|Presets & Interaction/i });
+  await settings.getByRole("button", { name: "外观与对话", exact: true }).click();
+  const presets = settings.getByRole("button", { name: /排版与布局细节|Typography and layout details/i });
   const deepSeek = settings.getByRole("button", { name: /澄蓝网格|DeepSeek Blue/i });
   await expect(presets).toHaveAttribute("aria-expanded", "false");
   await expect(settings.getByRole("heading", { name: /色彩主题预设|Color & Typography Preset/i })).toBeVisible();
@@ -2680,6 +2789,9 @@ test("settings keep palette presets visible while secondary options are folded",
   await settings.getByPlaceholder(/搜索设置|Search/i).fill("连字");
   await expect(presets).toHaveAttribute("aria-expanded", "true");
   await expect(settings.getByRole("switch", { name: /代码字体连字|Code Font Ligatures/i })).toBeVisible();
+  await expect(settings.locator('[data-search-match="true"]')).toBeInViewport();
+  await settings.getByRole("button", { name: "清除搜索" }).click();
+  await expect(presets).toHaveAttribute("aria-expanded", "false");
   await expect(settings.getByTestId("settings-about-update-card")).toBeVisible();
 });
 
@@ -2975,7 +3087,6 @@ test("saves a fresh archive before the update installer replaces the process", a
   await expect(row).toBeVisible();
   await row.hover();
   await row.getByRole("button", { name: "归档会话", exact: true }).click();
-  await page.getByRole("alertdialog").getByRole("button", { name: /^归档$/ }).click();
   await expect(row).toHaveCount(0);
 
   const readyPill = page.getByRole("button", { name: /确认更新|Confirm Update/i }).first();
@@ -3174,12 +3285,21 @@ test("Right-click context menu is disabled by default and toggleable in Settings
   expect(await dispatchContextMenu()).toBe(true);
 });
 
+test("用量统计保留未定价说明，不显示预算", async ({ page }) => {
+  await open(page, "scenario=session&usageUnpriced");
+  await page.getByRole("button", { name: "应用工具" }).press("Enter");
+  await page.getByRole("button", { name: "用量统计", exact: true }).press("Enter");
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByText(/部分模型未定价/)).toContainText("local/unpriced-model");
+  await expect(dialog.getByText(/预算/)).toHaveCount(0);
+});
+
 test("Settings usage dashboard renders activity, models, and token breakdown", async ({ page }) => {
   await open(page, "scenario=session&theme=dark");
 
-  await page.getByRole("button", { name: /软件设置|App Settings/i }).first().click();
+  await page.getByRole("button", { name: "应用工具" }).click();
+  await page.getByRole("button", { name: /^用量统计$|^Usage$/i }).click();
   const dialog = page.getByRole("dialog");
-  await dialog.getByRole("button", { name: /^用量统计$|^Usage$/i }).click();
   await expect(dialog).toBeVisible();
   await expect(dialog.getByText(/活跃热力图|Activity Heatmap/i)).toHaveCount(0);
   await expect(dialog.getByText(/^(模型分布|Model Distribution)$/i)).toBeVisible();
@@ -3214,22 +3334,21 @@ test("Settings Agent tab configures multi-engine Web Search and runs connectivit
   await dialog.getByRole("button", { name: "智能体", exact: true }).click();
 
   const searchSwitch = dialog.getByRole("switch", { name: /联网搜索|Web Search & Fetch/i });
-  const expand = dialog.getByRole("button", { name: /展开联网搜索设置|Expand web search settings/i });
-  const collapse = dialog.getByRole("button", { name: /收起联网搜索设置|Collapse web search settings/i });
+  const expand = dialog.getByRole("button", { name: /连接设置|Connection settings/i });
+  const collapse = dialog.getByRole("button", { name: /连接设置|Connection settings/i });
   const engineSelect = dialog.getByRole("combobox", { name: /默认搜索引擎|Default Search Engine/i });
   await expect(searchSwitch).toBeChecked();
   await expect(expand).toHaveAttribute("aria-expanded", "false");
-  await expect(engineSelect).toBeHidden();
+  await expect(engineSelect).toBeVisible();
 
   await searchSwitch.click();
   await expect(searchSwitch).not.toBeChecked();
-  await expect(expand).toBeDisabled();
+  await expect(engineSelect).toBeDisabled();
   await searchSwitch.click();
   await expect(searchSwitch).toBeChecked();
-  await expect(engineSelect).toBeHidden();
+  await expect(engineSelect).toBeVisible();
 
-  await searchSwitch.focus();
-  await page.keyboard.press("Tab");
+  await expand.focus();
   await expect(expand).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(collapse).toHaveAttribute("aria-expanded", "true");
@@ -3250,7 +3369,7 @@ test("Settings Agent tab configures multi-engine Web Search and runs connectivit
   await collapse.click();
   await expect(expand).toHaveAttribute("aria-expanded", "false");
   await expect(searchSwitch).toBeChecked();
-  await expect(engineSelect).toBeHidden();
+  await expect(engineSelect).toBeVisible();
   await expect(failedReport).toBeHidden();
 
   await expand.click();
@@ -3278,7 +3397,7 @@ test("Agent settings use a percentage auto-compaction threshold without a toggle
   await page.keyboard.press("Control+Comma");
   const settings = page.getByRole("dialog", { name: /设置|Settings/i });
   await settings.getByRole("button", { name: "智能体", exact: true }).click();
-  await settings.getByRole("button", { name: /高级运行时|Advanced Runtime/i }).click();
+  await settings.getByRole("button", { name: /上下文压缩|Context compaction/i }).click();
 
   await expect(settings.getByText(/自动上下文压缩|Auto-Compaction/i)).toHaveCount(0);
 
@@ -3766,18 +3885,18 @@ test("workspaces in the left sidebar can be reordered by pointer dragging", asyn
     .toEqual([beforeOrder[1], beforeOrder[0]]);
 });
 
-test("long workspace folds sessions past the newest five until the user expands them", async ({ page }) => {
+test("long workspace folds sessions past the newest three until the user expands them", async ({ page }) => {
   await open(page, "scenario=session&theme=dark&sessions=many");
 
   const group = page.locator('div[data-workspace-group]').filter({ hasText: "pragent-sample" }).first();
   const rows = group.locator("[data-session-row]");
   const toggle = group.getByRole("button", { name: /显示其余 \d+ 个会话|Show \d+ older sessions/ });
 
-  // The newest five are previewed; the open session is always kept visible on top of that.
+  // The newest three are previewed; the open session is always kept visible on top of that.
   await expect(toggle).toBeVisible();
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
   const collapsedCount = await rows.count();
-  expect(collapsedCount).toBeGreaterThanOrEqual(5);
+  expect(collapsedCount).toBeGreaterThanOrEqual(3);
   expect(collapsedCount).toBeLessThan(12);
   await expect(group.locator('[data-session-row*="mock-session"]')).toBeVisible();
 

@@ -1,19 +1,18 @@
 import { expect, test } from "@playwright/test";
 
-test("编程工具默认收起，说明按需展开，开关计数与窄屏布局同步", async ({ page }) => {
+test("编程工具默认可见，说明按需展开，模式状态与窄屏布局同步", async ({ page }) => {
   await page.goto("/?scenario=session");
   await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
   await settings.getByRole("button", { name: "智能体", exact: true }).click();
-  const header = settings.getByRole("button", { name: /^编程工具/ });
+  const header = settings.getByRole("heading", { name: /^编程工具/ });
   const debug = settings.getByRole("switch", { name: "本机脚本调试" });
   const review = settings.getByRole("switch", { name: "独立代码审查" });
   const details = settings.getByRole("button", { name: "本机脚本调试说明" });
-  await expect(header).toHaveAttribute("aria-expanded", "false");
-  await expect(header).toContainText("已开启 0 / 10");
-  await expect(debug).toBeHidden();
+  await expect(header).toContainText("基础编程");
+  await settings.getByRole("button", { name: /^高级编程设置/ }).click();
+  await expect(debug).toBeVisible();
   await expect(settings.getByRole("combobox", { name: "命令转后台等待时间" })).toBeVisible();
-  await header.press("Enter");
   await expect(debug).toHaveAccessibleDescription(/在本机单次暂停 Python 脚本/);
   await expect(review).toHaveAccessibleDescription(/请模型再做一次代码复核/);
   await expect(details).toHaveAttribute("aria-expanded", "false");
@@ -28,10 +27,9 @@ test("编程工具默认收起，说明按需展开，开关计数与窄屏布�
   await page.setViewportSize({ width: 540, height: 930 });
   await expect.poll(async () => (await review.boundingBox())?.x === (await debug.boundingBox())?.x).toBe(true);
   await review.click();
-  await expect(header).toContainText("已开启 1 / 10");
-  await header.click();
-  await expect(review).toBeHidden();
-  await expect(header).toContainText("已开启 1 / 10");
+  await expect(header).toContainText("自定义");
+  await expect(review).toBeVisible();
+  await expect(header).toContainText("自定义");
   await settings.getByPlaceholder(/搜索设置/).fill("code_debug");
   await expect(debug).toBeVisible();
   await expect(review).toBeChecked();
@@ -64,8 +62,9 @@ test("R6 高级编码开关默认关闭、可搜索并独立持久保存", async
     await search.fill(keyword);
     await expect(settings.getByRole("button", { name: "智能体", exact: true })).toBeVisible();
   }
-  await expect(settings.getByRole("button", { name: /^编程工具/ })).toHaveAttribute("aria-expanded", "true");
+  await expect(settings.getByRole("heading", { name: /^编程工具/ })).toBeVisible();
   await search.fill("");
+  await settings.getByRole("button", { name: /^高级编程设置/ }).click();
 
   const advisor = settings.getByRole("switch", { name: "独立代码审查", exact: true });
   const graph = settings.getByRole("switch", { name: "代码关系图", exact: true });
@@ -105,7 +104,7 @@ test("R6 高级编码开关默认关闭、可搜索并独立持久保存", async
   await openSettingsButton.click();
   const reopened = page.getByRole("dialog", { name: "设置", exact: true });
   await reopened.getByRole("button", { name: "智能体", exact: true }).click();
-  await reopened.getByRole("button", { name: /^编程工具/ }).click();
+  await reopened.getByRole("button", { name: /^高级编程设置/ }).click();
   await expect(reopened.getByRole("switch", { name: "独立代码审查", exact: true })).toBeChecked();
   await expect(reopened.getByRole("switch", { name: "代码关系图", exact: true })).not.toBeChecked();
   await expect(reopened.getByRole("switch", { name: "本机脚本调试", exact: true })).toBeChecked();
@@ -121,7 +120,7 @@ test("R6 高级编码开关默认关闭、可搜索并独立持久保存", async
   await openSettingsButton.click();
   const final = page.getByRole("dialog", { name: "设置", exact: true });
   await final.getByRole("button", { name: "智能体", exact: true }).click();
-  await final.getByRole("button", { name: /^编程工具/ }).click();
+  await final.getByRole("button", { name: /^高级编程设置/ }).click();
   await expect(final.getByRole("switch", { name: "独立代码审查", exact: true })).not.toBeChecked();
   await expect(final.getByRole("switch", { name: "代码关系图", exact: true })).toBeChecked();
   await expect(final.getByRole("switch", { name: "本机脚本调试", exact: true })).toBeChecked();

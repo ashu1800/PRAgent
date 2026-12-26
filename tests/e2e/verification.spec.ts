@@ -12,8 +12,9 @@ test("verificationLoop 和 codingMcpHints 默认关闭、可搜索并持久保�
     await search.fill(keyword);
     await expect(settings.getByRole("button", { name: "智能体", exact: true })).toBeVisible();
   }
-  await expect(settings.getByRole("button", { name: /^编程工具/ })).toHaveAttribute("aria-expanded", "true");
+  await expect(settings.getByRole("heading", { name: /^编程工具/ })).toBeVisible();
   await search.fill("");
+  await settings.getByRole("button", { name: /^高级编程设置/ }).click();
 
   const verificationLoop = settings.getByRole("switch", { name: "验证与纠错", exact: true });
   const codingMcpHints = settings.getByRole("switch", { name: "编程 MCP 按需提示", exact: true });
@@ -37,7 +38,7 @@ test("verificationLoop 和 codingMcpHints 默认关闭、可搜索并持久保�
   await openSettingsButton.click();
   const reopened = page.getByRole("dialog", { name: "设置", exact: true });
   await reopened.getByRole("button", { name: "智能体", exact: true }).click();
-  await reopened.getByRole("button", { name: /^编程工具/ }).click();
+  await reopened.getByRole("button", { name: /^高级编程设置/ }).click();
   await expect(reopened.getByRole("switch", { name: "验证与纠错", exact: true })).toBeChecked();
   await expect(reopened.getByRole("switch", { name: "编程 MCP 按需提示", exact: true })).toBeChecked();
 
@@ -48,7 +49,7 @@ test("verificationLoop 和 codingMcpHints 默认关闭、可搜索并持久保�
   await openSettingsButton.click();
   const final = page.getByRole("dialog", { name: "设置", exact: true });
   await final.getByRole("button", { name: "智能体", exact: true }).click();
-  await final.getByRole("button", { name: /^编程工具/ }).click();
+  await final.getByRole("button", { name: /^高级编程设置/ }).click();
   await expect(final.getByRole("switch", { name: "验证与纠错", exact: true })).not.toBeChecked();
   await expect(final.getByRole("switch", { name: "编程 MCP 按需提示", exact: true })).toBeChecked();
 });

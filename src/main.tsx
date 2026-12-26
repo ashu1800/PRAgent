@@ -9,9 +9,9 @@ import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { installSegmentedThumb } from "@/lib/segmentedThumb";
 
 async function bootstrap() {
-  // Browser-only UI work: replace the Tauri bridge before any component calls invoke().
-  // The dynamic import keeps the mock out of production bundles.
-  if (import.meta.env.VITE_MOCK_IPC === "1") {
+  // 普通浏览器打开开发地址时没有桌面桥接，挂载前补齐窗口信息和 IPC。
+  // 生产构建不启用自动模拟，桌面端始终保留原生桥接。
+  if (import.meta.env.VITE_MOCK_IPC === "1" || (import.meta.env.DEV && !window.__TAURI_INTERNALS__)) {
     const { installMockIpc } = await import("./mocks/installMockIpc");
     installMockIpc();
   }

@@ -17,7 +17,10 @@ export type MainView = (typeof MAIN_VIEWS)[number] | PluginToolTabId;
 export type ToolMainView = Exclude<(typeof MAIN_VIEWS)[number], "chat"> | PluginToolTabId;
 export type SettingsSection =
   | "general"
+  | "experience"
   | "agent"
+  | "computerUse"
+  | "about"
   | "models"
   | "usage"
   | "extensions"
@@ -30,18 +33,19 @@ export const SIDEBAR_WIDTH_MIN = 216;
 export const SIDEBAR_WIDTH_MAX = 420;
 
 export const DEFAULT_HOTKEYS = {
-  togglePlanMode: "Shift+Tab",
-  cycleModelForward: "Mod+P",
-  cycleModelBackward: "Mod+Shift+P",
-  toggleWorkbench: "Mod+\\",
-  toggleDiffPane: "Mod+Shift+D",
-  toggleTerminalPane: "Mod+`",
-  toggleTranscriptView: "Mod+O",
+  // 常用快捷键：新建会话、输入框、停止运行、侧边栏和设置。
+  togglePlanMode: "",
+  cycleModelForward: "",
+  cycleModelBackward: "",
+  toggleWorkbench: "",
+  toggleDiffPane: "",
+  toggleTerminalPane: "",
+  toggleTranscriptView: "",
   toggleSidebar: "Mod+B",
   newSession: "Mod+N",
-  openTree: "Mod+Shift+T",
+  openTree: "",
   openSettings: "Mod+,",
-  compactSession: "Mod+Shift+C",
+  compactSession: "",
   focusComposer: "Mod+L",
   abortRun: "Escape",
 } as const;
@@ -141,11 +145,11 @@ interface AppStoreState {
   resetHotkeys: () => void;
   pinSession: (sessionId: string, pinned: boolean) => void;
   archiveSession: (sessionId: string) => void;
-  unarchiveSession: (sessionId: string) => void;
+  unarchiveSession: (sessionId: string, workspace?: string) => void;
   removeArchivedSessions: (sessionIds: ReadonlySet<string>) => void;
   renameWorkspace: (wsKey: string, label: string) => void;
   setWorkspaceOrder: (order: string[]) => void;
-  removeWorkspace: (wsKey: string) => void;
+  removeWorkspace: (wsKey: string, sessionIds: ReadonlySet<string>) => void;
   setLastModelChoice: (provider?: string, modelId?: string, thinkingLevel?: ThinkingLevel) => void;
   setAutoCheckUpdates: (enabled: boolean) => void;
   setAutoUpdateFingerprintReference: (enabled: boolean) => void;
@@ -827,8 +831,13 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     get().persistPrefs();
   },
 
-  unarchiveSession(sessionId) {
-    get().removeArchivedSessions(new Set([sessionId]));
+  unarchiveSession(sessionId, workspace) {
+    const key = workspace && normalizeWorkspacePathKey(workspace);
+    set((s) => ({
+      archivedSessionIds: s.archivedSessionIds.filter((id) => id !== sessionId),
+      hiddenWorkspaces: key ? s.hiddenWorkspaces.filter((ws) => normalizeWorkspacePathKey(ws) !== key) : s.hiddenWorkspaces,
+    }));
+    get().persistPrefs();
   },
 
   removeArchivedSessions(sessionIds) {
@@ -864,9 +873,11 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     get().persistPrefs();
   },
 
-  removeWorkspace(wsKey) {
+  removeWorkspace(wsKey, sessionIds) {
     const normKey = normalizeWorkspacePathKey(wsKey);
     set((s) => ({
+      archivedSessionIds: [...new Set([...s.archivedSessionIds, ...sessionIds])],
+      pinnedSessionIds: s.pinnedSessionIds.filter((id) => !sessionIds.has(id)),
       workspaceOrder: s.workspaceOrder.filter((k) => k !== normKey),
       hiddenWorkspaces: s.hiddenWorkspaces.some((w) => normalizeWorkspacePathKey(w) === normKey)
         ? s.hiddenWorkspaces

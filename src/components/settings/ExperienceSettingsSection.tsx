@@ -26,6 +26,7 @@ export const PalettePresetGrid: React.FC = () => {
 
   return (
     <div
+      data-setting="settings.experience.palette"
       ref={gridRef}
       onPointerMove={handlePointerMove}
       className="pragent-settings-presets grid grid-cols-3 gap-[12px]"
@@ -61,15 +62,12 @@ export const PalettePresetGrid: React.FC = () => {
   );
 };
 
-export const TypographySettings: React.FC = () => {
+export const TypographyPreview: React.FC = () => {
   const { t } = useI18n();
   const fontSize = useAppStore((s) => s.fontSize);
   const proseFont = useAppStore((s) => s.experience.proseFont ?? "auto");
   const ligatures = useAppStore((s) => s.experience.codeLigatures !== false);
-  const setExperiencePrefs = useAppStore((s) => s.setExperiencePrefs);
-
   return (
-    <>
       <div className="border-b border-bd-divider py-[14px]">
         <div className="mb-2 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
           <h3>{t("exp.previewLabel")}</h3>
@@ -91,7 +89,17 @@ export const TypographySettings: React.FC = () => {
           </pre>
         </div>
       </div>
-      <div className="pragent-setting-row">
+  );
+};
+
+export const TypographySettings: React.FC = () => {
+  const { t } = useI18n();
+  const proseFont = useAppStore((s) => s.experience.proseFont ?? "auto");
+  const ligatures = useAppStore((s) => s.experience.codeLigatures !== false);
+  const setExperiencePrefs = useAppStore((s) => s.setExperiencePrefs);
+  return (
+    <>
+      <div data-setting="settings.experience.proseFont" className="pragent-setting-row">
         <span>{t("settings.experience.proseFont")}</span>
         <div className="dsw-settings-segmented" role="group" aria-label={t("settings.experience.proseFont")}>
           {(["auto", "serif", "sans"] as const).map((mode) => (
@@ -108,7 +116,7 @@ export const TypographySettings: React.FC = () => {
           ))}
         </div>
       </div>
-      <label className="pragent-setting-row">
+      <label className="pragent-setting-row" data-setting="exp.toggle.codeLigatures">
         <span>{t("exp.toggle.codeLigatures")}</span>
         <ToggleSwitch checked={ligatures} onChange={(checked) => setExperiencePrefs({ codeLigatures: checked })} />
       </label>
@@ -116,7 +124,7 @@ export const TypographySettings: React.FC = () => {
   );
 };
 
-export const ExperienceSettingsSection: React.FC = () => {
+export const ChatWidthSetting: React.FC = () => {
   const { t } = useI18n();
   const exp = useAppStore((s) => s.experience);
   const setExperiencePrefs = useAppStore((s) => s.setExperiencePrefs);
@@ -125,34 +133,7 @@ export const ExperienceSettingsSection: React.FC = () => {
   const progress = (width - MIN_CHAT_CONTENT_WIDTH) / (MAX_CHAT_CONTENT_WIDTH - MIN_CHAT_CONTENT_WIDTH);
 
   return (
-    <>
-      <div className="pragent-settings-panel mt-3">
-        <h3 className="pt-[14px]">{t("settings.experience.layout")}</h3>
-        {([
-          { key: "homeLayout", options: [["classic", "exp.homeLayout.classic"], ["studio", "exp.homeLayout.studio"]] },
-          { key: "processLayout", options: [["column", "exp.processLayout.column"], ["flat", "exp.processLayout.flat"]] },
-          { key: "collapseTiming", options: [["immediate", "exp.collapseTiming.immediate"], ["next-input", "exp.collapseTiming.nextInput"]] },
-          { key: "turnNavPosition", options: [["left-top", "exp.turnNav.leftTop"], ["left-center", "exp.turnNav.leftCenter"], ["right-center", "exp.turnNav.rightCenter"]] },
-        ] as const).map(({ key, options }) => (
-          <div className="pragent-setting-row" key={key}>
-            <span>{t(`settings.experience.${key}`)}</span>
-            <div className="dsw-settings-segmented" role="group" aria-label={t(`settings.experience.${key}`)}>
-              {options.map(([value, label]) => (
-                <button
-                  key={value}
-                  type="button"
-                  aria-pressed={exp[key] === value}
-                  data-active={exp[key] === value || undefined}
-                  onClick={() => setExperiencePrefs({ [key]: value })}
-                  className="dsw-settings-segment cursor-pointer"
-                >
-                  {t(label)}
-                </button>
-              ))}
-            </div>
-          </div>
-        ))}
-        <div className="pragent-setting-row">
+        <div className="pragent-setting-row" data-setting="settings.experience.chatWidth">
           <div>
             {t("settings.experience.chatWidth")}
             <div className="mt-1 text-[12px] leading-[18px] text-tx-secondary">{t("settings.experience.chatWidthDesc")}</div>
@@ -183,11 +164,46 @@ export const ExperienceSettingsSection: React.FC = () => {
             </div>
           </div>
         </div>
-        <label className="pragent-setting-row">
+  );
+};
+
+export const ExperienceSettingsSection: React.FC = () => {
+  const { t } = useI18n();
+  const exp = useAppStore((s) => s.experience);
+  const setExperiencePrefs = useAppStore((s) => s.setExperiencePrefs);
+  return (
+    <>
+      <div className="pragent-settings-panel mt-3">
+        <h3 className="pt-[14px]">{t("settings.experience.layout")}</h3>
+        {([
+          { key: "homeLayout", options: [["classic", "exp.homeLayout.classic"], ["studio", "exp.homeLayout.studio"]] },
+          { key: "processLayout", options: [["column", "exp.processLayout.column"], ["flat", "exp.processLayout.flat"]] },
+          { key: "collapseTiming", options: [["immediate", "exp.collapseTiming.immediate"], ["next-input", "exp.collapseTiming.nextInput"]] },
+          { key: "turnNavPosition", options: [["left-top", "exp.turnNav.leftTop"], ["left-center", "exp.turnNav.leftCenter"], ["right-center", "exp.turnNav.rightCenter"]] },
+        ] as const).map(({ key, options }) => (
+          <div className="pragent-setting-row" data-setting={`settings.experience.${key}`} key={key}>
+            <span>{t(`settings.experience.${key}`)}</span>
+            <div className="dsw-settings-segmented" role="group" aria-label={t(`settings.experience.${key}`)}>
+              {options.map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  aria-pressed={exp[key] === value}
+                  data-active={exp[key] === value || undefined}
+                  onClick={() => setExperiencePrefs({ [key]: value })}
+                  className="dsw-settings-segment cursor-pointer"
+                >
+                  {t(label)}
+                </button>
+              ))}
+            </div>
+          </div>
+        ))}
+        <label className="pragent-setting-row" data-setting="exp.toggle.messageFoldEnabled">
           <span>{t("exp.toggle.messageFoldEnabled")}</span>
           <ToggleSwitch checked={exp.messageFoldEnabled} onChange={(checked) => setExperiencePrefs({ messageFoldEnabled: checked })} />
         </label>
-        <label className="pragent-setting-row">
+        <label className="pragent-setting-row" data-setting="exp.toggle.chatRevealEnabled">
           <span>{t("exp.toggle.chatRevealEnabled")}</span>
           <ToggleSwitch checked={exp.chatRevealEnabled} onChange={(checked) => setExperiencePrefs({ chatRevealEnabled: checked })} />
         </label>

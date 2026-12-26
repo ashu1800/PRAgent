@@ -41,9 +41,10 @@ export const useToastStore = create<ToastState>((set) => ({
 }));
 
 export interface ToastOptions {
-  placement?: "top-right";
+  placement?: "top-right" | "bottom-center";
   message?: string;
   durationMs?: number;
+  pauseOnInteraction?: boolean;
   action?: ToastAction;
 }
 
@@ -55,6 +56,7 @@ function notify(tone: ToastTone, title: string, opts?: ToastOptions): number {
     message: opts?.message,
     placement: opts?.placement,
     durationMs: opts?.durationMs ?? (needsAttention ? 4800 : 3200),
+    pauseOnInteraction: opts?.pauseOnInteraction,
     action: opts?.action,
   });
 }
