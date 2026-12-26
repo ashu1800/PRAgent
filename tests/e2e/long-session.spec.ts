@@ -52,6 +52,59 @@ test("单轮 10000 步追加后仍只挂载末页", async ({ page }) => {
   expect(nodes).toBeLessThan(1500);
 });
 
+test("正文密集的 1462 次调用只挂载小页，跨轮追加不重绘历史且迟到结果可见", async ({ page }) => {
+  await page.goto("/?scenario=long&theme=dark");
+  await expect(page.locator('[data-turn-id="lu159"]')).toBeAttached();
+  const probe = await page.evaluateHandle(async () => {
+    const url = performance.getEntriesByType("resource").find(r => new URL(r.name).pathname === "/src/stores/useSessionStore.ts")!.name;
+    const { useSessionStore: store } = await import(url) as typeof import("../../src/stores/useSessionStore");
+    const current = store.getState().current!;
+    const [user, assistant, result, final] = current.linearEntries;
+    if (assistant.kind !== "message" || assistant.message.role !== "assistant" || result.kind !== "message" || result.message.role !== "toolResult") throw new Error("样本结构不符");
+    const reply = result.message;
+    const entries: typeof current.linearEntries = [{ ...user, id: "dense" }];
+    for (let i = 0; i < 473; i++) {
+      const calls = Array.from({ length: i === 472 ? 1 : i < 45 ? 4 : 3 }, (_, j) => ({
+        type: "toolCall" as const, id: `c${i}-${j}`, name: "read", arguments: { path: `m${i}-${j}.ts` },
+      }));
+      entries.push({ ...assistant, id: `a${i}`, message: { ...assistant.message, content: [
+        { type: "thinking", thinking: "检查模块" }, { type: "text", text: `进度 ${i}` }, ...calls,
+      ] } });
+      if (i === 472) continue; // 最后一次调用跨轮返回。
+      for (const call of calls) entries.push({ ...result, id: `r${call.id}`, message: { ...reply, toolCallId: call.id } });
+    }
+    const update = async (linearEntries: typeof entries) => {
+      store.setState({ current: { ...current, linearEntries }, isRunning: true, runningSessionId: current.sessionId });
+      await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    };
+    await update(entries);
+    const renders = () => (window as Window & { __PRAGENT_MOCK__?: { turnRenders?: Record<string, number> } }).__PRAGENT_MOCK__?.turnRenders?.dense ?? 0;
+    const next = [...entries, final, user, assistant];
+    return { advance: () => update(next), append: async () => {
+      const before = renders();
+      await update([...next, result]);
+      const after = renders();
+      await update([...next, result, { ...result, id: "late", message: { ...reply, toolCallId: "c472-0" } }]);
+      return { before, after, refreshed: renders() };
+    } };
+  });
+  const turn = page.locator('[data-turn-id="dense"]');
+  await expect(turn).toContainText("进度 472");
+  expect(await turn.locator("[data-message-id]").count()).toBeLessThanOrEqual(24);
+  await turn.getByRole("button", { name: "显示更早的 12 条消息" }).click();
+  await expect(turn).toContainText("进度 450");
+  await probe.evaluate(p => p.advance());
+  await expect(turn.locator('[data-message-id="a472"]')).toHaveCount(0);
+  const { before, after, refreshed } = await probe.evaluate(p => p.append());
+  expect(before).toBeGreaterThan(0);
+  expect(after).toBe(before);
+  expect(refreshed).toBeGreaterThan(after);
+  const toggle = turn.locator(".pragent-task-toggle");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await toggle.click();
+  await expect(turn.locator('[data-result-id="late"]')).toBeVisible();
+});
+
 test("5000 轮查找快速替换关键词后只定位最终命中", async ({ page }) => {
   const { marks } = await exercise(page, false, 5000);
   expect(marks).toBeLessThan(100);

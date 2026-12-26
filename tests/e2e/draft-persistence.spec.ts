@@ -100,7 +100,8 @@ test("navigates drafts by keyboard and closes without stealing the next focus ta
   await expect(trigger).toBeFocused();
 
   await trigger.click();
-  await input.click();
+  // 面板从按钮向上展开，可能遮住输入框中心；点击左侧露出的编辑区。
+  await input.click({ position: { x: 8, y: 8 } });
   await expect(panel).toBeHidden();
   await expect(input).toBeFocused();
   await expect(input).toHaveText("输入框原有内容");

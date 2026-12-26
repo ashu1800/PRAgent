@@ -1723,8 +1723,8 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
                 key={turn.id}
                 landing={searchJump?.entryId === turn.id ? searchJump.landing : undefined}
                 entries={turn.entries}
-                toolResultMap={toolResultMap}
-                usageByEntryId={turnUsageByEntryId}
+                toolResultMap={isCurrent ? toolResultMap : index.historyResults}
+                usageByEntryId={isCurrent ? turnUsageByEntryId : index.usage}
                 latestAssistantId={isCurrent ? latestAssistantId : undefined}
                 running={isRunningInSession && isCurrent}
                 isLatestTurn={isCurrent}
@@ -1763,7 +1763,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
 
         {/* Sticky Docked Composer */}
         <div ref={footerRef} className="sticky bottom-0 z-30 mt-auto min-w-0 dsw-composer-seat pt-[44px] pb-3.5">
-          <AuroraWaveBackdrop />
+          <AuroraWaveBackdrop paused={isRunningInSession && entryCount > LONG_SESSION_ENTRIES} />
           <div className="relative mx-auto w-full min-w-0 max-w-[var(--dsh-composer-card-max-width)]">
             <div className="pragent-dock-strip pointer-events-none absolute bottom-full inset-x-0 z-10 mb-[6px]">
               <div className="pragent-dock-actions">

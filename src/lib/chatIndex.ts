@@ -11,6 +11,8 @@ interface ChatIndex {
   latestUserTurnId: string | null;
   latestAssistantId?: string;
   toolResultMap: Record<string, PairedToolResult>;
+  historyResults: Record<string, PairedToolResult>;
+  firstCallTurn: Record<string, number>;
   usage: Record<string, TurnUsage>;
   pending?: TurnUsage;
   model: string;
@@ -35,7 +37,8 @@ export function indexChat(source: readonly DisplayEntry[], previous?: ChatIndex)
   }
   const index: ChatIndex = previous ? { ...previous, source, turns: previous.turns.slice() } : {
     source, turns: [], count: 0, latestUserTurnId: null,
-    toolResultMap: Object.create(null), usage: Object.create(null), model: "",
+    toolResultMap: Object.create(null), historyResults: Object.create(null), firstCallTurn: Object.create(null),
+    usage: Object.create(null), model: "",
   };
   const turns = index.turns;
   let turn = turns[turns.length - 1];
@@ -60,6 +63,12 @@ export function indexChat(source: readonly DisplayEntry[], previous?: ChatIndex)
           if (boundary) index.latestUserTurnId = entry.id;
         }
       } else if (m.role === "assistant") {
+        // 同名调用可能跨轮重复，保留最早的轮次，迟到或覆盖的结果仍要刷新历史卡片。
+        for (const part of m.content) {
+          if (part.type !== "toolCall" || index.firstCallTurn[part.id] !== undefined) continue;
+          if (index.firstCallTurn === previous?.firstCallTurn) index.firstCallTurn = extend(index.firstCallTurn);
+          index.firstCallTurn[part.id] = Math.max(0, turns.length - 1);
+        }
         index.latestAssistantId = entry.id;
         index.model = m.model || index.model;
         const u = m.usage;
@@ -74,9 +83,12 @@ export function indexChat(source: readonly DisplayEntry[], previous?: ChatIndex)
       } else if (m.role === "toolResult") {
         if (index.toolResultMap === previous?.toolResultMap) index.toolResultMap = extend(index.toolResultMap);
         index.toolResultMap[m.toolCallId] = { entryId: entry.id, isError: m.isError, content: m.content, details: m.details };
+        if (index.firstCallTurn[m.toolCallId] < turns.length - 1) index.historyResults = index.toolResultMap;
       }
     }
     if (!turn || boundary) {
+      // 同一批写入完成后字典只读。下一批普通追加只扩展当前轮的字典。
+      if (boundary) index.historyResults = index.toolResultMap;
       turn = { id: entry.id, entries: [] };
       turns.push(turn);
     } else if (turn === inherited) {

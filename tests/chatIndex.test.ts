@@ -28,6 +28,31 @@ test("增量工具索引支持同名调用、跨层合并及旧快照隔离", ()
   assert.notEqual(replaced.turns[0], first.turns[0]);
 });
 
+test("跨轮追加复用历史配对，迟到结果与重复 ID 刷新旧卡片且不改旧快照", () => {
+  let reads = 0;
+  const call = (id: string, key: string): DisplayEntry => ({ kind: "message", id, timestamp: "", message: {
+    role: "assistant", model: "m", timestamp: 1, api: "openai-completions", provider: "p",
+    get content() {
+      reads++;
+      return [{ type: "toolCall" as const, id: key, name: "read", arguments: {} }];
+    },
+  } });
+  const first = indexChat([user("u"), call("old", "__proto__"), call("late", "pending"),
+    result("first", "__proto__"), user("next"), call("current", "new")]);
+  reads = 0;
+  let index = indexChat([...first.source, result("now", "new")], first);
+  for (let i = 0; i < 64; i++) index = indexChat([...index.source, result(`r${i}`)], index);
+  assert.equal(reads, 0);
+  assert.equal(index.historyResults, first.historyResults);
+  const late = indexChat([...index.source, result("arrived", "pending")], index);
+  assert.equal(late.historyResults.pending.entryId, "arrived");
+  assert.equal(first.historyResults.pending, undefined);
+  const duplicate = indexChat([...late.source, call("again", "__proto__"), result("updated", "__proto__")], late);
+  assert.equal(duplicate.historyResults.__proto__.entryId, "updated");
+  assert.equal(first.historyResults.__proto__.entryId, "first");
+  assert.equal(indexChat([user("other")], duplicate).historyResults.pending, undefined);
+});
+
 test("已完成与运行中用量独立；隐藏通知不创建新轮次", () => {
   const assistant = { kind: "message", id: "a", timestamp: "", message: { role: "assistant", model: "m", timestamp: 1,
     api: "openai-completions", provider: "p", content: [], usage: { input: 3, output: 2, cacheRead: 1, cacheWrite: 0, totalTokens: 6 } } } as DisplayEntry;

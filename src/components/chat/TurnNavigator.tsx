@@ -1,4 +1,4 @@
-import React, { memo, useEffect, useMemo, useRef, useState } from "react";
+import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useAppStore } from "@/stores/useAppStore";
 import { useI18n } from "@/lib/i18n";
 import { extractUserPromptText } from "@/lib/agentHelpers";
@@ -27,6 +27,8 @@ function replyPreview(turn: TurnGroup) {
 }
 
 const ITEM_PITCH_PX = 16;
+const VIRTUAL_THRESHOLD = 200;
+const OVERSCAN = 8;
 const RAIL_PADDING_Y_PX = 6;
 const REPLY_PREVIEW_MAX_CHARS = 140;
 const PREVIEW_HEIGHT_PX = 100;
@@ -74,6 +76,13 @@ export const TurnNavigator: React.FC<TurnNavigatorProps> = memo(
       return index >= 0 ? index : userTurns.length - 1;
     }, [activeTurnId, userTurns]);
 
+    const pendingFocus = useRef<number | null>(null);
+    useLayoutEffect(() => {
+      if (pendingFocus.current === null) return;
+      railRef.current?.querySelector<HTMLButtonElement>(`[data-turn-nav-mark="${pendingFocus.current}"]`)?.focus();
+      pendingFocus.current = null;
+    }, [focusedIdx]);
+
     // 初次打开时导航可能因窄窗隐藏；恢复宽度或输入区变高后重新对齐当前轮次。
     useEffect(() => {
       const rail = railRef.current;
@@ -81,13 +90,14 @@ export const TurnNavigator: React.FC<TurnNavigatorProps> = memo(
       const center = RAIL_PADDING_Y_PX + activeIdx * ITEM_PITCH_PX + ITEM_PITCH_PX / 2;
       const reveal = () => {
         const height = rail.clientHeight;
+        setRailHeight(height);
         if (!height || (center >= rail.scrollTop + 16 && center <= rail.scrollTop + height - 16)) return;
         rail.scrollTop = center - height / 2;
       };
       const observer = new ResizeObserver(reveal);
       observer.observe(rail);
       return () => observer.disconnect();
-    }, [activeIdx, hoveredIdx]);
+    }, [activeIdx, hoveredIdx, userTurns.length]);
 
     // Alt + ArrowUp / ArrowDown turn stepping
     useEffect(() => {
@@ -149,6 +159,16 @@ export const TurnNavigator: React.FC<TurnNavigatorProps> = memo(
       }, 140);
     };
 
+    // 保留当前轮与焦点轮的真实按钮，其他离屏刻度用间距代替，滚动范围不变。
+    const count = userTurns.length;
+    const virtual = count > VIRTUAL_THRESHOLD;
+    const start = virtual ? Math.max(0, Math.floor(railScrollTop / ITEM_PITCH_PX) - OVERSCAN) : 0;
+    const end = virtual ? Math.min(count, Math.ceil((railScrollTop + (railHeight || 420)) / ITEM_PITCH_PX) + OVERSCAN) : count;
+    const indices = Array.from({ length: Math.max(0, end - start) }, (_, i) => start + i);
+    for (const index of [activeIdx, focusedIdx]) {
+      if (index !== null && index < count && !indices.includes(index)) indices.push(index);
+    }
+    indices.sort((a, b) => a - b);
     const isRight = position === "right-center";
     const wrapperPosClass = position === "left-top" ? "top-[56px] items-start" : "top-[12px] items-center";
 
@@ -207,8 +227,10 @@ export const TurnNavigator: React.FC<TurnNavigatorProps> = memo(
                 : null;
               if (next === null) return;
               event.preventDefault();
-              const mark = event.currentTarget.children[Math.max(0, Math.min(next, userTurns.length - 1))] as HTMLButtonElement;
-              mark.focus();
+              const target = Math.max(0, Math.min(next, userTurns.length - 1));
+              if (target === index) return;
+              pendingFocus.current = target;
+              setFocusedIdx(target);
             }}
             onScroll={() => {
               setRailScrollTop(railRef.current?.scrollTop ?? 0);
@@ -216,7 +238,8 @@ export const TurnNavigator: React.FC<TurnNavigatorProps> = memo(
             }}
             className="flex min-h-0 flex-col overflow-y-auto overscroll-contain py-[6px] px-[4px] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           >
-            {userTurns.map((turn, i) => {
+            {indices.map((i, slot) => {
+              const turn = userTurns[i];
               const isActive = activeIdx === i;
               const isHovered = hoveredIdx === i;
               return (
@@ -239,7 +262,11 @@ export const TurnNavigator: React.FC<TurnNavigatorProps> = memo(
                     setRailHeight(railRef.current?.clientHeight ?? 0);
                   }}
                   onClick={() => onSelectTurn(turn.id)}
-                  style={{ height: `${ITEM_PITCH_PX}px` }}
+                  style={{
+                    height: ITEM_PITCH_PX,
+                    marginTop: (i - (indices[slot - 1] ?? -1) - 1) * ITEM_PITCH_PX,
+                    marginBottom: slot === indices.length - 1 ? (count - i - 1) * ITEM_PITCH_PX : 0,
+                  }}
                   className={`pragent-turn-nav-mark relative flex w-[24px] shrink-0 items-center cursor-pointer ${
                     isRight ? "justify-end" : "justify-start"
                   }`}

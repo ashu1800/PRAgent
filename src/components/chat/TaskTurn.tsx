@@ -279,12 +279,15 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
   // 按整批移动边界，避免每追加一步都更换首个合并行的锚点。手动展开后固定起点。
   const [revealedFrom, setRevealedFrom] = useState<number | null>(null);
   const header = !completed && processEntries[0] && isUserEntry(processEntries[0]) ? 1 : 0;
-  const hidden = Math.max(0, Math.floor((processEntries.length - header - PROCESS_PAGE_SIZE) / PROCESS_PAGE_SIZE) * PROCESS_PAGE_SIZE);
+  // 正文会打断工具合并。用首批的固定样本决定页宽，避免追加时分页锚点来回跳动。
+  const pageSize = processEntries.length >= header + PROCESS_PAGE_SIZE &&
+    processEntries.slice(header, header + PROCESS_PAGE_SIZE).filter(hasText).length >= 12 ? 12 : PROCESS_PAGE_SIZE;
+  const hidden = Math.max(0, Math.floor((processEntries.length - header - pageSize) / pageSize) * pageSize);
   const pageStart = Math.min(hidden, revealedFrom ?? hidden);
   const [target, setTarget] = useState<React.ContextType<typeof CommandTarget>>(null);
   const revealSource = (sourceId: string) => {
     const index = processEntries.findIndex((entry) => entry.id === sourceId);
-    const start = Math.floor(Math.max(0, index - header) / PROCESS_PAGE_SIZE) * PROCESS_PAGE_SIZE;
+    const start = Math.floor(Math.max(0, index - header) / pageSize) * pageSize;
     setRevealedFrom(start < hidden ? start : null);
     setCollapseAfterRun(null);
     setOpen(true);
@@ -316,9 +319,9 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
   // 早期页与末页独立分组，不能把跨过未显示消息的工具合并到同一行。
   const earlierProcess = useMemo(() => {
     if (!mounted || pageStart === hidden) return null;
-    const page = processEntries.slice(header + pageStart, header + pageStart + PROCESS_PAGE_SIZE);
+    const page = processEntries.slice(header + pageStart, header + pageStart + pageSize);
     return { page, plan: groupToolCalls ? planProcessSegments(page, !hideThinking) : EMPTY_PROCESS_PLAN };
-  }, [mounted, pageStart, hidden, header, processEntries, groupToolCalls, hideThinking]);
+  }, [mounted, pageStart, hidden, header, pageSize, processEntries, groupToolCalls, hideThinking]);
   const effectiveLatestAssistantId = liveEntry ? LIVE_PROCESS_ENTRY_ID : latestAssistantId;
 
   // 回复和工具在同一条消息时，开头的调用仍可并入前一行。
@@ -382,9 +385,9 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
   );
   const process = mounted && (
     <>
-      {pageStart > 0 && pageButton(pageStart - PROCESS_PAGE_SIZE, t("chat.showEarlier", { count: PROCESS_PAGE_SIZE }))}
+      {pageStart > 0 && pageButton(pageStart - pageSize, t("chat.showEarlier", { count: pageSize }))}
       {earlierProcess?.page.map((entry) => renderEntry(entry, false, earlierProcess.plan))}
-      {pageStart + PROCESS_PAGE_SIZE < hidden && pageButton(pageStart + PROCESS_PAGE_SIZE, t("chat.laterSteps"))}
+      {pageStart + pageSize < hidden && pageButton(pageStart + pageSize, t("chat.laterSteps"))}
       {visibleProcess.map((entry) => renderEntry(entry))}
     </>
   );
@@ -506,8 +509,10 @@ function areTaskTurnPropsEqual(prev: TaskTurnProps, next: TaskTurnProps): boolea
   ) {
     return false;
   }
-  for (let i = 0; i < prev.entries.length; i += 1) {
-    if (prev.entries[i] !== next.entries[i]) return false;
+  if (prev.entries !== next.entries) {
+    for (let i = 0; i < prev.entries.length; i += 1) {
+      if (prev.entries[i] !== next.entries[i]) return false;
+    }
   }
   if (prev.toolResultMap !== next.toolResultMap) {
     for (const entry of prev.entries) {
