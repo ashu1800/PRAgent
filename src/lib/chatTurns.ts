@@ -19,7 +19,7 @@ export interface TurnDiffSummary {
   addedLines: number;
   removedLines: number;
   files: TurnDiffFile[];
-  commands: Array<{ id: string; command?: string; exitCode?: number; status?: string; failed: boolean }>;
+  commands: Array<{ id: string; sourceId?: string; command?: string; exitCode?: number; status?: string; failed: boolean }>;
   canRewind: boolean;
 }
 
@@ -31,12 +31,12 @@ export function summarizeTurnDiff(entries: DisplayEntry[]): TurnDiffSummary | nu
   let canRewind = true;
   let editCount = 0;
   const commands: TurnDiffSummary["commands"] = [];
-  const shellCalls = new Map<string, string>();
+  const shellCalls = new Map<string, { sourceId: string; command?: string }>();
 
   for (const entry of entries) {
     if (entry.kind === "bashExecution") {
       const exitCode = typeof entry.exitCode === "number" ? entry.exitCode : undefined;
-      commands.push({ id: entry.id, command: entry.command, exitCode,
+      commands.push({ id: entry.id, sourceId: entry.id, command: entry.command, exitCode,
         failed: entry.cancelled || (exitCode != null && exitCode !== 0) });
       continue;
     }
@@ -44,19 +44,20 @@ export function summarizeTurnDiff(entries: DisplayEntry[]): TurnDiffSummary | nu
       for (const part of entry.message.content) {
         if (part.type !== "toolCall" || part.name !== "bash") continue;
         const command = part.arguments.command;
-        if (typeof command === "string") shellCalls.set(part.id, command);
+        shellCalls.set(part.id, { sourceId: entry.id, command: typeof command === "string" ? command : undefined });
       }
       continue;
     }
     if (entry.kind !== "message" || entry.message.role !== "toolResult") continue;
     if (entry.message.toolName === "bash") {
       const { details, isError, toolCallId } = entry.message;
-      const command = shellCalls.get(toolCallId);
-      if (command || details?.jobId || details?.exitCode != null) {
-        const exitCode = typeof details?.exitCode === "number" ? details.exitCode : undefined;
-        commands.push({ id: entry.id, command, exitCode, status: details?.status ?? (details?.jobId ? "background" : undefined),
-          failed: isError || Boolean(details?.timedOut) || (exitCode != null && exitCode !== 0) });
-      }
+      const call = shellCalls.get(toolCallId);
+      const exitCode = typeof details?.exitCode === "number" ? details.exitCode : undefined;
+      const status = details?.status ?? (details?.jobId ? "background" : undefined);
+      commands.push({ id: entry.id, ...call, exitCode, status,
+        failed: isError || !!(details?.timedOut || details?.cancelled || details?.aborted) ||
+          (exitCode != null && exitCode !== 0) || ["failed", "error", "cancelled", "aborted", "timedOut", "timed_out"].includes(status ?? ""),
+      });
       continue;
     }
     if (entry.message.isError) continue;

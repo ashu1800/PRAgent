@@ -45,6 +45,7 @@ import { ToolCallGroup } from "@/components/tools/ToolCallGroup";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { ToolCard, type ToolCardProps } from "@/components/tools/ToolCard";
 import type { EntryProcessPlan } from "@/lib/processSegments";
+import { useCommandTarget } from "./commandTarget";
 import { ProcessSegmentRow, toolCardPropsFor } from "./ProcessSegmentRow";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useAppStore } from "@/stores/useAppStore";
@@ -387,6 +388,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
 
   const [summaryOpen, setSummaryOpen] = useState(false);
   const [bashOpen, setBashOpen] = useState(true);
+  const bashButton = useCommandTarget(entry.kind === "bashExecution" ? entry.id : undefined, setBashOpen);
   const [openAttachmentKey, setOpenAttachmentKey] = useState<string | null>(null);
   const [previewGallery, setPreviewGallery] = useState<{
     images: PreviewImageData[];
@@ -474,6 +476,10 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
             </span>
             <button
               type="button"
+              ref={bashButton}
+              aria-label={t("turn.locateCommand", { command: entry.command })}
+              aria-expanded={bashOpen}
+              data-result-id={entry.id}
               onClick={() => setBashOpen((v) => !v)}
               className="p-1 rounded-md text-tx-muted hover:bg-hover hover:text-tx-primary"
             >

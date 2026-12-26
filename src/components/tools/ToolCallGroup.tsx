@@ -13,6 +13,7 @@ import { ProcessActionIcon } from "./ProcessActionIcon";
 import { ToolCard, toolStopLabel, type ToolCardProps } from "./ToolCard";
 import { ToolResultImages } from "./ToolResultImages";
 import { LiveFileProgress } from "./LiveFileProgress";
+import { useCommandGroup } from "@/components/chat/commandTarget";
 import { Collapse } from "@/components/ui/Collapse";
 import {
   FlipDiffDigits,
@@ -102,6 +103,7 @@ const GroupedCallsInner: React.FC<{
   awaitingFollowup: boolean;
 }> = ({ calls, runningCall, errorCount, awaitingFollowup }) => {
   const [open, setOpen] = useState(false);
+  const locating = useCommandGroup(calls, setOpen);
   const { locale, t } = useI18n();
   const processLayout = useAppStore((s) => s.experience.processLayout);
   const mergedEntries = useMemo(() => mergeFileToolCalls(calls), [calls]);
@@ -167,7 +169,7 @@ const GroupedCallsInner: React.FC<{
       </button>
       <ToolResultImages calls={calls} />
 
-      <Collapse open={open}>
+      <Collapse open={open} durationMs={locating ? 0 : undefined}>
         <ProcessColumnContainer
           layout={processLayout}
           open={open}

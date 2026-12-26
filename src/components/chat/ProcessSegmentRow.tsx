@@ -32,6 +32,7 @@ import {
   RollingSummaryText,
   TextShimmer,
 } from "@/components/chat/MotionPrimitives";
+import { useCommandGroup } from "./commandTarget";
 import { ThinkingBlock } from "./ThinkingBlock";
 import type { PairedToolResult } from "./MessageBubble";
 
@@ -255,6 +256,7 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = React.memo(({
   }, [activeLiveItem, liveThinking]);
   const soloLiveItem = activeLiveItem ?? closingLiveItem;
 
+  const locating = useCommandGroup(calls, setOpen);
   const mergedCallEntries = useMemo(() => mergeFileToolCalls(calls), [calls]);
   const mergedCallMap = useMemo(() => {
     const firstCallById = new Map<string, (typeof mergedCallEntries)[number]>();
@@ -405,7 +407,7 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = React.memo(({
         </Collapse>
       )}
 
-      <Collapse open={open}>
+      <Collapse open={open} durationMs={locating ? 0 : undefined}>
         <ProcessColumnContainer
           layout={processLayout}
           open={open}

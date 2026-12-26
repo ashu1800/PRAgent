@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { ChevronRight, ExternalLink, FileDiff, RotateCcw } from "lucide-react";
 import { DiffView } from "@/components/tools/DiffView";
 import { appConfirm } from "@/components/ui/AppDialog";
@@ -12,7 +12,13 @@ import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 
-export function TurnReceipt({ summary, turnId }: { summary: TurnDiffSummary; turnId?: string }) {
+const COMMAND_BATCH = 32;
+
+export function TurnReceipt({ summary, turnId, onLocate }: {
+  summary: TurnDiffSummary;
+  turnId?: string;
+  onLocate: (id: string, sourceId: string) => void;
+}) {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
@@ -24,7 +30,13 @@ export function TurnReceipt({ summary, turnId }: { summary: TurnDiffSummary; tur
   const runActive = useSessionStore((state) => state.isRunning);
   const planMode = useSessionStore((state) => state.current?.planMode ?? false);
 
-  if (summary.fileCount <= 0) return null;
+  const [failedOnly, setFailedOnly] = useState(false);
+  const [limit, setLimit] = useState(COMMAND_BATCH);
+  const failures = useMemo(() => summary.commands.filter((command) => command.failed), [summary.commands]);
+  const filtered = failedOnly && failures.length > 0;
+  const commands = filtered ? failures : summary.commands;
+  const hasFiles = summary.fileCount > 0;
+  if (!hasFiles && !commands.length) return null;
 
   const rewind = async () => {
     if (!sessionId || !turnId || busy || rewound !== null) return;
@@ -76,14 +88,16 @@ export function TurnReceipt({ summary, turnId }: { summary: TurnDiffSummary; tur
           <ChevronRight aria-hidden="true" className="pragent-process-chevron" />
           <span>{t("turn.receipt")}</span>
           <span className="text-[12px] font-normal tabular-nums text-tx-secondary @max-[380px]:col-start-2 @max-[380px]:col-span-2 @max-[380px]:row-start-2">
-            {t("turn.receiptCounts", { files: summary.fileCount, commands: summary.commands.length })}
+            {hasFiles ? t("turn.receiptCounts", { files: summary.fileCount, commands: summary.commands.length })
+              : t("turn.commandCount", { count: summary.commands.length })}
+            {failures.length > 0 && <span className="ml-2 font-medium text-danger">{t("turn.failedCount", { count: failures.length })}</span>}
           </span>
-          <span className="pragent-diff-stat @max-[380px]:col-start-3 @max-[380px]:row-start-1">
+          {hasFiles && <span className="pragent-diff-stat @max-[380px]:col-start-3 @max-[380px]:row-start-1">
             <span className="text-[var(--diff-add-ink)]">+{summary.addedLines}</span>
             <span className="text-[var(--diff-del-ink)]">−{summary.removedLines}</span>
-          </span>
+          </span>}
         </button>
-        <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
+        {hasFiles && <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
           {summary.canRewind && sessionId && turnId && rewound === null && (
             <button type="button" disabled={busy || runActive || planMode} onClick={() => void rewind()}
               className="inline-flex min-h-[32px] items-center gap-1.5 rounded-md px-2 text-[12px] text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary focus-visible:ring-1 focus-visible:ring-accent cursor-pointer disabled:cursor-default disabled:opacity-50">
@@ -96,13 +110,13 @@ export function TurnReceipt({ summary, turnId }: { summary: TurnDiffSummary; tur
           }} className="inline-flex min-h-[32px] items-center gap-1.5 rounded-md px-2 text-[12px] text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary focus-visible:ring-1 focus-visible:ring-accent cursor-pointer">
             <FileDiff aria-hidden="true" className="size-3.5" />{t("turn.repositoryChanges")}
           </button>
-        </div>
+        </div>}
       </div>
       {rewound !== null && <p role="status" className="px-3 pb-2 text-sm text-success">{t("turn.rewindDone", { count: rewound })}</p>}
       {error && <p role="alert" className="break-words px-3 pb-2 text-sm text-danger">{error}</p>}
       {expanded && (
         <div className="space-y-3 border-t border-bd-subtle px-3 py-3 @max-[380px]:px-2">
-          <p className="text-[12px] leading-relaxed text-tx-secondary">{t("turn.receiptScope")}</p>
+          {hasFiles && <p className="text-[12px] leading-relaxed text-tx-secondary">{t("turn.receiptScope")}</p>}
           {summary.files.map((file) => {
             const relPath = toRelativeDisplayPath(file.path, cwd) || file.path;
             return (
@@ -151,16 +165,31 @@ export function TurnReceipt({ summary, turnId }: { summary: TurnDiffSummary; tur
             );
           })}
           <div className="space-y-1.5">
-            <p className="text-[13px] font-medium text-tx-primary">{t("turn.commands")}</p>
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[13px] font-medium text-tx-primary">{t("turn.commands")}</p>
+              {failures.length > 0 && failures.length < summary.commands.length && (
+                <button type="button" aria-pressed={filtered} className="rounded-md px-2 py-1 text-xs text-danger hover:bg-hover aria-pressed:bg-danger-bg"
+                  onClick={() => { markUserLayoutIntent(); setFailedOnly(!filtered); setLimit(COMMAND_BATCH); }}>
+                  {t("turn.failedOnly")}
+                </button>
+              )}
+            </div>
             {summary.commands.length === 0 && <p className="text-[12px] text-tx-secondary">{t("turn.noCommands")}</p>}
-            {summary.commands.map((command) => (
-              <div key={command.id} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 rounded-lg border border-bd-subtle bg-code px-3 py-2">
-                <code className="pragent-tool-io min-w-0 whitespace-pre-wrap text-tx-primary [overflow-wrap:anywhere]">{command.command ?? "bash"}</code>
+            {commands.slice(0, limit).map((command) => (
+              <div key={command.id} data-failed={command.failed} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 rounded-lg border border-bd-subtle bg-code px-3 py-2 data-[failed=true]:border-danger/35 data-[failed=true]:bg-danger-bg">
+                <code className="pragent-tool-io min-w-0 whitespace-pre-wrap text-tx-primary [overflow-wrap:anywhere]">{command.command || "bash"}</code>
                 <span className={`ml-auto text-[12px] tabular-nums ${command.failed ? "font-medium text-[var(--diff-del-ink)]" : command.exitCode === 0 ? "text-[var(--diff-add-ink)]" : "text-tx-secondary"}`}>
                   {command.exitCode != null ? t("turn.exitCode", { code: command.exitCode }) : command.failed ? t("turn.commandFailed") : t("turn.noExitCode", { state: command.status ?? "—" })}
                 </span>
+                {command.sourceId && <button type="button" className="shrink-0 rounded px-1 py-0.5 text-xs text-accent-ink hover:underline"
+                  aria-label={t("turn.locateCommand", { command: command.command || "bash" })}
+                  onClick={() => onLocate(command.id, command.sourceId!)}>{t("turn.locate")}</button>}
               </div>
             ))}
+            {limit < commands.length && <button type="button" className="rounded-md px-2 py-1 text-xs text-tx-secondary hover:bg-hover"
+              onClick={() => { markUserLayoutIntent(); setLimit(limit + COMMAND_BATCH); }}>
+              {t("turn.moreCommands", { count: Math.min(COMMAND_BATCH, commands.length - limit) })}
+            </button>}
           </div>
         </div>
       )}

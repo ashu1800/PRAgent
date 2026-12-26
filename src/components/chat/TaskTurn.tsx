@@ -16,6 +16,7 @@ import { isUserTurnBoundary, summarizeTurnDiff } from "@/lib/chatTurns";
 import { MessageBubble, type PairedToolResult } from "./MessageBubble";
 import type { TurnUsageSummary } from "./MessageActionsExtras";
 import { TurnReceipt } from "./TurnReceipt";
+import { CommandTarget } from "./commandTarget";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { Collapse } from "@/components/ui/Collapse";
 import type { AssistantContentPart, DisplayEntry } from "@/types/ipc";
@@ -219,8 +220,8 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
     return { entryId: primaryUserBoundary.id, text, images };
   }, [completed, primaryUserBoundary]);
   const turnDiffSummary = useMemo(
-    () => (completed ? summarizeTurnDiff(entries) : null),
-    [completed, entries]
+    () => (running ? null : summarizeTurnDiff(entries)),
+    [running, entries]
   );
 
   const liveEntry = useMemo<DisplayEntry | null>(() => {
@@ -277,6 +278,17 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
   const header = !completed && processEntries[0] && isUserEntry(processEntries[0]) ? 1 : 0;
   const hidden = Math.max(0, Math.floor((processEntries.length - header - PROCESS_PAGE_SIZE) / PROCESS_PAGE_SIZE) * PROCESS_PAGE_SIZE);
   const pageStart = Math.min(hidden, revealedFrom ?? hidden);
+  const [target, setTarget] = useState<React.ContextType<typeof CommandTarget>>(null);
+  const locateCommand = (id: string, sourceId: string) => {
+    markUserLayoutIntent();
+    onExpandProcess?.();
+    const index = processEntries.findIndex((entry) => entry.id === sourceId);
+    const start = Math.floor(Math.max(0, index - header) / PROCESS_PAGE_SIZE) * PROCESS_PAGE_SIZE;
+    setRevealedFrom(start < hidden ? start : null);
+    setCollapseAfterRun(null);
+    setOpen(true);
+    setTarget({ id, done: () => setTarget(null) });
+  };
   const mixedAnswer = finalEntry && hasToolCall(finalEntry) && hasText(finalEntry);
   const mounted = !completed || open || processMounted;
   const visibleProcess = useMemo(() => {
@@ -374,6 +386,7 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
         completed && !isLatestTurn && !open ? "pragent-turn-card" : ""
       }`}
     >
+      <CommandTarget.Provider value={target}>
       {!completed ? (
         <>
           {hidden > 0 && header > 0 && renderEntry(processEntries[0])}
@@ -413,17 +426,18 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
           <Collapse
             className="pragent-turn-process"
             open={open}
-            durationMs={isLatestTurn ? 160 : 0}
+            durationMs={isLatestTurn && !target ? 160 : 0}
             onExited={() => setProcessMounted(false)}
           >
             {process}
           </Collapse>
 
           {finalEntry && renderEntry(finalEntry, true)}
-          {turnDiffSummary && turnDiffSummary.fileCount > 0 && (
-            <TurnReceipt summary={turnDiffSummary} turnId={rewindTurnId} />
-          )}
         </>
+      )}
+      </CommandTarget.Provider>
+      {turnDiffSummary && (
+        <TurnReceipt summary={turnDiffSummary} turnId={rewindTurnId} onLocate={locateCommand} />
       )}
     </div>
   );

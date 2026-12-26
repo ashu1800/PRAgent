@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { useCommandTarget } from "@/components/chat/commandTarget";
 import { safeCopyText } from "@/lib/clipboard";
 import { api } from "@/lib/tauri";
 import { appToast } from "@/lib/toast";
@@ -324,6 +325,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
   const [expanded, setExpanded] = useState(
     status === "running" && toolName === "bash" && !initialBashTitle
   );
+  const commandButton = useCommandTarget(resultEntryId, setExpanded);
   const fallbackStartRef = useRef<number>(startedAt ?? Date.now());
   if (startedAt !== undefined && fallbackStartRef.current !== startedAt) {
     fallbackStartRef.current = startedAt;
@@ -865,6 +867,8 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
       >
         <button
           type="button"
+          ref={commandButton}
+          data-result-id={resultEntryId}
           aria-expanded={expanded}
           aria-label={titleLabel}
           aria-description={summaryText}
