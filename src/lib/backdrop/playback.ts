@@ -49,7 +49,7 @@ export function createPlayer(painter: Painter, fps: number, options?: PlayerOpti
 
   const tick = (now: number) => {
     frame = requestAnimationFrame(tick);
-    if (now - lastTick > interval + 1.5) align = true;
+    if (now - lastTick > Math.max(interval + 6, interval * 1.35)) align = true;
     lastTick = now;
     // 不让迟到的回调挤出连续两次绘制。
     if (now < next || (targetFps === 60 && now - last < 8)) return;
@@ -77,7 +77,9 @@ export function createPlayer(painter: Painter, fps: number, options?: PlayerOpti
         }
       }
     }
-    seconds += (now - last) / 1000;
+    // 保持 <= 1s 的真实时间同步，同时防止长时间休眠/后台切回时画面瞬间跳跃。
+    const rawDt = Math.max(0, now - last);
+    seconds += (rawDt > 1000 ? interval : rawDt) / 1000;
     last = now;
     painter.draw(seconds);
   };

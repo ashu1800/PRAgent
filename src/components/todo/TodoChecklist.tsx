@@ -1,5 +1,5 @@
 import React from "react";
-import { CheckCircle2, Circle, Loader2 } from "lucide-react";
+import { CheckCircle2, Circle } from "lucide-react";
 import type { TodoItem } from "@/types/ipc";
 import { normalizeTodoText, todoStatusI18nKey } from "@/lib/todoList";
 import { useI18n } from "@/lib/i18n";
@@ -34,21 +34,23 @@ export const TodoChecklist: React.FC<TodoChecklistProps> = ({
             data-todo-id={item.id}
             data-todo-status={item.status}
             aria-current={item.id === currentId ? "step" : undefined}
-            className={`flex min-w-0 items-start gap-2 ${compact ? "text-[11px]" : "text-[12px]"} leading-5 aria-[current=step]:-mx-1.5 aria-[current=step]:rounded-md aria-[current=step]:bg-accent/10 aria-[current=step]:px-1.5`}
+            className={`flex min-w-0 items-start gap-2 transition-colors duration-[var(--ui-dur-base)] ease-[var(--ui-ease-out)] ${compact ? "text-[11px]" : "text-[12px]"} leading-5 aria-[current=step]:-mx-1.5 aria-[current=step]:rounded-md aria-[current=step]:bg-accent/10 aria-[current=step]:px-1.5`}
           >
             <span className="mt-[3px] inline-flex size-3.5 shrink-0 items-center justify-center">
               {done ? (
                 <CheckCircle2
-                  className="size-3.5 text-success"
+                  className="size-3.5 text-success transition-transform duration-[var(--ui-dur-snap)] ease-[var(--ui-ease-out)]"
                   strokeWidth={1.8}
                   aria-hidden="true"
                 />
               ) : active ? (
-                <Loader2
-                  className="size-3.5 text-accent motion-safe:animate-spin"
-                  strokeWidth={1.8}
+                <span
                   aria-hidden="true"
-                />
+                  className="relative inline-flex size-3.5 items-center justify-center"
+                >
+                  <span className="size-3 rounded-full border-[1.5px] border-accent/35" />
+                  <span className="absolute size-1.5 rounded-full bg-accent motion-safe:animate-pulse" />
+                </span>
               ) : (
                 <Circle
                   className="size-3.5 text-tx-muted"
@@ -58,7 +60,7 @@ export const TodoChecklist: React.FC<TodoChecklistProps> = ({
               )}
             </span>
             <span
-              className={`min-w-0 flex-1 break-words ${
+              className={`min-w-0 flex-1 break-words transition-colors duration-[var(--ui-dur-base)] ease-[var(--ui-ease-out)] ${
                 done ? "text-tx-muted line-through decoration-tx-muted/60" : "text-tx-primary"
               }`}
             >

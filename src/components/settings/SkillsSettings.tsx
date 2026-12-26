@@ -976,8 +976,16 @@ export const SkillsSettings: React.FC<{ embedded?: boolean }> = ({ embedded = fa
       </div>
 
       {loading && !overview ? (
-        <div role="status" aria-label={t("common.loading")} className="pragent-extension-empty">
-          <Loader2 className="size-4 motion-safe:animate-spin text-accent" />
+        <div role="status" aria-busy="true" aria-label={t("common.loading")} className="space-y-2">
+          {Array.from({ length: 4 }).map((_, i) => (
+            <div key={i} className="flex items-center gap-3 rounded-[var(--ui-radius-card)] border border-bd-subtle bg-surface/55 p-3">
+              <div className="pragent-skeleton size-7 shrink-0 rounded-lg" />
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <div className="pragent-skeleton h-3.5 w-32" />
+                <div className="pragent-skeleton h-3 w-4/5" />
+              </div>
+            </div>
+          ))}
         </div>
       ) : !overview && error ? null : allSkills.length === 0 ? (
         <div className="pragent-extension-empty gap-2">

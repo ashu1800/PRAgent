@@ -24,6 +24,7 @@ import { ImagePreviewModal } from "@/components/ui/ImagePreviewModal";
 import { toImageDataUrl } from "@/lib/imageData";
 import { copyImageOnContextMenu } from "@/lib/imageClipboard";
 import { Tooltip } from "@/components/ui/Tooltip";
+import { useDelayedPresence } from "@/hooks/useDelayedPresence";
 import { useShallow } from "zustand/react/shallow";
 import { useSessionLive, useSessionStore } from "@/stores/useSessionStore";
 import { useConfigStore } from "@/stores/useConfigStore";
@@ -52,15 +53,22 @@ import { ComposerWidthResizeHandles } from "./ComposerWidthResizeHandles";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import type { PermissionMode, ThinkingLevel } from "@/types/ipc";
 
-const THINKING_OPTIONS: ThinkingOption[] = [
-  { value: "off", label: "Off" },
-  { value: "minimal", label: "Min" },
-  { value: "low", label: "Low" },
-  { value: "medium", label: "Medium" },
-  { value: "high", label: "High" },
-  { value: "xhigh", label: "XHigh" },
-  { value: "max", label: "Max" },
-];
+const THINKING_EFFORT_KEYS: Readonly<Record<ThinkingLevel,
+  | "composer.effort.off"
+  | "composer.effort.minimal"
+  | "composer.effort.low"
+  | "composer.effort.medium"
+  | "composer.effort.high"
+  | "composer.effort.xhigh"
+  | "composer.effort.max">> = {
+  off: "composer.effort.off",
+  minimal: "composer.effort.minimal",
+  low: "composer.effort.low",
+  medium: "composer.effort.medium",
+  high: "composer.effort.high",
+  xhigh: "composer.effort.xhigh",
+  max: "composer.effort.max",
+};
 
 const PERMISSION_OPTIONS: ReadonlyArray<{
   mode: PermissionMode;
@@ -150,6 +158,7 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const [notice, setNotice] = useState<{ text: string; isError: boolean } | null>(null);
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+  const plusMenuPresence = useDelayedPresence(plusMenuOpen);
   const [draftShelfOpen, setDraftShelfOpen] = useState(false);
   const draftScope = cwd || sessionId || HERO_DRAFT_SCOPE;
   useEffect(() => {
@@ -157,6 +166,7 @@ export const Composer: React.FC<ComposerProps> = ({
   }, [draftScope, sessionId]);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [permissionMenuOpen, setPermissionMenuOpen] = useState(false);
+  const permissionMenuPresence = useDelayedPresence(permissionMenuOpen);
   const [permissionSavingSessionId, setPermissionSavingSessionId] = useState<string | null>(null);
   const [editorExpanded, setEditorExpanded] = useState(false);
   const metricsOpenRef = useRef(false);
@@ -442,9 +452,13 @@ export const Composer: React.FC<ComposerProps> = ({
     thinkingLevel ?? lastThinkingLevel ?? bundle?.effectiveSettings.defaultThinkingLevel ?? "off";
   // Never render an unsupported (or momentarily unresolved) level as "off": clamp for display only.
   const displayedThinkingLevel = clampThinkingLevel(currentThinkingLevel, thinkingLevels);
-  const visibleThinkingOptions = useMemo(
-    () => THINKING_OPTIONS.filter(({ value }) => thinkingLevels.includes(value)),
-    [thinkingLevels],
+  const visibleThinkingOptions = useMemo<ThinkingOption[]>(
+    () =>
+      thinkingLevels.map((value) => ({
+        value,
+        label: t(THINKING_EFFORT_KEYS[value]),
+      })),
+    [t, thinkingLevels],
   );
 
   const setExperiencePrefs = useAppStore((s) => s.setExperiencePrefs);
@@ -498,15 +512,17 @@ export const Composer: React.FC<ComposerProps> = ({
           aria-label={t("composer.actionsMenu")}
         >
           <Plus
-            className={`w-4 h-4 transition-transform duration-150 ${plusMenuOpen ? "rotate-45" : ""}`}
+            className={`w-4 h-4 transition-transform duration-[var(--ui-dur-snap)] ease-[var(--ui-ease-out)] ${plusMenuOpen ? "rotate-45" : ""}`}
             strokeWidth={1.75}
           />
         </button>
       </Tooltip>
 
-      {plusMenuOpen && (
+      {plusMenuPresence.mounted && (
           <div
             role="menu"
+            data-state={plusMenuPresence.state}
+            inert={!plusMenuOpen || undefined}
             onClick={(e) => e.stopPropagation()}
             className="dsw-composer-menu pragent-animate-popover absolute bottom-full left-0 z-40 mb-2 text-xs"
           >
@@ -838,7 +854,7 @@ export const Composer: React.FC<ComposerProps> = ({
           id={acListId}
           role="listbox"
           aria-label={t("composer.autocompleteLabel")}
-          className="pragent-file-options absolute left-0 right-0 z-30 mb-2 overflow-y-auto overscroll-contain p-1.5 dsw-shadow-popover"
+          className="pragent-file-options pragent-animate-popover absolute left-0 right-0 z-30 mb-2 overflow-y-auto overscroll-contain p-1.5 dsw-shadow-popover"
         >
           {acItems.map((it, idx) => (
             <button
@@ -850,6 +866,7 @@ export const Composer: React.FC<ComposerProps> = ({
                 acItemRefs.current[idx] = el;
               }}
               type="button"
+              onMouseDown={(event) => event.preventDefault()}
               onClick={() => applyAutocomplete(it)}
               className="pragent-command-option relative flex min-h-[32px] w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left"
             >
@@ -890,16 +907,28 @@ export const Composer: React.FC<ComposerProps> = ({
           data-has-tray={!isInline && bottomTray ? "true" : undefined}
           onPointerMove={(event) => {
             if (event.pointerType !== "mouse" || !composerGlowEnabled || isMotionReduced()) return;
-            const bounds = event.currentTarget.getBoundingClientRect();
-            if (bounds.width <= 0 || bounds.height <= 0) return;
-            const x = Math.max(0, Math.min(100, ((event.clientX - bounds.left) / bounds.width) * 100));
-            const y = Math.max(0, Math.min(100, ((event.clientY - bounds.top) / bounds.height) * 100));
-            event.currentTarget.style.setProperty("--composer-glow-x", `${x.toFixed(1)}%`);
-            event.currentTarget.style.setProperty("--composer-glow-y", `${y.toFixed(1)}%`);
-            event.currentTarget.dataset.glowActive = "true";
+            const target = event.currentTarget;
+            const clientX = event.clientX;
+            const clientY = event.clientY;
+            if ((target as HTMLElement & { __glowRaf?: number }).__glowRaf) return;
+            (target as HTMLElement & { __glowRaf?: number }).__glowRaf = window.requestAnimationFrame(() => {
+              delete (target as HTMLElement & { __glowRaf?: number }).__glowRaf;
+              const bounds = target.getBoundingClientRect();
+              if (bounds.width <= 0 || bounds.height <= 0) return;
+              const x = Math.max(0, Math.min(100, ((clientX - bounds.left) / bounds.width) * 100));
+              const y = Math.max(0, Math.min(100, ((clientY - bounds.top) / bounds.height) * 100));
+              target.style.setProperty("--composer-glow-x", `${x.toFixed(1)}%`);
+              target.style.setProperty("--composer-glow-y", `${y.toFixed(1)}%`);
+              target.dataset.glowActive = "true";
+            });
           }}
           onPointerLeave={(event) => {
-            delete event.currentTarget.dataset.glowActive;
+            const target = event.currentTarget as HTMLElement & { __glowRaf?: number };
+            if (target.__glowRaf) {
+              window.cancelAnimationFrame(target.__glowRaf);
+              delete target.__glowRaf;
+            }
+            delete target.dataset.glowActive;
           }}
           className={`pragent-composer-shell group/composer dsw-shadow-composer relative has-[[role=tooltip]]:z-20 has-[[role=menu]]:z-40 has-[[role=listbox]]:z-40 flex flex-col bg-composer ${
             isInline
@@ -1130,12 +1159,18 @@ export const Composer: React.FC<ComposerProps> = ({
                           ? t("composer.permissionReadOnly")
                           : t("composer.permissionFull")}
                     </span>
-                    <ChevronDown className="h-3 w-3 opacity-70" />
+                    <ChevronDown
+                      className={`h-3 w-3 opacity-70 transition-transform duration-[var(--ui-dur-snap)] ease-[var(--ui-ease-out)] ${
+                        permissionMenuOpen ? "rotate-180" : ""
+                      }`}
+                    />
                   </button>
-                  {permissionMenuOpen && (
+                  {permissionMenuPresence.mounted && (
                     <div
                       id="composer-permission-menu"
                       role="menu"
+                      data-state={permissionMenuPresence.state}
+                      inert={!permissionMenuOpen || undefined}
                       aria-label={t("composer.permission")}
                       onKeyDown={(event) => {
                         const currentIndex = permissionItemRefs.current.findIndex((item) => item === document.activeElement);
@@ -1194,7 +1229,12 @@ export const Composer: React.FC<ComposerProps> = ({
                             </span>
                           </span>
                           <span className="mt-0.5 grid size-4 shrink-0 place-items-center rounded-full border border-bd-divider text-[10px] text-accent">
-                            {permissionMode === mode ? <Check className="h-3 w-3" strokeWidth={2.2} /> : null}
+                            <Check
+                              className={`h-3 w-3 transition-[opacity,transform] duration-[var(--ui-dur-snap)] ease-[var(--ui-ease-out)] ${
+                                permissionMode === mode ? "scale-100 opacity-100" : "scale-75 opacity-0"
+                              }`}
+                              strokeWidth={2.2}
+                            />
                           </span>
                         </button>
                       ))}

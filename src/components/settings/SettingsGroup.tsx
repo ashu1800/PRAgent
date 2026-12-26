@@ -1,5 +1,6 @@
 import React, { useId, useState } from "react";
 import { ChevronDown } from "lucide-react";
+import { Collapse } from "@/components/ui/Collapse";
 
 export const SettingsGroup: React.FC<{
   setting?: string;
@@ -58,7 +59,7 @@ export const SettingsGroup: React.FC<{
           <span className="flex size-8 shrink-0 items-center justify-center rounded-lg text-tx-secondary group-hover:bg-hover group-hover:text-tx-primary">
             <ChevronDown
               aria-hidden="true"
-              className={`size-4 motion-safe:transition-transform motion-safe:duration-150 ${open ? "rotate-180" : ""}`}
+              className={`size-4 transition-transform duration-[var(--ui-dur-base)] ease-[var(--ui-ease-snap)] ${open ? "rotate-180" : ""}`}
             />
           </span>
         </button>
@@ -72,7 +73,9 @@ export const SettingsGroup: React.FC<{
             {header}
             {action && <div className="shrink-0 pr-4">{action}</div>}
           </div>
-          {open && <div id={contentId} className="pragent-collapse-body">{children}</div>}
+          <Collapse open={open}>
+            <div id={contentId}>{children}</div>
+          </Collapse>
         </section>
       );
     }
@@ -83,11 +86,11 @@ export const SettingsGroup: React.FC<{
           {header}
           {action && <div className="shrink-0 pr-4">{action}</div>}
         </div>
-        {open && (
-          <div id={contentId} className="pragent-collapse-body border-t border-bd-subtle">
+        <Collapse open={open}>
+          <div id={contentId} className="border-t border-bd-subtle">
             {children}
           </div>
-        )}
+        </Collapse>
       </section>
     );
   }

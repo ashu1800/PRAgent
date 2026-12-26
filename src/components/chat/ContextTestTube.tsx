@@ -127,6 +127,8 @@ export const ContextTestTube: React.FC<ContextTestTubeProps> = ({
   fillHeightRef.current = fillHeight;
 
   const physicsRef = useRef({
+    displaySurfaceY: surfaceY,
+    surfaceVel: 0,
     tilt: 0,
     tiltVel: 0,
     ripple: 0,
@@ -136,6 +138,7 @@ export const ContextTestTube: React.FC<ContextTestTubeProps> = ({
     lastPointerX: null as number | null,
     lastPointerY: null as number | null,
     lastPointerTime: 0,
+    smoothedVx: 0,
   });
 
   const backFillRef = useRef<SVGPathElement>(null);
@@ -148,7 +151,7 @@ export const ContextTestTube: React.FC<ContextTestTubeProps> = ({
 
   const applyFrame = useCallback(() => {
     const p = physicsRef.current;
-    const baseY = surfaceYRef.current;
+    const baseY = p.displaySurfaceY;
     const frontPts = computeWavePoints(baseY, p.tilt, p.ripple, p.phase, 0, 1.5);
     const backPts = computeWavePoints(baseY - 1.3, -p.tilt * 0.42, p.ripple * 0.9, p.phase * 1.06, 2.3, -2.35);
 
@@ -176,22 +179,42 @@ export const ContextTestTube: React.FC<ContextTestTubeProps> = ({
     if (p.rafId || fillHeightRef.current <= 0) return;
     p.lastFrame = performance.now();
     const step = (now: number) => {
-      const dt = Math.min(0.032, Math.max(0.001, (now - p.lastFrame) / 1000));
+      const totalDt = Math.min(0.032, Math.max(0.001, (now - p.lastFrame) / 1000));
       p.lastFrame = now;
 
-      const stiffness = 60;
-      const damping = 3.7;
-      const accel = -stiffness * p.tilt - damping * p.tiltVel;
-      p.tiltVel += accel * dt;
-      p.tilt += p.tiltVel * dt;
-      p.tilt = Math.max(-12, Math.min(12, p.tilt));
+      // Sub-step integration so 60Hz and 144Hz share consistent liquid slosh physics.
+      const SUBSTEP = 1 / 120;
+      let rem = totalDt;
+      const targetY = surfaceYRef.current;
+      while (rem > 0) {
+        const dt = Math.min(rem, SUBSTEP);
+        rem -= dt;
 
-      p.phase += dt * 7.6;
-      p.ripple *= Math.exp(-dt * 1.36);
+        const stiffness = 60;
+        const damping = 3.7;
+        const accel = -stiffness * p.tilt - damping * p.tiltVel;
+        p.tiltVel += accel * dt;
+        p.tilt += p.tiltVel * dt;
+        if (p.tilt > 12) {
+          p.tilt = 12;
+          if (p.tiltVel > 0) p.tiltVel *= -0.35;
+        } else if (p.tilt < -12) {
+          p.tilt = -12;
+          if (p.tiltVel < 0) p.tiltVel *= -0.35;
+        }
+
+        const levelAccel = -95 * (p.displaySurfaceY - targetY) - 16 * p.surfaceVel;
+        p.surfaceVel += levelAccel * dt;
+        p.displaySurfaceY += p.surfaceVel * dt;
+      }
+
+      p.phase += totalDt * 7.6;
+      p.ripple *= Math.exp(-totalDt * 1.36);
 
       applyFrame();
 
-      const energy = Math.abs(p.tilt) + Math.abs(p.tiltVel) * 0.14 + p.ripple * 2.4;
+      const levelErr = Math.abs(p.displaySurfaceY - targetY) + Math.abs(p.surfaceVel) * 0.05;
+      const energy = Math.abs(p.tilt) + Math.abs(p.tiltVel) * 0.14 + p.ripple * 2.4 + levelErr;
       if (energy > 0.03) {
         p.rafId = window.requestAnimationFrame(step);
       } else {
@@ -199,6 +222,8 @@ export const ContextTestTube: React.FC<ContextTestTubeProps> = ({
         p.tilt = 0;
         p.tiltVel = 0;
         p.ripple = 0;
+        p.displaySurfaceY = targetY;
+        p.surfaceVel = 0;
         applyFrame();
       }
     };
@@ -217,12 +242,13 @@ export const ContextTestTube: React.FC<ContextTestTubeProps> = ({
   );
 
   useEffect(() => {
+    const p = physicsRef.current;
     if (reduced || fillHeight <= 0) {
-      const p = physicsRef.current;
       if (p.rafId) window.cancelAnimationFrame(p.rafId);
-      p.rafId = p.tilt = p.tiltVel = p.ripple = 0;
+      p.rafId = p.tilt = p.tiltVel = p.ripple = p.surfaceVel = 0;
+      p.displaySurfaceY = surfaceY;
     } else {
-      excite(14, 0.4);
+      excite(10, 0.35);
     }
     applyFrame();
   }, [applyFrame, excite, fillHeight, surfaceY, reduced]);
@@ -242,12 +268,14 @@ export const ContextTestTube: React.FC<ContextTestTubeProps> = ({
       const p = physicsRef.current;
       const now = performance.now();
       if (p.lastPointerX !== null && p.lastPointerY !== null && now > p.lastPointerTime) {
-        const dt = Math.max(0.008, (now - p.lastPointerTime) / 1000);
-        const vx = (e.clientX - p.lastPointerX) / dt;
+        const dt = Math.max(0.012, (now - p.lastPointerTime) / 1000);
+        const rawVx = (e.clientX - p.lastPointerX) / dt;
         const vy = (e.clientY - p.lastPointerY) / dt;
-        const speed = Math.hypot(vx, vy);
-        const impulse = Math.max(-44, Math.min(44, -vx * 0.095));
-        const rippleBoost = Math.min(1.18, Math.max(0.3, speed * 0.0015));
+        // Low-pass filter velocity spikes so mouse jitter doesn't slam the meniscus against ±12.
+        p.smoothedVx = p.smoothedVx * 0.55 + rawVx * 0.45;
+        const speed = Math.hypot(p.smoothedVx, vy);
+        const impulse = Math.max(-36, Math.min(36, -p.smoothedVx * 0.075));
+        const rippleBoost = Math.min(1.12, Math.max(0.28, speed * 0.0014));
         excite(impulse, rippleBoost);
       }
       p.lastPointerX = e.clientX;
@@ -263,7 +291,10 @@ export const ContextTestTube: React.FC<ContextTestTubeProps> = ({
       p.lastPointerX = e.clientX;
       p.lastPointerY = e.clientY;
       p.lastPointerTime = performance.now();
-      excite(22, 0.68);
+      p.smoothedVx = 0;
+      const rect = e.currentTarget.getBoundingClientRect();
+      const enteredFromRight = e.clientX >= rect.left + rect.width / 2;
+      excite(enteredFromRight ? -20 : 20, 0.6);
     },
     [excite]
   );
@@ -272,6 +303,7 @@ export const ContextTestTube: React.FC<ContextTestTubeProps> = ({
     const p = physicsRef.current;
     p.lastPointerX = null;
     p.lastPointerY = null;
+    p.smoothedVx = 0;
   }, []);
 
   const handleClick = useCallback(() => {

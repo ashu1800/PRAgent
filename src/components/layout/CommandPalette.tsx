@@ -25,7 +25,10 @@ import { filterScopedModels, normalizeWorkspacePathKey } from "@/lib/agentHelper
 import { filterAndRankPaletteItems, type PaletteCategory, type PaletteMatchItem } from "@/lib/commandPalette";
 import { appToast } from "@/lib/toast";
 import { getProviderDisplayName } from "@/components/settings/providerConfig";
+import { useReducedEffects } from "@/lib/useMotionEnabled";
+import { durations } from "@/lib/motionTokens";
 import { Kbd } from "@/components/ui/Kbd";
+import { ModalBackdrop } from "@/components/ui/ModalShell";
 
 interface CommandPaletteEntry extends PaletteMatchItem {
   shortcut?: string;
@@ -42,9 +45,25 @@ const CATEGORY_ORDER: readonly PaletteCategory[] = [
   "workspace",
 ];
 
-export const CommandPalette: React.FC = () => {
+export const CommandPalette: React.FC<{ onClosed?: () => void }> = ({ onClosed }) => {
   const open = useAppStore((s) => s.commandPaletteOpen);
   const setOpen = useAppStore((s) => s.setCommandPaletteOpen);
+  const reducedEffects = useReducedEffects();
+  const [mounted, setMounted] = useState(open);
+  if (open && !mounted) setMounted(true);
+  useEffect(() => {
+    if (open || !mounted) return;
+    if (reducedEffects) {
+      setMounted(false);
+      onClosed?.();
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setMounted(false);
+      onClosed?.();
+    }, durations.fast + 20);
+    return () => window.clearTimeout(timer);
+  }, [open, mounted, reducedEffects, onClosed]);
   const openSettings = useAppStore((s) => s.openSettings);
   const setShortcutsOpen = useAppStore((s) => s.setShortcutsOpen);
   const setActiveMainView = useAppStore((s) => s.setActiveMainView);
@@ -358,7 +377,7 @@ export const CommandPalette: React.FC = () => {
     return () => cancelAnimationFrame(id);
   }, [open, selectedIndex, filtered.length]);
 
-  if (!open) return null;
+  if (!mounted) return null;
 
   const execute = (item?: CommandPaletteEntry) => {
     if (!item || executingRef.current) return;
@@ -382,9 +401,14 @@ export const CommandPalette: React.FC = () => {
     }
   };
 
+  const presenceState = open ? "open" : "closing";
+
   return (
-    <div
-      className="pragent-animate-backdrop fixed inset-0 z-[105] flex items-start justify-center bg-black/35 pt-[14vh] px-4 backdrop-blur-[2px]"
+    <ModalBackdrop
+      state={presenceState}
+      inert={!open || undefined}
+      aria-hidden={!open || undefined}
+      className="z-[105] !items-start pt-[14vh] px-4"
       onMouseDown={(e) => {
         overlayPressRef.current = e.target === e.currentTarget;
       }}
@@ -399,8 +423,9 @@ export const CommandPalette: React.FC = () => {
       <div
         ref={dialogRef}
         role="dialog"
-        aria-modal="true"
+        aria-modal={open ? "true" : undefined}
         aria-label={t("palette.trigger")}
+        data-state={presenceState}
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing || e.keyCode === 229) return;
@@ -419,7 +444,7 @@ export const CommandPalette: React.FC = () => {
             execute(filtered[selectedIndex]);
           }
         }}
-        className="pragent-palette-dialog pragent-animate-modal w-full max-w-[592px] overflow-hidden rounded-[var(--ui-radius-dialog)] border border-bd-strong bg-elevated dsw-shadow-popover"
+        className="pragent-palette-dialog pragent-animate-modal relative z-10 w-full max-w-[592px] overflow-hidden rounded-[var(--ui-radius-dialog)] border border-bd-strong bg-elevated dsw-shadow-popover"
       >
         <div className="pragent-palette-header flex items-center gap-3 border-b border-bd-subtle px-5 max-[400px]:gap-2 max-[400px]:px-[12px]">
           <Search className="size-[18px] shrink-0 text-tx-secondary" />
@@ -527,6 +552,6 @@ export const CommandPalette: React.FC = () => {
           )}
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 };

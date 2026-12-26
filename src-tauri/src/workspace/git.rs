@@ -51,10 +51,17 @@ pub struct GitFileDiff {
     pub added_lines: usize,
     pub removed_lines: usize,
     pub hunks: Vec<DiffHunk>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable_reason: Option<String>,
 }
 
 impl GitFileDiff {
-    fn new(path: String, status: u8, texts: Option<(String, String)>) -> Self {
+    fn new(
+        path: String,
+        status: u8,
+        texts: Option<(String, String)>,
+        unavailable_reason: Option<&str>,
+    ) -> Self {
         let (hunks, added_lines, removed_lines) = texts
             .map(|(old, new)| {
                 let (_, hunks, added, removed, _) = build_structured_diff(&old, &new);
@@ -71,6 +78,7 @@ impl GitFileDiff {
             added_lines,
             removed_lines,
             hunks,
+            unavailable_reason: unavailable_reason.map(str::to_owned),
         }
     }
 }
@@ -412,12 +420,23 @@ fn staged_diffs(root: &Path, cwd: &Path, raw: &[u8]) -> (Vec<GitFileDiff>, bool)
             complete = false;
         }
         if let Some(path) = display_path(root, cwd, path) {
-            let texts = if old_oid == new_oid {
-                None
+            let (texts, unavailable_reason) = if old_oid == new_oid {
+                (None, Some("metadataOnly"))
             } else {
-                staged_blob(root, old_mode, old_oid).zip(staged_blob(root, new_mode, new_oid))
+                let texts =
+                    staged_blob(root, old_mode, old_oid).zip(staged_blob(root, new_mode, new_oid));
+                let reason = if texts.is_none() {
+                    Some(if matches!(status, b'U' | b'A' | b'D') {
+                        "conflict"
+                    } else {
+                        "binaryOrTooLarge"
+                    })
+                } else {
+                    None
+                };
+                (texts, reason)
             };
-            result.push(GitFileDiff::new(path, status, texts));
+            result.push(GitFileDiff::new(path, status, texts, unavailable_reason));
         }
     }
     (result, complete)
@@ -592,7 +611,22 @@ fn worktree_diffs(root: &Path, cwd: &Path, tree: Option<&str>, status: &[u8]) ->
                     })
                 }
             };
-            Some(GitFileDiff::new(display, *worktree, texts))
+            let unavailable_reason = if texts.is_some() {
+                None
+            } else if matches!(
+                (*index, *worktree),
+                (b'U', _) | (_, b'U') | (b'A', b'A') | (b'D', b'D')
+            ) {
+                Some("conflict")
+            } else {
+                Some("binaryOrTooLarge")
+            };
+            Some(GitFileDiff::new(
+                display,
+                *worktree,
+                texts,
+                unavailable_reason,
+            ))
         })
         .collect()
 }
@@ -1504,13 +1538,17 @@ mod tests {
             .unwrap();
         assert_eq!(rename.path, "new name.txt");
         assert_eq!((rename.added_lines, rename.removed_lines), (0, 0));
-        assert!(reviewed
+        assert_eq!(rename.unavailable_reason.as_deref(), Some("metadataOnly"));
+        let binary = reviewed
             .staged
             .iter()
             .find(|diff| diff.path == "binary.bin")
-            .unwrap()
-            .hunks
-            .is_empty());
+            .unwrap();
+        assert!(binary.hunks.is_empty());
+        assert_eq!(
+            binary.unavailable_reason.as_deref(),
+            Some("binaryOrTooLarge")
+        );
         assert_eq!(added_text(&reviewed.unstaged[0]), ["third"]);
         assert_eq!(reviewed.unstaged[0].removed_lines, 0);
     }

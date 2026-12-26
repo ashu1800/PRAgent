@@ -50,10 +50,17 @@ export function ComposerInput({
 }: ComposerInputProps) {
   const value = useSessionStore((s) => s.composerDraft);
   const wrapperRef = useRef<HTMLDivElement>(null);
+  const previewInnerRef = useRef<HTMLDivElement>(null);
   const [scrollFade, setScrollFade] = useState<ScrollFadeEdge>("none");
-  const [scrollOffset, setScrollOffset] = useState({ left: 0, top: 0 });
   const smoothCaretEnabled = useAppStore((s) => s.experience.smoothCaretEnabled);
   const { caret, measureCaret } = useSmoothCaret(editorRef, wrapperRef, smoothCaretEnabled && !disabled);
+
+  const syncPreviewScroll = useCallback(() => {
+    const editor = editorRef.current;
+    const inner = previewInnerRef.current;
+    if (!editor || !inner) return;
+    inner.style.transform = `translate3d(${-editor.scrollLeft}px, ${-editor.scrollTop}px, 0)`;
+  }, [editorRef]);
 
   const syncScrollFade = useCallback(() => {
     const el = editorRef.current;
@@ -71,7 +78,8 @@ export function ComposerInput({
       measureCaret(false);
     }
     syncScrollFade();
-  }, [editorRef, value, expanded, measureCaret, syncScrollFade]);
+    syncPreviewScroll();
+  }, [editorRef, value, expanded, commandPreview, measureCaret, syncScrollFade, syncPreviewScroll]);
 
   useEffect(() => {
     const editor = editorRef.current;
@@ -98,9 +106,11 @@ export function ComposerInput({
         <div
           data-testid="command-argument-preview"
           aria-hidden="true"
-          className={`pointer-events-none absolute inset-0 z-10 min-h-[44px] overflow-hidden whitespace-pre-wrap wrap-anywhere py-px text-[14px] leading-[24px] ${expanded ? "max-h-[460px]" : "max-h-[280px]"}`}
+          className={`pointer-events-none absolute inset-0 z-10 min-h-[44px] overflow-hidden whitespace-pre-wrap wrap-anywhere py-px text-[14px] leading-[24px] transition-[max-height] duration-[var(--ui-dur-snap)] ${
+            expanded ? "max-h-[min(460px,calc(var(--draft-space)+64px))]" : "max-h-[min(280px,var(--draft-space))]"
+          }`}
         >
-          <div style={{ transform: `translate(${-scrollOffset.left}px, ${-scrollOffset.top}px)` }}>
+          <div ref={previewInnerRef}>
             <span className="select-none text-transparent">{value}</span>
             <span className="select-none text-tx-secondary">{commandPreview}</span>
           </div>
@@ -123,11 +133,9 @@ export function ComposerInput({
         aria-disabled={disabled || undefined}
         contentEditable={!disabled}
         onInput={(event) => onChange(readComposerEditor(event.currentTarget))}
-        onScroll={(event) => {
+        onScroll={() => {
           syncScrollFade();
-          if (!commandPreview) return;
-          const { scrollLeft, scrollTop } = event.currentTarget;
-          setScrollOffset({ left: scrollLeft, top: scrollTop });
+          syncPreviewScroll();
         }}
         onKeyDown={onKeyDown}
         onPaste={onPaste}
@@ -139,19 +147,20 @@ export function ComposerInput({
           // 不让 WebView 把拖入的富文本或文件变成输入框中的任意 DOM 节点。
           if (event.dataTransfer.types.some((type) => type !== "text/plain")) event.preventDefault();
         }}
-        className={`pragent-composer-input relative min-h-[44px] w-full min-w-0 overflow-y-auto whitespace-pre-wrap wrap-anywhere bg-transparent py-px text-[14px] leading-[24px] text-tx-primary transition-[max-height] duration-150 focus:outline-none caret-accent ${
+        className={`pragent-composer-input relative min-h-[44px] w-full min-w-0 overflow-y-auto whitespace-pre-wrap wrap-anywhere bg-transparent py-px text-[14px] leading-[24px] text-tx-primary transition-[max-height] duration-[var(--ui-dur-snap)] focus:outline-none caret-accent ${
           expanded ? "max-h-[min(460px,calc(var(--draft-space)+64px))]" : "max-h-[min(280px,var(--draft-space))]"
         } ${disabled ? "pointer-events-none cursor-pointer" : ""}`}
       />
-      {smoothCaretEnabled && caret.visible && (
+      {smoothCaretEnabled && (
         <span
           aria-hidden="true"
           className="dsh-smooth-caret top-0 left-0"
           style={{
             height: `${caret.height}px`,
+            opacity: caret.visible ? 1 : 0,
             transform: `translate3d(${caret.x}px, ${caret.y}px, 0)`,
             // 打字时与字尾同帧落位，方向键和鼠标定位仍使用平滑过渡。
-            transition: caret.typing ? "none" : undefined,
+            transition: caret.typing ? "opacity var(--ui-dur-fast) var(--ui-ease-out)" : undefined,
           }}
         >
           <span

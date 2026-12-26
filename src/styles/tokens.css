@@ -34,7 +34,7 @@
   --ui-dur-panel: 300ms;
   --ui-dur-page: 360ms;
   --ui-dur-slow: var(--ui-dur-page);
-  --ui-ease-out: cubic-bezier(0.165, 0.84, 0.44, 1);
+  --ui-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ui-ease-snap: cubic-bezier(0.32, 0.72, 0, 1);
   --ui-ease-exit: cubic-bezier(0.4, 0, 1, 1);
   --ui-ease-overshoot: cubic-bezier(0.34, 1.3, 0.64, 1);
@@ -91,7 +91,7 @@
   --dsh-claude-ease-harmonic: cubic-bezier(0.37, 0, 0.63, 1);
   --dsh-claude-ease-dot-wave: cubic-bezier(0.45, 0, 0.55, 1);
   --dsh-claude-ease-dot-swirl: cubic-bezier(0.28, 0, 0.2, 1);
-  --dsh-claude-ease-host-sweep: steps(48, end);
+  --dsh-claude-ease-host-sweep: cubic-bezier(0.4, 0, 0.2, 1);
   --dsh-claude-timing-feedback: var(--dsh-claude-duration-feedback) var(--dsh-claude-ease-standard);
 
   --dsh-claude-distance-nudge: 4px;
@@ -127,6 +127,115 @@
   --ui-logo-badge-bg-start: #231d1a;
   --ui-logo-badge-bg-end: #161210;
   --ui-logo-badge-border: #3d312b;
+}
+
+/* Palette: DeepSeek Harness neutral UI */
+[data-theme="light"][data-palette="harness"] {
+  --ui-accent: #4176e6;
+  --ui-accent-hover: #3568d4;
+  --ui-accent-subtle: rgba(65, 118, 230, 0.10);
+  --ui-accent-border: rgba(65, 118, 230, 0.24);
+  --ui-accent-tint: #eaf1ff;
+  --ui-accent-ink: #2563eb;
+  --ui-brand: #0f1115;
+  --ui-brand-fg: #ffffff;
+  --ui-shade-rgb: 15 17 21;
+  --ui-bg-sidebar: #f9fafb;
+  --ui-bg-canvas: #ffffff;
+  --ui-bg-surface: #f5f6f7;
+  --ui-bg-elevated: #ffffff;
+  --ui-bg-composer: #ffffff;
+  --ui-bg-popover: #ffffff;
+  --ui-bg-selector: #f5f6f7;
+  --ui-bg-user-bubble: #f5f7fa;
+  --ui-bg-hover: rgba(38, 49, 72, 0.06);
+  --ui-bg-hover-solid: #f1f3f5;
+  --ui-bg-active: rgba(38, 49, 72, 0.10);
+  --ui-bg-code: #f9fafb;
+  --ui-bg-card: #fafafa;
+  --ui-chip: #f5f6f7;
+  --ui-table-head: #f5f6f7;
+  --ui-text-primary: #0f1115;
+  --ui-text-secondary: #3c3c3d;
+  --ui-text-tertiary: #545557;
+  --ui-text-muted: #81858c;
+  --ui-border-subtle: rgba(0, 0, 0, 0.04);
+  --ui-border-strong: rgba(0, 0, 0, 0.10);
+  --ui-border-divider: rgba(0, 0, 0, 0.06);
+  --ui-border-l3: rgba(0, 0, 0, 0.12);
+  --ui-success: #22c55e;
+  --ui-warning: #dd8629;
+  --ui-danger: #ec1313;
+  --dsh-claude-link: #4176e6;
+  --dsh-claude-inline-code-bg: #f5f5f5;
+  --dsh-claude-inline-code-fg: #0f1115;
+  --ui-term-bg: #ffffff;
+  --ui-term-fg: #0f1115;
+  --ui-term-cursor: #4176e6;
+}
+
+[data-theme="dark"][data-palette="harness"] {
+  --ui-accent: #7aaaff;
+  --ui-accent-hover: #9bc0ff;
+  --ui-accent-subtle: rgba(122, 170, 255, 0.14);
+  --ui-accent-border: rgba(122, 170, 255, 0.28);
+  --ui-accent-tint: #283449;
+  --ui-accent-ink: #9bc0ff;
+  --ui-brand: #f5f7fa;
+  --ui-brand-fg: #0f1115;
+  --ui-bg-sidebar: #151517;
+  --ui-bg-canvas: #151517;
+  --ui-bg-surface: #1b1b1c;
+  --ui-bg-elevated: #2c2c2e;
+  --ui-bg-composer: #2c2c2e;
+  --ui-bg-popover: #2c2c2e;
+  --ui-bg-selector: #2c2c2e;
+  --ui-bg-user-bubble: #222326;
+  --ui-bg-hover: rgba(255, 255, 255, 0.08);
+  --ui-bg-hover-solid: #2c2c2e;
+  --ui-bg-active: rgba(255, 255, 255, 0.14);
+  --ui-bg-code: #1b1b1c;
+  --ui-bg-card: #212123;
+  --ui-chip: #2c2c2e;
+  --ui-table-head: #2c2c2e;
+  --ui-text-primary: #f5f7fa;
+  --ui-text-secondary: #d4d4d4;
+  --ui-text-tertiary: #a2a4a6;
+  --ui-text-muted: #81858c;
+  --ui-border-subtle: rgba(255, 255, 255, 0.06);
+  --ui-border-strong: rgba(255, 255, 255, 0.12);
+  --ui-border-divider: rgba(255, 255, 255, 0.06);
+  --ui-border-l3: rgba(255, 255, 255, 0.16);
+  --dsh-claude-link: #7aaaff;
+  --dsh-claude-inline-code-bg: rgba(255, 255, 255, 0.07);
+  --dsh-claude-inline-code-fg: #f5f7fa;
+  --ui-term-bg: #151517;
+  --ui-term-fg: #f5f7fa;
+  --ui-term-cursor: #7aaaff;
+}
+
+[data-palette="harness"] {
+  --ui-font-prose: var(--ui-font-sans);
+  --ui-radius: 8px;
+  --ui-radius-composer: 28px;
+  --ui-radius-hero-composer: 28px;
+  --ui-radius-user-bubble: 12px;
+  --ui-radius-card: 12px;
+  --ui-radius-dialog: 16px;
+  --ui-radius-popover: 12px;
+  --ui-radius-pill: 999px;
+  --ui-radius-canvas: 8px;
+  --ui-shadow-composer: 0 2px 10px rgba(0, 0, 0, 0.08);
+  --ui-shadow-composer-focus: 0 0 0 1px rgba(65, 118, 230, 0.24), 0 4px 14px rgba(0, 0, 0, 0.12);
+}
+
+[data-palette="harness"] .pragent-composer-shell[data-composer-glow="true"] {
+  --composer-glow-secondary: transparent;
+}
+[data-palette="harness"] .pragent-composer-shell[data-composer-glow="true"]::before,
+[data-palette="harness"] .pragent-composer-shell[data-composer-glow="true"]::after,
+[data-palette="harness"] .pragent-composer-shell[data-composer-glow="true"] > .pragent-composer-beam {
+  display: none;
 }
 
 /* =========================================================

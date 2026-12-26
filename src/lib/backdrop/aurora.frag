@@ -16,12 +16,12 @@ vec4 illuminate(vec2 uv, float t) {
   float strand = noiseAt(vec2((p.x + flow.x * 0.22 + 0.16 * h) * 32.0, 0.22 * t + h)).r;
   float curtain = exp2(-abs(h) * (h > 0.0 ? 5.5 : 25.0)) * (0.50 + 0.5 * strand);
   float second = h + 0.11 + 0.16 * sin(6.2 * x + t * 0.29) - 0.08 * fold;
-  vec3 cyan = uDark ? vec3(0.15, 0.99, 0.90) : vec3(0.02, 0.72, 0.82);
+  vec3 cyan = uDark ? vec3(0.14, 0.88, 0.83) : vec3(0.02, 0.72, 0.82);
   vec3 violet = uDark ? vec3(0.52, 0.43, 1.0) : vec3(0.43, 0.34, 0.96);
   vec3 pink = vec3(1.0, 0.40, 0.67);
   vec3 tint = mix(cyan, violet, smoothstep(0.12, 0.63, x + flow.x));
   tint = mix(tint, pink, smoothstep(0.57, 0.93, x - 0.08 * roll));
-  float light = curtain * (0.27 + 0.18 * sweep) + 0.15 * bell(h * 42.0);
+  float light = curtain * (0.25 + 0.16 * sweep) + 0.13 * bell(h * 42.0);
   base = layer(base, mix(violet, cyan, sweep), (0.17 * bell(second * 13.0) + 0.13 * bell(second * 49.0)) * (uDark ? 1.0 : 0.67));
   return layer(base, tint, light * (uDark ? 1.0 : 0.66));
 }

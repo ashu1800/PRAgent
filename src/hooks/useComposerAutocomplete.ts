@@ -249,8 +249,16 @@ export function useComposerAutocomplete({
   }, [acTrigger, fileQuery, cwd, sessionId, t]);
 
   useEffect(() => {
-    if (acTrigger === "at" && acItemRefs.current[acIndex]) {
-      acItemRefs.current[acIndex]?.scrollIntoView({ block: "nearest" });
+    if (acTrigger !== "at") return;
+    const item = acItemRefs.current[acIndex];
+    const list = item?.parentElement;
+    if (!item || !list) return;
+    // 仅调整 @ 文件列表自身滚动位置，避免 scrollIntoView 连带滚动外层聊天区。
+    const top = item.offsetTop;
+    const bottom = top + item.offsetHeight;
+    if (top < list.scrollTop + 6) list.scrollTop = Math.max(0, top - 6);
+    else if (bottom > list.scrollTop + list.clientHeight - 6) {
+      list.scrollTop = bottom - list.clientHeight + 6;
     }
   }, [acTrigger, acIndex]);
 

@@ -1,9 +1,8 @@
-import React, { useRef } from "react";
+import React, { useEffect, useRef } from "react";
 import { Check, RotateCcw } from "lucide-react";
 import { ThemePreview } from "@/components/layout/ThemePicker";
 import { ToggleSwitch } from "@/components/ui/FormControls";
 import { MAX_CHAT_CONTENT_WIDTH, MIN_CHAT_CONTENT_WIDTH, PALETTE_PRESETS } from "@/lib/experiencePrefs";
-import { getTransitionOrigin } from "@/lib/viewTransition";
 import { useI18n } from "@/lib/i18n";
 import { useAppStore } from "@/stores/useAppStore";
 
@@ -13,15 +12,25 @@ export const PalettePresetGrid: React.FC = () => {
   const theme = useAppStore((s) => s.resolvedTheme);
   const setExperiencePrefs = useAppStore((s) => s.setExperiencePrefs);
   const gridRef = useRef<HTMLDivElement>(null);
+  const glowRafRef = useRef(0);
+  const pointerPosRef = useRef({ x: 0, y: 0 });
+
+  useEffect(() => () => window.cancelAnimationFrame(glowRafRef.current), []);
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const cards = gridRef.current?.querySelectorAll<HTMLButtonElement>(".pragent-settings-preset");
-    if (!cards) return;
-    for (const card of cards) {
-      const rect = card.getBoundingClientRect();
-      card.style.setProperty("--glow-x", `${e.clientX - rect.left}px`);
-      card.style.setProperty("--glow-y", `${e.clientY - rect.top}px`);
-    }
+    pointerPosRef.current = { x: e.clientX, y: e.clientY };
+    if (glowRafRef.current) return;
+    glowRafRef.current = window.requestAnimationFrame(() => {
+      glowRafRef.current = 0;
+      const cards = gridRef.current?.querySelectorAll<HTMLButtonElement>(".pragent-settings-preset");
+      if (!cards) return;
+      const { x, y } = pointerPosRef.current;
+      for (const card of cards) {
+        const rect = card.getBoundingClientRect();
+        card.style.setProperty("--glow-x", `${x - rect.left}px`);
+        card.style.setProperty("--glow-y", `${y - rect.top}px`);
+      }
+    });
   };
 
   return (
@@ -40,16 +49,21 @@ export const PalettePresetGrid: React.FC = () => {
             key={preset}
             type="button"
             aria-pressed={active}
-            onClick={(e) =>
-              setExperiencePrefs({ palettePreset: preset }, getTransitionOrigin(e.currentTarget))
-            }
+            onClick={() => setExperiencePrefs({ palettePreset: preset })}
             className="pragent-settings-preset"
           >
             <ThemePreview preset={preset} theme={theme} />
             <span className="pragent-preset-caption">
               <span className="flex items-center justify-between gap-1 text-[13.5px] font-medium leading-[20px] text-tx-primary">
                 {t(`settings.experience.preset.${preset}`)}
-                {active && <Check size={16} strokeWidth={2.4} aria-hidden="true" className="shrink-0 text-accent-ink" />}
+                <Check
+                  size={16}
+                  strokeWidth={2.4}
+                  aria-hidden="true"
+                  className={`shrink-0 text-accent-ink transition-[opacity,transform] duration-[var(--ui-dur-snap)] ease-[var(--ui-ease-out)] ${
+                    active ? "scale-100 opacity-100" : "scale-75 opacity-0"
+                  }`}
+                />
               </span>
               <span className="text-[12px] leading-[18px] text-tx-secondary">
                 {t(`settings.experience.preset.${preset}.detail`)}
@@ -150,7 +164,11 @@ export const ChatWidthSetting: React.FC = () => {
                 aria-label={t("settings.experience.chatWidth")}
                 aria-valuetext={widthLabel}
                 onChange={(e) => setExperiencePrefs({ chatContentWidth: Number(e.target.value) })}
-                style={{ "--range-progress": `${progress * 100}%` } as React.CSSProperties}
+                style={{
+                  "--range-progress": `${progress * 100}%`,
+                  opacity: exp.chatContentWidth == null ? 0.65 : 1,
+                } as React.CSSProperties}
+                className="transition-opacity duration-[var(--ui-dur-snap)]"
               />
               <button
                 type="button"
@@ -158,6 +176,7 @@ export const ChatWidthSetting: React.FC = () => {
                 title={t("settings.experience.resetWidth")}
                 aria-label={t("settings.experience.resetWidth")}
                 onClick={() => setExperiencePrefs({ chatContentWidth: null })}
+                className="transition-transform active:scale-[0.92] active:-rotate-45"
               >
                 <RotateCcw size={14} strokeWidth={1.75} aria-hidden="true" />
               </button>

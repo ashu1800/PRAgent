@@ -11,6 +11,7 @@ import {
   FolderOpen,
   SquarePen,
   Download,
+  Loader2,
   RefreshCw,
   AlertCircle,
   Activity,
@@ -28,6 +29,7 @@ import { UserFileReferenceText } from "@/components/ui/UserFileReference";
 import { openLocalFileHref } from "@/lib/openLocalFileLink";
 import { appToast } from "@/lib/toast";
 import { useI18n } from "@/lib/i18n";
+import { useDelayedPresence } from "@/hooks/useDelayedPresence";
 import { useSidebarWidth } from "./useSidebarWidth";
 import { MainViewTabs } from "./MainViewTabs";
 import type { TrayRunStatus } from "@/types/ipc";
@@ -61,6 +63,8 @@ export const TitleBar: React.FC = () => {
   const [maximized, setMaximized] = useState(false);
   const [recentMenuOpen, setRecentMenuOpen] = useState(false);
   const [runMenuOpen, setRunMenuOpen] = useState(false);
+  const recentMenuPresence = useDelayedPresence(recentMenuOpen);
+  const runMenuPresence = useDelayedPresence(runMenuOpen);
   const [runStatus, setRunStatus] = useState<TrayRunStatus | null>(null);
   const recentMenuRef = useRef<HTMLDivElement>(null);
   const recentButtonRef = useRef<HTMLButtonElement>(null);
@@ -293,7 +297,13 @@ export const TitleBar: React.FC = () => {
           </button>
         </Tooltip>
 
-        <div className={`ml-auto items-center gap-0.5 ${sidebarCollapsed ? "flex" : "flex md:hidden"}`}>
+        <div
+          className={`ml-auto flex items-center gap-0.5 transition-[opacity,transform] duration-[var(--ui-dur-base)] ease-[var(--ui-ease-out)] max-md:pointer-events-auto max-md:translate-x-0 max-md:opacity-100 ${
+            sidebarCollapsed
+              ? "translate-x-0 opacity-100"
+              : "md:pointer-events-none md:-translate-x-1.5 md:opacity-0"
+          }`}
+        >
           <Tooltip content={t("menu.newSession")} side="bottom">
             <button
               type="button"
@@ -339,9 +349,11 @@ export const TitleBar: React.FC = () => {
                 <History className="h-[17px] w-[17px]" strokeWidth={1.5} />
               </button>
             </Tooltip>
-            {recentMenuOpen && (
+            {recentMenuPresence.mounted && (
               <div
                 data-tauri-drag-region="false"
+                data-state={recentMenuPresence.state}
+                inert={!recentMenuOpen || undefined}
                 role="menu"
                 aria-label={t("titlebar.recentSessions")}
                 onKeyDown={(e) => handleMenuKeyDown(e, recentButtonRef.current!, () => setRecentMenuOpen(false))}
@@ -450,9 +462,11 @@ export const TitleBar: React.FC = () => {
                   )}
                 </button>
               </Tooltip>
-              {runMenuOpen && (
+              {runMenuPresence.mounted && (
                 <div
                   data-tauri-drag-region="false"
+                  data-state={runMenuPresence.state}
+                  inert={!runMenuOpen || undefined}
                   role="menu"
                   aria-label={t("titlebar.runStatus")}
                   tabIndex={-1}
@@ -547,7 +561,7 @@ export const TitleBar: React.FC = () => {
           <button
             type="button"
             onClick={openUpdateModal}
-            className={`pragent-title-update mr-1.5 inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer max-[1120px]:[&>span]:sr-only ${
+            className={`pragent-title-update mr-1.5 inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-[background-color,color,opacity,transform] active:scale-[0.97] cursor-pointer max-[1120px]:[&>span]:sr-only ${
               updateStatus === "ready" || updateStatus === "installing"
                 ? "bg-success-bg text-success hover:opacity-90"
                 : updateStatus === "error"
@@ -555,16 +569,15 @@ export const TitleBar: React.FC = () => {
                   : "bg-accent-subtle text-accent hover:bg-accent/20"
             }`}
           >
-            {updateStatus === "ready" || updateStatus === "installing" ? (
+            {updateStatus === "installing" ? (
               <>
-                <RefreshCw
-                  className={`h-3 w-3 ${updateStatus === "installing" ? "animate-spin" : ""}`}
-                />
-                <span>
-                  {updateStatus === "installing"
-                    ? t("titlebar.updateInstalling")
-                    : t("titlebar.updateRelaunch")}
-                </span>
+                <Loader2 className="h-3 w-3 animate-spin" />
+                <span>{t("titlebar.updateInstalling")}</span>
+              </>
+            ) : updateStatus === "ready" ? (
+              <>
+                <RefreshCw className="h-3 w-3" />
+                <span>{t("titlebar.updateRelaunch")}</span>
               </>
             ) : updateStatus === "error" ? (
               <>

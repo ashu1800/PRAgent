@@ -24,7 +24,7 @@ export const LiveFileProgress: React.FC<{
   if (stats.kind === "write") {
     return (
       <span
-        className={`inline-flex items-baseline gap-1 font-mono text-[11px] leading-[16px] tabular-nums shrink-0 ${className}`}
+        className={`pragent-code-fade-in inline-flex items-baseline gap-1 font-mono text-[11px] leading-[16px] tabular-nums shrink-0 ${className}`}
       >
         <FlipNumber prefix="" value={stats.lines} className="font-medium text-[var(--ui-diff-add-text)]" />
         <span className="text-tx-muted">{t("tool.liveLinesUnit")}</span>
@@ -33,10 +33,12 @@ export const LiveFileProgress: React.FC<{
   }
 
   return (
-    <FlipDiffDigits
-      added={stats.addedLines}
-      removed={stats.removedLines}
-      className={className}
-    />
+    <span className="pragent-code-fade-in inline-flex shrink-0">
+      <FlipDiffDigits
+        added={stats.addedLines}
+        removed={stats.removedLines}
+        className={className}
+      />
+    </span>
   );
 });

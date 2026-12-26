@@ -85,7 +85,7 @@ export const GoalBanner: React.FC<GoalBannerProps> = ({ attached = false }) => {
           <button
             type="button"
             onClick={() => void safeGoalAction("clear")}
-            className="p-1 rounded-lg text-tx-secondary hover:bg-hover-solid hover:text-tx-primary"
+            className="p-1 rounded-lg text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary"
             aria-label={t("goal.clearBtn")}
           >
             <X className="w-3.5 h-3.5" />
@@ -225,7 +225,7 @@ export const GoalBanner: React.FC<GoalBannerProps> = ({ attached = false }) => {
             <button
               type="button"
               onClick={() => void safeGoalAction("clear")}
-              className="p-1 rounded-md text-tx-secondary hover:bg-hover-solid hover:text-danger"
+              className="p-1 rounded-md text-tx-secondary transition-colors hover:bg-hover hover:text-danger"
               aria-label={t("goal.clearBtn")}
             >
               <Trash2 className="size-3.5" strokeWidth={1.6} />
@@ -236,7 +236,7 @@ export const GoalBanner: React.FC<GoalBannerProps> = ({ attached = false }) => {
               <button
                 type="button"
                 onClick={() => void handleResume()}
-                className="p-1 rounded-md text-tx-secondary hover:bg-hover-solid hover:text-tx-primary"
+                className="p-1 rounded-md text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary"
                 aria-label={t("goal.resumeBtn")}
               >
                 <Play className="size-3.5" strokeWidth={1.7} />
@@ -247,7 +247,7 @@ export const GoalBanner: React.FC<GoalBannerProps> = ({ attached = false }) => {
               <button
                 type="button"
                 onClick={() => void safeGoalAction("pause")}
-                className="p-1 rounded-md text-tx-secondary hover:bg-hover-solid hover:text-tx-primary"
+                className="p-1 rounded-md text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary"
                 aria-label={t("goal.pauseBtn")}
               >
                 <Pause className="size-3.5" strokeWidth={1.7} />
@@ -258,7 +258,7 @@ export const GoalBanner: React.FC<GoalBannerProps> = ({ attached = false }) => {
             <button
               type="button"
               onClick={startEdit}
-              className="p-1 rounded-md text-tx-secondary hover:bg-hover-solid hover:text-tx-primary"
+              className="p-1 rounded-md text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary"
               aria-label={t("goal.editBtn")}
             >
               <Pencil className="size-3.5" strokeWidth={1.6} />

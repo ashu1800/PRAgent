@@ -35,7 +35,6 @@ import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useTerminalStore } from "@/stores/useTerminalStore";
 import { api } from "@/lib/tauri";
-import { getTransitionOrigin } from "@/lib/viewTransition";
 import {
   deriveFallbackSessionTitle,
   normalizeWorkspaceOrderList,
@@ -58,7 +57,9 @@ import { appAlert, appConfirm, appPrompt } from "@/components/ui/AppDialog";
 import { openFolderWithFeedback } from "@/lib/actionFeedback";
 import { appToast } from "@/lib/toast";
 import { BrandLogo } from "@/components/ui/BrandLogo";
+import { Collapse } from "@/components/ui/Collapse";
 import { Tooltip } from "@/components/ui/Tooltip";
+import { useDelayedPresence } from "@/hooks/useDelayedPresence";
 import { Select } from "@/components/ui/Select";
 import { UserFileReferenceText } from "@/components/ui/UserFileReference";
 import { stripUserFileReferences } from "@/lib/userMessageLayout";
@@ -142,16 +143,18 @@ function WorkspaceStatusBadges({ sessions }: { sessions: SessionSummary[] }) {
   );
 }
 
-const SidebarSessionStatus: React.FC<{ badge: SidebarSessionBadgeKind | null }> = React.memo(({ badge }) => {
+const SidebarSessionStatus: React.FC<{ badge: SidebarSessionBadgeKind | null; paused?: boolean }> = React.memo(({ badge, paused = false }) => {
   const { t } = useI18n();
   if (badge === "question") {
     const label = t("session.status.awaitingAnswer");
     return (
       <span role="img" aria-label={label} title={label} className="relative flex h-2 w-2 shrink-0">
-        <span
-          aria-hidden="true"
-          className="absolute inline-flex h-full w-full animate-ping rounded-full bg-warning opacity-75"
-        />
+        {!paused && (
+          <span
+            aria-hidden="true"
+            className="absolute inline-flex h-full w-full animate-ping rounded-full bg-warning opacity-75"
+          />
+        )}
         <span aria-hidden="true" className="relative inline-flex h-2 w-2 rounded-full bg-warning" />
       </span>
     );
@@ -199,9 +202,7 @@ const SessionRowRightBadge: React.FC<{
         aria-label={label}
         title={label}
         className={`pragent-running-orb ${
-          menuOpen
-            ? "hidden"
-            : "inline-flex items-center justify-center group-hover:hidden group-has-[:focus-visible]:hidden"
+          menuOpen ? "hidden" : "inline-flex items-center justify-center"
         }`}
       >
         {RUNNING_BAR_INDICES.map((idx) => (
@@ -343,6 +344,7 @@ const SessionRow: React.FC<SessionRowProps> = memo(
   }) => {
     const { t } = useI18n();
     const isPresent = useIsPresent();
+    const motionEnabled = useMotionEnabled();
     const menuOpen = Boolean(menu);
 
     const isRunningBadge = useSessionStore((s) => Boolean(s.activeRunSessionIds[sessionId]));
@@ -374,8 +376,10 @@ const SessionRow: React.FC<SessionRowProps> = memo(
         }`}
       >
         {isActive && (
-          <span
+          <m.span
             aria-hidden="true"
+            layoutId={motionEnabled ? "pragent-sidebar-active-indicator" : undefined}
+            transition={springs.precise}
             className="pragent-sidebar-indicator pointer-events-none absolute left-[4px] top-1/2 -translate-y-1/2"
           />
         )}
@@ -542,6 +546,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const openSettings = useAppStore((s) => s.openSettings);
   const toolsRef = useRef<HTMLDivElement>(null);
   const [toolsOpen, setToolsOpen] = useState(false);
+  const toolsPresence = useDelayedPresence(toolsOpen);
   useEffect(() => {
     if (!toolsOpen) return;
     const dismiss = (event: Event) => {
@@ -564,6 +569,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const motionEnabled = useMotionEnabled();
   const supportsWsl = /Windows/i.test(navigator.userAgent);
   const [addWorkspaceMenuOpen, setAddWorkspaceMenuOpen] = useState(false);
+  const addWsPresence = useDelayedPresence(addWorkspaceMenuOpen);
   const addWorkspaceMenuRef = useRef<HTMLDivElement>(null);
   const addWorkspaceButtonRef = useRef<HTMLButtonElement>(null);
   const surfaceRef = useRef<HTMLDivElement>(null);
@@ -774,6 +780,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     dragCleanupRef.current?.();
     draggingRef.current = true;
     const handle = e.currentTarget;
+    handle.setAttribute("data-resizing", "true");
     handle.setPointerCapture?.(e.pointerId);
     const startX = e.clientX;
     const startWidth = sidebarWidth;
@@ -804,6 +811,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
     const cleanup = () => {
       draggingRef.current = false;
+      handle.removeAttribute("data-resizing");
       if (rafId !== null) {
         cancelAnimationFrame(rafId);
         rafId = null;
@@ -1451,8 +1459,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     [pinSession]
   );
 
-  const cycleTheme = (event: React.MouseEvent<HTMLButtonElement>) => {
-    setTheme(theme === "light" ? "dark" : "light", getTransitionOrigin(event.currentTarget));
+  const cycleTheme = () => {
+    setTheme(theme === "light" ? "dark" : "light");
   };
 
   const ThemeIcon = theme === "light" ? Sun : Moon;
@@ -1467,7 +1475,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         width: collapsed ? 0 : forceExpanded ? 288 : "var(--ui-sidebar-w)",
       }}
       className={`relative flex h-full shrink-0 flex-col bg-sidebar select-none ${
-        animatingCollapse ? "pragent-sidebar-resizing overflow-hidden" : ""
+        animatingCollapse ? "overflow-hidden" : ""
       } ${
         collapsed
           ? `pointer-events-none overflow-hidden ${settledCollapsed ? "invisible" : ""}`
@@ -1501,9 +1509,9 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               setSidebarWidth(SIDEBAR_WIDTH_DEFAULT);
               persistPrefs();
             }}
-            className="absolute -right-1 top-0 bottom-0 w-2 cursor-col-resize z-20 group touch-none"
+            className="absolute -right-1 top-0 bottom-0 w-2 cursor-col-resize z-20 group touch-none focus:outline-none"
           >
-            <div className="pragent-resize-rail mx-auto h-full w-[2px] bg-transparent group-hover:bg-accent/50 transition-colors" />
+            <div className="mx-auto h-full w-[2px] bg-transparent transition-colors delay-100 group-hover:bg-accent/50 group-focus-visible:bg-accent/70 group-data-[resizing=true]:bg-accent/70 group-data-[resizing=true]:delay-0" />
           </div>
         </Tooltip>
       )}
@@ -1568,9 +1576,11 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                 <Plus aria-hidden="true" className="w-4 h-4" strokeWidth={1.7} />
               </button>
             </Tooltip>
-            {addWorkspaceMenuOpen && (
+            {addWsPresence.mounted && (
               <div
                 data-sidebar-menu="true"
+                data-state={addWsPresence.state}
+                inert={!addWorkspaceMenuOpen || undefined}
                 role="menu"
                 aria-label={t("sidebar.addWorkspace")}
                 onKeyDown={(e) => handleMenuKeyDown(e, addWorkspaceButtonRef.current!, () => setAddWorkspaceMenuOpen(false))}
@@ -1612,7 +1622,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       </div>
 
       {/* 通过 /resume 打开的侧栏搜索 */}
-      {searchOpen && (
+      <Collapse open={searchOpen}>
         <div className="mb-1.5 shrink-0 px-0.5">
           <div className="pragent-search-field">
             <Search aria-hidden="true" />
@@ -1645,7 +1655,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               <X className="w-3.5 h-3.5" strokeWidth={1.5} />
             </button>
           </div>
-          {searchQuery.trim() && (
+          <Collapse open={Boolean(searchQuery.trim())}>
             <div className="mt-1.5 space-y-1.5 rounded-xl border border-bd-subtle bg-elevated/65 p-2 text-[12.5px] text-tx-secondary">
               <div>
                 <Select
@@ -1705,7 +1715,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               <button type="button" className="flex items-center gap-1.5 self-start rounded-md px-1 py-1 text-[12px] text-tx-secondary hover:bg-hover hover:text-tx-primary cursor-pointer" onClick={() => openSettings("archived")}>
                 <Archive size={14} aria-hidden="true" />{t("sidebar.manageArchived")}
               </button>
-              <div className="flex items-center justify-between gap-2 pt-0.5">
+              <p className="text-[11px] text-tx-muted">{t("sidebar.searchQueryLimit")}</p>
+             <div className="flex items-center justify-between gap-2 pt-0.5">
                 <label className="flex items-center gap-1.5 text-[12px] text-tx-secondary cursor-pointer select-none">
                   <input
                     type="checkbox"
@@ -1728,9 +1739,9 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                 </button>
               </div>
             </div>
-          )}
+          </Collapse>
         </div>
-      )}
+      </Collapse>
 
       {/* Project Groups + Session Rows */}
       <div
@@ -1863,8 +1874,8 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                 layout={animateGroups ? "position" : false}
                 transition={springs.natural}
                 data-workspace-group={group.wsKey}
-                className={`relative mt-0.5 first:mt-0 transition-opacity ${
-                  isDraggingThis ? "opacity-50" : ""
+                className={`relative mt-0.5 first:mt-0 transition-[opacity,transform,box-shadow,background-color] duration-[var(--ui-dur-snap)] ease-[var(--ui-ease-out)] ${
+                  isDraggingThis ? "z-10 scale-[1.01] rounded-[var(--ui-radius)] bg-elevated opacity-85 ring-1 ring-accent/35 shadow-sm" : ""
                 }`}
               >
                 {dropEdge === "before" && (
@@ -1900,7 +1911,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                     className="flex h-full flex-1 items-center gap-[5px] min-w-0 text-left"
                   >
                     <ChevronRight
-                      className={`size-[16px] shrink-0 transition-transform duration-150 ${
+                      className={`size-[16px] shrink-0 transition-transform duration-[var(--ui-dur-base)] ease-[var(--ui-ease-snap)] ${
                         isActiveWs ? "text-tx-secondary" : "text-tx-muted group-hover:text-tx-secondary"
                       } ${isCollapsed ? "" : "rotate-90"}`}
                       strokeWidth={1.6}
@@ -2116,7 +2127,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                           >
                             <ChevronDown
                               aria-hidden="true"
-                              className={`w-3.5 h-3.5 shrink-0 transition-transform duration-150 ${
+                              className={`w-3.5 h-3.5 shrink-0 transition-transform duration-[var(--ui-dur-base)] ease-[var(--ui-ease-snap)] ${
                                 sessionsExpanded ? "rotate-180" : ""
                               }`}
                               strokeWidth={1.5}
@@ -2169,24 +2180,38 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               toolsRef.current?.querySelector("button")?.focus();
             }
           }}>
-            <button type="button" aria-label={t("sidebar.tools")} title={t("sidebar.tools")} aria-expanded={toolsOpen}
-              className="grid size-8 cursor-pointer place-items-center rounded-lg text-tx-secondary hover:bg-hover hover:text-tx-primary"
+            <button type="button" aria-label={t("sidebar.tools")} title={t("sidebar.tools")} aria-haspopup="menu" aria-expanded={toolsOpen}
+              className="grid size-8 cursor-pointer place-items-center rounded-lg text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary"
               onClick={() => setToolsOpen(!toolsOpen)}>
               <MoreHorizontal size={17} aria-hidden="true" />
             </button>
-            {toolsOpen && <div className="absolute bottom-full right-0 z-30 mb-2 w-40 rounded-xl border border-bd-subtle bg-surface p-1 shadow-lg">
-              {(["usage", "archived"] as const).map((id) => (
-                <button key={id} type="button" className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-[13px] text-tx-primary hover:bg-hover"
-                  onClick={() => {
-                    toolsRef.current?.querySelector("button")?.focus();
-                    setToolsOpen(false);
-                    openSettings(id);
-                  }}>
-                  {id === "usage" ? <BarChart3 size={15} aria-hidden="true" /> : <Archive size={15} aria-hidden="true" />}
-                  {t(id === "usage" ? "settings.nav.usage" : "sidebar.manageArchived")}
-                </button>
-              ))}
-            </div>}
+            {toolsPresence.mounted && (
+              <div
+                data-sidebar-menu="true"
+                data-state={toolsPresence.state}
+                inert={!toolsOpen || undefined}
+                role="menu"
+                aria-label={t("sidebar.tools")}
+                className="pragent-nav-menu pragent-animate-popover absolute bottom-full right-0 z-30 mb-2 w-40 bg-popover text-tx-primary dsw-shadow-popover"
+              >
+                {(["usage", "archived"] as const).map((id) => (
+                  <button
+                    key={id}
+                    type="button"
+                    role="menuitem"
+                    className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-[13px] text-tx-primary transition-colors hover:bg-hover"
+                    onClick={() => {
+                      toolsRef.current?.querySelector("button")?.focus();
+                      setToolsOpen(false);
+                      openSettings(id);
+                    }}
+                  >
+                    {id === "usage" ? <BarChart3 size={15} aria-hidden="true" /> : <Archive size={15} aria-hidden="true" />}
+                    {t(id === "usage" ? "settings.nav.usage" : "sidebar.manageArchived")}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
           {!collapsed && <ThemePicker />}
           <Tooltip content={`${t("settings.theme")}: ${themeLabel}`}>

@@ -20,10 +20,11 @@ export const easeIn: [number, number, number, number] = [0.4, 0, 1, 1];
 
 // 弹窗进场时控件已经可聚焦，文字从第一帧起保持足够的对比度。仅退场淡出。
 export const modalVariants = {
-  hidden: { y: 16, scale: 0.97 },
+  hidden: { opacity: 0, y: 10, scale: 0.985 },
   enter: { opacity: 1, y: 0, scale: 1 },
-  exit: { opacity: 0, y: 10, scale: 0.985 },
+  exit: { opacity: 0, y: 6, scale: 0.99 },
 };
 
+export const modalEnterTransition = { duration: durations.panel / 1000, ease: easeOut };
 export const exitTransition = { duration: durations.fast / 1000, ease: easeIn };
 export const shadeTransition = { duration: durations.standard / 1000, ease: easeOut };

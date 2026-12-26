@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import { ChevronRight, FileDiff, ReceiptText, ShieldCheck, Terminal } from "lucide-react";
 import { DiffView } from "@/components/tools/DiffView";
+import { Collapse } from "@/components/ui/Collapse";
 import { useI18n, type I18nKey } from "@/lib/i18n";
 import { api } from "@/lib/tauri";
 import type { TaskEvidence, TaskEvidenceEdit, TaskEvidenceTarget, TaskEvidenceVerification } from "@/types/ipc";
@@ -18,14 +19,16 @@ export function TaskEvidenceSection({ sessionId, target }: {
     <section aria-label={t("taskEvidence.title")} className="min-w-0 rounded-lg border border-bd-subtle bg-surface/65">
       <button type="button" aria-expanded={expanded} aria-controls={panelId}
         onClick={() => setExpanded((previous) => !previous)}
-        className="flex min-h-8 w-full items-center gap-1.5 rounded-lg px-2 text-left text-xs font-medium text-tx-secondary hover:bg-hover hover:text-tx-primary focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent">
-        <ChevronRight aria-hidden="true" className={`size-3.5 shrink-0 ${expanded ? "rotate-90" : ""}`} />
+        className="flex min-h-8 w-full items-center gap-1.5 rounded-lg px-2 text-left text-xs font-medium text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent cursor-pointer">
+        <ChevronRight aria-hidden="true" className={`size-3.5 shrink-0 transition-transform duration-[var(--ui-dur-snap)] ease-[var(--ui-ease-out)] ${expanded ? "rotate-90" : ""}`} />
         <ReceiptText aria-hidden="true" className="size-3.5 shrink-0" />
         {t("taskEvidence.title")}
       </button>
-      <div id={panelId} hidden={!expanded}>
-        {expanded && <TaskEvidenceContent sessionId={sessionId} target={target} />}
-      </div>
+      <Collapse open={expanded}>
+        <div id={panelId}>
+          <TaskEvidenceContent sessionId={sessionId} target={target} />
+        </div>
+      </Collapse>
     </section>
   );
 }
@@ -54,7 +57,7 @@ function TaskEvidenceContent({ sessionId, target }: { sessionId: string; target:
     return () => { stale = true; };
   }, [sessionId, kind, taskId, treeId, attempt]);
 
-  const rowClass = "flex min-h-8 w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-md px-2 py-1 text-left text-xs hover:bg-hover focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent";
+  const rowClass = "flex min-h-8 w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-md px-2 py-1 text-left text-xs transition-colors hover:bg-hover focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent cursor-pointer";
   const renderDiffs = (kind: "diffs" | "net" | "observed", edits?: TaskEvidenceEdit[]) => !edits?.length ? null : (
     <section aria-label={t(`taskEvidence.${kind}`)} className="space-y-1">
       <h4 className="flex items-center gap-1.5 font-medium text-tx-secondary"><FileDiff aria-hidden="true" className="size-3.5" />{t(`taskEvidence.${kind}`)}</h4>
@@ -64,11 +67,11 @@ function TaskEvidenceContent({ sessionId, target }: { sessionId: string; target:
         return (
           <div key={rowKey} className="min-w-0 overflow-hidden rounded-md border border-bd-subtle">
             <button type="button" aria-expanded={selected === rowKey} className={rowClass} onClick={() => setSelected(selected === rowKey ? undefined : rowKey)}>
-              <ChevronRight aria-hidden="true" className={`size-3.5 shrink-0 ${selected === rowKey ? "rotate-90" : ""}`} />
+              <ChevronRight aria-hidden="true" className={`size-3.5 shrink-0 transition-transform duration-[var(--ui-dur-snap)] ease-[var(--ui-ease-out)] ${selected === rowKey ? "rotate-90" : ""}`} />
               <code className="min-w-0 flex-1 break-all">{edit.path}</code>
               <span className="shrink-0 font-mono tabular-nums"><span className="text-success">+{edit.addedLines}</span> <span className="text-danger">−{edit.removedLines}</span></span>
             </button>
-            {selected === rowKey && (
+            <Collapse open={selected === rowKey}>
               <div className="border-t border-bd-subtle">
                 {kind === "diffs" && <p className="px-2 py-1 font-mono text-[11px] text-tx-muted">{edit.tool}{edit.truncated ? ` · ${t("taskEvidence.partial")}` : ""}</p>}
                 {kind !== "diffs" && edit.truncated && <p className="px-2 py-1 text-tx-muted">{t("taskEvidence.partial")}</p>}
@@ -80,7 +83,7 @@ function TaskEvidenceContent({ sessionId, target }: { sessionId: string; target:
                   <DiffView hunks={edit.hunks} maxHeightClass="max-h-52" />
                 )}
               </div>
-            )}
+            </Collapse>
           </div>
         );
       })}
@@ -110,12 +113,12 @@ function TaskEvidenceContent({ sessionId, target }: { sessionId: string; target:
         return (
           <div key={rowKey} className="min-w-0 overflow-hidden rounded-md border border-bd-subtle">
             <button type="button" aria-expanded={selected === rowKey} className={rowClass} onClick={() => setSelected(selected === rowKey ? undefined : rowKey)}>
-              <ChevronRight aria-hidden="true" className={`size-3.5 shrink-0 ${selected === rowKey ? "rotate-90" : ""}`} />
+              <ChevronRight aria-hidden="true" className={`size-3.5 shrink-0 transition-transform duration-[var(--ui-dur-snap)] ease-[var(--ui-ease-out)] ${selected === rowKey ? "rotate-90" : ""}`} />
               <span className={`${tone} shrink-0 font-medium`}>{t(status)}</span>
               <span className="shrink-0 text-tx-secondary">{sourceLabel}</span>
               <span className="min-w-0 flex-1 break-words">{verification.summary}</span>
             </button>
-            {selected === rowKey && (
+            <Collapse open={selected === rowKey}>
               <div className="space-y-1.5 border-t border-bd-subtle px-2 py-1.5">
                 <p className="leading-relaxed text-tx-muted">{t(measured ? "taskEvidence.verificationCommandNote" : "taskEvidence.verificationModelNote")}</p>
                 {pane("taskEvidence.reproduce", verification.reproduce)}
@@ -123,7 +126,7 @@ function TaskEvidenceContent({ sessionId, target }: { sessionId: string; target:
                 {pane("taskEvidence.after", verification.after)}
                 {verification.truncated && <p className="text-tx-muted">{t("taskEvidence.partial")}</p>}
               </div>
-            )}
+            </Collapse>
           </div>
         );
       })}
@@ -139,7 +142,12 @@ function TaskEvidenceContent({ sessionId, target }: { sessionId: string; target:
           <button type="button" onClick={() => { setError(false); setAttempt(attempt + 1); }} className="rounded px-2 py-1 text-accent hover:bg-hover focus-visible:ring-1 focus-visible:ring-accent">{t("taskEvidence.retry")}</button>
         </div>
       ) : evidence === undefined ? (
-        <p role="status" className="text-tx-muted">{t("taskEvidence.loading")}</p>
+        <div role="status" aria-busy="true" className="space-y-1.5 py-1">
+          <span className="sr-only">{t("taskEvidence.loading")}</span>
+          <div className="pragent-skeleton h-4 w-2/3" />
+          <div className="pragent-skeleton h-7 w-full" />
+          <div className="pragent-skeleton h-7 w-5/6" />
+        </div>
       ) : evidence === null ? (
         <>
           <p className="text-tx-muted">{t("taskEvidence.noLink")}</p>
@@ -178,7 +186,7 @@ function TaskEvidenceContent({ sessionId, target }: { sessionId: string; target:
                 return (
                   <div key={rowKey} className="min-w-0 overflow-hidden rounded-md border border-bd-subtle">
                     <button type="button" aria-expanded={selected === rowKey} className={rowClass} onClick={() => setSelected(selected === rowKey ? undefined : rowKey)}>
-                      <ChevronRight aria-hidden="true" className={`size-3.5 shrink-0 ${selected === rowKey ? "rotate-90" : ""}`} />
+                      <ChevronRight aria-hidden="true" className={`size-3.5 shrink-0 transition-transform duration-[var(--ui-dur-snap)] ease-[var(--ui-ease-out)] ${selected === rowKey ? "rotate-90" : ""}`} />
                       <code className="min-w-0 flex-1 break-all">{command.command}</code>
                       <span className={`${tone}${command.isTest ? " font-medium" : ""}`}>{t(outcome)}{command.exitCode === null ? "" : ` · ${t("turn.exitCode", { code: command.exitCode })}`}</span>
                       {run && (
@@ -189,7 +197,7 @@ function TaskEvidenceContent({ sessionId, target }: { sessionId: string; target:
                         </span>
                       )}
                     </button>
-                    {selected === rowKey && (
+                    <Collapse open={selected === rowKey}>
                       <div className="border-t border-bd-subtle bg-code px-2 py-1.5">
                         {run && (
                           <div className="mb-1 space-y-0.5 text-tx-secondary">
@@ -200,7 +208,7 @@ function TaskEvidenceContent({ sessionId, target }: { sessionId: string; target:
                         <pre className="max-h-52 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-5">{command.output || t("taskEvidence.noOutput")}</pre>
                         {command.truncated && <p className="text-tx-muted">{t("taskEvidence.partial")}</p>}
                       </div>
-                    )}
+                    </Collapse>
                   </div>
                 );
               })}

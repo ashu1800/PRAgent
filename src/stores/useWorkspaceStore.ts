@@ -19,6 +19,7 @@ export interface WorkspaceStoreState extends WorkspaceState {
 
   setCwd: (cwd: string, projectCwd?: string) => Promise<void>;
   refreshTree: () => Promise<void>;
+  refreshSelectedFile: () => Promise<void>;
   expandDir: (relPath: string) => Promise<void>;
   setDirExpanded: (relPath: string, expanded: boolean) => void;
   setFileFilter: (filter: string) => void;
@@ -118,6 +119,26 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
     set({ selectedChangeFile });
   },
 
+  async refreshSelectedFile() {
+    const { cwd, selectedFile } = get();
+    if (!cwd || !selectedFile) return;
+    const path = selectedFile.relPath;
+    const seq = ++previewSeq;
+    const activeCwdSeq = cwdSeq;
+    try {
+      const payload = await api.workspaceReadFilePreview(cwd, path);
+      if (
+        seq !== previewSeq ||
+        activeCwdSeq !== cwdSeq ||
+        get().cwd !== cwd ||
+        get().selectedFile?.relPath !== path
+      ) return;
+      set({ selectedFile: { ...payload, relPath: payload.relPath.replace(/\\/g, "/") } });
+    } catch {
+      // 保留上一次可读内容；外部文件暂时不可读不应清空预览。
+    }
+  },
+
   async openFilePreview(path, range, rootCwd) {
     const workspaceCwd = get().cwd;
     const seq = ++previewSeq;
@@ -183,6 +204,7 @@ function sameGitDiffFiles(
       left.status !== right.status ||
       left.addedLines !== right.addedLines ||
       left.removedLines !== right.removedLines ||
+      left.unavailableReason !== right.unavailableReason ||
       left.hunks.length !== right.hunks.length
     ) {
       return false;

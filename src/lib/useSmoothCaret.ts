@@ -64,6 +64,7 @@ export function useSmoothCaret(
     blinkKey: 0,
   });
   const idleTimerRef = useRef<number | null>(null);
+  const styleCacheRef = useRef<{ padLeft: number; padTop: number; lineHeight: number } | null>(null);
   const typingUntilRef = useRef<number>(0);
   const remeasureRafRef = useRef<number | null>(null);
 
@@ -102,11 +103,18 @@ export function useSmoothCaret(
       try {
         const wRect = wrapper.getBoundingClientRect();
         const eRect = editor.getBoundingClientRect();
-        const cs = window.getComputedStyle(editor);
-        const padLeft = Number.parseFloat(cs.paddingLeft) || 0;
-        const padTop = Number.parseFloat(cs.paddingTop) || 0;
-        const parsedLh = Number.parseFloat(cs.lineHeight);
-        const lineHeight = Number.isFinite(parsedLh) && parsedLh > 0 ? parsedLh : 24;
+        let cached = styleCacheRef.current;
+        if (!cached) {
+          const cs = window.getComputedStyle(editor);
+          const parsedLh = Number.parseFloat(cs.lineHeight);
+          cached = {
+            padLeft: Number.parseFloat(cs.paddingLeft) || 0,
+            padTop: Number.parseFloat(cs.paddingTop) || 0,
+            lineHeight: Number.isFinite(parsedLh) && parsedLh > 0 ? parsedLh : 24,
+          };
+          styleCacheRef.current = cached;
+        }
+        const { padLeft, padTop, lineHeight } = cached;
 
         let viewportBox: { left: number; top: number; height: number } | null = null;
 
@@ -146,9 +154,9 @@ export function useSmoothCaret(
               } else {
                 const block = anchor.lineBreak.parentElement ?? editor;
                 const blockRect = block.getBoundingClientRect();
-                const blockStyle = block === editor ? cs : window.getComputedStyle(block);
-                const blockPadLeft = Number.parseFloat(blockStyle.paddingLeft) || 0;
-                const blockLh = Number.parseFloat(blockStyle.lineHeight);
+                const blockStyle = block === editor ? null : window.getComputedStyle(block);
+                const blockPadLeft = blockStyle ? Number.parseFloat(blockStyle.paddingLeft) || 0 : padLeft;
+                const blockLh = blockStyle ? Number.parseFloat(blockStyle.lineHeight) : lineHeight;
                 const dy = Number.isFinite(blockLh) && blockLh > 0 ? blockLh : stepHeight;
                 viewportBox = {
                   left: blockRect.left + blockPadLeft,
@@ -282,14 +290,18 @@ export function useSmoothCaret(
     };
     const onBlur = () => hideCaret();
 
+    const onScroll = () => measureCaret(true);
     editor.addEventListener("input", onInput);
     editor.addEventListener("mouseup", onPointerDown);
     editor.addEventListener("focus", onNav);
-    editor.addEventListener("scroll", onNav);
+    editor.addEventListener("scroll", onScroll);
     editor.addEventListener("blur", onBlur);
     document.addEventListener("selectionchange", onSelectionChange);
 
-    const remeasure = () => scheduleRemeasure(performance.now() < typingUntilRef.current);
+    const remeasure = () => {
+      styleCacheRef.current = null;
+      scheduleRemeasure(performance.now() < typingUntilRef.current);
+    };
     const onVisibilityChange = () => {
       if (document.visibilityState === "hidden") hideCaret();
       else remeasure();
@@ -308,6 +320,11 @@ export function useSmoothCaret(
       attributes: true,
       attributeFilter: ["data-motion"],
     });
+    const motionMedia =
+      typeof window.matchMedia === "function"
+        ? window.matchMedia("(prefers-reduced-motion: reduce)")
+        : null;
+    motionMedia?.addEventListener("change", remeasure);
     window.addEventListener("resize", remeasure);
     window.visualViewport?.addEventListener("resize", remeasure);
     window.addEventListener("blur", onWindowBlur);
@@ -318,11 +335,12 @@ export function useSmoothCaret(
       editor.removeEventListener("input", onInput);
       editor.removeEventListener("mouseup", onPointerDown);
       editor.removeEventListener("focus", onNav);
-      editor.removeEventListener("scroll", onNav);
+      editor.removeEventListener("scroll", onScroll);
       editor.removeEventListener("blur", onBlur);
       document.removeEventListener("selectionchange", onSelectionChange);
       observer?.disconnect();
       motionObserver?.disconnect();
+      motionMedia?.removeEventListener("change", remeasure);
       window.removeEventListener("resize", remeasure);
       window.visualViewport?.removeEventListener("resize", remeasure);
       window.removeEventListener("blur", onWindowBlur);

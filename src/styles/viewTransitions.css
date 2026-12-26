@@ -1,47 +1,8 @@
-/* 主题切换不再捕获整页快照；保留规则仅兼容其他场景或旧浏览器状态。 */
-:root[data-view-transition="theme"]::view-transition {
-  display: none;
-}
-
-/* 主题与画布仅捕获旧画面。给新画布命名会让浏览器把首次按下发给它的父层。 */
+/* 画布与图片转场仅在非主题场景下捕获快照；给新画布命名会让浏览器把首次按下发给它的父层。 */
 :root[data-view-transition]::view-transition { pointer-events: none; }
-:root[data-view-transition]:not([data-view-transition="theme"][data-view-capture]) {
-  view-transition-name: none;
-}
+:root[data-view-transition] { view-transition-name: none; }
 :root[data-view-capture]:is([data-view-transition="main"], [data-view-transition="home"]) .pragent-main-canvas {
   view-transition-name: pragent-canvas;
-}
-:root[data-view-transition="theme"]::view-transition-group(root) {
-  animation-duration: var(--ui-dur-layout);
-  animation-timing-function: var(--ui-ease-out);
-}
-:root[data-view-transition="theme"]::view-transition-old(root),
-:root[data-view-transition="theme"]::view-transition-new(root) {
-  animation-duration: var(--ui-dur-layout);
-  animation-timing-function: var(--ui-ease-out);
-  mix-blend-mode: normal;
-}
-:root[data-view-transition="theme"]::view-transition-old(root) {
-  z-index: 1;
-}
-:root[data-view-transition="theme"]::view-transition-new(root) {
-  z-index: 2;
-}
-/* 带触发点坐标时启用利落的圆形 clip-path 扩散（0.42s），减弱动效时由 JS 直接跳过转场。 */
-:root[data-view-transition="theme"][data-vt-origin="true"]::view-transition-group(root),
-:root[data-view-transition="theme"][data-vt-origin="true"]::view-transition-old(root) {
-  animation: none;
-}
-:root[data-view-transition="theme"][data-vt-origin="true"]::view-transition-new(root) {
-  animation: pragent-theme-reveal 420ms var(--ui-ease-out) both;
-}
-@keyframes pragent-theme-reveal {
-  from {
-    clip-path: circle(0px at var(--vt-x, 50%) var(--vt-y, 50%));
-  }
-  to {
-    clip-path: circle(var(--vt-r, 150vmax) at var(--vt-x, 50%) var(--vt-y, 50%));
-  }
 }
 :root::view-transition-group(pragent-image) {
   animation-duration: var(--ui-dur-page);
@@ -49,11 +10,16 @@
 }
 :root::view-transition-group(pragent-canvas) {
   animation-duration: var(--ui-dur-panel);
+  animation-timing-function: var(--ui-ease-out);
 }
 :root::view-transition-old(pragent-canvas) {
   animation: canvas-leave var(--ui-dur-panel) var(--ui-ease-out) both;
 }
+:root::view-transition-new(pragent-canvas) {
+  animation: canvas-enter var(--ui-dur-base) var(--ui-ease-out) both;
+}
 @keyframes canvas-leave { to { opacity: 0; } }
+@keyframes canvas-enter { from { opacity: 0; } to { opacity: 1; } }
 
 /* 打开、关闭共用同一对图像。任一时刻只有一个节点持有名称。 */
 :root[data-view-transition="image"]:not(:has(.pragent-lightbox-backdrop)) img[data-shared-image],
@@ -72,4 +38,5 @@
 
 /* 缩放平滑过渡，平移始终跟随指针。释放时别让图片继续追赶拖动位置。 */
 .pragent-lightbox-image { transition: transform var(--ui-dur-snap) var(--ui-ease-out); }
+.pragent-lightbox-image[data-zoom-gesture="true"],
 .pragent-lightbox-frame:active > .pragent-lightbox-image { transition: none; }

@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from "react";
-import { Check, Compass, Copy } from "lucide-react";
+import { Compass } from "lucide-react";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useI18n } from "@/lib/i18n";
 import { appToast } from "@/lib/toast";
 import { copyWithFeedback } from "@/lib/actionFeedback";
+import { CopyCheckIcon, useCopiedState } from "@/components/ui/CopyFeedback";
 import { PlanReviewCard } from "@/components/chat/PlanReviewCard";
 import { Kbd } from "@/components/ui/Kbd";
 
@@ -26,13 +27,13 @@ export const PlanPaneTab: React.FC = () => {
   const pendingPlanReview = useSessionStore((s) => s.pendingPlanReview);
   const { t } = useI18n();
   const [toggling, setToggling] = useState(false);
-  const [copiedPlan, setCopiedPlan] = useState(false);
+  const { copied: copiedPlan, markCopied: markCopiedPlan, resetCopied: resetCopiedPlan } = useCopiedState();
 
   const planMode = currentPlanMode ?? draftPlanMode;
 
   useEffect(() => {
-    setCopiedPlan(false);
-  }, [pendingPlanReview?.reviewId]);
+    resetCopiedPlan();
+  }, [pendingPlanReview?.reviewId, resetCopiedPlan]);
 
   const handleToggle = async () => {
     if (toggling) return;
@@ -49,9 +50,7 @@ export const PlanPaneTab: React.FC = () => {
   const handleCopyPlan = () => {
     if (!pendingPlanReview) return;
     void copyWithFeedback(pendingPlanReview.plan).then((ok) => {
-      if (!ok) return;
-      setCopiedPlan(true);
-      window.setTimeout(() => setCopiedPlan(false), 1500);
+      if (ok) markCopiedPlan();
     });
   };
 
@@ -73,7 +72,7 @@ export const PlanPaneTab: React.FC = () => {
             aria-label={t(copiedPlan ? "plan.copiedPlan" : "plan.copyPlan")}
             className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[var(--ui-radius-pill)] px-2 text-[12px] font-medium text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
           >
-            {copiedPlan ? <Check className="h-3.5 w-3.5 text-success" /> : <Copy className="h-3.5 w-3.5" />}
+            <CopyCheckIcon copied={copiedPlan} size={14} />
             <span className="hidden @min-[760px]:inline">{t(copiedPlan ? "plan.copiedPlan" : "plan.copyPlan")}</span>
           </button>
         )}

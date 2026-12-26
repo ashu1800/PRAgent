@@ -17,7 +17,7 @@ vec4 illuminate(vec2 uv, float t) {
   base = layer(base, tint, dust * (uDark ? 0.59 : 0.35));
 
   float arc = h + 0.032 * sin(phase * 3.0 + 0.47 * t) + 0.11 * flow.y;
-  float sweep = bell(arc * 14.0) * 0.29 + bell(arc * 53.0) * 0.24;
+  float sweep = bell(arc * 14.0) * 0.29 + bell(arc * 36.0) * 0.20;
   float pulse = 0.47 + 0.38 * cos(phase * 2.0 - 0.59 * t) + 0.35 * nebula.y;
   vec3 core = uDark ? mix(tint, vec3(0.93, 0.87, 1.0), 0.54) : tint;
   return layer(base, core, sweep * pulse * (uDark ? 0.78 : 0.57));

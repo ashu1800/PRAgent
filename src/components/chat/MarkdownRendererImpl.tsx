@@ -9,10 +9,7 @@ import { trackContentPriority } from "@/lib/content/visibility";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   AlertTriangle,
-  Check,
   ChevronDown,
-  ChevronUp,
-  Copy,
   Flame,
   Hash,
   Info,
@@ -23,6 +20,7 @@ import {
 import { highlightCodeHtml, peekHighlightedHtml } from "@/lib/shiki";
 import type { PalettePreset } from "@/lib/experiencePrefs";
 import { copyWithFeedback } from "@/lib/actionFeedback";
+import { CopyCheckIcon, useCopiedState } from "@/components/ui/CopyFeedback";
 import { toImageDataUrl } from "@/lib/imageData";
 import { ChatImage } from "./ChatImage";
 import { createMarkdownSplitter, type StreamingMarkdownSplit } from "@/lib/markdownBlocks";
@@ -528,7 +526,7 @@ const TableScrollFrame: React.FC<{ children: React.ReactNode }> = memo(({ childr
   const scrollerRef = useRef<HTMLDivElement>(null);
   const tableRef = useRef<HTMLTableElement>(null);
   const [edges, setEdges] = useState<{ left: boolean; right: boolean }>({ left: false, right: false });
-  const [copied, setCopied] = useState(false);
+  const { copied, markCopied } = useCopiedState();
 
   useEffect(() => {
     const el = scrollerRef.current;
@@ -558,9 +556,7 @@ const TableScrollFrame: React.FC<{ children: React.ReactNode }> = memo(({ childr
     );
     if (rows.length === 0) return;
     void copyWithFeedback(rows.join("\n")).then((ok) => {
-      if (!ok) return;
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
+      if (ok) markCopied();
     });
   };
 
@@ -588,7 +584,7 @@ const TableScrollFrame: React.FC<{ children: React.ReactNode }> = memo(({ childr
           aria-label={copied ? t("table.copied") : t("table.copyTsv")}
           className="pragent-table-copy-btn inline-flex cursor-pointer items-center justify-center border"
         >
-          {copied ? <Check className="size-3.5 text-success" /> : <Copy className="size-3.5" />}
+          <CopyCheckIcon copied={copied} size={14} />
         </button>
         <table ref={tableRef} className="pragent-md-table">{children}</table>
       </div>
@@ -605,7 +601,7 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = memo(({ lang, code }
   const lines = useMemo(() => code.split("\n"), [code]);
   const lineCount = lines.length;
   const isLongBlock = !streaming && lineCount > CODE_COLLAPSE_THRESHOLD;
-  const [copied, setCopied] = useState(false);
+  const { copied, markCopied } = useCopiedState();
   const [lineNumbers, setLineNumbers] = useState(() => lineCount >= 8);
   const [wrapLines, setWrapLines] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
@@ -620,7 +616,6 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = memo(({ lang, code }
     const html = peekHighlightedHtml(code, lang, resolvedTheme, palettePreset, "chat");
     return html ? { code, lang, theme: resolvedTheme, palette: palettePreset, html } : null;
   });
-  const copyTimerRef = useRef<number | null>(null);
   const hasMountedRef = useRef(false);
   const blockRef = useRef<HTMLDivElement>(null);
   const { t } = useI18n();
@@ -674,25 +669,13 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = memo(({ lang, code }
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = null;
-      }
     };
   }, []);
 
   const handleCopy = () => {
     void copyWithFeedback(code).then((ok) => {
       if (!mountedRef.current || !ok) return;
-      setCopied(true);
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-      copyTimerRef.current = window.setTimeout(() => {
-        if (!mountedRef.current) return;
-        setCopied(false);
-        copyTimerRef.current = null;
-      }, 1600);
+      markCopied();
     });
   };
 
@@ -747,7 +730,11 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = memo(({ lang, code }
               aria-expanded={!collapsed}
               className="transition-colors"
             >
-              {collapsed ? <ChevronDown className="w-3 h-3" /> : <ChevronUp className="w-3 h-3" />}
+              <ChevronDown
+                className={`w-3 h-3 transition-transform duration-[var(--ui-dur-snap)] ease-[var(--ui-ease-out)] ${
+                  collapsed ? "" : "rotate-180"
+                }`}
+              />
             </button>
           )}
           <button
@@ -757,7 +744,7 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = memo(({ lang, code }
             aria-label={copied ? t("code.copied") : t("code.copy")}
             className="pragent-code-copy transition-colors"
           >
-            {copied ? <Check className="w-3 h-3 text-success" /> : <Copy className="w-3 h-3" />}
+            <CopyCheckIcon copied={copied} size={12} />
           </button>
         </div>
       </div>

@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, Fingerprint, LayoutGrid, List, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { ChevronRight, Fingerprint, LayoutGrid, List, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Collapse } from "@/components/ui/Collapse";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
@@ -269,37 +270,44 @@ export function ModelsSettings({ searchTarget }: { searchTarget?: string } = {})
                 onClick={() => { if (!forcedOpen) toggleProviderGroup(group); }}
                 className="mb-2 flex w-full items-center gap-2 rounded-lg px-1 py-1 text-left text-[12px] font-semibold text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary"
               >
-                {collapsed ? <ChevronRight className="size-3.5" aria-hidden="true" /> : <ChevronDown className="size-3.5" aria-hidden="true" />}
+                <ChevronRight
+                  className={`size-3.5 transition-transform duration-[var(--ui-dur-snap)] ease-[var(--ui-ease-out)] ${
+                    collapsed ? "" : "rotate-90"
+                  }`}
+                  aria-hidden="true"
+                />
                 <span>{title}</span>
                 <span className="rounded-full bg-hover px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-tx-muted">{groupProviders.length}</span>
               </button>
-              <div id={groupId} className={collapsed ? "hidden" : providerLayout === "cards" ? "grid grid-cols-1 gap-2.5 @min-[640px]:grid-cols-2" : "space-y-3"}>
-                {groupProviders.length > 0 ? groupProviders.map((provider) => (
-                  <ProviderCard
-                    key={provider.id}
-                    providerId={provider.id}
-                    providerName={provider.name}
-                    config={provider.config}
-                    authStatus={authStatuses.find((entry) => entry.provider === provider.id)}
-                    layout={providerLayout}
-                    onEdit={() => setDialog({ kind: "edit", id: provider.id })}
-                    onDelete={() => handleDeleteProvider(provider)}
-                    onToggleEnabled={async (enabled) => {
-                      setActionError(null);
-                      pendingFlipRef.current = reduced ? null : { tops: captureProviderTops(), toggledId: provider.id };
-                      clearProviderFlipAnimations();
-                      try {
-                        await updateProvider(provider.id, { disabled: !enabled });
-                      } catch (err) {
-                        pendingFlipRef.current = null;
-                        setActionError(err instanceof Error ? err.message : String(err));
-                      }
-                    }}
-                  />
-                )) : (
-                  <p className="rounded-xl border border-dashed border-bd-divider px-4 py-5 text-center text-xs text-tx-muted">{t("models.emptyProviders")}</p>
-                )}
-              </div>
+              <Collapse open={!collapsed}>
+                <div id={groupId} className={providerLayout === "cards" ? "grid grid-cols-1 gap-2.5 @min-[640px]:grid-cols-2" : "space-y-3"}>
+                  {groupProviders.length > 0 ? groupProviders.map((provider) => (
+                    <ProviderCard
+                      key={provider.id}
+                      providerId={provider.id}
+                      providerName={provider.name}
+                      config={provider.config}
+                      authStatus={authStatuses.find((entry) => entry.provider === provider.id)}
+                      layout={providerLayout}
+                      onEdit={() => setDialog({ kind: "edit", id: provider.id })}
+                      onDelete={() => handleDeleteProvider(provider)}
+                      onToggleEnabled={async (enabled) => {
+                        setActionError(null);
+                        pendingFlipRef.current = reduced ? null : { tops: captureProviderTops(), toggledId: provider.id };
+                        clearProviderFlipAnimations();
+                        try {
+                          await updateProvider(provider.id, { disabled: !enabled });
+                        } catch (err) {
+                          pendingFlipRef.current = null;
+                          setActionError(err instanceof Error ? err.message : String(err));
+                        }
+                      }}
+                    />
+                  )) : (
+                    <p className="rounded-xl border border-dashed border-bd-divider px-4 py-5 text-center text-xs text-tx-muted">{t("models.emptyProviders")}</p>
+                  )}
+                </div>
+              </Collapse>
             </section>
           );
         })}

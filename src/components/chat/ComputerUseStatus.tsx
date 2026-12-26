@@ -74,7 +74,7 @@ function StopObservationButton({
       className="inline-flex min-h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-bd-strong bg-surface px-2 text-[11px] font-medium text-tx-primary transition-colors hover:bg-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent disabled:cursor-wait disabled:opacity-70"
     >
       {stopping ? (
-        <LoaderCircle aria-hidden="true" className="size-3 animate-spin" strokeWidth={1.6} />
+        <LoaderCircle aria-hidden="true" className="size-3 motion-safe:animate-spin" strokeWidth={1.6} />
       ) : (
         <Square aria-hidden="true" className="size-2.5 fill-current" strokeWidth={0} />
       )}

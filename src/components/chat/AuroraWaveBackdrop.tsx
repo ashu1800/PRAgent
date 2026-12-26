@@ -51,23 +51,35 @@ function drawRadialWash(
   }
 }
 
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
 function applyTopFadeMask(ctx: CanvasRenderingContext2D, w: number, h: number): void {
   ctx.save();
   ctx.globalCompositeOperation = "destination-in";
   const mask = ctx.createLinearGradient(0, 0, 0, h);
-  mask.addColorStop(0, "rgba(0, 0, 0, 0)");
-  mask.addColorStop(0.18, "rgba(0, 0, 0, 0.36)");
-  mask.addColorStop(0.42, "rgba(0, 0, 0, 0.92)");
-  mask.addColorStop(1, "rgba(0, 0, 0, 1)");
+  // 与 backdrop.frag 的 C1 smoothstep 曲线逐段对齐，避免 2D/WebGL2 接管时的亮暗跳变与马赫带。
+  const stops = 24;
+  for (let i = 0; i <= stops; i += 1) {
+    const y = i / stops;
+    const s1 = smoothstep(0.0, 0.44, y);
+    const s2 = smoothstep(0.42, 1.0, y);
+    const a = s1 + (1 - s1) * (0.08 * s2);
+    mask.addColorStop(y, `rgba(0, 0, 0, ${a.toFixed(4)})`);
+  }
   ctx.fillStyle = mask;
   ctx.fillRect(0, 0, w, h);
   ctx.restore();
 }
 
-// 点阵每帧绘制数千个圆。按明暗分别缓存一周期的颜色，透明度单独绘制。
-const AURORA_COLOR_STEPS = 1024;
+// 点阵每帧绘制数千个圆。按明暗缓存色带并按 (alphaBucket, colorBucket) 合批，避免数千次独立 fill()。
+const AURORA_COLOR_STEPS = 128;
+const AURORA_ALPHA_STEPS = 20;
 const auroraDarkColors: string[] = [];
 const auroraLightColors: string[] = [];
+const auroraBuckets = new Map<number, number[]>();
 
 /** 1. 极光磨砂：流动多色光晕 + 精细透视点阵丝绸波纹。 */
 function drawAuroraWave(
@@ -90,7 +102,8 @@ function drawAuroraWave(
   const dotBaseAlpha = isDark ? 0.62 : 0.5;
   const crestSpread = h * 0.22;
 
-  ctx.save();
+  for (const list of auroraBuckets.values()) list.length = 0;
+
   for (let r = 0; r < rows; r += 1) {
     const d = r / (rows - 1);
     const depthFade = 0.22 + Math.sin(d * Math.PI * 0.92 + 0.1) * 0.78;
@@ -109,19 +122,42 @@ function drawAuroraWave(
 
       const crest = (wave + 1) * 0.5;
       const edgeFade = Math.min(1, Math.min(u, 1 - u) * 5 + 0.38);
-      const alpha = Math.min(1, dotBaseAlpha * depthFade * (0.28 + crest * 0.78) * edgeFade);
-      if (alpha < 0.04) continue;
+      const rawAlpha = Math.min(1, dotBaseAlpha * depthFade * (0.28 + crest * 0.78) * edgeFade);
+      // 与 aurora.vert 的平滑淡出一致，消除 0.04 硬截断导致的边缘颗粒差异。
+      const alpha = rawAlpha * smoothstep(0.0, 0.08, rawAlpha);
+      if (alpha < 0.008) continue;
 
+      const alphaBucket = Math.max(1, Math.min(AURORA_ALPHA_STEPS, Math.round(alpha * AURORA_ALPHA_STEPS)));
       const radius = (0.68 + d * 0.46) * (0.72 + crest * 0.48);
       const phase = u * 0.95 + d * 0.14 - t * 0.085 + wave * 0.08;
-      const index = Math.round(phase * AURORA_COLOR_STEPS) & (AURORA_COLOR_STEPS - 1);
-      colors[index] ??= `rgb(${samplePalette(stops, index / AURORA_COLOR_STEPS).join(",")})`;
-      ctx.fillStyle = colors[index];
-      ctx.globalAlpha = alpha;
-      ctx.beginPath();
-      ctx.arc(x, y, radius, 0, Math.PI * 2);
-      ctx.fill();
+      const colorIndex = Math.round(phase * AURORA_COLOR_STEPS) & (AURORA_COLOR_STEPS - 1);
+      const key = (alphaBucket << 8) | colorIndex;
+      let list = auroraBuckets.get(key);
+      if (!list) {
+        list = [];
+        auroraBuckets.set(key, list);
+      }
+      list.push(x, y, radius);
     }
+  }
+
+  ctx.save();
+  for (const [key, list] of auroraBuckets) {
+    if (!list.length) continue;
+    const alphaBucket = key >> 8;
+    const colorIndex = key & 0xff;
+    colors[colorIndex] ??= `rgb(${samplePalette(stops, colorIndex / AURORA_COLOR_STEPS).join(",")})`;
+    ctx.fillStyle = colors[colorIndex];
+    ctx.globalAlpha = alphaBucket / AURORA_ALPHA_STEPS;
+    ctx.beginPath();
+    for (let i = 0; i < list.length; i += 3) {
+      const x = list[i];
+      const y = list[i + 1];
+      const r = list[i + 2];
+      ctx.moveTo(x + r, y);
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+    }
+    ctx.fill();
   }
   ctx.restore();
 }
@@ -176,12 +212,15 @@ function drawClaudeContours(
     const seedX = hash1(i * geometry.claude.stride + 1);
     const seedY = hash1(i * geometry.claude.stride + 2);
     const seedS = hash1(i * geometry.claude.stride + 3);
-    const x = ((seedX + t * (0.008 + seedS * 0.009) + Math.sin(t * 0.4 + i) * 0.015) % 1) * w;
-    const rise = (seedY - t * (0.016 + seedS * 0.014)) % 1;
-    const y = (rise < 0 ? rise + 1 : rise) * h * 0.82 + h * 0.14;
+    const xFrac = ((seedX + t * (0.008 + seedS * 0.009) + Math.sin(t * 0.4 + i) * 0.015) % 1 + 1) % 1;
+    const x = xFrac * w;
+    const riseRaw = ((seedY - t * (0.016 + seedS * 0.014)) % 1 + 1) % 1;
+    const y = riseRaw * h * 0.82 + h * 0.14;
+    const edgeFade = Math.sin(riseRaw * Math.PI) * Math.min(1, Math.min(xFrac, 1 - xFrac) * 8);
     const pulse = 0.5 + 0.5 * Math.sin(t * (1.1 + seedS * 1.2) + i * 2.1);
     const [cr, cg, cb] = samplePalette(stops, seedS * 0.8 + 0.1);
-    const alpha = (isDark ? 0.48 : 0.36) * (0.25 + pulse * 0.75);
+    const alpha = (isDark ? 0.48 : 0.36) * (0.25 + pulse * 0.75) * edgeFade;
+    if (alpha < 0.01) continue;
     ctx.fillStyle = `rgba(${cr}, ${cg}, ${cb}, ${alpha.toFixed(3)})`;
     ctx.beginPath();
     ctx.arc(x, y, 0.9 + seedS * 1.1, 0, Math.PI * 2);
@@ -265,24 +304,28 @@ function drawDeepSeekSignal(
     }
     ctx.stroke();
 
-    // 沿信号线巡航的遥测脉冲点
+    // 沿信号线巡航的遥测脉冲点（接近左右边界时平滑淡出，避免硬跳回起点）。
     for (let k = 0; k < 2; k += 1) {
       const u = ((t * (0.095 + wi * 0.022) + k * 0.5 + wi * 0.27) % 1 + 1) % 1;
+      const edgeFade = Math.min(1, Math.min(u, 1 - u) * 10);
+      if (edgeFade < 0.02) continue;
       const px = u * w;
       const py = evalY(u);
       const glow = ctx.createRadialGradient(px, py, 0, px, py, 9.5);
-      glow.addColorStop(0, `rgba(${cr}, ${cg}, ${cb}, ${(isDark ? 0.85 : 0.72).toFixed(3)})`);
-      glow.addColorStop(0.35, `rgba(${cr}, ${cg}, ${cb}, 0.28)`);
+      glow.addColorStop(0, `rgba(${cr}, ${cg}, ${cb}, ${((isDark ? 0.85 : 0.72) * edgeFade).toFixed(3)})`);
+      glow.addColorStop(0.35, `rgba(${cr}, ${cg}, ${cb}, ${(0.28 * edgeFade).toFixed(3)})`);
       glow.addColorStop(1, `rgba(${cr}, ${cg}, ${cb}, 0)`);
       ctx.fillStyle = glow;
       ctx.beginPath();
       ctx.arc(px, py, 9.5, 0, Math.PI * 2);
       ctx.fill();
 
+      ctx.globalAlpha = edgeFade;
       ctx.fillStyle = isDark ? "#e0f2fe" : "#2563eb";
       ctx.beginPath();
       ctx.arc(px, py, 1.9, 0, Math.PI * 2);
       ctx.fill();
+      ctx.globalAlpha = 1;
     }
   }
 }
@@ -529,11 +572,13 @@ function drawRoseSilk(
     const sp = hash1(i * geometry.rose.stride + 3);
     const sr = hash1(i * geometry.rose.stride + 4);
     const drift = ((sy + t * (0.042 + sp * 0.032)) % 1 + 1) % 1;
-    const x = (((sx + t * (0.018 + sp * 0.016) + Math.sin(t * 0.7 + i * 2.1) * 0.028) % 1) + 1) % 1 * w;
+    const xFrac = (((sx + t * (0.018 + sp * 0.016) + Math.sin(t * 0.7 + i * 2.1) * 0.028) % 1) + 1) % 1;
+    const x = xFrac * w;
     const y = h * (0.12 + drift * 0.86);
     const angle = t * (0.45 + sp * 0.4) * (i % 2 === 0 ? 1 : -1) + i * 1.2;
     const [cr, cg, cb] = samplePalette(stops, sp * 0.85);
-    const alpha = Math.sin(drift * Math.PI) * (isDark ? 0.48 : 0.38);
+    const edgeFade = Math.min(1, Math.min(xFrac, 1 - xFrac) * 10);
+    const alpha = Math.sin(drift * Math.PI) * edgeFade * (isDark ? 0.48 : 0.38);
     if (alpha < 0.04) continue;
 
     ctx.save();
@@ -591,6 +636,7 @@ export const AuroraWaveBackdrop: React.FC<{ paused?: boolean }> = memo(({ paused
   }, [paused]);
 
   useEffect(() => {
+    if (palettePreset === "harness") return;
     const host = hostRef.current!;
     const seat = host.parentElement!;
     const forcedColors = window.matchMedia("(forced-colors: active)");
@@ -606,11 +652,37 @@ export const AuroraWaveBackdrop: React.FC<{ paused?: boolean }> = memo(({ paused
     const show = (next: HTMLCanvasElement) => {
       next.dataset.auroraWave = "true";
       next.dataset.themeBackdrop = palettePreset;
-      next.className = "block size-full";
+      const previousCanvas = canvas;
       preview = undefined;
       canvas = next;
-      host.replaceChildren(next);
       observer.disconnect();
+      if (previousCanvas && previousCanvas !== next && previousCanvas.parentElement === host && !isMotionReduced()) {
+        // 剥离退场画布的数据属性，避免交叉淡入期间出现重复的 [data-aurora-wave] / [data-theme-backdrop]。
+        delete previousCanvas.dataset.auroraWave;
+        delete previousCanvas.dataset.themeBackdrop;
+        // 2D 首帧与 WebGL2 就绪画布叠层交叉淡入，消除硬切换闪跳。
+        next.className = "absolute inset-0 block size-full opacity-0 transition-opacity duration-[200ms] ease-[var(--ui-ease-out)]";
+        host.appendChild(next);
+        let removed = false;
+        const cleanupPrev = () => {
+          if (removed) return;
+          removed = true;
+          window.clearTimeout(fallbackTimer);
+          previousCanvas.remove();
+          next.className = "block size-full";
+        };
+        const fallbackTimer = window.setTimeout(cleanupPrev, 260);
+        next.addEventListener("transitionend", cleanupPrev, { once: true });
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            next.classList.remove("opacity-0");
+            next.classList.add("opacity-100");
+          });
+        });
+      } else {
+        next.className = "block size-full";
+        host.replaceChildren(next);
+      }
       observer.observe(next);
     };
     const startCanvas = (): BackdropPlayer => {
@@ -634,13 +706,15 @@ export const AuroraWaveBackdrop: React.FC<{ paused?: boolean }> = memo(({ paused
     const isVisible = () => useAppStore.getState().activeMainView === "chat" && !document.hidden && !forcedColors.matches;
     const pixelRatio = () => Math.min(window.devicePixelRatio || 1, 1.5);
     const sync = () => {
-      if (!isVisible() || inputTimer || resizeTimer) {
+      if (!isVisible() || inputTimer) {
         if (player && state.running) {
           state = { ...state, running: false };
           player.update(state);
         }
         return;
       }
+      // 同 DPR 缩放期间保留旧位图并保持动画时钟运转，仅延后重分配位图尺寸。
+      if (resizeTimer) return;
       const rect = (canvas ?? host).getBoundingClientRect();
       state = {
         width: Math.max(1, Math.round(rect.width)),

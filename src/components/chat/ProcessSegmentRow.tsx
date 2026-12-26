@@ -111,13 +111,9 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = React.memo(({
     durationMs?: number;
   } | null>(null);
 
-  const soloSupersededByTool = !liveThinkingActive && segment.refs.some(
-    (r) => r.entryId === LIVE_PROCESS_ENTRY_ID && r.part.type === "toolCall"
-  );
-
   if (liveThinkingActive && !open && !showLiveSolo) {
     setShowLiveSolo(true);
-  } else if ((open || soloSupersededByTool) && showLiveSolo) {
+  } else if (open && showLiveSolo) {
     setShowLiveSolo(false);
     if (closingLiveItem) {
       setClosingLiveItem(null);
@@ -375,7 +371,7 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = React.memo(({
       {showLiveSolo && soloLiveItem && !open && (
         <Collapse
           open={liveThinkingActive}
-          durationMs={soloSupersededByTool || open ? 0 : 160}
+          durationMs={open ? 0 : 140}
           onExited={() => {
             setShowLiveSolo(false);
             setClosingLiveItem(null);

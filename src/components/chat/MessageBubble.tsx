@@ -241,7 +241,7 @@ const FoldableUserBubble: React.FC<{
           ref={bubbleRef}
           data-user-bubble
           className={`${isImageOnly ? "w-fit " : ""}max-w-[85%] rounded-[var(--ui-radius-user-bubble)] bg-user-bubble text-[length:var(--dsw-font-size-base)] leading-[calc(var(--dsw-font-size-base)+8px)] text-tx-primary ${
-            folded ? "dsh-message-fold-collapsed" : preFoldClamp ? "max-h-[360px] overflow-hidden" : ""
+            folded ? "dsh-message-fold-collapsed" : preFoldClamp ? "max-h-[320px] overflow-hidden" : ""
           }`}
         >
           <div ref={contentRef} className={`flex flex-col ${isImageOnly ? "p-2 gap-2" : "px-3.5 py-2.5 gap-2.5"}`}>
@@ -256,7 +256,7 @@ const FoldableUserBubble: React.FC<{
           className="mt-1 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] font-medium text-tx-tertiary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
         >
           <span>{expanded ? t("chat.messageCollapse") : t("chat.messageExpand")}</span>
-          {expanded ? <ChevronDown className="w-3 h-3 rotate-180" /> : <ChevronDown className="w-3 h-3" />}
+          <ChevronDown className={`w-3 h-3 transition-transform duration-[var(--ui-dur-snap)] ease-[var(--ui-ease-out)] ${expanded ? "rotate-180" : ""}`} />
         </button>
       )}
     </div>

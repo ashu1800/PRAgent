@@ -4,6 +4,7 @@ export type Rgb = readonly [number, number, number];
 
 // 首帧、WebGL2 和回退画布使用相同的色带与粒子种子。
 const palettes = {
+  harness: { dark: [[122, 170, 255], [173, 178, 184]], light: [[65, 118, 230], [151, 157, 166]] },
   aurora: {
     dark: [[34, 211, 238], [59, 130, 246], [139, 92, 246], [232, 121, 185], [251, 146, 60]],
     light: [[14, 165, 233], [79, 114, 246], [139, 92, 246], [217, 70, 166], [245, 130, 56]],
@@ -45,6 +46,7 @@ const steps = (spacing: number, min: number, max: number) => (width: number) =>
   Math.max(min, Math.min(max, Math.round(width / spacing)));
 
 export const geometry = {
+  harness: { steps: () => 0, rows: 0, particles: 0, stride: 0 },
   aurora: { steps: steps(9.2, 76, 148), rows: 24, particles: 0, stride: 0 },
   claude: { steps: steps(14, 48, 84), rows: 11, particles: 26, stride: 3 },
   deepseek: { steps: steps(9, 72, 128), rows: 3, particles: 84, stride: 4 },

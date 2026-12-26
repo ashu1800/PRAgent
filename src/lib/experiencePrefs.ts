@@ -5,7 +5,7 @@
  * existing Tauri UiPreferences serialization.
  */
 
-export const PALETTE_PRESETS = ["aurora", "claude", "deepseek", "forest", "dusk", "rose"] as const;
+export const PALETTE_PRESETS = ["harness", "aurora", "claude", "deepseek", "forest", "dusk", "rose"] as const;
 export type PalettePreset = typeof PALETTE_PRESETS[number];
 export type HomeLayoutMode = "classic" | "studio";
 export type ProcessLayoutMode = "column" | "flat";
@@ -48,7 +48,7 @@ export interface ExperiencePrefs {
 }
 
 export const DEFAULT_EXPERIENCE_PREFS: ExperiencePrefs = {
-  palettePreset: "aurora",
+  palettePreset: "harness",
   homeLayout: "classic",
   homeRipple: true,
   processLayout: "column",

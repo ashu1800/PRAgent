@@ -115,6 +115,7 @@ export const ChatStatusBanners: React.FC = memo(() => {
       )}
       {(failed || recovery) && (
         <div
+          key={`${lastRunId ?? ""}:${recovery?.reason ?? ""}:${errorKind ?? ""}`}
           tabIndex={-1}
           data-task-reminder={failed && lastRunId ? taskReminderKey({ kind: "failure", id: lastRunId }) : undefined}
           data-recovery={recovery?.reason}

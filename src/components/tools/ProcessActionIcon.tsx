@@ -106,7 +106,7 @@ export const ProcessActionIcon: React.FC<ProcessActionIconProps> = memo(
         data-process-icon={kind}
         data-process-icon-active={active ? "true" : undefined}
         aria-hidden="true"
-        className={`relative inline-flex h-4 w-4 shrink-0 items-center justify-center ${iconColorClass(kind, active)} transition-colors duration-150 ${className}`}
+        className={`relative inline-flex h-4 w-4 shrink-0 items-center justify-center ${iconColorClass(kind, active)} transition-colors duration-[var(--ui-dur-snap)] ease-[var(--ui-ease-out)] ${className}`}
       >
         {OldIcon && (
           <span

@@ -1,8 +1,8 @@
 import { useEffect } from "react";
 import { durations } from "./motionTokens";
 
-const STEP_COUNT = 8;
-const REVEAL_DURATION_MS = durations.fast;
+const STEP_COUNT = 12;
+const REVEAL_DURATION_MS = durations.standard;
 const STREAMING = '[data-streaming="true"]';
 
 /**
@@ -32,11 +32,13 @@ export function useChatReveal(
 
     type Segment = { node: Text; start: number; end: number; bornAt: number };
     const activeSegments: Segment[] = [];
+    const lastBucketState = new Array<string>(STEP_COUNT).fill("");
     let rafId = 0;
 
     const cleanupHighlights = () => {
       for (let i = 0; i < STEP_COUNT; i++) {
         CSS.highlights.delete(`dsh-reveal-${i}`);
+        lastBucketState[i] = "";
       }
     };
 
@@ -58,6 +60,7 @@ export function useChatReveal(
     const frame = (now: number) => {
       rafId = 0;
       const buckets: StaticRange[][] = Array.from({ length: STEP_COUNT }, () => []);
+      const bucketKeys: string[] = Array.from({ length: STEP_COUNT }, () => "");
       for (let i = activeSegments.length - 1; i >= 0; i--) {
         const seg = activeSegments[i];
         if (!seg.node.isConnected || now - seg.bornAt >= REVEAL_DURATION_MS) {
@@ -83,6 +86,7 @@ export function useChatReveal(
               endOffset: end,
             })
           );
+          bucketKeys[bucketIdx] += `${i}:${start}:${end};`;
         } catch {
           activeSegments.splice(i, 1);
         }
@@ -90,6 +94,8 @@ export function useChatReveal(
 
       for (let i = 0; i < STEP_COUNT; i++) {
         const name = `dsh-reveal-${i}`;
+        if (bucketKeys[i] === lastBucketState[i]) continue;
+        lastBucketState[i] = bucketKeys[i];
         if (buckets[i].length > 0) {
           CSS.highlights.set(name, new Highlight(...buckets[i]));
         } else {

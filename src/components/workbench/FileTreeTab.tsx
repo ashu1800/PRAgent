@@ -1,12 +1,10 @@
 import React, { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  ChevronDown,
   ChevronRight,
   Folder,
   FolderOpen,
   FolderTree,
   RefreshCw,
-  Copy,
   Eye,
   Code2,
   Waypoints,
@@ -19,12 +17,13 @@ import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useAppStore } from "@/stores/useAppStore";
 import { useI18n } from "@/lib/i18n";
 import { highlightCodeHtml, inferLangFromPath, peekHighlightedHtml } from "@/lib/shiki";
-import { copyWithFeedback } from "@/lib/actionFeedback";
+import { useCopiedState, CopyCheckIcon } from "@/components/ui/CopyFeedback";
 import { appToast } from "@/lib/toast";
 import { appendComposerReference } from "@/lib/composerDraft";
 import type { FileLineRange } from "@/lib/filePresentation";
 import { MarkdownRenderer } from "@/components/chat/MarkdownRenderer";
 import { FileTypeIcon } from "@/components/ui/FileTypeIcon";
+import { Collapse } from "@/components/ui/Collapse";
 import { Tooltip } from "@/components/ui/Tooltip";
 import type { FilePreviewPayload, FileTreeNode } from "@/types/ipc";
 import { SourceNavigation, supportsNavigationPath } from "./SourceNavigation";
@@ -83,6 +82,7 @@ export const FileTreeTab: React.FC<{ visible: boolean }> = ({ visible }) => {
   const loadingTree = useWorkspaceStore((s) => s.loadingTree);
   const loadingPreview = useWorkspaceStore((s) => s.loadingPreview);
   const refreshTree = useWorkspaceStore((s) => s.refreshTree);
+  const refreshSelectedFile = useWorkspaceStore((s) => s.refreshSelectedFile);
   const openFilePreview = useWorkspaceStore((s) => s.openFilePreview);
   const resolvedTheme = useAppStore((s) => s.resolvedTheme);
   const palettePreset = useAppStore((s) => s.experience.palettePreset);
@@ -90,6 +90,7 @@ export const FileTreeTab: React.FC<{ visible: boolean }> = ({ visible }) => {
 
   const [highlightState, setHighlightState] = useState<{ key: string; content: string; html: string } | null>(null);
   const [renderMarkdown, setRenderMarkdown] = useState(true);
+  const copiedPath = useCopiedState();
   const [navigationKey, setNavigationKey] = useState<string>();
   const [directoryOpen, setDirectoryOpen] = useState(false);
   const [focusPreview, setFocusPreview] = useState(false);
@@ -136,6 +137,21 @@ export const FileTreeTab: React.FC<{ visible: boolean }> = ({ visible }) => {
   const pendingChangeCount = gitDiff?.files.length ?? 0;
 
   const showReadingProgress = Boolean(selectedFile && !loadingPreview && !navigationOpen && isMarkdown && renderMarkdown && !range);
+
+  useEffect(() => {
+    if (!visible || !cwd) return;
+    const syncWorkspace = () => {
+      void refreshTree();
+      void refreshSelectedFile();
+    };
+    syncWorkspace();
+    const timer = window.setInterval(syncWorkspace, 3_000);
+    window.addEventListener("focus", syncWorkspace);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", syncWorkspace);
+    };
+  }, [visible, cwd, refreshTree, refreshSelectedFile]);
 
   useEffect(() => {
     if (readingBarRef.current) {
@@ -338,9 +354,11 @@ export const FileTreeTab: React.FC<{ visible: boolean }> = ({ visible }) => {
           <Tooltip content={t("files.refresh")}>
             <button
               type="button"
+              disabled={loadingTree}
               onClick={refreshTree}
-              className="pragent-wb-icon"
+              className="pragent-wb-icon disabled:opacity-50"
               aria-label={t("files.refresh")}
+              aria-busy={loadingTree}
             >
               <RefreshCw className={`size-[15px] ${loadingTree ? "animate-spin" : ""}`} />
             </button>
@@ -478,12 +496,15 @@ export const FileTreeTab: React.FC<{ visible: boolean }> = ({ visible }) => {
                 <button
                   type="button"
                   onClick={() => {
-                    void copyWithFeedback(selectedFile.relPath, "fileLink.copiedFilePath");
+                    void navigator.clipboard?.writeText(selectedFile.relPath).then(
+                      () => copiedPath.markCopied(),
+                      () => {},
+                    );
                   }}
                   className="pragent-wb-icon"
                   aria-label={t("files.copyPath")}
                 >
-                  <Copy className="w-3 h-3" />
+                  <CopyCheckIcon copied={copiedPath.copied} size={12} />
                 </button>
               </Tooltip>
             </div>
@@ -543,8 +564,9 @@ export const FileTreeTab: React.FC<{ visible: boolean }> = ({ visible }) => {
               <MarkdownRenderer content={content} />
             ) : highlightHtml ? (
               <div
+                key="shiki"
                 data-line-numbers="true"
-                className="pragent-code-lines"
+                className="pragent-code-lines pragent-code-fade-in"
                 dangerouslySetInnerHTML={{ __html: highlightHtml }}
               />
             ) : (
@@ -780,11 +802,12 @@ const TreeNodeRow: React.FC<{
           {node.isDir ? (
             <>
               {loading ? (
-                <RefreshCw aria-hidden="true" className="size-[12px] shrink-0 animate-spin text-accent-ink" />
-              ) : open ? (
-                <ChevronDown className="size-[12px] shrink-0 text-tx-secondary" />
+                <RefreshCw aria-hidden="true" className="size-[12px] shrink-0 motion-safe:animate-spin text-accent-ink" />
               ) : (
-                <ChevronRight className="size-[12px] shrink-0 text-tx-secondary" />
+                <ChevronRight
+                  aria-hidden="true"
+                  className={`size-[12px] shrink-0 text-tx-secondary transition-transform duration-[var(--ui-dur-snap)] ease-[var(--ui-ease-out)] ${open ? "rotate-90" : ""}`}
+                />
               )}
               {open ? (
                 <FolderOpen className="size-[16px] shrink-0 text-accent-ink" />
@@ -816,19 +839,21 @@ const TreeNodeRow: React.FC<{
           </Tooltip>
         )}
       </div>
-      {node.isDir && open && children && (
-        <div className="pragent-file-children" style={{ "--tree-rail": `${indent + 6}px` } as React.CSSProperties}>
-          {children.map((child) => (
-            <TreeNodeRow
-              key={child.relPath}
-              node={child}
-              depth={depth + 1}
-              forceExpanded={forceExpanded}
-              onSelectFile={onSelectFile}
-              onQuoteFile={onQuoteFile}
-            />
-          ))}
-        </div>
+      {node.isDir && (
+        <Collapse open={open && Boolean(children)}>
+          <div className="pragent-file-children" style={{ "--tree-rail": `${indent + 6}px` } as React.CSSProperties}>
+            {(children ?? []).map((child) => (
+              <TreeNodeRow
+                key={child.relPath}
+                node={child}
+                depth={depth + 1}
+                forceExpanded={forceExpanded}
+                onSelectFile={onSelectFile}
+                onQuoteFile={onQuoteFile}
+              />
+            ))}
+          </div>
+        </Collapse>
       )}
     </div>
   );

@@ -539,8 +539,8 @@ html[data-window="computer-use-status"] #root {
   white-space: nowrap;
 }
 
-.pragent-table-shell[data-scroll-left="true"]::before,
-.pragent-table-shell[data-scroll-right="true"]::after {
+.pragent-table-shell::before,
+.pragent-table-shell::after {
   content: "";
   position: absolute;
   top: 0;
@@ -548,16 +548,20 @@ html[data-window="computer-use-status"] #root {
   width: 14px;
   pointer-events: none;
   z-index: 2;
+  opacity: 0;
+  transition: opacity var(--ui-dur-snap) var(--ui-ease-out);
 }
-
-.pragent-table-shell[data-scroll-left="true"]::before {
+.pragent-table-shell::before {
   left: 0;
-  background: linear-gradient(90deg, var(--ui-bg-canvas) 0%, transparent 100%);
+  background: linear-gradient(90deg, var(--ui-bg-surface) 0%, transparent 100%);
 }
-
-.pragent-table-shell[data-scroll-right="true"]::after {
+.pragent-table-shell::after {
   right: 0;
-  background: linear-gradient(270deg, var(--ui-bg-canvas) 0%, transparent 100%);
+  background: linear-gradient(270deg, var(--ui-bg-surface) 0%, transparent 100%);
+}
+.pragent-table-shell[data-scroll-left="true"]::before,
+.pragent-table-shell[data-scroll-right="true"]::after {
+  opacity: 1;
 }
 
 .pragent-md-table {
@@ -782,7 +786,7 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
   border: 1px solid transparent;
   border-radius: 9999px;
   color: var(--ui-text-secondary);
-  transition: background-color var(--ui-dur-snap), color var(--ui-dur-snap);
+  transition: background-color var(--ui-dur-snap), border-color var(--ui-dur-snap), color var(--ui-dur-snap);
 }
 .pragent-main-tab:not([data-active]):hover {
   background-color: color-mix(in srgb, var(--ui-accent) 5%, var(--ui-bg-hover));
@@ -795,28 +799,28 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
   border-color: var(--ui-border-strong);
   background: var(--ui-bg-surface);
   color: var(--ui-text-primary);
-  transition: none;
+  transition: background-color var(--ui-dur-snap) var(--ui-ease-out), border-color var(--ui-dur-snap) var(--ui-ease-out), color var(--ui-dur-snap) var(--ui-ease-out);
 }
 
-/* 正文激活标签标题的克制文字扫光：慢速扫过后静置，浅/深色与 6 套主题均保持清晰可读 */
+/* 正文激活标签标题的克制文字扫光：仅生成中或悬停时轻柔扫过，浅/深色峰值均保持柔和可读 */
 @keyframes pragent-tab-title-shimmer {
   0% {
     background-position: 135% 0;
   }
-  48%,
+  52%,
   100% {
     background-position: -35% 0;
   }
 }
 
-.pragent-main-tab[data-active] .pragent-chat-tab-label {
+.pragent-main-tab[data-active]:is(:hover, [data-running="true"]) .pragent-chat-tab-label {
   background-image: linear-gradient(
     110deg,
     var(--ui-text-primary) 0%,
     var(--ui-text-primary) 38%,
-    color-mix(in srgb, var(--ui-accent-ink) 26%, var(--ui-text-primary)) 46%,
-    color-mix(in srgb, var(--ui-text-primary) 50%, #ffffff) 50%,
-    color-mix(in srgb, var(--ui-accent-ink) 22%, var(--ui-text-primary)) 54%,
+    color-mix(in srgb, var(--ui-accent-ink) 22%, var(--ui-text-primary)) 46%,
+    color-mix(in srgb, var(--ui-text-primary) 64%, #ffffff) 50%,
+    color-mix(in srgb, var(--ui-accent-ink) 18%, var(--ui-text-primary)) 54%,
     var(--ui-text-primary) 62%,
     var(--ui-text-primary) 100%
   );
@@ -825,22 +829,29 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
   -webkit-background-clip: text;
   background-clip: text;
   -webkit-text-fill-color: transparent;
-  animation: pragent-tab-title-shimmer 7.6s linear infinite;
+  animation: pragent-tab-title-shimmer 6.8s cubic-bezier(0.45, 0, 0.55, 1) infinite;
 }
 
-[data-theme="dark"] .pragent-main-tab[data-active] .pragent-chat-tab-label {
-  /* 深色主题文字本身接近纯白，基底略收一档亮度让扫光峰谷柔和可辨 */
-  --_tab-shimmer-base: color-mix(in srgb, var(--ui-text-primary) 86%, var(--ui-bg-surface));
+[data-theme="dark"] .pragent-main-tab[data-active]:is(:hover, [data-running="true"]) .pragent-chat-tab-label {
+  /* 深色主题收低峰值亮度，避免纯白眩光刺眼 */
+  --_tab-shimmer-base: color-mix(in srgb, var(--ui-text-primary) 88%, var(--ui-bg-surface));
   background-image: linear-gradient(
     110deg,
     var(--_tab-shimmer-base) 0%,
     var(--_tab-shimmer-base) 38%,
-    color-mix(in srgb, var(--ui-accent-ink) 32%, var(--_tab-shimmer-base)) 46%,
-    #ffffff 50%,
-    color-mix(in srgb, var(--ui-accent-ink) 28%, var(--_tab-shimmer-base)) 54%,
+    color-mix(in srgb, var(--ui-accent-ink) 28%, var(--_tab-shimmer-base)) 46%,
+    color-mix(in srgb, var(--ui-text-primary) 80%, #ffffff) 50%,
+    color-mix(in srgb, var(--ui-accent-ink) 24%, var(--_tab-shimmer-base)) 54%,
     var(--_tab-shimmer-base) 62%,
     var(--_tab-shimmer-base) 100%
   );
+}
+
+[data-window-blur="true"] .pragent-main-tab[data-active] .pragent-chat-tab-label {
+  background: none;
+  -webkit-text-fill-color: var(--ui-text-primary);
+  color: var(--ui-text-primary);
+  animation: none;
 }
 
 .pragent-main-tab[data-active] .pragent-chat-tab-label .pragent-file-chip {
@@ -855,7 +866,7 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .pragent-main-tab[data-active] .pragent-chat-tab-label {
+  :root:not([data-motion="full"]) .pragent-main-tab[data-active] .pragent-chat-tab-label {
     background: none;
     -webkit-text-fill-color: var(--ui-text-primary);
     color: var(--ui-text-primary);
@@ -1109,6 +1120,7 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
 [data-motion="full"] .pragent-tray-menu {
   & button { transition: background-color var(--ui-dur-fast), color var(--ui-dur-fast); }
   & button > svg { transition: color var(--ui-dur-fast); }
+  & .pragent-tray-mode { transition: background-color var(--ui-dur-base) var(--ui-ease-snap); }
   & .pragent-tray-mode > span { transition: transform var(--ui-dur-base) var(--ui-ease-snap); }
 }
 @media (max-width: 211px) {
@@ -1208,10 +1220,12 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
   }
 }
 
-/* 标题栏失焦时仍保持展开的浮层不透明。 */
+/* 标题栏失焦时仍保持展开的浮层不透明；过渡挂在基准规则上确保重新聚焦也平滑恢复。 */
+[data-titlebar-chrome="true"] {
+  transition: opacity var(--ui-dur-base) var(--ui-ease-out);
+}
 [data-window-blur="true"] [data-titlebar-chrome="true"]:not(:has([role="menu"], [role="dialog"], [role="listbox"])) {
   opacity: 0.74;
-  transition: opacity 180ms var(--ui-ease-out);
 }
 
 [data-chat-flow] code:not(pre code)::selection {
@@ -1299,6 +1313,30 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
   transition: opacity var(--ui-dur-base) var(--ui-ease-out);
 }
 
+/* 仅用 opacity 交叉过渡，避免 hover 移出时在 radial-gradient 与 linear-gradient 间硬切。 */
+.pragent-composer-shell[data-composer-glow="true"]::before {
+  position: absolute;
+  z-index: 2;
+  inset: -1px;
+  padding: 1.5px;
+  border-radius: inherit;
+  pointer-events: none;
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  background: linear-gradient(
+    180deg,
+    var(--composer-blade-core) 0%,
+    color-mix(in srgb, var(--composer-glow-secondary) 38%, transparent) 44%,
+    transparent 95%
+  );
+  content: "";
+  opacity: 0;
+  transition: opacity var(--ui-dur-base) var(--ui-ease-out);
+}
+
+.pragent-composer-shell[data-composer-glow="true"][data-has-tray="true"]::before,
 .pragent-composer-shell[data-composer-glow="true"][data-has-tray="true"]::after,
 .pragent-composer-shell[data-has-tray="true"] > .pragent-composer-beam {
   padding-bottom: 0;
@@ -1308,24 +1346,20 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
   opacity: 1;
 }
 
-.pragent-composer-shell[data-composer-glow="true"]:focus-within:not([data-glow-active="true"]):not([data-running="true"])::after {
+.pragent-composer-shell[data-composer-glow="true"]:focus-within:not([data-glow-active="true"]):not([data-running="true"])::before {
   opacity: 0.78;
-  background: linear-gradient(
-    180deg,
-    var(--composer-blade-core) 0%,
-    color-mix(in srgb, var(--composer-glow-secondary) 38%, transparent) 44%,
-    transparent 95%
-  );
 }
 
-/* 圆角遮罩保持静止，只旋转覆盖对角线的渐变，不逐帧重绘渐变色标。 */
+/* 圆角遮罩保持静止，只旋转覆盖对角线的渐变；悬停改用 opacity 淡出以保留旋转相位。 */
 .pragent-composer-beam {
   overflow: hidden;
   container-type: size;
+  opacity: 1;
+  transition: opacity var(--ui-dur-base) var(--ui-ease-out);
 }
 
 .pragent-composer-shell[data-glow-active="true"] > .pragent-composer-beam {
-  display: none;
+  opacity: 0;
 }
 
 .pragent-composer-beam::after {
@@ -1335,6 +1369,7 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
   left: 50%;
   width: calc(hypot(100cqw, 100cqh) + 6px);
   aspect-ratio: 1;
+  will-change: transform;
   background: conic-gradient(
     transparent 0deg,
     transparent 275deg,
@@ -1422,14 +1457,17 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
   );
 }
 
+.pragent-composer-shell {
+  --composer-backdrop-filter: blur(18px) saturate(140%);
+}
 /* 浅色输入框的上缘接近白色，下缘映入本主题的表面色。
    停靠时保留不透明底色，滚动的文字不会透进输入框。 */
 [data-theme="light"] .pragent-composer-shell {
   background:
     radial-gradient(ellipse 52% 140% at 95% 0%, color-mix(in srgb, var(--pragent-prism-3) 5%, transparent), transparent 82%),
     linear-gradient(178deg, rgb(255 255 255 / 98%) 12%, color-mix(in srgb, var(--ui-bg-surface) 88%, transparent));
-  backdrop-filter: blur(16px) saturate(130%);
-  -webkit-backdrop-filter: blur(16px) saturate(130%);
+  backdrop-filter: var(--composer-backdrop-filter);
+  -webkit-backdrop-filter: var(--composer-backdrop-filter);
   border-color: rgb(var(--ui-shade-rgb) / 22%);
   box-shadow: inset 0 1px 0 #fff, var(--ui-shadow-composer);
 }
@@ -1449,8 +1487,8 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
     rgba(24, 26, 33, 0.78) 0%,
     rgba(15, 16, 21, 0.84) 100%
   );
-  backdrop-filter: blur(20px) saturate(150%);
-  -webkit-backdrop-filter: blur(20px) saturate(150%);
+  backdrop-filter: var(--composer-backdrop-filter);
+  -webkit-backdrop-filter: var(--composer-backdrop-filter);
   border-color: rgba(255, 255, 255, 0.10);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.08),
@@ -1531,8 +1569,8 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
 }
 [data-theme="dark"][data-palette="claude"] .pragent-composer-shell {
   background: linear-gradient(180deg, rgba(36, 33, 30, 0.86) 0%, rgba(24, 22, 20, 0.92) 100%);
-  backdrop-filter: blur(18px) saturate(135%);
-  -webkit-backdrop-filter: blur(18px) saturate(135%);
+  backdrop-filter: var(--composer-backdrop-filter);
+  -webkit-backdrop-filter: var(--composer-backdrop-filter);
   border-color: rgba(255, 240, 225, 0.11);
   box-shadow: inset 0 1px 0 var(--ui-bevel-top), 0 10px 30px rgba(0, 0, 0, 0.44), 0 2px 6px rgba(0, 0, 0, 0.24);
 }
@@ -1553,8 +1591,8 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
 }
 [data-theme="dark"][data-palette="deepseek"] .pragent-composer-shell {
   background: linear-gradient(180deg, rgba(22, 27, 38, 0.86) 0%, rgba(14, 18, 26, 0.92) 100%);
-  backdrop-filter: blur(18px) saturate(140%);
-  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  backdrop-filter: var(--composer-backdrop-filter);
+  -webkit-backdrop-filter: var(--composer-backdrop-filter);
   border-color: var(--ui-border-strong);
   box-shadow: inset 0 1px 0 var(--ui-bevel-top), 0 10px 30px rgba(0, 0, 0, 0.46), 0 2px 6px rgba(0, 0, 0, 0.26);
 }
@@ -1575,8 +1613,8 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
 }
 [data-theme="dark"][data-palette="forest"] .pragent-composer-shell {
   background: linear-gradient(180deg, rgba(25, 34, 29, 0.86) 0%, rgba(16, 22, 19, 0.92) 100%);
-  backdrop-filter: blur(18px) saturate(135%);
-  -webkit-backdrop-filter: blur(18px) saturate(135%);
+  backdrop-filter: var(--composer-backdrop-filter);
+  -webkit-backdrop-filter: var(--composer-backdrop-filter);
   border-color: var(--ui-border-strong);
   box-shadow: inset 0 1px 0 var(--ui-bevel-top), 0 10px 30px rgba(0, 0, 0, 0.44), 0 2px 6px rgba(0, 0, 0, 0.24);
 }
@@ -1597,8 +1635,8 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
 }
 [data-theme="dark"][data-palette="dusk"] .pragent-composer-shell {
   background: linear-gradient(180deg, rgba(31, 28, 43, 0.86) 0%, rgba(20, 18, 29, 0.92) 100%);
-  backdrop-filter: blur(18px) saturate(140%);
-  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  backdrop-filter: var(--composer-backdrop-filter);
+  -webkit-backdrop-filter: var(--composer-backdrop-filter);
   border-color: var(--ui-border-strong);
   box-shadow: inset 0 1px 0 var(--ui-bevel-top), 0 10px 30px rgba(8, 6, 18, 0.48), 0 2px 6px rgba(0, 0, 0, 0.28);
 }
@@ -1619,8 +1657,8 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
 }
 [data-theme="dark"][data-palette="rose"] .pragent-composer-shell {
   background: linear-gradient(180deg, rgba(38, 30, 34, 0.86) 0%, rgba(24, 19, 22, 0.92) 100%);
-  backdrop-filter: blur(18px) saturate(135%);
-  -webkit-backdrop-filter: blur(18px) saturate(135%);
+  backdrop-filter: var(--composer-backdrop-filter);
+  -webkit-backdrop-filter: var(--composer-backdrop-filter);
   border-color: var(--ui-border-strong);
   box-shadow: inset 0 1px 0 var(--ui-bevel-top), 0 10px 30px rgba(0, 0, 0, 0.44), 0 2px 6px rgba(0, 0, 0, 0.24);
 }
@@ -1740,37 +1778,41 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
 .dsh-collapse {
   display: grid;
   grid-template-rows: 1fr;
-  transition: grid-template-rows var(--dsh-collapse-ms, 160ms) var(--ui-ease-snap);
+  transition: grid-template-rows var(--dsh-collapse-ms, var(--ui-dur-base)) var(--ui-ease-snap);
 }
 .dsh-collapse[data-open="false"] {
   grid-template-rows: 0fr;
+  visibility: hidden;
+  transition: grid-template-rows var(--dsh-collapse-ms, var(--ui-dur-base)) var(--ui-ease-snap), visibility 0s linear var(--dsh-collapse-ms, var(--ui-dur-base));
 }
 .dsh-collapse > .dsh-collapse-inner {
   min-height: 0;
   overflow: hidden;
-  transition: opacity var(--dsh-collapse-ms, 160ms) var(--ui-ease-out);
+  transition: opacity var(--dsh-collapse-ms, var(--ui-dur-base)) var(--ui-ease-snap);
 }
 .dsh-collapse[data-open="false"] > .dsh-collapse-inner {
   opacity: 0;
+  transition-timing-function: var(--ui-ease-exit);
 }
 
 .pragent-sidebar-collapse {
   display: grid;
   grid-template-rows: 1fr;
-  transition: grid-template-rows 130ms var(--ui-ease-snap);
+  transition: grid-template-rows var(--ui-dur-base) var(--ui-ease-snap);
 }
 .pragent-sidebar-collapse[data-open="false"] {
   grid-template-rows: 0fr;
   visibility: hidden;
-  transition: grid-template-rows 130ms var(--ui-ease-snap), visibility 0s linear 130ms;
+  transition: grid-template-rows var(--ui-dur-base) var(--ui-ease-snap), visibility 0s linear var(--ui-dur-base);
 }
 .pragent-sidebar-collapse > .pragent-sidebar-collapse-inner {
   min-height: 0;
   overflow: hidden;
-  transition: opacity 130ms var(--ui-ease-out);
+  transition: opacity var(--ui-dur-base) var(--ui-ease-snap);
 }
 .pragent-sidebar-collapse[data-open="false"] > .pragent-sidebar-collapse-inner {
   opacity: 0;
+  transition-timing-function: var(--ui-ease-exit);
 }
 
 .ui-hero-grid {
@@ -2520,20 +2562,24 @@ button.pragent-hero-card:focus-visible {
 
 /* Scrollbar styling matching dsh-claude-style (slim 6px quiet rail) */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 8px;
+  height: 8px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  border: 1.5px solid transparent;
+  border: 2px solid transparent;
   background-clip: padding-box;
   background-color: color-mix(in srgb, var(--ui-scrollbar) 72%, transparent);
   border-radius: 9999px;
+  transition: background-color var(--ui-dur-fast) var(--ui-ease-out);
 }
 ::-webkit-scrollbar-thumb:hover {
   background-color: var(--ui-scrollbar-hover);
+}
+* {
+  scrollbar-color: color-mix(in srgb, var(--ui-scrollbar) 72%, transparent) transparent;
 }
 
 /* 面板截住越界滚动；导入清单和输出到达边缘后仍能滚动外层正文。 */
@@ -2609,7 +2655,7 @@ button.pragent-hero-card:focus-visible {
   height: 14px;
   flex: none;
   color: var(--ui-text-tertiary);
-  transition: transform var(--ui-dur-snap) ease, color var(--ui-dur-snap) ease;
+  transition: transform var(--ui-dur-snap) var(--ui-ease-out), color var(--ui-dur-snap) var(--ui-ease-out);
 }
 
 [aria-expanded="true"] > .pragent-process-chevron,
@@ -2852,10 +2898,10 @@ pre.pragent-tool-stream { max-height: 12lh; }
 }
 
 .dsh-roll-digit-exit {
-  animation: dsh-claude-summary-roll-out var(--dsh-claude-duration-roll) var(--dsh-claude-ease-roll) forwards;
+  animation: dsh-claude-summary-roll-out var(--dsh-claude-duration-roll) var(--ui-ease-exit) forwards;
 }
 .dsh-roll-digit-enter {
-  animation: dsh-claude-summary-roll-in var(--dsh-claude-duration-roll) var(--dsh-claude-ease-roll) forwards;
+  animation: dsh-claude-summary-roll-in var(--dsh-claude-duration-roll) var(--ui-ease-out) forwards;
 }
 
 /* File diff 3D flip digits (features/chat-files/chat-files.css) */
@@ -2871,7 +2917,7 @@ pre.pragent-tool-stream { max-height: 12lh; }
 .dsh-file-roll-digit {
   position: relative;
   display: inline-block;
-  clip-path: inset(0);
+  clip-path: inset(-0.15em -0.1em);
   height: 1em;
   line-height: 1em;
   vertical-align: baseline;
@@ -2883,11 +2929,11 @@ pre.pragent-tool-stream { max-height: 12lh; }
   display: flex;
   align-items: center;
   justify-content: center;
-  animation: dsh-claude-file-roll-out var(--dsh-claude-duration-roll) var(--dsh-claude-ease-roll) forwards;
+  animation: dsh-claude-file-roll-out var(--dsh-claude-duration-roll) var(--ui-ease-exit) forwards;
 }
 .dsh-file-roll-in {
   display: inline-block;
-  animation: dsh-claude-file-roll-in var(--dsh-claude-duration-roll) var(--dsh-claude-ease-roll);
+  animation: dsh-claude-file-roll-in var(--dsh-claude-duration-roll) var(--ui-ease-out);
 }
 
 /* Text states swap (transitions.dev MIT, shared/motion.css) */
@@ -2901,10 +2947,10 @@ pre.pragent-tool-stream { max-height: 12lh; }
 }
 
 .dsh-swap-out {
-  animation: dsh-claude-swap-out var(--dsh-claude-duration-swap) var(--dsh-claude-ease-in-out) forwards;
+  animation: dsh-claude-swap-out var(--dsh-claude-duration-swap) var(--ui-ease-exit) forwards;
 }
 .dsh-swap-in {
-  animation: dsh-claude-swap-in var(--dsh-claude-duration-swap) var(--dsh-claude-ease-in-out);
+  animation: dsh-claude-swap-in var(--dsh-claude-duration-swap) var(--ui-ease-out);
 }
 
 /* Text shimmer sweep band */
@@ -2940,14 +2986,27 @@ pre.pragent-tool-stream { max-height: 12lh; }
 }
 
 /* Reasoning stepped stream window mask */
+@property --reason-top {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --reason-bottom {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 12px;
+}
 .dsh-reasoning-window {
+  --reason-top: 0px;
+  --reason-bottom: 12px;
   overflow: hidden;
-  -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 12px), transparent 100%);
-  mask-image: linear-gradient(to bottom, black calc(100% - 12px), transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, black var(--reason-top), black calc(100% - var(--reason-bottom)), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, black var(--reason-top), black calc(100% - var(--reason-bottom)), transparent 100%);
+  transition: --reason-top var(--ui-dur-snap) var(--ui-ease-out), --reason-bottom var(--ui-dur-snap) var(--ui-ease-out);
 }
 .dsh-reasoning-window[data-capped="true"] {
-  -webkit-mask-image: linear-gradient(transparent 0, black 28px, black calc(100% - 28px), transparent 100%);
-  mask-image: linear-gradient(transparent 0, black 28px, black calc(100% - 28px), transparent 100%);
+  --reason-top: 28px;
+  --reason-bottom: 28px;
 }
 
 /* User message fold mask */
@@ -2961,12 +3020,12 @@ pre.pragent-tool-stream { max-height: 12lh; }
 
 /* Sent bubble entrance overshoot */
 @keyframes dsh-claude-enter-grow {
-  from { transform: scale(0.92); opacity: 0.7; }
+  from { transform: scale(0.96); opacity: 0.85; }
   to { transform: scale(1); opacity: 1; }
 }
 .dsh-bubble-enter-grow {
   transform-origin: bottom right;
-  animation: dsh-claude-enter-grow var(--dsh-claude-duration-enter) var(--dsh-claude-ease-enter);
+  animation: dsh-claude-enter-grow var(--ui-dur-layout) var(--ui-ease-out);
 }
 
 /* 搜索与轮次跳转共用页边书签，不改变正文或代码的排版。 */
@@ -2986,12 +3045,12 @@ pre.pragent-tool-stream { max-height: 12lh; }
 }
 [data-turn-text-match]::after { content: none; }
 [data-turn-landing="jump"]::after {
-  animation: pragent-turn-landing 1250ms var(--dsh-claude-ease-out) both;
+  animation: pragent-turn-landing 960ms var(--ui-ease-out) both;
   transform-origin: top;
 }
 @keyframes pragent-turn-landing {
-  0% { opacity: 0; transform: scaleY(0.35); }
-  15%, 65% { opacity: 1; transform: scaleY(1); }
+  0% { opacity: 0; transform: scaleY(0.35); animation-timing-function: var(--ui-ease-out); }
+  18%, 62% { opacity: 1; transform: scaleY(1); animation-timing-function: var(--ui-ease-exit); }
   100% { opacity: 0; transform: scaleY(1); }
 }
 [data-motion="reduced"] [data-turn-landing="jump"]::after { animation: none; }
@@ -3018,13 +3077,24 @@ pre.pragent-tool-stream { max-height: 12lh; }
   mask-image: linear-gradient(to bottom, transparent, #000 12px);
 }
 
+/* 左侧脉动指示改走独立伪元素 opacity，避免逐帧重绘整个滚动容器边框。 */
 @keyframes pragent-thinking-pulse {
-  0%, 100% { border-left-color: color-mix(in srgb, var(--ui-accent) 26%, transparent); }
-  50% { border-left-color: color-mix(in srgb, var(--ui-accent) 68%, transparent); }
+  0%, 100% { opacity: 0.36; }
+  50% { opacity: 1; }
 }
 
 .dsh-thinking-scroll[data-thinking-streaming="true"] {
-  border-left-color: var(--ui-accent);
+  position: relative;
+  border-left-color: transparent;
+}
+.dsh-thinking-scroll[data-thinking-streaming="true"]::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 -2px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--ui-accent);
+  pointer-events: none;
   animation: pragent-thinking-pulse 2.2s ease-in-out infinite;
 }
 .pragent-live-status {
@@ -3071,7 +3141,7 @@ pre.pragent-tool-stream { max-height: 12lh; }
 [data-motion="reduced"] .animate-pulse,
 [data-motion="reduced"] .animate-ping,
 [data-motion="reduced"] .animate-bounce,
-[data-motion="reduced"] .dsh-thinking-scroll[data-thinking-streaming="true"],
+[data-motion="reduced"] .dsh-thinking-scroll[data-thinking-streaming="true"]::before,
 [data-motion="reduced"] .dsh-sweep-band,
 [data-motion="reduced"] .dsh-sweep-glyphs,
 [data-motion="reduced"] .dsh-roll-digit-exit,
@@ -3090,6 +3160,7 @@ pre.pragent-tool-stream { max-height: 12lh; }
 }
 
 [data-motion="reduced"] .pragent-animate-backdrop,
+[data-motion="reduced"] .pragent-modal-backdrop,
 [data-motion="reduced"] .pragent-animate-modal,
 [data-motion="reduced"] .pragent-animate-popover,
 [data-motion="reduced"] .pragent-animate-drawer {
@@ -3133,27 +3204,27 @@ pre.pragent-tool-stream { max-height: 12lh; }
   --effort-track-ring: color-mix(in srgb, var(--ui-accent) 30%, transparent);
 }
 
-[data-palette="claude"] .pragent-effort-track {
+[data-palette="claude"] :is(.pragent-effort-track, .pragent-effort-rail) {
   --effort-motif: #ffe6d7;
 }
 
-[data-palette="deepseek"] .pragent-effort-track {
+[data-palette="deepseek"] :is(.pragent-effort-track, .pragent-effort-rail) {
   --effort-motif: #e4ecff;
 }
 
-[data-palette="aurora"] .pragent-effort-track {
+[data-palette="aurora"] :is(.pragent-effort-track, .pragent-effort-rail) {
   --effort-motif: #e6edff;
 }
 
-[data-palette="forest"] .pragent-effort-track {
+[data-palette="forest"] :is(.pragent-effort-track, .pragent-effort-rail) {
   --effort-motif: #e7fff0;
 }
 
-[data-palette="dusk"] .pragent-effort-track {
+[data-palette="dusk"] :is(.pragent-effort-track, .pragent-effort-rail) {
   --effort-motif: #f0e8ff;
 }
 
-[data-palette="rose"] .pragent-effort-track {
+[data-palette="rose"] :is(.pragent-effort-track, .pragent-effort-rail) {
   --effort-motif: #ffe7ef;
 }
 
@@ -3206,24 +3277,14 @@ pre.pragent-tool-stream { max-height: 12lh; }
     0 1px 4px rgba(0, 0, 0, 0.28);
 }
 
-.pragent-effort-shimmer {
-  background: linear-gradient(
-    105deg,
-    transparent 20%,
-    color-mix(in srgb, var(--effort-motif) 24%, transparent) 46%,
-    color-mix(in srgb, #ffffff 38%, transparent) 50%,
-    color-mix(in srgb, var(--effort-motif) 20%, transparent) 54%,
-    transparent 80%
-  );
-  background-size: 200% 100%;
-  animation: pragent-shimmer-sweep 2.8s ease-in-out infinite;
-}
-
 /* Motif layers: only the active palette's decoration is visible. */
-.pragent-effort-motif,
-.pragent-effort-max-sparkles {
+.pragent-effort-motif {
   display: none;
   color: var(--effort-motif);
+}
+
+[data-palette="harness"] .pragent-effort-motif-harness {
+  display: block;
 }
 
 [data-palette="claude"] .pragent-effort-motif-claude {
@@ -3252,8 +3313,17 @@ html:not([data-palette]) .pragent-effort-motif-aurora {
 }
 
 .pragent-effort-max-sparkles {
-  display: block;
-  color: var(--effort-motif);
+  color: #fff;
+}
+
+.pragent-effort-particle {
+  animation: pragent-effort-scatter 2s linear infinite;
+}
+
+@keyframes pragent-effort-scatter {
+  0% { opacity: 0; transform: translateX(-3px); }
+  18%, 42% { opacity: 1; }
+  100% { opacity: 0; transform: translateX(9px); }
 }
 
 .pragent-effort-sway {
@@ -3325,8 +3395,12 @@ html:not([data-palette]) .pragent-effort-motif-aurora {
   0% {
     opacity: 0;
     transform: translateY(2px) scale(0.85);
+    animation-timing-function: var(--ui-ease-out);
   }
-  35% { opacity: 0.65; }
+  35% {
+    opacity: 0.65;
+    animation-timing-function: linear;
+  }
   100% {
     opacity: 0;
     transform: translateY(-6px) scale(1.05);
@@ -3370,12 +3444,16 @@ html:not([data-palette]) .pragent-effort-motif-aurora {
 }
 
 .pragent-wait-spark-spin,
-.pragent-wait-orbit-spin,
-.pragent-wait-petal-spin,
 .pragent-wait-pulse,
 .pragent-wait-wave {
   transform-box: fill-box;
   transform-origin: center;
+}
+
+.pragent-wait-orbit-spin,
+.pragent-wait-petal-spin {
+  transform-box: view-box;
+  transform-origin: 8px 8px;
 }
 
 .pragent-wait-spark-spin {
@@ -3403,6 +3481,7 @@ html:not([data-palette]) .pragent-effort-motif-aurora {
 [data-motion="reduced"] .pragent-effort-float,
 [data-motion="reduced"] .pragent-effort-bubble,
 [data-motion="reduced"] .pragent-effort-dust,
+[data-motion="reduced"] .pragent-effort-particle,
 [data-motion="reduced"] .pragent-effort-ember,
 [data-motion="reduced"] .pragent-star-twinkle,
 [data-motion="reduced"] .pragent-sparkle-pop,
@@ -3525,7 +3604,10 @@ html:not([data-palette]) .pragent-effort-motif-aurora {
   border-radius: 9999px;
   background: transparent;
   box-shadow: none;
-  transition: background-color var(--ui-dur-snap) ease, color var(--ui-dur-snap) ease;
+  transition:
+    background-color var(--ui-dur-snap) ease,
+    color var(--ui-dur-snap) ease,
+    box-shadow var(--ui-dur-snap) var(--ui-ease-out);
 }
 
 .pragent-metrics-trigger:is(:hover, :focus-visible, [aria-expanded="true"]) {
@@ -3537,27 +3619,35 @@ html:not([data-palette]) .pragent-effort-motif-aurora {
   align-items: flex-start;
   color: var(--ui-text-secondary);
   transform-origin: bottom right;
+  opacity: 0;
+  transform: translate3d(0, 6px, 0) scale(0.97);
+  transition:
+    opacity var(--ui-dur-snap) var(--ui-ease-out),
+    transform var(--ui-dur-base) var(--ui-ease-out);
 }
 .pragent-metrics-panel[data-state="open"] {
-  animation: pragent-metrics-in 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
 }
 .pragent-metrics-panel[data-state="closing"] {
   pointer-events: none;
-  animation: pragent-metrics-out 140ms cubic-bezier(0.4, 0, 1, 1) both;
+  opacity: 0;
+  transform: translate3d(0, 6px, 0) scale(0.97);
+  transition:
+    opacity var(--ui-dur-snap) var(--ui-ease-exit),
+    transform var(--ui-dur-snap) var(--ui-ease-exit);
 }
-@keyframes pragent-metrics-in {
-  from { opacity: 0; transform: translate3d(0, 8px, 0) scale(0.96); }
-  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
-}
-@keyframes pragent-metrics-out {
-  from { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
-  to { opacity: 0; transform: translate3d(0, 6px, 0) scale(0.97); }
+@starting-style {
+  .pragent-metrics-panel[data-state="open"] {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.96);
+  }
 }
 [data-motion="reduced"] .pragent-metrics-panel {
-  animation: none !important;
+  transition: none !important;
 }
 @media (prefers-reduced-motion: reduce) {
-  .pragent-metrics-panel { animation: none !important; }
+  :root:not([data-motion="full"]) .pragent-metrics-panel { transition: none !important; }
 }
 .pragent-metrics-panel .pragent-test-tube-col {
   position: sticky;
@@ -3606,7 +3696,7 @@ html:not([data-palette]) .pragent-effort-motif-aurora {
   background-color: var(--pill-face, color-mix(in srgb, var(--ui-bg-surface) 88%, var(--ui-bg-elevated)));
   color: var(--ui-text-secondary);
   box-shadow: inset 0 1px 0 var(--pill-sheen, rgb(255 255 255 / 72%)), 0 1px 2px rgb(0 0 0 / 5%);
-  transition-property: border-color, background-color, color, box-shadow;
+  transition-property: border-color, background-color, color, box-shadow, scale;
   transition-duration: var(--ui-dur-snap);
   transition-timing-function: var(--ui-ease-out);
 }
@@ -3643,7 +3733,8 @@ html:not([data-palette]) .pragent-effort-motif-aurora {
   box-shadow: inset 0 1px 3px rgb(0 0 0 / 14%);
 }
 [data-motion="full"] :is(.pragent-composer-pill, .pragent-tab-add):enabled:active {
-  transform: scale(0.98);
+  scale: 0.98;
+  transition-duration: var(--ui-dur-fast);
 }
 /* 标题栏加号独立保持实色平面材质，不修改输入框内部胶囊按钮效果。 */
 .pragent-tab-add {
@@ -3666,7 +3757,7 @@ html:not([data-palette]) .pragent-effort-motif-aurora {
   background: var(--plan-pill-bg, var(--card-plan-badge-bg, color-mix(in srgb, var(--ui-warning-bg) 80%, var(--ui-bg-elevated))));
   color: var(--plan-pill-color, var(--card-plan-badge-color, var(--ui-warning)));
   box-shadow: var(--plan-pill-shadow, inset 0 1px 0 var(--ui-bevel-top), 0 1px 2px color-mix(in srgb, var(--ui-text-primary) 6%, transparent));
-  transition-property: border-color, background-color, color, box-shadow, transform;
+  transition-property: border-color, background-color, color, box-shadow, scale, transform;
 }
 
 .pragent-composer-pill.pragent-plan-mode-pill:hover,
@@ -3839,8 +3930,8 @@ html:not([data-palette]) .pragent-effort-motif-aurora {
   font-size: 12px;
   text-align: left;
   transition:
-    background-color 120ms ease,
-    color 120ms ease;
+    background-color var(--ui-dur-snap) var(--ui-ease-out),
+    color var(--ui-dur-snap) var(--ui-ease-out);
 }
 
 .dsw-composer-menu-item:hover:not(:disabled) {
@@ -3870,8 +3961,8 @@ html:not([data-palette]) .pragent-effort-motif-aurora {
   background: color-mix(in srgb, var(--ui-text-primary) 6%, transparent);
   color: var(--ui-text-tertiary);
   transition:
-    color 120ms ease,
-    background-color 120ms ease;
+    color var(--ui-dur-snap) var(--ui-ease-out),
+    background-color var(--ui-dur-snap) var(--ui-ease-out);
 }
 
 .dsw-composer-menu-item:hover:not(:disabled) .dsw-composer-menu-icon {
@@ -4055,7 +4146,7 @@ a.pragent-file-chip code.pragent-file-chip > svg {
   height: 100%;
   border-radius: 9999px;
   background: var(--ui-accent-ink);
-  transition: width 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: width var(--ui-dur-layout) var(--ui-ease-out), transform var(--ui-dur-layout) var(--ui-ease-out);
 }
 .pragent-compaction-indeterminate {
   position: absolute;
@@ -4067,11 +4158,17 @@ a.pragent-file-chip code.pragent-file-chip > svg {
   animation: pragent-compaction-slide 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 @media (prefers-reduced-motion: reduce) {
-  .pragent-compaction-indeterminate {
+  :root:not([data-motion="full"]) .pragent-compaction-fill {
+    transition: none;
+  }
+  :root:not([data-motion="full"]) .pragent-compaction-indeterminate {
     width: 100%;
     opacity: 0.35;
     animation: none;
   }
+}
+[data-motion="reduced"] .pragent-compaction-fill {
+  transition: none;
 }
 [data-motion="reduced"] .pragent-compaction-indeterminate {
   width: 100%;
@@ -4086,22 +4183,22 @@ a.pragent-file-chip code.pragent-file-chip > svg {
   transition: background-color var(--ui-dur-snap), color var(--ui-dur-snap), border-color var(--ui-dur-snap);
 }
 .queue-dock button:disabled { cursor: default; }
-:is(.queue-dock, [data-goal-attached], .pragent-run-notice) :is(button, textarea, input, [role="alert"]):focus-visible {
+:is(.queue-dock, [data-goal-attached="true"], .pragent-goal-card, .pragent-run-notice) :is(button, textarea, input, [role="alert"]):focus-visible {
   outline: 2px solid var(--ui-accent-ink);
   outline-offset: 1px;
 }
 @media (forced-colors: active) {
-  :is(.queue-dock, [data-goal-attached], .pragent-run-notice) :focus-visible {
+  :is(.queue-dock, [data-goal-attached="true"], .pragent-goal-card, .pragent-run-notice) :focus-visible {
     outline-color: Highlight !important;
   }
 }
 
-[data-goal-attached] {
+[data-goal-attached="true"] {
   container: goal / inline-size;
   padding-block: 4px;
   font-size: max(12px, 0.8rem);
 }
-[data-goal-attached] button { display: grid; place-items: center; }
+:is([data-goal-attached="true"], .pragent-goal-card) button { display: grid; place-items: center; }
 .pragent-goal-error {
   max-height: clamp(2lh + 10px, 10dvh, 88px);
   overflow-y: auto;
@@ -4186,6 +4283,7 @@ a.pragent-file-chip code.pragent-file-chip > svg {
   align-items: center;
   gap: 4px;
   height: 100%;
+  backface-visibility: hidden;
 }
 .queue-item-text {
   flex: 1;
@@ -4204,14 +4302,14 @@ a.pragent-file-chip code.pragent-file-chip > svg {
 .queue-calendar[data-flip] .queue-leaving {
   animation: queue-page-out var(--ui-dur-base) var(--ui-ease-exit) both;
 }
-/* 连续翻页：中断或反向切换时从当前视觉状态接管，首次翻页沿用默认关键帧。 */
+/* 连续翻页：立即起势无死停顿，收窄倾角防止被 26px 容器硬裁切。 */
 @keyframes queue-page-in {
-  0%, 24% {
-    transform: var(--queue-enter-transform, translateY(calc(var(--flip) * 54%)) rotateX(calc(var(--flip) * -88deg)));
+  0% {
+    transform: var(--queue-enter-transform, translateY(calc(var(--flip) * 42%)) rotateX(calc(var(--flip) * -62deg)));
     opacity: var(--queue-enter-opacity, 0);
   }
-  65% { opacity: 1; }
-  100% { transform: none; }
+  58% { opacity: 1; }
+  100% { transform: none; opacity: 1; }
 }
 @keyframes queue-page-out {
   from {
@@ -4219,7 +4317,7 @@ a.pragent-file-chip code.pragent-file-chip > svg {
     opacity: var(--queue-leave-opacity, 1);
   }
   to {
-    transform: translateY(calc(var(--flip) * -54%)) rotateX(calc(var(--flip) * 88deg));
+    transform: translateY(calc(var(--flip) * -42%)) rotateX(calc(var(--flip) * 62deg));
     opacity: 0;
   }
 }
@@ -4386,19 +4484,48 @@ a.pragent-file-chip code.pragent-file-chip > svg {
 [data-motion="reduced"] .queue-calendar .queue-page { animation: none; }
 [data-motion="reduced"] .queue-leaving { display: none; }
 
-@keyframes pragent-fade-in {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-
 /* 遮罩只渐变自身底色，面板入场时文字和焦点环保持不透明。 */
 @keyframes pragent-backdrop-in {
   from { background-color: transparent; }
 }
 
+@keyframes pragent-backdrop-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes pragent-layer-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* 独立弹窗遮罩层：色罩与 blur 同步淡入淡出，避免第 0 帧模糊硬弹出。 */
+.pragent-modal-backdrop {
+  background-color: rgb(0 0 0 / 0.4);
+  -webkit-backdrop-filter: blur(2px);
+  backdrop-filter: blur(2px);
+  animation: pragent-layer-fade-in var(--ui-dur-snap) var(--ui-ease-out);
+}
+[data-theme="light"] .pragent-modal-backdrop {
+  background-color: color-mix(in srgb, var(--ui-text-primary) 28%, transparent);
+}
+.pragent-modal-backdrop[data-state="closing"] {
+  pointer-events: none;
+  animation: pragent-backdrop-out var(--ui-dur-snap) var(--ui-ease-exit) forwards;
+}
+
+@keyframes pragent-popover-out {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(var(--enter-y, -3px)); }
+}
+
 @keyframes pragent-modal-in {
-  from { transform: translateY(4px) scale(0.992); }
-  to { transform: none; }
+  from { opacity: 0; transform: translateY(8px) scale(0.985); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes pragent-modal-out {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(6px) scale(0.99); }
 }
 
 @keyframes pragent-popover-in {
@@ -4406,27 +4533,49 @@ a.pragent-file-chip code.pragent-file-chip > svg {
   to { opacity: 1; transform: none; }
 }
 .pragent-select-menu[data-side="above"],
-.dsw-composer-menu.bottom-full { --enter-y: 3px; }
+.dsw-composer-menu.bottom-full,
+.pragent-command-menu,
+.pragent-draft-shelf { --enter-y: 3px; }
 
 @keyframes pragent-drawer-in {
-  from { opacity: 0.4; transform: translateX(-18px); }
+  from { opacity: 0; transform: translateX(-32px); }
   to { opacity: 1; transform: translateX(0); }
+}
+@keyframes pragent-drawer-out {
+  from { opacity: 1; transform: translateX(0); }
+  to { opacity: 0; transform: translateX(-32px); }
 }
 
 .pragent-animate-backdrop {
   animation: pragent-backdrop-in var(--ui-dur-snap) var(--ui-ease-out);
 }
+.pragent-animate-backdrop[data-state="closing"] {
+  pointer-events: none;
+  animation: pragent-backdrop-out var(--ui-dur-snap) var(--ui-ease-exit) forwards;
+}
 
 .pragent-animate-modal {
-  animation: pragent-modal-in var(--ui-dur-base) var(--ui-ease-out);
+  animation: pragent-modal-in var(--ui-dur-panel) var(--ui-ease-out);
+}
+.pragent-animate-modal[data-state="closing"] {
+  pointer-events: none;
+  animation: pragent-modal-out var(--ui-dur-snap) var(--ui-ease-exit) forwards;
 }
 
 .pragent-animate-popover {
   animation: pragent-popover-in var(--ui-dur-snap) var(--ui-ease-out);
 }
+.pragent-animate-popover[data-state="closing"] {
+  pointer-events: none;
+  animation: pragent-popover-out var(--ui-dur-fast) var(--ui-ease-exit) forwards;
+}
 
 .pragent-animate-drawer {
-  animation: pragent-drawer-in var(--ui-dur-base) var(--ui-ease-out);
+  animation: pragent-drawer-in var(--ui-dur-panel) var(--ui-ease-out);
+}
+.pragent-animate-drawer[data-state="closing"] {
+  pointer-events: none;
+  animation: pragent-drawer-out var(--ui-dur-snap) var(--ui-ease-exit) forwards;
 }
 
 @keyframes pragent-toast-countdown {
@@ -4448,8 +4597,8 @@ a.pragent-file-chip code.pragent-file-chip > svg {
 
 /* Smooth Caret overlay (features/caret/caret.css) */
 @keyframes dsh-caret-blink {
-  0%, 46% { opacity: 1; }
-  52%, 96% { opacity: 0; }
+  0%, 44% { opacity: 1; }
+  50%, 94% { opacity: 0; }
   100% { opacity: 1; }
 }
 
@@ -4463,10 +4612,10 @@ a.pragent-file-chip code.pragent-file-chip > svg {
   border-radius: 1.5px;
   pointer-events: none;
   z-index: 15;
-  will-change: transform;
   transition:
     transform 110ms var(--ui-ease-out),
-    height 90ms var(--ui-ease-out);
+    height 90ms var(--ui-ease-out),
+    opacity var(--ui-dur-fast) var(--ui-ease-out);
 }
 
 .dsh-smooth-caret-blink {
@@ -4479,7 +4628,7 @@ a.pragent-file-chip code.pragent-file-chip > svg {
 }
 
 .pragent-stream-caret {
-  animation: dsh-caret-blink 1.1s var(--ui-ease-out) infinite;
+  animation: dsh-caret-blink 1.1s linear infinite;
 }
 
 [data-motion="reduced"] .pragent-stream-caret {
@@ -4618,24 +4767,26 @@ a.pragent-file-chip code.pragent-file-chip > svg {
 }
 
 .pragent-stop-btn::before {
-  inset: -1px;
+  inset: -4px;
   z-index: 0;
   border-radius: 9999px;
-  filter: blur(4px);
-  opacity: 0.28;
-  transition: opacity var(--ui-dur-snap) ease;
+  /* 使用径向羽化遮罩代替实时 filter: blur(4px)，避免旋转时每帧重新模糊整层。 */
+  -webkit-mask-image: radial-gradient(closest-side, transparent 62%, rgba(0, 0, 0, 0.55) 78%, transparent 100%);
+  mask-image: radial-gradient(closest-side, transparent 62%, rgba(0, 0, 0, 0.55) 78%, transparent 100%);
+  opacity: 0.34;
+  transition: opacity var(--ui-dur-snap) var(--ui-ease-out);
 }
 
 [data-theme="dark"] .pragent-stop-btn::before {
-  opacity: 0.44;
+  opacity: 0.5;
 }
 
 .pragent-stop-btn:hover::before {
-  opacity: 0.48;
+  opacity: 0.58;
 }
 
 [data-theme="dark"] .pragent-stop-btn:hover::before {
-  opacity: 0.62;
+  opacity: 0.72;
 }
 
 .pragent-stop-ring {
@@ -4697,7 +4848,7 @@ a.pragent-file-chip code.pragent-file-chip > svg {
 }
 
 .dsh-smooth-caret-blink[data-typing="false"] {
-  animation: dsh-caret-blink 1100ms ease-in-out infinite;
+  animation: dsh-caret-blink 1.1s linear infinite;
 }
 
 [data-motion="reduced"] .dsh-smooth-caret-blink[data-typing="false"],
@@ -4707,26 +4858,27 @@ a.pragent-file-chip code.pragent-file-chip > svg {
   transition: none !important;
 }
 
-/* CSS Custom Highlight 8-step streaming reveal (`useChatReveal`) */
-::highlight(dsh-reveal-0) { color: color-mix(in srgb, var(--ui-text-primary) 16%, transparent); }
-::highlight(dsh-reveal-1) { color: color-mix(in srgb, var(--ui-text-primary) 28%, transparent); }
-::highlight(dsh-reveal-2) { color: color-mix(in srgb, var(--ui-text-primary) 42%, transparent); }
-::highlight(dsh-reveal-3) { color: color-mix(in srgb, var(--ui-text-primary) 56%, transparent); }
-::highlight(dsh-reveal-4) { color: color-mix(in srgb, var(--ui-text-primary) 70%, transparent); }
-::highlight(dsh-reveal-5) { color: color-mix(in srgb, var(--ui-text-primary) 82%, transparent); }
-::highlight(dsh-reveal-6) { color: color-mix(in srgb, var(--ui-text-primary) 92%, transparent); }
-::highlight(dsh-reveal-7) { color: color-mix(in srgb, var(--ui-text-primary) 97%, transparent); }
+/* CSS Custom Highlight 12-step streaming reveal (`useChatReveal`); uses currentColor to preserve syntax/link hues. */
+::highlight(dsh-reveal-0) { color: color-mix(in srgb, currentColor 12%, transparent); }
+::highlight(dsh-reveal-1) { color: color-mix(in srgb, currentColor 22%, transparent); }
+::highlight(dsh-reveal-2) { color: color-mix(in srgb, currentColor 32%, transparent); }
+::highlight(dsh-reveal-3) { color: color-mix(in srgb, currentColor 42%, transparent); }
+::highlight(dsh-reveal-4) { color: color-mix(in srgb, currentColor 52%, transparent); }
+::highlight(dsh-reveal-5) { color: color-mix(in srgb, currentColor 62%, transparent); }
+::highlight(dsh-reveal-6) { color: color-mix(in srgb, currentColor 71%, transparent); }
+::highlight(dsh-reveal-7) { color: color-mix(in srgb, currentColor 79%, transparent); }
+::highlight(dsh-reveal-8) { color: color-mix(in srgb, currentColor 86%, transparent); }
+::highlight(dsh-reveal-9) { color: color-mix(in srgb, currentColor 92%, transparent); }
+::highlight(dsh-reveal-10) { color: color-mix(in srgb, currentColor 96%, transparent); }
+::highlight(dsh-reveal-11) { color: color-mix(in srgb, currentColor 99%, transparent); }
 
-@property --settings-shade {
-  syntax: "<number>";
-  inherits: false;
-  initial-value: 1;
-}
 .pragent-settings-backdrop {
-  background-color: rgb(0 0 0 / calc(40% * var(--settings-shade, 1)));
+  background-color: rgb(0 0 0 / 0.4);
+  -webkit-backdrop-filter: blur(2px);
+  backdrop-filter: blur(2px);
 }
 [data-theme="light"] .pragent-settings-backdrop {
-  background-color: color-mix(in srgb, var(--ui-text-primary) calc(30% * var(--settings-shade, 1)), transparent);
+  background-color: color-mix(in srgb, var(--ui-text-primary) 28%, transparent);
 }
 
 /* 设置弹窗：字号影响正文，不再挤压导航、控件与关闭按钮。 */
@@ -4841,6 +4993,7 @@ a.pragent-file-chip code.pragent-file-chip > svg {
   min-height: 30px;
   color: color-mix(in srgb, var(--ui-text-secondary) 80%, var(--ui-text-primary));
   border-radius: var(--menu-item-radius);
+  transition: background-color var(--ui-dur-fast) var(--ui-ease-out), color var(--ui-dur-fast) var(--ui-ease-out);
 }
 .pragent-extension-actions button svg { width: 15px; height: 15px; }
 .pragent-extension-actions button:enabled:hover { color: var(--ui-text-primary); }
@@ -4991,7 +5144,7 @@ a.pragent-file-chip code.pragent-file-chip > svg {
   flex: none;
   color: var(--ui-text-secondary);
   stroke-width: 1.75;
-  transition: transform var(--ui-dur-snap);
+  transition: transform var(--ui-dur-snap) var(--ui-ease-out), color var(--ui-dur-snap) var(--ui-ease-out);
 }
 .pragent-skill-name[aria-expanded="true"] svg { transform: rotate(90deg); }
 .pragent-skill-row[data-enabled="false"] .pragent-skill-name { color: var(--ui-text-secondary); }
@@ -5398,7 +5551,10 @@ a.pragent-file-chip code.pragent-file-chip > svg {
   background: var(--ui-bg-canvas);
   text-align: left;
   cursor: pointer;
-  transition: background-color var(--ui-dur-snap), border-color var(--ui-dur-snap);
+  transition:
+    background-color var(--ui-dur-snap),
+    border-color var(--ui-dur-snap),
+    box-shadow var(--ui-dur-snap);
 }
 /* 仅限主题预设卡片的单光源 1px 边框微光追光（无彩虹泛光） */
 .pragent-settings-preset::before {
@@ -5511,8 +5667,8 @@ input:focus-visible + :is(.pragent-checkbox-box, .pragent-switch-track) {
   font-size: 13.5px;
   line-height: 20px;
   transition:
-    background-color 120ms ease,
-    color 120ms ease;
+    background-color var(--ui-dur-snap) var(--ui-ease-out),
+    color var(--ui-dur-snap) var(--ui-ease-out);
 }
 
 .dsw-settings-nav-item:hover {
@@ -5574,9 +5730,9 @@ input:focus-visible + :is(.pragent-checkbox-box, .pragent-switch-track) {
   line-height: 16px;
   white-space: nowrap;
   transition:
-    background-color 120ms ease,
-    color 120ms ease,
-    box-shadow 120ms ease;
+    background-color var(--ui-dur-snap) var(--ui-ease-out),
+    color var(--ui-dur-snap) var(--ui-ease-out),
+    box-shadow var(--ui-dur-snap) var(--ui-ease-out);
 }
 
 .dsw-settings-segment:hover {
@@ -5613,11 +5769,11 @@ input:focus-visible + :is(.pragent-checkbox-box, .pragent-switch-track) {
   pointer-events: none;
   background: var(--ui-bg-elevated);
   box-shadow: 0 0 0 1px var(--ui-border-strong);
-  will-change: transform, width, height;
   transition:
     transform var(--ui-dur-layout) var(--ui-ease-snap),
     width var(--ui-dur-layout) var(--ui-ease-snap),
-    height var(--ui-dur-layout) var(--ui-ease-snap);
+    height var(--ui-dur-layout) var(--ui-ease-snap),
+    opacity var(--ui-dur-snap) var(--ui-ease-out);
 }
 [data-theme="dark"] :is(.dsw-settings-segmented, .pragent-segmented) > .pragent-seg-thumb {
   background: var(--ui-bg-selector);
@@ -5640,6 +5796,9 @@ input:focus-visible + :is(.pragent-checkbox-box, .pragent-switch-track) {
   background: transparent;
 }
 .pragent-send-mode button {
+  transition: background-color var(--ui-dur-snap) var(--ui-ease-out), color var(--ui-dur-base) var(--ui-ease-snap);
+}
+.pragent-send-mode[data-seg-ready="true"] button {
   transition: color var(--ui-dur-base) var(--ui-ease-snap);
 }
 [data-motion="reduced"] .pragent-seg-thumb {
@@ -5686,9 +5845,9 @@ input:focus-visible + :is(.pragent-checkbox-box, .pragent-switch-track) {
   background: var(--ui-bg-hover);
   color: var(--ui-text-primary);
 }
-:is(.pragent-dismiss, .pragent-btn-primary, .pragent-dialog-actions button, .pragent-toast-action, .pragent-select-trigger) {
-  transition: background-color var(--ui-dur-snap), border-color var(--ui-dur-snap), color var(--ui-dur-snap),
-    opacity var(--ui-dur-snap), scale var(--ui-dur-snap) var(--ui-ease-out);
+:is(.pragent-dismiss, .pragent-btn-primary, .pragent-dialog-actions button, .pragent-toast-action, .pragent-select-trigger, .pragent-checkbox-box) {
+  transition: background-color var(--ui-dur-snap) var(--ui-ease-out), border-color var(--ui-dur-snap) var(--ui-ease-out), color var(--ui-dur-snap) var(--ui-ease-out),
+    opacity var(--ui-dur-snap) var(--ui-ease-out), scale var(--ui-dur-snap) var(--ui-ease-out);
 }
 :is(.pragent-dismiss, .pragent-btn-primary, .pragent-dialog-actions button, .pragent-toast-action, .pragent-select-trigger):focus-visible {
   outline: 2px solid var(--ui-accent-ink);
@@ -5864,7 +6023,7 @@ input:focus-visible + :is(.pragent-checkbox-box, .pragent-switch-track) {
   transform: scaleX(1);
 }
 .pragent-turn-nav-mark[aria-current] .pragent-turn-nav-tick {
-  height: 3px;
+  transform: scaleX(1) scaleY(1.5);
   background: var(--ui-accent-ink);
 }
 .pragent-turn-nav-mark:focus-visible {
@@ -5989,6 +6148,7 @@ input:focus-visible + :is(.pragent-checkbox-box, .pragent-switch-track) {
 .pragent-diff-row {
   --line-bg: var(--ui-bg-code);
   --line-ink: transparent;
+  transition: background-color var(--ui-dur-fast) var(--ui-ease-out);
   --row-bg: var(--line-bg);
   background-color: var(--row-bg);
 }
@@ -6331,11 +6491,18 @@ input:focus-visible + :is(.pragent-checkbox-box, .pragent-switch-track) {
   margin-inline: auto;
   pointer-events: none;
 }
-/* 文件操作通知沿用右下角位置，指定右上角的通知单独排在顶部。 */
-body:has(#main-tab-files[aria-selected="true"]) .pragent-toast-stack {
+.pragent-toast-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pragent-toast-group:empty { display: none; }
+/* 文件操作通知固定在右下角独立组，避免切换标签页时牵连右上角通知一起瞬移。 */
+body:has(#main-tab-files[aria-selected="true"]) .pragent-toast-group-contextual {
+  position: fixed;
+  right: 16px;
   bottom: 16px;
-  & > [data-placement="top-right"] { order: -1; }
-  & > :nth-child(1 of :not([inert], [data-placement="top-right"])) { margin-top: auto; }
+  width: min(356px, 100vw - 32px);
 }
 .pragent-toast-card[inert]:not([data-exiting]) { position: absolute; visibility: hidden; }
 .pragent-toast-card[data-exiting] { pointer-events: none; }
@@ -6437,6 +6604,7 @@ body:has(#main-tab-files[aria-selected="true"]) .pragent-toast-stack {
   text-align: center;
   font-size: 14px;
   color: var(--ui-text-primary);
+  animation: pragent-layer-fade-in var(--ui-dur-snap) var(--ui-ease-out);
 }
 .pragent-palette-group,
 .pragent-select-menu [role="group"] > div {
@@ -6450,19 +6618,43 @@ body:has(#main-tab-files[aria-selected="true"]) .pragent-toast-stack {
   color: color-mix(in srgb, var(--ui-text-secondary) 74%, var(--ui-text-primary));
 }
 
-:is(.pragent-palette-option, .pragent-command-option)[aria-selected="true"]::before {
+.pragent-command-option::before {
   content: "";
   position: absolute;
   left: 0;
   top: 50%;
-  transform: translateY(-50%);
+  width: 3px;
+  height: 14px;
+  border-radius: 0 3px 3px 0;
+  background: var(--ui-accent);
+  opacity: 0;
+  transform: translateY(-50%) scaleY(0.5);
+  transition:
+    opacity var(--ui-dur-fast) var(--ui-ease-out),
+    transform var(--ui-dur-snap) var(--ui-ease-out);
+}
+.pragent-command-option[aria-selected="true"]::before {
+  opacity: 1;
+  transform: translateY(-50%) scaleY(1);
+}
+.pragent-palette-option::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 50%;
   width: 3px;
   height: 18px;
   border-radius: 0 3px 3px 0;
   background: var(--ui-accent);
+  opacity: 0;
+  transform: translateY(-50%) scaleY(0.5);
+  transition:
+    opacity var(--ui-dur-fast) var(--ui-ease-out),
+    transform var(--ui-dur-snap) var(--ui-ease-out);
 }
-.pragent-command-menu .pragent-command-option[aria-selected="true"]::before {
-  height: 14px;
+.pragent-palette-option[aria-selected="true"]::before {
+  opacity: 1;
+  transform: translateY(-50%) scaleY(1);
 }
 
 .pragent-palette-dialog .pragent-kbd,
@@ -6556,7 +6748,7 @@ div.pragent-hero-card {
 }
 button.pragent-hero-card {
   background: var(--ui-bg-surface);
-  transition: border-color var(--ui-dur-snap), background-color var(--ui-dur-snap);
+  transition: border-color var(--ui-dur-snap) var(--ui-ease-out), background-color var(--ui-dur-snap) var(--ui-ease-out), transform var(--ui-dur-fast) var(--ui-ease-out);
 }
 button.pragent-hero-card:is(:hover, :focus-visible) {
   background: var(--ui-bg-elevated);
@@ -6699,9 +6891,10 @@ button.pragent-hero-card:active {
   border-bottom: 1px solid var(--card-divider, var(--ui-border-subtle));
   font-family: var(--card-title-font, var(--ui-font-sans));
   letter-spacing: var(--card-title-tracking, 0);
+  transition: border-bottom-color var(--ui-dur-snap) var(--ui-ease-out);
 }
 [data-palette] .pragent-question-head[data-collapsed="true"] {
-  border-bottom: none;
+  border-bottom-color: transparent;
 }
 [data-palette] .pragent-plan-head {
   background: var(--card-head-plan-bg, var(--ui-bg-surface));
@@ -6798,7 +6991,7 @@ button.pragent-hero-card:active {
   border-radius: var(--card-btn-radius, var(--ui-radius-pill));
   background: var(--card-btn-sec-bg, var(--ui-bg-canvas));
   color: var(--ui-text-secondary);
-  transition: background-color var(--ui-dur-fast) ease, border-color var(--ui-dur-fast) ease, color var(--ui-dur-fast) ease;
+  transition: background-color var(--ui-dur-fast) var(--ui-ease-out), border-color var(--ui-dur-fast) var(--ui-ease-out), color var(--ui-dur-fast) var(--ui-ease-out);
 }
 [data-palette] .pragent-card-btn-secondary:hover:not(:disabled) {
   background: var(--card-btn-sec-hover-bg, var(--ui-bg-hover));
@@ -6811,10 +7004,10 @@ button.pragent-hero-card:active {
   background: var(--card-btn-pri-bg, var(--ui-accent));
   color: var(--card-btn-pri-fg, #ffffff);
   box-shadow: var(--card-btn-pri-shadow, none);
-  transition: filter var(--ui-dur-fast) ease, box-shadow var(--ui-dur-fast) ease, opacity var(--ui-dur-fast) ease;
+  transition: background-color var(--ui-dur-fast) var(--ui-ease-out), box-shadow var(--ui-dur-fast) var(--ui-ease-out), opacity var(--ui-dur-fast) var(--ui-ease-out);
 }
 [data-palette] .pragent-card-btn-primary:hover:not(:disabled) {
-  filter: brightness(1.06);
+  opacity: 0.92;
   box-shadow: var(--card-btn-pri-hover-shadow, var(--card-btn-pri-shadow, none));
 }
 
@@ -7544,6 +7737,21 @@ button.pragent-hero-card:active {
  * Dialogs, Tooltips, Task Summaries, Progress & Model Rows
  * ========================================================= */
 
+@keyframes pragent-lightbox-slide-next {
+  from { opacity: 0.2; transform: translate3d(18px, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes pragent-lightbox-slide-prev {
+  from { opacity: 0.2; transform: translate3d(-18px, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+.pragent-lightbox-slide[data-slide-dir="next"] {
+  animation: pragent-lightbox-slide-next var(--ui-dur-snap) var(--ui-ease-out);
+}
+.pragent-lightbox-slide[data-slide-dir="prev"] {
+  animation: pragent-lightbox-slide-prev var(--ui-dur-snap) var(--ui-ease-out);
+}
+
 /* ImagePreviewModal gallery mats & backdrops */
 [data-palette="aurora"] .pragent-lightbox-backdrop {
   background: radial-gradient(circle at 50% 48%, rgba(96, 130, 235, 0.12), rgba(16, 18, 28, 0.82) 72%);
@@ -7792,7 +8000,7 @@ button.pragent-hero-card:active {
   display: grid;
   grid-template-columns: 32px minmax(0, 1fr) auto auto 36px;
   grid-auto-rows: minmax(var(--model-row-height), auto);
-  max-height: round(down, min(36dvh, 216px), var(--model-row-height));
+  max-height: round(down, min(32dvh, 180px), var(--model-row-height));
 }
 .pragent-model-row,
 .pragent-model-select {
@@ -7832,19 +8040,32 @@ button.pragent-hero-card:active {
   --fp-violet: #c393ff;
   --fp-pink: #ff83c5;
 }
+@keyframes pragent-beacon-breathe {
+  0%, 100% { opacity: 0.95; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.84); }
+}
+.pragent-beacon-dot {
+  animation: pragent-beacon-breathe 2s ease-in-out infinite;
+}
+[data-motion="reduced"] .pragent-beacon-dot { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion="full"]) .pragent-beacon-dot { animation: none; }
+}
+
 @keyframes pragent-fingerprint-flow {
   0%, 100% { stop-color: var(--fp-cyan); }
   25% { stop-color: var(--fp-blue); }
   50% { stop-color: var(--fp-violet); }
   75% { stop-color: var(--fp-pink); }
 }
-@media (prefers-reduced-motion: no-preference) {
-  .pragent-fingerprint-live stop { animation: pragent-fingerprint-flow 2.4s linear infinite; }
-  .pragent-fingerprint-live stop:nth-child(2) { animation-delay: -0.6s; }
-  .pragent-fingerprint-live stop:nth-child(3) { animation-delay: -1.2s; }
-  .pragent-fingerprint-live stop:nth-child(4) { animation-delay: -1.8s; }
-}
+.pragent-fingerprint-live stop { animation: pragent-fingerprint-flow 2.4s linear infinite; }
+.pragent-fingerprint-live stop:nth-child(2) { animation-delay: -0.6s; }
+.pragent-fingerprint-live stop:nth-child(3) { animation-delay: -1.2s; }
+.pragent-fingerprint-live stop:nth-child(4) { animation-delay: -1.8s; }
 [data-motion="reduced"] .pragent-fingerprint-live stop { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion="full"]) .pragent-fingerprint-live stop { animation: none; }
+}
 .pragent-model-test:not([aria-disabled="true"]):is(:hover, :focus-visible) {
   color: var(--ui-accent-ink);
   background: color-mix(in srgb, var(--ui-accent) 12%, transparent);
@@ -7889,8 +8110,12 @@ button.pragent-hero-card:active {
   font-weight: 600;
   color: var(--ui-accent-ink);
 }
-.pragent-effort-box[data-dragging] :is(.pragent-effort-stop, .pragent-effort-option) {
+.pragent-effort-box[data-dragging] :is(.pragent-effort-stop, .pragent-effort-option, .pragent-effort-rail-fill) {
   transition: none;
+}
+.pragent-effort-box[data-dragging] .pragent-effort-thumb {
+  will-change: transform;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.18), 0 0 0 4px color-mix(in srgb, var(--ui-accent) 18%, transparent);
 }
 [data-palette] .pragent-effort-rail {
   height: var(--card-progress-h, 4px);
@@ -7947,6 +8172,118 @@ button.pragent-hero-card:active {
   box-shadow: 0 1px 2px rgba(72, 42, 26, 0.22);
 }
 
+[data-palette="harness"] .pragent-effort-rail { --effort-max-start: #1688f2; --effort-max-end: #8067ec; }
+[data-palette="aurora"] .pragent-effort-rail { --effort-max-start: #2e6ee8; --effort-max-end: #936af0; }
+[data-palette="claude"] .pragent-effort-rail { --effort-max-start: #c75b35; --effort-max-end: #efa16a; }
+[data-palette="deepseek"] .pragent-effort-rail { --effort-max-start: #1879dc; --effort-max-end: #62bcf5; }
+[data-palette="forest"] .pragent-effort-rail { --effort-max-start: #397b50; --effort-max-end: #91c98a; }
+[data-palette="dusk"] .pragent-effort-rail { --effort-max-start: #6251bb; --effort-max-end: #b881e5; }
+[data-palette="rose"] .pragent-effort-rail { --effort-max-start: #c25076; --effort-max-end: #e99caf; }
+
+[data-palette] .pragent-effort-rail {
+  height: 24px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #d8dade 0%, #e8e9eb 34%, #e3e5e7 100%);
+  box-shadow: inset 0 1px 2px rgba(16, 20, 28, 0.11), inset 0 -1px 0 rgba(255, 255, 255, 0.64);
+}
+[data-theme="dark"][data-palette] .pragent-effort-rail {
+  background: linear-gradient(180deg, #292c32 0%, #383b42 48%, #33363c 100%);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.22), inset 0 -1px 0 rgba(255, 255, 255, 0.035);
+}
+[data-palette] .pragent-effort-rail-fill {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  border-radius: inherit;
+  background: linear-gradient(180deg, color-mix(in srgb, white 15%, var(--ui-accent)) 0%, var(--ui-accent) 52%, color-mix(in srgb, black 8%, var(--ui-accent)) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), inset 0 -1px 0 rgba(0, 0, 0, 0.08);
+  transition: background-color var(--ui-dur-snap), box-shadow var(--ui-dur-snap);
+}
+[data-palette] .pragent-effort-rail-fill::after {
+  position: absolute;
+  inset: 1px 8px auto;
+  height: 1px;
+  border-radius: inherit;
+  background: color-mix(in srgb, white 34%, transparent);
+  content: "";
+  pointer-events: none;
+}
+[data-theme="dark"][data-palette] .pragent-effort-rail-fill {
+  background: linear-gradient(180deg, color-mix(in srgb, white 20%, var(--ui-accent)) 0%, var(--ui-accent) 54%, color-mix(in srgb, black 11%, var(--ui-accent)) 100%);
+}
+.pragent-effort-rail[data-max="true"] .pragent-effort-rail-fill {
+  background: linear-gradient(105deg, var(--effort-max-start, var(--ui-accent)), var(--effort-max-end, var(--ui-accent-hover)));
+}
+[data-palette] .pragent-effort-motif-window {
+  z-index: 1;
+  overflow: hidden;
+  opacity: 0.82;
+  contain: layout paint style;
+  transition: opacity var(--ui-dur-snap) var(--ui-ease-out);
+}
+[data-palette] .pragent-effort-motif-window > svg {
+  display: block;
+  opacity: 0.94;
+}
+.pragent-effort-box:has([role="slider"]:focus-visible) .pragent-effort-thumb {
+  border-color: color-mix(in srgb, var(--ui-accent) 68%, white);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-accent) 20%, transparent), 0 2px 8px rgba(0, 0, 0, 0.18);
+}
+.pragent-effort-rail[data-max] .pragent-effort-motif-window,
+.pragent-effort-rail[data-max] .pragent-effort-motif-window > svg,
+.pragent-effort-box[data-dragging] .pragent-effort-motif-window {
+  opacity: 1;
+}
+[data-theme="dark"][data-palette] .pragent-effort-thumb {
+  border-color: color-mix(in srgb, var(--ui-accent) 24%, #c5c8ce);
+  background: linear-gradient(145deg, #fff 0%, #f5f6f8 58%, #e8eaf0 100%);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16), 0 3px 8px rgba(0, 0, 0, 0.24), inset 0 1px 0 #fff;
+}
+[data-palette] .pragent-effort-thumb[data-off="true"] {
+  border-color: color-mix(in srgb, var(--ui-text-primary) 12%, transparent);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.92);
+}
+[data-palette] .pragent-effort-stop {
+  width: 4px;
+  height: 4px;
+  background: color-mix(in srgb, var(--ui-text-secondary) 56%, var(--ui-bg-popover));
+}
+[data-palette] .pragent-effort-stop[data-active="true"] {
+  background: color-mix(in srgb, white 72%, var(--ui-accent));
+}
+/* 满档后的轨道以粒子和圆钮为主，历史档位只保留低对比度的定位感。 */
+.pragent-effort-rail[data-max="true"] .pragent-effort-stop {
+  opacity: 0.34;
+  background: color-mix(in srgb, var(--ui-accent) 58%, var(--ui-bg-popover));
+}
+.pragent-effort-box[data-dragging] .pragent-effort-rail[data-max="true"] .pragent-effort-stop {
+  opacity: 1;
+  background: color-mix(in srgb, white 72%, var(--ui-accent));
+}
+[data-palette] .pragent-effort-thumb {
+  z-index: 2;
+  width: 32px;
+  height: 32px;
+  border: 1px solid color-mix(in srgb, var(--ui-text-primary) 14%, transparent);
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14), 0 4px 12px color-mix(in srgb, var(--ui-accent) 20%, transparent);
+  transition: box-shadow var(--ui-dur-snap) var(--ui-ease-out), background-color var(--ui-dur-snap);
+}
+[data-palette] .pragent-effort-thumb[data-off="true"] {
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
+}
+[data-palette] .pragent-effort-thumb:focus-visible {
+  outline: 2px solid var(--ui-accent-ink);
+  outline-offset: 3px;
+}
+[data-palette="deepseek"] .pragent-effort-rail-fill {
+  border-radius: 4px;
+}
+[data-palette="harness"] .pragent-effort-track,
+[data-palette="harness"] .pragent-effort-rail {
+  --effort-motif: #e5f4ff;
+}
+
 /* Message bookmark badges */
 [data-palette="aurora"] .pragent-bookmark-pill {
   border-radius: 3px 999px 999px 3px;
@@ -7976,16 +8313,16 @@ button.pragent-hero-card:active {
 
 .pragent-activity-ghost {
   transform-origin: right center;
-  animation: pragent-activity-exit 190ms var(--ui-ease-exit) forwards;
+  animation: pragent-activity-exit var(--ui-dur-base) var(--ui-ease-out) forwards;
 }
 
 .pragent-activity-ghost .pragent-activity-badge {
-  animation: pragent-activity-badge-exit 120ms ease-out forwards;
+  animation: pragent-activity-badge-exit var(--ui-dur-snap) var(--ui-ease-exit) forwards;
 }
 
 @keyframes pragent-activity-exit {
-  0% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
-  35% { opacity: 1; transform: translate3d(4px, 0, 0) scale(0.97); }
+  0% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); animation-timing-function: var(--ui-ease-out); }
+  35% { opacity: 1; transform: translate3d(4px, 0, 0) scale(0.97); animation-timing-function: var(--ui-ease-exit); }
   100% { opacity: 0; transform: translate3d(18px, 0, 0) scale(0.84); }
 }
 
@@ -7998,13 +8335,17 @@ button.pragent-hero-card:active {
   animation: none;
   opacity: 0;
 }
+[data-motion="reduced"] .pragent-activity-ghost .pragent-activity-badge {
+  animation: none;
+}
 
 .pragent-activity-tab {
   --activity-tab-bg: var(--ui-bg-surface);
   position: relative;
   display: flex;
   height: 34px;
-  width: 39px;
+  width: 43px;
+  transform: translateX(4px);
   align-items: center;
   padding-left: 3px;
   border: 1px solid var(--ui-border-strong);
@@ -8014,11 +8355,11 @@ button.pragent-hero-card:active {
   color: var(--ui-text-secondary);
   box-shadow: -1px 1px 2px rgba(0, 0, 0, 0.05);
   transition:
-    width var(--ui-dur-snap) var(--ui-ease-snap),
-    border-color var(--ui-dur-snap) ease,
-    background-color var(--ui-dur-snap) ease,
-    color var(--ui-dur-snap) ease,
-    box-shadow var(--ui-dur-snap) ease;
+    transform var(--ui-dur-snap) var(--ui-ease-snap),
+    border-color var(--ui-dur-snap) var(--ui-ease-out),
+    background-color var(--ui-dur-snap) var(--ui-ease-out),
+    color var(--ui-dur-snap) var(--ui-ease-out),
+    box-shadow var(--ui-dur-snap) var(--ui-ease-out);
 }
 
 /* 上下各借用行内 5px 留白，外弧连同 1px 描边与右侧竖边相切。 */
@@ -8042,14 +8383,14 @@ button.pragent-hero-card:active {
 
 .group:hover .pragent-activity-tab {
   --activity-tab-bg: var(--ui-bg-elevated);
-  width: 43px;
+  transform: translateX(0);
   border-color: color-mix(in srgb, var(--ui-accent) 34%, var(--ui-border-strong));
   color: var(--ui-text-primary);
 }
 
 .group:focus-visible .pragent-activity-tab {
   --activity-tab-bg: var(--ui-bg-elevated);
-  width: 43px;
+  transform: translateX(0);
   border-color: var(--ui-accent);
   color: var(--ui-text-primary);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--ui-accent) 45%, transparent);
@@ -8058,7 +8399,7 @@ button.pragent-hero-card:active {
 .group[aria-expanded="true"] .pragent-activity-tab,
 .pragent-activity-trigger[data-activity-motion="reorder"] .pragent-activity-tab {
   --activity-tab-bg: var(--ui-bg-elevated);
-  width: 43px;
+  transform: translateX(0);
   border-color: color-mix(in srgb, var(--ui-accent) 44%, var(--ui-border-strong));
   color: var(--ui-text-primary);
   box-shadow: -1px 1px 2px rgba(0, 0, 0, 0.06);
@@ -8342,7 +8683,22 @@ button.pragent-hero-card:active {
     color-mix(in srgb, var(--ui-border-strong) 88%, transparent) 88%,
     transparent 100%
   );
-  transition: opacity 140ms var(--dsh-claude-ease-glide), background 140ms var(--dsh-claude-ease-glide), transform 140ms var(--dsh-claude-ease-glide);
+  transition: opacity var(--ui-dur-snap) var(--ui-ease-out), transform var(--ui-dur-snap) var(--ui-ease-out);
+}
+.dsh-chat-width-line::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  opacity: 0;
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    color-mix(in srgb, var(--ui-accent) 85%, transparent) 10%,
+    color-mix(in srgb, var(--ui-accent) 85%, transparent) 90%,
+    transparent 100%
+  );
+  transition: opacity var(--ui-dur-snap) var(--ui-ease-out);
 }
 
 .dsh-chat-width-grip {
@@ -8353,7 +8709,7 @@ button.pragent-hero-card:active {
   border-radius: 999px;
   opacity: 0;
   background: color-mix(in srgb, var(--dsh-text-muted) 65%, transparent);
-  transition: opacity 140ms var(--dsh-claude-ease-glide), transform 140ms var(--dsh-claude-ease-glide), background-color 140ms var(--dsh-claude-ease-glide);
+  transition: opacity var(--ui-dur-snap) var(--ui-ease-out), transform var(--ui-dur-snap) var(--ui-ease-out), background-color var(--ui-dur-snap) var(--ui-ease-out);
 }
 
 .dsh-chat-width-handle:hover .dsh-chat-width-line,
@@ -8370,13 +8726,9 @@ button.pragent-hero-card:active {
 
 .dsh-chat-width-handle[data-resizing="true"] .dsh-chat-width-line {
   transform: translateX(-50%) scaleX(1);
-  background: linear-gradient(
-    to bottom,
-    transparent 0%,
-    color-mix(in srgb, var(--ui-accent) 85%, transparent) 10%,
-    color-mix(in srgb, var(--ui-accent) 85%, transparent) 90%,
-    transparent 100%
-  );
+}
+.dsh-chat-width-handle[data-resizing="true"] .dsh-chat-width-line::after {
+  opacity: 1;
 }
 
 .dsh-chat-width-handle[data-resizing="true"] .dsh-chat-width-grip {
@@ -8403,6 +8755,7 @@ button.pragent-hero-card:active {
   font-size: 11px;
   line-height: 1.3;
   box-shadow: var(--dsw-shadow-popover);
+  animation: pragent-layer-fade-in var(--ui-dur-fast) var(--ui-ease-out);
 }
 
 [data-palette="deepseek"] .dsh-chat-width-hud {
@@ -8410,13 +8763,17 @@ button.pragent-hero-card:active {
   border-color: color-mix(in srgb, var(--ui-accent) 28%, var(--ui-border-strong));
 }
 
-html[data-chat-resizing="true"] *,
-html[data-chat-resizing="true"] *::before,
-html[data-chat-resizing="true"] *::after,
-html[data-composer-resizing="true"] *,
-html[data-composer-resizing="true"] *::before,
-html[data-composer-resizing="true"] *::after {
+/* 仅抑制被拖拽区域的布局过渡，保留拖拽手柄与 HUD 自身的激活过渡。 */
+html[data-chat-resizing="true"] :is(.pragent-chat-scroll, .pragent-chat-scroll *),
+html[data-composer-resizing="true"] :is(.pragent-composer-root, .pragent-composer-root *) {
   transition-property: none !important;
+}
+html[data-chat-resizing="true"] .dsh-chat-width-handle :is(.dsh-chat-width-line, .dsh-chat-width-line::after, .dsh-chat-width-grip, .dsh-chat-width-hud),
+html[data-composer-resizing="true"] .dsh-chat-width-handle :is(.dsh-chat-width-line, .dsh-chat-width-line::after, .dsh-chat-width-grip, .dsh-chat-width-hud) {
+  transition-property: opacity, transform, background-color !important;
+}
+[data-motion="reduced"] :is(.dsh-chat-width-line, .dsh-chat-width-line::after, .dsh-chat-width-grip) {
+  transition: none !important;
 }
 
 /* Process row semantic action icon transitions & subtle active motion */
@@ -8432,15 +8789,11 @@ html[data-composer-resizing="true"] *::after {
 }
 
 @keyframes dsh-process-icon-in {
-  0% {
+  from {
     opacity: 0;
     transform: translateY(3px) scale(0.76);
   }
-  68% {
-    opacity: 1;
-    transform: translateY(-0.5px) scale(1.04);
-  }
-  100% {
+  to {
     opacity: 1;
     transform: translateY(0) scale(1);
   }
@@ -8474,11 +8827,11 @@ html[data-composer-resizing="true"] *::after {
 }
 
 .dsh-process-icon-out {
-  animation: dsh-process-icon-out 180ms var(--ui-ease-out) forwards;
+  animation: dsh-process-icon-out var(--ui-dur-base) var(--ui-ease-exit) forwards;
 }
 
 .dsh-process-icon-in {
-  animation: dsh-process-icon-in 220ms var(--ui-ease-out);
+  animation: dsh-process-icon-in var(--ui-dur-layout) var(--ui-ease-overshoot);
 }
 
 .dsh-icon-live-think .dsh-thinking-spark {
@@ -8686,6 +9039,19 @@ html[data-composer-resizing="true"] *::after {
 .pragent-wb-loading {
   color: color-mix(in srgb, var(--ui-accent-ink) 65%, var(--ui-text-primary));
   font-weight: 500;
+  animation: pragent-wb-loading-pulse 1.6s ease-in-out infinite;
+}
+@keyframes pragent-wb-loading-pulse {
+  0%, 100% { opacity: 0.62; }
+  50% { opacity: 1; }
+}
+[data-motion="reduced"] .pragent-wb-loading {
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion="full"]) .pragent-wb-loading {
+    animation: none;
+  }
 }
 .pragent-wb-state[data-tone="error"] {
   box-sizing: border-box;
@@ -8981,13 +9347,13 @@ html[data-composer-resizing="true"] *::after {
 @keyframes pragent-tube-bubble-rise {
   0% {
     transform: translateY(0);
-    opacity: 0.15;
+    opacity: 0;
   }
-  25% {
+  20% {
     opacity: 0.72;
   }
   80% {
-    opacity: 0.45;
+    opacity: 0.42;
   }
   100% {
     transform: translateY(-22px);
@@ -8997,20 +9363,29 @@ html[data-composer-resizing="true"] *::after {
 
 .pragent-tube-bubble {
   animation-name: pragent-tube-bubble-rise;
-  animation-timing-function: ease-in-out;
+  animation-timing-function: linear;
   animation-iteration-count: infinite;
   transform-origin: center;
 }
 
 .pragent-tube-liquid-rect {
-  transition: y 260ms var(--ui-ease-out), height 260ms var(--ui-ease-out);
+  transform-box: fill-box;
+  transform-origin: bottom;
+  transition: transform var(--ui-dur-layout) var(--ui-ease-out);
+}
+
+[data-motion="reduced"] .pragent-tube-bubble {
+  animation: none;
+}
+[data-motion="reduced"] .pragent-tube-liquid-rect {
+  transition: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .pragent-tube-bubble {
+  :root:not([data-motion="full"]) .pragent-tube-bubble {
     animation: none;
   }
-  .pragent-tube-liquid-rect {
+  :root:not([data-motion="full"]) .pragent-tube-liquid-rect {
     transition: none;
   }
 }
@@ -9034,6 +9409,22 @@ html[data-composer-resizing="true"] *::after {
   --pragent-prism-3: #f0b27a;
   --pragent-prism-core: #eb9170;
   --pragent-prism-wash-alpha: 14%;
+}
+
+/* Harness Neutral: restrained OpenAI-style grayscale surfaces. */
+[data-palette="harness"] {
+  --pragent-prism-1: #4176e6;
+  --pragent-prism-2: #81858c;
+  --pragent-prism-3: #d4d4d4;
+  --pragent-prism-core: #4176e6;
+  --pragent-prism-wash-alpha: 0%;
+}
+[data-theme="dark"][data-palette="harness"] {
+  --pragent-prism-1: #7aaaff;
+  --pragent-prism-2: #a2a4a6;
+  --pragent-prism-3: #545557;
+  --pragent-prism-core: #7aaaff;
+  --pragent-prism-wash-alpha: 0%;
 }
 
 /* 1. 极光磨砂 (aurora)：专属棱镜彩虹卡片 + 流动竖条 + 彩虹光环运行球 */
@@ -9128,14 +9519,11 @@ html[data-composer-resizing="true"] *::after {
 }
 
 @keyframes pragent-prism-flow {
-  0% {
-    background-position: 0% 0%;
+  0%, 100% {
+    transform: translate3d(0, 0%, 0);
   }
   50% {
-    background-position: 0% 100%;
-  }
-  100% {
-    background-position: 0% 0%;
+    transform: translate3d(0, -54%, 0);
   }
 }
 
@@ -9193,7 +9581,7 @@ html[data-composer-resizing="true"] *::after {
   background: var(--ui-bg-elevated);
   border-color: var(--ui-border-strong);
   box-shadow: none;
-  transition: border-color var(--ui-dur-snap), background-color var(--ui-dur-snap);
+  transition: border-color var(--ui-dur-snap) var(--ui-ease-out), background-color var(--ui-dur-snap) var(--ui-ease-out), transform var(--ui-dur-fast) var(--ui-ease-out);
 }
 [data-theme="light"] .pragent-new-session {
   box-shadow: none;
@@ -9221,7 +9609,7 @@ html[data-composer-resizing="true"] *::after {
   color: var(--ui-text-secondary);
   cursor: pointer;
   opacity: 0;
-  transition: opacity 120ms, background-color 120ms, color 120ms;
+  transition: opacity var(--ui-dur-snap) var(--ui-ease-out), background-color var(--ui-dur-snap) var(--ui-ease-out), color var(--ui-dur-snap) var(--ui-ease-out);
 }
 .pragent-sidebar-action svg {
   width: 14px;
@@ -9230,12 +9618,16 @@ html[data-composer-resizing="true"] *::after {
 .pragent-session-row .pragent-sidebar-action {
   pointer-events: none;
 }
+.pragent-session-meta {
+  transition: opacity var(--ui-dur-snap) var(--ui-ease-out);
+}
 :is(.pragent-workspace-row, .pragent-session-row):is(:hover, :has(:focus-visible, [aria-haspopup][aria-expanded="true"])) .pragent-sidebar-action {
   opacity: 1;
   pointer-events: auto;
 }
 .pragent-session-row:is(:hover, :has(:focus-visible, [aria-expanded="true"])) .pragent-session-meta {
-  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
 }
 .pragent-sidebar-action:is(:hover, :focus-visible, [aria-expanded="true"]) {
   color: var(--ui-text-primary);
@@ -9292,11 +9684,25 @@ html[data-composer-resizing="true"] *::after {
   );
 }
 [data-palette="aurora"] .pragent-session-row[data-running="true"] .pragent-sidebar-indicator {
-  background-size: 100% 220%;
-  animation: pragent-prism-flow 2.2s ease-in-out infinite;
+  position: relative;
+  overflow: hidden;
+  background-image: none;
   box-shadow:
     0 0 6px color-mix(in srgb, var(--pragent-prism-1) 42%, transparent),
     0 0 10px color-mix(in srgb, var(--pragent-prism-3) 42%, transparent);
+}
+[data-palette="aurora"] .pragent-session-row[data-running="true"] .pragent-sidebar-indicator::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 220%;
+  background-image: linear-gradient(
+    180deg,
+    var(--pragent-prism-1) 0%,
+    var(--pragent-prism-2) 48%,
+    var(--pragent-prism-3) 100%
+  );
+  animation: pragent-prism-flow 2.2s ease-in-out infinite;
 }
 
 /* 2. Claude 暖陶：温润社论纸卡 + 暖陶书签竖条（无彩虹光晕） */
@@ -9412,21 +9818,21 @@ html[data-composer-resizing="true"] *::after {
   pointer-events: none;
 }
 
-/* 仅极光磨砂保留克制的棱镜柔光，其余主题保持干净利落的色阶表达 */
+/* 仅极光磨砂保留克制的棱镜柔光，使用径向渐变羽化代替实时 filter: blur(4px)。 */
 [data-palette="aurora"] .pragent-running-orb::before {
   display: block;
-  background: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--pragent-prism-1) 55%, transparent),
-    color-mix(in srgb, var(--pragent-prism-2) 45%, transparent),
-    color-mix(in srgb, var(--pragent-prism-3) 55%, transparent)
+  inset: -4px -5px;
+  background: radial-gradient(
+    closest-side,
+    color-mix(in srgb, var(--pragent-prism-2) 55%, transparent),
+    color-mix(in srgb, var(--pragent-prism-3) 32%, transparent) 55%,
+    transparent 100%
   );
-  opacity: 0.24;
-  filter: blur(4px);
+  opacity: 0.42;
 }
 
 [data-theme="dark"][data-palette="aurora"] .pragent-running-orb::before {
-  opacity: 0.4;
+  opacity: 0.62;
 }
 
 /* 按主题微调 5 柱色阶层次 */
@@ -9498,10 +9904,10 @@ html[data-composer-resizing="true"] *::after {
   animation-delay: -0.8s;
 }
 
-[data-motion="reduced"] .pragent-sidebar-indicator,
-[data-motion="reduced"] .pragent-running-orb::before,
+[data-motion="reduced"] .pragent-sidebar-indicator::before,
 [data-motion="reduced"] .pragent-running-bar {
   animation: none !important;
+  will-change: auto;
 }
 [data-motion="reduced"] .pragent-running-bar:nth-child(1) { transform: scaleY(0.55); }
 [data-motion="reduced"] .pragent-running-bar:nth-child(2) { transform: scaleY(0.8); }
@@ -9509,16 +9915,16 @@ html[data-composer-resizing="true"] *::after {
 [data-motion="reduced"] .pragent-running-bar:nth-child(4) { transform: scaleY(0.7); }
 [data-motion="reduced"] .pragent-running-bar:nth-child(5) { transform: scaleY(0.45); }
 @media (prefers-reduced-motion: reduce) {
-  .pragent-sidebar-indicator,
-  .pragent-running-orb::before,
-  .pragent-running-bar {
+  :root:not([data-motion="full"]) .pragent-sidebar-indicator::before,
+  :root:not([data-motion="full"]) .pragent-running-bar {
     animation: none !important;
+    will-change: auto;
   }
-  .pragent-running-bar:nth-child(1) { transform: scaleY(0.55); }
-  .pragent-running-bar:nth-child(2) { transform: scaleY(0.8); }
-  .pragent-running-bar:nth-child(3) { transform: scaleY(1); }
-  .pragent-running-bar:nth-child(4) { transform: scaleY(0.7); }
-  .pragent-running-bar:nth-child(5) { transform: scaleY(0.45); }
+  :root:not([data-motion="full"]) .pragent-running-bar:nth-child(1) { transform: scaleY(0.55); }
+  :root:not([data-motion="full"]) .pragent-running-bar:nth-child(2) { transform: scaleY(0.8); }
+  :root:not([data-motion="full"]) .pragent-running-bar:nth-child(3) { transform: scaleY(1); }
+  :root:not([data-motion="full"]) .pragent-running-bar:nth-child(4) { transform: scaleY(0.7); }
+  :root:not([data-motion="full"]) .pragent-running-bar:nth-child(5) { transform: scaleY(0.45); }
 }
 
 /* =========================================================
@@ -9535,12 +9941,13 @@ details::details-content {
   opacity: 0;
   transition:
     block-size var(--ui-dur-layout) var(--ui-ease-out),
-    opacity var(--ui-dur-snap) var(--ui-ease-out),
+    opacity var(--ui-dur-snap) var(--ui-ease-exit),
     content-visibility var(--ui-dur-layout) allow-discrete;
 }
 details[open]::details-content {
   block-size: auto;
   opacity: 1;
+  transition-timing-function: var(--ui-ease-out);
 }
 
 /* 折叠组展开时的平滑高度过渡（使用 @starting-style 配合 interpolate-size: allow-keywords） */
@@ -9559,40 +9966,46 @@ details[open]::details-content {
   }
 }
 
-/* 2. 轻量低对比骨架屏（随明暗色板自适应，无刺眼闪烁） */
+/* 2. 轻量低对比骨架屏（独立 ::after 走 transform 合成，避免每帧重绘渐变背景） */
 @keyframes pragent-skeleton-sweep {
-  0% {
-    background-position: 100% 0;
+  from {
+    transform: translate3d(-100%, 0, 0);
   }
-  100% {
-    background-position: -100% 0;
+  to {
+    transform: translate3d(100%, 0, 0);
   }
 }
 .pragent-skeleton {
+  position: relative;
+  overflow: hidden;
   border-radius: 6px;
+  background: color-mix(in srgb, var(--ui-text-primary) 6%, transparent);
+}
+.pragent-skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
   background: linear-gradient(
     90deg,
-    color-mix(in srgb, var(--ui-text-primary) 5%, transparent) 25%,
-    color-mix(in srgb, var(--ui-text-primary) 10%, transparent) 50%,
-    color-mix(in srgb, var(--ui-text-primary) 5%, transparent) 75%
+    transparent 0%,
+    color-mix(in srgb, var(--ui-text-primary) 7%, transparent) 50%,
+    transparent 100%
   );
-  background-size: 200% 100%;
-  animation: pragent-skeleton-sweep 1.5s ease-in-out infinite;
+  transform: translate3d(-100%, 0, 0);
+  animation: pragent-skeleton-sweep 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
-/* 3. 设置页分组克制错峰入场（仅 25ms 间隔、封顶 125ms，首帧保持高可读性） */
+/* 3. 设置页分组克制错峰淡入（方案 A：位移仅由外层轻量过渡承担，避免双重垂直滑动） */
 @keyframes pragent-stagger-in {
   from {
     opacity: 0.92;
-    transform: translateY(6px);
   }
   to {
     opacity: 1;
-    transform: none;
   }
 }
 .pragent-settings-stack > * {
-  animation: pragent-stagger-in 180ms var(--ui-ease-out) backwards;
+  animation: pragent-stagger-in var(--ui-dur-base) var(--ui-ease-out) backwards;
 }
 .pragent-settings-stack > :nth-child(2) { animation-delay: 25ms; }
 .pragent-settings-stack > :nth-child(3) { animation-delay: 50ms; }
@@ -9610,19 +10023,32 @@ details[open]::details-content {
   background: color-mix(in srgb, var(--ui-border-subtle) 55%, transparent);
   pointer-events: none;
 }
+.pragent-code-fade-in {
+  animation: pragent-layer-fade-in var(--ui-dur-snap) var(--ui-ease-out);
+}
+[data-motion="reduced"] .pragent-code-fade-in {
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion="full"]) .pragent-code-fade-in {
+    animation: none !important;
+  }
+}
+
 .pragent-reading-progress-fill {
   height: 100%;
   width: 100%;
   transform-origin: left center;
   transform: scaleX(0);
   background: color-mix(in srgb, var(--ui-accent) 72%, transparent);
+  transition: transform var(--ui-dur-fast) var(--ui-ease-out);
 }
 
 /* 5. 图片灯箱悬浮底栏轻质液态玻璃药丸（1px 内高光 + 极微边缘光泽，文字保持锐利） */
 .pragent-liquid-pill {
   background: rgba(18, 20, 26, 0.52);
-  -webkit-backdrop-filter: blur(14px) saturate(1.45) brightness(1.04);
-  backdrop-filter: blur(14px) saturate(1.45) brightness(1.04);
+  -webkit-backdrop-filter: blur(14px) saturate(145%) brightness(1.04);
+  backdrop-filter: blur(14px) saturate(145%) brightness(1.04);
   border: 1px solid rgba(255, 255, 255, 0.16);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.28),
@@ -9640,25 +10066,58 @@ details[open]::details-content {
 
 [data-motion="reduced"] details::details-content,
 [data-motion="reduced"] .pragent-collapse-body,
-[data-motion="reduced"] .pragent-skeleton,
+[data-motion="reduced"] .pragent-skeleton::after,
 [data-motion="reduced"] .pragent-settings-stack > *,
 [data-motion="reduced"] .pragent-settings-preset::before {
   animation: none !important;
   transition: none !important;
 }
-[data-motion="reduced"] .pragent-settings-preset::before {
+[data-motion="reduced"] .pragent-settings-preset::before,
+[data-motion="reduced"] .pragent-skeleton::after {
   display: none;
 }
 @media (prefers-reduced-motion: reduce) {
-  details::details-content,
-  .pragent-collapse-body,
-  .pragent-skeleton,
-  .pragent-settings-stack > *,
-  .pragent-settings-preset::before {
+  :root:not([data-motion="full"]) {
+    --ui-dur-fast: 0ms;
+    --ui-dur-snap: 0ms;
+    --ui-dur-base: 0ms;
+    --ui-dur-layout: 0ms;
+    --ui-dur-panel: 0ms;
+    --ui-dur-page: 0ms;
+    --ui-dur-slow: 0ms;
+  }
+  :root:not([data-motion="full"]) :is(
+    .animate-spin, .animate-pulse, .animate-ping, .animate-bounce,
+    .pragent-animate-backdrop, .pragent-modal-backdrop, .pragent-animate-modal, .pragent-animate-popover, .pragent-animate-drawer,
+    .pragent-composer-beam::after, .pragent-stop-btn::before, .pragent-stop-ring::before,
+    .pragent-stream-caret, .dsh-smooth-caret-blink, .pragent-activity-ghost, .pragent-activity-badge,
+    .dsh-thinking-scroll[data-thinking-streaming="true"]::before, .dsh-sweep-band, .dsh-sweep-glyphs,
+    .pragent-effort-sway, .pragent-effort-float, .pragent-effort-bubble, .pragent-effort-dust,
+    .pragent-effort-particle, .pragent-effort-ember, .pragent-star-twinkle, .pragent-sparkle-pop,
+    .pragent-wait-spark-spin, .pragent-wait-orbit-spin, .pragent-wait-petal-spin,
+    .pragent-wait-pulse, .pragent-wait-wave, .queue-calendar .queue-page,
+    [data-turn-landing="jump"]::after, .dsh-bubble-enter-grow
+  ) {
+    animation: none !important;
+  }
+  :root:not([data-motion="full"]) :is(
+    details::details-content, .pragent-collapse-body, .pragent-skeleton::after,
+    .pragent-settings-stack > *, .pragent-settings-preset::before
+  ) {
     animation: none !important;
     transition: none !important;
   }
-  .pragent-settings-preset::before {
+  :root:not([data-motion="full"]) :is(
+    .pragent-settings-preset::before, .pragent-skeleton::after, .pragent-toast-progress
+  ) {
     display: none;
+  }
+  :root:not([data-motion="full"]) :is(
+    .dsh-collapse, .pragent-sidebar-collapse, .dsh-smooth-caret,
+    .transition, .transition-colors, .transition-opacity, .transition-all, .transition-transform, .transition-shadow,
+    .pragent-activity-tab, .pragent-activity-badge, .pragent-activity-ghost,
+    .pragent-composer-shell, .pragent-scroll-pill, .pragent-reading-progress-fill
+  ) {
+    transition: none !important;
   }
 }

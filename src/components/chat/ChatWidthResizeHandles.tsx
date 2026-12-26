@@ -118,6 +118,7 @@ export const ChatWidthResizeHandles: React.FC<ChatWidthResizeHandlesProps> = mem
     } | null>(null);
 
     const dragCleanupRef = useRef<(() => void) | null>(null);
+    const hudLabelRef = useRef<HTMLSpanElement | null>(null);
     const hudTimerRef = useRef<number | null>(null);
     const geometryRef = useRef<HandleGeometry | null>(null);
 
@@ -224,8 +225,7 @@ export const ChatWidthResizeHandles: React.FC<ChatWidthResizeHandlesProps> = mem
 
         const applyWidthFrame = (w: number) => {
           applyDomChatContentWidth(w);
-          setHudState({ side, label: `${w}px` });
-          remeasure();
+          if (hudLabelRef.current) hudLabelRef.current.textContent = `${w}px`;
         };
 
         const onMove = (pe: PointerEvent) => {
@@ -373,7 +373,7 @@ export const ChatWidthResizeHandles: React.FC<ChatWidthResizeHandlesProps> = mem
               data-chat-width-hud="true"
               className={`dsh-chat-width-hud ${side === "left" ? "left-4" : "right-4"}`}
             >
-              <span className="font-mono font-medium tabular-nums">{hudState.label}</span>
+              <span ref={hudLabelRef} className="font-mono font-medium tabular-nums">{hudState.label}</span>
               <span className="text-tx-muted">· {t("chat.widthDoubleClickReset")}</span>
             </div>
           )}
@@ -381,7 +381,12 @@ export const ChatWidthResizeHandles: React.FC<ChatWidthResizeHandlesProps> = mem
       );
     };
 
-    return renderHandle("left", geometry.leftX);
+    return (
+      <>
+        {renderHandle("left", geometry.leftX)}
+        {renderHandle("right", geometry.rightX)}
+      </>
+    );
   }
 );
 

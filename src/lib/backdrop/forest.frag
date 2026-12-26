@@ -15,5 +15,5 @@ vec4 illuminate(vec2 uv, float t) {
   vec3 sunlit = uDark ? vec3(0.94, 1.0, 0.59) : vec3(1.0, 0.92, 0.52);
   vec4 base = washColor(wind * 2.0);
   base = layer(base, shade, (uDark ? 0.28 : 0.15) * (0.52 + mist.y - shafts * 0.46));
-  return layer(base, sunlit, scatter * (uDark ? 0.51 : 0.78));
+  return layer(base, sunlit, scatter * (uDark ? 0.51 : 0.62));
 }

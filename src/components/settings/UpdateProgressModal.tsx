@@ -13,6 +13,8 @@ import { useI18n } from "@/lib/i18n";
 import { useFocusTrap } from "@/lib/useFocusTrap";
 import { useUpdateStore } from "@/stores/useUpdateStore";
 import { ReleaseNotes } from "@/components/ui/ReleaseNotes";
+import { ModalBackdrop } from "@/components/ui/ModalShell";
+import { useDelayedPresence } from "@/hooks/useDelayedPresence";
 
 function formatMb(bytes: number): string {
   if (bytes < 1024 * 1024) {
@@ -21,9 +23,10 @@ function formatMb(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export const UpdateProgressModal: React.FC = () => {
+export const UpdateProgressModal: React.FC<{ onClosed?: () => void }> = ({ onClosed }) => {
   const { t } = useI18n();
   const modalOpen = useUpdateStore((s) => s.modalOpen);
+  const { mounted, state } = useDelayedPresence(modalOpen);
   const status = useUpdateStore((s) => s.status);
   const currentVersion = useUpdateStore((s) => s.currentVersion);
   const availableUpdate = useUpdateStore((s) => s.availableUpdate);
@@ -71,7 +74,11 @@ export const UpdateProgressModal: React.FC = () => {
     }
   }, [modalOpen, isReady]);
 
-  if (!modalOpen) return null;
+  useEffect(() => {
+    if (!modalOpen && !mounted) onClosed?.();
+  }, [modalOpen, mounted, onClosed]);
+
+  if (!mounted) return null;
 
   const targetVersion =
     (isReady || isInstalling ? downloadedVersion ?? availableUpdate?.version : availableUpdate?.version) ?? "";
@@ -82,8 +89,11 @@ export const UpdateProgressModal: React.FC = () => {
   };
 
   return (
-    <div
-      className="fixed inset-0 z-[95] flex items-center justify-center bg-black/45 backdrop-blur-[2px] p-4"
+    <ModalBackdrop
+      state={state}
+      inert={!modalOpen || undefined}
+      aria-hidden={!modalOpen || undefined}
+      className="z-[95] p-4"
       onMouseDown={(e) => {
         overlayPressRef.current = e.target === e.currentTarget;
       }}
@@ -98,10 +108,11 @@ export const UpdateProgressModal: React.FC = () => {
       <div
         ref={dialogRef}
         role="dialog"
-        aria-modal="true"
+        aria-modal={modalOpen ? "true" : undefined}
         aria-label={t("updater.modal.title")}
+        data-state={state}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[440px] rounded-[var(--ui-radius-dialog)] border border-bd-subtle bg-elevated dsw-shadow-popover overflow-hidden"
+        className="pragent-animate-modal relative z-10 w-full max-w-[440px] rounded-[var(--ui-radius-dialog)] border border-bd-subtle bg-elevated dsw-shadow-popover overflow-hidden"
       >
         <div className="flex items-center justify-between gap-3 border-b border-bd-subtle px-5 py-3.5">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -172,7 +183,7 @@ export const UpdateProgressModal: React.FC = () => {
 
               <div className="h-2 w-full overflow-hidden rounded-full bg-surface">
                 <div
-                  className={`h-full w-full origin-left transition-transform duration-200 ease-out ${
+                  className={`h-full w-full origin-left transition-[transform,background-color] duration-200 ease-out ${
                     isReady || isInstalling ? "bg-success" : "bg-accent"
                   }`}
                   style={{ transform: `scaleX(${(isReady || isInstalling ? 100 : Math.max(0, Math.min(100, progressPct))) / 100})` }}
@@ -225,7 +236,7 @@ export const UpdateProgressModal: React.FC = () => {
               <button
                 type="button"
                 onClick={() => void downloadUpdate()}
-                className="inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] bg-brand px-3 py-1.5 text-[11.5px] font-medium text-brand-fg hover:opacity-90 cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] bg-brand px-3 py-1.5 text-[11.5px] font-medium text-brand-fg transition-[opacity,transform] hover:opacity-90 active:scale-[0.98] cursor-pointer"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
                 <span>{t("updater.modal.retryDownload")}</span>
@@ -235,7 +246,7 @@ export const UpdateProgressModal: React.FC = () => {
               <button
                 type="button"
                 onClick={() => void confirmUpdate()}
-                className="inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] border border-bd-subtle px-3 py-1.5 text-[11.5px] text-tx-secondary hover:bg-hover hover:text-tx-primary cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] border border-bd-subtle px-3 py-1.5 text-[11.5px] text-tx-secondary transition-[background-color,color,transform] hover:bg-hover hover:text-tx-primary active:scale-[0.98] cursor-pointer"
               >
                 <Download className="h-3.5 w-3.5" />
                 <span>{t("updater.modal.installCached", { version: downloadedVersion })}</span>
@@ -246,7 +257,7 @@ export const UpdateProgressModal: React.FC = () => {
                 <button
                   type="button"
                   onClick={closeUpdateModal}
-                  className="rounded-[var(--ui-radius-pill)] border border-bd-subtle px-3 py-1.5 text-[11.5px] text-tx-secondary hover:bg-hover hover:text-tx-primary cursor-pointer"
+                  className="rounded-[var(--ui-radius-pill)] border border-bd-subtle px-3 py-1.5 text-[11.5px] text-tx-secondary transition-[background-color,color,transform] hover:bg-hover hover:text-tx-primary active:scale-[0.98] cursor-pointer"
                 >
                   {t("updater.modal.later")}
                 </button>
@@ -254,7 +265,7 @@ export const UpdateProgressModal: React.FC = () => {
                   ref={confirmBtnRef}
                   type="button"
                   onClick={() => void confirmUpdate()}
-                  className="inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] bg-brand px-3 py-1.5 text-[11.5px] font-medium text-brand-fg hover:opacity-90 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 rounded-[var(--ui-radius-pill)] bg-brand px-3 py-1.5 text-[11.5px] font-medium text-brand-fg transition-[opacity,transform] hover:opacity-90 active:scale-[0.98] cursor-pointer"
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
                   <span>{t("updater.modal.restartNow")}</span>
@@ -275,7 +286,7 @@ export const UpdateProgressModal: React.FC = () => {
               <button
                 type="button"
                 onClick={closeUpdateModal}
-                className="rounded-[var(--ui-radius-pill)] border border-bd-subtle px-3 py-1.5 text-[11.5px] text-tx-secondary hover:bg-hover hover:text-tx-primary cursor-pointer"
+                className="rounded-[var(--ui-radius-pill)] border border-bd-subtle px-3 py-1.5 text-[11.5px] text-tx-secondary transition-[background-color,color,transform] hover:bg-hover hover:text-tx-primary active:scale-[0.98] cursor-pointer"
               >
                 {isDownloading ? t("updater.modal.backgroundBtn") : t("common.cancel")}
               </button>
@@ -283,6 +294,6 @@ export const UpdateProgressModal: React.FC = () => {
           </div>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 };

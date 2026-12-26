@@ -20,6 +20,7 @@ import { Composer } from "./Composer";
 import { AuroraWaveBackdrop } from "./AuroraWaveBackdrop";
 import { GoalBanner } from "./GoalBanner";
 import { QueueBanner } from "./QueueBanner";
+import { useDelayedPresence } from "@/hooks/useDelayedPresence";
 import type { UsageStatsReport } from "@/types/ipc";
 
 const PALETTE_RIPPLE_CONFIG: Record<
@@ -51,92 +52,134 @@ const HomeRippleCanvas: React.FC<{ enabled: boolean }> = ({ enabled }) => {
   const visible = useAppStore((s) => s.activeMainView === "chat");
 
   useEffect(() => {
-    if (!enabled || !visible) return;
+    if (!enabled || !visible || palettePreset === "harness") return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
     const rippleCfg = PALETTE_RIPPLE_CONFIG[palettePreset] ?? PALETTE_RIPPLE_CONFIG.claude;
-    const pointer = { x: -9999, y: -9999, active: false, lastMoveAt: 0 };
+    const pointer = { x: -9999, y: -9999, active: false, lastMoveAt: 0, leavingAt: 0 };
     let rafId = 0;
-    let resizeTimer = 0;
+    let resizeRaf = 0;
     let width = 0;
     let height = 0;
     let dpr = 1;
+    let accent = "#d97757";
+    let muted = "#999";
+    let monoFont = "monospace";
+    // 离屏缓存静止基底字形与 aurora 虚线，每帧仅叠绘活跃涟漪，消除每帧 1,000+ fillText。
+    const baseCanvas = document.createElement("canvas");
+    const baseCtx = baseCanvas.getContext("2d");
+    const syncThemeColors = () => {
+      const styles = getComputedStyle(document.documentElement);
+      accent = styles.getPropertyValue("--ui-accent").trim() || "#d97757";
+      muted = styles.getPropertyValue("--ui-text-muted").trim() || "#999";
+      monoFont = styles.getPropertyValue("--ui-font-mono").trim() || "monospace";
+    };
+    syncThemeColors();
     const pixelRatio = () => Math.min(2, window.devicePixelRatio || 1);
 
-    const draw = (now: number) => {
-      rafId = 0;
-      if (resizeTimer || document.hidden || !width || !height) return;
-
-      const styles = getComputedStyle(document.documentElement);
-      const accent = styles.getPropertyValue("--ui-accent").trim() || "#d97757";
-      const muted = styles.getPropertyValue("--ui-text-muted").trim() || "#999";
-      const monoFont = styles.getPropertyValue("--ui-font-mono").trim() || "monospace";
-
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, width, height);
+    const paintBaseLayer = () => {
+      if (!baseCtx || !width || !height) return;
+      baseCanvas.width = Math.max(1, Math.round(width * dpr));
+      baseCanvas.height = Math.max(1, Math.round(height * dpr));
+      baseCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      baseCtx.clearRect(0, 0, width, height);
       if (isMotionReduced()) return;
-      ctx.font = `11px ${monoFont}`;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-
-      // 让极光首页的点阵延续会话底部的波形，静止时沿用画布现有的按需绘制。
+      baseCtx.font = `11px ${monoFont}`;
+      baseCtx.textAlign = "center";
+      baseCtx.textBaseline = "middle";
       if (palettePreset === "aurora") {
-        ctx.save();
-        ctx.strokeStyle = accent;
-        ctx.lineCap = "round";
-        ctx.setLineDash([0.1, 9]);
+        baseCtx.save();
+        baseCtx.strokeStyle = accent;
+        baseCtx.lineCap = "round";
+        baseCtx.setLineDash([0.1, 9]);
         const depth = Math.min(height * 0.32, 300);
         for (let i = 0; i < 22; i++) {
           const t = i / 21;
-          ctx.globalAlpha = 0.22 * Math.sin(t * Math.PI);
-          ctx.lineWidth = 1 + t;
-          ctx.beginPath();
-          ctx.moveTo(0, height - depth * (1 - t * 0.85));
-          ctx.bezierCurveTo(
+          baseCtx.globalAlpha = 0.22 * Math.sin(t * Math.PI);
+          baseCtx.lineWidth = 1 + t;
+          baseCtx.beginPath();
+          baseCtx.moveTo(0, height - depth * (1 - t * 0.85));
+          baseCtx.bezierCurveTo(
             width * 0.36, height - depth * (0.15 + t * 0.65),
             width * 0.62, height - depth * (1.3 - t * 1.6),
             width, height - depth * (0.6 + t * 0.25),
           );
-          ctx.stroke();
+          baseCtx.stroke();
         }
-        ctx.restore();
+        baseCtx.restore();
       }
-
       const gap = rippleCfg.gap;
-      const elapsed = now - pointer.lastMoveAt;
-      const idleFade = pointer.active ? Math.max(0.15, 1 - elapsed / 2400) : 0.12;
       const cols = Math.ceil(width / gap);
       const rows = Math.ceil(height / gap);
-      const starNodes: Array<[number, number]> = [];
-
+      baseCtx.fillStyle = muted;
+      baseCtx.globalAlpha = palettePreset === "aurora" ? 0.03 : 0.055;
       for (let r = 0; r <= rows; r++) {
         const py = r * gap + 20;
         for (let c = 0; c <= cols; c++) {
           const px = c * gap + 20;
-          const dx = px - pointer.x;
-          const dy = py - pointer.y;
-          const dist = Math.hypot(dx, dy);
-          const wave =
-            pointer.active && dist < rippleCfg.radius
-              ? Math.max(0, 1 - dist / rippleCfg.radius) *
-                (0.55 + 0.45 * Math.sin(dist * rippleCfg.freq - now * rippleCfg.speed)) *
-                idleFade
-              : 0;
-          const alpha = (palettePreset === "aurora" ? 0.03 : 0.055) + wave * 0.36;
-          ctx.globalAlpha = alpha;
-          ctx.fillStyle = wave > 0.18 ? accent : muted;
           const glyph = rippleCfg.glyphs[(r * 7 + c * 3) % rippleCfg.glyphs.length];
-          ctx.fillText(glyph, px, py);
-          if (palettePreset === "dusk" && wave > 0.16 && dist < 135 && starNodes.length < 12) {
-            starNodes.push([px, py]);
+          baseCtx.fillText(glyph, px, py);
+        }
+      }
+    };
+
+    const draw = (now: number) => {
+      rafId = 0;
+      if (document.hidden || !width || !height) return;
+
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      if (isMotionReduced()) return;
+      if (baseCanvas.width && baseCanvas.height) {
+        ctx.drawImage(baseCanvas, 0, 0);
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      const gap = rippleCfg.gap;
+      const elapsed = now - pointer.lastMoveAt;
+      const leaveFade = pointer.leavingAt > 0 ? Math.max(0, 1 - (now - pointer.leavingAt) / 380) : 1;
+      const idleFade = pointer.active
+        ? Math.max(0, 1 - elapsed / 2200) * leaveFade
+        : 0;
+      const starNodes: Array<[number, number]> = [];
+      const baseAlpha = palettePreset === "aurora" ? 0.03 : 0.055;
+
+      if (idleFade > 0.005) {
+        ctx.font = `11px ${monoFont}`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        const rMin = Math.max(0, Math.floor((pointer.y - rippleCfg.radius - 20) / gap));
+        const rMax = Math.min(Math.ceil(height / gap), Math.ceil((pointer.y + rippleCfg.radius - 20) / gap));
+        const cMin = Math.max(0, Math.floor((pointer.x - rippleCfg.radius - 20) / gap));
+        const cMax = Math.min(Math.ceil(width / gap), Math.ceil((pointer.x + rippleCfg.radius - 20) / gap));
+        for (let r = rMin; r <= rMax; r++) {
+          const py = r * gap + 20;
+          for (let c = cMin; c <= cMax; c++) {
+            const px = c * gap + 20;
+            const dx = px - pointer.x;
+            const dy = py - pointer.y;
+            const dist = Math.hypot(dx, dy);
+            if (dist >= rippleCfg.radius) continue;
+            const wave =
+              Math.max(0, 1 - dist / rippleCfg.radius) *
+              (0.55 + 0.45 * Math.sin(dist * rippleCfg.freq - now * rippleCfg.speed)) *
+              idleFade;
+            if (wave <= 0.015) continue;
+            const glyph = rippleCfg.glyphs[(r * 7 + c * 3) % rippleCfg.glyphs.length];
+            ctx.globalAlpha = baseAlpha + wave * 0.36;
+            ctx.fillStyle = wave > 0.18 ? accent : muted;
+            ctx.fillText(glyph, px, py);
+            if (palettePreset === "dusk" && wave > 0.16 && dist < 135 && starNodes.length < 12) {
+              starNodes.push([px, py]);
+            }
           }
         }
       }
 
-      if (pointer.active && idleFade > 0.18) {
+      if (idleFade > 0.02) {
         if (palettePreset === "dusk" && starNodes.length >= 2) {
           ctx.strokeStyle = accent;
           ctx.lineWidth = 0.65;
@@ -167,17 +210,21 @@ const HomeRippleCanvas: React.FC<{ enabled: boolean }> = ({ enabled }) => {
           ctx.lineTo(pointer.x, pointer.y + 14);
           ctx.stroke();
         } else if (palettePreset === "aurora") {
+          const ringPhase = (now * 0.00083) % 1;
           ctx.strokeStyle = accent;
           ctx.lineWidth = 0.7;
-          ctx.globalAlpha = 0.1 * idleFade;
+          ctx.globalAlpha = 0.12 * Math.sin(ringPhase * Math.PI) * idleFade;
           ctx.beginPath();
-          ctx.arc(pointer.x, pointer.y, 44 + ((now * 0.03) % 36), 0, Math.PI * 2);
+          ctx.arc(pointer.x, pointer.y, 44 + ringPhase * 36, 0, Math.PI * 2);
           ctx.stroke();
         }
       }
 
-      if (pointer.active && elapsed < 2500) {
+      if (pointer.active && idleFade > 0.005) {
         rafId = window.requestAnimationFrame(draw);
+      } else if (pointer.leavingAt > 0) {
+        pointer.active = false;
+        pointer.leavingAt = 0;
       }
     };
 
@@ -188,27 +235,31 @@ const HomeRippleCanvas: React.FC<{ enabled: boolean }> = ({ enabled }) => {
       pointer.x = e.clientX - rect.left;
       pointer.y = e.clientY - rect.top;
       pointer.active = true;
+      pointer.leavingAt = 0;
       pointer.lastMoveAt = performance.now();
       if (!rafId) {
         rafId = window.requestAnimationFrame(draw);
       }
     };
     const resetRipple = () => {
-      pointer.active = false;
+      if (!pointer.active) return;
+      // Smoothly decay out instead of snapping all glyphs off in 1 frame.
+      pointer.leavingAt = performance.now();
       if (!rafId) {
         rafId = window.requestAnimationFrame(draw);
       }
     };
 
-    // 拖动时由 CSS 拉伸原画面，位图尺寸更新和重绘放在同一帧，避免清空后闪一下。
+    // rAF 合并缩放重绘，利用离屏 baseLayer 消除拖窗时的 120ms 拉伸糊化。
     const resizeAndDraw = () => {
-      resizeTimer = 0;
+      resizeRaf = 0;
       if (document.hidden) return;
       width = canvas.clientWidth;
       height = canvas.clientHeight;
       dpr = pixelRatio();
       canvas.width = Math.max(1, Math.round(width * dpr));
       canvas.height = Math.max(1, Math.round(height * dpr));
+      paintBaseLayer();
       if (rafId) window.cancelAnimationFrame(rafId);
       draw(performance.now());
     };
@@ -216,13 +267,19 @@ const HomeRippleCanvas: React.FC<{ enabled: boolean }> = ({ enabled }) => {
       if (document.hidden) return;
       const densityChanged = dpr !== pixelRatio();
       if (!densityChanged && width === canvas.clientWidth && height === canvas.clientHeight) return;
-      window.clearTimeout(resizeTimer);
-      if (densityChanged) resizeAndDraw();
-      else resizeTimer = window.setTimeout(resizeAndDraw, 120);
+      if (densityChanged) {
+        if (resizeRaf) window.cancelAnimationFrame(resizeRaf);
+        resizeAndDraw();
+      } else if (!resizeRaf) {
+        resizeRaf = window.requestAnimationFrame(resizeAndDraw);
+      }
     };
     const onVisibilityChange = () => {
       pointer.active = false;
-      window.clearTimeout(resizeTimer);
+      if (resizeRaf) {
+        window.cancelAnimationFrame(resizeRaf);
+        resizeRaf = 0;
+      }
       window.cancelAnimationFrame(rafId);
       rafId = 0;
       if (!document.hidden) resizeAndDraw();
@@ -233,19 +290,24 @@ const HomeRippleCanvas: React.FC<{ enabled: boolean }> = ({ enabled }) => {
     document.addEventListener("visibilitychange", onVisibilityChange);
     const stopWatchingRatio = watchPixelRatio(scheduleResize);
     window.addEventListener("resize", scheduleResize);
-    const appearance = new MutationObserver(resetRipple);
+    const appearance = new MutationObserver(() => {
+      syncThemeColors();
+      paintBaseLayer();
+      resetRipple();
+      if (!rafId) rafId = window.requestAnimationFrame(draw);
+    });
     appearance.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["data-theme", "data-motion"],
+      attributeFilter: ["data-theme", "data-palette", "data-motion"],
     });
     const ro = new ResizeObserver(scheduleResize);
     ro.observe(canvas);
 
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId);
+      if (resizeRaf) window.cancelAnimationFrame(resizeRaf);
       parent?.removeEventListener("pointermove", onPointerMove);
       parent?.removeEventListener("pointerleave", resetRipple);
-      window.clearTimeout(resizeTimer);
       stopWatchingRatio();
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("resize", scheduleResize);
@@ -391,12 +453,18 @@ export const HeroView: React.FC<HeroViewProps> = ({
     wsTriggerRef.current?.focus({ preventScroll: true });
     handleOpenFolder(folder);
   };
-  const workspaceMenuDropdown = wsMenuStyle && createPortal(
+  const wsMenuPresence = useDelayedPresence(Boolean(wsMenuStyle));
+  const lastWsMenuStyleRef = useRef(wsMenuStyle);
+  if (wsMenuStyle) lastWsMenuStyleRef.current = wsMenuStyle;
+  const activeWsMenuStyle = wsMenuStyle ?? lastWsMenuStyleRef.current;
+  const workspaceMenuDropdown = wsMenuPresence.mounted && activeWsMenuStyle && createPortal(
     <div
       ref={wsMenuRef}
       role="menu"
+      data-state={wsMenuPresence.state}
+      inert={!wsMenuStyle || undefined}
       aria-label={t("hero.chooseWorkspace")}
-      style={wsMenuStyle}
+      style={activeWsMenuStyle}
       onKeyDown={(e) => handleMenuKeyDown(e, wsTriggerRef.current!, () => setWsMenuStyle(null))}
       className="pragent-nav-menu pragent-animate-popover fixed z-[70] overflow-y-auto dsw-shadow-popover"
     >

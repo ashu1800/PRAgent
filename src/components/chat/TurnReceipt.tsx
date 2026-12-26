@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { ChevronRight, ExternalLink, FileDiff, RotateCcw } from "lucide-react";
 import { DiffView } from "@/components/tools/DiffView";
+import { Collapse } from "@/components/ui/Collapse";
 import { appConfirm } from "@/components/ui/AppDialog";
 import { FileTypeIcon } from "@/components/ui/FileTypeIcon";
 import { toRelativeDisplayPath } from "@/lib/agentHelpers";
@@ -114,7 +115,7 @@ export function TurnReceipt({ summary, turnId, onLocate }: {
       </div>
       {rewound !== null && <p role="status" className="px-3 pb-2 text-sm text-success">{t("turn.rewindDone", { count: rewound })}</p>}
       {error && <p role="alert" className="break-words px-3 pb-2 text-sm text-danger">{error}</p>}
-      {expanded && (
+      <Collapse open={expanded}>
         <div className="space-y-3 border-t border-bd-subtle px-3 py-3 @max-[380px]:px-2">
           {hasFiles && <p className="text-[12px] leading-relaxed text-tx-secondary">{t("turn.receiptScope")}</p>}
           {summary.files.map((file) => {
@@ -155,12 +156,14 @@ export function TurnReceipt({ summary, turnId, onLocate }: {
                   <ExternalLink className="size-[14px]" />
                 </button>
               </div>
-              {selectedFile === file.path && file.edits.map((edit, index) => (
-                <div key={edit.id} className="border-t border-bd-subtle">
-                  <p className="bg-code px-3 py-1 font-mono text-[12px] text-tx-secondary">{index + 1}. {edit.tool}</p>
-                  <DiffView hunks={edit.hunks} />
-                </div>
-              ))}
+              <Collapse open={selectedFile === file.path}>
+                {file.edits.map((edit, index) => (
+                  <div key={edit.id} className="border-t border-bd-subtle">
+                    <p className="bg-code px-3 py-1 font-mono text-[12px] text-tx-secondary">{index + 1}. {edit.tool}</p>
+                    <DiffView hunks={edit.hunks} />
+                  </div>
+                ))}
+              </Collapse>
             </div>
             );
           })}
@@ -192,7 +195,7 @@ export function TurnReceipt({ summary, turnId, onLocate }: {
             </button>}
           </div>
         </div>
-      )}
+      </Collapse>
     </section>
   );
 }

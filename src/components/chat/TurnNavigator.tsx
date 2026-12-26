@@ -288,8 +288,8 @@ export const TurnNavigator: React.FC<TurnNavigatorProps> = memo(
             <div
               role="tooltip"
               data-turn-nav-preview="true"
-              style={{ top: `${cardTop}px` }}
-              className={`pragent-turn-nav-card pragent-animate-popover pointer-events-none absolute z-30 box-border max-h-[100px] w-[288px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-[var(--ui-radius-popover)] border border-bd-strong bg-elevated px-3 py-3 text-tx-primary dsw-shadow-popover ${
+              style={{ top: `${cardTop}px`, "--enter-y": "0px" } as React.CSSProperties}
+              className={`pragent-turn-nav-card pragent-animate-popover pointer-events-none absolute z-30 box-border max-h-[100px] w-[288px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-[var(--ui-radius-popover)] border border-bd-strong bg-elevated px-3 py-3 text-tx-primary dsw-shadow-popover transition-[top] duration-[var(--ui-dur-snap)] ease-[var(--ui-ease-out)] ${
                 isRight ? "right-full mr-2.5" : "left-full ml-2.5"
               }`}
             >

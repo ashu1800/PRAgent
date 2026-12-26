@@ -46,17 +46,17 @@ export const RollingSummaryText: React.FC<{
       {head}
       <span
         key={gen}
-        className="relative inline-flex items-baseline overflow-hidden align-baseline"
+        className="relative inline-grid min-w-0 items-baseline overflow-hidden align-baseline"
       >
         {oldMid ? (
           <span
             aria-hidden="true"
-            className="dsh-roll-digit-exit pointer-events-none absolute inset-0 inline-block whitespace-nowrap"
+            className="dsh-roll-digit-exit pointer-events-none col-start-1 row-start-1 inline-block whitespace-nowrap"
           >
             {oldMid}
           </span>
         ) : null}
-        <span className="dsh-roll-digit-enter inline-block whitespace-nowrap">
+        <span className="dsh-roll-digit-enter col-start-1 row-start-1 inline-block whitespace-nowrap">
           {newMid || "\u200b"}
         </span>
       </span>
@@ -130,19 +130,23 @@ export const SwappingText: React.FC<{
 }> = ({ text, className = "" }) => {
   const { previous, gen } = useValueSwap(text, durations.standard);
   return (
-    <span className={`relative inline-flex items-center ${className}`}>
+    <span className={`relative inline-flex items-center overflow-hidden ${className}`}>
       {previous !== null && (
         <span
           key={`out-${gen}`}
           aria-hidden="true"
-          className="dsh-swap-out pointer-events-none absolute inset-0 inline-flex items-center whitespace-nowrap"
+          className="dsh-swap-out pointer-events-none absolute inset-0 inline-flex items-center overflow-hidden text-ellipsis whitespace-nowrap"
         >
           {previous}
         </span>
       )}
       <span
         key={`in-${gen}`}
-        className={gen > 0 ? "dsh-swap-in inline-flex items-center" : "inline-flex items-center"}
+        className={
+          gen > 0
+            ? "dsh-swap-in inline-flex items-center overflow-hidden text-ellipsis whitespace-nowrap"
+            : "inline-flex items-center overflow-hidden text-ellipsis whitespace-nowrap"
+        }
       >
         {text}
       </span>
@@ -159,6 +163,16 @@ export const TextShimmer: React.FC<{
   className?: string;
   children: React.ReactNode;
 }> = ({ active, shimmerText, className = "", children }) => {
+  const [swapping, setSwapping] = useState(false);
+  const prevTextRef = useRef(shimmerText);
+  useEffect(() => {
+    if (prevTextRef.current === shimmerText) return;
+    prevTextRef.current = shimmerText;
+    setSwapping(true);
+    const timer = window.setTimeout(() => setSwapping(false), durations.standard);
+    return () => window.clearTimeout(timer);
+  }, [shimmerText]);
+
   if (!active || !shimmerText) {
     return <span className={className}>{children}</span>;
   }
@@ -166,7 +180,12 @@ export const TextShimmer: React.FC<{
   return (
     <span className={`relative inline-block max-w-full overflow-hidden align-bottom ${className}`}>
       {children}
-      <span aria-hidden="true" className="dsh-sweep-band">
+      <span
+        aria-hidden="true"
+        className={`dsh-sweep-band transition-opacity duration-[var(--ui-dur-fast)] ${
+          swapping ? "opacity-0" : "opacity-100"
+        }`}
+      >
         <span className="dsh-sweep-glyphs">{shimmerText}</span>
       </span>
     </span>
@@ -203,6 +222,12 @@ export const ProcessColumnContainer: React.FC<{
   };
 
   useEffect(() => {
+    if (open) {
+      autoFollowRef.current = true;
+    }
+  }, [open]);
+
+  useEffect(() => {
     if (!open || layout !== "column") return;
     const el = scrollRef.current;
     if (!el) return;
@@ -211,12 +236,6 @@ export const ProcessColumnContainer: React.FC<{
     }
     syncEdges();
   }, [open, layout, running, itemCount]);
-
-  useEffect(() => {
-    if (open) {
-      autoFollowRef.current = true;
-    }
-  }, [open]);
 
   useEffect(() => {
     if (!open || layout !== "column") return;
@@ -230,6 +249,7 @@ export const ProcessColumnContainer: React.FC<{
       syncEdges();
     });
     ro.observe(inner);
+    ro.observe(el);
     return () => ro.disconnect();
   }, [open, layout, running]);
 

@@ -7,6 +7,8 @@
  * and React render paths without layoutId collisions across concurrent modals.
  */
 
+import { isMotionReduced } from "./motion";
+
 const CONTAINER_SELECTOR =
   ".dsw-settings-segmented, .pragent-send-mode, .pragent-segmented";
 const ACTIVE_ITEM_SELECTOR =
@@ -19,16 +21,7 @@ const OBSERVED_ATTR = "data-active, aria-pressed, aria-selected";
 interface TrackedState {
   thumb: HTMLSpanElement;
   activeEl: HTMLElement | null;
-}
-
-function reducedMotionActive(): boolean {
-  if (typeof document === "undefined") return true;
-  if (document.documentElement.dataset.motion === "reduced") return true;
-  return (
-    typeof window !== "undefined" &&
-    typeof window.matchMedia === "function" &&
-    window.matchMedia("(prefers-reduced-motion: reduce)").matches
-  );
+  lastY: number | null;
 }
 
 function findActiveItem(container: HTMLElement): HTMLElement | null {
@@ -89,7 +82,7 @@ export function installSegmentedThumb(): () => void {
     thumb.className = THUMB_CLASS;
     thumb.setAttribute("aria-hidden", "true");
     container.insertBefore(thumb, container.firstChild);
-    const state: TrackedState = { thumb, activeEl: null };
+    const state: TrackedState = { thumb, activeEl: null, lastY: null };
     states.set(container, state);
     tracked.add(container);
     resizeObserver?.observe(container);
@@ -109,19 +102,23 @@ export function installSegmentedThumb(): () => void {
   }
 
   function applyThumbPosition(
-    thumb: HTMLSpanElement,
+    state: TrackedState,
     container: HTMLElement,
     active: HTMLElement,
     animate: boolean
   ) {
+    const { thumb } = state;
     const { x, y, w, h } = measureRelativeRect(container, active);
     if (w <= 0 || h <= 0) return;
 
     const borderRadius = getComputedStyle(active).borderRadius;
     if (borderRadius) thumb.style.borderRadius = borderRadius;
 
+    // 换行时跳过斜向飞越动画，避免滑块穿过两行文字之间。
+    const wrappedRow = state.lastY !== null && Math.abs(y - state.lastY) > h * 0.6;
     const shouldAnimate =
-      animate && thumb.hasAttribute(PLACED_ATTR) && !reducedMotionActive();
+      animate && !wrappedRow && thumb.hasAttribute(PLACED_ATTR) && !isMotionReduced();
+    state.lastY = y;
 
     if (!shouldAnimate) {
       thumb.style.transition = "none";
@@ -153,6 +150,7 @@ export function installSegmentedThumb(): () => void {
       const state = states.get(container);
       if (state) {
         state.activeEl = null;
+        state.lastY = null;
         state.thumb.removeAttribute(PLACED_ATTR);
         state.thumb.style.opacity = "0";
       }
@@ -163,7 +161,7 @@ export function installSegmentedThumb(): () => void {
     const changed = state.activeEl !== null && state.activeEl !== active;
     state.activeEl = active;
     state.thumb.style.opacity = "";
-    applyThumbPosition(state.thumb, container, active, allowAnimate && changed);
+    applyThumbPosition(state, container, active, allowAnimate && changed);
   }
 
   function scheduleSync(container: HTMLElement) {
@@ -205,8 +203,17 @@ export function installSegmentedThumb(): () => void {
         if (mutation.removedNodes.length > 0 && mutation.target instanceof Element) {
           const parentContainer = mutation.target.closest<HTMLElement>(CONTAINER_SELECTOR);
           if (parentContainer) scheduleSync(parentContainer);
-          for (const el of Array.from(tracked)) {
-            if (!el.isConnected) cleanupContainer(el);
+          let mayContainSegmented = false;
+          for (const node of mutation.removedNodes) {
+            if (node instanceof Element && (node.matches(CONTAINER_SELECTOR) || node.querySelector(CONTAINER_SELECTOR))) {
+              mayContainSegmented = true;
+              break;
+            }
+          }
+          if (mayContainSegmented) {
+            for (const el of Array.from(tracked)) {
+              if (!el.isConnected) cleanupContainer(el);
+            }
           }
         }
       }

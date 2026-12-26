@@ -5,7 +5,7 @@ import { useI18n } from "@/lib/i18n";
 import { useFocusTrap } from "@/lib/useFocusTrap";
 import * as m from "motion/react-m";
 import { useMotionEnabled } from "@/lib/useMotionEnabled";
-import { exitTransition, modalVariants, shadeTransition, springs } from "@/lib/motionTokens";
+import { exitTransition, modalEnterTransition, modalVariants, shadeTransition, springs } from "@/lib/motionTokens";
 
 type DialogRequest =
   | {
@@ -64,7 +64,7 @@ const DIALOG_BACKDROP_VARIANTS = {
 };
 
 const DIALOG_POPOVER_VARIANTS = {
-  hidden: { y: 5, scale: 0.96 },
+  hidden: { opacity: 0, y: 5, scale: 0.96 },
   enter: { opacity: 1, y: 0, scale: 1 },
   exit: { opacity: 0, y: 4, scale: 0.97 },
 };
@@ -78,13 +78,16 @@ function positionConfirm(card: HTMLElement, confirm: HTMLButtonElement, anchor: 
   const maxTop = window.innerHeight - height - margin;
   let left = anchor.right + gap;
   let top = anchor.top + anchor.height / 2 - (confirm.offsetTop + confirm.offsetHeight / 2);
+  let origin = "left center";
   if (left > maxLeft) {
     left = anchor.left + anchor.width / 2 - (confirm.offsetLeft + confirm.offsetWidth / 2);
     const above = anchor.top - height - gap;
     top = above >= margin ? above : anchor.bottom + gap;
+    origin = above >= margin ? "bottom center" : "top center";
   }
   card.style.left = `${Math.max(margin, Math.min(left, maxLeft))}px`;
   card.style.top = `${Math.max(margin, Math.min(top, maxTop))}px`;
+  card.style.transformOrigin = origin;
 }
 
 export function appConfirm(options: {
@@ -176,6 +179,7 @@ export const AppDialogHost: React.FC = () => {
       window.removeEventListener("resize", update);
       card.style.removeProperty("top");
       card.style.removeProperty("left");
+      card.style.removeProperty("transform-origin");
     };
   }, [active, anchor, dialogRef]);
 
@@ -291,7 +295,7 @@ export const AppDialogHost: React.FC = () => {
           pending
             ? compact
               ? springs.snappy
-              : springs.natural
+              : modalEnterTransition
             : exitTransition
         }
         onAnimationComplete={(definition) => {

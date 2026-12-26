@@ -219,10 +219,20 @@ export const Select: React.FC<SelectProps> = ({
       if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return;
       setOpen(false);
     };
-    // Keep the popup glued to its trigger; scrolling the list itself must not dismiss it.
+    // Keep the popup glued to its trigger; throttle with rAF and dismiss if trigger leaves viewport.
+    let scrollRaf = 0;
     const onScroll = (event: Event) => {
       if (menuRef.current?.contains(event.target as Node)) return;
-      syncPosition();
+      if (scrollRaf) return;
+      scrollRaf = window.requestAnimationFrame(() => {
+        scrollRaf = 0;
+        const rect = triggerRef.current?.getBoundingClientRect();
+        if (!rect || rect.bottom < 0 || rect.top > window.innerHeight) {
+          setOpen(false);
+          return;
+        }
+        syncPosition();
+      });
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
@@ -238,6 +248,7 @@ export const Select: React.FC<SelectProps> = ({
     window.addEventListener("scroll", onScroll, true);
     window.addEventListener("resize", syncPosition);
     return () => {
+      window.cancelAnimationFrame(scrollRaf);
       document.removeEventListener("pointerdown", onPointerDown, true);
       document.removeEventListener("focusin", onFocusIn, true);
       document.removeEventListener("keydown", onKeyDown, true);
@@ -371,7 +382,7 @@ export const Select: React.FC<SelectProps> = ({
             {selected ? selected.label : (placeholder ?? value)}
           </span>
           <ChevronDown
-            className={`size-3.5 shrink-0 text-tx-muted transition-transform duration-150 ${
+            className={`size-3.5 shrink-0 text-tx-muted transition-transform duration-[var(--ui-dur-snap)] ease-[var(--ui-ease-snap)] ${
               open ? "rotate-180" : ""
             }`}
             aria-hidden="true"

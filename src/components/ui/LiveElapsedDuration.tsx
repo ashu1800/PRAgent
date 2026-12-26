@@ -13,9 +13,24 @@ export const LiveElapsedDuration: React.FC<{
 
   useEffect(() => {
     if (!active || startedAt === undefined) return;
-    setNowMs(Date.now());
-    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(timer);
+    let timer = 0;
+    const scheduleNext = () => {
+      const now = Date.now();
+      setNowMs(now);
+      if (document.hidden) return;
+      const delay = Math.max(50, 1000 - ((now - startedAt) % 1000));
+      timer = window.setTimeout(scheduleNext, delay);
+    };
+    const onVisibility = () => {
+      window.clearTimeout(timer);
+      if (!document.hidden) scheduleNext();
+    };
+    scheduleNext();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [active, startedAt]);
 
   if (startedAt === undefined) return null;
@@ -27,7 +42,7 @@ export const LiveElapsedDuration: React.FC<{
   if (!label) return null;
 
   return (
-    <span className={className ?? "shrink-0 font-mono text-[11px] text-tx-muted tabular-nums"}>
+    <span className={className ? `${className} tabular-nums` : "shrink-0 font-mono text-[11px] text-tx-muted tabular-nums"}>
       {label}
     </span>
   );

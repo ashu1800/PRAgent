@@ -28,12 +28,22 @@ function focusFileRow(row: HTMLButtonElement | undefined | null) {
   row?.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 
-export function ChangesDiffTab() {
-  const cwd = useWorkspaceStore((s) => s.cwd);
-  return <WorkspaceChanges key={cwd} cwd={cwd} />;
+function unavailableDiffLabel(file: GitFileDiff, t: ReturnType<typeof useI18n>["t"]): string | null {
+  switch (file.unavailableReason) {
+    case "binaryOrTooLarge": return t("changes.diffUnavailableBinary");
+    case "conflict": return t("changes.diffUnavailableConflict");
+    case "metadataOnly": return t("changes.diffUnavailableMetadata");
+    case "unavailable": return t("changes.diffUnavailable");
+    default: return null;
+  }
 }
 
-function WorkspaceChanges({ cwd }: { cwd: string }) {
+export function ChangesDiffTab({ visible }: { visible: boolean }) {
+  const cwd = useWorkspaceStore((s) => s.cwd);
+  return <WorkspaceChanges key={cwd} cwd={cwd} visible={visible} />;
+}
+
+function WorkspaceChanges({ cwd, visible }: { cwd: string; visible: boolean }) {
   const gitDiff = useWorkspaceStore((s) => s.gitDiff);
   const loadingGitDiff = useWorkspaceStore((s) => s.loadingGitDiff);
   const gitDiffError = useWorkspaceStore((s) => s.gitDiffError);
@@ -57,6 +67,10 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
   const diffPane = useRef<HTMLDivElement>(null);
   const focusDiffOnClose = useRef(false);
   const { t } = useI18n();
+
+  useEffect(() => {
+    if (visible && cwd) void refreshGitDiff();
+  }, [visible, cwd, refreshGitDiff]);
 
   const staged = gitDiff?.staged ?? [];
   const unstaged = gitDiff?.unstaged ?? [];
@@ -274,9 +288,9 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
           </button>
           {!showPullRequest && (
             <Tooltip content={t("changes.refresh")}>
-              <button type="button" disabled={busy} onClick={refreshGitDiff} aria-label={t("changes.refresh")}
-                className="pragent-wb-icon">
-                <RefreshCw className={loadingGitDiff ? "animate-spin" : ""} />
+              <button type="button" disabled={busy || loadingGitDiff} onClick={refreshGitDiff} aria-label={t("changes.refresh")} aria-busy={loadingGitDiff}
+                className="pragent-wb-icon disabled:opacity-50">
+                <RefreshCw className={loadingGitDiff ? "motion-safe:animate-spin" : ""} />
               </button>
             </Tooltip>
           )}
@@ -297,9 +311,16 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
           >
             {gitDiffError}
           </WorkbenchState>
+        ) : loadingGitDiff ? (
+          <div role="status" aria-label={t("files.loading")} className="flex min-h-0 flex-1 flex-col gap-3 p-4">
+            <div className="pragent-skeleton h-5 w-48" />
+            <div className="pragent-skeleton h-4 w-full max-w-[360px]" />
+            <div className="pragent-skeleton h-4 w-full max-w-[280px]" />
+            <div className="pragent-skeleton mt-2 h-40 w-full" />
+          </div>
         ) : (
-          <WorkbenchState tone={loadingGitDiff ? "loading" : "neutral"} className="flex-1">
-            {loadingGitDiff ? t("files.loading") : t("changes.clean")}
+          <WorkbenchState tone="neutral" className="flex-1">
+            {t("changes.clean")}
           </WorkbenchState>
         )
       ) : !hasChanges ? (
@@ -347,8 +368,16 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
                 <FileTypeIcon filename={f.path} size={16} />
                 <WorkbenchPath path={f.path} stacked />
                 <span className="pragent-diff-stat">
-                  <span className="text-[var(--diff-add-ink)]">+{f.addedLines}</span>
-                  <span className="text-[var(--diff-del-ink)]">-{f.removedLines}</span>
+                  {unavailableDiffLabel(f, t) ? (
+                    <span className="text-tx-muted" title={unavailableDiffLabel(f, t) ?? undefined}>
+                      {unavailableDiffLabel(f, t)}
+                    </span>
+                  ) : (
+                    <>
+                      <span className="text-[var(--diff-add-ink)]">+{f.addedLines}</span>
+                      <span className="text-[var(--diff-del-ink)]">-{f.removedLines}</span>
+                    </>
+                  )}
                 </span>
               </button>
             ))}
@@ -468,7 +497,7 @@ function GitHunkReview({ cwd, group, file, bookmarks, busy, runAction }: {
     setSelectedRange(bookmark ? hunkRange(bookmark.hunk) : undefined);
   }, [bookmarks, file.path, bookmark]);
   const hunkList = useMemo(() => (hunk ? [hunk] : []), [hunk]);
-  if (!hunk) return <WorkbenchState className="flex-1 p-3">{t("changes.diffUnavailable")}</WorkbenchState>;
+  if (!hunk) return <WorkbenchState className="flex-1 p-3">{unavailableDiffLabel(file, t) ?? t("changes.diffUnavailable")}</WorkbenchState>;
 
   const quote = () => {
     const session = useSessionStore.getState();

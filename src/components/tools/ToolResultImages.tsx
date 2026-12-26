@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { ChevronDown, ChevronRight, Images } from "lucide-react";
+import { ChevronRight, Images } from "lucide-react";
 import { ChatImage, useOpenImagePreview } from "@/components/chat/ChatImage";
 import type { PreviewImageItem } from "@/components/ui/ImagePreviewModal";
 import { Collapse } from "@/components/ui/Collapse";
@@ -94,7 +94,7 @@ export function ToolResultImages({ calls }: { calls: ToolCardProps[] }) {
       >
         <Images className="size-3.5" aria-hidden />
         {t("image.toolResults", { count: images.length })}
-        {open ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
+        <ChevronRight className={`pragent-process-chevron size-3.5 ${open ? "rotate-90" : ""}`} aria-hidden="true" />
       </button>
       <Collapse open={open}>
         <div className="flex flex-wrap gap-2 py-1">

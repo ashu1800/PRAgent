@@ -77,9 +77,9 @@ export function ComposerCommandMenu({ anchor, panelRef, listId, items, activeInd
     }
     const top = selected.offsetTop;
     const bottom = top + selected.offsetHeight;
-    // 只滚动指令列表，不移动输入框所在的会话。
-    if (top <= list.scrollTop) list.scrollTop = top - 1;
-    else if (bottom >= list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight + 1;
+    // 只滚动指令列表，不移动输入框所在的会话，留出与 p-1.5 一致的 6px 边距。
+    if (top < list.scrollTop + 6) list.scrollTop = Math.max(0, top - 6);
+    else if (bottom > list.scrollTop + list.clientHeight - 6) list.scrollTop = bottom - list.clientHeight + 6;
   }, [activeIndex, items, positioned, position?.maxHeight]);
 
   if (!position) return null;

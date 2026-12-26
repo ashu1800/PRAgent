@@ -4,7 +4,6 @@ import {
   Terminal,
   Check,
   ExternalLink,
-  Copy,
   MessageSquarePlus,
   Search,
 } from "lucide-react";
@@ -13,6 +12,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { toolOutcome } from "@/lib/processSegments";
 import { CommandTarget, useCommandTarget } from "@/components/chat/commandTarget";
 import { copyWithFeedback, openFolderWithFeedback, sendCommandWithFeedback } from "@/lib/actionFeedback";
+import { CopyCheckIcon } from "@/components/ui/CopyFeedback";
 import { appToast } from "@/lib/toast";
 import { appendComposerReference } from "@/lib/composerDraft";
 import { formatByteSize, smartContextSnapshot } from "@/lib/contextStats";
@@ -214,8 +214,8 @@ function ToolDetails({ children }: { children: React.ReactNode }) {
       animate={{ height: "auto", opacity: 1 }}
       exit={enabled ? { height: 0, opacity: 0 } : undefined}
       transition={enabled ? {
-        height: { duration: durations.standard / 1000, ease: [0.22, 0.61, 0.36, 1] },
-        opacity: { duration: durations.fast / 1000 },
+        height: { duration: durations.standard / 1000, ease: [0.32, 0.72, 0, 1] },
+        opacity: { duration: durations.standard / 1000, ease: [0.32, 0.72, 0, 1] },
       } : { duration: 0 }}
     >
       {children}
@@ -271,12 +271,12 @@ function formatToolElapsed(ms: number): string {
   return `${m}m${String(s).padStart(2, "0")}s`;
 }
 
-/** Leaf component owning the 250 ms tick, so the running timer never re-renders the whole card. */
+/** Leaf component owning the 100 ms tick for smooth tenths, so the running timer never re-renders the whole card. */
 const ElapsedText: React.FC<{ startedAt: number }> = memo(({ startedAt }) => {
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
-    const timer = window.setInterval(() => setNowMs(Date.now()), 250);
+    const timer = window.setInterval(() => setNowMs(Date.now()), 100);
     return () => window.clearInterval(timer);
   }, []);
 
@@ -390,13 +390,20 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
   }));
   const openSubagentInspector = useSubagentStore((s) => s.openSubagentInspector);
   const [copiedField, setCopiedField] = useState<"cmd" | "out" | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
   const { t } = useI18n();
+
+  useEffect(() => () => {
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+  }, []);
 
   const handleCopyField = (kind: "cmd" | "out", value: string) => {
     void copyWithFeedback(value).then((ok) => {
       if (!ok) return;
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
       setCopiedField(kind);
-      window.setTimeout(() => {
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
         setCopiedField((prev) => (prev === kind ? null : prev));
       }, 1500);
     });
@@ -1197,11 +1204,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
                             onClick={() => handleCopyField("cmd", cmdArg)}
                             aria-label={t("tool.copyCommand")}
                           >
-                            {copiedField === "cmd" ? (
-                              <Check className="h-3 w-3 text-success" />
-                            ) : (
-                              <Copy className="h-3 w-3" />
-                            )}
+                            <CopyCheckIcon copied={copiedField === "cmd"} size={12} />
                           </button>
                         </Tooltip>
                         <Tooltip content={t("tool.runInTerminal")}>
@@ -1244,11 +1247,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
                           onClick={() => handleCopyField("out", resultText)}
                           aria-label={t("tool.copyOutput")}
                         >
-                          {copiedField === "out" ? (
-                            <Check className="h-3 w-3 text-success" />
-                          ) : (
-                            <Copy className="h-3 w-3" />
-                          )}
+                          <CopyCheckIcon copied={copiedField === "out"} size={12} />
                         </button>
                       </Tooltip>
                     </div>

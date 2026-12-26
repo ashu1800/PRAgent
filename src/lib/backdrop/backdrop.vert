@@ -80,7 +80,7 @@ void segment(vec2 a, vec2 b, float width, vec4 color) {
 
 // 曲线沿 x 递增，相邻段用同一条竖边拼接。按斜率补偿宽度，避免转折处漏像素。
 void curve(vec2 a, vec2 b, float width, vec4 color) {
-  stroke(a, b, vec2(0.0, length(b - a) / (b.x - a.x)), width, color);
+  stroke(a, b, vec2(0.0, length(b - a) / max(b.x - a.x, 0.0001)), width, color);
 }
 
 // 相邻曲面共享端点，沿上下边各留半个物理像素做抗锯齿。

@@ -38,6 +38,7 @@ import {
   pixelAlignedSlide,
   resolveSlideGrowthPx,
   shouldSlide,
+  SLIDE_MAX_MS,
   slideDurationMs,
   smoothGrowthGapMs,
 } from "@/lib/streamSlide";
@@ -179,7 +180,7 @@ const StreamingWaitElapsed: React.FC<{ startedAt: number }> = memo(({ startedAt 
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
     setNowMs(Date.now());
-    const timer = window.setInterval(() => setNowMs(Date.now()), 250);
+    const timer = window.setInterval(() => setNowMs(Date.now()), 100);
     return () => window.clearInterval(timer);
   }, [startedAt]);
   const sec = Math.max(0, (nowMs - startedAt) / 1000);
@@ -486,11 +487,13 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
   const scrollSnapshotRef = useRef<ScrollSnapshot | null>(null);
   // Top-most visible block: the pixel anchor that must not move while the user reads history.
   const scrollAnchorRef = useRef<HTMLElement | null>(null);
-  // 定时器只在平滑回底期间存在。切换会话或读者接手滚动时立即取消旧回调。
+  // rAF 句柄只在平滑回底期间存在。切换会话或读者接手滚动时立即取消旧帧。
   const smoothToBottomRef = useRef<number | undefined>(undefined);
   const stopSmoothScroll = useCallback(() => {
-    window.clearTimeout(smoothToBottomRef.current);
-    smoothToBottomRef.current = undefined;
+    if (smoothToBottomRef.current !== undefined) {
+      window.cancelAnimationFrame(smoothToBottomRef.current);
+      smoothToBottomRef.current = undefined;
+    }
   }, []);
   const suppressAutoStickUntilRef = useRef(0);
   // Streaming glide: the content is pushed back down by each pinned growth and
@@ -778,7 +781,8 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
       const rawGap = lastGrowthAtRef.current === null ? null : now - lastGrowthAtRef.current;
       lastGrowthAtRef.current = now;
       smoothedGapRef.current = smoothGrowthGapMs(smoothedGapRef.current, rawGap);
-      const duration = slideDurationMs(smoothedGapRef.current, aurora);
+      // 跨配色统一温和重叠（1.3x），既保留连贯承接又避免 aurora 2x 拖尾滞后。
+      const duration = Math.min(SLIDE_MAX_MS, slideDurationMs(smoothedGapRef.current, false) * 1.3);
       const slide = pixelAlignedSlide(nextSlideFrom(carried, movedPx), window.devicePixelRatio);
       if (!slide) return;
       const anim = content.animate(
@@ -791,8 +795,8 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
           easing: aurora ? "cubic-bezier(.33333,1,.66667,1)" : "cubic-bezier(0.215, 0.61, 0.355, 1)",
         }
       );
-      // 从测量剩余位移的这一帧开始，避免每次重启动画都多停一帧。
-      if (aurora && document.timeline.currentTime !== null) anim.startTime = document.timeline.currentTime;
+      // 从测量剩余位移的这一帧开始，全配色统一避免重启动画多停一帧。
+      if (document.timeline.currentTime !== null) anim.startTime = document.timeline.currentTime;
       const state = { anim, offsetAt: slide.offsetAt };
       anim.onfinish = () => {
         if (slideAnimRef.current === state) slideAnimRef.current = null;
@@ -1392,23 +1396,40 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
     setActiveTurnId(latestUserTurnId);
     // The hint goes away because the reader acted on it; the position only catches up later.
     setHasTailBelow(false);
+    const startTop = el.scrollTop;
+    const target = el.scrollHeight - el.clientHeight;
     if (!isCollapseBusy()) {
       resetBottomSpacer();
     }
     setAutoStick(true);
     stopSmoothScroll();
-    const target = el.scrollHeight - el.clientHeight;
-    if (Math.abs(target - el.scrollTop) < 4 || isMotionReduced()) {
+    const distance = target - startTop;
+    if (Math.abs(distance) < 4 || isMotionReduced()) {
       reconcileScroll("bottom");
       return;
     }
-    el.scrollTo({ top: target, behavior: "smooth" });
-    smoothToBottomRef.current = window.setTimeout(() => {
-      smoothToBottomRef.current = undefined;
-      if (autoStickRef.current) reconcileScroll("bottom");
-      // The animation is over: from here the hint follows the position again.
-      syncScrollIndicators(el);
-    }, 450);
+    const durationMs = Math.min(360, Math.max(180, Math.abs(distance) * 0.25));
+    const startedAt = performance.now();
+    const easeOutCubic = (t: number) => 1 - Math.pow(1 - t, 3);
+    const step = (now: number) => {
+      if (!el.isConnected || !autoStickRef.current) {
+        smoothToBottomRef.current = undefined;
+        return;
+      }
+      const liveTarget = el.scrollHeight - el.clientHeight;
+      const t = Math.min(1, (now - startedAt) / durationMs);
+      const nextTop = startTop + (liveTarget - startTop) * easeOutCubic(t);
+      writtenScrollTopRef.current = nextTop;
+      el.scrollTop = nextTop;
+      if (t < 1) {
+        smoothToBottomRef.current = window.requestAnimationFrame(step);
+      } else {
+        smoothToBottomRef.current = undefined;
+        if (autoStickRef.current) reconcileScroll("bottom");
+        syncScrollIndicators(el);
+      }
+    };
+    smoothToBottomRef.current = window.requestAnimationFrame(step);
   };
 
   const scrollTurnIntoView = useCallback((target: HTMLElement, { entryId, query, offset: savedOffset, landing, sidebar }: TurnJump) => {
@@ -1774,7 +1795,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
             </div>
             <div
               data-composer-context-tray="true"
-              className="mb-2 overflow-hidden rounded-[var(--ui-radius-composer)] border border-bd-subtle bg-elevated/95 divide-y divide-bd-subtle/75 dsw-shadow-card transition-opacity duration-300 [&:has(>[data-plugin-panels-collapsed='true'])]:hidden empty:hidden [&:has(>*:only-child[data-fading='true'])]:opacity-0"
+              className="mb-2 overflow-hidden rounded-[var(--ui-radius-composer)] border border-bd-subtle bg-elevated/95 divide-y divide-bd-subtle/75 dsw-shadow-card transition-opacity duration-[var(--ui-dur-panel)] ease-[var(--ui-ease-out)] [&:not(:has(>[data-todo-dock])):has(>[data-plugin-panels-collapsed='true'])]:hidden empty:hidden [&:has(>*:only-child[data-fading='true'])]:opacity-0"
             >
               <PluginPanels
                 placement="chat-dock"
@@ -1832,8 +1853,15 @@ const ScrollToBottomPill: React.FC<{
       : t("chat.scrollToBottom");
 
   return (
-    <div className={visible ? "pragent-dock-jump flex min-w-0" : "hidden"}>
-      <Tooltip content={label}>
+    <div
+      data-visible={visible ? "true" : "false"}
+      className={`pragent-dock-jump flex min-w-0 transition-[opacity,transform,visibility] duration-[var(--ui-dur-snap)] ease-[var(--ui-ease-out)] ${
+        visible
+          ? "visible translate-y-0 scale-100 opacity-100"
+          : "pointer-events-none invisible translate-y-1.5 scale-[0.94] opacity-0"
+      }`}
+    >
+      <Tooltip content={label} disabled={!visible}>
         <button
           type="button"
           onClick={onClick}
@@ -1841,20 +1869,20 @@ const ScrollToBottomPill: React.FC<{
           aria-hidden={!visible}
           aria-label={visible ? t("chat.scrollToBottom") : undefined}
           aria-description={visible && label !== t("chat.scrollToBottom") ? label : undefined}
-          className={`pragent-scroll-pill flex min-w-[28px] min-h-[28px] items-center gap-1.5 rounded-full bg-elevated dsw-shadow-popover transition-colors cursor-pointer ${
+          className={`pragent-scroll-pill flex min-w-[28px] min-h-[28px] items-center gap-1.5 rounded-full bg-elevated dsw-shadow-popover transition-[background-color,border-color,color,transform] active:scale-[0.97] cursor-pointer ${
             hasAction
-              ? "h-8 border border-warning/40 px-2.5 text-[11px] font-medium text-warning hover:bg-hover-solid"
+              ? "h-8 border border-warning/40 px-2.5 text-[11px] font-medium text-warning hover:bg-hover"
               : isRunning
-                ? "h-8 border border-bd-subtle px-2.5 text-[11px] font-medium text-tx-secondary hover:bg-hover-solid hover:text-tx-primary"
-                : "pragent-scroll-pill-idle h-8 justify-center border border-bd-subtle px-2.5 text-[11px] font-medium text-tx-secondary hover:bg-hover-solid hover:text-tx-primary"
+                ? "h-8 border border-bd-subtle px-2.5 text-[11px] font-medium text-tx-secondary hover:bg-hover hover:text-tx-primary"
+                : "pragent-scroll-pill-idle h-8 justify-center border border-bd-subtle px-2.5 text-[11px] font-medium text-tx-secondary hover:bg-hover hover:text-tx-primary"
           } ${visible ? "pointer-events-auto" : "pointer-events-none"}`}
         >
-          {hasAction && <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-warning animate-pulse" />}
+          {hasAction && <span aria-hidden="true" className="pragent-beacon-dot h-1.5 w-1.5 rounded-full bg-warning" />}
           {!hasAction && isRunning && (
-            <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-accent animate-pulse" />
+            <span aria-hidden="true" className="pragent-beacon-dot h-1.5 w-1.5 rounded-full bg-accent" />
           )}
           <span className="pragent-scroll-pill-label truncate">{label}</span>
-          <ArrowDown className={`size-[15px] shrink-0 ${hasAction ? "text-warning" : "text-accent-ink"}`} />
+          <ArrowDown className={`size-[15px] shrink-0 transition-colors ${hasAction ? "text-warning" : "text-accent-ink"}`} />
         </button>
       </Tooltip>
     </div>

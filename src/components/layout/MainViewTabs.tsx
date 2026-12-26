@@ -14,7 +14,9 @@ import {
 } from "@/lib/plugins";
 import { stripUserFileReferences } from "@/lib/userMessageLayout";
 import { useMotionEnabled } from "@/lib/useMotionEnabled";
-import { springs } from "@/lib/motionTokens";
+import { AnimatePresence } from "motion/react";
+import { useDelayedPresence } from "@/hooks/useDelayedPresence";
+import { durations, easeOut, exitTransition, springs } from "@/lib/motionTokens";
 import { usePluginStore } from "@/stores/usePluginStore";
 import { MAIN_VIEWS, useAppStore, type MainView, type ToolMainView } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
@@ -61,6 +63,7 @@ export function MainViewTabs({ title }: MainViewTabsProps) {
   const changes = useWorkspaceStore((s) => s.gitDiff?.files.length ?? 0);
   const terminals = useTerminalStore((s) => s.tabs.filter((tab) => !tab.exited && normalizeWorkspacePathKey(tab.cwd) === cwd).length);
   const planMode = useSessionStore((s) => s.current?.planMode ?? s.draftPlanMode);
+  const running = useSessionStore((s) => s.isRunning && s.runningSessionId === s.current?.sessionId);
   const toolsRef = useRef<HTMLDivElement>(null);
   const press = useRef({ start: 0, moved: false });
   const motionEnabled = useMotionEnabled();
@@ -244,6 +247,7 @@ export function MainViewTabs({ title }: MainViewTabsProps) {
         <div
           className="pragent-main-tab pragent-chat-tab"
           data-active={active === "chat" || undefined}
+          data-running={running || undefined}
         >
           {/* 工具区独立滚动；只把标签归入 tablist。 */}
           <div
@@ -274,24 +278,26 @@ export function MainViewTabs({ title }: MainViewTabsProps) {
               if (!event.deltaX && !event.ctrlKey) event.currentTarget.scrollLeft += event.deltaY;
             }}
           >
-            {tabs.map((view, index) => {
-              const Icon = iconFor(view);
-              const label = labelFor(view);
-              const closeLabel = t("mainView.closeTab", { view: label });
-              const x = shiftX(index);
-              const dragging = drag?.from === index;
-              return (
-                <m.div
-                  key={view}
-                  layout={motionEnabled ? "position" : false}
-                  initial={false}
-                  animate={motionEnabled ? { x } : undefined}
-                  transition={dragging ? { duration: 0 } : springs.snappy}
-                  style={motionEnabled || x === 0 ? undefined : { transform: `translateX(${x}px)` }}
-                  className="pragent-main-tab"
-                  data-active={active === view || undefined}
-                  data-dragging={dragging || undefined}
-                >
+            <AnimatePresence mode="popLayout" initial={false}>
+              {tabs.map((view, index) => {
+                const Icon = iconFor(view);
+                const label = labelFor(view);
+                const closeLabel = t("mainView.closeTab", { view: label });
+                const x = shiftX(index);
+                const dragging = drag?.from === index;
+                return (
+                  <m.div
+                    key={view}
+                    layout={motionEnabled && !drag ? "position" : false}
+                    initial={motionEnabled ? { opacity: 0, scale: 0.94 } : false}
+                    animate={motionEnabled ? { opacity: 1, scale: 1, x } : { opacity: 1, scale: 1 }}
+                    exit={motionEnabled ? { opacity: 0, scale: 0.94, transition: exitTransition } : undefined}
+                    transition={dragging ? { duration: 0 } : { x: springs.snappy, opacity: { duration: durations.fast / 1000, ease: easeOut }, scale: springs.snappy }}
+                    style={motionEnabled || x === 0 ? undefined : { transform: `translateX(${x}px)` }}
+                    className="pragent-main-tab"
+                    data-active={active === view || undefined}
+                    data-dragging={dragging || undefined}
+                  >
                   <Tooltip content={label} side="bottom" disabled={!!drag}>
                     <button
                       type="button"
@@ -330,21 +336,29 @@ export function MainViewTabs({ title }: MainViewTabsProps) {
                 </m.div>
               );
             })}
+            </AnimatePresence>
           </div>
         )}
       </div>
-      <AddTabButton key={active} options={availableOptions} />
+      <AddTabButton options={availableOptions} activeView={active} />
     </div>
   );
 }
 
-function AddTabButton({ options }: { options: ToolTabOption[] }) {
+function AddTabButton({ options, activeView }: { options: ToolTabOption[]; activeView: MainView }) {
   const { t } = useI18n();
   const setView = useAppStore((s) => s.setActiveMainView);
   const [highlighted, setHighlighted] = useState<ToolMainView | null>(null);
   const open = highlighted !== null && options.some((option) => option.id === highlighted);
+  const { mounted: menuMounted, state: menuState } = useDelayedPresence(open);
+  const lastHighlightedRef = useRef<ToolMainView | null>(highlighted);
+  if (highlighted !== null) lastHighlightedRef.current = highlighted;
   const triggerRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setHighlighted(null);
+  }, [activeView]);
 
   useLayoutEffect(() => {
     if (open) listRef.current?.focus({ preventScroll: true });
@@ -401,11 +415,21 @@ function AddTabButton({ options }: { options: ToolTabOption[] }) {
           onClick={() => setHighlighted(open ? null : options[0]?.id ?? null)}
           className="pragent-tab-add disabled:cursor-default disabled:opacity-40"
         >
-          <Plus className="size-[17px]" strokeWidth={1.75} aria-hidden="true" />
+          <Plus
+            className={`size-[17px] transition-transform duration-[var(--ui-dur-snap)] ease-[var(--ui-ease-out)] ${
+              open ? "rotate-45" : ""
+            }`}
+            strokeWidth={1.75}
+            aria-hidden="true"
+          />
         </button>
       </Tooltip>
-      {open && (
-        <div className="pragent-nav-menu pragent-animate-popover absolute right-0 top-full z-50 mt-[6px] flex flex-col text-tx-primary dsw-shadow-popover">
+      {menuMounted && (
+        <div
+          data-state={menuState}
+          inert={!open || undefined}
+          className="pragent-nav-menu pragent-animate-popover absolute right-0 top-full z-50 mt-[6px] flex flex-col text-tx-primary dsw-shadow-popover"
+        >
           <div
             ref={listRef}
             id="main-view-options"
@@ -413,7 +437,7 @@ function AddTabButton({ options }: { options: ToolTabOption[] }) {
             role="listbox"
             tabIndex={-1}
             aria-label={t("mainView.addTab")}
-            aria-activedescendant={`main-option-${highlighted}`}
+            aria-activedescendant={`main-option-${highlighted ?? lastHighlightedRef.current}`}
             className="min-h-0 overflow-y-auto overscroll-contain outline-none"
           >
             {options.map(({ id, label, Icon, badge }) => (
@@ -422,11 +446,11 @@ function AddTabButton({ options }: { options: ToolTabOption[] }) {
                 id={`main-option-${id}`}
                 role="option"
                 aria-label={label}
-                aria-selected={highlighted === id}
+                aria-selected={(highlighted ?? lastHighlightedRef.current) === id}
                 onMouseDown={(event) => event.preventDefault()}
                 onMouseMove={() => setHighlighted(id)}
                 onClick={() => choose(id)}
-                className="flex h-[34px] cursor-pointer items-center gap-[9px] rounded-[8px] px-[10px] text-tx-secondary aria-selected:bg-hover aria-selected:text-tx-primary"
+                className="flex h-[34px] cursor-pointer items-center gap-[9px] rounded-[8px] px-[10px] text-tx-secondary transition-colors aria-selected:bg-hover aria-selected:text-tx-primary"
               >
                 <Icon className="size-4 shrink-0 text-tx-tertiary" strokeWidth={1.65} aria-hidden="true" />
                 <span className="flex-1 truncate">{label}</span>

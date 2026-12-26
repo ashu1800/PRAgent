@@ -64,12 +64,22 @@ export function PullRequestPanel({ cwd }: { cwd: string }) {
             disabled={pending} inputMode="numeric" autoComplete="off" placeholder={t("pr.placeholder")}
             className="min-h-8 min-w-24 flex-1 rounded-md border border-bd-subtle bg-surface px-2 text-tx-primary placeholder:text-tx-muted focus-visible:ring-1 focus-visible:ring-accent" />
           <button type="submit" disabled={pending} className={`${buttonClass} border border-bd-strong bg-surface text-tx-primary hover:bg-hover`}>
-            <RefreshCw aria-hidden="true" className="size-3.5" />{t(result?.status === "found" ? "pr.refresh" : "pr.lookup")}
+            <RefreshCw aria-hidden="true" className={`size-3.5 ${pending ? "motion-safe:animate-spin" : ""}`} />{t(result?.status === "found" ? "pr.refresh" : "pr.lookup")}
           </button>
         </div>
       </form>
-      {pending && <p role="status" className="text-tx-muted">{t("pr.loading")}</p>}
-      {result?.status === "found" && <Review review={result.review} />}
+      {pending && !result && (
+        <div role="status" aria-label={t("pr.loading")} className="space-y-2 py-1">
+          <div className="pragent-skeleton h-4 w-2/3" />
+          <div className="pragent-skeleton h-3 w-full" />
+          <div className="pragent-skeleton h-3 w-4/5" />
+        </div>
+      )}
+      {result?.status === "found" && (
+        <div className={`transition-opacity duration-[var(--ui-dur-base)] ease-[var(--ui-ease-out)] ${pending ? "opacity-60" : "opacity-100"}`}>
+          <Review review={result.review} />
+        </div>
+      )}
       {result?.status === "notFound" && (
         <p role="status" className="break-words text-tx-secondary">{result.branch
           ? t("pr.noBranchMatch", { branch: result.branch, repo: result.repository })

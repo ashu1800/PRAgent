@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
-import { ArrowLeft, ChevronDown, ChevronRight, MessageSquarePlus } from "lucide-react";
+import { ArrowLeft, ChevronRight, MessageSquarePlus } from "lucide-react";
+import { Collapse } from "@/components/ui/Collapse";
 import { useI18n } from "@/lib/i18n";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { formatTimelineDuration, formatTimelinePeriod, savedPeriod } from "@/lib/timeline";
@@ -129,18 +130,18 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
               className="flex w-full items-center justify-between text-[11.5px] font-medium text-tx-primary cursor-pointer"
             >
               <span className="flex items-center gap-1.5">
-                {childrenOpen ? (
-                  <ChevronDown className="h-3.5 w-3.5 text-tx-muted" />
-                ) : (
-                  <ChevronRight className="h-3.5 w-3.5 text-tx-muted" />
-                )}
+                <ChevronRight
+                  className={`h-3.5 w-3.5 text-tx-muted transition-transform duration-[var(--ui-dur-snap)] ease-[var(--ui-ease-out)] ${
+                    childrenOpen ? "rotate-90" : ""
+                  }`}
+                />
                 <span>
                   {t("tl.children")} · {report.children.length}
                 </span>
               </span>
             </button>
 
-            {childrenOpen && (
+            <Collapse open={childrenOpen}>
               <div className="mt-2 space-y-1">
                 {report.children.map((cid) => {
                   const child = view.reports.find((r) => r.id === cid);
@@ -150,7 +151,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
                       key={cid}
                       type="button"
                       onClick={() => onOpenReport(cid)}
-                      className="flex w-full items-center gap-2 rounded-lg bg-elevated/60 px-2 py-1.5 text-left text-[11px] text-tx-primary hover:bg-hover cursor-pointer"
+                      className="flex w-full items-center gap-2 rounded-lg bg-elevated/60 px-2 py-1.5 text-left text-[11px] text-tx-primary transition-colors hover:bg-hover cursor-pointer"
                     >
                       <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
                       <span className="truncate">{child.summary.progress[0] || t("tl.reports")}</span>
@@ -158,7 +159,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
                   );
                 })}
               </div>
-            )}
+            </Collapse>
           </div>
         )}
 

@@ -7,6 +7,8 @@ import { useI18n } from "@/lib/i18n";
 import { useFocusTrap } from "@/lib/useFocusTrap";
 import { Checkbox } from "@/components/ui/FormControls";
 import { appPrompt } from "@/components/ui/AppDialog";
+import { ModalBackdrop } from "@/components/ui/ModalShell";
+import { useDelayedPresence } from "@/hooks/useDelayedPresence";
 import { useWorktreeAction } from "@/components/layout/useWorktreeAction";
 import type { SessionTreeNode } from "@/types/ipc";
 
@@ -15,9 +17,10 @@ interface PositionedNode {
   depth: number;
 }
 
-export const SessionTreeModal: React.FC = () => {
+export const SessionTreeModal: React.FC<{ onClosed?: () => void }> = ({ onClosed }) => {
   const open = useAppStore((s) => s.treeModalOpen);
   const setOpen = useAppStore((s) => s.setTreeModalOpen);
+  const { mounted, state } = useDelayedPresence(open);
   const sessionId = useSessionStore((s) => s.current?.sessionId ?? null);
   const sourceCwd = useSessionStore((s) => s.current?.cwd ?? "");
   const worktreeUnavailable = useSessionStore((s) => Boolean(s.current?.worktreeUnavailable));
@@ -36,6 +39,7 @@ export const SessionTreeModal: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState("");
   const [summarizeAbandoned, setSummarizeAbandoned] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const dialogRef = useFocusTrap<HTMLDivElement>(open);
   const overlayPressRef = useRef(false);
@@ -53,6 +57,7 @@ export const SessionTreeModal: React.FC = () => {
     setNodes([]);
     setSelectedId(null);
     setActionError(null);
+    setLoading(true);
     api
       .sessionGetTree(sessionId)
       .then((list) => {
@@ -62,11 +67,18 @@ export const SessionTreeModal: React.FC = () => {
       })
       .catch((err) => {
         if (!cancelled) setActionError(String(err));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
       });
     return () => {
       cancelled = true;
     };
   }, [open, sessionId]);
+
+  useEffect(() => {
+    if (!open && !mounted) onClosed?.();
+  }, [mounted, onClosed, open]);
 
   // DFS flatten with indentation depth to visualize branches clearly
   const orderedNodes = useMemo<PositionedNode[]>(() => {
@@ -183,9 +195,14 @@ export const SessionTreeModal: React.FC = () => {
     }
   };
 
+  if (!mounted) return null;
+
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-[2px] p-4"
+    <ModalBackdrop
+      state={state}
+      inert={!open || undefined}
+      aria-hidden={!open || undefined}
+      className="z-50 p-4"
       onMouseDown={(e) => {
         overlayPressRef.current = e.target === e.currentTarget;
       }}
@@ -200,10 +217,11 @@ export const SessionTreeModal: React.FC = () => {
       <div
         ref={dialogRef}
         role="dialog"
-        aria-modal="true"
+        aria-modal={open ? "true" : undefined}
         aria-labelledby="session-tree-dialog-title"
+        data-state={state}
         onClick={(e) => e.stopPropagation()}
-        className="pragent-animate-modal flex h-[82vh] w-full max-w-4xl flex-col rounded-[var(--ui-radius-dialog)] border border-bd-subtle bg-elevated dsw-shadow-popover overflow-hidden"
+        className="pragent-animate-modal relative z-10 flex h-[82vh] w-full max-w-4xl flex-col rounded-[var(--ui-radius-dialog)] border border-bd-subtle bg-elevated dsw-shadow-popover overflow-hidden"
       >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-bd-divider px-5 py-3.5">
@@ -243,7 +261,7 @@ export const SessionTreeModal: React.FC = () => {
               type="button"
               aria-label={t("chat.dismiss")}
               onClick={() => setOpen(false)}
-              className="p-1 rounded-md text-tx-muted hover:bg-hover hover:text-tx-primary"
+              className="p-1 rounded-md text-tx-muted transition-colors hover:bg-hover hover:text-tx-primary cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
@@ -257,6 +275,17 @@ export const SessionTreeModal: React.FC = () => {
             aria-label={t("tree.title")}
             className="flex-1 min-w-0 overflow-y-auto p-3 space-y-0"
           >
+            {loading && orderedNodes.length === 0 && (
+              <div className="space-y-2 p-1" aria-busy="true">
+                {Array.from({ length: 6 }).map((_, i) => (
+                  <div key={i} className="flex items-center gap-2 px-2 py-1.5" style={{ paddingLeft: `${8 + (i % 3) * 16}px` }}>
+                    <span className="pragent-skeleton h-2 w-2 rounded-full shrink-0" />
+                    <span className="pragent-skeleton h-4 w-14 shrink-0" />
+                    <span className="pragent-skeleton h-3.5 flex-1" style={{ maxWidth: `${58 + ((i * 19) % 34)}%` }} />
+                  </div>
+                ))}
+              </div>
+            )}
             {orderedNodes.map(({ node, depth }, idx) => {
               const isSelected = node.id === selectedId;
               const indent = Math.min(depth, 8);
@@ -417,7 +446,7 @@ export const SessionTreeModal: React.FC = () => {
               type="button"
               disabled={!selectedNode}
               onClick={handleLabel}
-              className="inline-flex items-center gap-1 rounded-lg border border-bd-strong bg-elevated px-3 py-1.5 hover:bg-hover disabled:opacity-40"
+              className="inline-flex items-center gap-1 rounded-lg border border-bd-strong bg-elevated px-3 py-1.5 transition-[background-color,color,transform] hover:bg-hover active:scale-[0.98] disabled:opacity-40 cursor-pointer"
             >
               <Bookmark className="w-3.5 h-3.5" />
               <span>{t("tree.btn.label")}</span>
@@ -426,14 +455,14 @@ export const SessionTreeModal: React.FC = () => {
               type="button"
               disabled={!selectedNode || isRunning || worktree.busy}
               onClick={handleFork}
-              className="inline-flex items-center gap-1 rounded-lg border border-bd-strong bg-elevated px-3 py-1.5 hover:bg-hover disabled:opacity-40"
+              className="inline-flex items-center gap-1 rounded-lg border border-bd-strong bg-elevated px-3 py-1.5 transition-[background-color,color,transform] hover:bg-hover active:scale-[0.98] disabled:opacity-40 cursor-pointer"
             >
               <GitFork className="w-3.5 h-3.5" />
               <span>{t("tree.btn.fork")}</span>
             </button>
             <button type="button" disabled={!selectedNode || isRunning || worktreeUnavailable || worktree.busy}
               onClick={() => void handleWorktreeFork()}
-              className="inline-flex items-center gap-1 rounded-lg border border-bd-strong bg-elevated px-3 py-1.5 hover:bg-hover focus-visible:ring-1 focus-visible:ring-accent disabled:opacity-40">
+              className="inline-flex items-center gap-1 rounded-lg border border-bd-strong bg-elevated px-3 py-1.5 transition-[background-color,color,transform] hover:bg-hover active:scale-[0.98] focus-visible:ring-1 focus-visible:ring-accent disabled:opacity-40 cursor-pointer">
               <GitBranch aria-hidden="true" className="size-3.5" />
               <span>{t(worktree.busy ? "worktree.creating" : "worktree.fork")}</span>
             </button>
@@ -441,7 +470,7 @@ export const SessionTreeModal: React.FC = () => {
               type="button"
               disabled={!selectedNode || isRunning || hasUnsentMessages}
               onClick={handleJump}
-              className="pragent-btn-primary inline-flex items-center gap-1 rounded-lg px-3 py-1.5 font-medium disabled:opacity-40 cursor-pointer"
+              className="pragent-btn-primary inline-flex items-center gap-1 rounded-lg px-3 py-1.5 font-medium transition-[opacity,transform] active:scale-[0.98] disabled:opacity-40 cursor-pointer"
             >
               <ArrowRight className="w-3.5 h-3.5" />
               <span>{t("tree.btn.jump")}</span>
@@ -449,6 +478,6 @@ export const SessionTreeModal: React.FC = () => {
           </div>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 };

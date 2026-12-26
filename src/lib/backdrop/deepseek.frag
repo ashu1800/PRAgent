@@ -13,7 +13,7 @@ vec4 illuminate(vec2 uv, float t) {
   vec2 bed = (p + bend) * vec2(1.25, 3.6) + vec2(0.18, -0.07) * t;
   vec2 ripple = noiseAt(bed + current * 0.5).rg - 0.5;
   float filaments = min(abs(ripple.x + 0.13 * ripple.y), abs(ripple.y - 0.21 * ripple.x));
-  float caustic = (bell(filaments * 23.0) + 0.5 * bell(filaments * 8.0)) * (0.65 + 0.7 * current.y);
+  float caustic = (0.78 * bell(filaments * 17.0) + 0.55 * bell(filaments * 7.5)) * (0.65 + 0.7 * current.y);
   float shaft = noiseAt(vec2(p.x * 4.0 + uv.y * 1.26 + bend.x, t * 0.15)).b;
   vec3 ocean = uDark ? vec3(0.01, 0.20, 0.41) : vec3(0.11, 0.51, 0.83);
   vec3 foam = uDark ? vec3(0.17, 0.88, 1.0) : vec3(0.00, 0.65, 0.84);

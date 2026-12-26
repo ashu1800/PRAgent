@@ -7,6 +7,7 @@ import { useFocusTrap } from "@/lib/useFocusTrap";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { toImageDataUrl } from "@/lib/imageData";
 import { copyImageFromSrc, copyImageOnContextMenu } from "@/lib/imageClipboard";
+import { useDelayedPresence } from "@/hooks/useDelayedPresence";
 import type { ImageAttachment } from "@/types/ipc";
 
 export type PreviewImageData = ImageAttachment;
@@ -53,9 +54,26 @@ export function ImagePreviewModal({ image = null, gallery = null, onClose: dismi
   const hasImage = Boolean(current);
   const currentKey = `${galleryIndex}:${previewItemKey(current)}`;
   const onGalleryIndexChange = gallery?.onIndexChange;
+  const { mounted, state } = useDelayedPresence(hasImage);
+  const lastCurrentRef = useRef<PreviewImageItem | null>(current);
+  const lastGalleryIndexRef = useRef(galleryIndex);
+  const slideDirRef = useRef<number>(0);
+  if (current) {
+    if (lastCurrentRef.current && galleryIndex !== lastGalleryIndexRef.current) {
+      slideDirRef.current = galleryIndex > lastGalleryIndexRef.current ? 1 : -1;
+    } else if (!lastCurrentRef.current) {
+      slideDirRef.current = 0;
+    }
+    lastCurrentRef.current = current;
+    lastGalleryIndexRef.current = galleryIndex;
+  }
+  const activeCurrent = current ?? lastCurrentRef.current;
   const dialogRef = useFocusTrap<HTMLDivElement>(hasImage);
+  const frameRef = useRef<HTMLDivElement>(null);
   const overlayPressRef = useRef(false);
   const thumbnail = useRef<HTMLImageElement | null>(null);
+  const [imgReadyKey, setImgReadyKey] = useState<string | null>(null);
+  const [slideTick, setSlideTick] = useState(0);
   useLayoutEffect(() => {
     if (hasImage) thumbnail.current = document.querySelector<HTMLImageElement>("img[data-shared-image]");
     return () => { thumbnail.current = null; };
@@ -72,14 +90,54 @@ export function ImagePreviewModal({ image = null, gallery = null, onClose: dismi
   }, [dismiss]);
   const [scale, setScale] = useState(1);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const [wheelActive, setWheelActive] = useState(false);
   const [loaded, setLoaded] = useState<{ key: string; src: string } | null>(null);
   const [failedKey, setFailedKey] = useState<string | null>(null);
   const dragRef = useRef<{ pointerId: number; startX: number; startY: number; origX: number; origY: number } | null>(null);
+  const wheelTimerRef = useRef(0);
+
+  const clampOffset = useCallback((nextOffset: { x: number; y: number }, nextScale: number) => {
+    if (nextScale <= 1) return { x: 0, y: 0 };
+    const rect = frameRef.current?.getBoundingClientRect();
+    const maxPanX = rect ? Math.max(0, (rect.width * (nextScale - 1)) / 2 + 48) : 600;
+    const maxPanY = rect ? Math.max(0, (rect.height * (nextScale - 1)) / 2 + 48) : 600;
+    return {
+      x: Math.max(-maxPanX, Math.min(maxPanX, nextOffset.x)),
+      y: Math.max(-maxPanY, Math.min(maxPanY, nextOffset.y)),
+    };
+  }, []);
+
+  const applyScale = useCallback((updater: (prev: number) => number, anchor?: { clientX: number; clientY: number }) => {
+    setScale((prev) => {
+      const next = Math.max(0.5, Math.min(4, Number(updater(prev).toFixed(2))));
+      if (next <= 1) {
+        setOffset({ x: 0, y: 0 });
+      } else if (anchor && frameRef.current && next !== prev) {
+        const rect = frameRef.current.getBoundingClientRect();
+        const px = anchor.clientX - rect.left - rect.width / 2;
+        const py = anchor.clientY - rect.top - rect.height / 2;
+        const ratio = next / prev;
+        setOffset((prevOffset) =>
+          clampOffset(
+            {
+              x: px - (px - prevOffset.x) * ratio,
+              y: py - (py - prevOffset.y) * ratio,
+            },
+            next
+          )
+        );
+      } else {
+        setOffset((prevOffset) => clampOffset(prevOffset, next));
+      }
+      return next;
+    });
+  }, [clampOffset]);
 
   useLayoutEffect(() => {
     dragRef.current = null;
     setScale(1);
     setOffset({ x: 0, y: 0 });
+    setSlideTick((n) => n + 1);
   }, [currentKey]);
 
   useEffect(() => {
@@ -110,10 +168,10 @@ export function ImagePreviewModal({ image = null, gallery = null, onClose: dismi
         onClose();
       } else if (event.key === "+" || event.key === "=") {
         event.preventDefault();
-        setScale((s) => Math.min(4, Number((s + 0.25).toFixed(2))));
+        applyScale((s) => s + 0.25);
       } else if (event.key === "-") {
         event.preventDefault();
-        setScale((s) => Math.max(0.5, Number((s - 0.25).toFixed(2))));
+        applyScale((s) => s - 0.25);
       } else if (event.key === "0") {
         event.preventDefault();
         setScale(1);
@@ -128,11 +186,7 @@ export function ImagePreviewModal({ image = null, gallery = null, onClose: dismi
     };
     window.addEventListener("keydown", handleKeyDown, true);
     return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, [currentKey, hasImage, galleryCount, galleryIndex, onGalleryIndexChange, onClose]);
-
-  useEffect(() => {
-    if (scale <= 1) setOffset({ x: 0, y: 0 });
-  }, [scale]);
+  }, [applyScale, currentKey, hasImage, galleryCount, galleryIndex, onGalleryIndexChange, onClose]);
 
   useEffect(() => {
     const el = backdropRef.current;
@@ -140,19 +194,25 @@ export function ImagePreviewModal({ image = null, gallery = null, onClose: dismi
     const onWheel = (event: WheelEvent) => {
       event.preventDefault();
       const delta = event.deltaY < 0 ? 0.2 : -0.2;
-      setScale((prev) => Math.max(0.5, Math.min(4, Number((prev + delta).toFixed(2)))));
+      setWheelActive(true);
+      window.clearTimeout(wheelTimerRef.current);
+      wheelTimerRef.current = window.setTimeout(() => setWheelActive(false), 120);
+      applyScale((prev) => prev + delta, { clientX: event.clientX, clientY: event.clientY });
     };
     el.addEventListener("wheel", onWheel, { passive: false });
-    return () => el.removeEventListener("wheel", onWheel);
-  }, [hasImage, currentKey]);
+    return () => {
+      el.removeEventListener("wheel", onWheel);
+      window.clearTimeout(wheelTimerRef.current);
+    };
+  }, [applyScale, hasImage, currentKey]);
 
-  if (!current || typeof document === "undefined") return null;
+  if (!mounted || !activeCurrent || typeof document === "undefined") return null;
 
   const srcUrl =
-    "src" in current
-      ? current.src
-      : "data" in current
-        ? toImageDataUrl(current)
+    "src" in activeCurrent
+      ? activeCurrent.src
+      : "data" in activeCurrent
+        ? toImageDataUrl(activeCurrent)
         : loaded?.key === currentKey
           ? loaded.src
           : null;
@@ -164,13 +224,17 @@ export function ImagePreviewModal({ image = null, gallery = null, onClose: dismi
   };
   const stepGallery = (delta: number) => {
     if (galleryCount <= 1 || !onGalleryIndexChange) return;
+    slideDirRef.current = delta > 0 ? 1 : -1;
     onGalleryIndexChange((galleryIndex + delta + galleryCount) % galleryCount);
   };
 
   return createPortal(
     <div
       ref={backdropRef}
-      className="pragent-lightbox-backdrop pragent-animate-backdrop fixed inset-0 z-[105] flex items-center justify-center bg-black/75 p-6 backdrop-blur-sm select-none"
+      inert={!hasImage || undefined}
+      aria-hidden={!hasImage || undefined}
+      data-state={state}
+      className="fixed inset-0 z-[105] flex items-center justify-center p-6 select-none"
       onMouseDown={(event) => {
         overlayPressRef.current = event.target === event.currentTarget;
       }}
@@ -183,14 +247,21 @@ export function ImagePreviewModal({ image = null, gallery = null, onClose: dismi
       }}
     >
       <div
+        aria-hidden="true"
+        data-state={state}
+        className="pragent-lightbox-backdrop pragent-modal-backdrop pointer-events-none fixed inset-0 bg-black/75"
+      />
+      <div
         ref={dialogRef}
         role="dialog"
-        aria-modal="true"
+        aria-modal={hasImage ? "true" : undefined}
         aria-label={t("composer.previewImage")}
-        className={`relative flex max-h-full max-w-full items-center justify-center ${overlayMode ? "flex-col" : ""}`}
+        data-state={state}
+        className={`pragent-animate-modal relative z-10 flex max-h-full max-w-full items-center justify-center ${overlayMode ? "flex-col" : ""}`}
         onClick={(event) => event.stopPropagation()}
       >
         <div
+          ref={frameRef}
           className={`pragent-lightbox-frame overflow-hidden rounded-xl ${scale > 1 ? "cursor-grab active:cursor-grabbing" : ""}`}
           onPointerDown={(event) => {
             if (scale <= 1 || event.button !== 0 || !event.isPrimary) return;
@@ -206,40 +277,56 @@ export function ImagePreviewModal({ image = null, gallery = null, onClose: dismi
           }}
           onPointerMove={(event) => {
             if (dragRef.current?.pointerId !== event.pointerId) return;
-            setOffset({
-              x: dragRef.current.origX + (event.clientX - dragRef.current.startX),
-              y: dragRef.current.origY + (event.clientY - dragRef.current.startY),
-            });
+            setOffset(
+              clampOffset(
+                {
+                  x: dragRef.current.origX + (event.clientX - dragRef.current.startX),
+                  y: dragRef.current.origY + (event.clientY - dragRef.current.startY),
+                },
+                scale
+              )
+            );
           }}
           onLostPointerCapture={(event) => {
             if (dragRef.current?.pointerId === event.pointerId) dragRef.current = null;
           }}
-          onDoubleClick={() => {
+          onDoubleClick={(event) => {
             if (scale !== 1) resetView();
-            else setScale(2);
+            else applyScale(() => 2, { clientX: event.clientX, clientY: event.clientY });
           }}
         >
           {srcUrl ? (
             <div
-              className="pragent-lightbox-image relative w-fit"
+              key={slideTick}
+              className="pragent-lightbox-image pragent-lightbox-slide relative w-fit"
+              data-zoom-gesture={wheelActive ? "true" : undefined}
+              data-slide-dir={slideDirRef.current > 0 ? "next" : slideDirRef.current < 0 ? "prev" : undefined}
               style={{ transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})` }}
             >
+              {imgReadyKey !== srcUrl && !("data" in activeCurrent) && (
+                <div aria-hidden="true" className="pragent-skeleton absolute inset-0 rounded-xl" />
+              )}
               <img
                 src={srcUrl}
-                alt={current.name || t("composer.previewImage")}
+                alt={activeCurrent.name || t("composer.previewImage")}
                 title={t("imageCopy.hint")}
                 draggable={false}
+                onLoad={() => setImgReadyKey(srcUrl)}
                 onContextMenu={copyImageOnContextMenu}
-                className={overlayMode
+                className={`${overlayMode
                   ? "block max-h-[76vh] max-w-[88vw] rounded-xl object-contain shadow-2xl"
-                  : "block max-h-[82vh] max-w-[88vw] rounded-xl object-contain shadow-2xl"}
+                  : "block max-h-[82vh] max-w-[88vw] rounded-xl object-contain shadow-2xl"} transition-opacity duration-[var(--ui-dur-snap)] ease-[var(--ui-ease-out)] ${
+                  "data" in activeCurrent || imgReadyKey === srcUrl ? "opacity-100" : "opacity-0"
+                }`}
               />
               {overlay}
             </div>
           ) : (
             <div
               role="status"
-              className="grid h-56 w-80 max-w-[80vw] place-items-center rounded-xl bg-black/40 text-xs text-white/80"
+              className={`grid h-56 w-80 max-w-[80vw] place-items-center rounded-xl text-xs text-white/80 ${
+                loadFailed ? "bg-black/40" : "pragent-skeleton"
+              }`}
             >
               {loadFailed ? t("image.loadFailed") : t("common.loading")}
             </div>
@@ -275,7 +362,7 @@ export function ImagePreviewModal({ image = null, gallery = null, onClose: dismi
           <button
             type="button"
             onClick={onClose}
-            className="fixed right-5 top-5 grid h-8 w-8 place-items-center rounded-full border border-white/15 bg-black/55 text-white shadow-lg backdrop-blur-md hover:bg-black/75 cursor-pointer"
+            className="fixed right-5 top-5 grid h-8 w-8 place-items-center rounded-full border border-white/15 bg-black/55 text-white shadow-lg backdrop-blur-md transition-colors hover:bg-black/75 cursor-pointer"
             aria-label={t("composer.closePreview")}
           >
             <X className="h-4 w-4" />
@@ -292,9 +379,7 @@ export function ImagePreviewModal({ image = null, gallery = null, onClose: dismi
           <Tooltip content={t("image.zoomOut")}>
             <button
               type="button"
-              onClick={() =>
-                setScale((s) => Math.max(0.5, Number((s - 0.25).toFixed(2))))
-              }
+              onClick={() => applyScale((s) => s - 0.25)}
               aria-label={t("image.zoomOut")}
               className="grid h-7 w-7 place-items-center rounded-full hover:bg-white/15 transition-colors cursor-pointer"
             >
@@ -307,7 +392,7 @@ export function ImagePreviewModal({ image = null, gallery = null, onClose: dismi
           <Tooltip content={t("image.zoomIn")}>
             <button
               type="button"
-              onClick={() => setScale((s) => Math.min(4, Number((s + 0.25).toFixed(2))))}
+              onClick={() => applyScale((s) => s + 0.25)}
               aria-label={t("image.zoomIn")}
               className="grid h-7 w-7 place-items-center rounded-full hover:bg-white/15 transition-colors cursor-pointer"
             >

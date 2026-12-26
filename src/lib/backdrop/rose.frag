@@ -15,8 +15,10 @@ vec4 illuminate(vec2 uv, float t) {
 vec4 silk() {
   float f = clamp(vGradient.x, 0.0, 1.0);
   float a = vColor.a;
-  float alpha = f < 0.32 ? mix(0.02, a, f / 0.32) : f < 0.68
-    ? mix(a, a * 1.15, (f - 0.32) / 0.36) : mix(a * 1.15, 0.02, (f - 0.68) / 0.32);
+  // 用 C1 连续 smoothstep 替代分段线性三元分支，消除绸带折痕带。
+  float alpha = mix(0.02, a, smoothstep(0.0, 0.32, f));
+  alpha = mix(alpha, a * 1.15, smoothstep(0.32, 0.68, f));
+  alpha = mix(alpha, 0.02, smoothstep(0.68, 1.0, f));
   float inside = clamp(min(vOffset.x, vOffset.y) + 0.5, 0.0, 1.0);
   float gloss = vGradient.y;
   float across = vOffset.x / max(vOffset.x + vOffset.y, 0.5);

@@ -1,5 +1,24 @@
 import { memo } from "react";
 
+// 光点跟随圆钮移动，避开底部的档位文字。
+export const EffortThumbSparks = memo(function EffortThumbSparks() {
+  return (
+    <svg viewBox="-15 -15 30 30" className="pragent-effort-thumb-sparks absolute inset-0 size-full overflow-visible" aria-hidden="true">
+      {[-156, -132, -105, -81, -52, -30, -5, 23, 48, 138, 161, 181].map((angle, i) => (
+        <g key={angle} transform={`rotate(${angle})`}>
+          <circle
+            className="pragent-effort-particle"
+            cx="20"
+            r={i % 3 === 1 ? 1.8 : 1.25}
+            fill={i % 2 ? "var(--effort-max-start)" : "var(--effort-max-end)"}
+            style={{ animationDelay: `${-i * 0.37}s`, animationDuration: `${1.2 + (i % 4) * 0.18}s` }}
+          />
+        </g>
+      ))}
+    </svg>
+  );
+});
+
 /**
  * Palette-specific decoration for the reasoning-effort slider.
  *
@@ -24,7 +43,7 @@ export const EffortSliderMotif = memo(function EffortSliderMotif({
   );
 
   return (
-    <svg viewBox="0 0 296 28" className="h-7 w-[296px] max-w-none" aria-hidden="true">
+    <svg viewBox="0 0 296 28" preserveAspectRatio="none" className="h-full w-full max-w-none" aria-hidden="true">
       {/* Claude — warm embers and soft hand-drawn sparks. */}
       <g className="pragent-effort-motif pragent-effort-motif-claude">
         {Array.from({ length: 14 }, (_, i) => {
@@ -62,6 +81,36 @@ export const EffortSliderMotif = memo(function EffortSliderMotif({
         />
         {sparkle(62, 9, 3.6, "0.3s", "2.4s")}
         {sparkle(196, 8, 4.2, "1.1s", "2.8s")}
+      </g>
+
+      {/* Harness — crisp blue signal points and short technical traces. */}
+      <g className="pragent-effort-motif pragent-effort-motif-harness">
+        {[12, 29, 52, 69, 91, 113, 137, 158, 181, 203, 227, 248, 272, 287].map((x, i) => {
+          const y = [8, 17, 12, 21, 6, 15, 22, 9, 19, 7, 14, 22, 10, 17][i];
+          return (
+            <circle
+              key={`signal-${x}`}
+              cx={x}
+              cy={y}
+              r={i % 5 === 0 ? 1.15 : 0.6}
+              fill="currentColor"
+              opacity={i % 3 === 0 ? 0.62 : 0.3}
+              className="pragent-effort-dust"
+              style={{ animationDelay: `${(i % 7) * 0.32}s`, animationDuration: `${2.8 + (i % 4) * 0.4}s` }}
+            />
+          );
+        })}
+        {[42, 112, 182, 252].map((x, i) => (
+          <path
+            key={`trace-${x}`}
+            d={`M${x} ${6 + (i % 2) * 10}h10`}
+            stroke="currentColor"
+            strokeWidth="0.65"
+            strokeLinecap="round"
+            opacity="0.32"
+          />
+        ))}
+        {sparkle(146, 8, 3.2, "0.4s", "2.3s")}
       </g>
 
       {/* DeepSeek — layered currents and rising bubbles. */}
@@ -249,13 +298,24 @@ export const EffortSliderMotif = memo(function EffortSliderMotif({
         {sparkle(92, 6, 3.1, "0.4s", "2.4s")}
       </g>
 
-      {/* Extra shimmer shared by every palette at the maximum tier. */}
       {isMax && (
-        <g className="pragent-effort-max-sparkles">
-          {sparkle(36, 18, 2.8, "0s", "1.9s")}
-          {sparkle(112, 6, 3.4, "0.5s", "2.1s")}
-          {sparkle(176, 17, 3, "1s", "1.8s")}
-          {sparkle(242, 7, 4, "0.3s", "2.3s")}
+        <g className="pragent-effort-max-sparkles" fill="currentColor">
+          {sparkle(32, 18, 4.8, "-0.7s", "1.9s")}
+          {sparkle(81, 8, 5.2, "-1.6s", "2.1s")}
+          {sparkle(139, 19, 4.5, "-0.4s", "1.8s")}
+          {sparkle(181, 9, 5, "-1.2s", "2.3s")}
+          {sparkle(213, 18, 4.4, "-0.3s", "1.7s")}
+          {sparkle(263, 9, 5.6, "-0.9s", "2s")}
+          {Array.from({ length: 18 }, (_, i) => (
+            <circle
+              key={i}
+              className="pragent-effort-particle"
+              cx={10 + ((i * 47) % 264)}
+              cy={5 + ((i * 7) % 19)}
+              r={i % 3 === 0 ? 1.65 : 1.1}
+              style={{ animationDelay: `${-i * 0.49}s`, animationDuration: `${1.6 + (i % 5) * 0.21}s` }}
+            />
+          ))}
         </g>
       )}
     </svg>

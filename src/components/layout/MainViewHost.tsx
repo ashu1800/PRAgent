@@ -58,9 +58,18 @@ export const MainViewHost: React.FC<{ activeView: MainView }> = ({ activeView })
             className="@container absolute inset-0 min-w-0 overflow-hidden bg-canvas"
           >
             {mounted && (
-              <Suspense fallback={<div role="status" className="pragent-wb-state pragent-wb-loading h-full">{t("common.loading")}</div>}>
+              <Suspense
+                fallback={
+                  <div role="status" aria-label={t("common.loading")} className="flex h-full flex-col gap-3 p-5">
+                    <div className="pragent-skeleton h-5 w-40" />
+                    <div className="pragent-skeleton h-3 w-full max-w-[460px]" />
+                    <div className="pragent-skeleton h-3 w-full max-w-[380px]" />
+                    <div className="pragent-skeleton mt-2 h-32 w-full" />
+                  </div>
+                }
+              >
                 {view === "files" && <FileTreeTab visible={visible} />}
-                {view === "changes" && <ChangesDiffTab />}
+                {view === "changes" && <ChangesDiffTab visible={visible} />}
                 {view === "terminal" && <TerminalTab visible={visible} />}
                 {view === "plan" && <PlanPaneTab />}
                 {view === "plugins" && <PluginsTab />}

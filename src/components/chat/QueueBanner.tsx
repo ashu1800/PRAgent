@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
-import { ArrowUp, ChevronDown, ChevronUp, CornerDownRight, FastForward, Pencil, X } from "lucide-react";
+import { ArrowUp, ChevronDown, ChevronUp, CornerDownRight, FastForward, Loader2, Pencil, X } from "lucide-react";
+import { Collapse } from "@/components/ui/Collapse";
 import { createPortal } from "react-dom";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { appendComposerReference } from "@/lib/composerDraft";
@@ -297,26 +298,26 @@ function SessionQueue({ host, sessionId }: QueueBannerProps & { sessionId: strin
             <X className="size-3.5" />
           </button>
         </div>
-        {editing && edit && (
+        <Collapse open={editing && Boolean(edit)}>
           <form
             className="queue-edit-form"
             onSubmit={(e) => {
               e.preventDefault();
-              if (!editIsEmpty) void submit(() => updateQueued(mode, item.id, edit.text), true);
+              if (!editIsEmpty && edit) void submit(() => updateQueued(mode, item.id, edit.text), true);
             }}
           >
             <textarea
-              autoFocus
+              autoFocus={editing}
               rows={2}
               aria-label={t("queue.edit")}
-              value={edit.text}
+              value={edit?.text ?? ""}
               readOnly={pending}
-              onChange={(e) => setEdit({ ...edit, text: e.target.value })}
+              onChange={(e) => edit && setEdit({ ...edit, text: e.target.value })}
               onKeyDown={(e) => {
                 if (pending || e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
                   e.preventDefault();
-                  if (!editIsEmpty) void submit(() => updateQueued(mode, item.id, edit.text), true);
+                  if (!editIsEmpty && edit) void submit(() => updateQueued(mode, item.id, edit.text), true);
                   return;
                 }
                 if (e.key === "Escape") {
@@ -334,20 +335,22 @@ function SessionQueue({ host, sessionId }: QueueBannerProps & { sessionId: strin
                 type="button"
                 disabled={pending}
                 onClick={() => { setEdit(null); setError(null); }}
-                className="rounded-md px-2.5 py-1 text-tx-secondary hover:bg-hover disabled:opacity-50"
+                className="rounded-md px-2.5 py-1 text-tx-secondary transition-colors hover:bg-hover disabled:opacity-50"
               >
                 {t("common.cancel")}
               </button>
               <button
                 type="submit"
+                aria-busy={pending || undefined}
                 disabled={pending || editIsEmpty}
-                className="rounded-md px-2.5 py-1 font-medium text-elevated disabled:opacity-50"
+                className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium text-elevated transition-opacity disabled:opacity-50"
               >
+                {pending && <Loader2 className="size-3 animate-spin" aria-hidden="true" />}
                 {t("queue.save")}
               </button>
             </div>
           </form>
-        )}
+        </Collapse>
       </div>
     );
   }
@@ -364,7 +367,7 @@ function SessionQueue({ host, sessionId }: QueueBannerProps & { sessionId: strin
           </div>
         </section>
       )}
-      {(error || lostEdit) && (
+      <Collapse open={Boolean(error || lostEdit)}>
         <div className="queue-error">
           <p role="alert">{error ?? t("queue.unavailable")}</p>
           {lostEdit && lostEdit.text.trim() && lostEdit.text !== lostEdit.original && (
@@ -386,7 +389,7 @@ function SessionQueue({ host, sessionId }: QueueBannerProps & { sessionId: strin
             {t("chat.dismiss")}
           </button>
         </div>
-      )}
+      </Collapse>
     </div>
   );
   // 提问卡暂时盖住输入框时只挪动显示位置，保留页码、编辑内容和提交状态。

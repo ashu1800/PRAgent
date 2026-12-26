@@ -54,18 +54,22 @@ export function advanceSmoothCursor(
   let step = Math.floor(budget);
   let nextCarry = budget - step;
 
-  // Ensure steady forward tick even on high-refresh-rate frames when backlog is tiny.
+  // Ensure steady forward tick on high-refresh-rate frames without discarding fractional carry.
   if (step === 0 && budget >= 0.45) {
     step = 1;
-    nextCarry = 0;
+    nextCarry = Math.max(0, budget - step);
   }
 
   if (paceBursts) {
-    // 普通积压每帧最多推进一帧上限（16 字）；停更后逐渐提速追赶，
-    // 同时避免最后一帧直接补齐几百字。
-    const catchUp = Math.min(Math.floor(-timeLeft), 24 + Math.ceil(remaining / 16));
+    // 按时间比例缩放每帧上限（60Hz 时最高 16 字，144Hz 时约 7 字，每秒速率保持一致），
+    // 同时保持单帧上限不超过 ACTIVE_BURST_STEP_CHARS；停更后逐渐提速追赶。
+    const activeFrameCap = Math.max(
+      1,
+      Math.min(ACTIVE_BURST_STEP_CHARS, Math.round((ACTIVE_BURST_STEP_CHARS * clampedDt) / 16))
+    );
+    const catchUp = Math.min(Math.max(0, Math.floor(-timeLeft)), 24 + Math.ceil(remaining / 16));
     const limit = quietMs < BURST_WINDOW_MS
-      ? ACTIVE_BURST_STEP_CHARS
+      ? activeFrameCap
       : Math.max(ACTIVE_BURST_STEP_CHARS, Math.ceil(remaining / 64), catchUp);
     step = Math.min(step, limit);
   }

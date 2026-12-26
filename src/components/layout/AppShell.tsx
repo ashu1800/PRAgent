@@ -14,6 +14,9 @@ import { ChatSurface } from "@/components/chat/ChatSurface";
 import { useBackgroundJobCallbacks } from "@/hooks/useBackgroundJobCallbacks";
 import { useFullscreenHotkey } from "@/hooks/useFullscreenHotkey";
 
+import { useReducedEffects } from "@/lib/useMotionEnabled";
+import { durations } from "@/lib/motionTokens";
+
 const RemoteWorkspaceDialog = lazy(() => import("@/components/workbench/RemoteWorkspaceDialog"));
 
 function matchesHotkey(e: KeyboardEvent, combo: string): boolean {
@@ -40,12 +43,24 @@ function matchesHotkey(e: KeyboardEvent, combo: string): boolean {
 
 export const AppShell: React.FC = () => {
   const [remoteWorkspace, setRemoteWorkspace] = useState<"ssh" | "wsl">();
+  const [drawerMounted, setDrawerMounted] = useState(false);
+  const reducedEffects = useReducedEffects();
   // Detached background jobs call the model back from here, regardless of which
   // conversation is on screen (the run updates its own session and unread badge).
   useBackgroundJobCallbacks();
   useFullscreenHotkey();
   const mobileDrawerOpen = useAppStore((s) => s.mobileDrawerOpen);
   const setMobileDrawerOpen = useAppStore((s) => s.setMobileDrawerOpen);
+  if (mobileDrawerOpen && !drawerMounted) setDrawerMounted(true);
+  useEffect(() => {
+    if (mobileDrawerOpen || !drawerMounted) return;
+    if (reducedEffects) {
+      setDrawerMounted(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setDrawerMounted(false), durations.fast + 20);
+    return () => window.clearTimeout(timer);
+  }, [mobileDrawerOpen, drawerMounted, reducedEffects]);
   const requestedView = useAppStore((s) => s.activeMainView);
   const setCurrentSessionId = useAppStore((s) => s.setCurrentSessionId);
   const setTreeModalOpen = useAppStore((s) => s.setTreeModalOpen);
@@ -310,13 +325,17 @@ export const AppShell: React.FC = () => {
         </div>
 
         {/* Mobile Drawer Sidebar (<768px) */}
-        {mobileDrawerOpen && (
-          <div className="fixed inset-0 z-50 flex md:hidden">
+        {drawerMounted && (
+          <div className="fixed inset-0 z-50 flex md:hidden" inert={!mobileDrawerOpen} aria-hidden={!mobileDrawerOpen || undefined}>
             <div
+              data-state={mobileDrawerOpen ? "open" : "closing"}
               className="pragent-animate-backdrop fixed inset-0 bg-black/30 backdrop-blur-[1px]"
               onClick={() => setMobileDrawerOpen(false)}
             />
-            <div className="pragent-animate-drawer relative z-10 flex h-full">
+            <div
+              data-state={mobileDrawerOpen ? "open" : "closing"}
+              className="pragent-animate-drawer relative z-10 flex h-full"
+            >
               <LeftSidebar
                 forceExpanded
                 onCloseDrawer={() => setMobileDrawerOpen(false)}

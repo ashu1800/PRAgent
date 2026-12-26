@@ -4,11 +4,13 @@ import { File, Folder, GitBranch, X } from "lucide-react";
 import { api } from "@/lib/tauri";
 import { useFocusTrap } from "@/lib/useFocusTrap";
 import { useI18n } from "@/lib/i18n";
+import { ModalBackdrop } from "@/components/ui/ModalShell";
+import { Select } from "@/components/ui/Select";
 import type { FilePreviewPayload, FileTreeNode, RemoteGitStatus, RemoteWorkspaceConnection, SshWorkspaceTarget, WslWorkspaceTarget } from "@/types/ipc";
 import RemoteAgentSession from "./RemoteAgentSession";
 
-const inputClass = "w-full rounded-lg border border-bd-strong bg-composer px-3 py-2 text-sm text-tx-primary focus-visible:outline focus-visible:outline-bd-focus";
-const buttonClass = "rounded-lg border border-bd-subtle px-3 py-2 text-xs text-tx-primary hover:bg-hover disabled:opacity-50";
+const inputClass = "w-full rounded-lg border border-bd-strong bg-composer px-3 py-2 text-sm text-tx-primary transition-[border-color,box-shadow] focus-visible:outline focus-visible:outline-bd-focus";
+const buttonClass = "rounded-lg border border-bd-subtle px-3 py-2 text-xs text-tx-primary transition-[background-color,color,transform] hover:bg-hover active:scale-[0.98] disabled:opacity-50 cursor-pointer";
 const initialTarget = { distribution: "", host: "", user: "", port: "22", hostKey: "", os: "linux" as "linux" | "windows", authMethod: "key" as "key" | "password", password: "", cwd: "", executable: "/usr/local/bin/pragent-cli" };
 const wslFields = ["distribution", "cwd", "executable"] as const;
 const sshFields = ["host", "user", "port", "hostKey", "cwd", "executable"] as const;
@@ -176,8 +178,9 @@ export default function RemoteWorkspaceDialog({ mode, onClose }: { mode: "wsl" |
   }
 
   return createPortal(
-    <div
-      className="fixed inset-0 z-[105] grid place-items-center bg-black/35 p-4"
+    <ModalBackdrop
+      state="open"
+      className="z-[105] p-4"
       onMouseDown={(event) => {
         overlayPressRef.current = event.target === event.currentTarget;
       }}
@@ -199,7 +202,7 @@ export default function RemoteWorkspaceDialog({ mode, onClose }: { mode: "wsl" |
             onClose();
           }
         }}
-        className="w-full max-w-3xl max-h-[85vh] overflow-auto rounded-[var(--ui-radius-dialog)] border border-bd-strong bg-elevated text-tx-primary dsw-shadow-popover">
+        className="pragent-animate-modal relative z-10 w-full max-w-3xl max-h-[85vh] overflow-auto rounded-[var(--ui-radius-dialog)] border border-bd-strong bg-elevated text-tx-primary dsw-shadow-popover">
         <header className="flex items-start justify-between gap-4 border-b border-bd-subtle p-4">
           <div>
             <h2 id={title} className="text-sm font-semibold">{t(`remote.${mode}.title`)}</h2>
@@ -213,17 +216,25 @@ export default function RemoteWorkspaceDialog({ mode, onClose }: { mode: "wsl" |
               <fieldset disabled={busy || Boolean(connection)} className="grid gap-3 sm:grid-cols-2">
                 <label className="space-y-1 text-xs text-tx-secondary">
                   <span>{t("remote.ssh.remoteOs")}</span>
-                  <select className={inputClass} value={target.os}
-                    onChange={(event) => setTarget((old) => ({ ...old, os: event.target.value as "linux" | "windows", cwd: "", executable: event.target.value === "windows" ? "C:\\Program Files\\PRAgent\\pragent-cli.exe" : "/usr/local/bin/pragent-cli" }))}>
+                  <Select
+                    className={inputClass}
+                    value={target.os}
+                    ariaLabel={t("remote.ssh.remoteOs")}
+                    onChange={(value) => setTarget((old) => ({ ...old, os: value as "linux" | "windows", cwd: "", executable: value === "windows" ? "C:\\Program Files\\PRAgent\\pragent-cli.exe" : "/usr/local/bin/pragent-cli" }))}
+                  >
                     <option value="linux">Linux</option><option value="windows">Windows</option>
-                  </select>
+                  </Select>
                 </label>
                 <label className="space-y-1 text-xs text-tx-secondary">
                   <span>{t("remote.ssh.authentication")}</span>
-                  <select className={inputClass} value={target.authMethod}
-                    onChange={(event) => setTarget((old) => ({ ...old, authMethod: event.target.value as "key" | "password", password: "" }))}>
+                  <Select
+                    className={inputClass}
+                    value={target.authMethod}
+                    ariaLabel={t("remote.ssh.authentication")}
+                    onChange={(value) => setTarget((old) => ({ ...old, authMethod: value as "key" | "password", password: "" }))}
+                  >
                     <option value="key">{t("remote.ssh.keyAuth")}</option><option value="password">{t("remote.ssh.passwordAuth")}</option>
-                  </select>
+                  </Select>
                 </label>
               </fieldset>
             )}
@@ -300,6 +311,6 @@ export default function RemoteWorkspaceDialog({ mode, onClose }: { mode: "wsl" |
           )}
         </div>
       </div>
-    </div>, document.body,
+    </ModalBackdrop>, document.body,
   );
 }

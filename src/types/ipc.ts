@@ -1672,6 +1672,7 @@ export interface GitFileDiff {
   addedLines: number;
   removedLines: number;
   hunks: DiffHunk[];
+  unavailableReason?: "binaryOrTooLarge" | "conflict" | "metadataOnly" | "unavailable";
 }
 
 export type PullRequestCheckState = "passed" | "failed" | "pending" | "skipped" | "cancelled" | "unreported";

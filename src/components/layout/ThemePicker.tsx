@@ -4,7 +4,6 @@ import { Check, Moon, Palette, Sun } from "lucide-react";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { PALETTE_PRESETS, type PalettePreset } from "@/lib/experiencePrefs";
 import { computeAnchoredMenuStyle, handleMenuKeyDown, openMenuOnArrow, type AnchoredMenuStyle } from "@/lib/floatingMenu";
-import { getTransitionOrigin } from "@/lib/viewTransition";
 import { useI18n } from "@/lib/i18n";
 import { useAppStore } from "@/stores/useAppStore";
 
@@ -12,9 +11,17 @@ const PANEL_WIDTH = 352;
 
 // 用各主题的真实色值绘制对话背景的静态缩影。
 const motifs: Record<PalettePreset, React.ReactNode> = {
+  harness: (
+    <g fill="none" stroke="var(--pragent-prism-2)">
+      <rect x="52" y="8" width="68" height="38" rx="2" opacity=".2" />
+      <path d="M58 34h14l7-8 9 5 10-13 9 9 11-5" strokeWidth="1.1" opacity=".72" />
+      <path d="M52 18h68M52 28h68M52 38h68M68 8v38M84 8v38M100 8v38" strokeWidth=".5" opacity=".3" />
+      <circle cx="98" cy="18" r="1.5" fill="var(--pragent-prism-1)" />
+    </g>
+  ),
   aurora: (
     <g fill="none">
-      <path d="M34 44C62 50 62 12 86 13c17 1 19 16 37 3M36 49C66 56 68 18 88 19c14 1 21 16 35 4" stroke="var(--pragent-prism-3)" opacity=".52" />
+      <path d="M34 44C62 50 62 12 86 13c17 1 19 16 37 3M36 49C66 56 68 18 88 19c14-1 21 16 35 4" stroke="var(--pragent-prism-3)" opacity=".52" />
       <path d="M43 49C70 54 72 27 91 26c13-1 18 9 32 1" stroke="var(--pragent-prism-2)" opacity=".59" />
       <path d="M53 51C76 51 77 34 94 33c12-1 18 7 29 0" stroke="var(--pragent-prism-1)" opacity=".6" />
     </g>
@@ -175,10 +182,9 @@ export function ThemePicker() {
                   aria-describedby={`${menuId}-${preset}-detail`}
                   tabIndex={-1}
                   onClick={() => {
-                    const origin = getTransitionOrigin(triggerRef.current);
                     close();
                     triggerRef.current?.focus({ preventScroll: true });
-                    if (preset !== current) setExperiencePrefs({ palettePreset: preset }, origin);
+                    if (preset !== current) setExperiencePrefs({ palettePreset: preset });
                   }}
                   className="flex min-h-16 w-full cursor-pointer items-center gap-3 rounded-[var(--ui-radius-pill)] border border-transparent p-1.5 text-left transition-colors hover:bg-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-ink aria-checked:border-accent-border aria-checked:bg-accent-subtle"
                 >
@@ -187,11 +193,14 @@ export function ThemePicker() {
                     <span id={`${menuId}-${preset}-name`} className="text-[13px] leading-[18px] font-medium">{t(`settings.experience.preset.${preset}`)}</span>
                     <span id={`${menuId}-${preset}-detail`} className="text-xs leading-4 text-tx-secondary">{t(`settings.experience.preset.${preset}.detail`)}</span>
                   </span>
-                  {current === preset && (
-                    <span className="mr-1 grid size-5 shrink-0 place-items-center rounded-full bg-accent-subtle text-accent-ink" aria-hidden="true">
-                      <Check className="size-3.5" strokeWidth={2.2} />
-                    </span>
-                  )}
+                  <span
+                    className={`mr-1 grid size-5 shrink-0 place-items-center rounded-full bg-accent-subtle text-accent-ink transition-[opacity,transform] duration-[var(--ui-dur-snap)] ease-[var(--ui-ease-out)] ${
+                      current === preset ? "scale-100 opacity-100" : "scale-75 opacity-0"
+                    }`}
+                    aria-hidden="true"
+                  >
+                    <Check className="size-3.5" strokeWidth={2.2} />
+                  </span>
                 </button>
               ))}
             </div>

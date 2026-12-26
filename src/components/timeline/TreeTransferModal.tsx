@@ -2,6 +2,9 @@ import React, { useEffect, useRef, useState } from "react";
 import { Download, FileUp, Trash2, X } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { useFocusTrap } from "@/lib/useFocusTrap";
+import { Checkbox } from "@/components/ui/FormControls";
+import { ModalBackdrop } from "@/components/ui/ModalShell";
+import { useDelayedPresence } from "@/hooks/useDelayedPresence";
 import {
   CHECKPOINT_BYTES,
   buildCheckpointExport,
@@ -72,8 +75,13 @@ export const TreeTransferModal: React.FC<TreeTransferModalProps> = ({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Hooks must run before the `!mode` early return; the trap only activates while open.
-  const dialogRef = useFocusTrap<HTMLDivElement>(mode !== null);
+  // Hooks must run before the `!mounted` early return; the trap only activates while open.
+  const open = mode !== null;
+  const { mounted, state } = useDelayedPresence(open);
+  const lastModeRef = useRef<"import" | "remove" | null>(mode);
+  if (mode !== null) lastModeRef.current = mode;
+  const activeMode = mode ?? lastModeRef.current;
+  const dialogRef = useFocusTrap<HTMLDivElement>(open);
   useEffect(() => {
     if (!mode) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -99,9 +107,9 @@ export const TreeTransferModal: React.FC<TreeTransferModalProps> = ({
     setError(null);
   }, [mode]);
 
-  if (!mode) return null;
+  if (!mounted || !activeMode) return null;
 
-  const isRemove = mode === "remove" && tree !== undefined;
+  const isRemove = activeMode === "remove" && tree !== undefined;
 
   const handleFile = async (selected: File) => {
     const epoch = activeEpochRef.current;
@@ -156,8 +164,11 @@ export const TreeTransferModal: React.FC<TreeTransferModalProps> = ({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
+    <ModalBackdrop
+      state={state}
+      inert={!open || undefined}
+      aria-hidden={!open || undefined}
+      className="z-50 p-4"
       onClick={() => {
         if (!busy) onClose();
       }}
@@ -165,11 +176,12 @@ export const TreeTransferModal: React.FC<TreeTransferModalProps> = ({
       <div
         ref={dialogRef}
         role="dialog"
-        aria-modal="true"
+        aria-modal={open ? "true" : undefined}
         tabIndex={-1}
         aria-label={t(isRemove ? "tl.deleteTree" : "tl.importTree")}
+        data-state={state}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md rounded-[var(--ui-radius-dialog)] border border-bd-strong bg-elevated p-5 text-xs dsw-shadow-popover space-y-4"
+        className="pragent-animate-modal relative z-10 w-full max-w-md rounded-[var(--ui-radius-dialog)] border border-bd-strong bg-elevated p-5 text-xs dsw-shadow-popover space-y-4"
       >
         <div className="flex items-start justify-between gap-2">
           <div>
@@ -187,13 +199,13 @@ export const TreeTransferModal: React.FC<TreeTransferModalProps> = ({
             disabled={busy}
             onClick={onClose}
             aria-label={t("chat.dismiss")}
-            className="rounded-lg p-1 text-tx-muted hover:bg-hover hover:text-tx-primary cursor-pointer"
+            className="rounded-lg p-1 text-tx-muted transition-colors hover:bg-hover hover:text-tx-primary cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        {mode === "import" && (
+        {activeMode === "import" && (
           <div className="space-y-3">
             <input
               ref={fileInputRef}
@@ -210,7 +222,7 @@ export const TreeTransferModal: React.FC<TreeTransferModalProps> = ({
               type="button"
               disabled={busy}
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-bd-strong bg-surface px-3 py-1.5 text-[12px] font-medium text-tx-primary hover:bg-hover cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-bd-strong bg-surface px-3 py-1.5 text-[12px] font-medium text-tx-primary transition-[background-color,color,transform] hover:bg-hover active:scale-[0.98] cursor-pointer"
             >
               <FileUp className="h-3.5 w-3.5 text-accent" />
               <span>{t("tl.chooseCheckpoint")}</span>
@@ -228,30 +240,32 @@ export const TreeTransferModal: React.FC<TreeTransferModalProps> = ({
             )}
 
             <label className="flex items-start gap-2 text-[11.5px] text-tx-secondary cursor-pointer">
-              <input
-                type="checkbox"
-                checked={proceed}
-                disabled={busy}
-                onChange={(e) => {
-                  setProceed(e.target.checked);
-                  requestIdRef.current = newTimelineId("tree");
-                }}
-                className="mt-0.5 accent-[var(--ui-accent)]"
-              />
+              <span className="mt-0.5 shrink-0">
+                <Checkbox
+                  checked={proceed}
+                  disabled={busy}
+                  onChange={(checked) => {
+                    setProceed(checked);
+                    requestIdRef.current = newTimelineId("tree");
+                  }}
+                  ariaLabel={t("tl.continueCheckpoint")}
+                />
+              </span>
               <span>{t("tl.continueCheckpoint")}</span>
             </label>
 
             <label className="flex items-start gap-2 text-[11.5px] text-tx-secondary cursor-pointer">
-              <input
-                type="checkbox"
-                checked={copy}
-                disabled={busy}
-                onChange={(e) => {
-                  setCopy(e.target.checked);
-                  requestIdRef.current = newTimelineId("tree");
-                }}
-                className="mt-0.5 accent-[var(--ui-accent)]"
-              />
+              <span className="mt-0.5 shrink-0">
+                <Checkbox
+                  checked={copy}
+                  disabled={busy}
+                  onChange={(checked) => {
+                    setCopy(checked);
+                    requestIdRef.current = newTimelineId("tree");
+                  }}
+                  ariaLabel={t("tl.copyCheckpoint")}
+                />
+              </span>
               <span>{t("tl.copyCheckpoint")}</span>
             </label>
           </div>
@@ -281,7 +295,7 @@ export const TreeTransferModal: React.FC<TreeTransferModalProps> = ({
                   setError(err instanceof Error ? err.message : t("tl.treeTransferFailed"));
                 }
               }}
-              className="mr-auto inline-flex items-center gap-1.5 rounded-xl border border-bd-subtle bg-surface px-3 py-1.5 text-[11.5px] text-tx-primary hover:bg-hover cursor-pointer"
+              className="mr-auto inline-flex items-center gap-1.5 rounded-xl border border-bd-subtle bg-surface px-3 py-1.5 text-[11.5px] text-tx-primary transition-[background-color,color,transform] hover:bg-hover active:scale-[0.98] cursor-pointer"
             >
               <Download className="h-3.5 w-3.5" />
               <span>{t("tl.exportTree")}</span>
@@ -291,15 +305,15 @@ export const TreeTransferModal: React.FC<TreeTransferModalProps> = ({
             type="button"
             disabled={busy}
             onClick={onClose}
-            className="rounded-xl px-3 py-1.5 text-[11.5px] text-tx-secondary hover:bg-hover cursor-pointer"
+            className="rounded-xl px-3 py-1.5 text-[11.5px] text-tx-secondary transition-colors hover:bg-hover cursor-pointer"
           >
             {t("tl.cancel")}
           </button>
           <button
             type="button"
-            disabled={busy || running || (mode === "import" && !fileInfo)}
+            disabled={busy || running || (activeMode === "import" && !fileInfo)}
             onClick={() => void handleConfirm()}
-            className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-[11.5px] font-medium transition-opacity disabled:opacity-45 cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-[11.5px] font-medium transition-[opacity,transform] active:scale-[0.98] disabled:opacity-45 cursor-pointer ${
               isRemove
                 ? "bg-danger text-elevated hover:opacity-90"
                 : "bg-brand text-brand-fg hover:opacity-90"
@@ -310,6 +324,6 @@ export const TreeTransferModal: React.FC<TreeTransferModalProps> = ({
           </button>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 };

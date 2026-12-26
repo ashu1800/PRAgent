@@ -14,6 +14,9 @@ import {
 } from "lucide-react";
 import { Checkbox } from "@/components/ui/FormControls";
 import { OsFolderIcon } from "@/components/ui/OsFolderIcon";
+import { ModalBackdrop } from "@/components/ui/ModalShell";
+import { CopyCheckIcon } from "@/components/ui/CopyFeedback";
+import { useDelayedPresence } from "@/hooks/useDelayedPresence";
 import { copyWithFeedback } from "@/lib/actionFeedback";
 import { appToast } from "@/lib/toast";
 import { useI18n } from "@/lib/i18n";
@@ -76,9 +79,11 @@ const ALL_FOLDERS = "\u0000";
 /** Mirrors the backend import cap; selecting more would fail the whole batch. */
 const MAX_IMPORT_SESSIONS = 50;
 
-export const SessionImportModal: React.FC = () => {
+export const SessionImportModal: React.FC<{ onClosed?: () => void }> = ({ onClosed }) => {
   const { t } = useI18n();
+  const open = useAppStore((s) => s.sessionImportOpen);
   const setOpen = useAppStore((s) => s.setSessionImportOpen);
+  const { mounted, state } = useDelayedPresence(open);
   const [source, setSource] = useState<SessionImportSource>("zcode");
   const [scans, setScans] = useState<Partial<Record<SessionImportSource, SessionImportScan>>>({});
   const [loading, setLoading] = useState(false);
@@ -92,7 +97,7 @@ export const SessionImportModal: React.FC = () => {
   const [actionError, setActionError] = useState<string | null>(null);
   const [result, setResult] = useState<SessionImportResult | null>(null);
   const [copiedPath, setCopiedPath] = useState(false);
-  const dialogRef = useFocusTrap<HTMLDivElement>(true);
+  const dialogRef = useFocusTrap<HTMLDivElement>(open);
   const scanSeq = useRef(0);
   const sourceRef = useRef<SessionImportSource>(source);
   sourceRef.current = source;
@@ -120,6 +125,12 @@ export const SessionImportModal: React.FC = () => {
   useEffect(() => {
     void scan("zcode");
   }, [scan]);
+
+  useEffect(() => {
+    if (!open && !mounted) onClosed?.();
+  }, [mounted, onClosed, open]);
+
+  if (!mounted) return null;
 
   const report = scans[source];
   const warnings = report?.warnings ?? [];
@@ -305,8 +316,12 @@ export const SessionImportModal: React.FC = () => {
   const selectionRatio = Math.min(1, selectedCount / MAX_IMPORT_SESSIONS);
 
   return (
-    <div
-      className="pragent-session-import-backdrop pragent-animate-backdrop fixed inset-0 z-[60] flex items-center justify-center p-4 backdrop-blur-[2px]"
+    <ModalBackdrop
+      state={state}
+      inert={!open || undefined}
+      aria-hidden={!open || undefined}
+      className="z-[60] p-4"
+      backdropClassName="pragent-session-import-backdrop"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) event.preventDefault();
       }}
@@ -314,11 +329,12 @@ export const SessionImportModal: React.FC = () => {
       <div
         ref={dialogRef}
         role="dialog"
-        aria-modal="true"
+        aria-modal={open ? "true" : undefined}
         aria-labelledby="session-import-title"
         data-testid="session-import-modal"
+        data-state={state}
         onClick={(event) => event.stopPropagation()}
-        className="pragent-session-import-dialog pragent-animate-modal flex h-[84vh] w-full max-w-[920px] flex-col overflow-hidden rounded-[var(--ui-radius-dialog)] border border-bd-subtle dsw-shadow-popover"
+        className="pragent-session-import-dialog pragent-animate-modal relative z-10 flex h-[84vh] w-full max-w-[920px] flex-col overflow-hidden rounded-[var(--ui-radius-dialog)] border border-bd-subtle dsw-shadow-popover"
       >
         {/* Header */}
         <div className="flex items-center justify-between gap-4 border-b border-bd-divider px-5 py-3.5">
@@ -606,11 +622,12 @@ export const SessionImportModal: React.FC = () => {
                           title={t("files.copyPath")}
                           className="inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded text-tx-muted transition-colors hover:bg-hover hover:text-tx-primary"
                         >
-                          {copiedPath ? (
-                            <Check className="h-3 w-3 text-success" />
-                          ) : (
-                            <Copy className="h-2.5 w-2.5" />
-                          )}
+                          <CopyCheckIcon
+                            copied={copiedPath}
+                            size={11}
+                            copyNode={<Copy className="h-2.5 w-2.5" />}
+                            checkNode={<Check className="h-3 w-3 text-success" />}
+                          />
                         </button>
                       </div>
                     ) : null}
@@ -773,7 +790,7 @@ export const SessionImportModal: React.FC = () => {
                       <label
                         key={session.id}
                         data-testid={`session-import-row-${session.id}`}
-                        className={`group flex items-start gap-3 rounded-[10px] border px-3.5 py-2.5 transition-colors ${
+                        className={`group flex items-start gap-3 rounded-[10px] border px-3.5 py-2.5 transition-[background-color,border-color,color,box-shadow] ${
                           disabled
                             ? "cursor-default border-bd-subtle/50 bg-canvas/25 opacity-60"
                             : checked
@@ -858,10 +875,10 @@ export const SessionImportModal: React.FC = () => {
                 className="hidden h-1.5 w-24 overflow-hidden rounded-full bg-surface sm:block"
               >
                 <div
-                  className={`h-full rounded-full transition-[width] duration-200 ${
+                  className={`h-full w-full origin-left rounded-full transition-[transform,background-color] duration-200 ease-[var(--ui-ease-out)] ${
                     atSelectionLimit ? "bg-warning" : "bg-accent"
                   }`}
-                  style={{ width: `${selectionRatio * 100}%` }}
+                  style={{ transform: `scaleX(${selectionRatio})` }}
                 />
               </div>
             )}
@@ -893,6 +910,6 @@ export const SessionImportModal: React.FC = () => {
           </div>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 };

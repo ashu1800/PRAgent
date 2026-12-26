@@ -214,7 +214,11 @@ export const TaskActionsBar: React.FC<TaskActionsBarProps> = ({
                   >
                     {priority ?? t("tl.noPriority")}
                   </span>
-                  <ChevronDown className="h-3 w-3 text-tx-muted" />
+                  <ChevronDown
+                    className={`h-3 w-3 text-tx-muted transition-transform duration-[var(--ui-dur-snap)] ease-[var(--ui-ease-out)] ${
+                      menuOpen ? "rotate-180" : ""
+                    }`}
+                  />
                 </button>
               </Tooltip>
 
@@ -229,7 +233,7 @@ export const TaskActionsBar: React.FC<TaskActionsBarProps> = ({
                       left: menuStyle.left,
                       maxHeight: menuStyle.maxHeight,
                     }}
-                    className="fixed z-50 w-max min-w-[min(128px,calc(100vw-16px))] max-w-[min(200px,calc(100vw-16px))] overflow-y-auto rounded-xl border border-bd-strong bg-elevated p-1 text-[11px] dsw-shadow-popover"
+                    className="pragent-animate-popover fixed z-50 w-max min-w-[min(128px,calc(100vw-16px))] max-w-[min(200px,calc(100vw-16px))] overflow-y-auto rounded-xl border border-bd-strong bg-elevated p-1 text-[11px] dsw-shadow-popover"
                   >
                     {PRIORITIES.map((p) => {
                       const labelKey = `tl.priority${p}` as
@@ -249,7 +253,7 @@ export const TaskActionsBar: React.FC<TaskActionsBarProps> = ({
                               void perform(() => onSetPriority(p), true);
                             }
                           }}
-                          className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-hover cursor-pointer ${
+                          className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-hover cursor-pointer ${
                             task?.priority === p ? "bg-active font-medium" : ""
                           }`}
                         >
@@ -270,7 +274,7 @@ export const TaskActionsBar: React.FC<TaskActionsBarProps> = ({
                           void perform(() => onSetPriority(null), true);
                         }
                       }}
-                      className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-hover cursor-pointer ${
+                      className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-hover cursor-pointer ${
                         task?.priority === null ? "bg-active font-medium" : ""
                       }`}
                     >

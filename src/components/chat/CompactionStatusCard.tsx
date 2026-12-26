@@ -15,21 +15,44 @@ export const CompactionStatusCard: React.FC<CompactionStatusCardProps> = ({
   progress,
 }) => {
   const { t, locale } = useI18n();
-  const [elapsedSec, setElapsedSec] = useState(() =>
-    startedAt ? Math.max(0, Math.floor((Date.now() - startedAt) / 1000)) : 0,
-  );
+  const [slowStage, setSlowStage] = useState<0 | 1 | 2>(() => {
+    if (!startedAt) return 0;
+    const sec = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+    return sec >= 25 ? 2 : sec >= 8 ? 1 : 0;
+  });
 
   useEffect(() => {
     if (!startedAt) {
-      setElapsedSec(0);
+      setSlowStage(0);
       return;
     }
-    const update = () => {
-      setElapsedSec(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
+    // 仅在 8s 与 25s 两个文案阈值触发一次更新，避免与 LiveElapsedDuration 并行每秒重渲染整张卡片。
+    const timers: number[] = [];
+    const schedule = () => {
+      timers.splice(0).forEach((id) => window.clearTimeout(id));
+      const elapsedMs = Math.max(0, Date.now() - startedAt);
+      if (elapsedMs >= 25_000) {
+        setSlowStage(2);
+        return;
+      }
+      if (elapsedMs >= 8_000) {
+        setSlowStage(1);
+      } else {
+        setSlowStage(0);
+        if (!document.hidden) {
+          timers.push(window.setTimeout(() => setSlowStage(1), 8_000 - elapsedMs));
+        }
+      }
+      if (!document.hidden) {
+        timers.push(window.setTimeout(() => setSlowStage(2), 25_000 - elapsedMs));
+      }
     };
-    update();
-    const timer = window.setInterval(update, 1000);
-    return () => window.clearInterval(timer);
+    schedule();
+    document.addEventListener("visibilitychange", schedule);
+    return () => {
+      document.removeEventListener("visibilitychange", schedule);
+      timers.forEach((id) => window.clearTimeout(id));
+    };
   }, [startedAt]);
 
   const phase = progress?.phase ?? "preparing";
@@ -75,8 +98,8 @@ export const CompactionStatusCard: React.FC<CompactionStatusCardProps> = ({
         total: totalChunks,
       });
     }
-    if (elapsedSec >= 25) return t("chat.compaction.desc.waitingVerySlow");
-    if (elapsedSec >= 8) return t("chat.compaction.desc.waitingSlow");
+    if (slowStage >= 2) return t("chat.compaction.desc.waitingVerySlow");
+    if (slowStage >= 1) return t("chat.compaction.desc.waitingSlow");
     return reason === "manual"
       ? t("chat.compaction.desc.waitingManual")
       : t("chat.compaction.desc.waitingAuto");
@@ -154,18 +177,24 @@ export const CompactionStatusCard: React.FC<CompactionStatusCardProps> = ({
 
       <div className="pl-[30px]">
         <div
-          className="pragent-compaction-track"
+          className="pragent-compaction-track relative"
           role="progressbar"
           aria-label={t("chat.compaction.progressLabel")}
           aria-valuemin={0}
           aria-valuemax={100}
           aria-valuenow={hasDeterminateProgress ? progressPct : undefined}
         >
-          {hasDeterminateProgress ? (
-            <div className="pragent-compaction-fill" style={{ width: `${progressPct}%` }} />
-          ) : (
-            <div className="pragent-compaction-indeterminate" />
-          )}
+          <div
+            className={`pragent-compaction-indeterminate transition-opacity duration-[var(--ui-dur-base)] ease-[var(--ui-ease-out)] ${
+              hasDeterminateProgress ? "opacity-0" : "opacity-100"
+            }`}
+          />
+          <div
+            className={`pragent-compaction-fill absolute inset-0 w-full origin-left transition-[transform,opacity] duration-[var(--ui-dur-layout)] ease-[var(--ui-ease-out)] ${
+              hasDeterminateProgress ? "opacity-100" : "opacity-0"
+            }`}
+            style={{ transform: `scaleX(${hasDeterminateProgress ? progressPct / 100 : 0})` }}
+          />
         </div>
       </div>
 

@@ -587,7 +587,7 @@ export const UsageSettings: React.FC = () => {
 
                           <div
                             style={{ height: `${totalHeightPct}%` }}
-                            className={`flex w-full ${barMaxWidthClass} flex-col-reverse gap-[1px] overflow-hidden rounded-t-[5px]`}
+                            className={`flex w-full ${barMaxWidthClass} flex-col-reverse gap-[1px] overflow-hidden rounded-t-[5px] transition-[height] duration-[var(--ui-dur-base)] ease-[var(--ui-ease-out)]`}
                           >
                             {bucket.segments.map((seg) => {
                               const segRatio =

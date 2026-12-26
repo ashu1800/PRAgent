@@ -10,7 +10,9 @@ vec4 illuminate(vec2 uv, float t) {
   vec2 drift = noiseAt(p * 2.7 + vec2(0.08, -0.13) * t).ra - 0.5;
   float phase = 0.47 * t + 2.1 * drift.x;
   float tooth = dot(grain, vec2(0.70 + 0.30 * sin(phase), 0.30 * cos(phase)));
-  float textureLight = 0.095 * tooth + 0.038 * threads + 0.042 * pulp.x + 0.035 * drift.y;
+  // 低 DPR 或降采样时衰减高频纸纹幅度，避免超过奈奎斯特采样率引起闪烁。
+  float detailFade = smoothstep(0.75, 1.35, uDpr);
+  float textureLight = (0.095 * tooth + 0.038 * threads) * detailFade + 0.042 * pulp.x + 0.035 * drift.y;
 
   vec2 sun = vec2(0.78 + 0.12 * sin(t * 0.16), 0.55 + 0.13 * cos(t * 0.21));
   vec2 delta = (uv - sun) * vec2(2.9, 1.8) + drift * 0.09;

@@ -24,16 +24,21 @@ const ToastCard: React.FC<{
   const remaining = useRef(item.durationMs);
   const Icon = icons[item.tone];
 
-  // 通知按 id 挂载。暂停时只扣除实际显示的时间，与进度条从同一处恢复。
+  // 通知按 id 挂载。暂停时只扣除实际显示的时间，并通过 WAAPI 与进度条共享同一剩余时长。
   useEffect(() => {
     if (!present || paused || item.durationMs <= 0) return;
+    const ms = Math.max(0, remaining.current);
     const start = performance.now();
-    const timer = window.setTimeout(() => onDismiss(item.id), remaining.current);
+    const timer = window.setTimeout(() => onDismiss(item.id), ms);
     return () => {
       window.clearTimeout(timer);
-      remaining.current -= performance.now() - start;
+      remaining.current = Math.max(0, remaining.current - (performance.now() - start));
     };
   }, [item.durationMs, item.id, onDismiss, paused, present]);
+
+  const isBottom = item.placement === "bottom-center";
+  const enterY = isBottom ? 8 : -6;
+  const exitY = isBottom ? 6 : -4;
 
   // 仅在焦点随卡片一起失效时转移，避免抢占用户刚选中的输入框或对话框。
   useLayoutEffect(() => {
@@ -55,9 +60,9 @@ const ToastCard: React.FC<{
     <m.div
       ref={ref}
       layout={enabled && visible ? "position" : false}
-      initial={enabled ? { opacity: 0, y: -6 } : false}
-      animate={{ opacity: 1, y: 0 }}
-      exit={enabled && visible && item.pauseOnInteraction !== false ? { opacity: 0, y: -4, transition: { duration: durations.fast / 1000 } } : undefined}
+      initial={enabled ? { opacity: 0, y: enterY } : false}
+      animate={{ opacity: visible ? 1 : 0, y: visible ? 0 : enterY }}
+      exit={enabled && visible ? { opacity: 0, y: exitY, transition: { duration: durations.fast / 1000 } } : undefined}
       transition={enabled ? { layout: springs.natural, y: springs.snappy, opacity: { duration: durations.fast / 1000 } } : { duration: 0 }}
       inert={!visible || !present}
       data-exiting={(!present && visible) || undefined}
@@ -103,6 +108,7 @@ const ToastCard: React.FC<{
           aria-hidden="true"
           style={{
             animationDuration: `${item.durationMs}ms`,
+            animationDelay: paused ? undefined : `${-(item.durationMs - remaining.current)}ms`,
             animationPlayState: paused ? "paused" : "running",
           }}
           className="pragent-toast-bar pragent-toast-progress"
@@ -115,18 +121,30 @@ const ToastCard: React.FC<{
 export const ToastHost: React.FC = () => {
   const items = useToastStore((s) => s.items);
   const dismiss = useToastStore((s) => s.dismiss);
+  const topRight = items.filter((item) => item.placement === "top-right");
+  const contextual = items.filter((item) => item.placement !== "top-right" && item.placement !== "bottom-center");
+  const bottomCenter = items.filter((item) => item.placement === "bottom-center");
   return (
     <>
       <div aria-live="polite" className="pragent-toast-stack">
-        <AnimatePresence initial={false} mode="popLayout">
-          {items.filter((item) => item.placement !== "bottom-center").map((item, index, visibleItems) => (
-            <ToastCard key={item.id} item={item} visible={index >= visibleItems.length - 3} onDismiss={dismiss} />
-          ))}
-        </AnimatePresence>
+        <div className="pragent-toast-group">
+          <AnimatePresence initial={false} mode="popLayout">
+            {topRight.map((item, index, visibleItems) => (
+              <ToastCard key={item.id} item={item} visible={index >= visibleItems.length - 3} onDismiss={dismiss} />
+            ))}
+          </AnimatePresence>
+        </div>
+        <div className="pragent-toast-group pragent-toast-group-contextual">
+          <AnimatePresence initial={false} mode="popLayout">
+            {contextual.map((item, index, visibleItems) => (
+              <ToastCard key={item.id} item={item} visible={index >= visibleItems.length - 3} onDismiss={dismiss} />
+            ))}
+          </AnimatePresence>
+        </div>
       </div>
       <div aria-live="polite" className="pragent-toast-bottom-center">
         <AnimatePresence initial={false} mode="popLayout">
-          {items.filter((item) => item.placement === "bottom-center").map((item) => (
+          {bottomCenter.map((item) => (
             <ToastCard key={item.id} item={item} visible onDismiss={dismiss} />
           ))}
         </AnimatePresence>

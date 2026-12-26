@@ -12,6 +12,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
+import { Collapse } from "@/components/ui/Collapse";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { Select } from "@/components/ui/Select";
 import { computeAnchoredMenuStyle, type AnchoredMenuStyle } from "@/lib/floatingMenu";
@@ -186,13 +187,9 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
                     aria-label={item.title}
                     aria-expanded={expanded}
                     onClick={() => onToggleExpand(tree.id, item.id)}
-                    className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded text-tx-muted hover:text-tx-primary cursor-pointer"
+                    className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded text-tx-muted transition-colors hover:text-tx-primary cursor-pointer"
                   >
-                    {expanded ? (
-                      <ChevronDown className="h-3.5 w-3.5" />
-                    ) : (
-                      <ChevronRight className="h-3.5 w-3.5" />
-                    )}
+                    <ChevronRight className={`h-3.5 w-3.5 transition-transform duration-[var(--ui-dur-snap)] ease-[var(--ui-ease-out)] ${expanded ? "rotate-90" : ""}`} />
                   </button>
                 ) : (
                   <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center">
@@ -200,9 +197,9 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
                       <Check className="h-3.5 w-3.5 text-success" />
                     ) : (
                       <span
-                        className={`h-2 w-2 rounded-full ${
+                        className={`h-2 w-2 rounded-full transition-colors duration-[var(--ui-dur-base)] ${
                           status === "active"
-                            ? "bg-accent"
+                            ? "bg-accent motion-safe:animate-pulse"
                             : status === "blocked"
                               ? "bg-warning"
                               : status === "paused"
@@ -258,7 +255,11 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
                   </div>
                 </div>
               </div>
-              {isGroup && expanded && renderRows(item.id, depth + 1)}
+              {isGroup && (
+                <Collapse open={expanded}>
+                  {renderRows(item.id, depth + 1)}
+                </Collapse>
+              )}
             </li>
           );
         })}
@@ -362,7 +363,7 @@ export const TaskTreeView: React.FC<TaskTreeViewProps> = ({
                   right: menuRight,
                   maxHeight: menuStyle.maxHeight,
                 }}
-                className="fixed z-50 w-max min-w-[min(128px,calc(100vw-16px))] max-w-[min(200px,calc(100vw-16px))] overflow-y-auto rounded-xl border border-bd-strong bg-elevated p-1 text-[11.5px] dsw-shadow-popover"
+                className="pragent-animate-popover fixed z-50 w-max min-w-[min(128px,calc(100vw-16px))] max-w-[min(200px,calc(100vw-16px))] overflow-y-auto rounded-xl border border-bd-strong bg-elevated p-1 text-[11.5px] dsw-shadow-popover"
               >
                 {tree && parents.size > 0 && (
                   <>

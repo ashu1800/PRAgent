@@ -63,7 +63,7 @@ interface ActiveFlight {
   /** 预备帧和飞行帧串行执行，取消时只需撤销下一帧。 */
   frame: number;
   fade: Animation | null;
-  crossfadeTimer: number;
+  crossfadeStarted: boolean;
 }
 
 let pendingFlight: FlightSourceSnapshot | null = null;
@@ -226,10 +226,12 @@ function updateRibbon(
   const length = Math.max(0, head - tail);
   const dash = `${length.toFixed(4)} 2`;
   const offset = (-tail).toFixed(4);
+  const visible = length > 0.002;
   for (const path of [ribbon.glow, ribbon.main]) {
     path.setAttribute("d", d);
     path.setAttribute("stroke-dasharray", dash);
     path.setAttribute("stroke-dashoffset", offset);
+    path.style.opacity = visible ? "1" : "0";
   }
   const bowLeft = anchorX - bowHalfSpan;
   const bowRight = anchorX + bowHalfSpan;
@@ -249,24 +251,36 @@ function updateRibbon(
   ribbon.svg.style.opacity = opacity.toFixed(3);
 }
 
-function spawnLandingEffects(rect: FlightRect): void {
+function spawnLandingEffects(targetEl: HTMLElement, rect: FlightRect): void {
   if (isMotionReduced()) return;
   const ring = document.createElement("div");
   ring.setAttribute("aria-hidden", "true");
   ring.setAttribute("data-send-flight-ring", "true");
-  ring.style.cssText = `position:fixed;left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;height:${rect.height}px;box-sizing:border-box;border-radius:var(--ui-radius-user-bubble);border:1.5px solid var(--ui-accent);box-shadow:0 0 12px color-mix(in srgb, var(--ui-accent) 22%, transparent);pointer-events:none;z-index:46;opacity:0;`;
+  ring.style.cssText = `position:fixed;left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;height:${rect.height}px;box-sizing:border-box;border-radius:var(--ui-radius-user-bubble);border:1.5px solid var(--ui-accent);pointer-events:none;z-index:46;opacity:0;will-change:transform,opacity;`;
   document.body.appendChild(ring);
+  const duration = Math.min(280, LANDING_RING_MS);
   const ringAnimation = ring.animate(
     [
       { opacity: 0, transform: "scale(0.992)" },
-      { opacity: 0.52, transform: "scale(1.004)", offset: 0.18 },
-      { opacity: 0, transform: "scale(1.022)" },
+      { opacity: 0.48, transform: "scale(1.004)", offset: 0.18 },
+      { opacity: 0, transform: "scale(1.02)" },
     ],
-    { duration: Math.min(280, LANDING_RING_MS), easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
+    { duration, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
   );
+  // Track target bubble scroll position so the ring never detaches if the user scrolls mid-bloom.
+  let trackRaf = 0;
+  const syncPos = () => {
+    if (!targetEl.isConnected) return;
+    const live = targetEl.getBoundingClientRect();
+    ring.style.left = `${live.left}px`;
+    ring.style.top = `${live.top}px`;
+    if (ringAnimation.playState === "running") trackRaf = window.requestAnimationFrame(syncPos);
+  };
+  trackRaf = window.requestAnimationFrame(syncPos);
   // The damped arrow spring already cushions into place; keep the target bubble flat on hand-off.
   const removeRing = () => {
     window.clearTimeout(timer);
+    window.cancelAnimationFrame(trackRaf);
     ringAnimation.onfinish = null;
     ringAnimation.oncancel = null;
     ringAnimation.cancel();
@@ -283,7 +297,6 @@ function spawnLandingEffects(rect: FlightRect): void {
 function finishFlight(flight: ActiveFlight, holdLock = true): void {
   if (flight.fade) flight.fade.cancel();
   flight.fade = null;
-  window.clearTimeout(flight.crossfadeTimer);
   flight.ribbon?.svg.remove();
   flight.ribbon = null;
   flight.ghost?.remove();
@@ -332,7 +345,7 @@ export function captureSendFlightSource(text: string): void {
 }
 
 export function isSendFlightLocked(): boolean {
-  return performance.now() < flightLockUntil;
+  return Boolean(activeFlight) || performance.now() < flightLockUntil;
 }
 
 /**
@@ -370,7 +383,7 @@ export function launchSendFlight(targetEl: HTMLElement | null): (() => void) | v
     ribbon: null,
     frame: 0,
     fade: null,
-    crossfadeTimer: 0,
+    crossfadeStarted: false,
   };
   activeFlight = flight;
 
@@ -431,6 +444,7 @@ export function launchSendFlight(targetEl: HTMLElement | null): (() => void) | v
       // Drive the arrow card, vertical guide trail, and composer bowstring from rAF so
       // the overshoot rebound still tracks the live bubble position if the transcript scrolls.
       const startedAt = performance.now();
+      const initialDistanceY = Math.max(0, origin.startTop - target.top);
       const easeOutCubic = (t: number) => 1 - Math.pow(1 - t, 3);
       const easeInOutCubic = (t: number) =>
         t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
@@ -448,14 +462,25 @@ export function launchSendFlight(targetEl: HTMLElement | null): (() => void) | v
         }
         const raw = Math.min(1, (now - startedAt) / SEND_FLIGHT_DURATION_MS);
         const live = targetEl.getBoundingClientRect();
-        const distanceY = origin.startTop - live.top;
-        const sample = sampleArrowFlight(raw, distanceY);
+        // Snapshot the flight arc distance to avoid regime kinks while still tracking live bubble position.
+        const sample = sampleArrowFlight(raw, initialDistanceY);
         const curX = live.left + (origin.startLeft - live.left) * (1 - sample.progress);
         const curY = live.top + sample.offsetY;
         ghost.style.transform = `translate3d(${curX - origin.startLeft}px, ${curY - origin.startTop}px, 0)`;
         ghost.style.opacity = String(
           Math.min(1, (now - startedAt) / Math.max(1, SEND_FLIGHT_FADE_IN_MS))
         );
+
+        // Start revealing the real bubble from the same rAF timeline so slow frames never double-flash.
+        if (!flight.crossfadeStarted && raw >= SEND_FLIGHT_CROSSFADE_AT) {
+          flight.crossfadeStarted = true;
+          targetEl.style.opacity = "0";
+          flight.fade = targetEl.animate([{ opacity: 0 }, { opacity: 1 }], {
+            duration: SEND_FLIGHT_CROSSFADE_MS,
+            easing: "ease-out",
+            fill: "forwards",
+          });
+        }
 
         const head = easeOutCubic(Math.min(1, Math.max(0, (raw - 0.10) / 0.28)));
         const tail = Math.min(
@@ -484,21 +509,9 @@ export function launchSendFlight(targetEl: HTMLElement | null): (() => void) | v
           return;
         }
         finishFlight(flight);
-        spawnLandingEffects(live);
+        spawnLandingEffects(targetEl, live);
       };
       flight.frame = window.requestAnimationFrame(frame);
-
-      // Start revealing the real bubble before the card lands: the card covers it exactly,
-      // so the fade is invisible, but the bubble is already painted when the card leaves.
-      flight.crossfadeTimer = window.setTimeout(() => {
-        if (activeFlight !== flight) return;
-        targetEl.style.opacity = "0";
-        flight.fade = targetEl.animate([{ opacity: 0 }, { opacity: 1 }], {
-          duration: SEND_FLIGHT_CROSSFADE_MS,
-          easing: "ease-out",
-          fill: "forwards",
-        });
-      }, Math.round(SEND_FLIGHT_DURATION_MS * SEND_FLIGHT_CROSSFADE_AT));
     });
   });
 

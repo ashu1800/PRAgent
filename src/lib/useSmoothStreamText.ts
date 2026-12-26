@@ -55,26 +55,37 @@ export function useSmoothStreamText(
     // 到包时更新时间，不取消正在等待的帧。高频增量也只保留一个回调。
     cursor.receivedAt = performance.now();
     if (cursor.frame !== null) return;
-    let lastFrame = cursor.receivedAt;
+    let lastFrame: number | null = null;
     const tick = (now: number) => {
-      const quietMs = now - cursor.receivedAt;
-      if (adaptive && (quietMs >= QUIET_FLUSH_MS || cursor.target.length - cursor.len <= immediateBacklogChars)) {
+      if (lastFrame === null) lastFrame = now;
+      const quietMs = Math.max(0, now - cursor.receivedAt);
+      const remaining = cursor.target.length - cursor.len;
+      if (adaptive && remaining <= immediateBacklogChars) {
         cursor.len = cursor.target.length;
         cursor.carry = 0;
         setDisplayedLen(cursor.len);
         cursor.frame = null;
         return;
       }
+      // Taper adaptive catch-up after quietMs instead of hard-dumping hundreds of chars in one frame.
+      const effectiveDt = Math.max(4, now - lastFrame);
       const { nextLen, nextCarry } = advanceSmoothCursor(
-        cursor.len, cursor.target, now - lastFrame, cursor.carry, quietMs, cursor.paceBursts
+        cursor.len, cursor.target, effectiveDt, cursor.carry, quietMs, cursor.paceBursts
       );
       lastFrame = now;
       cursor.carry = nextCarry;
-      if (nextLen !== cursor.len) {
-        cursor.len = nextLen;
-        setDisplayedLen(nextLen);
+      let resolvedLen = nextLen;
+      if (adaptive && quietMs >= QUIET_FLUSH_MS && resolvedLen < cursor.target.length) {
+        resolvedLen = snapSurrogateBoundary(
+          cursor.target,
+          Math.min(cursor.target.length, cursor.len + Math.max(24, Math.ceil(remaining * 0.45)))
+        );
       }
-      cursor.frame = nextLen < cursor.target.length ? requestAnimationFrame(tick) : null;
+      if (resolvedLen !== cursor.len) {
+        cursor.len = resolvedLen;
+        setDisplayedLen(resolvedLen);
+      }
+      cursor.frame = resolvedLen < cursor.target.length ? requestAnimationFrame(tick) : null;
     };
     cursor.frame = requestAnimationFrame(tick);
   }, [target, active, paceBursts, adaptive, cursor, immediateBacklogChars, largeBacklogChars]);

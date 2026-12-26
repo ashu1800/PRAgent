@@ -53,14 +53,32 @@ const CommandPalette = lazy(() =>
   }))
 );
 
+function DelayedModalHost({
+  open,
+  isOpen,
+  children,
+}: {
+  open: boolean;
+  isOpen: () => boolean;
+  children: (onClosed: () => void) => React.ReactNode;
+}) {
+  const [mounted, setMounted] = useState(open);
+  if (open && !mounted) setMounted(true);
+  return mounted ? (
+    <>{children(() => {
+      if (!isOpen()) setMounted(false);
+    })}</>
+  ) : null;
+}
+
 // 关闭后只保留本次退场。重新打开时复用原层，避免重复挂载和焦点跳动。
 function SettingsHost() {
   const open = useAppStore((s) => s.settingsOpen);
-  const [mounted, setMounted] = useState(open);
-  if (open && !mounted) setMounted(true);
-  return mounted ? <SettingsModal onClosed={() => {
-    if (!useAppStore.getState().settingsOpen) setMounted(false);
-  }} /> : null;
+  return (
+    <DelayedModalHost open={open} isOpen={() => useAppStore.getState().settingsOpen}>
+      {(onClosed) => <SettingsModal onClosed={onClosed} />}
+    </DelayedModalHost>
+  );
 }
 
 const GIT_DIFF_REFRESH_INTERVAL_MS = 2_000;
@@ -76,6 +94,7 @@ function fetchStartupOptionsOnce(): Promise<CliStartupOptions | null> {
 
 export const App: React.FC = () => {
   const { t } = useI18n();
+  const activeMainView = useAppStore((s) => s.activeMainView);
   const enableContextMenu = useAppStore((s) => s.enableContextMenu);
   const autoCheckUpdates = useAppStore((s) => s.autoCheckUpdates);
   const autoReference = useAppStore((s) => s.autoUpdateFingerprintReference);
@@ -210,7 +229,7 @@ export const App: React.FC = () => {
     const refreshVisibleGitDiff = () => {
       if (document.visibilityState !== "visible") return;
       const workspace = useWorkspaceStore.getState();
-      if (!workspace.cwd || workspace.loadingGitDiff) return;
+      if (activeMainView !== "changes" || !workspace.cwd || workspace.loadingGitDiff) return;
       void workspace.pollGitDiffSilent();
     };
 
@@ -223,7 +242,7 @@ export const App: React.FC = () => {
       window.removeEventListener("focus", refreshVisibleGitDiff);
       document.removeEventListener("visibilitychange", refreshVisibleGitDiff);
     };
-  }, []);
+  }, [activeMainView]);
 
   useEffect(() => {
     // 偏好与本地状态均已加载后再调度；长时间不退出应用也按上次检查时间更新。
@@ -432,12 +451,22 @@ export const App: React.FC = () => {
       {/* Closed modals return null anyway; gating here is what keeps their chunks unloaded. */}
       <Suspense fallback={null}>
         <SettingsHost />
-        {shortcutsOpen && <ShortcutCheatsheetModal />}
-        {commandPaletteOpen && <CommandPalette />}
-        {treeModalOpen && <SessionTreeModal />}
-        {sessionImportOpen && <SessionImportModal />}
+        <DelayedModalHost open={shortcutsOpen} isOpen={() => useAppStore.getState().shortcutsOpen}>
+          {(onClosed) => <ShortcutCheatsheetModal onClosed={onClosed} />}
+        </DelayedModalHost>
+        <DelayedModalHost open={commandPaletteOpen} isOpen={() => useAppStore.getState().commandPaletteOpen}>
+          {(onClosed) => <CommandPalette onClosed={onClosed} />}
+        </DelayedModalHost>
+        <DelayedModalHost open={treeModalOpen} isOpen={() => useAppStore.getState().treeModalOpen}>
+          {(onClosed) => <SessionTreeModal onClosed={onClosed} />}
+        </DelayedModalHost>
+        <DelayedModalHost open={sessionImportOpen} isOpen={() => useAppStore.getState().sessionImportOpen}>
+          {(onClosed) => <SessionImportModal onClosed={onClosed} />}
+        </DelayedModalHost>
         {subagentInspectorOpen && <SubagentInspectorModal />}
-        {updateModalOpen && <UpdateProgressModal />}
+        <DelayedModalHost open={updateModalOpen} isOpen={() => useUpdateStore.getState().modalOpen}>
+          {(onClosed) => <UpdateProgressModal onClosed={onClosed} />}
+        </DelayedModalHost>
       </Suspense>
       <AppDialogHost />
       <ToastHost />

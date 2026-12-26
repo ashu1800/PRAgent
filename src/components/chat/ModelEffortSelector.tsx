@@ -7,6 +7,7 @@ import { ModelFingerprintBadge, ModelFingerprintButton, TestingFingerprint } fro
 import { useConfigStore } from "@/stores/useConfigStore";
 import { exitTransition, springs } from "@/lib/motionTokens";
 import { useMotionEnabled } from "@/lib/useMotionEnabled";
+import { EffortSliderMotif, EffortThumbSparks } from "./EffortSliderMotif";
 import * as m from "motion/react-m";
 import type { ResolvedModel, ThinkingLevel } from "@/types/ipc";
 
@@ -31,9 +32,9 @@ interface ModelEffortSelectorProps {
   onError: (message: string) => void;
 }
 
-const THUMB_RADIUS = 7;
+const THUMB_RADIUS = 16;
 const THUMB_CLASS =
-  "pragent-effort-thumb absolute top-1/2 size-[14px] -translate-1/2 rounded-full border";
+  "pragent-effort-thumb absolute left-0 top-1/2 size-8 rounded-full border";
 const POPOVER_VARIANTS = {
   hidden: { scale: 0.97, y: 8 },
   enter: { opacity: 1, scale: 1, y: 0 },
@@ -65,38 +66,130 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const railRef = useRef<HTMLDivElement>(null);
+  const fillRef = useRef<HTMLDivElement>(null);
+  const motifWindowRef = useRef<HTMLDivElement>(null);
+  const thumbRef = useRef<HTMLDivElement>(null);
+  const railWidthRef = useRef(0);
+  const visualPosRef = useRef(0);
+  const velocityRef = useRef(0);
+  const springTargetRef = useRef<number | null>(null);
+  const springRafRef = useRef<number | null>(null);
   const dragStateRef = useRef<{
     pointerId: number;
     track: HTMLDivElement;
     progressAt: (clientX: number) => number;
+    moved: boolean;
+    lastPos: number;
+    lastTime: number;
   } | null>(null);
   const [open, setOpen] = useState(false);
   const [popoverMounted, setPopoverMounted] = useState(false);
   const [effortMode, setEffortMode] = useState(false);
   const [dragIdx, setDragIdx] = useState<number | null>(null);
-  const [releaseSnap, setReleaseSnap] = useState<{ from: string; to: string } | null>(null);
   const selectionPending = useRef(false);
   const [pendingSelection, setPendingSelection] = useState<ThinkingLevel | "model" | null>(null);
   const onOpenChangeRef = useRef(onOpenChange);
   onOpenChangeRef.current = onOpenChange;
 
-  const clearDrag = useCallback(() => {
+  const stopSpring = useCallback(() => {
+    springTargetRef.current = null;
+    if (springRafRef.current !== null) {
+      window.cancelAnimationFrame(springRafRef.current);
+      springRafRef.current = null;
+    }
+  }, []);
+
+  // 直接更新三个叶子节点：滑块走 GPU translate3d，避开 CSS 变量继承重算与布局抖动。
+  const applyVisualPos = useCallback((pos: number) => {
+    const clamped = Math.min(1, Math.max(0, pos));
+    visualPosRef.current = clamped;
+    const width = railWidthRef.current || railRef.current?.offsetWidth || 0;
+    if (width > 0) railWidthRef.current = width;
+    if (thumbRef.current) {
+      thumbRef.current.style.transform = `translate3d(${(clamped * width - THUMB_RADIUS).toFixed(2)}px, -50%, 0)`;
+    }
+    if (fillRef.current) {
+      fillRef.current.style.width = `${(clamped * 100).toFixed(3)}%`;
+    }
+    if (motifWindowRef.current) {
+      motifWindowRef.current.style.clipPath = `inset(0 ${((1 - clamped) * 100).toFixed(3)}% 0 0 round 999px)`;
+    }
+  }, []);
+
+  const animateToPos = useCallback(
+    (target: number, initialVelocity = 0) => {
+      const clampedTarget = Math.min(1, Math.max(0, target));
+      // 保留松手后正在运行的惯性吸附弹簧，避免 React 提交同目标值时清零初速度。
+      if (
+        springRafRef.current !== null &&
+        springTargetRef.current !== null &&
+        Math.abs(springTargetRef.current - clampedTarget) < 0.0005 &&
+        initialVelocity === 0
+      ) {
+        return;
+      }
+      stopSpring();
+      if (!motionEnabled || Math.abs(clampedTarget - visualPosRef.current) < 0.0005) {
+        velocityRef.current = 0;
+        applyVisualPos(clampedTarget);
+        return;
+      }
+      springTargetRef.current = clampedTarget;
+      velocityRef.current = Math.max(-4, Math.min(4, initialVelocity));
+      const stiffness = 380;
+      const damping = 39; // 临界阻尼附近，跟手且顺滑吸附不来回震荡。
+      let lastNow = performance.now();
+      const tick = (now: number) => {
+        const dt = Math.min(0.032, Math.max(0.001, (now - lastNow) / 1000));
+        lastNow = now;
+        const pos = visualPosRef.current;
+        const vel = velocityRef.current;
+        const steps = dt > 0.012 ? 2 : 1;
+        const h = dt / steps;
+        let nextPos = pos;
+        let nextVel = vel;
+        for (let i = 0; i < steps; i++) {
+          const acc = -stiffness * (nextPos - clampedTarget) - damping * nextVel;
+          nextVel += acc * h;
+          nextPos += nextVel * h;
+        }
+        // 不允许越过目标值往反方向回弹超出轨道边界。
+        nextPos = Math.min(1, Math.max(0, nextPos));
+        if (Math.abs(nextPos - clampedTarget) < 0.0008 && Math.abs(nextVel) < 0.004) {
+          velocityRef.current = 0;
+          springTargetRef.current = null;
+          springRafRef.current = null;
+          applyVisualPos(clampedTarget);
+          return;
+        }
+        velocityRef.current = nextVel;
+        applyVisualPos(nextPos);
+        springRafRef.current = window.requestAnimationFrame(tick);
+      };
+      springRafRef.current = window.requestAnimationFrame(tick);
+    },
+    [applyVisualPos, motionEnabled, stopSpring]
+  );
+
+  const clearDrag = useCallback((springBackTarget?: number) => {
     const drag = dragStateRef.current;
     if (!drag) return;
     dragStateRef.current = null;
-    drag.track.style.removeProperty("--effort-drag-center");
     setDragIdx(null);
-  }, []);
+    if (springBackTarget !== undefined) animateToPos(springBackTarget, 0);
+  }, [animateToPos]);
+
+  useEffect(() => stopSpring, [stopSpring]);
 
   const close = useCallback(() => {
+    stopSpring();
     clearDrag();
     if (rootRef.current?.contains(document.activeElement)) {
       triggerRef.current?.focus({ preventScroll: true });
     }
     setOpen(false);
     setEffortMode(false);
-    setReleaseSnap(null);
-  }, [clearDrag]);
+  }, [clearDrag, stopSpring]);
 
   // 关闭后保留一帧退场画面；重新打开时直接复用，不打断新状态。
   if (open && !popoverMounted) setPopoverMounted(true);
@@ -304,34 +397,96 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
 
   const lastThinkingIdx = thinkingOptions.length - 1;
   const progress = lastThinkingIdx > 0 ? currentThinkingIdx / lastThinkingIdx : 1;
-  const targetCenter = `${progress * 100}%`;
   const isOff = activeThinking?.value === "off";
-  // 拖动时指针直接控制预览变量。松手后 Motion 从实际落点驱动吸附，
-  // 滑块和填充读取同一个中心值，只有跨档才需要 React 更新文本。
-  const snapped = motionEnabled ? `var(--effort-snap-center, ${targetCenter})` : targetCenter;
-  const thumbCenter = `var(--effort-drag-center, ${snapped})`;
-  const center = releaseSnap?.to === targetCenter ? [releaseSnap.from, releaseSnap.to] : targetCenter;
-  const previewProgress = (track: HTMLDivElement, position: number) => {
-    track.style.setProperty("--effort-drag-center", `${position * 100}%`);
-    setDragIdx(Math.round(position * lastThinkingIdx));
+  // 各模型的最高档可能是 high、xhigh 或 max。
+  const isMax = !isOff && displayIdx === lastThinkingIdx;
+  const progressRef = useRef(progress);
+  progressRef.current = progress;
+  const hasSyncedOpenRef = useRef(false);
+
+  // 弹窗打开或轨道宽度变化时使用 offsetWidth 精确对齐（不受弹窗 scale 入场影响）。
+  useLayoutEffect(() => {
+    if (!showPopover || !hasEffortSlider) {
+      hasSyncedOpenRef.current = false;
+      stopSpring();
+      return;
+    }
+    const rail = railRef.current;
+    if (!rail) return;
+    const syncWidth = () => {
+      const nextWidth = rail.offsetWidth;
+      if (nextWidth > 0) railWidthRef.current = nextWidth;
+      if (!dragStateRef.current) applyVisualPos(visualPosRef.current);
+    };
+    if (!hasSyncedOpenRef.current) {
+      hasSyncedOpenRef.current = true;
+      railWidthRef.current = rail.offsetWidth;
+      applyVisualPos(progressRef.current);
+    } else {
+      syncWidth();
+    }
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(syncWidth);
+    ro.observe(rail);
+    return () => ro.disconnect();
+  }, [applyVisualPos, hasEffortSlider, showPopover, stopSpring, thinkingOptions.length]);
+
+  useEffect(() => {
+    if (!showPopover || !hasEffortSlider || dragStateRef.current) return;
+    if (!hasSyncedOpenRef.current) return;
+    animateToPos(progress, 0);
+  }, [animateToPos, hasEffortSlider, progress, showPopover]);
+
+  const previewProgress = (position: number, now: number) => {
+    const clamped = Math.min(1, Math.max(0, position));
+    const drag = dragStateRef.current;
+    if (drag) {
+      const dt = Math.max(0.004, (now - drag.lastTime) / 1000);
+      const instantVel = (clamped - drag.lastPos) / dt;
+      velocityRef.current = velocityRef.current * 0.65 + instantVel * 0.35;
+      drag.lastPos = clamped;
+      drag.lastTime = now;
+    }
+    applyVisualPos(clamped);
+    const nextIdx = Math.round(clamped * lastThinkingIdx);
+    setDragIdx((prev) => (prev === nextIdx ? prev : nextIdx));
   };
 
   const startDrag = (event: React.PointerEvent<HTMLDivElement>) => {
     if (selectionPending.current || !event.isPrimary || event.button !== 0) return;
     const track = event.currentTarget;
-    // 轨道两端就是首尾档的中心，按同一组坐标计算点击、拖动和松手吸附。
-    const { left, width } = railRef.current!.getBoundingClientRect();
-    const offset = event.clientX - (left + progress * width);
+    const rail = railRef.current;
+    if (!rail) return;
+    stopSpring();
+    const { left, width } = rail.getBoundingClientRect();
+    if (width <= 0) return;
+    railWidthRef.current = rail.offsetWidth || width;
+    const offset = event.clientX - (left + visualPosRef.current * width);
     const grabOffset = Math.abs(offset) <= THUMB_RADIUS ? offset : 0;
     const progressAt = (clientX: number) => Math.min(1, Math.max(0, (clientX - left - grabOffset) / width));
-    setReleaseSnap(null);
-    dragStateRef.current = { pointerId: event.pointerId, track, progressAt };
+    const initialPos = progressAt(event.clientX);
+    velocityRef.current = 0;
+    dragStateRef.current = {
+      pointerId: event.pointerId,
+      track,
+      progressAt,
+      moved: false,
+      lastPos: visualPosRef.current,
+      lastTime: performance.now(),
+    };
     track.setPointerCapture(event.pointerId);
-    previewProgress(track, progressAt(event.clientX));
+    if (Math.abs(offset) <= THUMB_RADIUS) {
+      previewProgress(initialPos, performance.now());
+    } else {
+      animateToPos(initialPos, 0);
+      setDragIdx(Math.round(initialPos * lastThinkingIdx));
+    }
   };
 
   const cancelPointerDrag = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.target === event.currentTarget && dragStateRef.current?.pointerId === event.pointerId) clearDrag();
+    if (event.target === event.currentTarget && dragStateRef.current?.pointerId === event.pointerId) {
+      clearDrag(progress);
+    }
   };
 
   return (
@@ -464,9 +619,9 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                           {isSelectedModel && (
                             <m.span
                               className="pragent-model-check inline-flex shrink-0"
-                              initial={motionEnabled ? { scale: 0.4, opacity: 0, rotate: -24 } : false}
-                              animate={{ scale: 1, opacity: 1, rotate: 0 }}
-                              transition={springs.precise}
+                              initial={motionEnabled ? { scale: 0.84, opacity: 0 } : false}
+                              animate={{ scale: 1, opacity: 1 }}
+                              transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
                             >
                               <Check className="shrink-0" size={15} strokeWidth={2.4} aria-hidden="true" />
                             </m.span>
@@ -500,9 +655,9 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
               data-effort-mode={effortMode ? "true" : undefined}
               data-dragging={dragIdx !== null || undefined}
               aria-keyshortcuts="Control+Shift+E"
-              className="pragent-effort-box mt-1.5 shrink-0 px-2 pt-1.5 transition-colors"
+              className="pragent-effort-box mt-1.5 shrink-0 px-2 pt-2.5 pb-1 transition-colors"
             >
-              <div className="flex items-center justify-between gap-2">
+              <div className="mb-2.5 flex items-center justify-between gap-2">
                 <span className="pragent-effort-heading text-[12px] font-semibold text-tx-secondary">
                   {t("composer.reasoningLevel")}
                 </span>
@@ -514,7 +669,9 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                 onPointerMove={(event) => {
                   const drag = dragStateRef.current;
                   if (drag?.pointerId === event.pointerId) {
-                    previewProgress(event.currentTarget, drag.progressAt(event.clientX));
+                    stopSpring();
+                    drag.moved = true;
+                    previewProgress(drag.progressAt(event.clientX), performance.now());
                   }
                 }}
                 onPointerUp={(event) => {
@@ -522,27 +679,35 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                   if (drag?.pointerId !== event.pointerId) return;
                   const position = drag.progressAt(event.clientX);
                   const idx = Math.round(position * lastThinkingIdx);
-                  if (motionEnabled && lastThinkingIdx > 0) {
-                    setReleaseSnap({ from: `${position * 100}%`, to: `${(idx / lastThinkingIdx) * 100}%` });
-                  }
-                  clearDrag();
+                  const target = lastThinkingIdx > 0 ? idx / lastThinkingIdx : 1;
+                  const releaseVel = drag.moved ? velocityRef.current : 0;
+                  const wasMoved = drag.moved;
+                  dragStateRef.current = null;
+                  setDragIdx(null);
+                  if (wasMoved) applyVisualPos(position);
+                  animateToPos(target, releaseVel);
                   commitThinkingIndex(idx);
                 }}
                 onPointerCancel={cancelPointerDrag}
                 onLostPointerCapture={cancelPointerDrag}
-                className="relative h-[40px] touch-pan-y select-none"
+                className={`relative h-[58px] touch-pan-y select-none ${dragIdx !== null ? "cursor-grabbing" : "cursor-pointer"}`}
               >
-                <m.div
+                <div
                   ref={railRef}
-                  initial={false}
-                  animate={{ "--effort-snap-center": center }}
-                  transition={motionEnabled ? springs.precise : { duration: 0 }}
-                  onAnimationComplete={() => setReleaseSnap(null)}
-                  className="pragent-effort-rail pointer-events-none absolute top-[12px] -translate-y-1/2"
+                  className="pragent-effort-rail pointer-events-none absolute top-[18px] -translate-y-1/2"
+                  data-max={isMax || undefined}
                   style={{ insetInline: `${50 / thinkingOptions.length}%` }}
                 >
-                  <div className="pragent-effort-rail-fill h-full" style={{ width: isOff ? "0px" : thumbCenter }} />
-                  {/* 滑杆和逐档按钮平级，刻度与下方等宽的点击区共用中心线。 */}
+                  <div ref={fillRef} className="pragent-effort-rail-fill h-full" style={{ width: `${progress * 100}%` }} />
+                  <div
+                    ref={motifWindowRef}
+                    aria-hidden="true"
+                    className="pragent-effort-motif-window pointer-events-none absolute inset-0"
+                    style={{ clipPath: `inset(0 ${(1 - progress) * 100}% 0 0 round 999px)` }}
+                  >
+                    <EffortSliderMotif isMax={isMax} />
+                  </div>
+                  {/* 刻度容器外扩半个点宽以对齐中间档位，首尾圆点单独向轨道内收。 */}
                   <div
                     role="slider"
                     aria-label={t("composer.reasoningLevel")}
@@ -551,18 +716,20 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                     aria-valuenow={displayIdx}
                     aria-valuetext={activeThinking.label}
                     tabIndex={0}
-                    className="absolute -inset-x-[3px] top-1/2 flex h-[20px] -translate-y-1/2 items-center justify-between rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                    className="absolute -inset-x-[2px] top-1/2 flex h-[20px] -translate-y-1/2 items-center justify-between rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
                   >
                     {thinkingOptions.map((opt, idx) => (
                       <span
                         key={opt.value}
                         data-active={(!isOff && idx <= displayIdx) || undefined}
-                        className="pragent-effort-stop size-[6px] rounded-full transition-colors"
+                        className="pragent-effort-stop size-1 rounded-full transition-colors first:translate-x-[8px] last:-translate-x-[8px]"
                       />
                     ))}
                   </div>
-                  <div data-off={isOff || undefined} className={THUMB_CLASS} style={{ left: thumbCenter }} />
-                </m.div>
+                  <div ref={thumbRef} data-off={isOff || undefined} className={THUMB_CLASS}>
+                    {isMax && <EffortThumbSparks />}
+                  </div>
+                </div>
                 <div
                   role="menu"
                   aria-label={t("composer.reasoningLevel")}
@@ -582,9 +749,11 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                         // 鼠标和触摸统一由轨道的 pointerup 提交，按钮只处理键盘激活。
                         if (event.detail === 0) commitThinkingIndex(idx);
                       }}
-                      className="pragent-effort-option @container flex min-w-0 flex-1 cursor-pointer items-center justify-center rounded-md pt-[22px] text-[11px] leading-4 focus-visible:outline-2 focus-visible:outline-accent"
+                      className="pragent-effort-option @container flex min-w-0 flex-1 cursor-pointer items-center justify-center rounded-md pt-[38px] text-[11px] leading-4 focus-visible:outline-2 focus-visible:outline-accent"
                     >
-                      {option.value === "medium" ? <span>Med<span className="@max-[44px]:hidden">ium</span></span> : option.label}
+                      {option.value === "medium" && option.label.toLowerCase() === "medium"
+                        ? <span>{option.label.slice(0, 3)}<span className="@max-[44px]:hidden">{option.label.slice(3)}</span></span>
+                        : option.label}
                     </button>
                   ))}
                 </div>

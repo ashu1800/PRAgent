@@ -1,5 +1,5 @@
 import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronRight, Copy } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import type { PalettePreset } from "@/lib/experiencePrefs";
 import { copyWithFeedback } from "@/lib/actionFeedback";
@@ -10,6 +10,7 @@ import { useSmoothStreamText } from "@/lib/useSmoothStreamText";
 import { useAppStore } from "@/stores/useAppStore";
 import { CommandTarget } from "./commandTarget";
 import { Collapse } from "@/components/ui/Collapse";
+import { CopyCheckIcon } from "@/components/ui/CopyFeedback";
 import { TextShimmer } from "@/components/chat/MotionPrimitives";
 
 interface ThinkingBlockProps {
@@ -335,7 +336,10 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
             >
               <span className="flex min-w-0 items-center gap-[6px]">
                 {!inProcessColumn && (
-                  <PaletteThinkingGlyph palettePreset={palettePreset} className="size-[16px] shrink-0" />
+                  <PaletteThinkingGlyph
+                    palettePreset={palettePreset}
+                    className={`size-[16px] shrink-0${isStreaming ? " dsh-icon-live-pulse" : ""}`}
+                  />
                 )}
                 <span className={`truncate ${isStreaming ? "text-tx-primary" : ""}`}>
                   <TextShimmer active={isStreaming} shimmerText={headerTitle}>
@@ -357,7 +361,7 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
                 onClick={copyThinking}
                 className="pragent-thinking-copy relative col-start-2 row-start-1 inline-flex min-h-[24px] items-center gap-1 rounded-md px-2 text-[12px] text-tx-secondary transition-colors cursor-pointer"
               >
-                {copiedThinking ? <Check className="size-[13px] text-success" /> : <Copy className="size-[13px]" />}
+                <CopyCheckIcon copied={copiedThinking} size={13} />
                 <span>{t(copiedThinking ? "code.copied" : "thinking.copy")}</span>
               </button>
             )}
@@ -373,7 +377,7 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
                 title={t(copiedThinking ? "code.copied" : "thinking.copy")}
                 className="pragent-thinking-copy absolute right-3 top-1.5 z-10 grid size-[24px] place-items-center rounded-md text-tx-secondary transition-colors cursor-pointer"
               >
-                {copiedThinking ? <Check className="size-[13px] text-success" /> : <Copy className="size-[13px]" />}
+                <CopyCheckIcon copied={copiedThinking} size={13} />
                 <span className="sr-only">{t(copiedThinking ? "code.copied" : "thinking.copy")}</span>
               </button>
             )}
@@ -405,7 +409,7 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
 
         <Collapse open={isStreaming}>
           <div className="mt-1.5 border-t border-bd-divider pt-1.5 flex items-center gap-1.5 text-[13px] leading-[22px] text-accent-ink tabular-nums">
-            <PaletteThinkingGlyph palettePreset={palettePreset} className="w-3.5 h-3.5 shrink-0" />
+            <PaletteThinkingGlyph palettePreset={palettePreset} className="w-3.5 h-3.5 shrink-0 dsh-icon-live-pulse" />
             <span>
               {t("thinking.deepExploring", {
                 duration: formatThinkingDuration(liveElapsedMs ?? 0, locale),

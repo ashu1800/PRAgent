@@ -132,19 +132,23 @@ export function sampleArrowFlight(
   const respEnd = 1 - envEnd * (Math.cos(wd) + (zeta / sq) * Math.sin(wd));
   const rawNorm = resp / respEnd;
 
-  // Bound peak overshoot to a crisp 10..24px window regardless of viewport height.
+  // Use a smooth C1 blend when clamping overshoot so crossing the target line never kinks velocity.
   const naturalPeak = Math.exp((-Math.PI * zeta) / sq);
   const startOffset = distanceY + drawBackPx;
   const desiredOvershoot = Math.min(24, Math.max(10, distanceY * 0.095));
-  const overshootScale =
-    naturalPeak * startOffset > desiredOvershoot
-      ? desiredOvershoot / (naturalPeak * startOffset)
-      : 1;
-  const shaped = rawNorm > 1 ? 1 + (rawNorm - 1) * overshootScale : rawNorm;
+  const maxAllowed = desiredOvershoot / Math.max(1, startOffset);
+  let shaped = rawNorm;
+  if (naturalPeak * startOffset > desiredOvershoot && maxAllowed > 0) {
+    const excess = rawNorm - 1;
+    // Softly compress positive overshoot with tanh so derivative at rawNorm = 1 stays continuous (1.0).
+    shaped = excess > 0 ? 1 + maxAllowed * Math.tanh(excess / maxAllowed) : rawNorm;
+  }
 
   const offsetY = startOffset * (1 - shaped);
   const bowDeflection = drawBackPx * 1.35 * Math.exp(-5.6 * u) * Math.cos(u * Math.PI * 5.2);
-  const notchPulse = u < 0.22 ? 1 - u / 0.22 : 0;
+  // Start notchPulse continuously from 0.65 (matching draw phase end), flare quickly to 1, then fade.
+  const notchPulse =
+    u < 0.04 ? 0.65 + (u / 0.04) * 0.35 : u < 0.24 ? 1 - (u - 0.04) / 0.2 : 0;
 
   return {
     offsetY,

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { useMotionEnabled } from "@/lib/useMotionEnabled";
+import { useReducedEffects } from "@/lib/useMotionEnabled";
 
 interface AnimatedNumberProps {
   value: number;
@@ -16,16 +16,16 @@ export const AnimatedNumber: React.FC<AnimatedNumberProps> = ({
   format,
   durationMs = 300,
 }) => {
-  const motionEnabled = useMotionEnabled();
-  const [display, setDisplay] = useState(value);
-  const currentRef = useRef(value);
+  const reduced = useReducedEffects();
+  const safeTarget = Number.isFinite(value) ? value : 0;
+  const [display, setDisplay] = useState(safeTarget);
+  const currentRef = useRef(safeTarget);
 
   useEffect(() => {
-    const target = Number.isFinite(value) ? value : 0;
     const startValue = currentRef.current;
-    if (!motionEnabled || durationMs <= 0 || startValue === target) {
-      currentRef.current = target;
-      setDisplay(target);
+    if (reduced || durationMs <= 0 || startValue === safeTarget) {
+      currentRef.current = safeTarget;
+      setDisplay(safeTarget);
       return;
     }
     let raf = 0;
@@ -33,14 +33,14 @@ export const AnimatedNumber: React.FC<AnimatedNumberProps> = ({
     const tick = (now: number) => {
       const t = Math.min(1, (now - startAt) / durationMs);
       const eased = 1 - (1 - t) ** 3;
-      const next = startValue + (target - startValue) * eased;
+      const next = startValue + (safeTarget - startValue) * eased;
       currentRef.current = next;
-      setDisplay(t >= 1 ? target : next);
+      setDisplay(t >= 1 ? safeTarget : next);
       if (t < 1) raf = window.requestAnimationFrame(tick);
     };
     raf = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(raf);
-  }, [value, durationMs, motionEnabled]);
+  }, [safeTarget, durationMs, reduced]);
 
-  return <>{format(motionEnabled ? display : value)}</>;
+  return <>{format(reduced ? safeTarget : display)}</>;
 };

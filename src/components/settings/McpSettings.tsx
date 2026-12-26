@@ -3,9 +3,11 @@ import {
   AlertCircle,
   CheckCircle2,
   CircleSlash,
+  Loader2,
   Pencil,
   Plug,
   Plus,
+  Power,
   RefreshCw,
   Trash2,
   X,
@@ -314,6 +316,20 @@ export const McpSettings: React.FC<{ embedded?: boolean }> = ({ embedded = false
       setDraftBaseline(null);
       setEditingId(null);
       setError(null);
+    } catch (err) {
+      setError(`${t("mcp.saveFailed")}: ${String(err)}`);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const toggleServer = async (id: string) => {
+    const config = state?.config.mcpServers[id];
+    if (!config) return;
+    setBusyId(id);
+    setError(null);
+    try {
+      setState(await api.mcpSaveServer(id, { ...config, disabled: !config.disabled }));
     } catch (err) {
       setError(`${t("mcp.saveFailed")}: ${String(err)}`);
     } finally {
@@ -674,8 +690,17 @@ export const McpSettings: React.FC<{ embedded?: boolean }> = ({ embedded = false
       )}
 
       {loading ? (
-        <div role="status" aria-label={t("common.loading")} className="pragent-extension-empty">
-          <RefreshCw className="mx-auto mb-2 h-4 w-4 animate-spin" />
+        <div role="status" aria-busy="true" aria-label={t("common.loading")} className="space-y-2">
+          {Array.from({ length: 3 }).map((_, i) => (
+            <div key={i} className="flex items-center gap-3 rounded-[var(--ui-radius-card)] border border-bd-subtle bg-surface/55 p-3.5">
+              <div className="pragent-skeleton size-8 shrink-0 rounded-lg" />
+              <div className="min-w-0 flex-1 space-y-2">
+                <div className="pragent-skeleton h-3.5 w-36" />
+                <div className="pragent-skeleton h-3 w-2/3" />
+              </div>
+              <div className="pragent-skeleton h-5 w-10 shrink-0 rounded-full" />
+            </div>
+          ))}
         </div>
       ) : state && state.servers.length === 0 ? (
         <div className="pragent-extension-empty">
@@ -741,6 +766,18 @@ export const McpSettings: React.FC<{ embedded?: boolean }> = ({ embedded = false
                         className="rounded-lg p-1.5 text-tx-tertiary hover:bg-hover hover:text-tx-primary disabled:opacity-40"
                       >
                         <RefreshCw className={`h-3.5 w-3.5 ${busyId === server.id ? "animate-spin" : ""}`} />
+                      </button>
+                    </Tooltip>
+                    <Tooltip content={t(server.disabled ? "mcp.enable" : "mcp.disable")} wrapperClassName="inline-flex">
+                      <button
+                        type="button"
+                        onClick={() => void toggleServer(server.id)}
+                        disabled={busyId !== null || draft !== null}
+                        aria-label={t(server.disabled ? "mcp.enable" : "mcp.disable")}
+                        aria-busy={busyId === server.id}
+                        className={`rounded-lg p-1.5 hover:bg-hover disabled:opacity-40 ${server.disabled ? "text-success" : "text-tx-tertiary hover:text-tx-primary"}`}
+                      >
+                        {busyId === server.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Power className="h-3.5 w-3.5" />}
                       </button>
                     </Tooltip>
                     <Tooltip content={t("mcp.edit")}>

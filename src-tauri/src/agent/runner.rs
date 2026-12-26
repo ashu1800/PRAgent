@@ -5965,18 +5965,30 @@ async fn collect_stream_events(
                     .any(|block| matches!(block, PartialBlock::ToolCall { .. }));
                 let truncated_desktop =
                     stop_reason == StopReason::Length && !desktop_calls.is_empty();
-                if unfinished || truncated_desktop {
+                let truncated_tool_args = stop_reason == StopReason::Length
+                    && blocks.values().any(|block| {
+                        matches!(
+                            block,
+                            PartialBlock::ReadyToolCall(AssistantContentPart::ToolCall {
+                                arguments,
+                                ..
+                            }) if arguments.get("__pragent_json_error").is_some()
+                        )
+                    });
+                if unfinished || truncated_desktop || truncated_tool_args {
                     let mut u = usage.take().unwrap_or_default();
                     u.duration_ms = Some(stream_started.elapsed().as_millis() as u64);
                     u.ttft_ms = first_token_ms;
                     return StreamCollectOutcome::Error {
                         message: if truncated_desktop {
                             "Incomplete model response; no desktop calls were executed.".into()
+                        } else if truncated_tool_args {
+                            "Model response was truncated while generating tool arguments; no tool calls were executed.".into()
                         } else {
                             "Model stream ended before a tool call finished streaming arguments"
                                 .into()
                         },
-                        retryable: !truncated_desktop,
+                        retryable: !truncated_desktop && !truncated_tool_args,
                         retry_after_ms: None,
                         http_status: None,
                         emitted_output: emitted_visible_output,
@@ -7136,6 +7148,43 @@ mod tests {
                 "partial text must survive for persistence"
             ),
             other => panic!("channel close without Done must be an Error, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn length_truncated_tool_json_is_not_dispatched() {
+        let outcome = collect(vec![
+            LlmStreamEvent::ToolCallStart {
+                content_index: 0,
+                id: "tc_truncated".into(),
+                name: "bash".into(),
+            },
+            LlmStreamEvent::ToolCallArgsDelta {
+                content_index: 0,
+                partial_json: r#"{"command":"echo"#.into(),
+            },
+            LlmStreamEvent::ToolCallEnd { content_index: 0 },
+            LlmStreamEvent::Done {
+                stop_reason: StopReason::Length,
+            },
+        ])
+        .await;
+        match outcome {
+            StreamCollectOutcome::Error {
+                message,
+                retryable,
+                partial: Some(AgentMessage::Assistant { content, .. }),
+                ..
+            } => {
+                assert!(message.contains("truncated while generating tool arguments"));
+                assert!(!retryable);
+                assert!(matches!(
+                    content.as_slice(),
+                    [AssistantContentPart::ToolCall { arguments, .. }]
+                        if arguments.get("__pragent_json_error").is_some()
+                ));
+            }
+            other => panic!("truncated tool arguments must not be executable, got {other:?}"),
         }
     }
 

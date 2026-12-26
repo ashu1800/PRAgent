@@ -527,9 +527,17 @@ export const PluginsSettings: React.FC<{ searchTarget?: string }> = ({ searchTar
       )}
 
       {loading && plugins.length === 0 ? (
-        <div role="status" className="pragent-extension-empty gap-2">
-          <Loader2 className="h-4 w-4 animate-spin" />
-          <span>{t("common.loading")}</span>
+        <div role="status" aria-busy="true" aria-label={t("common.loading")} className="space-y-2">
+          {Array.from({ length: 3 }).map((_, i) => (
+            <div key={i} className="flex items-center gap-3 rounded-[var(--ui-radius-card)] border border-bd-subtle bg-surface/55 p-3.5">
+              <div className="pragent-skeleton size-8 shrink-0 rounded-lg" />
+              <div className="min-w-0 flex-1 space-y-2">
+                <div className="pragent-skeleton h-3.5 w-40" />
+                <div className="pragent-skeleton h-3 w-3/5" />
+              </div>
+              <div className="pragent-skeleton h-5 w-10 shrink-0 rounded-full" />
+            </div>
+          ))}
         </div>
       ) : plugins.length === 0 ? (
         <div className="pragent-extension-empty">
@@ -632,12 +640,12 @@ export const PluginsSettings: React.FC<{ searchTarget?: string }> = ({ searchTar
                   </div>
 
                   <div className="pragent-extension-actions">
-                    {busy ? (
-                      <Loader2 className="h-4 w-4 animate-spin text-tx-tertiary" />
-                    ) : (
-                      <div className="pointer-events-auto">
+                    <div className="pointer-events-auto relative inline-flex items-center gap-1.5">
+                      {busy && <Loader2 className="h-3.5 w-3.5 animate-spin text-tx-tertiary" aria-hidden="true" />}
+                      <span className={`transition-opacity ${busy ? "opacity-55" : ""}`}>
                         <ToggleSwitch
                           checked={plugin.enabled}
+                          disabled={busy}
                           onChange={(next) => void handleToggle(plugin, next)}
                           ariaLabel={
                             plugin.enabled
@@ -645,8 +653,8 @@ export const PluginsSettings: React.FC<{ searchTarget?: string }> = ({ searchTar
                               : t("plugins.enableAria", { name })
                           }
                         />
-                      </div>
-                    )}
+                      </span>
+                    </div>
                     {!plugin.isBuiltin && (
                       <button
                         type="button"
@@ -664,7 +672,7 @@ export const PluginsSettings: React.FC<{ searchTarget?: string }> = ({ searchTar
                     {hasDetailPage && (
                       <ChevronRight
                         aria-hidden="true"
-                        className="h-4 w-4 shrink-0 text-tx-muted transition-colors group-hover:text-tx-primary"
+                        className="h-4 w-4 shrink-0 text-tx-muted transition-[color,transform] duration-[var(--ui-dur-layout)] ease-[var(--ui-ease-out)] group-hover:text-tx-primary"
                       />
                     )}
                   </div>

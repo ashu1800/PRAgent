@@ -53,8 +53,13 @@ export function ChatImage({ source, alt, title, thumbnail, onOpen }: ChatImagePr
   const placeholder = useRef<HTMLSpanElement>(null);
   const [loaded, setLoaded] = useState<string>();
   const [failed, setFailed] = useState(false);
+  const [imgLoaded, setImgLoaded] = useState(false);
   const openPreview = useContext(OpenImagePreview);
   const src = typeof source === "string" ? source : loaded;
+
+  useEffect(() => {
+    setImgLoaded(false);
+  }, [src]);
 
   // Native lazy loading only defers <img> decoding, not the IPC request for its bytes.
   useEffect(() => {
@@ -85,7 +90,7 @@ export function ChatImage({ source, alt, title, thumbnail, onOpen }: ChatImagePr
   }
   const frame = thumbnail ? "h-24 w-36" : "my-2 max-w-full";
   if (!src) {
-    return <span ref={placeholder} aria-label={t("common.loading")} role="status" className={`${frame} inline-block min-h-24 min-w-36 rounded-lg bg-hover`} />;
+    return <span ref={placeholder} aria-label={t("common.loading")} role="status" className={`${frame} pragent-skeleton inline-block min-h-24 min-w-36 rounded-lg`} />;
   }
   return (
     <button
@@ -93,7 +98,7 @@ export function ChatImage({ source, alt, title, thumbnail, onOpen }: ChatImagePr
       aria-label={alt ? t("files.previewImage", { name: alt }) : t("composer.previewImage")}
       aria-haspopup="dialog"
       title={title || t("imageCopy.hint")}
-      className={`${frame} inline-flex max-w-full cursor-zoom-in items-center justify-center overflow-hidden rounded-lg border border-bd-strong/80 bg-surface align-middle hover:border-accent focus-visible:outline-2 focus-visible:outline-accent`}
+      className={`${frame} inline-flex max-w-full cursor-zoom-in items-center justify-center overflow-hidden rounded-lg border border-bd-strong/80 bg-surface align-middle transition-colors hover:border-accent focus-visible:outline-2 focus-visible:outline-accent`}
       onClick={(event) => {
         event.preventDefault();
         event.stopPropagation();
@@ -105,12 +110,16 @@ export function ChatImage({ source, alt, title, thumbnail, onOpen }: ChatImagePr
       onContextMenu={copyImageOnContextMenu}
     >
       <img
+        ref={(el) => {
+          if (el?.complete && el.naturalWidth > 0 && !imgLoaded) setImgLoaded(true);
+        }}
         src={src}
         alt={alt}
         loading="lazy"
         referrerPolicy="no-referrer"
+        onLoad={() => setImgLoaded(true)}
         onError={() => setFailed(true)}
-        className={thumbnail ? "size-full object-contain" : "max-h-[min(55vh,480px)] max-w-full object-contain"}
+        className={`${thumbnail ? "size-full object-contain" : "max-h-[min(55vh,480px)] max-w-full object-contain"} transition-opacity duration-[var(--ui-dur-snap)] ease-[var(--ui-ease-out)] ${imgLoaded ? "opacity-100" : "opacity-0"}`}
       />
     </button>
   );

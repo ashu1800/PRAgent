@@ -14,7 +14,6 @@ import {
   Bot,
   ChevronDown,
   ChevronRight,
-  ChevronUp,
   ClipboardList,
   Clock,
   Cpu,
@@ -26,6 +25,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "@/lib/tauri";
+import { Collapse } from "@/components/ui/Collapse";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { useI18n } from "@/lib/i18n";
 import { useFocusTrap } from "@/lib/useFocusTrap";
@@ -502,9 +502,11 @@ export const SubagentInspectorModal: React.FC = () => {
         >
           <div className="min-w-0 py-5">
             {loading && !transcript ? (
-              <div role="status" className="pragent-agent-placeholder flex items-center justify-center gap-2">
-                <Loader2 className="size-4 motion-safe:animate-spin" />
-                <span>{t("subagent.inspector.loading")}</span>
+              <div role="status" aria-label={t("subagent.inspector.loading")} className="space-y-3 py-2">
+                <div className="pragent-skeleton h-4 w-36" />
+                <div className="pragent-skeleton h-20 w-full rounded-xl" />
+                <div className="pragent-skeleton h-4 w-48" />
+                <div className="pragent-skeleton h-28 w-full rounded-xl" />
               </div>
             ) : error && !transcript ? (
               <div role="alert" className="pragent-extension-notice">
@@ -530,19 +532,15 @@ export const SubagentInspectorModal: React.FC = () => {
                       aria-expanded={showInherited}
                       className="inline-flex min-h-[28px] items-center gap-1.5 rounded-lg px-1 -mx-1 py-0.5 text-[12px] text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
                     >
-                      {showInherited ? (
-                        <ChevronDown className="w-3.5 h-3.5" />
-                      ) : (
-                        <ChevronRight className="w-3.5 h-3.5" />
-                      )}
+                      <ChevronRight className={`w-3.5 h-3.5 transition-transform duration-[var(--ui-dur-snap)] ease-[var(--ui-ease-out)] ${showInherited ? "rotate-90" : ""}`} />
                       <GitFork className="w-3.5 h-3.5" />
                       {t("subagent.inspector.inherited", { count: view.inherited.length })}
                     </button>
-                    {showInherited && (
+                    <Collapse open={showInherited}>
                       <div className="mt-1 ml-[7px] pl-3 border-l border-bd-strong">
                         {view.inherited.map((e) => renderEntry(e))}
                       </div>
-                    )}
+                    </Collapse>
                   </div>
                 )}
 
@@ -570,7 +568,7 @@ export const SubagentInspectorModal: React.FC = () => {
                           className="ml-auto -mr-1.5 inline-flex min-h-8 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[12px] text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary"
                         >
                           {t(taskExpanded ? "subagent.inspector.collapseTask" : "subagent.inspector.expandTask")}
-                          {taskExpanded ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
+                          <ChevronDown className={`size-3.5 transition-transform duration-[var(--ui-dur-snap)] ease-[var(--ui-ease-out)] ${taskExpanded ? "rotate-180" : ""}`} />
                         </button>
                       )}
                     </div>

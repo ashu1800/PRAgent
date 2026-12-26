@@ -61,10 +61,15 @@ export const Collapse: React.FC<CollapseProps> = ({
       }
       if (renderedOpen) return;
       markCollapseBusy(effectiveDuration + 32);
-      const raf = requestAnimationFrame(() => {
-        setRenderedOpen(true);
+      // 双 rAF 确保重帧下浏览器先提交 data-open="false" 再启动 0fr -> 1fr 过渡。
+      let raf2 = 0;
+      const raf1 = requestAnimationFrame(() => {
+        raf2 = requestAnimationFrame(() => setRenderedOpen(true));
       });
-      return () => cancelAnimationFrame(raf);
+      return () => {
+        cancelAnimationFrame(raf1);
+        cancelAnimationFrame(raf2);
+      };
     }
 
     const finishExit = () => {
@@ -81,22 +86,31 @@ export const Collapse: React.FC<CollapseProps> = ({
       return;
     }
 
-    // data-open 已提交后才读取本层的高度过渡。慢帧下，按请求时间倒计时会提前卸载。
-    const transition = containerRef.current!.getAnimations().find(
+    // data-open 已提交后才读取本层的高度过渡；若浏览器未及时注册 transition 则用定时器兜底。
+    const transition = containerRef.current?.getAnimations().find(
       (animation) => animation instanceof CSSTransition && animation.transitionProperty === "grid-template-rows"
     );
-    if (!transition) {
-      finishExit();
-      return;
-    }
     markCollapseBusy(effectiveDuration + 48);
     let frame = 0;
-    const afterTransition = () => {
+    let settled = false;
+    const settleOnce = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(fallbackTimer);
       frame = requestAnimationFrame(finishExit);
     };
-    transition.onfinish = afterTransition;
-    transition.oncancel = afterTransition;
+    const fallbackTimer = window.setTimeout(settleOnce, effectiveDuration + 60);
+    if (!transition) {
+      settleOnce();
+      return () => {
+        window.clearTimeout(fallbackTimer);
+        cancelAnimationFrame(frame);
+      };
+    }
+    transition.onfinish = settleOnce;
+    transition.oncancel = settleOnce;
     return () => {
+      window.clearTimeout(fallbackTimer);
       transition.onfinish = null;
       transition.oncancel = null;
       cancelAnimationFrame(frame);

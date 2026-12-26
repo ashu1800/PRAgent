@@ -91,7 +91,7 @@ function useHoverPopover() {
   return { open, setOpen, show, scheduleHide, hideNow };
 }
 
-const METRICS_EXIT_MS = 140;
+const METRICS_EXIT_MS = 120;
 
 function useDelayedPresence(open: boolean): { mounted: boolean; closing: boolean } {
   const [mounted, setMounted] = useState(open);
@@ -198,13 +198,22 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
 
       const measure = () => {
         const availableWidth = available.getBoundingClientRect().width;
-        setLayout(
-          availableWidth >= full.getBoundingClientRect().width
-            ? "full"
-            : availableWidth >= compact.getBoundingClientRect().width
-              ? "compact"
-              : "ctx"
-        );
+        const fullWidth = full.getBoundingClientRect().width;
+        const compactWidth = compact.getBoundingClientRect().width;
+        // 升档增加 +12px 迟滞阈值，防止流式数字宽度微小波动引起 full/compact/ctx 抖动。
+        const hysteresis = 12;
+        setLayout((prev) => {
+          if (prev === "full") {
+            if (availableWidth >= fullWidth) return "full";
+            return availableWidth >= compactWidth ? "compact" : "ctx";
+          }
+          if (prev === "compact") {
+            if (availableWidth >= fullWidth + hysteresis) return "full";
+            return availableWidth >= compactWidth ? "compact" : "ctx";
+          }
+          if (availableWidth >= fullWidth + hysteresis) return "full";
+          return availableWidth >= compactWidth + hysteresis ? "compact" : "ctx";
+        });
       };
       measure();
       if (typeof ResizeObserver === "undefined") return;

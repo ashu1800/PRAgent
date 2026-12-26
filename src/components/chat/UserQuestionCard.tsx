@@ -1,5 +1,5 @@
 import { useId, useRef, useState } from "react";
-import { Check, ChevronDown, ChevronUp, MessageCircleQuestion } from "lucide-react";
+import { Check, ChevronDown, MessageCircleQuestion } from "lucide-react";
 import { Collapse } from "@/components/ui/Collapse";
 import { useI18n } from "@/lib/i18n";
 import { taskReminderKey } from "@/lib/taskReminders";
@@ -141,13 +141,12 @@ function QuestionForm({ request }: { request: PendingUserQuestion }) {
           aria-label={t(collapsed ? "question.expand" : "question.collapse")}
           title={t(collapsed ? "question.expand" : "question.collapse")}
           onClick={() => setCollapsed((value) => !value)}
-          className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-tx-secondary hover:bg-hover hover:text-tx-primary focus-visible:outline-2 focus-visible:outline-bd-focus"
+          className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary focus-visible:outline-2 focus-visible:outline-bd-focus"
         >
-          {collapsed ? (
-            <ChevronDown aria-hidden="true" className="h-3.5 w-3.5" />
-          ) : (
-            <ChevronUp aria-hidden="true" className="h-3.5 w-3.5" />
-          )}
+          <ChevronDown
+            aria-hidden="true"
+            className={`h-3.5 w-3.5 transition-transform duration-[var(--ui-dur-snap)] ease-[var(--ui-ease-out)] ${collapsed ? "" : "rotate-180"}`}
+          />
         </button>
       </h3>
 
@@ -180,16 +179,26 @@ function QuestionForm({ request }: { request: PendingUserQuestion }) {
                 >
                   <span className="relative h-5 w-5 shrink-0 rounded focus-within:ring-2 focus-within:ring-bd-focus focus-within:ring-offset-2 focus-within:ring-offset-canvas">
                     {multiSelect ? (
-                      <span aria-hidden="true" className={`grid h-full w-full place-items-center rounded border ${selected ? "border-brand bg-brand text-brand-fg" : "border-bd-strong bg-canvas"}`}>
-                        {selected && <Check className="size-3.5" strokeWidth={2.5} />}
+                      <span aria-hidden="true" className={`grid h-full w-full place-items-center rounded border transition-colors duration-[var(--ui-dur-snap)] ease-[var(--ui-ease-out)] ${selected ? "border-brand bg-brand text-brand-fg" : "border-bd-strong bg-canvas"}`}>
+                        <Check
+                          className={`size-3.5 transition-[transform,opacity] duration-[var(--ui-dur-snap)] ease-[var(--ui-ease-out)] ${selected ? "scale-100 opacity-100" : "scale-60 opacity-0"}`}
+                          strokeWidth={2.5}
+                        />
                       </span>
                     ) : (
                       <span
                         aria-hidden="true"
-                        className="pragent-question-radio block h-full w-full rounded-full bg-canvas transition-[border-color,border-width] duration-150"
+                        className={`pragent-question-radio grid h-full w-full place-items-center rounded-full border-[1.5px] bg-canvas transition-colors duration-[var(--ui-dur-snap)] ease-[var(--ui-ease-out)] ${
+                          selected ? "border-accent" : "border-bd-strong"
+                        }`}
                         data-selected={selected ? "true" : undefined}
-                        style={{ border: selected ? "5px solid var(--ui-accent)" : "1.5px solid var(--ui-border-strong)" }}
-                      />
+                      >
+                        <span
+                          className={`size-2.5 rounded-full bg-accent transition-transform duration-[var(--ui-dur-snap)] ease-[var(--ui-ease-out)] ${
+                            selected ? "scale-100" : "scale-0"
+                          }`}
+                        />
+                      </span>
                     )}
                     <input
                       type={multiSelect ? "checkbox" : "radio"}

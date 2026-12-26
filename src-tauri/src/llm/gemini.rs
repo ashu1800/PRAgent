@@ -22,7 +22,6 @@ pub struct GeminiProvider {
 struct PendingGeminiCall {
     content_index: usize,
     args_json: String,
-    sent_len: usize,
 }
 
 impl GeminiProvider {
@@ -271,54 +270,26 @@ impl LlmProvider for GeminiProvider {
                             PendingGeminiCall {
                                 content_index: idx,
                                 args_json: String::new(),
-                                sent_len: 0,
                             }
                         });
 
-                        let replaced_by_args = if let Some(args) = fc.get("args") {
-                            let serialized =
+                        if let Some(args) = fc.get("args") {
+                            // Gemini may send a full args object after partialArgs. Keep all
+                            // argument data buffered until the call is final so a non-prefix
+                            // full object can replace the partial stream without corrupting JSON.
+                            pending.args_json =
                                 serde_json::to_string(args).unwrap_or_else(|_| "{}".to_string());
-                            if pending.sent_len > 0 {
-                                // args 覆盖 partialArgs 时不能用旧 sent_len 做字节切片，防止 UTF-8 panic 或 JSON 损坏。
-                                let emitted_prefix = &pending.args_json[..pending.sent_len];
-                                if let Some(tail) = serialized.strip_prefix(emitted_prefix) {
-                                    if !tail.is_empty() {
-                                        let _ = tx.send(LlmStreamEvent::ToolCallArgsDelta {
-                                            content_index: pending.content_index,
-                                            partial_json: tail.to_string(),
-                                        });
-                                    }
-                                    pending.args_json = serialized;
-                                    pending.sent_len = pending.args_json.len();
+                        } else if let Some(partials) =
+                            fc.get("partialArgs").and_then(|v| v.as_array())
+                        {
+                            for partial in partials {
+                                if let Some(s) = partial.as_str() {
+                                    pending.args_json.push_str(s);
+                                } else {
+                                    pending.args_json.push_str(
+                                        &serde_json::to_string(partial).unwrap_or_default(),
+                                    );
                                 }
-                                true
-                            } else {
-                                pending.args_json = serialized;
-                                false
-                            }
-                        } else {
-                            false
-                        };
-                        if !replaced_by_args {
-                            if let Some(partials) = fc.get("partialArgs").and_then(|v| v.as_array())
-                            {
-                                for partial in partials {
-                                    if let Some(s) = partial.as_str() {
-                                        pending.args_json.push_str(s);
-                                    } else {
-                                        pending.args_json.push_str(
-                                            &serde_json::to_string(partial).unwrap_or_default(),
-                                        );
-                                    }
-                                }
-                            }
-                            if pending.sent_len < pending.args_json.len() {
-                                let delta = pending.args_json[pending.sent_len..].to_string();
-                                pending.sent_len = pending.args_json.len();
-                                let _ = tx.send(LlmStreamEvent::ToolCallArgsDelta {
-                                    content_index: pending.content_index,
-                                    partial_json: delta,
-                                });
                             }
                         }
 
@@ -327,6 +298,12 @@ impl LlmProvider for GeminiProvider {
                                 last_anon_key = Some(key);
                             }
                         } else {
+                            if !pending.args_json.is_empty() {
+                                let _ = tx.send(LlmStreamEvent::ToolCallArgsDelta {
+                                    content_index: pending.content_index,
+                                    partial_json: std::mem::take(&mut pending.args_json),
+                                });
+                            }
                             let _ = tx.send(LlmStreamEvent::ToolCallEnd {
                                 content_index: pending.content_index,
                             });
@@ -686,7 +663,7 @@ mod gemini_tests {
     }
 
     /// Minimal SSE server: answers one request with `frames` then closes.
-    async fn serve_sse(frames: &'static str) -> String {
+    async fn serve_sse(frames: String) -> String {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -718,7 +695,7 @@ mod gemini_tests {
             r#"data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"path":"a.rs"}}},{"functionCall":{"name":"read","args":{"path":"b.rs"}}}]},"finishReason":"STOP"}]}"#,
             "\n\n"
         );
-        let base_url = serve_sse(frames).await;
+        let base_url = serve_sse(frames.to_string()).await;
         let (tx, mut rx) = mpsc::unbounded_channel();
         let provider = GeminiProvider::new(reqwest::Client::new());
         provider
@@ -770,6 +747,52 @@ mod gemini_tests {
     }
 
     #[tokio::test]
+    async fn full_args_replace_non_prefix_partial_args() {
+        let partial = json!({
+            "candidates": [{
+                "content": {"parts": [{"functionCall": {
+                    "name": "read",
+                    "partialArgs": [r#"{"path":"#],
+                    "willContinue": true
+                }}]}
+            }]
+        });
+        let complete = json!({
+            "candidates": [{
+                "content": {"parts": [{"functionCall": {
+                    "name": "read",
+                    "args": {"path": "complete.rs"}
+                }}]},
+                "finishReason": "STOP"
+            }]
+        });
+        let frames = format!("data: {partial}\n\ndata: {complete}\n\n");
+        let base_url = serve_sse(frames.to_string()).await;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let provider = GeminiProvider::new(reqwest::Client::new());
+        provider
+            .stream(test_request(base_url, ""), tx, CancellationToken::new())
+            .await
+            .unwrap();
+
+        let mut args = String::new();
+        while let Some(ev) = rx.recv().await {
+            match ev {
+                LlmStreamEvent::ToolCallArgsDelta { partial_json, .. } => {
+                    args.push_str(&partial_json)
+                }
+                LlmStreamEvent::Error { message, .. } => panic!("unexpected error: {message}"),
+                _ => {}
+            }
+        }
+        assert_eq!(args, r#"{"path":"complete.rs"}"#);
+        assert_eq!(
+            serde_json::from_str::<Value>(&args).unwrap()["path"],
+            "complete.rs"
+        );
+    }
+
+    #[tokio::test]
     async fn will_continue_appends_to_previous_anonymous_call() {
         let frames = concat!(
             r#"data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","partialArgs":["{\"path\":"],"willContinue":true}}]}}]}"#,
@@ -777,7 +800,7 @@ mod gemini_tests {
             r#"data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","partialArgs":["\"a.rs\"}"]}}]},"finishReason":"STOP"}]}"#,
             "\n\n"
         );
-        let base_url = serve_sse(frames).await;
+        let base_url = serve_sse(frames.to_string()).await;
         let (tx, mut rx) = mpsc::unbounded_channel();
         let provider = GeminiProvider::new(reqwest::Client::new());
         provider

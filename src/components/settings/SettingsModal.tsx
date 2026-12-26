@@ -33,13 +33,13 @@ import { useUpdateStore } from "@/stores/useUpdateStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { getTransitionOrigin } from "@/lib/viewTransition";
 import { useI18n, type I18nKey } from "@/lib/i18n";
 import { isDesktopComputerUseSupported, computerUseRecipientKey, resolveComputerUseRecipient } from "@/lib/computerTool";
 import { appConfirm } from "@/components/ui/AppDialog";
 import { useFocusTrap } from "@/lib/useFocusTrap";
 import { ToggleSwitch } from "@/components/ui/FormControls";
 import { Select } from "@/components/ui/Select";
+import { Collapse } from "@/components/ui/Collapse";
 import { BrandLogo } from "@/components/ui/BrandLogo";
 import { Kbd } from "@/components/ui/Kbd";
 import { api } from "@/lib/tauri";
@@ -58,8 +58,9 @@ import { SettingsGroup } from "./SettingsGroup";
 import { SettingsPageHeader } from "./SettingsPageHeader";
 import type { PiSettings, ShellOption, ThinkingLevel } from "@/types/ipc";
 import * as m from "motion/react-m";
+import { AnimatePresence } from "motion/react";
 import { useMotionEnabled } from "@/lib/useMotionEnabled";
-import { exitTransition, modalVariants, shadeTransition, springs } from "@/lib/motionTokens";
+import { durations, easeIn, easeOut, exitTransition, modalVariants, shadeTransition, springs } from "@/lib/motionTokens";
 import "./settings-motion.css";
 
 const PROJECT_HOME_URL = "https://github.com/ashu1800/PRAgent";
@@ -247,13 +248,6 @@ const SettingRow: React.FC<{
       <div className="pragent-setting-field">{children}</div>
     </Row>
   );
-};
-
-// 动画只控制遮罩强度，打开设置后切换主题时仍由 CSS 实时取色。
-const SETTINGS_BACKDROP_VARIANTS = {
-  hidden: { "--settings-shade": 0 },
-  enter: { "--settings-shade": 1 },
-  exit: { "--settings-shade": 0 },
 };
 
 export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed }) => {
@@ -722,11 +716,9 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
     <m.div
       initial={motionEnabled ? "hidden" : false}
       animate={motionEnabled ? (open ? "enter" : "exit") : "enter"}
-      variants={SETTINGS_BACKDROP_VARIANTS}
-      transition={open ? shadeTransition : exitTransition}
       inert={!open || undefined}
       aria-hidden={!open || undefined}
-      className="pragent-settings-backdrop fixed inset-0 z-50 flex items-center justify-center backdrop-blur-[3px] p-[8px] min-[720px]:p-[16px]"
+      className="fixed inset-0 z-50 flex items-center justify-center p-[8px] min-[720px]:p-[16px]"
       onMouseDown={(e) => {
         if (!open) return;
         overlayPressRef.current = e.target === e.currentTarget;
@@ -739,6 +731,13 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
         }
       }}
     >
+      <m.div
+        aria-hidden="true"
+        initial={motionEnabled ? { opacity: 0 } : false}
+        animate={{ opacity: open ? 1 : 0 }}
+        transition={open ? shadeTransition : exitTransition}
+        className="pragent-settings-backdrop pointer-events-none absolute inset-0"
+      />
       <m.div
         ref={dialogRef}
         role="dialog"
@@ -816,7 +815,6 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                       >
                         {active && (
                           <m.span
-                            key={motionEnabled ? "animated" : "static"}
                             aria-hidden="true"
                             layoutId={motionEnabled ? "pragent-settings-nav-indicator" : undefined}
                             transition={springs.precise}
@@ -905,14 +903,16 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
             <X className="size-[17px]" strokeWidth={1.5} />
           </button>
 
-          <m.div
-            key={section}
-            ref={scrollRef}
-            initial={motionEnabled ? { y: 8 } : false}
-            animate={{ y: 0 }}
-            transition={motionEnabled ? springs.natural : undefined}
-            className="pragent-settings-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain text-[13px]"
-          >
+          <AnimatePresence mode="wait" initial={false}>
+            <m.div
+              key={section}
+              ref={scrollRef}
+              initial={motionEnabled ? { opacity: 0, y: 4 } : false}
+              animate={{ opacity: 1, y: 0 }}
+              exit={motionEnabled ? { opacity: 0, y: -2, transition: { duration: durations.fast / 1000, ease: easeIn } } : undefined}
+              transition={motionEnabled ? { duration: durations.standard / 1000, ease: easeOut } : { duration: 0 }}
+              className="pragent-settings-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain text-[13px]"
+            >
             {saveError && (
               <div className="mb-5 flex items-center justify-between gap-2 rounded-[var(--ui-radius-card)] bg-danger-bg px-3 py-2 text-xs text-danger">
                 <span className="break-words">{saveError}</span>
@@ -994,7 +994,7 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                         <button
                           key={id}
                           type="button"
-                          onClick={(e) => setTheme(id, getTransitionOrigin(e.currentTarget))}
+                          onClick={() => setTheme(id)}
                           aria-pressed={theme === id}
                           data-active={theme === id || undefined}
                           className="dsw-settings-segment cursor-pointer gap-[6px]"
@@ -1215,7 +1215,7 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                         </Select>
                       </div>
 
-                      {customShellMode && (
+                      <Collapse open={customShellMode}>
                         <div className="flex items-center gap-2 pb-[10px]">
                           <input
                             type="text"
@@ -1255,7 +1255,7 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                             {t("settings.shellBrowse")}
                           </button>
                         </div>
-                      )}
+                      </Collapse>
                     </div>
                   </div>
                 </SettingsGroup>
@@ -1843,17 +1843,24 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                               aria-label={`${t(`hotkeys.action.${action}` as const)}: ${listening ? t("hotkeys.pressKeys") : comboLabel}`}
                               onClick={() => setCapturingAction(listening ? null : action)}
                               onBlur={() => setCapturingAction(null)}
-                              className="ml-auto inline-flex min-h-[30px] cursor-pointer items-center rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                            className="inline-flex min-h-[30px] cursor-pointer items-center rounded-md transition-transform active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ml-auto"
                             >
-                              {listening ? (
-                                <span className="inline-flex min-h-[24px] items-center rounded-md bg-accent-subtle px-2 text-[12px] font-medium text-accent-ink ring-1 ring-accent/50">
+                              <span className="relative inline-grid place-items-center">
+                                <span
+                                  className={`col-start-1 row-start-1 inline-flex min-h-[24px] items-center rounded-md bg-accent-subtle px-2 text-[12px] font-medium text-accent-ink ring-1 ring-accent/50 transition-[opacity,transform] duration-[var(--ui-dur-snap)] ease-[var(--ui-ease-out)] ${
+                                    listening ? "scale-100 opacity-100 motion-safe:animate-pulse" : "pointer-events-none scale-95 opacity-0"
+                                  }`}
+                                >
                                   {t("hotkeys.pressKeys")}
                                 </span>
-                              ) : (
-                                <Kbd className="px-2 py-[2px] text-[11px] text-tx-secondary hover:border-bd-strong hover:text-tx-primary">
+                                <Kbd
+                                  className={`col-start-1 row-start-1 px-2 py-[2px] text-[11px] text-tx-secondary transition-[opacity,transform,border-color,color] duration-[var(--ui-dur-snap)] ease-[var(--ui-ease-out)] hover:border-bd-strong hover:text-tx-primary ${
+                                    listening ? "pointer-events-none scale-95 opacity-0" : "scale-100 opacity-100"
+                                  }`}
+                                >
                                   {comboLabel}
                                 </Kbd>
-                              )}
+                              </span>
                             </button>
                           </div>
                         );
@@ -1884,7 +1891,8 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                 <ArchivedSessionsSettings />
               </div>
             )}
-          </m.div>
+            </m.div>
+          </AnimatePresence>
         </div>
       </m.div>
     </m.div>

@@ -72,6 +72,7 @@ export const ComposerWidthResizeHandles: React.FC<ComposerWidthResizeHandlesProp
     const [activeSide, setActiveSide] = useState<ComposerResizeSide | null>(null);
     const [hudState, setHudState] = useState<{ side: ComposerResizeSide; label: string } | null>(null);
     const dragCleanupRef = useRef<(() => void) | null>(null);
+    const hudLabelRef = useRef<HTMLSpanElement | null>(null);
     const hudTimerRef = useRef<number | null>(null);
     const geometryRef = useRef<ComposerHandleGeometry | null>(null);
 
@@ -132,6 +133,7 @@ export const ComposerWidthResizeHandles: React.FC<ComposerWidthResizeHandlesProp
 
     const handleReset = useCallback(
       (side: ComposerResizeSide) => {
+        applyDomComposerWidth(null);
         setExperiencePrefs({ composerWidth: null });
         showTransientHud(side, t("chat.widthAuto"));
         requestAnimationFrame(remeasure);
@@ -178,8 +180,7 @@ export const ComposerWidthResizeHandles: React.FC<ComposerWidthResizeHandlesProp
 
         const applyWidthFrame = (w: number) => {
           applyDomComposerWidth(w);
-          setHudState({ side, label: `${w}px` });
-          remeasure();
+          if (hudLabelRef.current) hudLabelRef.current.textContent = `${w}px`;
         };
 
         const onMove = (pe: PointerEvent) => {
@@ -325,7 +326,7 @@ export const ComposerWidthResizeHandles: React.FC<ComposerWidthResizeHandlesProp
               data-composer-width-hud="true"
               className={`dsh-chat-width-hud ${side === "left" ? "left-4" : "right-4"}`}
             >
-              <span className="font-mono font-medium tabular-nums">{hudState.label}</span>
+              <span ref={hudLabelRef} className="font-mono font-medium tabular-nums">{hudState.label}</span>
               <span className="text-tx-muted">· {t("chat.widthDoubleClickReset")}</span>
             </div>
           )}

@@ -1,6 +1,7 @@
 import React, { useState } from "react";
-import { ArrowLeft, ChevronDown, ChevronRight, HelpCircle } from "lucide-react";
+import { ArrowLeft, ChevronRight, HelpCircle } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
+import { Collapse } from "@/components/ui/Collapse";
 import { taskReminderKey } from "@/lib/taskReminders";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { MarkdownRenderer } from "@/components/chat/MarkdownRenderer";
@@ -178,11 +179,7 @@ export const TaskDetailView: React.FC<TaskDetailViewProps> = ({
             className="flex w-full items-center justify-between text-[11.5px] font-medium text-tx-primary cursor-pointer"
           >
             <span className="flex items-center gap-1.5">
-              {historyOpen ? (
-                <ChevronDown className="h-3.5 w-3.5 text-tx-muted" />
-              ) : (
-                <ChevronRight className="h-3.5 w-3.5 text-tx-muted" />
-              )}
+              <ChevronRight className={`h-3.5 w-3.5 text-tx-muted transition-transform duration-[var(--ui-dur-snap)] ease-[var(--ui-ease-out)] ${historyOpen ? "rotate-90" : ""}`} />
               <span>{t("tl.taskHistory")}</span>
             </span>
             <span className="rounded-full bg-surface px-1.5 py-0.5 font-mono text-[11px] text-tx-muted">
@@ -190,7 +187,7 @@ export const TaskDetailView: React.FC<TaskDetailViewProps> = ({
             </span>
           </button>
 
-          {historyOpen && (
+          <Collapse open={historyOpen}>
             <div className="mt-2 pt-2 border-t border-bd-subtle">
               {task.history.length === 0 ? (
                 <p className="text-[11px] text-tx-muted">{t("tl.emptyTaskHistory")}</p>
@@ -245,7 +242,7 @@ export const TaskDetailView: React.FC<TaskDetailViewProps> = ({
                 </ol>
               )}
             </div>
-          )}
+          </Collapse>
         </div>
       </div>
 

@@ -4,6 +4,8 @@ import { Search, X } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { useFocusTrap } from "@/lib/useFocusTrap";
 import { Checkbox } from "@/components/ui/FormControls";
+import { ModalBackdrop } from "@/components/ui/ModalShell";
+import { useDelayedPresence } from "@/hooks/useDelayedPresence";
 import type { ModelDefinition } from "@/types/ipc";
 
 interface ModelImportDialogProps {
@@ -25,6 +27,7 @@ export const ModelImportDialog: React.FC<ModelImportDialogProps> = ({
   const { t } = useI18n();
   const titleId = useId();
   const dialogRef = useFocusTrap<HTMLDivElement>(open);
+  const { mounted, state } = useDelayedPresence(open);
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<Set<string>>(new Set());
 
@@ -41,7 +44,7 @@ export const ModelImportDialog: React.FC<ModelImportDialogProps> = ({
   const selectable = visible.filter((m) => !existingIds.has(m.id));
   const allSelected = selectable.length > 0 && selectable.every((m) => selected.has(m.id));
 
-  if (!open) return null;
+  if (!mounted) return null;
 
   const toggle = (id: string) => {
     setSelected((prev) => {
@@ -64,19 +67,25 @@ export const ModelImportDialog: React.FC<ModelImportDialogProps> = ({
   const chosen = models.filter((m) => selected.has(m.id) && !existingIds.has(m.id));
 
   return createPortal(
-    <div className="pragent-animate-backdrop fixed inset-0 z-[80] flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]">
+    <ModalBackdrop
+      state={state}
+      inert={!open || undefined}
+      aria-hidden={!open || undefined}
+      className="z-[80] p-4"
+    >
       <div
         ref={dialogRef}
         role="dialog"
-        aria-modal="true"
+        aria-modal={open ? "true" : undefined}
         aria-labelledby={titleId}
+        data-state={state}
         onKeyDown={(event) => {
           if (event.key !== "Escape") return;
           event.preventDefault();
           event.stopPropagation();
           onCancel();
         }}
-        className="pragent-animate-modal flex max-h-[82vh] w-full max-w-[560px] flex-col overflow-hidden rounded-[var(--ui-radius-dialog)] border border-bd-subtle bg-canvas dsw-shadow-popover"
+        className="pragent-animate-modal relative z-10 flex max-h-[82vh] w-full max-w-[560px] flex-col overflow-hidden rounded-[var(--ui-radius-dialog)] border border-bd-subtle bg-canvas dsw-shadow-popover"
       >
         <header className="flex items-start justify-between gap-3 border-b border-bd-subtle px-4 py-3">
           <div className="min-w-0">
@@ -91,7 +100,7 @@ export const ModelImportDialog: React.FC<ModelImportDialogProps> = ({
             type="button"
             onClick={onCancel}
             aria-label={t("models.importClose")}
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-tx-tertiary hover:bg-hover hover:text-tx-primary cursor-pointer"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-tx-tertiary transition-colors hover:bg-hover hover:text-tx-primary cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
@@ -188,7 +197,7 @@ export const ModelImportDialog: React.FC<ModelImportDialogProps> = ({
           </span>
         </footer>
       </div>
-    </div>,
+    </ModalBackdrop>,
     document.body
   );
 };

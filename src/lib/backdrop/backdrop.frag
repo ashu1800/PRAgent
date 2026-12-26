@@ -64,21 +64,23 @@ vec4 illuminate(vec2 uv, float t);
 vec4 silk();
 #endif
 
+// 轻量级交错梯度噪点 (IGN) 消除 8-bit 暗色渐变的同心圆色带。
+float ditherIGN(vec2 fragCoord) {
+  return fract(52.9829189 * fract(dot(fragCoord, vec2(0.06711056, 0.00583715)))) - 0.5;
+}
+
 void main() {
-  float fade = vY < 0.18 ? vY * 2.0 : vY < 0.42
-    ? mix(0.36, 0.92, (vY - 0.18) / 0.24)
-    : mix(0.92, 1.0, (vY - 0.42) / 0.58);
+  // 用 C1 连续的 smoothstep 替代分段线性折线，消除水平马赫带折痕。
+  float fade = mix(smoothstep(0.0, 0.44, vY), 1.0, 0.08 * smoothstep(0.42, 1.0, vY));
+  vec4 result;
 
   if (vShape == WASH) {
-    color = fade * (vReveal > 0.0 ? illuminate(vOffset, uTime) : washColor(vec2(0.0)));
-    return;
-  }
-
+    result = fade * (vReveal > 0.0 ? illuminate(vOffset, uTime) : washColor(vec2(0.0)));
+  } else
 #ifdef ROSE
   if (vShape == BAND) {
-    color = fade * silk();
-    return;
-  }
+    result = fade * silk();
+  } else
 #endif
 #ifdef DEEPSEEK
   if (vShape == TRACE) {
@@ -87,10 +89,16 @@ void main() {
     float glow = bell(vOffset.y / (2.4 * uDpr)) * (0.09 * vReveal + 0.23 * trail);
     float alpha = fade * min(1.0, (vColor.a + 0.28 * trail) * core + glow);
     vec3 tip = uDark ? vec3(0.70, 1.0, 1.0) : vec3(0.0, 0.32, 0.92);
-    color = vec4(mix(vColor.rgb, tip, trail * 0.80) * alpha, alpha);
-    return;
-  }
+    result = vec4(mix(vColor.rgb, tip, trail * 0.80) * alpha, alpha);
+  } else
 #endif
-  float alpha = fade * opacity();
-  color = vec4(vColor.rgb * alpha, alpha);
+  {
+    float alpha = fade * opacity();
+    result = vec4(vColor.rgb * alpha, alpha);
+  }
+  if (result.a > 0.0) {
+    float d = ditherIGN(gl_FragCoord.xy) * (1.0 / 255.0) * result.a;
+    result.rgb = clamp(result.rgb + d, 0.0, result.a);
+  }
+  color = result;
 }

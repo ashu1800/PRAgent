@@ -46,7 +46,7 @@ const ACTIVITY_MOVE_MS = 260;
 const ACTIVITY_REORDER_MS = 320;
 const ACTIVITY_RAIL_MS = 220;
 const MOTION_EASE_OUT = "cubic-bezier(0.22, 0.61, 0.36, 1)";
-const MOTION_EASE_SPRING = "cubic-bezier(0.34, 1.3, 0.64, 1)";
+const ACTIVITY_EASE_SETTLE = "cubic-bezier(0.22, 1, 0.36, 1)";
 
 function playActivityAnimation(
   animations: Map<string, Animation>,
@@ -289,8 +289,7 @@ export const ActivityRail = memo(function ActivityRail({ sessionId, running }: {
           `${item.id}:enter`,
           button,
           [
-            { opacity: 0, transform: "translate3d(14px, 0, 0) scale(0.86)" },
-            { opacity: 1, transform: "translate3d(0, 0, 0) scale(1.04)", offset: 0.72 },
+            { opacity: 0, transform: "translate3d(8px, 0, 0) scale(0.96)" },
             { opacity: 1, transform: "translate3d(0, 0, 0) scale(1)" },
           ],
           { duration: ACTIVITY_ENTER_MS, delay, easing: MOTION_EASE_OUT, fill: "backwards" }
@@ -302,11 +301,10 @@ export const ActivityRail = memo(function ActivityRail({ sessionId, running }: {
             `${item.id}:badge`,
             badge,
             [
-              { opacity: 0.4, transform: "scale(0.55)" },
-              { opacity: 1, transform: "scale(1.06)", offset: 0.72 },
+              { opacity: 0.55, transform: "scale(0.88)" },
               { opacity: 1, transform: "scale(1)" },
             ],
-            { duration: ACTIVITY_BADGE_MS, delay: delay + 35, easing: MOTION_EASE_SPRING, fill: "backwards" }
+            { duration: ACTIVITY_BADGE_MS, delay: delay + 35, easing: ACTIVITY_EASE_SETTLE, fill: "backwards" }
           );
         }
         const dot = button.querySelector<HTMLElement>("[data-activity-status-dot]");
@@ -316,8 +314,7 @@ export const ActivityRail = memo(function ActivityRail({ sessionId, running }: {
             `${item.id}:dot`,
             dot,
             [
-              { opacity: 0, transform: "scale(0.3)" },
-              { opacity: 1, transform: "scale(1.15)", offset: 0.65 },
+              { opacity: 0, transform: "scale(0.78)" },
               { opacity: 1, transform: "scale(1)" },
             ],
             { duration: ACTIVITY_DOT_MS, delay: delay + 110, easing: "ease-out", fill: "backwards" }
@@ -326,7 +323,7 @@ export const ActivityRail = memo(function ActivityRail({ sessionId, running }: {
       });
     };
 
-    if (!old || old.items.length === 0) {
+    if (!old) {
       animateAddedItems(addedItems);
       return;
     }
@@ -343,6 +340,11 @@ export const ActivityRail = memo(function ActivityRail({ sessionId, running }: {
         ],
         { duration: ACTIVITY_RAIL_MS, easing: MOTION_EASE_OUT }
       );
+    }
+
+    if (old.items.length === 0) {
+      animateAddedItems(addedItems);
+      return;
     }
 
     const oldOrder = old.items.map((item) => item.id);
@@ -380,8 +382,8 @@ export const ActivityRail = memo(function ActivityRail({ sessionId, running }: {
           [
             { transform: `translate3d(0, ${delta}px, 0) scale(1)`, offset: 0 },
             {
-              transform: `translate3d(0, ${delta >= 0 ? -2 : 2}px, 0) scale(1.045)`,
-              offset: 0.72,
+              transform: `translate3d(0, ${delta >= 0 ? -1 : 1}px, 0) scale(1.01)`,
+              offset: 0.78,
             },
             { transform: "translate3d(0, 0, 0) scale(1)", offset: 1 },
           ],
@@ -531,7 +533,7 @@ export const ActivityRail = memo(function ActivityRail({ sessionId, running }: {
                     <span
                       aria-hidden="true"
                       data-activity-status-dot="true"
-                      className={`absolute -right-[1px] -bottom-[1px] size-[7px] ring-[1.5px] ring-[var(--activity-tab-bg)] transition-shadow duration-150 ${statusMark[item.status]}`}
+                      className={`absolute -right-[1px] -bottom-[1px] size-[7px] ring-[1.5px] ring-[var(--activity-tab-bg)] transition-[background-color,border-radius,border-color,box-shadow] duration-[var(--ui-dur-base)] ease-[var(--ui-ease-out)] ${statusMark[item.status]}`}
                     />
                   </span>
                 </span>
@@ -568,11 +570,15 @@ export const ActivityRail = memo(function ActivityRail({ sessionId, running }: {
         );
       })}
       {active && (
-        <div className={`flex h-full min-w-0 flex-col ${cardWidth}`}>
+        <div className={`flex h-full min-w-0 flex-col transition-[width] duration-[var(--ui-dur-snap)] ease-[var(--ui-ease-out)] ${cardWidth}`}>
           {/* 靠近底部时先压缩上方间距，让卡片始终留在正文范围内。 */}
-          <div style={{ height: Math.max(0, index * ITEM_HEIGHT - scrollTop) }} />
+          <div
+            className="shrink-0 transition-transform duration-[var(--ui-dur-layout)] ease-[var(--ui-ease-out)]"
+            style={{ transform: `translate3d(0, ${Math.max(0, index * ITEM_HEIGHT - scrollTop)}px, 0)` }}
+          >
           <div
             ref={dialogRef}
+            key={active.id}
             role="dialog"
             id={dialogId}
             tabIndex={-1}
@@ -593,7 +599,7 @@ export const ActivityRail = memo(function ActivityRail({ sessionId, running }: {
                   <span>{kind(active)}</span>
                 </span>
                 <span
-                  className={`inline-flex min-h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-1.5 py-[1px] text-[11px] font-medium leading-4 ${
+                  className={`inline-flex min-h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-1.5 py-[1px] text-[11px] font-medium leading-4 transition-colors duration-[var(--ui-dur-snap)] ${
                     active.status === "running"
                       ? "bg-success-bg text-success"
                       : "bg-warning-bg text-warning"
@@ -652,6 +658,7 @@ export const ActivityRail = memo(function ActivityRail({ sessionId, running }: {
                 </button>
               )}
             </div>
+          </div>
           </div>
         </div>
       )}

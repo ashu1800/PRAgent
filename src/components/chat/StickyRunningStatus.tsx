@@ -4,7 +4,8 @@ import { useSessionLive, useSessionStore } from "@/stores/useSessionStore";
 import { useSubagentStore } from "@/stores/useSubagentStore";
 import { useI18n } from "@/lib/i18n";
 import { useBashJobs } from "@/hooks/useBashJobs";
-import { isMotionReduced } from "@/lib/motion";
+import { useReducedEffects } from "@/lib/useMotionEnabled";
+import { durations } from "@/lib/motionTokens";
 import { bashCommandTitle } from "@/lib/agentHelpers";
 import { subagentToolLabel } from "@/lib/toolSummary";
 import { extractFileName } from "@/lib/filePresentation";
@@ -74,49 +75,80 @@ function useDocumentVisible() {
  */
 const PolarWaitLoader: React.FC<{ active: boolean }> = ({ active }) => {
   const dotRefs = useRef<(HTMLSpanElement | null)[]>([]);
-  const reduced = isMotionReduced();
+  const reduced = useReducedEffects();
 
   useEffect(() => {
-    const applyDots = (mode: WaitLoaderMode, phase: number, animate: boolean) => {
-      const coords = WAIT_DOT_POSITIONS[mode];
-      for (let idx = 0; idx < coords.length; idx++) {
+    const sampleModePoint = (mode: WaitLoaderMode, idx: number, phase: number, animate: boolean): [number, number, number] => {
+      let [dx, dy] = WAIT_DOT_POSITIONS[mode][idx];
+      let scale = 1;
+      if (animate) {
+        const offset = idx * 0.65;
+        if (mode === "bounce") {
+          dy += Math.sin(phase * 4.8 + offset) * 3.2;
+        } else if (mode === "line") {
+          scale = 0.72 + 0.48 * (0.5 + 0.5 * Math.sin(phase * 4.2 + offset));
+        } else if (mode === "orbit") {
+          const angle = phase * 2.6 + (idx * Math.PI) / 2;
+          dx = Math.cos(angle) * 6.2;
+          dy = Math.sin(angle) * 6.2;
+        } else {
+          const pulse = 0.75 + 0.3 * Math.sin(phase * 3.8 + idx * (Math.PI / 2));
+          dx *= pulse;
+          dy *= pulse;
+        }
+      }
+      return [dx, dy, scale];
+    };
+
+    const applyStatic = (mode: WaitLoaderMode) => {
+      for (let idx = 0; idx < 4; idx++) {
         const el = dotRefs.current[idx];
         if (!el) continue;
-        let [dx, dy] = coords[idx];
-        let scale = 1;
-        if (animate) {
-          const offset = idx * 0.65;
-          if (mode === "bounce") {
-            dy += Math.sin(phase * 4.8 + offset) * 3.2;
-          } else if (mode === "line") {
-            scale = 0.72 + 0.48 * (0.5 + 0.5 * Math.sin(phase * 4.2 + offset));
-          } else if (mode === "orbit") {
-            const angle = phase * 2.6 + (idx * Math.PI) / 2;
-            dx = Math.cos(angle) * 6.2;
-            dy = Math.sin(angle) * 6.2;
-          } else {
-            const pulse = 0.75 + 0.3 * Math.sin(phase * 3.8 + idx * (Math.PI / 2));
-            dx *= pulse;
-            dy *= pulse;
-          }
-        }
-        el.style.transform = `translate(${dx.toFixed(2)}px, ${dy.toFixed(2)}px) scale(${scale.toFixed(2)})`;
+        const [dx, dy, scale] = sampleModePoint(mode, idx, 0, false);
+        el.style.transform = `translate3d(${dx.toFixed(2)}px, ${dy.toFixed(2)}px, 0) scale(${scale.toFixed(2)})`;
       }
     };
 
     if (reduced || !active) {
-      applyDots(LOADER_MODES[0], 0, false);
+      applyStatic(LOADER_MODES[0]);
       return;
     }
 
+    const MORPH_MS = 680;
+    const easeOutCubic = (t: number) => 1 - Math.pow(1 - t, 3);
     let modeIdx = 0;
-    const modeTimer = window.setInterval(() => {
-      modeIdx = (modeIdx + 1) % LOADER_MODES.length;
-    }, 3200);
+    let prevModeIdx = 0;
+    let morphStart = -MORPH_MS;
     let raf = 0;
     const start = performance.now();
+
+    const modeTimer = window.setInterval(() => {
+      prevModeIdx = modeIdx;
+      modeIdx = (modeIdx + 1) % LOADER_MODES.length;
+      morphStart = performance.now();
+    }, 3200);
+
     const tick = (now: number) => {
-      applyDots(LOADER_MODES[modeIdx], (now - start) / 1000, true);
+      const phase = (now - start) / 1000;
+      const morphT = Math.min(1, Math.max(0, (now - morphStart) / MORPH_MS));
+      const blend = easeOutCubic(morphT);
+      const curMode = LOADER_MODES[modeIdx];
+      const oldMode = LOADER_MODES[prevModeIdx];
+      for (let idx = 0; idx < 4; idx++) {
+        const el = dotRefs.current[idx];
+        if (!el) continue;
+        const [tx, ty, ts] = sampleModePoint(curMode, idx, phase, true);
+        let dx = tx;
+        let dy = ty;
+        let scale = ts;
+        if (blend < 1 && oldMode !== curMode) {
+          const [fx, fy, fs] = sampleModePoint(oldMode, idx, phase, true);
+          dx = fx + (tx - fx) * blend;
+          dy = fy + (ty - fy) * blend;
+          scale = fs + (ts - fs) * blend;
+        }
+        el.style.transform = `translate3d(${dx.toFixed(2)}px, ${dy.toFixed(2)}px, 0) scale(${scale.toFixed(2)})`;
+      }
       raf = window.requestAnimationFrame(tick);
     };
     raf = window.requestAnimationFrame(tick);
@@ -135,11 +167,6 @@ const PolarWaitLoader: React.FC<{ active: boolean }> = ({ active }) => {
             dotRefs.current[idx] = el;
           }}
           className="absolute h-1 w-1 rounded-full bg-accent"
-          style={{
-            transition: reduced
-              ? "none"
-              : "transform 680ms cubic-bezier(0.22, 1, 0.36, 1)",
-          }}
         />
       ))}
     </span>
@@ -150,7 +177,8 @@ const PolarWaitLoader: React.FC<{ active: boolean }> = ({ active }) => {
  * Palette-tailored 14px activity loader for StickyRunningStatus; respects reduced-motion.
  */
 const PaletteWaitLoader: React.FC<{ palettePreset: PalettePreset; active: boolean }> = ({ palettePreset, active }) => {
-  const reduced = !active || isMotionReduced();
+  const reducedEffects = useReducedEffects();
+  const reduced = !active || reducedEffects;
 
   if (palettePreset === "deepseek") {
     return (
@@ -212,7 +240,7 @@ const PaletteWaitLoader: React.FC<{ palettePreset: PalettePreset; active: boolea
           strokeWidth="1.35"
           strokeLinecap="round"
           className={reduced ? "" : "pragent-wait-orbit-spin"}
-          style={{ transformOrigin: "8px 8px" }}
+          style={{ transformBox: "view-box", transformOrigin: "8px 8px" }}
         />
         <circle
           cx="8"
@@ -358,7 +386,7 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = React.mem
       prevDisplayPhraseRef.current = "";
     }
     setNowMs(Date.now());
-    const timer = window.setInterval(() => setNowMs(Date.now()), 200);
+    const timer = window.setInterval(() => setNowMs(Date.now()), 100);
     return () => window.clearInterval(timer);
   }, [visible, documentVisible, startedAt, sessionId]);
 
@@ -510,7 +538,7 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = React.mem
     if (prevDisplayPhraseRef.current === displayPhrase) return;
     prevDisplayPhraseRef.current = displayPhrase;
     setPhraseSettled(false);
-    const timer = window.setTimeout(() => setPhraseSettled(true), 190);
+    const timer = window.setTimeout(() => setPhraseSettled(true), durations.standard);
     return () => window.clearTimeout(timer);
   }, [displayPhrase, visible]);
 
@@ -539,7 +567,7 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = React.mem
           />
         )}
         {isOvertime && (
-          <span className="pragent-live-overtime shrink-0 rounded-full bg-warning-bg px-2 text-[11px] font-medium text-warning">
+          <span className="pragent-live-overtime pragent-animate-popover shrink-0 rounded-full bg-warning-bg px-2 text-[11px] font-medium text-warning">
             {t("chat.wait.overtime")}
           </span>
         )}

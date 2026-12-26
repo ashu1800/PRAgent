@@ -18,8 +18,8 @@ import duskLight from "./dusk.frag?raw";
 import roseLight from "./rose.frag?raw";
 
 const scenes = {
-  aurora: [aurora, auroraLight],
-  claude: [claude, claudeLight],
+  harness: [aurora, auroraLight],
+  aurora: [aurora, auroraLight],  claude: [claude, claudeLight],
   deepseek: [deepseek, deepseekLight],
   forest: [forest, forestLight],
   dusk: [dusk, duskLight],

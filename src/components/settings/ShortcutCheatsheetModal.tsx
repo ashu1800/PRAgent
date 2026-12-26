@@ -4,6 +4,8 @@ import { DEFAULT_HOTKEYS, type HotkeyAction, useAppStore } from "@/stores/useApp
 import { useI18n } from "@/lib/i18n";
 import { useFocusTrap } from "@/lib/useFocusTrap";
 import { Kbd } from "@/components/ui/Kbd";
+import { ModalBackdrop } from "@/components/ui/ModalShell";
+import { useDelayedPresence } from "@/hooks/useDelayedPresence";
 
 const isMac =
   typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.platform ?? "");
@@ -14,16 +16,21 @@ function formatComboDisplay(combo: string): string {
     .replace(/\bEscape\b/g, "Esc");
 }
 
-export const ShortcutCheatsheetModal: React.FC = () => {
+export const ShortcutCheatsheetModal: React.FC<{ onClosed?: () => void }> = ({ onClosed }) => {
   const open = useAppStore((s) => s.shortcutsOpen);
   const setShortcutsOpen = useAppStore((s) => s.setShortcutsOpen);
   const openSettings = useAppStore((s) => s.openSettings);
   const hotkeys = useAppStore((s) => s.hotkeys);
   const { t } = useI18n();
+  const { mounted, state } = useDelayedPresence(open);
   const dialogRef = useFocusTrap<HTMLDivElement>(open);
   const overlayPressRef = useRef(false);
 
-  if (!open) return null;
+  React.useEffect(() => {
+    if (!open && !mounted) onClosed?.();
+  }, [mounted, onClosed, open]);
+
+  if (!mounted) return null;
 
   const comboFor = (action: HotkeyAction) => {
     const combo = hotkeys[action] ?? DEFAULT_HOTKEYS[action];
@@ -69,8 +76,11 @@ export const ShortcutCheatsheetModal: React.FC = () => {
   ];
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 backdrop-blur-[2px] p-4"
+    <ModalBackdrop
+      state={state}
+      inert={!open || undefined}
+      aria-hidden={!open || undefined}
+      className="z-50 p-4"
       onMouseDown={(e) => {
         overlayPressRef.current = e.target === e.currentTarget;
       }}
@@ -85,10 +95,11 @@ export const ShortcutCheatsheetModal: React.FC = () => {
       <div
         ref={dialogRef}
         role="dialog"
-        aria-modal="true"
+        aria-modal={open ? "true" : undefined}
         aria-labelledby="cheatsheet-dialog-title"
+        data-state={state}
         onClick={(e) => e.stopPropagation()}
-        className="flex max-h-[82vh] w-full max-w-3xl flex-col rounded-[var(--ui-radius-dialog)] border border-bd-strong bg-elevated dsw-shadow-popover overflow-hidden"
+        className="pragent-animate-modal relative z-10 flex max-h-[82vh] w-full max-w-3xl flex-col rounded-[var(--ui-radius-dialog)] border border-bd-strong bg-elevated dsw-shadow-popover overflow-hidden"
       >
         <div className="flex items-center justify-between border-b border-bd-divider px-5 py-3.5">
           <div className="flex items-center gap-2">
@@ -157,6 +168,6 @@ export const ShortcutCheatsheetModal: React.FC = () => {
           </button>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 };

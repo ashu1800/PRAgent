@@ -30,5 +30,6 @@ void foreground(int id, float t) {
   vec3 tint = mix(palette(phase), vec3(0.77, 1.0, 1.0), vReveal * glint * (uDark ? 0.57 : 0.11));
   radius *= mix(1.0, scale * 2.25, vReveal);
   alpha *= mix(1.0, 0.76 + 0.29 * d + 0.25 * glint, vReveal);
-  circle(center, radius, vec4(tint, alpha < 0.04 ? 0.0 : alpha));
+  // 平滑淡出替代 0.04 硬截断，消除波峰边缘粒子闪烁。
+  circle(center, radius, vec4(tint, alpha * smoothstep(0.0, 0.08, alpha)));
 }
