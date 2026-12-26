@@ -10,7 +10,7 @@ import { isMotionReduced } from "@/lib/motion";
 import { useReducedEffects } from "@/lib/useMotionEnabled";
 import type { QueuedInput } from "@/types/ipc";
 
-type QueueEdit = { id: string; original: string; text: string };
+type QueueEdit = { id: string; original: string; text: string; saving?: boolean };
 type QueueBannerProps = { host?: HTMLElement | null };
 type QueuePage = {
   id: string;
@@ -31,10 +31,10 @@ function pageStart(element: HTMLElement, phase: "enter" | "leave"): CSSPropertie
 
 export function QueueBanner({ host }: QueueBannerProps) {
   const sessionId = useSessionStore((s) => s.current?.sessionId);
-  return sessionId ? <SessionQueue key={sessionId} host={host} /> : null;
+  return sessionId ? <SessionQueue key={sessionId} sessionId={sessionId} host={host} /> : null;
 }
 
-function SessionQueue({ host }: QueueBannerProps) {
+function SessionQueue({ host, sessionId }: QueueBannerProps & { sessionId: string }) {
   const followUpQueue = useSessionStore((s) => s.followUpQueue);
   const recovered = useSessionStore((s) => s.current?.recoveredInputs ?? EMPTY_QUEUE);
   const isRunning = useSessionStore((s) => s.isRunning);
@@ -43,10 +43,20 @@ function SessionQueue({ host }: QueueBannerProps) {
   const restoreQueued = useSessionStore((s) => s.restoreQueued);
   const updateQueued = useSessionStore((s) => s.updateQueued);
   const { t } = useI18n();
-  const [edit, setEdit] = useState<QueueEdit | null>(null);
-  const [pending, setPending] = useState(false);
+  const edit = useSessionStore((s) => s.queueEdits[sessionId] ?? null);
+  function setEdit(next: QueueEdit | null, expected?: QueueEdit) {
+    useSessionStore.setState((s) => {
+      if (expected && s.queueEdits[sessionId] !== expected) return s;
+      const queueEdits = { ...s.queueEdits };
+      if (next) queueEdits[sessionId] = next;
+      else delete queueEdits[sessionId];
+      return { queueEdits };
+    });
+  }
+  const [busy, setPending] = useState(false);
+  const pending = busy || !!edit?.saving;
   const [error, setError] = useState<string | null>(null);
-  const [page, setPage] = useState<QueuePage | null>(null);
+  const [page, setPage] = useState<QueuePage | null>(() => edit ? { id: edit.id } : null);
   const rowRef = useRef<HTMLDivElement>(null);
   const editTrigger = useRef<HTMLButtonElement | null>(null);
   useLayoutEffect(() => {
@@ -116,17 +126,20 @@ function SessionQueue({ host }: QueueBannerProps) {
 
   async function submit(action: () => Promise<boolean>, closeEdit = false) {
     if (pending) return;
+    const saving = closeEdit && edit ? { ...edit, saving: true } : null;
+    if (saving) setEdit(saving);
     setPending(true);
     setError(null);
     try {
       if (await action()) {
-        if (closeEdit) setEdit(null);
+        if (saving) setEdit(null, saving);
       } else {
         setError(t("queue.unavailable"));
       }
     } catch {
       setError(t("queue.actionFailed"));
     } finally {
+      if (saving) setEdit(edit, saving);
       setPending(false);
     }
   }
@@ -300,7 +313,7 @@ function SessionQueue({ host }: QueueBannerProps) {
               readOnly={pending}
               onChange={(e) => setEdit({ ...edit, text: e.target.value })}
               onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (pending || e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
                   e.preventDefault();
                   if (!editIsEmpty) void submit(() => updateQueued(mode, item.id, edit.text), true);
@@ -315,7 +328,8 @@ function SessionQueue({ host }: QueueBannerProps) {
               }}
               className="w-full resize-none rounded-lg border border-bd-subtle bg-canvas px-2.5 py-1.5 text-xs text-tx-primary"
             />
-            <div className="flex justify-end gap-1.5 text-xs">
+            <div className="flex flex-wrap items-center justify-end gap-1.5 text-xs">
+              <span className="mr-auto text-tx-secondary">{t("queue.editHint")}</span>
               <button
                 type="button"
                 disabled={pending}

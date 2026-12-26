@@ -183,6 +183,8 @@ interface SessionStoreState {
   taskAttention: Record<string, TaskAttention>;
   activeRunSessionIds: Record<string, boolean>;
   draftsBySession: Record<string, DraftSnapshot>;
+  // 队列编辑只保存在内存中，不加入可发送草稿或持久化队列。
+  queueEdits: Record<string, { id: string; original: string; text: string; saving?: boolean } | undefined>;
   draftAutoSaveFailed: boolean;
   composerDraft: string;
   composerImages: ImageAttachment[];
@@ -569,6 +571,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   taskAttention: {},
   activeRunSessionIds: {},
   draftsBySession: restoredDrafts,
+  queueEdits: {},
   draftAutoSaveFailed: false,
   composerDraft: restoredHeroDraft?.text ?? "",
   composerImages: restoredHeroDraft?.images ?? [],
@@ -838,6 +841,8 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       const nextAttention = { ...s.taskAttention };
       const nextActive = { ...s.activeRunSessionIds };
       const nextDrafts = removeSessionDraft(s.draftsBySession, sid);
+      const queueEdits = { ...s.queueEdits };
+      if (sid) delete queueEdits[sid];
       let nextThinkingDurations = s.thinkingDurationsByEntryId;
       for (const entryId of removedEntryIds) {
         if (nextThinkingDurations[entryId] !== undefined) {
@@ -859,6 +864,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         taskAttention: nextAttention,
         activeRunSessionIds: nextActive,
         draftsBySession: nextDrafts,
+        queueEdits,
         ...(nextThinkingDurations !== s.thinkingDurationsByEntryId
           ? { thinkingDurationsByEntryId: nextThinkingDurations }
           : {}),
@@ -916,6 +922,8 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       const nextAttention = { ...s.taskAttention };
       const nextActive = { ...s.activeRunSessionIds };
       const nextDrafts = removeSessionDraft(s.draftsBySession, sid);
+      const queueEdits = { ...s.queueEdits };
+      if (sid) delete queueEdits[sid];
       let nextThinkingDurations = s.thinkingDurationsByEntryId;
       for (const entryId of removedEntryIds) {
         if (nextThinkingDurations[entryId] !== undefined) {
@@ -936,6 +944,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         taskAttention: nextAttention,
         activeRunSessionIds: nextActive,
         draftsBySession: nextDrafts,
+        queueEdits,
         ...(nextThinkingDurations !== s.thinkingDurationsByEntryId
           ? { thinkingDurationsByEntryId: nextThinkingDurations }
           : {}),

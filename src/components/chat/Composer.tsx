@@ -30,6 +30,8 @@ import { useConfigStore } from "@/stores/useConfigStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useAppStore } from "@/stores/useAppStore";
 import { filterScopedModels } from "@/lib/agentHelpers";
+import { appToast } from "@/lib/toast";
+import { HERO_DRAFT_KEY } from "@/lib/draftPersistence";
 import { useI18n } from "@/lib/i18n";
 import { getProviderDisplayName } from "@/components/settings/providerConfig";
 import { clampThinkingLevel, modelThinkingLevels } from "@/lib/modelPresets";
@@ -192,6 +194,38 @@ export const Composer: React.FC<ComposerProps> = ({
       noticeTimerRef.current = null;
     }, 3200);
   };
+
+  function clearDraftText() {
+    const { composerDraft, current } = useSessionStore.getState();
+    if (!composerDraft || current?.sessionId !== sessionId) return;
+    const key = sessionId ?? HERO_DRAFT_KEY;
+    setText("");
+    setEditorExpanded(false);
+    editorRef.current?.focus();
+    appToast.info(t("composer.clearedText"), {
+      durationMs: 6500,
+      action: {
+        label: t("common.undo"),
+        onClick: () => {
+          const state = useSessionStore.getState();
+          const draft = state.draftsBySession[key];
+          // 已删除或已转移到新会话的草稿不可重建。
+          if (!draft) {
+            appToast.warning(t("composer.undoUnavailable"));
+            return;
+          }
+          const text = draft.text ? `${draft.text}\n${composerDraft}` : composerDraft;
+          if (state.current?.sessionId === sessionId) {
+            state.setComposerDraft(text);
+            editorRef.current?.focus();
+          } else {
+            useSessionStore.setState({ draftsBySession: { ...state.draftsBySession, [key]: { ...draft, text } } });
+            appToast.info(t("composer.restoredElsewhere"));
+          }
+        },
+      },
+    });
+  }
 
   const closePermissionMenu = useCallback((restoreFocus = false) => {
     setPermissionMenuOpen(false);
@@ -945,9 +979,7 @@ export const Composer: React.FC<ComposerProps> = ({
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        setText("");
-                        setEditorExpanded(false);
-                        editorRef.current?.focus();
+                        clearDraftText();
                       }}
                       aria-label={t("composer.clearDraft")}
                       className="grid size-[24px] cursor-pointer place-items-center rounded-[var(--ui-radius-pill)] transition-colors"
