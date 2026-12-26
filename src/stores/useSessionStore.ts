@@ -412,7 +412,10 @@ function updateSessionRun(
 ): Partial<SessionStoreState> {
   const record = s.runStates[sessionId];
   const prev = readRun(record);
-  const nextRs = updater(prev);
+  const updated = updater(prev);
+  // IPC 可能在 runStarted 之前失败，乐观启动时就清除上一轮的错误分类。
+  const nextRs = updated.isRunning && prev.lastErrorKind && !prev.isRunning
+    ? { ...updated, lastErrorKind: undefined } : updated;
   const nextRunStates =
     nextRs === prev ? s.runStates : { ...s.runStates, [sessionId]: storeRun(nextRs, record) };
 
@@ -1554,7 +1557,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       return;
     }
     set((s) => ({
-      ...updateSessionRun(s, cur.sessionId, (rs) => ({ ...rs, lastError: null, lastRunStatus: null })),
+      ...updateSessionRun(s, cur.sessionId, (rs) => ({ ...rs, lastError: null, lastErrorKind: undefined, lastRunStatus: null })),
       taskAttention: updateTaskAttention(s.taskAttention, cur.sessionId, cur.sessionPath, ["failure"], []),
     }));
   },
@@ -1901,7 +1904,7 @@ function handleStreamEvent(
       const isBg = get().current?.sessionId !== originSessionId;
       set((s) => {
         const updated = updateSessionRun(s, originSessionId, (rs) =>
-          finishSessionRun(rs, ev.runId, ev.status, errMsg)
+          finishSessionRun(rs, ev.runId, ev.status, errMsg, ev.errorKind)
         );
         if (s.current?.sessionId !== originSessionId) {
           return {

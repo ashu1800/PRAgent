@@ -19,6 +19,7 @@ export function startSessionRun(state: SessionRunState, runId: string, now: numb
     lastRunStatus: null,
     retryInfo: null,
     lastError: null,
+    lastErrorKind: undefined,
   };
 }
 
@@ -27,6 +28,7 @@ export function finishSessionRun(
   runId: string,
   status: NonNullable<SessionRunState["lastRunStatus"]>,
   error: string | null,
+  errorKind?: SessionRunState["lastErrorKind"],
 ): SessionRunState {
   return {
     ...createEmptyRunState(),
@@ -34,6 +36,7 @@ export function finishSessionRun(
     runId,
     lastRunStatus: status,
     lastError: error,
+    lastErrorKind: status === "error" ? errorKind : undefined,
   };
 }
 

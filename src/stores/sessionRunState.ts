@@ -3,6 +3,7 @@ import type {
   ComputerUseStatusEvent,
   DisplayEntry,
   QueuedInput,
+  RunErrorKind,
 } from "../types/ipc.ts";
 import {
   createEmptyApprovalState,
@@ -39,6 +40,7 @@ export interface SessionRunState extends ApprovalState, StreamingState, Compacti
   lastRunStatus: "completed" | "aborted" | "error" | null;
   retryInfo: { attempt: number; maxAttempts: number; seconds: number } | null;
   lastError: string | null;
+  lastErrorKind?: RunErrorKind;
   steeringQueue: QueuedInput[];
   followUpQueue: QueuedInput[];
   computerUse: ComputerUseStatusEvent | null;

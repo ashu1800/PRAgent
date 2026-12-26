@@ -450,6 +450,7 @@ test("报错卡片重试失败后仍可重试或关闭，不重复发送用户�
   await expect(retry).toBeVisible();
   await retry.press("Enter");
   await page.waitForFunction(() => window.__PRAGENT_MOCK__?.calls.includes("agent_retry"));
+  await expect(card.getByRole("alert")).toContainText("模型服务返回错误");
   await expect(card.getByRole("alert")).toContainText("测试运行失败详情");
   await expect(retry).toBeEnabled();
   await card.getByRole("button", { name: "关闭" }).click();

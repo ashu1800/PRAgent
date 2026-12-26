@@ -55,7 +55,10 @@ export const AppShell: React.FC = () => {
   const currentSessionId = useSessionStore((s) => s.current?.sessionId ?? null);
   const hasNoEntries = useSessionStore((s) => !s.current?.linearEntries.length);
   const streaming = useSessionLive((s) => Boolean(s.streaming), hasNoEntries);
-  const isEmptySession = hasNoEntries && !streaming;
+  const needsRecovery = useSessionStore((s) => Boolean(s.current && (
+    s.current.loadWarnings?.length || s.current.hasUnknownToolOutcomes || s.current.recoveredInputs?.length || s.lastError
+  )));
+  const isEmptySession = hasNoEntries && !streaming && !needsRecovery;
   const hotkeys = useAppStore((s) => s.hotkeys);
   const recordSessionVisit = useAppStore((s) => s.recordSessionVisit);
 

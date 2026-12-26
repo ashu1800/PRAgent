@@ -23,7 +23,9 @@ import { useI18n } from "@/lib/i18n";
 
 import { indexChat, visibleUsage } from "@/lib/chatIndex";
 import { useTurnSearch } from "@/hooks/useTurnSearch";
-import { lastRetryablePromptEntry, windowTurnGroups, withSteeringTurns } from "@/lib/chatTurns";
+import { windowTurnGroups, withSteeringTurns } from "@/lib/chatTurns";
+import { sessionRecovery } from "@/lib/sessionRecovery";
+import { focusComposer } from "@/lib/composerDraft";
 import { wheelTargetsNestedScroller } from "@/lib/scroll";
 import {
   adjustBottomSpacerForAutoCollapse,
@@ -432,8 +434,6 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
   const aurora = useAppStore((s) => s.experience.palettePreset === "aurora");
   const linearEntries = useSessionStore((s) => s.current?.linearEntries);
   const steeringQueue = useSessionStore((s) => s.steeringQueue);
-  const loadWarnings = useSessionStore((s) => s.current?.loadWarnings);
-  const hasUnknownToolOutcomes = useSessionStore((s) => s.current?.hasUnknownToolOutcomes);
   const worktreeUnavailable = useSessionStore((s) => Boolean(s.current?.worktreeUnavailable));
   const hasPendingQuestion = useSessionStore((s) => Boolean(s.pendingUserQuestion));
   const [questionQueueHost, setQuestionQueueHost] = useState<HTMLDivElement | null>(null);
@@ -1687,19 +1687,6 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
             className="mx-auto w-full min-w-0 max-w-[var(--dsh-chat-content-width)] pt-4 pb-6"
           >
           {worktreeNotice}
-          {hasUnknownToolOutcomes && (
-            <p role="status" className="mx-auto mb-3 w-full max-w-[var(--dsh-composer-card-max-width)] rounded-lg border border-warning/35 bg-warning-bg px-3 py-2 text-xs text-tx-primary">
-              {t("chat.unknownToolOutcomes")}
-            </p>
-          )}
-          {loadWarnings && loadWarnings.length > 0 && (
-            <div className="mb-3 rounded-xl border border-warning/25 bg-warning-bg px-3 py-2 text-[11px] text-warning">
-              <div className="font-medium">
-                {t("chat.loadWarning", { count: loadWarnings.length })}
-              </div>
-              <div className="mt-0.5 break-all text-tx-muted">{loadWarnings[0]}</div>
-            </div>
-          )}
           {earlierId && (
             <div className="mb-3 flex justify-center">
               <button
@@ -1745,7 +1732,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
             ];
           })}
 
-          <ChatStatusBanners />
+          <ChatStatusBanners key={sessionId} />
           </div>
           <div
             ref={spacerRef}
@@ -1823,21 +1810,28 @@ const ChatStatusBanners: React.FC = memo(() => {
     s.current ? s.runStates[s.current.sessionId]?.runId : null
   );
   const lastError = useSessionStore((s) => s.lastError);
-  const runFailed = useSessionStore((s) =>
-    s.current ? s.runStates[s.current.sessionId]?.lastRunStatus === "error" : false
-  );
+  const session = useSessionStore((s) => s.current);
+  const status = useSessionStore((s) => s.lastRunStatus);
+  const busy = useSessionStore((s) => s.isRunning || !!(s.current && s.activeRunSessionIds[s.current.sessionId]));
+  const errorKind = useSessionStore((s) => s.current && s.runStates[s.current.sessionId]?.lastErrorKind);
   const clearError = useSessionStore((s) => s.clearError);
-  const retryablePromptId = useSessionStore((s) => {
-    if (!s.lastError || s.isRunning || s.isCompacting || s.retryInfo || !s.current || s.current.worktreeUnavailable) return null;
-    return lastRetryablePromptEntry(s.current.linearEntries)?.id ?? null;
-  });
-
+  const [dismissed, setDismissed] = useState<DisplayEntry>();
+  const tail = session?.linearEntries[session.linearEntries.length - 1];
+  const blocked = busy || isCompacting || !!retryInfo;
+  const recovery = useMemo(() => session && !blocked && (!dismissed || dismissed !== tail || lastError || status === "error")
+    ? sessionRecovery(session, status) : null, [session, blocked, dismissed, tail, lastError, status]);
+  const retryablePromptId = recovery && "retryId" in recovery ? recovery.retryId : undefined;
+  const failed = !!lastError || recovery?.reason === "error";
+  const warnings = session?.loadWarnings;
+  const unknown = session?.hasUnknownToolOutcomes;
+  const detail = lastError || (recovery && "detail" in recovery && recovery.detail);
   const handleRetryLastPrompt = () => {
     const state = useSessionStore.getState();
-    if (!retryablePromptId || !state.current || state.isRunning || !state.lastError) return;
-    if (lastRetryablePromptEntry(state.current.linearEntries)?.id !== retryablePromptId) return;
-    // 同时清除本轮失败提醒。重试若再次失败，store 会将新错误放回卡片。
-    clearError();
+    if (!retryablePromptId || !state.current || state.current !== session || state.isRunning ||
+        state.activeRunSessionIds[state.current.sessionId] || state.isCompacting || state.retryInfo) return;
+    const latest = sessionRecovery(state.current, state.lastRunStatus);
+    if (!latest || !("retryId" in latest) || latest.retryId !== retryablePromptId) return;
+    if (failed) clearError();
     void state.retryPrompt(retryablePromptId).catch((err) => {
       console.error("Failed to retry prompt:", err);
     });
@@ -1886,31 +1880,59 @@ const ChatStatusBanners: React.FC = memo(() => {
         </div>
       )}
 
-      {(lastError || runFailed) && (
+      {(unknown || !!warnings?.length) && (
+        <div className="pragent-run-notice my-2 space-y-1 text-xs" data-tone="warning" data-recovery="history">
+          {unknown && <p role="status">{t("chat.unknownToolOutcomes")}</p>}
+          {!!warnings?.length && (
+            <details>
+              <summary className="cursor-pointer font-medium">{t("chat.loadWarning", { count: warnings.length })}</summary>
+              <ul className="mt-1 max-h-32 overflow-auto break-all text-tx-secondary">
+                {warnings.map((warning, i) => <li key={i}>{warning}</li>)}
+              </ul>
+            </details>
+          )}
+          {unknown && !session?.worktreeUnavailable && session?.cwd && (
+            <button type="button" className="font-medium underline" onClick={() => useAppStore.getState().setActiveMainView("changes")}>
+              {t("chat.recovery.review")}
+            </button>
+          )}
+        </div>
+      )}
+      {(failed || recovery) && (
         <div
           tabIndex={-1}
-          data-task-reminder={lastRunId ? taskReminderKey({ kind: "failure", id: lastRunId }) : undefined}
-          data-tone="error"
+          data-task-reminder={failed && lastRunId ? taskReminderKey({ kind: "failure", id: lastRunId }) : undefined}
+          data-recovery={recovery?.reason}
+          data-tone={failed ? "error" : "warning"}
           className="pragent-run-notice pragent-animate-popover my-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs"
         >
-          <div role="alert" className="flex min-w-0 flex-[1_1_18rem] items-start gap-2">
+          <div role={failed ? "alert" : "status"} className="flex min-w-0 flex-[1_1_18rem] items-start gap-2">
             <AlertTriangle aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-            <span className="min-w-0 whitespace-pre-wrap wrap-anywhere">{lastError || t("chat.runFailed")}</span>
+            <div className="min-w-0 whitespace-pre-wrap wrap-anywhere">
+              {failed && errorKind && <p className="font-medium">{t(`chat.failure.${errorKind}`)}</p>}
+              {detail || (recovery ? t(`chat.recovery.${recovery.reason}`) : t("chat.runFailed"))}
+            </div>
           </div>
           <div className="ml-auto flex shrink-0 items-center gap-1">
             {retryablePromptId && (
               <button
                 type="button"
                 onClick={handleRetryLastPrompt}
-                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-danger/10 px-2.5 text-xs font-medium hover:bg-danger/15"
+                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-current/10 px-2.5 text-xs font-medium hover:bg-current/15"
               >
                 <RotateCcw aria-hidden="true" className="size-3" />
                 <span>{t("app.retry")}</span>
               </button>
             )}
+            {!failed && !retryablePromptId && !session?.worktreeUnavailable && (
+              <button type="button" onClick={focusComposer} className="px-2 font-medium hover:underline">{t("chat.recovery.write")}</button>
+            )}
             <button
               type="button"
-              onClick={clearError}
+              onClick={() => {
+                setDismissed(tail);
+                if (failed) clearError();
+              }}
               className="rounded-md px-2 text-xs text-tx-secondary hover:bg-hover hover:text-tx-primary"
             >
               {t("chat.dismiss")}
