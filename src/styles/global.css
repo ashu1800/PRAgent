@@ -8653,6 +8653,19 @@ html[data-composer-resizing="true"] *::after {
   color: color-mix(in srgb, var(--ui-accent-ink) 65%, var(--ui-text-primary));
   font-weight: 500;
 }
+.pragent-wb-state[data-tone="error"] {
+  box-sizing: border-box;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  max-width: min(100%, 56ch);
+  margin-inline: auto;
+  border-inline-start: 3px solid var(--ui-danger);
+  border-radius: var(--ui-radius-card);
+  background: color-mix(in srgb, var(--ui-danger) 6%, var(--ui-bg-canvas));
+  color: color-mix(in srgb, var(--ui-danger) 65%, var(--ui-text-primary));
+  overflow-wrap: anywhere;
+}
 .pragent-wb-notice {
   --notice-color: var(--ui-danger);
   min-height: 0;

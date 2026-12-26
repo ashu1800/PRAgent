@@ -17,6 +17,7 @@ import type { DiffHunk, GitFileDiff } from "@/types/ipc";
 import { PullRequestPanel } from "./PullRequestPanel";
 import { WorkbenchPath } from "./WorkbenchPath";
 import { FileTerminalButton } from "./FileTerminalButton";
+import { WorkbenchState } from "./WorkbenchState";
 
 const DIFF_GROUPS = ["staged", "unstaged"] as const;
 type DiffGroup = (typeof DIFF_GROUPS)[number];
@@ -120,11 +121,7 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
   }, [requestedChangeFile, gitDiff, setSelectedChangeFile]);
 
   if (!cwd) {
-    return (
-      <div className="pragent-wb-state h-full p-4">
-        {t("changes.openWs")}
-      </div>
-    );
+    return <WorkbenchState className="h-full p-4">{t("changes.openWs")}</WorkbenchState>;
   }
 
   if (gitDiff && !gitDiff.isGitRepo) {
@@ -293,29 +290,22 @@ function WorkspaceChanges({ cwd }: { cwd: string }) {
 
       {gitDiff === null ? (
         gitDiffError ? (
-          <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-4">
-            <p role="alert" className="pragent-wb-notice max-w-[min(100%,56ch)] rounded-[var(--ui-radius-card)]">{gitDiffError}</p>
-            <button
-              type="button"
-              onClick={() => void refreshGitDiff()}
-              className="pragent-wb-action shrink-0"
-            >
-              {t("app.retry")}
-            </button>
-          </div>
+          <WorkbenchState
+            tone="error"
+            className="min-h-0 flex-1 gap-3 p-4"
+            action={{ label: t("app.retry"), onClick: () => void refreshGitDiff() }}
+          >
+            {gitDiffError}
+          </WorkbenchState>
         ) : (
-          <div role="status" className={`pragent-wb-state flex-1 ${loadingGitDiff ? "pragent-wb-loading" : ""}`}>
+          <WorkbenchState tone={loadingGitDiff ? "loading" : "neutral"} className="flex-1">
             {loadingGitDiff ? t("files.loading") : t("changes.clean")}
-          </div>
+          </WorkbenchState>
         )
       ) : !hasChanges ? (
-        <div className="pragent-wb-state flex-1">
-          {t("changes.clean")}
-        </div>
+        <WorkbenchState className="flex-1">{t("changes.clean")}</WorkbenchState>
       ) : files.length === 0 ? (
-        <div className="pragent-wb-state flex-1">
-          {t("changes.noChangesInView")}
-        </div>
+        <WorkbenchState className="flex-1">{t("changes.noChangesInView")}</WorkbenchState>
       ) : (
         <div className="pragent-changes-panes relative flex flex-1 min-h-0 flex-row">
           <div
@@ -478,7 +468,7 @@ function GitHunkReview({ cwd, group, file, bookmarks, busy, runAction }: {
     setSelectedRange(bookmark ? hunkRange(bookmark.hunk) : undefined);
   }, [bookmarks, file.path, bookmark]);
   const hunkList = useMemo(() => (hunk ? [hunk] : []), [hunk]);
-  if (!hunk) return <p className="pragent-wb-state flex-1 p-3">{t("changes.diffUnavailable")}</p>;
+  if (!hunk) return <WorkbenchState className="flex-1 p-3">{t("changes.diffUnavailable")}</WorkbenchState>;
 
   const quote = () => {
     const session = useSessionStore.getState();

@@ -21,6 +21,7 @@ import { useTerminalStore, type TerminalTabItem } from "@/stores/useTerminalStor
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useAppStore } from "@/stores/useAppStore";
 import { useI18n } from "@/lib/i18n";
+import { WorkbenchState } from "./WorkbenchState";
 import { readXtermThemeFromCss, watchXtermTheme } from "@/lib/xtermTheme";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { appendComposerReference } from "@/lib/composerDraft";
@@ -287,7 +288,7 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
 
   return (
     <div className="pragent-terminal flex h-full min-w-0 flex-col">
-      {!cwd && <div className="pragent-wb-state h-full p-4">{t("term.openWs")}</div>}
+      {!cwd && <WorkbenchState className="h-full p-4">{t("term.openWs")}</WorkbenchState>}
       <div className="pragent-wb-bar pragent-term-bar" style={!cwd ? { display: "none" } : undefined}>
         <div
           ref={stripRef}

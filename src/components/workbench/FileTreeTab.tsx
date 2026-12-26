@@ -28,6 +28,7 @@ import { FileTypeIcon } from "@/components/ui/FileTypeIcon";
 import { Tooltip } from "@/components/ui/Tooltip";
 import type { FilePreviewPayload, FileTreeNode } from "@/types/ipc";
 import { SourceNavigation, supportsNavigationPath } from "./SourceNavigation";
+import { WorkbenchState } from "./WorkbenchState";
 import { WorkbenchPath } from "./WorkbenchPath";
 import { FileTerminalButton } from "./FileTerminalButton";
 
@@ -305,11 +306,7 @@ export const FileTreeTab: React.FC<{ visible: boolean }> = ({ visible }) => {
   };
 
   if (!cwd) {
-    return (
-      <div className="pragent-wb-state h-full p-4">
-        {t("files.openWs")}
-      </div>
-    );
+    return <WorkbenchState className="h-full p-4">{t("files.openWs")}</WorkbenchState>;
   }
 
   return (
@@ -377,9 +374,7 @@ export const FileTreeTab: React.FC<{ visible: boolean }> = ({ visible }) => {
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-[8px] pt-1 pb-3">
           {filteredTree.length === 0 && filtering ? (
-            <div role="status" className="pragent-wb-state px-2 py-4">
-              {t("files.filterEmpty")}
-            </div>
+            <WorkbenchState className="px-2 py-4">{t("files.filterEmpty")}</WorkbenchState>
           ) : (
             filteredTree.map((node) => (
               <TreeNodeRow
@@ -521,7 +516,7 @@ export const FileTreeTab: React.FC<{ visible: boolean }> = ({ visible }) => {
             }}
           >
             {loadingPreview ? (
-              <div role="status" className="pragent-wb-state h-full w-full items-stretch justify-start p-5">
+              <WorkbenchState tone="loading" className="h-full w-full items-stretch justify-start p-5">
                 <span className="sr-only">{t("files.loading")}</span>
                 <div className="space-y-3" aria-hidden="true">
                   <div className="pragent-skeleton h-4 w-2/5" />
@@ -531,15 +526,13 @@ export const FileTreeTab: React.FC<{ visible: boolean }> = ({ visible }) => {
                   <div className="pragent-skeleton h-3.5 w-1/2" />
                   <div className="pragent-skeleton h-3.5 w-3/4" />
                 </div>
-              </div>
+              </WorkbenchState>
             ) : navigationOpen && selectedFile.revision ? (
               <SourceNavigation key={fileKey} cwd={cwd} path={selectedFile.relPath} revision={selectedFile.revision}
                 content={content} initialLine={range?.start}
                 onOpen={({ path, line }) => { setNavigationKey(undefined); void openFilePreview(path, { start: line, end: line }); }} />
             ) : selectedFile.kind === "binary" ? (
-              <div className="pragent-wb-state h-full">
-                {t("files.binary", { size: selectedFile.size })}
-              </div>
+              <WorkbenchState className="h-full">{t("files.binary", { size: selectedFile.size })}</WorkbenchState>
             ) : range ? (
               <LocatedTextPreview
                 content={content}
