@@ -16,6 +16,7 @@ import { isUserTurnBoundary, summarizeTurnDiff } from "@/lib/chatTurns";
 import { MessageBubble, type PairedToolResult } from "./MessageBubble";
 import type { TurnUsageSummary } from "./MessageActionsExtras";
 import { TurnReceipt } from "./TurnReceipt";
+import type { SearchLanding } from "@/lib/searchLanding";
 import { CommandTarget } from "./commandTarget";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { Collapse } from "@/components/ui/Collapse";
@@ -32,6 +33,7 @@ export interface TurnUsage {
 const PROCESS_PAGE_SIZE = 48;
 
 interface TaskTurnProps {
+  landing?: SearchLanding;
   entries: DisplayEntry[];
   toolResultMap: Record<string, PairedToolResult>;
   usageByEntryId: Record<string, TurnUsage>;
@@ -102,6 +104,7 @@ function pickFinalAnswer(assistants: DisplayEntry[]): DisplayEntry | null {
 }
 
 const TaskTurnInner: React.FC<TaskTurnProps> = ({
+  landing,
   entries,
   toolResultMap,
   usageByEntryId,
@@ -279,14 +282,28 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
   const hidden = Math.max(0, Math.floor((processEntries.length - header - PROCESS_PAGE_SIZE) / PROCESS_PAGE_SIZE) * PROCESS_PAGE_SIZE);
   const pageStart = Math.min(hidden, revealedFrom ?? hidden);
   const [target, setTarget] = useState<React.ContextType<typeof CommandTarget>>(null);
-  const locateCommand = (id: string, sourceId: string) => {
-    markUserLayoutIntent();
-    onExpandProcess?.();
+  const revealSource = (sourceId: string) => {
     const index = processEntries.findIndex((entry) => entry.id === sourceId);
     const start = Math.floor(Math.max(0, index - header) / PROCESS_PAGE_SIZE) * PROCESS_PAGE_SIZE;
     setRevealedFrom(start < hidden ? start : null);
     setCollapseAfterRun(null);
     setOpen(true);
+  };
+  React.useLayoutEffect(() => {
+    if (!landing) {
+      setTarget((previous) => previous?.done ? previous : null);
+      return;
+    }
+    if (landing.resultId || processEntries.some((entry) => entry.id === landing.sourceId)) {
+      revealSource(landing.sourceId);
+    }
+    setTarget(landing.thinkingKey ? { thinkingKey: landing.thinkingKey }
+      : landing.resultId ? { id: landing.resultId, excerpt: landing.excerpt } : null);
+  }, [landing]);
+  const locateCommand = (id: string, sourceId: string) => {
+    markUserLayoutIntent();
+    onExpandProcess?.();
+    revealSource(sourceId);
     setTarget({ id, done: () => setTarget(null) });
   };
   const mixedAnswer = finalEntry && hasToolCall(finalEntry) && hasText(finalEntry);
@@ -323,8 +340,9 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
 
   const renderEntry = (entry: DisplayEntry, isFinalFooter = false, plan = processPlan) =>
     !isFinalFooter && plan.absorbed.has(entry.id) && !usageByEntryId[entry.id] ? null : (
-    <div key={entry.id}>
+    <div key={entry.id} data-message-id={entry.id}>
       <MessageBubble
+        revealMatch={entry.id === landing?.sourceId}
         entry={entry}
         toolResultMap={toolResultMap}
         isLatestAssistant={entry.id === effectiveLatestAssistantId}
@@ -426,7 +444,7 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
           <Collapse
             className="pragent-turn-process"
             open={open}
-            durationMs={isLatestTurn && !target ? 160 : 0}
+            durationMs={isLatestTurn && !target && !landing ? 160 : 0}
             onExited={() => setProcessMounted(false)}
           >
             {process}
@@ -475,6 +493,7 @@ function sameLiveProcessParts(
 
 function areTaskTurnPropsEqual(prev: TaskTurnProps, next: TaskTurnProps): boolean {
   if (
+    prev.landing !== next.landing ||
     prev.running !== next.running ||
     prev.isLatestTurn !== next.isLatestTurn ||
     prev.turnRef !== next.turnRef ||

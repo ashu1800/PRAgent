@@ -8,10 +8,12 @@ import { useReducedEffects } from "@/lib/useMotionEnabled";
 import { extractThinkingPreview, formatThinkingDuration } from "@/lib/agentHelpers";
 import { useSmoothStreamText } from "@/lib/useSmoothStreamText";
 import { useAppStore } from "@/stores/useAppStore";
+import { CommandTarget } from "./commandTarget";
 import { Collapse } from "@/components/ui/Collapse";
 import { TextShimmer } from "@/components/chat/MotionPrimitives";
 
 interface ThinkingBlockProps {
+  thinkingKey?: string;
   thinking: string;
   isStreaming?: boolean;
   /** Epoch timestamp (ms) when this thinking block began streaming. */
@@ -114,6 +116,7 @@ const PaletteThinkingGlyph: React.FC<{
 
 export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
   ({
+    thinkingKey,
     thinking,
     isStreaming = false,
     startedAt,
@@ -123,6 +126,8 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
     holdExpanded = false,
   }) => {
     // Default expanded while streaming; automatically collapsed once completed.
+    const target = React.useContext(CommandTarget);
+    const locating = !!thinkingKey && target?.thinkingKey === thinkingKey;
     const [expanded, setExpanded] = useState(isStreaming);
     const [manualScrollMode, setManualScrollMode] = useState(false);
     const [scrolledFromTop, setScrolledFromTop] = useState(false);
@@ -167,6 +172,10 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
       setScrolledFromTop(false);
       setExpanded(isStreaming);
     }, [isStreaming, previewChars]);
+
+    useLayoutEffect(() => {
+      if (locating) setExpanded(true);
+    }, [locating]);
 
     const effectiveExpanded = expanded || holdExpanded;
 
@@ -355,7 +364,7 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
           </div>
         )}
 
-        <Collapse open={effectiveExpanded}>
+        <Collapse open={effectiveExpanded} durationMs={locating ? 0 : undefined}>
           <div className={suppressHeader ? "relative" : "pb-1"}>
             {suppressHeader && thinking.trim() && (
               <button
@@ -374,6 +383,7 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
               onScroll={handleScroll}
               data-scrolled-top={scrolledFromTop ? "true" : "false"}
               data-capped={inProcessColumn ? "true" : undefined}
+              data-thinking-key={thinkingKey}
               data-thinking-streaming={isStreaming ? "true" : undefined}
               style={preview && displayedCount < preview.length ? { minHeight: preview.height } : undefined}
               className={`dsh-thinking-scroll max-h-[260px] overflow-y-auto border-l-2 px-3 py-2 ${

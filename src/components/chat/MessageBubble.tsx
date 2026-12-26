@@ -79,6 +79,7 @@ export interface PairedToolResult {
 }
 
 interface MessageBubbleProps {
+  revealMatch?: boolean;
   entry: DisplayEntry;
   toolResultMap: Record<string, PairedToolResult>;
   isLatestAssistant?: boolean;
@@ -184,11 +185,12 @@ const MESSAGE_FOLD_THRESHOLD_PX = 360;
 
 /** Wraps tall user messages with a 320px fade clamp + Show more/less toggle (`message-fold`). */
 const FoldableUserBubble: React.FC<{
+  revealMatch?: boolean;
   isImageOnly: boolean;
   pendingFlight?: boolean;
   media?: React.ReactNode;
   children: React.ReactNode;
-}> = ({ isImageOnly, pendingFlight = false, media, children }) => {
+}> = ({ isImageOnly, pendingFlight = false, media, children, revealMatch }) => {
   const messageFoldEnabled = useAppStore((s) => s.experience.messageFoldEnabled);
   const { t } = useI18n();
   const bubbleRef = useRef<HTMLDivElement>(null);
@@ -223,6 +225,9 @@ const FoldableUserBubble: React.FC<{
     return () => observer.disconnect();
   }, [messageFoldEnabled]);
 
+  useLayoutEffect(() => {
+    if (revealMatch) setExpanded(true);
+  }, [revealMatch]);
   const folded = messageFoldEnabled && overflowing && !expanded;
   // Cap overflowing drafts before the first measure pass so tall prompts never flash
   // full-height on mount and dump hundreds of pixels into ChatView's collapse spacer.
@@ -320,6 +325,7 @@ function QueuedSteerActions({ itemId }: { itemId: string }) {
 
 export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
   entry,
+  revealMatch,
   toolResultMap,
   isLatestAssistant = false,
   compactProcess = false,
@@ -1045,6 +1051,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
           </div>
         ) : (
           <FoldableUserBubble
+            revealMatch={revealMatch}
             isImageOnly={isImageOnlyUserMsg}
             pendingFlight={entry.id.startsWith("pending-")}
             media={hasMixedMedia ? imageNodes : undefined}
@@ -1167,6 +1174,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
             nodes.push(
               <ThinkingBlock
                 key={`th-${idx}`}
+                thinkingKey={`${entry.id}-${idx}`}
                 thinking={part.thinking}
                 durationMs={thinkingDurations?.[idx]}
               />

@@ -22,6 +22,7 @@ import { useI18n } from "@/lib/i18n";
 
 
 import { indexChat, visibleUsage } from "@/lib/chatIndex";
+import { locateSearchEntry, type SearchLanding } from "@/lib/searchLanding";
 import { useTurnSearch } from "@/hooks/useTurnSearch";
 import { windowTurnGroups, withSteeringTurns } from "@/lib/chatTurns";
 import { sessionRecovery } from "@/lib/sessionRecovery";
@@ -90,7 +91,7 @@ const FIND_HIGHLIGHT = "pragent-conversation-match";
 const FIND_LINE_CONTEXT = 48;
 const TURN_LANDING_INSET = 20;
 
-type TurnJump = { entryId: string; query?: string; offset?: number };
+type TurnJump = { entryId: string; query?: string; offset?: number; landing?: SearchLanding; sidebar?: boolean };
 
 // 仅保留最近阅读的轮次和像素偏移，不持有消息内容或 DOM。
 const readingPositions = new Map<string, { entryId: string; offset: number }>();
@@ -104,7 +105,8 @@ function rememberReading(sessionId: string | undefined, entryId: string, offset:
 // 只在选中的轮次读取渲染文字，兼顾 Markdown 和被高亮器拆开的行内代码。
 function findRenderedMatch(turn: HTMLElement, query: string): Range | null {
   const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu");
-  for (const body of turn.querySelectorAll<HTMLElement>("[data-user-bubble], .prose-dsh")) {
+  const bodies = turn.matches(".dsh-thinking-scroll") ? [turn] : turn.querySelectorAll<HTMLElement>("[data-user-bubble], .prose-dsh, .pragent-tool-stream, [data-match-excerpt]");
+  for (const body of bodies) {
     if (body.closest('.dsh-collapse[data-open="false"]')) continue;
     const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT, {
       acceptNode: (node) => node.parentElement?.closest('button, [aria-hidden="true"], .katex-mathml')
@@ -530,6 +532,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
   // Set by a deliberate scroll-up; cleared only once the user is back at the bottom.
   const userScrolledUpRef = useRef(false);
   // Turn to scroll to once the "show earlier" expansion has rendered.
+  const [searchJump, setSearchJump] = useState<TurnJump | null>(null);
   const pendingJumpRef = useRef<TurnJump | null>(null);
 
   const clearTurnJump = useCallback(() => {
@@ -538,6 +541,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
       jumpRafRef.current = null;
     }
     pendingJumpRef.current = null;
+    setSearchJump(null);
     const landing = turnLandingRef.current;
     if (!landing) return;
     landing.target.removeAttribute("data-turn-landing");
@@ -1415,19 +1419,15 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
     }, 450);
   };
 
-  const scrollTurnIntoView = useCallback((target: HTMLElement, { entryId, query, offset: savedOffset }: TurnJump) => {
+  const scrollTurnIntoView = useCallback((target: HTMLElement, { entryId, query, offset: savedOffset, landing, sidebar }: TurnJump) => {
     const el = scrollRef.current;
     if (!el) return;
-    const range = query ? findRenderedMatch(target, query) : null;
+    const selector = landing?.thinkingKey ? `[data-thinking-key="${CSS.escape(landing.thinkingKey)}"]`
+      : landing?.resultId ? `[data-tool-result="${CSS.escape(landing.resultId)}"]`
+      : landing ? `[data-message-id="${CSS.escape(landing.sourceId)}"]` : null;
+    let range: Range | null = null;
     target.setAttribute("data-turn-landing", query ? "find" : "jump");
-    if (range && "highlights" in CSS) {
-      CSS.highlights.set(FIND_HIGHLIGHT, new Highlight(range));
-      target.setAttribute("data-turn-text-match", "");
-    }
-    const timer = query ? null : window.setTimeout(() => {
-      target.removeAttribute("data-turn-landing");
-      turnLandingRef.current = null;
-    }, 1250);
+    const timer = query && !sidebar ? null : window.setTimeout(clearTurnJump, 3000);
     setActiveTurnId(entryId);
 
     // 只滚动对话区域。命中文字时留一行上下文，否则让该轮提问作为落点。
@@ -1436,9 +1436,31 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
       if (Math.abs(el.scrollTop - landedTop) > 1 || !target.isConnected) return;
       const box = el.getBoundingClientRect();
       const turnTop = target.getBoundingClientRect().top;
+      const body = selector ? target.querySelector<HTMLElement>(selector) : target;
+      if (query && body && (!range || range.collapsed)) {
+        range = findRenderedMatch(body, query);
+        if (range) {
+          const stream = range.startContainer.parentElement?.closest<HTMLElement>(".pragent-tool-stream, .dsh-thinking-scroll");
+          if (stream) stream.scrollTop += range.getBoundingClientRect().top - stream.getBoundingClientRect().top - 28;
+          if ("highlights" in CSS) {
+            CSS.highlights.set(FIND_HIGHLIGHT, new Highlight(range));
+            target.setAttribute("data-turn-text-match", "");
+          }
+        }
+      }
+      // 过程栏和日志区各自滚动；先露出栏内命中，再计算外层会话的落点。
+      const column = body?.closest<HTMLElement>(".dsh-process-column-body");
+      if (body && column) {
+        const hit = range?.getClientRects()[0] ?? body.getBoundingClientRect();
+        const bounds = column.getBoundingClientRect();
+        if (hit.top < bounds.top + 12 || hit.bottom > bounds.bottom - 12) {
+          column.scrollTop += hit.top - bounds.top - 32;
+        }
+      }
       const line = range?.getClientRects()[0];
+      const anchorTop = body?.getBoundingClientRect().top ?? turnTop;
       const landingTop = line && line.top - turnTop >= FIND_LINE_CONTEXT
-        ? line.top - FIND_LINE_CONTEXT : turnTop - (savedOffset ?? TURN_LANDING_INSET);
+        ? line.top - FIND_LINE_CONTEXT : anchorTop - (savedOffset ?? TURN_LANDING_INSET);
       const offset = landingTop - box.top;
       if (Math.abs(offset) >= 1) el.scrollTo({ top: el.scrollTop + offset, behavior: "instant" });
       if (!query && sessionId) {
@@ -1459,25 +1481,28 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
       jumpRafRef.current = null;
       align();
     });
-  }, [aurora, captureScrollSnapshot, sessionId, syncScrollIndicators]);
+  }, [aurora, captureScrollSnapshot, clearTurnJump, sessionId, syncScrollIndicators]);
+
+  const { matches: findMatches, pending: searching, groups: searchGroups } = useTurnSearch(allTurnGroups, findTerm, findOpen, sessionId);
 
   // 避免流式输出或查找框输入导致导航重建整段历史的刻度。
-  const handleJumpTurn = useCallback((entryId: string, query?: string, offset?: number) => {
+  const handleJumpTurn = useCallback((entryId: string, query?: string, offset?: number, exactId?: string) => {
     clearTurnJump();
     stopSmoothScroll();
     suppressAutoStickUntilRef.current = performance.now() + 800;
     releaseAutoStick();
-    const jump = { entryId, query, offset };
+    const turn = query || exactId ? searchGroups.find((group) => group.id === entryId) : null;
+    const landing = turn && locateSearchEntry(turn.entries, query ?? "", exactId);
+    const jump: TurnJump = { entryId, query, offset, landing: landing ?? undefined, sidebar: !!exactId };
     const target = contentRef.current?.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(entryId)}"]`);
-    if (target) {
+    if (target && !landing) {
       scrollTurnIntoView(target, jump);
     } else {
       pendingJumpRef.current = jump;
-      setHistory({ sessionId, pageId: entryId });
+      if (landing) setSearchJump(jump);
+      if (!target) setHistory({ sessionId, pageId: entryId });
     }
-  }, [clearTurnJump, scrollTurnIntoView, sessionId, releaseAutoStick, stopSmoothScroll]);
-
-  const { matches: findMatches, pending: searching } = useTurnSearch(allTurnGroups, findTerm, findOpen, sessionId);
+  }, [clearTurnJump, scrollTurnIntoView, searchGroups, sessionId, releaseAutoStick, stopSmoothScroll]);
   const findMatchSet = useMemo<ReadonlySet<string>>(() => new Set<string>(findMatches), [findMatches]);
   const findMatchIndex = findMatchId === null ? -1 : findMatches.indexOf(findMatchId);
   const selectTurn = useCallback((entryId: string) => {
@@ -1526,14 +1551,14 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
 
   useLayoutEffect(() => {
     const jump = pendingJumpRef.current;
-    if (!jump) return;
+    if (!jump || (jump.landing && jump !== searchJump)) return;
     const target = contentRef.current?.querySelector<HTMLElement>(
       `[data-turn-id="${CSS.escape(jump.entryId)}"]`
     );
     if (!target) return;
     pendingJumpRef.current = null;
     scrollTurnIntoView(target, jump);
-  }, [visibleTurnGroups, scrollTurnIntoView]);
+  }, [visibleTurnGroups, scrollTurnIntoView, searchJump]);
 
   // 显式搜索跳转优先；历史被撤回时不使用失效的轮次锚点。
   const restoredSession = useRef<string | undefined>(undefined);
@@ -1560,7 +1585,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
       const turn = allTurnGroups.find((group) =>
         group.entries.some((entry) => entry.id === searchTarget.entryId)
       );
-      if (turn) handleJumpTurn(turn.id);
+      if (turn) handleJumpTurn(turn.id, searchTarget.query, undefined, searchTarget.entryId);
     });
     return () => cancelAnimationFrame(frame);
   }, [searchTarget, sessionId, allTurnGroups, handleJumpTurn]);
@@ -1704,6 +1729,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
             const row = (
               <ChatTurn
                 key={turn.id}
+                landing={searchJump?.entryId === turn.id ? searchJump.landing : undefined}
                 entries={turn.entries}
                 toolResultMap={toolResultMap}
                 usageByEntryId={turnUsageByEntryId}

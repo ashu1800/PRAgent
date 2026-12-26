@@ -83,7 +83,8 @@ export function normalizeFilePathKey(rawPath: string): string {
  * all underlying calls available for inspection.
  */
 export function mergeFileToolCalls<T extends FileMergeableCall>(
-  calls: T[]
+  calls: T[],
+  separateCallId?: string
 ): MergedFileEntry<T>[] {
   const entries: MergedFileEntry<T>[] = [];
   const fileIndexByKey = new Map<string, number>();
@@ -91,7 +92,7 @@ export function mergeFileToolCalls<T extends FileMergeableCall>(
   for (const call of calls) {
     const op = normalizeFileToolOp(call.toolName);
     const filePath = op ? extractToolFilePath(call.argumentsObj, call.details) : null;
-    if (!op || !filePath) {
+    if (!op || !filePath || call.toolCallId === separateCallId) {
       entries.push({
         kind: "single",
         key: call.toolCallId,

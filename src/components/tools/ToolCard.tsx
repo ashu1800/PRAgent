@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { useCommandTarget } from "@/components/chat/commandTarget";
+import { CommandTarget, useCommandTarget } from "@/components/chat/commandTarget";
 import { copyWithFeedback, openFolderWithFeedback, sendCommandWithFeedback } from "@/lib/actionFeedback";
 import { appToast } from "@/lib/toast";
 import { appendComposerReference } from "@/lib/composerDraft";
@@ -324,6 +324,8 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
   const [expanded, setExpanded] = useState(
     status === "running" && toolName === "bash" && !initialBashTitle
   );
+  const landing = React.useContext(CommandTarget);
+  const excerpt = landing && landing.id === resultEntryId ? landing.excerpt : undefined;
   const commandButton = useCommandTarget(resultEntryId, setExpanded);
   const fallbackStartRef = useRef<number>(startedAt ?? Date.now());
   if (startedAt !== undefined && fallbackStartRef.current !== startedAt) {
@@ -851,7 +853,10 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
   };
 
   return (
-    <div className="@container/tool flex min-w-0 flex-col">
+    <div data-tool-result={resultEntryId} className="@container/tool flex min-w-0 flex-col">
+      {expanded && excerpt && !resultText.includes(excerpt) && (
+        <pre data-match-excerpt className="my-1 whitespace-pre-wrap rounded-md bg-code p-2 text-xs text-tx-primary [overflow-wrap:anywhere]">…{excerpt}…</pre>
+      )}
       <div
         className={`pragent-tool-row group/row relative flex min-w-0 items-center select-none transition-colors @max-[288px]/tool:flex-wrap @max-[288px]/tool:py-[5px] ${
           processColumn

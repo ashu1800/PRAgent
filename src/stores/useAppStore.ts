@@ -72,7 +72,7 @@ interface AppStoreState {
   treeModalOpen: boolean;
   sessionImportOpen: boolean;
   sessionSearchTrigger: number;
-  sessionSearchTarget: { sessionId: string; entryId: string } | null;
+  sessionSearchTarget: { sessionId: string; entryId: string; query?: string } | null;
   sessionHistory: string[];
   sessionHistoryIndex: number;
   pendingHistoryPath: string | null;

@@ -1165,7 +1165,9 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       const current = useSessionStore.getState().current;
       if (current?.sessionId !== loaded.sessionId || current.activeLeafId !== loaded.activeLeafId) return;
       if (!current.linearEntries.some((entry) => entry.id === hit.entryId)) throw new Error(t("sidebar.searchMessageTargetMissing"));
-      useAppStore.setState({ activeMainView: "chat", sessionSearchTarget: { sessionId: loaded.sessionId, entryId: hit.entryId } });
+      useAppStore.setState({ activeMainView: "chat", sessionSearchTarget: {
+        sessionId: loaded.sessionId, entryId: hit.entryId, query: searchQuery.trim(),
+      } });
       onCloseDrawer?.();
     } catch (error) {
       void appAlert({ title: t("sidebar.searchMessageOpenFailed"), message: String(error).replace(/^Error: /, "") });

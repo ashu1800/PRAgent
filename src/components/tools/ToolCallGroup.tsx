@@ -103,10 +103,10 @@ const GroupedCallsInner: React.FC<{
   awaitingFollowup: boolean;
 }> = ({ calls, runningCall, errorCount, awaitingFollowup }) => {
   const [open, setOpen] = useState(false);
-  const locating = useCommandGroup(calls, setOpen);
+  const { locating, call: selected } = useCommandGroup(calls, setOpen);
   const { locale, t } = useI18n();
   const processLayout = useAppStore((s) => s.experience.processLayout);
-  const mergedEntries = useMemo(() => mergeFileToolCalls(calls), [calls]);
+  const mergedEntries = useMemo(() => mergeFileToolCalls(calls, selected?.toolCallId), [calls, selected]);
 
   const cwd = useWorkspaceStore((s) => runningCall ? s.cwd : undefined);
   const summary = runningCall

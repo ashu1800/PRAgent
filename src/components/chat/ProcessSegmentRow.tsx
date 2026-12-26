@@ -256,8 +256,8 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = React.memo(({
   }, [activeLiveItem, liveThinking]);
   const soloLiveItem = activeLiveItem ?? closingLiveItem;
 
-  const locating = useCommandGroup(calls, setOpen);
-  const mergedCallEntries = useMemo(() => mergeFileToolCalls(calls), [calls]);
+  const { locating, call: selected } = useCommandGroup(calls, setOpen, items);
+  const mergedCallEntries = useMemo(() => mergeFileToolCalls(calls, selected?.toolCallId), [calls, selected]);
   const mergedCallMap = useMemo(() => {
     const firstCallById = new Map<string, (typeof mergedCallEntries)[number]>();
     const consumedSecondary = new Set<string>();
@@ -425,6 +425,7 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = React.memo(({
             ) : (
               <ThinkingBlock
                 key={item.key}
+                thinkingKey={item.key}
                 thinking={(item.isStreaming ? liveThinking : undefined) ?? item.thinking ?? ""}
                 isStreaming={Boolean(item.isStreaming)}
                 startedAt={item.startedAt}
