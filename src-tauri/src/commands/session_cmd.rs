@@ -383,6 +383,23 @@ pub async fn session_get_tool_image(
     mgr.tool_image(&entry_id, content_index)
 }
 
+/// 按需取回历史显示负载中被省略为末尾预览的工具结果全文。
+#[tauri::command]
+pub async fn session_get_tool_text(
+    state: State<'_, Arc<AppRuntimeState>>,
+    session_id: String,
+    entry_id: String,
+    content_index: usize,
+) -> AppResult<String> {
+    let session = state
+        .sessions
+        .get(&session_id)
+        .map(|r| Arc::clone(r.value()))
+        .ok_or_else(|| AppError::NotFound(format!("Session not loaded: {session_id}")))?;
+    let mgr = session.lock().await;
+    mgr.tool_text(&entry_id, content_index)
+}
+
 #[tauri::command]
 pub async fn session_get_tree(
     state: State<'_, Arc<AppRuntimeState>>,

@@ -2,21 +2,28 @@ import React, { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useAppStore } from "@/stores/useAppStore";
 import { useI18n } from "@/lib/i18n";
 import { extractUserPromptText } from "@/lib/agentHelpers";
-import { isUserTurnBoundary } from "@/lib/chatTurns";
-import type { DisplayEntry } from "@/types/ipc";
+import { isUserTurnBoundary, type TurnGroup } from "@/lib/chatTurns";
 
 interface TurnNavigatorProps {
-  entries: DisplayEntry[];
+  turns: TurnGroup[];
   activeTurnId: string | null;
   findMatches: ReadonlySet<string>;
   onSelectTurn: (entryId: string) => void;
 }
 
-interface TurnNavItem {
-  id: string;
-  index: number;
-  preview: string;
-  reply: string;
+function preview(turn: TurnGroup, fallback: string): string {
+  const first = turn.entries[0];
+  return first?.kind === "message" && first.message.role === "user"
+    ? extractUserPromptText(first.message.content) || fallback : fallback;
+}
+
+function replyPreview(turn: TurnGroup) {
+  for (const entry of turn.entries) {
+    if (entry.kind !== "message" || entry.message.role !== "assistant") continue;
+    const reply = extractAssistantReplyPreview(entry.message.content);
+    if (reply) return reply;
+  }
+  return "";
 }
 
 const ITEM_PITCH_PX = 16;
@@ -44,7 +51,7 @@ function extractAssistantReplyPreview(
 }
 
 export const TurnNavigator: React.FC<TurnNavigatorProps> = memo(
-  ({ entries, activeTurnId, findMatches, onSelectTurn }) => {
+  ({ turns, activeTurnId, findMatches, onSelectTurn }) => {
     const position = useAppStore((s) => s.experience.turnNavPosition);
     const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
     const [focusedIdx, setFocusedIdx] = useState<number | null>(null);
@@ -56,28 +63,11 @@ export const TurnNavigator: React.FC<TurnNavigatorProps> = memo(
     const closeTimerRef = useRef<number | null>(null);
     const { t } = useI18n();
 
-    const userTurns = useMemo(() => {
-      const out: TurnNavItem[] = [];
-      let current: TurnNavItem | null = null;
-      for (const e of entries) {
-        if (isUserTurnBoundary(e) && e.kind === "message") {
-          const clean = extractUserPromptText(e.message.content);
-          current = {
-            id: e.id,
-            index: out.length + 1,
-            preview: clean || t("turn.imageMsg"),
-            reply: "",
-          };
-          out.push(current);
-          continue;
-        }
-        if (!current || e.kind !== "message" || e.message.role !== "assistant") continue;
-        if (!current.reply) {
-          current.reply = extractAssistantReplyPreview(e.message.content);
-        }
-      }
-      return out;
-    }, [entries, t]);
+    // 只有首组可能是没有用户提问的导入历史。只为可见刻度取标题，悬停后再取回复。
+    const userTurns = useMemo(() => turns.length && !isUserTurnBoundary(turns[0].entries[0])
+      ? turns.slice(1) : turns, [turns]);
+    const hoveredTurn = hoveredIdx !== null ? userTurns[hoveredIdx] : undefined;
+    const reply = useMemo(() => hoveredTurn ? replyPreview(hoveredTurn) : "", [hoveredTurn]);
 
     const activeIdx = useMemo(() => {
       const index = userTurns.findIndex((turn) => turn.id === activeTurnId);
@@ -162,7 +152,7 @@ export const TurnNavigator: React.FC<TurnNavigatorProps> = memo(
     const isRight = position === "right-center";
     const wrapperPosClass = position === "left-top" ? "top-[56px] items-start" : "top-[12px] items-center";
 
-    const hoveredTurn = hoveredIdx !== null ? userTurns[hoveredIdx] : null;
+
     // DSH pins the preview inside the rail's frame; the card keeps a fixed
     // 100px height so the clamp stays stable while the pointer moves.
     const previewCenter =
@@ -253,7 +243,7 @@ export const TurnNavigator: React.FC<TurnNavigatorProps> = memo(
                   className={`pragent-turn-nav-mark relative flex w-[24px] shrink-0 items-center cursor-pointer ${
                     isRight ? "justify-end" : "justify-start"
                   }`}
-                  aria-label={`${t("turn.jumpTo", { index: turn.index })}: ${turn.preview}`}
+                  aria-label={`${t("turn.jumpTo", { index: i + 1 })}: ${preview(turn, t("turn.imageMsg"))}`}
                 >
                   <span
                     aria-hidden="true"
@@ -278,15 +268,15 @@ export const TurnNavigator: React.FC<TurnNavigatorProps> = memo(
             >
               <div className="flex items-start gap-2">
                 <span className="pragent-turn-nav-index shrink-0 font-mono text-[11px] leading-5 tabular-nums">
-                  {String(hoveredTurn.index).padStart(2, "0")}
+                  {String((hoveredIdx ?? 0) + 1).padStart(2, "0")}
                 </span>
                 <p className="line-clamp-1 break-words text-[13px] font-medium leading-5">
-                  {hoveredTurn.preview}
+                  {preview(hoveredTurn, t("turn.imageMsg"))}
                 </p>
               </div>
-              {hoveredTurn.reply && (
+              {reply && (
                 <p className="mt-1 line-clamp-3 break-words text-[12px] leading-relaxed text-tx-secondary">
-                  {hoveredTurn.reply}
+                  {reply}
                 </p>
               )}
             </div>

@@ -30,7 +30,7 @@ import { LiveFileProgress } from "./LiveFileProgress";
 import { formatProgress } from "@/lib/timeline";
 import { TODO_WRITE_TOOL_NAME, summarizeTodoList } from "@/lib/todoList";
 import { useAppStore } from "@/stores/useAppStore";
-import { useSessionStore } from "@/stores/useSessionStore";
+import { loadSessionToolText, useSessionStore } from "@/stores/useSessionStore";
 import { useWaitingWorkLabel } from "@/hooks/useWaitingWork";
 import { useSubagentStore } from "@/stores/useSubagentStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
@@ -63,6 +63,142 @@ function previewOutput(parts?: ToolResultContentPart[], limit = MAX_RENDERED_OUT
   }
   return text;
 }
+
+/** 带按需加载标记的工具结果文本内容下标，按升序返回。 */
+function lazyTextIndexes(
+  content?: ToolResultContentPart[],
+  details?: ToolResultDetails
+): number[] {
+  const meta = details?.lazyTextParts;
+  if (!meta || !content) return [];
+  const indexes: number[] = [];
+  for (const key of Object.keys(meta)) {
+    const index = Number(key);
+    if (!Number.isInteger(index) || index < 0 || index >= content.length) continue;
+    if (content[index]?.type !== "text") continue;
+    indexes.push(index);
+  }
+  return indexes.sort((a, b) => a - b);
+}
+
+/** 用按需取回的全文替换懒加载文本段，其他内容段与下标保持不变。 */
+function withLoadedTexts(
+  content: ToolResultContentPart[],
+  indexes: readonly number[],
+  loaded: Record<string, string>
+): ToolResultContentPart[] {
+  let changed = false;
+  const next = content.slice();
+  for (const index of indexes) {
+    const text = loaded[String(index)];
+    if (text === undefined) continue;
+    next[index] = { type: "text", text };
+    changed = true;
+  }
+  return changed ? next : content;
+}
+
+/**
+ * 按需拉取历史工具结果的完整文本。仅当卡片展开且条目带 `lazyTextParts` 标记时发请求，
+ * 未加载或失败时保留 Rust 传来的末尾预览，不阻塞卡片其他信息。
+ */
+function useLazyToolText(
+  content: ToolResultContentPart[] | undefined,
+  details: ToolResultDetails | undefined,
+  entryId: string | undefined,
+  enabled: boolean
+): { content?: ToolResultContentPart[]; loading: boolean } {
+  const indexes = useMemo(() => lazyTextIndexes(content, details), [content, details]);
+  const metaKey = useMemo(() => {
+    if (indexes.length === 0) return "";
+    const meta = details?.lazyTextParts;
+    return `${entryId ?? ""}|${indexes.map((i) => `${i}:${meta?.[String(i)]?.totalChars ?? 0}`).join(",")}`;
+  }, [indexes, details, entryId]);
+  const [state, setState] = useState<{ key: string; texts: Record<string, string> } | null>(null);
+  const loaded = metaKey !== "" && state?.key === metaKey;
+  const canFetch = Boolean(enabled && entryId && metaKey !== "");
+
+  useEffect(() => {
+    if (!canFetch || loaded) return;
+    const sessionId = useSessionStore.getState().current?.sessionId;
+    if (!sessionId) {
+      setState({ key: `${metaKey}|fallback`, texts: {} });
+      return;
+    }
+    let active = true;
+    const texts: Record<string, string> = {};
+    let remaining = indexes.length;
+    for (const index of indexes) {
+      void loadSessionToolText(sessionId, entryId!, index).then(
+        (text) => {
+          if (!active) return;
+          texts[String(index)] = text;
+          remaining -= 1;
+          if (remaining <= 0) setState({ key: metaKey, texts });
+        },
+        () => {
+          if (!active) return;
+          // 失败时回退到末尾预览；再次展开可重试。
+          remaining -= 1;
+          if (remaining <= 0) setState({ key: `${metaKey}|fallback`, texts });
+        }
+      );
+    }
+    return () => {
+      active = false;
+    };
+  }, [canFetch, metaKey, entryId, loaded]);
+
+  if (!content || metaKey === "") return { content, loading: false };
+  if (loaded) {
+    return { content: withLoadedTexts(content, indexes, state!.texts), loading: false };
+  }
+  const failed = state?.key === `${metaKey}|fallback`;
+  return { content, loading: canFetch && !failed };
+}
+
+interface MergedFileCallRowProps {
+  call: ToolCardProps;
+  idx: number;
+}
+
+const MergedFileCallRow: React.FC<MergedFileCallRowProps> = memo(({ call, idx }) => {
+  const { t } = useI18n();
+  const hunks = call.toolName === "edit" || call.toolName === "write" ? call.details?.hunks : undefined;
+  const lazy = useLazyToolText(call.resultContent, call.details, call.resultEntryId, !hunks?.length);
+  const fcOutput = hunks?.length ? "" : call.liveOutput || previewOutput(lazy.content);
+  return (
+    <div className="text-[12px]">
+      <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-surface text-[12px] text-tx-secondary font-mono">
+        <span>
+          #{idx + 1} · {call.toolName}
+          {call.details?.shownLines ? ` (${call.details.shownLines})` : ""}
+        </span>
+        <div className="flex items-center gap-2">
+          <FlipDiffDigits
+            added={call.details?.addedLines}
+            removed={call.details?.removedLines}
+          />
+          {call.durationMs !== undefined && (
+            <span className="tabular-nums">{formatToolDuration(call.durationMs)}</span>
+          )}
+        </div>
+      </div>
+      {hunks?.length ? (
+        <DiffView hunks={hunks} />
+      ) : lazy.loading ? (
+        <div className="px-4 py-2.5 text-[12px] text-tx-muted">{t("common.loading")}</div>
+      ) : fcOutput ? (
+        <pre tabIndex={0} className="pragent-tool-io px-4 py-2.5 max-h-[180px] overflow-y-auto font-mono leading-relaxed text-tx-secondary whitespace-pre-wrap [overflow-wrap:anywhere]">
+          {fcOutput.length > MAX_RENDERED_OUTPUT_CHARS
+            ? `${fcOutput.slice(0, MAX_RENDERED_OUTPUT_CHARS)}\n…`
+            : fcOutput}
+        </pre>
+      ) : null}
+    </div>
+  );
+});
+MergedFileCallRow.displayName = "MergedFileCallRow";
 
 // 只在用户展开后建立动效节点。退场期间使用上一次渲染的内容，避免重新处理大日志。
 function ToolDetails({ children }: { children: React.ReactNode }) {
@@ -176,6 +312,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
   startedAt,
   durationMs,
   liveOutput,
+  resultEntryId,
   missingResult,
   resultContent,
   details,
@@ -681,10 +818,18 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
   const showDiff =
     ((toolName === "edit" || toolName === "write") && Boolean(details?.hunks?.length)) ||
     (isCodeRefactor && codeRefactorDiffs.length > 0);
+  // 历史大结果默认只有末尾预览；展开时按需取回全文，复制/引用沿用同一份完整内容。
+  const lazyResult = useLazyToolText(
+    resultContent,
+    details,
+    resultEntryId,
+    expanded && !isMergedFile && !showDiff
+  );
+  const lazyLoading = expanded && !isMergedFile && !showDiff && lazyResult.loading;
   const rawResultText = useMemo(() => {
-    if (!expanded || isMergedFile || showDiff) return "";
-    return liveOutput || previewOutput(resultContent, isComputer ? Infinity : MAX_RENDERED_OUTPUT_CHARS);
-  }, [expanded, isMergedFile, showDiff, liveOutput, resultContent, isComputer]);
+    if (!expanded || isMergedFile || showDiff || lazyLoading) return "";
+    return liveOutput || previewOutput(lazyResult.content, isComputer ? Infinity : MAX_RENDERED_OUTPUT_CHARS);
+  }, [expanded, isMergedFile, showDiff, lazyLoading, liveOutput, lazyResult.content, isComputer]);
   // Keep the DOM node bounded; the store already caps live output at 2 MB and the full log is
   // reachable via details.fullOutputPath. Re-rendering multi-MB text every 250 ms is the issue.
   const outputTruncated = rawResultText.length > MAX_RENDERED_OUTPUT_CHARS;
@@ -692,7 +837,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
     ? rawResultText.slice(0, MAX_RENDERED_OUTPUT_CHARS)
     : rawResultText;
 
-  const renderOutput = (raw: React.ReactNode) => isComputer && !isRunning ? (
+  const renderOutput = (raw: React.ReactNode) => isComputer && !isRunning && !lazyLoading ? (
     <React.Suspense fallback={<span role="status">{t("common.loading")}</span>}>
       <ComputerToolResult toolName={toolName} argumentsObj={argumentsObj} status={status} details={details} text={rawResultText} stopLabel={stopLabel}>
         {raw}
@@ -999,38 +1144,9 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
               </div>
             ) : isMergedFile ? (
               <div className="divide-y-[0.5px] divide-bd-strong">
-                {mergedFileCalls!.map((fc, idx) => {
-                  const hunks = fc.toolName === "edit" || fc.toolName === "write" ? fc.details?.hunks : undefined;
-                  const fcOutput = hunks?.length ? "" : fc.liveOutput || previewOutput(fc.resultContent);
-                  return (
-                    <div key={fc.toolCallId} className="text-[12px]">
-                      <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-surface text-[12px] text-tx-secondary font-mono">
-                        <span>
-                          #{idx + 1} · {fc.toolName}
-                          {fc.details?.shownLines ? ` (${fc.details.shownLines})` : ""}
-                        </span>
-                        <div className="flex items-center gap-2">
-                          <FlipDiffDigits
-                            added={fc.details?.addedLines}
-                            removed={fc.details?.removedLines}
-                          />
-                          {fc.durationMs !== undefined && (
-                            <span className="tabular-nums">{formatToolDuration(fc.durationMs)}</span>
-                          )}
-                        </div>
-                      </div>
-                      {hunks?.length ? (
-                        <DiffView hunks={hunks} />
-                      ) : fcOutput ? (
-                        <pre tabIndex={0} className="pragent-tool-io px-4 py-2.5 max-h-[180px] overflow-y-auto font-mono leading-relaxed text-tx-secondary whitespace-pre-wrap [overflow-wrap:anywhere]">
-                          {fcOutput.length > MAX_RENDERED_OUTPUT_CHARS
-                            ? `${fcOutput.slice(0, MAX_RENDERED_OUTPUT_CHARS)}\n…`
-                            : fcOutput}
-                        </pre>
-                      ) : null}
-                    </div>
-                  );
-                })}
+                {mergedFileCalls!.map((fc, idx) => (
+                  <MergedFileCallRow key={fc.toolCallId} call={fc} idx={idx} />
+                ))}
               </div>
             ) : isCodeRefactor && codeRefactorDiffs.length > 0 ? (
               <div className="divide-y-[0.5px] divide-bd-strong">
@@ -1138,7 +1254,9 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
                   )}
                   <div tabIndex={0} className="pragent-tool-stream">
                     <pre className="whitespace-pre-wrap">
-                      {resultText || (isRunning ? t("tool.running") : t("tool.noOutput"))}
+                      {lazyLoading
+                        ? t("common.loading")
+                        : resultText || (isRunning ? t("tool.running") : t("tool.noOutput"))}
                     </pre>
                     {outputTruncated && (
                       <div className="mt-2 pt-1.5 border-t border-bd-subtle text-[12px] leading-[18px] text-tx-secondary">

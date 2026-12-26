@@ -1081,6 +1081,8 @@ export interface DesktopReadReceipt {
 }
 
 export interface ToolResultDetails {
+  /** 历史显示负载将超长文本裁成末尾预览时，按内容下标记录原文总字符数。 */
+  lazyTextParts?: Record<string, { totalChars: number }>;
   observationId?: string;
   windowLabel?: string;
   actionId?: string;

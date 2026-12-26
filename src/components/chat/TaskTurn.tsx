@@ -27,6 +27,9 @@ export interface TurnUsage {
   output: number;
 }
 
+// 每批保留完整消息，避免拆开同一条回复中的思考、正文和工具调用。
+const PROCESS_PAGE_SIZE = 48;
+
 interface TaskTurnProps {
   entries: DisplayEntry[];
   toolResultMap: Record<string, PairedToolResult>;
@@ -111,7 +114,8 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
   liveThinkingStartedAt,
 }) => {
   const { t } = useI18n();
-  const turnAssistants = useMemo(() => entries.filter(isAssistantEntry), [entries]);
+  // 运行中只展示过程，不需要先扫描整轮找最终答复和累计用量。
+  const turnAssistants = useMemo(() => running ? [] : entries.filter(isAssistantEntry), [entries, running]);
   const hasAssistant = turnAssistants.length > 0;
   const showRetry = isLatestTurn && !hasAssistant && !running;
   const completed = hasAssistant && !running;
@@ -178,7 +182,7 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
     (s) => s.bundle?.effectiveSettings.hideThinkingBlock ?? false
   );
 
-  const userEntries = entries.filter(isUserEntry);
+  const userEntries = useMemo(() => completed ? entries.filter(isUserEntry) : [], [entries, completed]);
   const lastAssistantEntry = turnAssistants[turnAssistants.length - 1];
   const isAbortedTurn = completed && lastAssistantEntry.message.stopReason === "aborted";
   const finalEntry = completed ? pickFinalAnswer(turnAssistants) : null;
@@ -202,9 +206,9 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
     return { model: model || "-", input, cacheRead, cacheWrite, output };
   }, [turnAssistants]);
 
-  const primaryUserBoundary = entries.find(isUserTurnBoundary);
+  const primaryUserBoundary = entries[0] && isUserTurnBoundary(entries[0]) ? entries[0] : undefined;
   const turnPromptPayload = useMemo(() => {
-    if (!primaryUserBoundary || primaryUserBoundary.kind !== "message") return null;
+    if (!completed || !primaryUserBoundary || primaryUserBoundary.kind !== "message") return null;
     const text = primaryUserBoundary.message.content
       .filter((p): p is { type: "text"; text: string } => p.type === "text")
       .map((p) => p.text)
@@ -213,7 +217,7 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
       .filter((p): p is { type: "image"; data: string; mimeType: string } => p.type === "image")
       .map((p) => ({ data: p.data, mimeType: p.mimeType }));
     return { entryId: primaryUserBoundary.id, text, images };
-  }, [primaryUserBoundary]);
+  }, [completed, primaryUserBoundary]);
   const turnDiffSummary = useMemo(
     () => (completed ? summarizeTurnDiff(entries) : null),
     [completed, entries]
@@ -258,30 +262,44 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
     };
   }, [running, liveProcessParts, liveHasActiveThinking]);
 
-  const effectiveEntries = useMemo(
-    () => (liveEntry ? [...entries, liveEntry] : entries),
-    [entries, liveEntry]
+  // 末条回复可能同时包含正文和工具调用。即使只有配对结果，也保留原来的任务状态和折叠入口。
+  const hasProcess = completed && entries.some((entry) =>
+    entry !== finalEntry && !isUserEntry(entry) && !isBackgroundJobNoticeEntry(entry)
   );
+  // 工具结果已由调用卡片配对显示，不挂载返回空内容但仍订阅全局状态的气泡。
+  const processEntries = useMemo(() => entries.filter((entry) =>
+    !(entry.kind === "message" && entry.message.role === "toolResult") &&
+    !isBackgroundJobNoticeEntry(entry) &&
+    (!completed || (!isUserEntry(entry) && entry !== finalEntry))
+  ), [entries, completed, finalEntry]);
+  // 按整批移动边界，避免每追加一步都更换首个合并行的锚点。手动展开后固定起点。
+  const [revealedFrom, setRevealedFrom] = useState<number | null>(null);
+  const header = !completed && processEntries[0] && isUserEntry(processEntries[0]) ? 1 : 0;
+  const hidden = Math.max(0, Math.floor((processEntries.length - header - PROCESS_PAGE_SIZE) / PROCESS_PAGE_SIZE) * PROCESS_PAGE_SIZE);
+  const pageStart = Math.min(hidden, revealedFrom ?? hidden);
+  const mixedAnswer = finalEntry && hasToolCall(finalEntry) && hasText(finalEntry);
+  const mounted = !completed || open || processMounted;
+  const visibleProcess = useMemo(() => {
+    if (!mounted && !mixedAnswer) return [];
+    const shown = hidden ? processEntries.slice(header + hidden) : processEntries;
+    return liveEntry ? [...shown, liveEntry] : shown;
+  }, [mounted, mixedAnswer, hidden, header, processEntries, liveEntry]);
+  // 早期页与末页独立分组，不能把跨过未显示消息的工具合并到同一行。
+  const earlierProcess = useMemo(() => {
+    if (!mounted || pageStart === hidden) return null;
+    const page = processEntries.slice(header + pageStart, header + pageStart + PROCESS_PAGE_SIZE);
+    return { page, plan: groupToolCalls ? planProcessSegments(page, !hideThinking) : EMPTY_PROCESS_PLAN };
+  }, [mounted, pageStart, hidden, header, processEntries, groupToolCalls, hideThinking]);
   const effectiveLatestAssistantId = liveEntry ? LIVE_PROCESS_ENTRY_ID : latestAssistantId;
 
   // 回复和工具在同一条消息时，开头的调用仍可并入前一行。
   // 即使过程已折叠也要保留这份映射，否则调用会在末尾正文前再次出现。
-  const mixedAnswer = finalEntry && hasToolCall(finalEntry) && hasText(finalEntry);
   const processPlan = useMemo(() => {
-    if (!groupToolCalls || (completed && !open && !processMounted && !mixedAnswer)) return EMPTY_PROCESS_PLAN;
-    const shown = effectiveEntries.filter(
-      (e) => !completed || (!isUserEntry(e) && (mixedAnswer || e.id !== finalEntry?.id))
-    );
+    if (!groupToolCalls) return EMPTY_PROCESS_PLAN;
+    // 混合回复紧接可见过程时，开头的工具调用仍然并入上一行。
+    const shown = mixedAnswer && finalEntry ? [...visibleProcess, finalEntry] : visibleProcess;
     return planProcessSegments(shown, !hideThinking);
-  }, [effectiveEntries, completed, open, processMounted, groupToolCalls, hideThinking, mixedAnswer, finalEntry]);
-  const processEntries = completed
-    ? entries.filter(
-        (entry) =>
-          !isUserEntry(entry) &&
-          !isBackgroundJobNoticeEntry(entry) &&
-          (!finalEntry || entry.id !== finalEntry.id)
-      )
-    : [];
+  }, [visibleProcess, groupToolCalls, hideThinking, mixedAnswer, finalEntry]);
 
   const firstTime = entryTime(entries[0]);
   const lastTime = entryTime(entries[entries.length - 1]);
@@ -291,10 +309,8 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
       : 0;
   const duration = durationMs > 0 ? formatDuration(durationMs) : "";
 
-  const renderEntry = (entry: DisplayEntry, isFinalFooter = false) =>
-    // Fully merged into an earlier row; keep it if it carries the turn's usage footer.
-    isBackgroundJobNoticeEntry(entry) ||
-    (!isFinalFooter && processPlan.absorbed.has(entry.id) && !usageByEntryId[entry.id]) ? null : (
+  const renderEntry = (entry: DisplayEntry, isFinalFooter = false, plan = processPlan) =>
+    !isFinalFooter && plan.absorbed.has(entry.id) && !usageByEntryId[entry.id] ? null : (
     <div key={entry.id}>
       <MessageBubble
         entry={entry}
@@ -302,7 +318,7 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
         isLatestAssistant={entry.id === effectiveLatestAssistantId}
         compactProcess={isFinalFooter && !hasToolCall(entry)}
         showRetry={showRetry && isUserEntry(entry)}
-        processPlan={processPlan.byEntry.get(entry.id)}
+        processPlan={plan.byEntry.get(entry.id)}
         trailingProcessSegmentKey={isFinalFooter ? null : processPlan.trailingSegmentKey}
         liveThinkingActive={!isFinalFooter && !completed && liveHasActiveThinking}
         liveThinkingStartedAt={!isFinalFooter && !completed ? liveThinkingStartedAt : undefined}
@@ -313,12 +329,34 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
         turnUserImages={isFinalFooter && completed ? turnPromptPayload?.images : undefined}
         suppressAbortedNote={
           isFinalFooter &&
-          processEntries.length > 0 &&
+          hasProcess &&
           isAbortedTurn &&
           !hasText(entry)
         }
       />
     </div>
+  );
+
+  const pageButton = (start: number, label: string) => (
+    <button
+      type="button"
+      className="my-1 self-start rounded-full border border-bd-subtle bg-surface px-3 py-1 text-[11px] text-tx-muted hover:text-tx-primary"
+      onClick={() => {
+        markUserLayoutIntent();
+        onExpandProcess?.();
+        setRevealedFrom(start);
+      }}
+    >
+      {label}
+    </button>
+  );
+  const process = mounted && (
+    <>
+      {pageStart > 0 && pageButton(pageStart - PROCESS_PAGE_SIZE, t("chat.showEarlier", { count: PROCESS_PAGE_SIZE }))}
+      {earlierProcess?.page.map((entry) => renderEntry(entry, false, earlierProcess.plan))}
+      {pageStart + PROCESS_PAGE_SIZE < hidden && pageButton(pageStart + PROCESS_PAGE_SIZE, t("chat.laterSteps"))}
+      {visibleProcess.map((entry) => renderEntry(entry))}
+    </>
   );
 
   const rewindTurnId = primaryUserBoundary?.id;
@@ -337,12 +375,15 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
       }`}
     >
       {!completed ? (
-        effectiveEntries.map((entry) => renderEntry(entry))
+        <>
+          {hidden > 0 && header > 0 && renderEntry(processEntries[0])}
+          {process}
+        </>
       ) : (
         <>
           {userEntries.map((entry) => renderEntry(entry))}
 
-          {processEntries.length > 0 && (
+          {hasProcess && (
             <Tooltip content={open ? t("chat.collapseTask") : t("chat.expandTask")}>
               <button
                 type="button"
@@ -375,7 +416,7 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
             durationMs={isLatestTurn ? 160 : 0}
             onExited={() => setProcessMounted(false)}
           >
-            {processEntries.map((entry) => renderEntry(entry))}
+            {process}
           </Collapse>
 
           {finalEntry && renderEntry(finalEntry, true)}

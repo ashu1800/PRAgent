@@ -21,8 +21,9 @@ import { useWaitingWorkLabel } from "@/hooks/useWaitingWork";
 import { useI18n } from "@/lib/i18n";
 
 
-import { isBackgroundJobNoticeEntry, isInternalContinuationPrompt } from "@/lib/agentHelpers";
-import { groupEntriesIntoTurns, lastRetryablePromptEntry, windowTurnGroups, withSteeringTurns } from "@/lib/chatTurns";
+import { indexChat, visibleUsage } from "@/lib/chatIndex";
+import { useTurnSearch } from "@/hooks/useTurnSearch";
+import { lastRetryablePromptEntry, windowTurnGroups, withSteeringTurns } from "@/lib/chatTurns";
 import { wheelTargetsNestedScroller } from "@/lib/scroll";
 import {
   adjustBottomSpacerForAutoCollapse,
@@ -55,8 +56,7 @@ import {
   findActiveThinkingIndex,
   hasTrailingProcessToolCall,
 } from "@/lib/processSegments";
-import type { PairedToolResult } from "./MessageBubble";
-import { TaskTurn, type TurnUsage } from "./TaskTurn";
+import { TaskTurn } from "./TaskTurn";
 import { ThinkingBlock } from "./ThinkingBlock";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { ToolCallGroup } from "@/components/tools/ToolCallGroup";
@@ -83,11 +83,21 @@ const UserQuestionCard = React.lazy(() => import("./UserQuestionCard").then((m) 
 // Keep the initial mount bounded for very long sessions; older entries are one click away.
 const MAX_RENDERED_ENTRIES = 300;
 const SESSION_SWITCH_TURNS = 12;
+const LONG_SESSION_ENTRIES = 1200;
 const FIND_HIGHLIGHT = "pragent-conversation-match";
 const FIND_LINE_CONTEXT = 48;
 const TURN_LANDING_INSET = 20;
 
-type TurnJump = { entryId: string; query?: string };
+type TurnJump = { entryId: string; query?: string; offset?: number };
+
+// 仅保留最近阅读的轮次和像素偏移，不持有消息内容或 DOM。
+const readingPositions = new Map<string, { entryId: string; offset: number }>();
+function rememberReading(sessionId: string | undefined, entryId: string, offset: number) {
+  if (!sessionId) return;
+  readingPositions.delete(sessionId);
+  if (readingPositions.size >= 64) readingPositions.delete(readingPositions.keys().next().value!);
+  readingPositions.set(sessionId, { entryId, offset });
+}
 
 // 只在选中的轮次读取渲染文字，兼顾 Markdown 和被高亮器拆开的行内代码。
 function findRenderedMatch(turn: HTMLElement, query: string): Range | null {
@@ -127,27 +137,6 @@ function findRenderedMatch(turn: HTMLElement, query: string): Range | null {
   return null;
 }
 
-function extractTurnSearchText(entries: readonly import("@/types/ipc").DisplayEntry[]): string {
-  const parts: string[] = [];
-  for (const entry of entries) {
-    if (entry.kind !== "message") continue;
-    for (const part of entry.message.content) {
-      if (part.type === "text" && part.text) {
-        parts.push(part.text);
-      } else if (part.type === "thinking" && part.thinking) {
-        parts.push(part.thinking);
-      } else if (part.type === "toolCall") {
-        parts.push(part.name);
-        if (part.arguments) {
-          for (const v of Object.values(part.arguments)) {
-            if (typeof v === "string") parts.push(v);
-          }
-        }
-      }
-    }
-  }
-  return parts.join("\n").toLowerCase();
-}
 
 interface ChatViewProps {
   dropZoneHandlers: React.DOMAttributes<HTMLDivElement>;
@@ -526,9 +515,9 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
   // mistaken for reader scroll-up gestures.
   const writtenScrollTopRef = useRef<number | null>(null);
   const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
-  const [history, setHistory] = useState<{ sessionId?: string; limit?: number; expanded?: boolean }>({ sessionId });
+  const [history, setHistory] = useState<{ sessionId?: string; limit?: number; pageId?: string }>({ sessionId });
   const switching = history.sessionId !== sessionId;
-  const showAllEntries = !switching && history.expanded;
+  const pageId = switching ? undefined : history.pageId;
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
   const [findTerm, setFindTerm] = useState("");
@@ -589,6 +578,8 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
   }, []);
 
   useLayoutEffect(() => {
+    if (scrollRafRef.current !== null) cancelAnimationFrame(scrollRafRef.current);
+    scrollRafRef.current = null;
     autoStickRef.current = true;
     const el = scrollRef.current;
     lastScrollTopRef.current = el?.scrollTop ?? 0;
@@ -632,82 +623,11 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
     anchoredAnswerKeyRef.current = null;
   }, [isRunningInSession, stopSlide]);
 
-  const toolResultMap = useMemo(() => {
-    const map: Record<string, PairedToolResult> = {};
-    for (const entry of linearEntries ?? []) {
-      if (entry.kind === "message" && entry.message.role === "toolResult") {
-        map[entry.message.toolCallId] = {
-          entryId: entry.id,
-          isError: entry.message.isError,
-          content: entry.message.content,
-          details: entry.message.details,
-        };
-      }
-    }
-    return map;
-  }, [linearEntries]);
-
-  const { entries, lastAssistantIdx, latestUserTurnId, turnUsageByEntryId } = useMemo(() => {
-    const list = (linearEntries || []).filter((e) => !isBackgroundJobNoticeEntry(e));
-    let lastIdx = -1;
-    let latestUserTurnId: string | null = null;
-    const usageMap: Record<string, TurnUsage> = {};
-
-    let turnAssistantId: string | null = null;
-    let turnModel = "";
-    let turnIn = 0;
-    let turnCacheRead = 0;
-    let turnOut = 0;
-    let turnHasUsage = false;
-
-    const flushTurn = () => {
-      if (turnAssistantId && turnHasUsage) {
-        usageMap[turnAssistantId] = {
-          model: turnModel,
-          input: turnIn,
-          cacheRead: turnCacheRead,
-          output: turnOut,
-        };
-      }
-      turnAssistantId = null;
-      turnModel = "";
-      turnIn = 0;
-      turnCacheRead = 0;
-      turnOut = 0;
-      turnHasUsage = false;
-    };
-
-    for (let i = 0; i < list.length; i += 1) {
-      const e = list[i];
-      if (e.kind !== "message") continue;
-      if (e.message.role === "user") {
-        const textJoined = e.message.content
-          .filter((p): p is { type: "text"; text: string } => p.type === "text")
-          .map((p) => p.text)
-          .join("\n");
-        if (!isInternalContinuationPrompt(textJoined)) {
-          if (!e.source) latestUserTurnId = e.id;
-          flushTurn();
-        }
-      } else if (e.message.role === "assistant") {
-        lastIdx = i;
-        turnAssistantId = e.id;
-        if (e.message.model) turnModel = e.message.model;
-        if (e.message.usage) {
-          turnHasUsage = true;
-          turnIn += e.message.usage.input;
-          turnCacheRead += e.message.usage.cacheRead;
-          turnOut += e.message.usage.output;
-        }
-      }
-    }
-
-    if (!isRunningInSession) {
-      flushTurn();
-    }
-
-    return { entries: list, lastAssistantIdx: lastIdx, latestUserTurnId, turnUsageByEntryId: usageMap };
-  }, [linearEntries, isRunningInSession]);
+  const previousIndex = useRef<ReturnType<typeof indexChat> | undefined>(undefined);
+  const index = useMemo(() => indexChat(linearEntries ?? [], previousIndex.current), [linearEntries]);
+  useLayoutEffect(() => { previousIndex.current = index; }, [index]);
+  const { toolResultMap, latestAssistantId, latestUserTurnId, turns: committedTurns, count: entryCount } = index;
+  const turnUsageByEntryId = useMemo(() => visibleUsage(index, isRunningInSession), [index, isRunningInSession]);
 
   useEffect(() => {
     return () => {
@@ -719,10 +639,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
     };
   }, [clearTurnJump, stopSmoothScroll]);
 
-  const latestAssistantId = entries[lastAssistantIdx]?.id;
-  // Window by whole turns (never cut a turn in half, keep turn keys stable) and
-  // memoize so scroll-driven re-renders don't regroup every entry.
-  const committedTurns = useMemo(() => groupEntriesIntoTurns(entries), [entries]);
+
   // 插话出现时即贴底，但当前回复仍归最后一个已入库的轮次，直至模型接手插话。
   const streamTurn = committedTurns[committedTurns.length - 1];
   const allTurnGroups = useMemo(
@@ -731,26 +648,36 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
   );
   // 只延后历史轮的挂载。始终读取当前会话，切换期间也不能显示上一会话的正文。
   const pendingLimit = switching && history.sessionId ? SESSION_SWITCH_TURNS : history.limit;
-  const turnLimit = aurora && !isRunningInSession && !showAllEntries ? pendingLimit : undefined;
-  // 尚未接手的插话不占历史窗口，避免把仍在输出的轮次挤出视图。
-  const entryLimit = MAX_RENDERED_ENTRIES + (allTurnGroups.length - committedTurns.length);
-  const { visible: visibleTurnGroups, hiddenEntryCount } = useMemo(
-    () =>
-      showAllEntries
-        ? { visible: allTurnGroups, hiddenEntryCount: 0 }
-        : windowTurnGroups(allTurnGroups, entryLimit, turnLimit),
-    [allTurnGroups, showAllEntries, entryLimit, turnLimit]
-  );
+  const turnLimit = aurora && !isRunningInSession && !pageId ? pendingLimit : undefined;
+  // 超长会话保留末页和用户正在阅读的一页。跳到早期轮次无需挂载中间的全部历史。
+  const pendingCount = allTurnGroups.length - committedTurns.length;
+  const { visibleTurnGroups, earlierId, laterId, tailId } = useMemo(() => {
+    const maxTurns = entryCount > LONG_SESSION_ENTRIES ? SESSION_SWITCH_TURNS : turnLimit;
+    const { visible: tail } = windowTurnGroups(allTurnGroups, MAX_RENDERED_ENTRIES + pendingCount,
+      maxTurns === undefined ? undefined : maxTurns + pendingCount);
+    const tailStart = allTurnGroups.length - tail.length;
+    const target = pageId ? allTurnGroups.findIndex((turn) => turn.id === pageId) : -1;
+    const start = target < 0 ? tailStart : Math.min(target, tailStart);
+    const end = Math.min(start + SESSION_SWITCH_TURNS, tailStart);
+    return {
+      visibleTurnGroups: start === tailStart ? tail : allTurnGroups.slice(start, end).concat(tail),
+      earlierId: start > 0 ? allTurnGroups[Math.max(0, start - SESSION_SWITCH_TURNS)].id : undefined,
+      laterId: end < tailStart ? allTurnGroups[end].id : undefined,
+      tailId: tail[0]?.id,
+    };
+  }, [allTurnGroups, entryCount, pageId, pendingCount, turnLimit]);
   // 切走或主动展开时取消补齐。达到正常窗口后解除轮数限制，后续新消息沿用条目上限。
   useEffect(() => {
     if (!switching && !history.limit) return;
-    if (!turnLimit || !hiddenEntryCount || visibleTurnGroups.length < turnLimit) {
-      setHistory({ sessionId });
+    const applyLimit = (limit?: number) => setHistory((current) =>
+      current.sessionId === sessionId && current.pageId ? current : { sessionId, limit });
+    if (!turnLimit || !earlierId || visibleTurnGroups.length < turnLimit || entryCount > LONG_SESSION_ENTRIES) {
+      applyLimit();
       return;
     }
-    const frame = requestAnimationFrame(() => setHistory({ sessionId, limit: turnLimit + SESSION_SWITCH_TURNS }));
+    const frame = requestAnimationFrame(() => applyLimit(turnLimit + SESSION_SWITCH_TURNS));
     return () => cancelAnimationFrame(frame);
-  }, [sessionId, switching, history.limit, turnLimit, hiddenEntryCount, visibleTurnGroups.length]);
+  }, [sessionId, switching, history.limit, turnLimit, earlierId, entryCount, visibleTurnGroups.length]);
   const groupToolCalls = useAppStore((s) => s.groupToolCalls);
 
   const releaseAutoStick = useCallback(() => {
@@ -1304,6 +1231,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
         if (!wasProgrammatic && !shrankToClamp) {
           scrollSnapshotRef.current = captureScrollSnapshot();
         }
+        if (sessionId && stick) readingPositions.delete(sessionId);
         setActiveTurnId(latestUserTurnId);
         if (shrankToClamp) {
           reconcileScroll("auto");
@@ -1317,10 +1245,12 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
       const turnEls = el.querySelectorAll<HTMLElement>("[data-turn-id]");
       const containerTop = el.getBoundingClientRect().top;
       let bestId: string | null = null;
+      let turnOffset = 0;
       for (const node of turnEls) {
         const rect = node.getBoundingClientRect();
         if (rect.top - containerTop <= 180) {
           bestId = node.dataset.turnId || null;
+          turnOffset = rect.top - containerTop;
         } else {
           break;
         }
@@ -1334,7 +1264,10 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
       if (!wasProgrammatic && !shrankToClamp) {
         scrollSnapshotRef.current = captureScrollSnapshot();
       }
-      if (bestId && !(suppressed && wasProgrammatic)) setActiveTurnId(bestId);
+      if (bestId && !(suppressed && wasProgrammatic)) {
+        setActiveTurnId(bestId);
+        if (!stick && !wasProgrammatic) rememberReading(sessionId, bestId, turnOffset);
+      }
       if (!suppressed && shrankToClamp) {
         reconcileScroll("auto");
       }
@@ -1363,6 +1296,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
       landedSessionRef.current = curSessionKey;
     }
     if (isNewUserPromptTurn) {
+      if (sessionId) readingPositions.delete(sessionId);
       resetBottomSpacer();
       suppressAutoStickUntilRef.current = 0;
       stopSmoothScroll();
@@ -1451,6 +1385,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
   const scrollToBottom = () => {
     const el = scrollRef.current;
     if (!el) return;
+    if (sessionId) readingPositions.delete(sessionId);
     if (findOpen) closeFind();
     else clearTurnJump();
     if (document.activeElement?.closest(".pragent-dock-jump")) el.focus({ preventScroll: true });
@@ -1480,7 +1415,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
     }, 450);
   };
 
-  const scrollTurnIntoView = useCallback((target: HTMLElement, { entryId, query }: TurnJump) => {
+  const scrollTurnIntoView = useCallback((target: HTMLElement, { entryId, query, offset: savedOffset }: TurnJump) => {
     const el = scrollRef.current;
     if (!el) return;
     const range = query ? findRenderedMatch(target, query) : null;
@@ -1503,9 +1438,13 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
       const turnTop = target.getBoundingClientRect().top;
       const line = range?.getClientRects()[0];
       const landingTop = line && line.top - turnTop >= FIND_LINE_CONTEXT
-        ? line.top - FIND_LINE_CONTEXT : turnTop - TURN_LANDING_INSET;
+        ? line.top - FIND_LINE_CONTEXT : turnTop - (savedOffset ?? TURN_LANDING_INSET);
       const offset = landingTop - box.top;
       if (Math.abs(offset) >= 1) el.scrollTo({ top: el.scrollTop + offset, behavior: "instant" });
+      if (!query && sessionId) {
+        if (el.scrollHeight - el.clientHeight - el.scrollTop < 4) readingPositions.delete(sessionId);
+        else rememberReading(sessionId, entryId, turnTop - box.top - (el.scrollTop - landedTop));
+      }
       landedTop = el.scrollTop;
       writtenScrollTopRef.current = landedTop;
       // 离屏历史的实际高度可能在跳转保护期结束后才就绪，仍以用户选中的轮次为锚。
@@ -1520,32 +1459,26 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
       jumpRafRef.current = null;
       align();
     });
-  }, [aurora, captureScrollSnapshot, syncScrollIndicators]);
+  }, [aurora, captureScrollSnapshot, sessionId, syncScrollIndicators]);
 
   // 避免流式输出或查找框输入导致导航重建整段历史的刻度。
-  const handleJumpTurn = useCallback((entryId: string, query?: string) => {
+  const handleJumpTurn = useCallback((entryId: string, query?: string, offset?: number) => {
     clearTurnJump();
     stopSmoothScroll();
     suppressAutoStickUntilRef.current = performance.now() + 800;
     releaseAutoStick();
-    const jump = { entryId, query };
+    const jump = { entryId, query, offset };
     const target = contentRef.current?.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(entryId)}"]`);
     if (target) {
       scrollTurnIntoView(target, jump);
-    } else if (!showAllEntries) {
+    } else {
       pendingJumpRef.current = jump;
-      setHistory({ sessionId, expanded: true });
+      setHistory({ sessionId, pageId: entryId });
     }
-  }, [clearTurnJump, scrollTurnIntoView, showAllEntries, sessionId, releaseAutoStick, stopSmoothScroll]);
+  }, [clearTurnJump, scrollTurnIntoView, sessionId, releaseAutoStick, stopSmoothScroll]);
 
-  // 打开查找时才整理文本；输入每个字符不再重复扫描、拼接同一批消息。
-  const findIndex = useMemo(() => findOpen
-    ? allTurnGroups.map((turn) => ({ id: turn.id, text: extractTurnSearchText(turn.entries) }))
-    : [], [allTurnGroups, findOpen]);
-  const findMatches = useMemo(() => findTerm
-    ? findIndex.filter(({ text }) => text.includes(findTerm)).map(({ id }) => id)
-    : [], [findIndex, findTerm]);
-  const findMatchSet = useMemo(() => new Set(findMatches), [findMatches]);
+  const { matches: findMatches, pending: searching } = useTurnSearch(allTurnGroups, findTerm, findOpen, sessionId);
+  const findMatchSet = useMemo<ReadonlySet<string>>(() => new Set<string>(findMatches), [findMatches]);
   const findMatchIndex = findMatchId === null ? -1 : findMatches.indexOf(findMatchId);
   const selectTurn = useCallback((entryId: string) => {
     const isMatch = findMatchSet.has(entryId);
@@ -1554,13 +1487,13 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
   }, [findMatchSet, findTerm, handleJumpTurn]);
 
   useLayoutEffect(() => {
-    if (!findOpen || appliedFindTermRef.current === findTerm) return;
+    if (!findOpen || searching || appliedFindTermRef.current === findTerm) return;
     appliedFindTermRef.current = findTerm;
     const id = findMatches[findMatches.length - 1] ?? null;
     setFindMatchId(id);
     if (id) handleJumpTurn(id, findTerm);
     else clearTurnJump();
-  }, [findOpen, findTerm, findMatches, handleJumpTurn, clearTurnJump]);
+  }, [findOpen, searching, findTerm, findMatches, handleJumpTurn, clearTurnJump]);
 
   useEffect(() => {
     if (!sessionId) return;
@@ -1601,6 +1534,21 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
     pendingJumpRef.current = null;
     scrollTurnIntoView(target, jump);
   }, [visibleTurnGroups, scrollTurnIntoView]);
+
+  // 显式搜索跳转优先；历史被撤回时不使用失效的轮次锚点。
+  const restoredSession = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (restoredSession.current === sessionId) return;
+    restoredSession.current = sessionId;
+    if (!sessionId || searchTarget) return;
+    const saved = readingPositions.get(sessionId);
+    if (!saved) return;
+    if (!committedTurns.some((turn) => turn.id === saved.entryId)) {
+      readingPositions.delete(sessionId);
+      return;
+    }
+    handleJumpTurn(saved.entryId, undefined, saved.offset);
+  }, [sessionId, searchTarget, committedTurns, handleJumpTurn]);
 
   useEffect(() => {
     if (!searchTarget) return;
@@ -1663,7 +1611,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
             data-found={findMatchIndex >= 0 || undefined}
             aria-label={findMatchIndex >= 0 ? t("chat.findMatchCount", { index: findMatchIndex + 1, total: findMatches.length }) : undefined}
           >
-            {!findTerm ? "" : findMatches.length === 0 ? t("chat.findNoMatch")
+            {!findTerm ? "" : searching ? "…" : findMatches.length === 0 ? t("chat.findNoMatch")
               : findMatchIndex < 0 ? t("chat.findTotal", { total: findMatches.length })
               : `${findMatchIndex + 1}/${findMatches.length}`}
           </span>
@@ -1702,7 +1650,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
       {sessionId && (
         <TurnNavigator
           key={sessionId}
-          entries={entries}
+          turns={committedTurns}
           activeTurnId={activeTurnId}
           findMatches={findMatchSet}
           onSelectTurn={selectTurn}
@@ -1752,21 +1700,21 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
               <div className="mt-0.5 break-all text-tx-muted">{loadWarnings[0]}</div>
             </div>
           )}
-          {hiddenEntryCount > 0 && (
+          {earlierId && (
             <div className="mb-3 flex justify-center">
               <button
                 type="button"
-                onClick={() => setHistory({ sessionId, expanded: true })}
+                onClick={() => handleJumpTurn(earlierId)}
                 className="rounded-full border border-bd-subtle bg-surface px-3 py-1 text-[11px] text-tx-muted hover:text-tx-primary"
               >
-                {t("chat.showEarlier", { count: hiddenEntryCount })}
+                {t("chat.earlierTurns")}
               </button>
             </div>
           )}
           {!streamTurn && <StreamingTurnSection hideThinking={hideThinking} />}
-          {visibleTurnGroups.map((turn) => {
+          {visibleTurnGroups.flatMap((turn) => {
             const isCurrent = turn === streamTurn;
-            return (
+            const row = (
               <ChatTurn
                 key={turn.id}
                 entries={turn.entries}
@@ -1782,6 +1730,19 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
                 hideThinking={hideThinking}
               />
             );
+            if (!laterId || turn.id !== tailId) return row;
+            return [
+              <div key="history-gap" className="my-3 flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => handleJumpTurn(laterId)}
+                  className="rounded-full border border-bd-subtle bg-surface px-3 py-1 text-[11px] text-tx-muted hover:text-tx-primary"
+                >
+                  {t("chat.laterTurns")}
+                </button>
+              </div>,
+              row,
+            ];
           })}
 
           <ChatStatusBanners />

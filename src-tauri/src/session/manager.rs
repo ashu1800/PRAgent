@@ -82,7 +82,16 @@ impl SessionLoadedState {
     }
 }
 
+/// 历史显示负载里单段工具结果正文超过此字符数时，只默认传末尾预览。
+pub(crate) const MAX_DISPLAY_TOOL_TEXT_CHARS: usize = 12_000;
+/// 超长工具结果默认优先传末尾，保留末尾的字符数。
+pub(crate) const TAIL_DISPLAY_TOOL_TEXT_CHARS: usize = 4_000;
+/// 显示负载的 details 字段：记录被按需延迟加载的文本内容下标与原始字符数。
+pub(crate) const LAZY_TOOL_TEXT_PARTS_FIELD: &str = "lazyTextParts";
+
 /// 保留图片的 MIME 类型和内容下标，展开工具记录时按需从会话取回原图。
+/// 超长文本只保留末尾预览，并在 `details.lazyTextParts` 记录原文字符数，
+/// 其他元数据、内容下标配对与工具调用关联保持不变。
 pub(crate) fn slim_display_entries(entries: &mut [DisplayEntry]) {
     for entry in entries {
         let DisplayEntry::Message {
@@ -94,12 +103,43 @@ pub(crate) fn slim_display_entries(entries: &mut [DisplayEntry]) {
         else {
             continue;
         };
-        for part in content {
-            if let ToolResultContentPart::Image { data, .. } = part {
-                *data = String::new();
+        let mut lazy_parts = serde_json::json!({});
+        let mut has_lazy_text = false;
+        for (index, part) in content.iter_mut().enumerate() {
+            match part {
+                ToolResultContentPart::Image { data, .. } => {
+                    *data = String::new();
+                }
+                ToolResultContentPart::Text { text } => {
+                    let char_count = text.chars().count();
+                    if char_count <= MAX_DISPLAY_TOOL_TEXT_CHARS {
+                        continue;
+                    }
+                    // 默认优先传末尾：只留下最后一段预览，全文按需从会话原文取回。
+                    let tail: String = text
+                        .chars()
+                        .skip(char_count.saturating_sub(TAIL_DISPLAY_TOOL_TEXT_CHARS))
+                        .collect();
+                    *text = tail;
+                    if let Some(obj) = lazy_parts.as_object_mut() {
+                        obj.insert(
+                            format!("{index}"),
+                            serde_json::json!({ "totalChars": char_count }),
+                        );
+                    }
+                    has_lazy_text = true;
+                }
             }
         }
-        if let Some(obj) = details.as_mut().and_then(|d| d.as_object_mut()) {
+        if has_lazy_text {
+            if details.as_ref().is_none_or(|d| !d.is_object()) {
+                *details = Some(serde_json::json!({}));
+            }
+            if let Some(obj) = details.as_mut().and_then(|d| d.as_object_mut()) {
+                obj.remove("diff");
+                obj.insert(LAZY_TOOL_TEXT_PARTS_FIELD.to_string(), lazy_parts);
+            }
+        } else if let Some(obj) = details.as_mut().and_then(|d| d.as_object_mut()) {
             obj.remove("diff");
         }
     }
@@ -1645,6 +1685,25 @@ impl SessionManager {
         }
     }
 
+    /// 按需取回历史显示裁剪掉的工具结果全文；与 `tool_image` 一样按条目与内容下标定位。
+    pub fn tool_text(&self, entry_id: &str, content_index: usize) -> AppResult<String> {
+        let text = self.index_by_id.get(entry_id).and_then(|&idx| {
+            let message = match &self.entries[idx].payload {
+                SessionPayload::Message { message }
+                | SessionPayload::SubagentMessage { message, .. } => message,
+                _ => return None,
+            };
+            let AgentMessage::ToolResult { content, .. } = message else {
+                return None;
+            };
+            content.get(content_index)
+        });
+        match text {
+            Some(ToolResultContentPart::Text { text }) => Ok(text.clone()),
+            _ => Err(AppError::NotFound("未找到工具结果文本".into())),
+        }
+    }
+
     pub fn fork_from(&self, entry_id: &str) -> AppResult<SessionManager> {
         self.fork_prefix(entry_id, false, None, None)
     }
@@ -2629,6 +2688,146 @@ mod tests {
         let details = details.as_ref().expect("details kept");
         assert!(details.get("diff").is_none(), "redundant diff dropped");
         assert!(details.get("hunks").is_some(), "hunks kept for DiffView");
+        assert!(details.get(LAZY_TOOL_TEXT_PARTS_FIELD).is_none());
+    }
+
+    fn tool_result_with_text(
+        id: &str,
+        text: String,
+        details: Option<serde_json::Value>,
+    ) -> DisplayEntry {
+        DisplayEntry::Message {
+            id: id.into(),
+            timestamp: "t".into(),
+            label: None,
+            message: AgentMessage::ToolResult {
+                tool_call_id: "call-1".into(),
+                tool_name: "bash".into(),
+                content: vec![ToolResultContentPart::Text { text }],
+                is_error: false,
+                details,
+                timestamp: 1,
+            },
+            source: None,
+        }
+    }
+
+    #[test]
+    fn slim_display_entries_lazily_keeps_tail_meta_and_full_text_access() {
+        let large_text = format!(
+            "HEAD{}{}TAIL-MARK",
+            "x".repeat(MAX_DISPLAY_TOOL_TEXT_CHARS),
+            "y".repeat(16)
+        );
+        let total_chars = large_text.chars().count();
+        assert!(total_chars > MAX_DISPLAY_TOOL_TEXT_CHARS);
+        let mut entries = vec![
+            tool_result_with_text(
+                "t-large",
+                large_text.clone(),
+                Some(serde_json::json!({
+                    "path": "a.txt",
+                    "diff": "unified diff",
+                    "hunks": [{ "oldStart": 1, "lines": [] }],
+                })),
+            ),
+            tool_result_with_text(
+                "t-small",
+                "ok".to_string(),
+                Some(serde_json::json!({
+                    "path": "b.txt",
+                    "diff": "small diff",
+                })),
+            ),
+            tool_result_with_text(
+                "t-none-details",
+                format!("{}END", "z".repeat(MAX_DISPLAY_TOOL_TEXT_CHARS + 1)),
+                None,
+            ),
+        ];
+        let mut mgr = in_memory_mgr();
+        let mut saved_ids: Vec<String> = Vec::new();
+        for entry in entries.iter() {
+            let DisplayEntry::Message { message, .. } = entry else {
+                unreachable!()
+            };
+            saved_ids.push(
+                mgr.append_payload(SessionPayload::Message {
+                    message: message.clone(),
+                })
+                .unwrap()
+                .id,
+            );
+        }
+        slim_display_entries(&mut entries);
+
+        let DisplayEntry::Message {
+            message: AgentMessage::ToolResult {
+                content, details, ..
+            },
+            ..
+        } = &entries[0]
+        else {
+            panic!("large tool entry changed kind");
+        };
+        assert_eq!(content.len(), 1, "content part pairing is kept");
+        let ToolResultContentPart::Text { text } = &content[0] else {
+            panic!("large text part changed kind");
+        };
+        assert_eq!(text.chars().count(), TAIL_DISPLAY_TOOL_TEXT_CHARS);
+        assert!(
+            text.ends_with("TAIL-MARK"),
+            "default display payload prefers the tail"
+        );
+        let details = details.as_ref().expect("large details kept");
+        assert!(details.get("diff").is_none(), "redundant diff dropped");
+        assert!(details.get("path").is_some(), "path metadata kept");
+        assert!(details.get("hunks").is_some(), "hunks kept for DiffView");
+        assert_eq!(
+            details[LAZY_TOOL_TEXT_PARTS_FIELD]["0"]["totalChars"].as_i64(),
+            Some(total_chars as i64),
+            "lazy marker records the original char count by content index"
+        );
+        assert_eq!(mgr.tool_text(&saved_ids[0], 0).unwrap(), large_text);
+        assert!(mgr.tool_text(&saved_ids[0], 1).is_err());
+
+        let DisplayEntry::Message {
+            message: AgentMessage::ToolResult {
+                content, details, ..
+            },
+            ..
+        } = &entries[1]
+        else {
+            panic!("small tool entry changed kind");
+        };
+        assert!(matches!(
+            &content[0],
+            ToolResultContentPart::Text { text } if text == "ok"
+        ));
+        let details = details.as_ref().expect("small details kept");
+        assert!(details.get("diff").is_none());
+        assert!(details.get(LAZY_TOOL_TEXT_PARTS_FIELD).is_none());
+        assert_eq!(mgr.tool_text(&saved_ids[1], 0).unwrap(), "ok");
+
+        let DisplayEntry::Message {
+            message: AgentMessage::ToolResult {
+                content, details, ..
+            },
+            ..
+        } = &entries[2]
+        else {
+            panic!("details-less tool entry changed kind");
+        };
+        let ToolResultContentPart::Text { text } = &content[0] else {
+            panic!("details-less text part changed kind");
+        };
+        assert!(text.ends_with("END"));
+        let details = details.as_ref().expect("lazy marker details created");
+        assert_eq!(
+            details[LAZY_TOOL_TEXT_PARTS_FIELD]["0"]["totalChars"].as_i64(),
+            Some((MAX_DISPLAY_TOOL_TEXT_CHARS + 4) as i64)
+        );
+        assert!(mgr.tool_text(&saved_ids[2], 0).unwrap().ends_with("END"));
     }
 
     #[test]

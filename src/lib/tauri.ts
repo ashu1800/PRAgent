@@ -378,6 +378,11 @@ export const api = {
     return invoke("session_get_tool_image", { sessionId, entryId, contentIndex });
   },
 
+  /** 按需取回历史显示负载中被省略为末尾预览的工具结果全文。 */
+  sessionGetToolText(sessionId: string, entryId: string, contentIndex: number): Promise<string> {
+    return invoke("session_get_tool_text", { sessionId, entryId, contentIndex });
+  },
+
   sessionGetTree(sessionId: string): Promise<SessionTreeNode[]> {
     return invoke("session_get_tree", { sessionId });
   },

@@ -298,6 +298,55 @@ interface SessionStoreState {
 
 let openSessionSeq = 0;
 
+/**
+ * 历史工具结果全文的按需缓存：键为 `sessionId:entryId:contentIndex`。
+ * 仅对 Rust 显示裁剪标记过的段发起请求；同一段复用同一 Promise。
+ */
+const loadedToolTexts = new Map<string, Promise<string>>();
+const resolvedToolTexts = new Map<string, string>();
+
+function sessionToolTextKey(
+  sessionId: string,
+  entryId: string,
+  contentIndex: number
+): string {
+  return `${sessionId}:${entryId}:${contentIndex}`;
+}
+
+/** 按需取回历史大工具结果的完整文本，供展开查看、复制与对话搜索共用。 */
+export function loadSessionToolText(
+  sessionId: string,
+  entryId: string,
+  contentIndex: number
+): Promise<string> {
+  const key = sessionToolTextKey(sessionId, entryId, contentIndex);
+  let pending = loadedToolTexts.get(key);
+  if (!pending) {
+    pending = api.sessionGetToolText(sessionId, entryId, contentIndex).then(
+      (text) => {
+        resolvedToolTexts.set(key, text);
+        return text;
+      },
+      (error) => {
+        loadedToolTexts.delete(key);
+        throw error;
+      }
+    );
+    loadedToolTexts.set(key, pending);
+  }
+  return pending;
+}
+
+/** 已按需取回的完整工具文本；尚未加载时返回 undefined，调用方回退到末尾预览。 */
+export function getLoadedSessionToolText(
+  sessionId: string,
+  entryId: string,
+  contentIndex: number
+): string | undefined {
+  return resolvedToolTexts.get(sessionToolTextKey(sessionId, entryId, contentIndex));
+}
+
+
 function activateSessionWorkspace(session: SessionLoadedState) {
   const project = session.worktree?.projectCwd ?? session.cwd;
   if (project && useAppStore.getState().lastCwd !== project) {
