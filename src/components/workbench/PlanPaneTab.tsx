@@ -3,7 +3,7 @@ import { Check, Compass, Copy } from "lucide-react";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useI18n } from "@/lib/i18n";
 import { appToast } from "@/lib/toast";
-import { safeCopyText } from "@/lib/clipboard";
+import { copyWithFeedback } from "@/lib/actionFeedback";
 import { PlanReviewCard } from "@/components/chat/PlanReviewCard";
 import { Kbd } from "@/components/ui/Kbd";
 
@@ -48,7 +48,7 @@ export const PlanPaneTab: React.FC = () => {
 
   const handleCopyPlan = () => {
     if (!pendingPlanReview) return;
-    void safeCopyText(pendingPlanReview.plan).then((ok) => {
+    void copyWithFeedback(pendingPlanReview.plan).then((ok) => {
       if (!ok) return;
       setCopiedPlan(true);
       window.setTimeout(() => setCopiedPlan(false), 1500);

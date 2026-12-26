@@ -11,8 +11,7 @@ import {
 import { useShallow } from "zustand/react/shallow";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useCommandTarget } from "@/components/chat/commandTarget";
-import { safeCopyText } from "@/lib/clipboard";
-import { api } from "@/lib/tauri";
+import { copyWithFeedback, openFolderWithFeedback, sendCommandWithFeedback } from "@/lib/actionFeedback";
 import { appToast } from "@/lib/toast";
 import { appendComposerReference } from "@/lib/composerDraft";
 import { formatByteSize, smartContextSnapshot } from "@/lib/contextStats";
@@ -395,7 +394,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
   const { t } = useI18n();
 
   const handleCopyField = (kind: "cmd" | "out", value: string) => {
-    void safeCopyText(value).then((ok) => {
+    void copyWithFeedback(value).then((ok) => {
       if (!ok) return;
       setCopiedField(kind);
       window.setTimeout(() => {
@@ -418,12 +417,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
     const cwd = useWorkspaceStore.getState().cwd;
     const activeId = cwd && termState.activeByCwd.get(normalizeWorkspacePathKey(cwd));
     const activeTerm = termState.tabs.find((tab) => tab.id === activeId && !tab.exited);
-    if (activeTerm) {
-      void api.terminalWrite(activeTerm.id, command).catch(() => {});
-    } else {
-      void safeCopyText(command);
-      appToast.info(t("code.copied"));
-    }
+    void sendCommandWithFeedback(command, activeTerm?.id);
   };
 
   const handleOpenFullLog = (fullPath: string) => {
@@ -435,11 +429,12 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
       const rel = fullPath.trim().replace(/\\/g, "/").slice(normCwd.length + 1);
       void openFilePreview(rel).then((result) => {
         if (result === "file") setActiveMainView("files");
+        else if (result === null) appToast.error(t("files.openError", { path: rel }));
       });
       return;
     }
     const parent = fullPath.replace(/[\\/][^\\/]*$/, "") || fullPath;
-    void api.workspaceOpenDir(parent).catch(() => {});
+    void openFolderWithFeedback(parent);
   };
 
   const fileOp = normalizeFileToolOp(toolName);
@@ -851,9 +846,8 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
     e.stopPropagation();
     if (!rawPath) return;
     const opened = await openFilePreview(rawPath);
-    if (opened === "file") {
-      setActiveMainView("files");
-    }
+    if (opened === "file") setActiveMainView("files");
+    else if (opened === null) appToast.error(t("files.openError", { path: rawPath }));
   };
 
   return (
@@ -1113,7 +1107,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
                               {safeUrl ? (
                                 <button
                                   type="button"
-                                  onClick={() => void openUrl(safeUrl).catch(() => {})}
+                                  onClick={() => void openUrl(safeUrl).catch(() => appToast.error(t("composer.openLinkFailed")))}
                                   className="inline-flex max-w-full items-center gap-1.5 text-left text-[12.5px] font-medium text-accent hover:underline cursor-pointer"
                                 >
                                   <span className="truncate">{item.title}</span>

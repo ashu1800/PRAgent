@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import { Checkbox } from "@/components/ui/FormControls";
 import { OsFolderIcon } from "@/components/ui/OsFolderIcon";
-import { safeCopyText } from "@/lib/clipboard";
+import { copyWithFeedback } from "@/lib/actionFeedback";
 import { appToast } from "@/lib/toast";
 import { useI18n } from "@/lib/i18n";
 import { useFocusTrap } from "@/lib/useFocusTrap";
@@ -223,7 +223,7 @@ export const SessionImportModal: React.FC = () => {
 
   const handleCopyPath = () => {
     if (activeFolder === ALL_FOLDERS || !activeFolder) return;
-    void safeCopyText(activeFolder).then((ok) => {
+    void copyWithFeedback(activeFolder).then((ok) => {
       if (!ok) return;
       setCopiedPath(true);
       window.setTimeout(() => setCopiedPath(false), 1400);

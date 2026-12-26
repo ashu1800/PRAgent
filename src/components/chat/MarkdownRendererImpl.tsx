@@ -22,7 +22,7 @@ import {
 } from "lucide-react";
 import { highlightCodeHtml, peekHighlightedHtml } from "@/lib/shiki";
 import type { PalettePreset } from "@/lib/experiencePrefs";
-import { safeCopyText } from "@/lib/clipboard";
+import { copyWithFeedback } from "@/lib/actionFeedback";
 import { toImageDataUrl } from "@/lib/imageData";
 import { ChatImage } from "./ChatImage";
 import { createMarkdownSplitter, type StreamingMarkdownSplit } from "@/lib/markdownBlocks";
@@ -557,7 +557,7 @@ const TableScrollFrame: React.FC<{ children: React.ReactNode }> = memo(({ childr
         .join("\t")
     );
     if (rows.length === 0) return;
-    void safeCopyText(rows.join("\n")).then((ok) => {
+    void copyWithFeedback(rows.join("\n")).then((ok) => {
       if (!ok) return;
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1500);
@@ -682,12 +682,8 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = memo(({ lang, code }
   }, []);
 
   const handleCopy = () => {
-    void safeCopyText(code).then((ok) => {
-      if (!mountedRef.current) return;
-      if (!ok) {
-        appToast.error(translate(useAppStore.getState().locale, "trace.copyFailed"));
-        return;
-      }
+    void copyWithFeedback(code).then((ok) => {
+      if (!mountedRef.current || !ok) return;
       setCopied(true);
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);

@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Compass, CheckCircle2, RotateCcw, Copy, Check } from "lucide-react";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useI18n } from "@/lib/i18n";
-import { safeCopyText } from "@/lib/clipboard";
+import { copyWithFeedback } from "@/lib/actionFeedback";
 import { taskReminderKey } from "@/lib/taskReminders";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 
@@ -150,7 +150,7 @@ export const PlanReviewCard: React.FC<PlanReviewCardProps> = ({ variant = "chat"
           <button
             type="button"
             onClick={() => {
-              void safeCopyText(review.plan).then((ok) => {
+              void copyWithFeedback(review.plan).then((ok) => {
                 if (!ok) return;
                 setCopiedPlan(true);
                 window.setTimeout(() => setCopiedPlan(false), 1500);

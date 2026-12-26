@@ -19,7 +19,7 @@ import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useAppStore } from "@/stores/useAppStore";
 import { useI18n } from "@/lib/i18n";
 import { highlightCodeHtml, inferLangFromPath, peekHighlightedHtml } from "@/lib/shiki";
-import { safeCopyText } from "@/lib/clipboard";
+import { copyWithFeedback } from "@/lib/actionFeedback";
 import { appToast } from "@/lib/toast";
 import { appendComposerReference } from "@/lib/composerDraft";
 import type { FileLineRange } from "@/lib/filePresentation";
@@ -481,7 +481,7 @@ export const FileTreeTab: React.FC<{ visible: boolean }> = ({ visible }) => {
                 <button
                   type="button"
                   onClick={() => {
-                    void safeCopyText(selectedFile.relPath);
+                    void copyWithFeedback(selectedFile.relPath, "fileLink.copiedFilePath");
                   }}
                   className="pragent-wb-icon"
                   aria-label={t("files.copyPath")}

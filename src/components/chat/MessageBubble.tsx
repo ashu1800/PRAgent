@@ -60,7 +60,7 @@ import { getRevisionChain } from "@/lib/revisionHistory";
 import { ImagePreviewModal, type PreviewImageData } from "@/components/ui/ImagePreviewModal";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { UserFileReferenceButton } from "@/components/ui/UserFileReference";
-import { safeCopyText } from "@/lib/clipboard";
+import { copyWithFeedback } from "@/lib/actionFeedback";
 import { toImageDataUrl } from "@/lib/imageData";
 import { copyImageOnContextMenu } from "@/lib/imageClipboard";
 import { isBackgroundJobNotice, stripAttachedFilesXml } from "@/lib/agentHelpers";
@@ -562,7 +562,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
     message.role === "user" ? stripAttachedFilesXml(plainText) : plainText;
 
   const handleCopy = () => {
-    void safeCopyText(copyText).then((ok) => {
+    void copyWithFeedback(copyText).then((ok) => {
       if (!ok) return;
       setCopied(true);
       if (copyTimerRef.current !== null) {

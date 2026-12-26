@@ -24,6 +24,7 @@ import { useI18n } from "@/lib/i18n";
 import { readXtermThemeFromCss, watchXtermTheme } from "@/lib/xtermTheme";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { appendComposerReference } from "@/lib/composerDraft";
+import { reportTerminalInputFailure } from "@/lib/actionFeedback";
 import { appToast } from "@/lib/toast";
 import { api } from "@/lib/tauri";
 import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
@@ -548,7 +549,7 @@ const XtermPane: React.FC<{
     fitRef.current = fitAddon;
 
     const onDataDisp = term.onData((data) => {
-      api.terminalWrite(terminalId, data).catch(() => {});
+      api.terminalWrite(terminalId, data).catch(reportTerminalInputFailure);
     });
 
     const onPtyChunk = (e: Event) => {

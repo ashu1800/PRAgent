@@ -53,6 +53,7 @@ import { shouldShowSidebarSessionFold, splitSidebarSessions } from "@/lib/sideba
 import { useI18n, fileManagerLabelKey, type I18nKey } from "@/lib/i18n";
 import { FileManagerIcon, IdeIcon } from "@/components/ui/AppIcons";
 import { appAlert, appConfirm, appPrompt } from "@/components/ui/AppDialog";
+import { openFolderWithFeedback } from "@/lib/actionFeedback";
 import { appToast } from "@/lib/toast";
 import { BrandLogo } from "@/components/ui/BrandLogo";
 import { Tooltip } from "@/components/ui/Tooltip";
@@ -1186,11 +1187,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     rowMenu?.trigger.focus({ preventScroll: true });
     setRowMenu(null);
     if (!wsPath || wsPath === "__default__") return;
-    try {
-      await api.workspaceOpenDir(wsPath);
-    } catch (err) {
-      appToast.error(err instanceof Error ? err.message : String(err));
-    }
+    await openFolderWithFeedback(wsPath);
   };
 
   const handleRemoveWorkspace = async (group: { wsKey: string; wsPath: string; label: string }) => {

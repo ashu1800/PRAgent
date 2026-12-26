@@ -2,7 +2,7 @@ import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { Check, ChevronRight, Copy } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import type { PalettePreset } from "@/lib/experiencePrefs";
-import { safeCopyText } from "@/lib/clipboard";
+import { copyWithFeedback } from "@/lib/actionFeedback";
 import { markUserLayoutIntent } from "@/lib/layoutIntent";
 import { useReducedEffects } from "@/lib/useMotionEnabled";
 import { extractThinkingPreview, formatThinkingDuration } from "@/lib/agentHelpers";
@@ -306,7 +306,7 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
     };
 
     const copyThinking = () => {
-      void safeCopyText(thinking).then((ok) => {
+      void copyWithFeedback(thinking).then((ok) => {
         if (!ok) return;
         setCopiedThinking(true);
         window.setTimeout(() => setCopiedThinking(false), 1500);

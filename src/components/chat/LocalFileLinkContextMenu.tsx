@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { createPortal } from "react-dom";
 import { AppWindow, Copy, FolderOpen, Globe, Link2 } from "lucide-react";
 import { api } from "@/lib/tauri";
-import { safeCopyText } from "@/lib/clipboard";
+import { copyWithFeedback } from "@/lib/actionFeedback";
 import { isBrowserOpenableFile, parseFileHrefPath } from "@/lib/filePresentation";
 import { handleMenuKeyDown } from "@/lib/floatingMenu";
 import { translate, useI18n } from "@/lib/i18n";
@@ -52,31 +52,18 @@ export function LocalFileLinkContextMenu() {
     [showError]
   );
 
-  const copyValue = useCallback(
-    async (value: string, successKey: "fileLink.copiedFilePath" | "fileLink.copiedLinkAddress") => {
-      const ok = await safeCopyText(value);
-      const locale = useAppStore.getState().locale;
-      if (!ok) {
-        showError(translate(locale, "trace.copyFailed"));
-        return;
-      }
-      appToast.success(translate(locale, successKey));
-    },
-    [showError]
-  );
-
   const runAction = useCallback(
     async (action: FileLinkAction, href: string) => {
       setMenu(null);
       const locale = useAppStore.getState().locale;
       if (action === "copyLink") {
-        void copyValue(href, "fileLink.copiedLinkAddress");
+        void copyWithFeedback(href, "fileLink.copiedLinkAddress");
         return;
       }
       const absolute = await resolveTarget(href);
       if (!absolute) return;
       if (action === "copyPath") {
-        void copyValue(absolute, "fileLink.copiedFilePath");
+        void copyWithFeedback(absolute, "fileLink.copiedFilePath");
         return;
       }
       const request =
@@ -93,7 +80,7 @@ export function LocalFileLinkContextMenu() {
         );
       });
     },
-    [copyValue, resolveTarget, showError]
+    [resolveTarget, showError]
   );
 
   const items = useMemo(
