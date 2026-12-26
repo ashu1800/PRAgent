@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useMemo, useRef, useState } from "react";
+import React, { useId, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -8,6 +8,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { api } from "@/lib/tauri";
+import { providerEndpoints, providerErrorKey } from "@/lib/providerEndpoints";
 import { useI18n } from "@/lib/i18n";
 import { Checkbox, ToggleSwitch } from "@/components/ui/FormControls";
 import { Tooltip } from "@/components/ui/Tooltip";
@@ -76,7 +77,8 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
   const { t } = useI18n();
   const fieldId = useId();
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
-  const [fetching, setFetching] = useState(false);
+  const endpoints = providerEndpoints(baseUrl, protocol);
+  const [fetching, setFetching] = useState<"test" | "import" | null>(null);
   const [fetchInfo, setFetchInfo] = useState<{ text: string; isError?: boolean } | null>(
     null
   );
@@ -98,18 +100,13 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
   const autoFieldsRef = useRef(new Map<string, { input: boolean; reasoning: boolean; contextWindow: boolean }>());
   const latestModelsRef = useRef(models);
   latestModelsRef.current = models;
-  const mountedRef = useRef(true);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  useEffect(() => {
+  const requestVersion = useRef(0);
+  React.useLayoutEffect(() => {
     setFetchInfo(null);
-  }, [providerId, baseUrl, protocol]);
+    setFetching(null);
+    setImportCandidate(null);
+    return () => { requestVersion.current++; };
+  }, [providerId, baseUrl, protocol, apiKey]);
 
   const getUid = (obj: object): string => {
     const pinned = uidMapRef.current.get(obj);
@@ -203,9 +200,11 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
     setExpandedIds((prev) => ({ ...prev, [uid]: true }));
   };
 
-  const handleFetchModels = async () => {
-    if (!baseUrl.trim() || fetching) return;
-    setFetching(true);
+  const handleFetchModels = async (mode: "test" | "import") => {
+    if (!endpoints || fetching) return;
+    const version = ++requestVersion.current;
+    const start = performance.now();
+    setFetching(mode);
     setFetchInfo(null);
     try {
       const fetched = await api.configFetchModels(
@@ -214,7 +213,11 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
         apiKey?.trim() || undefined,
         providerId
       );
-      if (!mountedRef.current) return;
+      if (version !== requestVersion.current) return;
+      if (mode === "test") {
+        setFetchInfo({ text: t("models.catalogReached", { count: fetched.length, ms: Math.round(performance.now() - start) }) });
+        return;
+      }
       if (fetched.length === 0) {
         setFetchInfo({ text: t("models.fetchCount", { count: 0 }) });
         return;
@@ -222,12 +225,10 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
       // Fetched models are staged for selection; nothing is written to the provider yet.
       setImportCandidate(fetched);
     } catch (err) {
-      if (!mountedRef.current) return;
-      setFetchInfo({ text: String(err), isError: true });
+      if (version !== requestVersion.current) return;
+      setFetchInfo({ text: t(providerErrorKey(err)), isError: true });
     } finally {
-      if (mountedRef.current) {
-        setFetching(false);
-      }
+      if (version === requestVersion.current) setFetching(null);
     }
   };
 
@@ -275,7 +276,14 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
 
   return (
     <div className="space-y-2.5">
-      {/* Header Row matching Screenshot 2 & 3 */}
+      {endpoints ? (
+        <div className="space-y-1 text-[12px] leading-5 text-tx-secondary [overflow-wrap:anywhere]">
+          <div>{t("models.generationUrl")} <code dir="ltr">POST {endpoints.generation}</code></div>
+          <div>{t("models.catalogUrl")} <code dir="ltr">GET {endpoints.catalog}</code></div>
+          {endpoints.repeatedPath && <p role="alert" className="text-danger">{t("models.repeatedPath")}</p>}
+          <p>{t("models.testScope")}</p>
+        </div>
+      ) : baseUrl.trim() && <p role="alert" className="text-[12px] text-danger">{t("models.checkUrl")}</p>}
       <div className="flex items-start justify-between gap-2">
         <div>
           <div className="text-[12.5px] font-medium text-tx-primary">
@@ -288,19 +296,22 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
           )}
         </div>
 
-        <button
-          type="button"
-          disabled={!baseUrl.trim() || fetching}
-          onClick={handleFetchModels}
-          className="text-[12px] text-tx-secondary hover:text-tx-primary disabled:opacity-40 transition-colors cursor-pointer"
-        >
-          {fetching ? t("models.fetching") : t("models.fetchAvailable")}
-        </button>
+        <div className="flex flex-wrap justify-end gap-x-3 gap-y-1 text-[12px] text-tx-secondary">
+          <button type="button" className="hover:text-tx-primary disabled:opacity-40 cursor-pointer"
+            disabled={!endpoints || !!fetching} onClick={() => handleFetchModels("test")}>
+            {t(fetching === "test" ? "models.testing" : "models.testConnection")}
+          </button>
+          <button type="button" className="hover:text-tx-primary disabled:opacity-40 cursor-pointer"
+            disabled={!endpoints || !!fetching} onClick={() => handleFetchModels("import")}>
+            {t(fetching === "import" ? "models.fetching" : "models.fetchAvailable")}
+          </button>
+        </div>
       </div>
 
       {fetchInfo && (
         <div
-          className={`text-[11px] rounded-lg px-2.5 py-1.5 ${
+          role={fetchInfo.isError ? "alert" : "status"}
+          className={`text-[12px] rounded-lg px-2.5 py-1.5 ${
             fetchInfo.isError
               ? "bg-danger-bg text-danger"
               : "bg-success-bg text-success"
@@ -333,6 +344,8 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
               const uid = seenUids.has(baseUid) ? `${baseUid}::dup-${idx}` : baseUid;
               seenUids.add(uid);
               const isExpanded = Boolean(expandedIds[uid]);
+              const modelEndpoints = isExpanded && endpoints && (m.api && m.api !== protocol || (m.api ?? protocol) === "google-generative-ai")
+                ? providerEndpoints(baseUrl, m.api ?? protocol, m.id) : null;
               const inputTypes = m.input || ["text"];
               const hasText = inputTypes.includes("text");
               const hasImage = inputTypes.includes("image");
@@ -433,6 +446,12 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
                   {/* Expanded Model Config Body */}
                   {isExpanded && (
                     <div className="mt-3 pl-5 pr-1 space-y-3">
+                      {modelEndpoints && (
+                        <div className="text-[12px] text-tx-secondary [overflow-wrap:anywhere]">
+                          {t("models.generationUrl")} <code dir="ltr">POST {modelEndpoints.generation}</code>
+                          {modelEndpoints.repeatedPath && <p role="alert" className="text-danger">{t("models.repeatedPath")}</p>}
+                        </div>
+                      )}
                       {/* Context Window & Max Output Tokens */}
                       <div className="grid grid-cols-2 gap-3">
                         <div>

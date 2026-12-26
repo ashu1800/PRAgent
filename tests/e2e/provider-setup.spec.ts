@@ -76,7 +76,14 @@ test("manual provider setup supports model catalog import and creation", async (
   await providerDialog.getByRole("textbox", { name: "显示名称", exact: true }).fill("Ollama");
   await providerDialog.getByRole("textbox", { name: "API 地址", exact: true }).fill("http://127.0.0.1:11434/v1");
   await expect(providerDialog.getByRole("combobox", { name: "API 协议", exact: true })).toHaveAttribute("data-value", "openai-completions");
-  await expect(providerDialog.getByRole("button", { name: "测试连接" })).toHaveCount(0);
+  await expect(providerDialog.getByText("POST http://127.0.0.1:11434/v1/chat/completions", { exact: true })).toBeVisible();
+  const testConnection = providerDialog.getByRole("button", { name: "测试连接" });
+  await testConnection.click();
+  await expect(providerDialog.getByRole("status")).toContainText("未验证生成能力");
+  await expect(page.getByRole("dialog", { name: "选择要导入的模型" })).toHaveCount(0);
+  await expect(providerDialog.getByRole("textbox", { name: "模型 ID" })).toHaveCount(0);
+  expect((await calls()).filter((name) => name === "config_fetch_models")).toHaveLength(1);
+  expect(await calls()).not.toContain("agent_prompt");
   await expect(providerDialog.getByRole("button", { name: "测试生成" })).toHaveCount(0);
   await modelFetch.click();
   const importDialog = page.getByRole("dialog", { name: "选择要导入的模型" });
