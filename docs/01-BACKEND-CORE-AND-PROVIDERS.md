@@ -9,7 +9,7 @@
 2. **项目级目录 (`project_dir`)**：
    - 当前会话工作区 `cwd` 下优先使用 `<cwd>/.pi/`；若 `.pi/` 不存在且 `<cwd>/.pragent/` 存在，则回退 `<cwd>/.pragent/`。
 3. **关键文件/目录路径**：
-   - `<agent_dir>/settings.json`（全局设置）与项目级 `settings.json`（项目级覆盖受安全白名单限制：禁止覆盖 `defaultTools`、`shellPath`、`bashAutoBackgroundSecs`、`subagent`、`computerUse`、`smartContext`、`editMode`、`modelEditModes`、`diagnosticsAfterEdit`、`code*`、`verificationLoop`、`codingMcpHints`、`teamCoordination`、`defaultMaxGoalRounds`、`projectDoc*`、`enableCodexGlobalGuidance`、`schema`、`timeline`、`unknownFields`；`disabledSkills` 按并集合并）
+   - `<agent_dir>/settings.json`（全局设置）与项目级 `settings.json`（项目级覆盖受安全白名单限制：禁止覆盖 `defaultTools`、`shellPath`、`bashAutoBackgroundSecs`、`subagent`、`computerUse`、`smartContext`、`diagnosticsAfterEdit`、`code*`、`verificationLoop`、`codingMcpHints`、`teamCoordination`、`defaultMaxGoalRounds`、`projectDoc*`、`enableCodexGlobalGuidance`、`schema`、`timeline`、`unknownFields`；`disabledSkills` 按并集合并）
    - `<agent_dir>/models.json`（自定义 Provider / 模型覆盖）
    - `<agent_dir>/auth.json`（凭据索引；Unix 下使用 `0o600`，已保护的 API Key 不以明文写入）
    - `<agent_dir>/sessions/`（`agent_dir.join("sessions")`，独立于 Pi 会话库）
@@ -62,7 +62,7 @@ pub struct ThinkingBudgets {
 }
 ```
 
-> 除上述核心字段外，`PiSettings`（`src-tauri/src/config/settings.rs`）还包含 `schema`（`$schema`）、`disabledSkills`、`defaultTools`、`shellPath`、`bashAutoBackgroundSecs`、`smartContext`、`editMode`、`modelEditModes`、`diagnosticsAfterEdit`、`codeStructure`、`codeStructureIndex`、`codeRefactor`、`verificationLoop`、`codingMcpHints`、`codeAdvisor`、`codeGraph`、`codeDebug`、`teamCoordination`、`computerUse`、`subagent`、`timeline`、`webSearch`、`usageBudget`、`defaultMaxGoalRounds`、`projectDocMaxBytes`、`projectDocFallbackFilenames`、`enableCodexGlobalGuidance`。
+> 除上述核心字段外，`PiSettings`（`src-tauri/src/config/settings.rs`）还包含 `schema`（`$schema`）、`disabledSkills`、`defaultTools`、`shellPath`、`bashAutoBackgroundSecs`、`smartContext`、`diagnosticsAfterEdit`、`codeStructure`、`codeStructureIndex`、`codeRefactor`、`verificationLoop`、`codingMcpHints`、`codeAdvisor`、`codeGraph`、`codeDebug`、`teamCoordination`、`computerUse`、`subagent`、`timeline`、`webSearch`、`usageBudget`、`defaultMaxGoalRounds`、`projectDocMaxBytes`、`projectDocFallbackFilenames`、`enableCodexGlobalGuidance`。
 >
 > **UI 自身私有设置**（主题 `light/dark`、调色板、字体缩放 `12..17px`、左侧栏宽度与折叠、常用工作区历史等）存放在 `<agent_dir>/ui-prefs.json`（`config/ui_prefs.rs`），不写入 `settings.json`。
 

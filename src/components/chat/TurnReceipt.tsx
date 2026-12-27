@@ -91,7 +91,6 @@ export function TurnReceipt({ summary, turnId, onLocate }: {
           <span className="text-[12px] font-normal tabular-nums text-tx-secondary @max-[380px]:col-start-2 @max-[380px]:col-span-2 @max-[380px]:row-start-2">
             {hasFiles ? t("turn.receiptCounts", { files: summary.fileCount, commands: summary.commands.length })
               : t("turn.commandCount", { count: summary.commands.length })}
-            {failures.length > 0 && <span className="ml-2 font-medium text-danger">{t("turn.failedCount", { count: failures.length })}</span>}
           </span>
           {hasFiles && <span className="pragent-diff-stat @max-[380px]:col-start-3 @max-[380px]:row-start-1">
             <span className="text-[var(--diff-add-ink)]">+{summary.addedLines}</span>
@@ -181,9 +180,11 @@ export function TurnReceipt({ summary, turnId, onLocate }: {
             {commands.slice(0, limit).map((command) => (
               <div key={command.id} data-failed={command.failed} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 rounded-lg border border-bd-subtle bg-code px-3 py-2 data-[failed=true]:border-danger/35 data-[failed=true]:bg-danger-bg">
                 <code className="pragent-tool-io min-w-0 whitespace-pre-wrap text-tx-primary [overflow-wrap:anywhere]">{command.command || "bash"}</code>
-                <span className={`ml-auto text-[12px] tabular-nums ${command.failed ? "font-medium text-[var(--diff-del-ink)]" : command.exitCode === 0 ? "text-[var(--diff-add-ink)]" : "text-tx-secondary"}`}>
-                  {command.exitCode != null ? t("turn.exitCode", { code: command.exitCode }) : command.failed ? t("turn.commandFailed") : t("turn.noExitCode", { state: command.status ?? "—" })}
-                </span>
+                {command.failed && (
+                  <span className="ml-auto text-[12px] font-medium tabular-nums text-[var(--diff-del-ink)]">
+                    {command.exitCode != null ? t("turn.exitCode", { code: command.exitCode }) : t("turn.commandFailed")}
+                  </span>
+                )}
                 {command.sourceId && <button type="button" className="shrink-0 rounded px-1 py-0.5 text-xs text-accent-ink hover:underline"
                   aria-label={t("turn.locateCommand", { command: command.command || "bash" })}
                   onClick={() => onLocate(command.id, command.sourceId!)}>{t("turn.locate")}</button>}

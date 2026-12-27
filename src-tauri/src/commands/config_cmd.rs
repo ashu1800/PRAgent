@@ -84,8 +84,6 @@ pub async fn config_save_settings(
     settings.subagent = None;
     settings.computer_use = None;
     settings.smart_context = None;
-    settings.edit_mode = None;
-    settings.model_edit_modes.clear();
     settings.diagnostics_after_edit = None;
     settings.code_structure = None;
     settings.code_structure_index = None;

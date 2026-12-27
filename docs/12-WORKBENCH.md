@@ -61,7 +61,7 @@
 
 - **手动查询**：按需启动服务，最多复用一个空闲进程。文件变化、切换工作区或服务、撤销信任或空闲约 45 秒会停止复用。客户端请求 Cargo、Go 离线分析，关闭 Rust 构建脚本和过程宏以及 TypeScript 自动获取类型声明。语言服务仍能读取项目配置，以当前用户权限运行，不在沙箱中。
 - **Agent 查询**：`code_navigate` 只返回语义结果，使用工作区相对路径、从 1 开始的行号和 UTF-16 列号。计划模式和只读工作区不运行此工具。参数见[工具说明](02-TOOLS-SESSION-COMPACTION.md#16-code_navigate-语义查询与写后诊断)。
-- **编辑后自动诊断**：在「软件设置 → 智能体」开启，默认关闭。仅完全权限且可使用 `code_navigate` 时，`edit` / `write` 成功修改工作区内的 Rust 或 TypeScript 文件后才检查该文件。诊断超时、缺少服务或取消检查不会撤销写入。未报告问题不等于项目构建或测试通过。设置页同时包含文件编辑方式（`editMode`）、验证与纠错（`verificationLoop`）、编程 MCP 按需提示（`codingMcpHints`）、4 套场景预设（`daily` / `largeRepo` / `refactor` / `release`）以及本机工具依赖检查（`codingToolsStatus`）。
+- **编辑后自动诊断**：在「软件设置 → 智能体」开启，默认关闭。仅完全权限且可使用 `code_navigate` 时，`edit` / `write` 成功修改工作区内的 Rust 或 TypeScript 文件后才检查该文件。诊断超时、缺少服务或取消检查不会撤销写入。未报告问题不等于项目构建或测试通过。设置页同时包含验证与纠错（`verificationLoop`）、编程 MCP 按需提示（`codingMcpHints`）、4 套场景预设（`daily` / `largeRepo` / `refactor` / `release`）以及本机工具依赖检查（`codingToolsStatus`）。
 - **按需查看代码结构**：在「软件设置 → 智能体」打开「代码结构工具」后，本地完全权限 Agent 可用工作区外安装的 `ast-grep` 查询 Rust、TypeScript 和 TSX 声明、按名称读取源码、匹配语法结构或查看仓库地图。「代码结构声明索引」单独控制持久会话的本机 SQLite 缓存，两项默认关闭。它们不会改变手动代码导航，也不能替代语义查询。见[工具说明](02-TOOLS-SESSION-COMPACTION.md#17-code_structure-只读结构查询)。
 - **多文件重构**：在「软件设置 → 智能体」启用「代码重构工具」，默认关闭且独立于代码结构开关。本地完全权限主会话可查询引用、预览 Rust 或 TypeScript 语义重命名和 AST 替换。预览不改文件；应用后按文件计入差异，持久会话可按整轮回退。预览 ID 不随会话恢复或分叉。见[参数和限制](02-TOOLS-SESSION-COMPACTION.md#18-code_refactor-影响查询与多文件重构)。
 

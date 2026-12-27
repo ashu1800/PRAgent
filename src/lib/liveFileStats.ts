@@ -64,50 +64,6 @@ export interface LineDiffCounts {
   removedLines: number;
 }
 
-export type EditLineOp = "replace" | "before" | "after" | "delete";
-
-export interface EditLineEdit {
-  op: EditLineOp;
-  start: number;
-  end: number;
-  content: string;
-}
-
-function isEditLineOp(value: unknown): value is EditLineOp {
-  return value === "replace" || value === "before" || value === "after" || value === "delete";
-}
-
-function readEditLineOp(value: unknown): EditLineEdit | null {
-  if (!value || typeof value !== "object") return null;
-  const edit = value as Record<string, unknown>;
-  if (!isEditLineOp(edit.op) || typeof edit.content !== "string") return null;
-  const { start, end } = edit;
-  if (
-    typeof start !== "number" ||
-    typeof end !== "number" ||
-    !Number.isSafeInteger(start) ||
-    !Number.isSafeInteger(end) ||
-    start < 1 ||
-    end < start ||
-    ((edit.op === "before" || edit.op === "after") && start !== end) ||
-    (edit.op === "delete" && edit.content !== "")
-  ) {
-    return null;
-  }
-  return { op: edit.op, start, end, content: edit.content };
-}
-
-// 只提取已完整传输的快照操作，旧协议仍走下方的文本差异计算。
-export function readEditLineOps(args: Record<string, unknown> | undefined | null): EditLineEdit[] {
-  if (!args || !Array.isArray(args.edits)) return [];
-  const out: EditLineEdit[] = [];
-  for (const item of args.edits) {
-    const edit = readEditLineOp(item);
-    if (edit) out.push(edit);
-  }
-  return out;
-}
-
 /**
  * Line-level added/removed counts between the old and new snippets. Common leading and
  * trailing lines are trimmed first; the middle is diffed exactly while small enough, else
@@ -167,40 +123,11 @@ export function getLiveFileStats(
     return lines > 0 ? { kind: "write", lines } : null;
   }
   if (toolName === "edit") {
-    const lineEdits = readEditLineOps(args);
-    if (lineEdits.length > 0) {
-      let addedLines = 0;
-      let removedLines = 0;
-      for (const edit of lineEdits) {
-        if (edit.op !== "before" && edit.op !== "after") {
-          removedLines += edit.end - edit.start + 1;
-        }
-        if (edit.op !== "delete") {
-          addedLines += countTextLines(edit.content);
-        }
-      }
-      if (addedLines === 0 && removedLines === 0) return null;
-      return { kind: "edit", addedLines, removedLines };
-    }
-    // 兼容旧会话和仍在传输中的旧格式调用。
-    const edits = Array.isArray(args.edits)
-      ? args.edits
-      : [{ oldText: args.oldText, newText: args.newText }];
-    let addedLines = 0;
-    let removedLines = 0;
-    for (const edit of edits) {
-      if (!edit || typeof edit !== "object") continue;
-      const { oldText, newText } = edit as Record<string, unknown>;
-      // 参数逐字段流入：newText 尚未开始时不提前显示删除，空 oldText 也无效。
-      if (typeof oldText !== "string" || typeof newText !== "string" || oldText.length === 0) {
-        continue;
-      }
-      const diff = diffLineCounts(oldText, newText);
-      addedLines += diff.addedLines;
-      removedLines += diff.removedLines;
-    }
-    if (addedLines === 0 && removedLines === 0) return null;
-    return { kind: "edit", addedLines, removedLines };
+    const oldText = typeof args.old_string === "string" ? args.old_string : "";
+    const newText = typeof args.new_string === "string" ? args.new_string : "";
+    if (!oldText || typeof args.new_string !== "string") return null;
+    const diff = diffLineCounts(oldText, newText);
+    return diff.addedLines || diff.removedLines ? { kind: "edit", ...diff } : null;
   }
   return null;
 }

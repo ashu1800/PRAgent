@@ -814,7 +814,6 @@ mod tests {
         records: PathBuf,
         session: SessionManager,
         turn: String,
-        snapshots: Option<crate::tools::edit::snapshot::Store>,
     }
 
     impl Fixture {
@@ -851,7 +850,6 @@ mod tests {
                 records,
                 session,
                 turn,
-                snapshots: None,
             }
         }
 
@@ -859,7 +857,6 @@ mod tests {
             let call_id = uuid::Uuid::new_v4().to_string();
             let ctx = ToolContext {
                 cwd: self.cwd.clone(),
-                edit_snapshots: self.snapshots.as_ref().map(|s| s.for_call(&call_id)),
                 file_rewind: recorded.then(|| FileRewindRecorder {
                     directory: record_directory(&self.records, &self.session.header.id),
                     session_id: self.session.header.id.clone(),
@@ -892,19 +889,19 @@ mod tests {
             fs::write(self.cwd.join("中文.txt"), "\u{feff}第一行\r\n原文\r\n").unwrap();
             self.call(
                 EditTool,
-                json!({"path": "中文.txt", "oldText": "原文", "newText": "第一次"}),
+                json!({"file_path": "中文.txt", "old_string": "原文", "new_string": "第一次"}),
                 true,
             )
             .await;
             self.call(
                 EditTool,
-                json!({"path": "中文.txt", "oldText": "第一次", "newText": "第二次"}),
+                json!({"file_path": "中文.txt", "old_string": "第一次", "new_string": "第二次"}),
                 true,
             )
             .await;
             self.call(
                 WriteTool,
-                json!({"path": "新文件.txt", "content": "新增"}),
+                json!({"file_path": "新文件.txt", "content": "新增"}),
                 true,
             )
             .await;
@@ -1004,47 +1001,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn snapshot_batch_records_one_receipt_and_rewinds_exact_bytes() {
+    async fn canonical_edit_records_one_receipt_and_rewinds_exact_bytes() {
         let mut f = Fixture::new();
         let path = f.cwd.join("中文.txt");
         let before = "\u{feff}首行\r\n内容\n末行";
         fs::write(&path, before).unwrap();
-        let store = crate::tools::edit::snapshot::Store::default().for_call("page");
-        let revision = store
-            .register(
-                "read",
-                &path,
-                before.as_bytes(),
-                vec![(1, "1| 首行".into()), (3, "3| 末行".into())],
-            )
-            .unwrap();
-        store.observe(&[AgentMessage::ToolResult {
-            tool_call_id: "page".into(),
-            tool_name: "read".into(),
-            content: vec![crate::llm::ToolResultContentPart::Text {
-                text: format!("[revision={revision}]\n1| 首行\n3| 末行"),
-            }],
-            details: None,
-            is_error: false,
-            timestamp: 1,
-        }]);
-        f.snapshots = Some(store);
         let details = f
             .call(
                 EditTool,
-                json!({"path":"中文.txt", "revision":revision, "edits":[
-                    {"op":"replace", "start":1,"end":1,"content":"标题"},
-                    {"op":"after", "start":3,"end":3,"content":"附注"}
-                ]}),
+                json!({"file_path":"中文.txt", "old_string":"行", "new_string":"段", "replace_all":true}),
                 true,
             )
             .await;
         assert!(details["fileRewindId"].is_string());
-        assert_eq!(details["replacements"], 2);
-        assert_eq!(
-            fs::read_to_string(&path).unwrap(),
-            "\u{feff}标题\r\n内容\n末行\n附注"
-        );
+        assert!(details.get("before").is_none());
+        assert!(details.get("after").is_none());
+        let after = "\u{feff}首段\r\n内容\n末段";
+        assert_eq!(fs::read(&path).unwrap(), after.as_bytes());
         let view = preview(&f.session, &f.records, &f.turn).unwrap();
         assert_eq!(
             apply(&f.session, &f.records, &f.turn, &view.token).unwrap(),
@@ -1078,7 +1051,11 @@ mod tests {
     async fn rejects_replaced_file_with_identical_content_and_unrecorded_edits() {
         let mut fixture = Fixture::new();
         fixture
-            .call(WriteTool, json!({"path": "a", "content": "same"}), true)
+            .call(
+                WriteTool,
+                json!({"file_path": "a", "content": "same"}),
+                true,
+            )
             .await;
         let view = preview(&fixture.session, &fixture.records, &fixture.turn).unwrap();
         fs::rename(fixture.cwd.join("a"), fixture.cwd.join("original")).unwrap();
@@ -1094,12 +1071,16 @@ mod tests {
 
         let mut fixture = Fixture::new();
         fixture
-            .call(WriteTool, json!({"path": "a", "content": "same"}), true)
+            .call(
+                WriteTool,
+                json!({"file_path": "a", "content": "same"}),
+                true,
+            )
             .await;
         fixture
             .call(
                 WriteTool,
-                json!({"path": "b", "content": "unrecorded"}),
+                json!({"file_path": "b", "content": "unrecorded"}),
                 false,
             )
             .await;

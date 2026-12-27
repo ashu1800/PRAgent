@@ -1,189 +1,585 @@
 use std::fmt::Write as _;
 use std::io::{Cursor, Read};
-
-mod pdf;
+use std::path::Path;
 
 use async_trait::async_trait;
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use image::codecs::jpeg::JpegEncoder;
-use image::imageops::FilterType;
-use image::{DynamicImage, ExtendedColorType, GenericImageView, ImageEncoder, ImageFormat};
+use image::ImageFormat;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
-pub const MAX_IMAGE_EDGE: u32 = 2000;
-pub const MAX_IMAGE_BYTES: usize = 3_500_000;
+use crate::error::{AppError, AppResult};
+use crate::llm::ToolDefinition;
+use crate::tools::{format_display_path, AgentTool, ToolContext, ToolExecutionOutput};
 
+use super::fs_backend;
+
+/// DeepSeek Harness `tool-fs` 的默认 read 窗口。
+pub const MAX_IMAGE_EDGE: u32 = 2000;
+
+pub const READ_LIMIT: usize = 2000;
+pub const READ_MAX_LINE_LENGTH: usize = 2000;
+pub const READ_MAX_BYTES: usize = 50 * 1024;
+pub const READ_STREAM_MIN_SIZE: u64 = 10 * 1024 * 1024;
+
+const READ_STREAM_CHUNK_BYTES: usize = 16 * 1024;
+
+/// 资源展开和附件预览仍复用的图像规范化 helper；canonical `read` 不会调用它。
 pub struct NormalizedImage {
     pub data: Vec<u8>,
     pub mime_type: String,
     pub note: Option<String>,
 }
 
-/// Resizes and/or re-encodes oversized images so vision payloads fit model dimension and size limits.
 pub fn normalize_image_for_llm(bytes: &[u8], mime_type: &str) -> NormalizedImage {
-    let mut reader = match image::ImageReader::new(Cursor::new(bytes)).with_guessed_format() {
-        Ok(reader) => reader,
-        Err(_) => {
-            return NormalizedImage {
-                data: Vec::new(),
-                mime_type: mime_type.to_string(),
-                note: Some("image header could not be decoded".to_string()),
-            };
-        }
-    };
-    let mut limits = image::Limits::default();
-    limits.max_alloc = Some(64 * 1024 * 1024);
-    limits.max_image_width = Some(12_000);
-    limits.max_image_height = Some(12_000);
-    reader.limits(limits);
-    let Ok(decoded) = reader.decode() else {
+    let Ok(image) = image::load_from_memory(bytes) else {
         return NormalizedImage {
             data: Vec::new(),
-            mime_type: mime_type.to_string(),
-            note: Some("image could not be decoded within limits".to_string()),
+            mime_type: mime_type.to_owned(),
+            note: Some("image could not be decoded".into()),
         };
     };
-
-    let (orig_w, orig_h) = decoded.dimensions();
-    if orig_w <= MAX_IMAGE_EDGE && orig_h <= MAX_IMAGE_EDGE && bytes.len() <= MAX_IMAGE_BYTES {
+    if bytes.len() <= 3_500_000 && image.width() <= 2000 && image.height() <= 2000 {
         return NormalizedImage {
             data: bytes.to_vec(),
-            mime_type: mime_type.to_string(),
+            mime_type: mime_type.to_owned(),
             note: None,
         };
     }
-
-    let mut current: DynamicImage = if orig_w > MAX_IMAGE_EDGE || orig_h > MAX_IMAGE_EDGE {
-        decoded.resize(MAX_IMAGE_EDGE, MAX_IMAGE_EDGE, FilterType::Lanczos3)
+    let image = image.resize(2000, 2000, image::imageops::FilterType::Lanczos3);
+    let mut output = Vec::new();
+    let (mime, format) = if mime_type == "image/png" {
+        ("image/png", ImageFormat::Png)
     } else {
-        decoded
+        ("image/jpeg", ImageFormat::Jpeg)
     };
-
-    // Preserve lossless PNG for alpha/UI screenshots when original is PNG, unless an opaque
-    // resized PNG balloons past JPEG size (e.g. solid-color / smooth gradients).
-    if mime_type == "image/png" {
-        let mut png_buf = Vec::new();
-        if current
-            .write_to(&mut Cursor::new(&mut png_buf), ImageFormat::Png)
-            .is_ok()
-            && png_buf.len() <= MAX_IMAGE_BYTES
-        {
-            let mut prefer_png = true;
-            if !current.color().has_alpha() {
-                let rgb = current.to_rgb8();
-                let (fw, fh) = rgb.dimensions();
-                let mut jpg_buf = Vec::new();
-                if JpegEncoder::new_with_quality(&mut jpg_buf, 85)
-                    .write_image(rgb.as_raw(), fw, fh, ExtendedColorType::Rgb8)
-                    .is_ok()
-                    && jpg_buf.len() < png_buf.len()
-                    && jpg_buf.len() <= MAX_IMAGE_BYTES
-                {
-                    return NormalizedImage {
-                        note: Some(format!(
-                            "normalized {}x{} -> {}x{}, {} -> {} bytes (image/jpeg)",
-                            orig_w,
-                            orig_h,
-                            fw,
-                            fh,
-                            bytes.len(),
-                            jpg_buf.len()
-                        )),
-                        data: jpg_buf,
-                        mime_type: "image/jpeg".to_string(),
-                    };
-                }
-                prefer_png = png_buf.len() <= MAX_IMAGE_BYTES;
-            }
-            if prefer_png {
-                let (fw, fh) = current.dimensions();
-                return NormalizedImage {
-                    note: Some(format!(
-                        "normalized {}x{} -> {}x{}, {} -> {} bytes (image/png)",
-                        orig_w,
-                        orig_h,
-                        fw,
-                        fh,
-                        bytes.len(),
-                        png_buf.len()
-                    )),
-                    data: png_buf,
-                    mime_type: "image/png".to_string(),
-                };
-            }
-        }
+    if image
+        .write_to(&mut Cursor::new(&mut output), format)
+        .is_err()
+    {
+        return NormalizedImage {
+            data: Vec::new(),
+            mime_type: mime_type.to_owned(),
+            note: Some("image could not be encoded".into()),
+        };
     }
-
-    // Encode as JPEG with adaptive quality and step-down resolution until under MAX_IMAGE_BYTES.
-    for scale_step in 0..3 {
-        if scale_step > 0 {
-            let (cw, ch) = current.dimensions();
-            let nw = ((cw as f32) * 0.75).round().max(320.0) as u32;
-            let nh = ((ch as f32) * 0.75).round().max(320.0) as u32;
-            current = current.resize(nw, nh, FilterType::Lanczos3);
-        }
-        let rgb = current.to_rgb8();
-        let (fw, fh) = rgb.dimensions();
-        for &quality in &[85u8, 72, 55] {
-            let mut jpg_buf = Vec::new();
-            let encoder = JpegEncoder::new_with_quality(&mut jpg_buf, quality);
-            if encoder
-                .write_image(rgb.as_raw(), fw, fh, ExtendedColorType::Rgb8)
-                .is_ok()
-                && (jpg_buf.len() <= MAX_IMAGE_BYTES || (scale_step == 2 && quality == 55))
-            {
-                return NormalizedImage {
-                    note: Some(format!(
-                        "normalized {}x{} -> {}x{}, {} -> {} bytes (image/jpeg)",
-                        orig_w,
-                        orig_h,
-                        fw,
-                        fh,
-                        bytes.len(),
-                        jpg_buf.len()
-                    )),
-                    data: jpg_buf,
-                    mime_type: "image/jpeg".to_string(),
-                };
-            }
-        }
-    }
-
     NormalizedImage {
-        data: bytes.to_vec(),
-        mime_type: mime_type.to_string(),
-        note: None,
+        data: output,
+        mime_type: mime.into(),
+        note: Some("image normalized for model limits".into()),
     }
 }
 
-use crate::error::{AppError, AppResult};
-use crate::llm::{ToolDefinition, ToolResultContentPart};
-use crate::tools::{
-    format_display_path, resolve_read_input, AgentTool, ToolContext, ToolExecutionOutput,
-    MAX_TOOL_BYTES, MAX_TOOL_LINES,
-};
-
-const MAX_READ_TEXT_BYTES: u64 = 20 * 1024 * 1024;
-const MAX_READ_IMAGE_RAW_BYTES: u64 = 25 * 1024 * 1024;
-const MAX_READ_LINE_CHARS: usize = 2000;
+pub fn image_mime_for_path(path: &Path) -> Option<&'static str> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        _ => None,
+    }
+}
 
 pub struct ReadTool;
+
+#[derive(Debug, Clone)]
+struct ReadArgs {
+    file_path: String,
+    offset: u64,
+    limit: usize,
+}
+
+#[derive(Debug, Clone)]
+struct FileTextLine {
+    number: u64,
+    text: String,
+}
+
+#[derive(Debug, Clone)]
+struct ReadWindow {
+    offset: u64,
+    limit: usize,
+    max_line_length: usize,
+    max_bytes: usize,
+}
+
+#[derive(Debug, Clone)]
+struct WindowResult {
+    lines: Vec<FileTextLine>,
+    total_lines: u64,
+    truncated_by_bytes: bool,
+}
+
+struct WindowBuilder {
+    request: ReadWindow,
+    lines: Vec<FileTextLine>,
+    total_lines: u64,
+    output_bytes: usize,
+    truncated_by_bytes: bool,
+    line_buffer: String,
+    line_buffer_units: usize,
+    line_has_text: bool,
+}
+
+struct Utf8StreamDecoder {
+    carry: Vec<u8>,
+}
+
+fn parse_args(args: &serde_json::Value) -> Result<ReadArgs, String> {
+    fs_backend::validate_keys(args, &["file_path", "offset", "limit"])?;
+    let file_path = args
+        .get("file_path")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "file_path must be a string".to_string())?;
+    if file_path.trim().is_empty() {
+        return Err("file_path must be a non-empty string".into());
+    }
+    let offset = match args.get("offset") {
+        None => 1u64,
+        Some(value) => parse_positive_integer(value, "offset")?,
+    };
+    let limit_number = match args.get("limit") {
+        None => READ_LIMIT as u64,
+        Some(value) => parse_positive_integer(value, "limit")?,
+    };
+    if limit_number > READ_LIMIT as u64 {
+        return Err(format!(
+            "limit must be less than or equal to {}",
+            READ_LIMIT
+        ));
+    }
+    Ok(ReadArgs {
+        file_path: file_path.to_owned(),
+        offset,
+        limit: limit_number as usize,
+    })
+}
+
+fn parse_positive_integer(value: &serde_json::Value, name: &str) -> Result<u64, String> {
+    let Some(number) = value.as_u64() else {
+        return Err(format!("{name} must be a positive integer"));
+    };
+    if number == 0 {
+        return Err(format!("{name} must be a positive integer"));
+    }
+    Ok(number)
+}
+
+pub(crate) fn valid_read_arguments(args: &serde_json::Value) -> bool {
+    parse_args(args).is_ok()
+}
+
+fn should_stream(size: u64) -> bool {
+    size >= READ_STREAM_MIN_SIZE
+}
+
+fn utf16_units(ch: char) -> usize {
+    if (ch as u32) > 0xFFFF {
+        2
+    } else {
+        1
+    }
+}
+
+fn utf16_len(value: &str) -> usize {
+    let mut len = 0usize;
+    for ch in value.chars() {
+        len += utf16_units(ch);
+    }
+    len
+}
+
+fn truncate_line(line: &str, max_line_length: usize) -> String {
+    if utf16_len(line) <= max_line_length {
+        return line.to_owned();
+    }
+    let mut units = 0usize;
+    let mut end = 0usize;
+    for ch in line.chars() {
+        let width = utf16_units(ch);
+        if units + width > max_line_length {
+            break;
+        }
+        units += width;
+        end += ch.len_utf8();
+    }
+    format!(
+        "{}... (line truncated to {} chars)",
+        &line[..end],
+        max_line_length
+    )
+}
+
+fn ut8_sequence_width(first: u8) -> usize {
+    match first {
+        0x00..=0x7F => 1,
+        0xC2..=0xDF => 2,
+        0xE0..=0xEF => 3,
+        0xF0..=0xF4 => 4,
+        _ => 0,
+    }
+}
+
+fn ut8_second_byte_ok(first: u8, second: u8) -> bool {
+    match first {
+        0xE0 => (0xA0..=0xBF).contains(&second),
+        0xED => (0x80..=0x9F).contains(&second),
+        0xF0 => (0x90..=0xBF).contains(&second),
+        0xF4 => (0x80..=0x8F).contains(&second),
+        _ => (0x80..=0xBF).contains(&second),
+    }
+}
+
+fn ut8_partial_prefix_ok(first: u8, tail: &[u8]) -> bool {
+    for (index, byte) in tail.iter().enumerate() {
+        if index == 0 {
+            if !ut8_second_byte_ok(first, *byte) {
+                return false;
+            }
+        } else if !(0x80..=0xBF).contains(byte) {
+            return false;
+        }
+    }
+    true
+}
+
+fn ut8_sequence_ok(first: u8, tail: &[u8]) -> bool {
+    let width = ut8_sequence_width(first);
+    if width == 1 {
+        return true;
+    }
+    if tail.len() + 1 != width {
+        return false;
+    }
+    ut8_partial_prefix_ok(first, tail)
+}
+
+impl Utf8StreamDecoder {
+    fn new() -> Self {
+        Self { carry: Vec::new() }
+    }
+
+    fn decode_chunk(&mut self, chunk: &[u8]) -> Result<String, String> {
+        let mut data: Vec<u8> = Vec::new();
+        data.extend_from_slice(&self.carry);
+        data.extend_from_slice(chunk);
+        self.carry = Vec::new();
+
+        let mut complete = 0usize;
+        let mut index = 0usize;
+        while index < data.len() {
+            let first = data[index];
+            let width = ut8_sequence_width(first);
+            if width == 0 {
+                return Err("invalid UTF-8 text".into());
+            }
+            let remaining = data.len() - index;
+            if remaining < width {
+                if !ut8_partial_prefix_ok(first, &data[index + 1..]) {
+                    return Err("invalid UTF-8 text".into());
+                }
+                self.carry.extend_from_slice(&data[index..]);
+                break;
+            }
+            if !ut8_sequence_ok(first, &data[index + 1..index + width]) {
+                return Err("invalid UTF-8 text".into());
+            }
+            index += width;
+            complete = index;
+        }
+        if complete == 0 {
+            return Ok(String::new());
+        }
+        std::str::from_utf8(&data[..complete])
+            .map(|text| text.to_owned())
+            .map_err(|_| "invalid UTF-8 text".to_string())
+    }
+
+    fn finish(&self) -> Result<(), String> {
+        if self.carry.is_empty() {
+            Ok(())
+        } else {
+            Err("invalid UTF-8 text".into())
+        }
+    }
+}
+
+impl WindowBuilder {
+    fn new(request: ReadWindow) -> Self {
+        Self {
+            request,
+            lines: Vec::new(),
+            total_lines: 0u64,
+            output_bytes: 0usize,
+            truncated_by_bytes: false,
+            line_buffer: String::new(),
+            line_buffer_units: 0usize,
+            line_has_text: false,
+        }
+    }
+
+    fn wants_next_line(&self) -> bool {
+        !self.truncated_by_bytes
+            && self.total_lines + 1 >= self.request.offset
+            && self.lines.len() < self.request.limit
+    }
+
+    fn append_to_line_buffer(&mut self, segment: &str) {
+        if !self.wants_next_line() {
+            return;
+        }
+        let cap = self.request.max_line_length + 2;
+        for ch in segment.chars() {
+            let units = utf16_units(ch);
+            if self.line_buffer_units + units > cap {
+                break;
+            }
+            self.line_buffer.push(ch);
+            self.line_buffer_units += units;
+        }
+    }
+
+    fn push_chunk(&mut self, chunk: &str) {
+        let mut start = 0usize;
+        for (index, byte) in chunk.bytes().enumerate() {
+            if byte == b'\n' {
+                self.append_to_line_buffer(&chunk[start..index]);
+                self.flush_line();
+                self.line_has_text = false;
+                start = index + 1;
+            }
+        }
+        self.append_to_line_buffer(&chunk[start..]);
+        if start < chunk.len() {
+            self.line_has_text = true;
+        }
+    }
+
+    fn flush_line(&mut self) {
+        let mut raw = self.line_buffer.as_str().to_owned();
+        if raw.ends_with("\r") {
+            raw.pop();
+        }
+        self.consume_line(&raw);
+        self.line_buffer = String::new();
+        self.line_buffer_units = 0usize;
+    }
+
+    fn consume_line(&mut self, raw_line: &str) {
+        let wanted = self.wants_next_line();
+        self.total_lines += 1;
+        if !wanted {
+            return;
+        }
+        let line = truncate_line(raw_line, self.request.max_line_length);
+        let separator = if self.lines.is_empty() { 0 } else { 1 };
+        let line_bytes = line.len() + separator;
+        if self.output_bytes + line_bytes > self.request.max_bytes {
+            self.truncated_by_bytes = true;
+            return;
+        }
+        self.output_bytes += line_bytes;
+        self.lines.push(FileTextLine {
+            number: self.total_lines,
+            text: line,
+        });
+    }
+
+    fn finish(&mut self, display_path: &str) -> Result<WindowResult, String> {
+        if self.line_has_text {
+            self.flush_line();
+        }
+        if !self.truncated_by_bytes
+            && self.request.offset > self.total_lines
+            && !(self.total_lines == 0 && self.request.offset == 1)
+        {
+            return Err(format!(
+                "offset {} is out of range for \"{}\" ({} lines)",
+                self.request.offset, display_path, self.total_lines
+            ));
+        }
+        let lines = std::mem::take(&mut self.lines);
+        Ok(WindowResult {
+            lines,
+            total_lines: self.total_lines,
+            truncated_by_bytes: self.truncated_by_bytes,
+        })
+    }
+}
+
+fn format_read_output(display_path: &str, offset: u64, window: &WindowResult) -> String {
+    let end_line = window
+        .lines
+        .last()
+        .map(|line| line.number)
+        .unwrap_or(offset - 1);
+    let truncated_by_bytes = window.truncated_by_bytes;
+    let next = end_line + 1;
+    let footer = if truncated_by_bytes {
+        format!(
+            "(Output capped. Showing lines {}-{}. Use offset={} to continue.)",
+            offset, end_line, next
+        )
+    } else if end_line < window.total_lines {
+        format!(
+            "(Showing lines {}-{} of {}. Use offset={} to continue.)",
+            offset, end_line, window.total_lines, next
+        )
+    } else {
+        format!("(End of file - total {} lines)", window.total_lines)
+    };
+    let mut body = String::new();
+    if window.lines.is_empty() {
+        body.push_str(&footer);
+    } else {
+        for (index, line) in window.lines.iter().enumerate() {
+            if index > 0 {
+                body.push('\n');
+            }
+            let _ = write!(body, "{}: {}", line.number, line.text);
+        }
+        body.push_str("\n\n");
+        body.push_str(&footer);
+    }
+    format!("<path>{display_path}</path>\n<type>file</type>\n<content>\n{body}\n</content>")
+}
+
+fn build_details(display_path: &str, input: &ReadArgs, window: &WindowResult) -> serde_json::Value {
+    let mut lines: Vec<serde_json::Value> = Vec::new();
+    for line in window.lines.iter() {
+        lines.push(json!({
+            "number": line.number,
+            "text": line.text.as_str(),
+        }));
+    }
+    json!({
+        "path": display_path,
+        "offset": input.offset,
+        "lines": lines,
+        "totalLines": window.total_lines,
+    })
+}
+
+fn load_window(
+    path: &Path,
+    display_path: &str,
+    input: &ReadArgs,
+    cancel: &CancellationToken,
+) -> AppResult<Result<WindowResult, String>> {
+    if cancel.is_cancelled() {
+        return Err(AppError::Aborted);
+    }
+    let metadata = match std::fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Err(format!("cannot read \"{display_path}\": not found")))
+        }
+        Err(error) => {
+            return Ok(Err(format!("cannot read \"{display_path}\": {error}")));
+        }
+    };
+    if !metadata.is_file() {
+        return Ok(Err(format!(
+            "cannot read \"{display_path}\": not a regular file"
+        )));
+    }
+
+    let request = ReadWindow {
+        offset: input.offset,
+        limit: input.limit,
+        max_line_length: READ_MAX_LINE_LENGTH,
+        max_bytes: READ_MAX_BYTES,
+    };
+    let mut builder = WindowBuilder::new(request);
+
+    if should_stream(metadata.len()) {
+        let mut file = match std::fs::File::open(path) {
+            Ok(file) => file,
+            Err(error) => {
+                return Ok(Err(format!("cannot read \"{display_path}\": {error}")));
+            }
+        };
+        let mut chunk = [0u8; READ_STREAM_CHUNK_BYTES];
+        let mut decoder = Utf8StreamDecoder::new();
+        loop {
+            if cancel.is_cancelled() {
+                return Err(AppError::Aborted);
+            }
+            let count = match file.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(count) => count,
+                Err(ref error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => {
+                    return Ok(Err(format!("cannot read \"{display_path}\": {error}")));
+                }
+            };
+            let text = match decoder.decode_chunk(&chunk[..count]) {
+                Ok(text) => text,
+                Err(_) => {
+                    return Ok(Err(format!(
+                        "cannot read \"{display_path}\": not valid UTF-8 text"
+                    )));
+                }
+            };
+            if !text.is_empty() {
+                builder.push_chunk(&text);
+            }
+            if cancel.is_cancelled() {
+                return Err(AppError::Aborted);
+            }
+        }
+        if decoder.finish().is_err() {
+            return Ok(Err(format!(
+                "cannot read \"{display_path}\": not valid UTF-8 text"
+            )));
+        }
+    } else {
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                return Ok(Err(format!("cannot read \"{display_path}\": {error}")));
+            }
+        };
+        if cancel.is_cancelled() {
+            return Err(AppError::Aborted);
+        }
+        let text = match std::str::from_utf8(&bytes) {
+            Ok(text) => text.to_owned(),
+            Err(_) => {
+                return Ok(Err(format!(
+                    "cannot read \"{display_path}\": not valid UTF-8 text"
+                )));
+            }
+        };
+        builder.push_chunk(&text);
+        if cancel.is_cancelled() {
+            return Err(AppError::Aborted);
+        }
+    }
+
+    if cancel.is_cancelled() {
+        return Err(AppError::Aborted);
+    }
+    match builder.finish(display_path) {
+        Ok(window) => Ok(Ok(window)),
+        Err(error) => Ok(Err(error)),
+    }
+}
 
 #[async_trait]
 impl AgentTool for ReadTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
-            name: "read".to_string(),
-            description: "Read the contents of a file (lines are prefixed with 1-indexed `<line>| <text>`; omit `<line>| ` prefixes when passing `oldText` to `edit`). Output is capped at 2000 lines or 50KB (whichever is hit first) and lines longer than 2000 characters are middle-folded; use `offset` and `limit` to paginate large files. Text files that are not UTF-8 (GB18030/GBK, UTF-16 with or without BOM, Windows-1252) are decoded automatically and the detected encoding is noted in the output. Supports image files (png, jpg, jpeg, gif, webp). PDF files (.pdf, case-insensitive) are detected before text decoding: text is extracted page by page with `--- page N ---` markers (up to 200 pages, 8MB extracted text, 20s budget), and `offset`/`limit` paginate the extracted lines under the same 50KB/2000-line caps. Encrypted, corrupt, or scanned/image-only PDFs return an explanatory error instead of binary data.".to_string(),
+            name: "read".into(),
+            description: "Read a UTF-8 text file and return line-numbered content.".into(),
             parameters: json!({
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
-                    "path": { "type": "string", "description": "Path relative to the workspace, absolute path, or local file:// URL" },
-                    "offset": { "type": "integer", "minimum": 1, "description": "First line to read (1-indexed; for PDFs, the line in the extracted text). Use the next offset returned by the previous page and stop at EOF." },
-                    "limit": { "type": "integer", "minimum": 1, "description": "Maximum number of lines to read (up to 2000)" }
+                    "file_path": { "type": "string", "description": "Path to read, resolved by the filesystem backend." },
+                    "offset": { "type": "number", "description": "1-based first line to return. Defaults to 1." },
+                    "limit": { "type": "number", "description": "Maximum number of lines to return. Defaults to 2000." }
                 },
-                "required": ["path"]
+                "required": ["file_path"]
             }),
         }
     }
@@ -197,861 +593,305 @@ impl AgentTool for ReadTool {
         if cancel.is_cancelled() {
             return Err(AppError::Aborted);
         }
-        let raw_path = args
-            .get("path")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim();
-        if raw_path.is_empty() {
-            return Ok(err_output("Missing required parameter: path"));
-        }
-
-        let offset = match args.get("offset") {
-            None | Some(serde_json::Value::Null) => 1,
-            Some(value) => {
-                let Some(n) = value.as_u64().filter(|n| *n > 0) else {
-                    if let Some(n) = value.as_i64().filter(|n| *n < 1) {
-                        return Ok(err_output(&format!(
-                            "Invalid parameter 'offset': {n}. `offset` must be >= 1 (1-indexed line number). To inspect the end of a file, read with a positive `offset` near the end or use `bash` (`tail`)."
-                        )));
-                    }
-                    return Ok(err_output(
-                        "Invalid parameter `offset`: expected a positive integer (1-indexed).",
-                    ));
-                };
-                match usize::try_from(n) {
-                    Ok(n) => n,
-                    Err(_) => {
-                        return Ok(err_output("`offset` exceeds the supported integer range."))
-                    }
-                }
-            }
+        let input = match parse_args(&args) {
+            Ok(input) => input,
+            Err(error) => return Ok(ToolExecutionOutput::error(error)),
         };
-        let limit = match args.get("limit") {
-            None | Some(serde_json::Value::Null) => MAX_TOOL_LINES,
-            Some(value) => {
-                let Some(n) = value.as_u64().filter(|n| *n > 0) else {
-                    if let Some(n) = value.as_i64().filter(|n| *n < 1) {
-                        return Ok(err_output(&format!(
-                            "Invalid parameter 'limit': {n}. `limit` must be >= 1."
-                        )));
-                    }
-                    return Ok(err_output(
-                        "Invalid parameter `limit`: expected a positive integer.",
-                    ));
-                };
-                n.min(MAX_TOOL_LINES as u64) as usize
-            }
+        let resolved = match fs_backend::resolve_read(ctx, &input.file_path) {
+            Ok(path) => path,
+            Err(error) => return Ok(ToolExecutionOutput::error(error.to_string())),
         };
-
-        let ctx = ctx.clone();
-        let raw_path = raw_path.to_owned();
-        let worker = tokio::task::spawn_blocking(move || read_file(&ctx, &raw_path, offset, limit));
-        tokio::select! {
-            biased;
-            _ = cancel.cancelled() => Err(AppError::Aborted),
-            result = worker => result.map_err(|e| AppError::Tool(format!("Read worker failed: {e}")))?,
-        }
-    }
-}
-
-fn read_file(
-    ctx: &ToolContext,
-    raw_path: &str,
-    offset: usize,
-    limit: usize,
-) -> AppResult<ToolExecutionOutput> {
-    let (resolved, spelling) = match resolve_read_input(ctx, raw_path) {
-        Ok(p) => p,
-        Err(e @ AppError::NotFound(_)) => {
-            return Ok(err_output(&format!(
-                "{e}\nUse `ls` or `find` to check the exact path. For generated files, confirm the producing command finished and the file still exists."
-            )))
-        }
-        Err(e) => return Ok(err_output(&e.to_string())),
-    };
-    let mut result = read_resolved(
-        ctx,
-        &resolved,
-        spelling.as_deref().unwrap_or(raw_path),
-        offset,
-        limit,
-    )?;
-    if let Some(name) = spelling {
-        if let Some(ToolResultContentPart::Text { text }) = result.content.first_mut() {
-            text.push_str(&format!("\n\n[Resolved file path: {name:?}]"));
-        }
-        if let Some(details) = &mut result.details {
-            details["requestedPath"] = json!(raw_path);
-        }
-    }
-    Ok(result)
-}
-
-fn read_resolved(
-    ctx: &ToolContext,
-    resolved: &std::path::Path,
-    raw_path: &str,
-    offset: usize,
-    limit: usize,
-) -> AppResult<ToolExecutionOutput> {
-    let meta = std::fs::metadata(resolved)?;
-    if !meta.is_file() {
-        return Ok(super::non_file_error(resolved, &meta));
-    }
-    let mime = image_mime_for_path(resolved);
-    let max_bytes = if mime.is_some() {
-        MAX_READ_IMAGE_RAW_BYTES
-    } else {
-        MAX_READ_TEXT_BYTES
-    };
-    if meta.len() > max_bytes {
-        return Ok(err_output(&format!(
-            "File too large to read ({} bytes > {} MB limit).",
-            meta.len(),
-            max_bytes / (1024 * 1024)
-        )));
-    }
-    if let Some(mime) = mime.filter(|_| !ctx.supports_image) {
-        return Ok(ToolExecutionOutput::text_with_details(
-                format!("Image file [{mime}] ({} bytes), but the active model does not support image inputs.", meta.len()),
-                json!({ "path": raw_path }),
-            ));
-    }
-    // 日志在读取期间可能继续增长，实际读取量也必须受限。
-    let mut bytes = Vec::with_capacity(meta.len() as usize + 1);
-    std::fs::File::open(resolved)?
-        .take(max_bytes + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > max_bytes {
-        return Ok(err_output(
-            "File grew beyond the read limit. Read a smaller file or inspect slices with `bash`.",
-        ));
-    }
-    if let Some(mime) = mime {
-        let norm = normalize_image_for_llm(&bytes, mime);
-        if norm.data.is_empty() {
-            return Ok(err_output(&format!(
-                "Image could not be decoded safely: {}",
-                norm.note.as_deref().unwrap_or("unknown image error")
-            )));
-        }
-        let out_mime = norm.mime_type;
-        let out_len = norm.data.len();
-        let encoded = BASE64.encode(&norm.data);
-        let summary = match norm.note {
-            Some(note) => format!("Read image file [{out_mime}] ({out_len} bytes; {note})"),
-            None => format!("Read image file [{out_mime}] ({out_len} bytes)"),
+        let display_path = format_display_path(&resolved);
+        let window = match load_window(&resolved, &display_path, &input, &cancel)? {
+            Ok(window) => window,
+            Err(error) => return Ok(ToolExecutionOutput::error(error)),
         };
-        return Ok(ToolExecutionOutput {
-            content: vec![
-                ToolResultContentPart::Text { text: summary },
-                ToolResultContentPart::Image {
-                    data: encoded,
-                    mime_type: out_mime,
-                },
-            ],
-            is_error: false,
-            details: Some(json!({ "path": raw_path })),
-        });
+        let rendered = format_read_output(&display_path, input.offset, &window);
+        let details = build_details(&display_path, &input, &window);
+        Ok(ToolExecutionOutput::text_with_details(rendered, details))
     }
-
-    if pdf::should_extract_pdf(resolved, &bytes) {
-        return read_pdf_bytes(resolved, raw_path, &bytes, offset, limit);
-    }
-
-    // 常见的 UTF-8 文件直接借用原始字节；含 NUL 的数据先走 UTF-16 识别。
-    let decoded;
-    let (text, encoding, lossy) = if let Some(s) = std::str::from_utf8(&bytes)
-        .ok()
-        .filter(|s| !s.contains('\0'))
-    {
-        (s.strip_prefix('\u{feff}').unwrap_or(s), "utf-8", false)
-    } else {
-        let Some(value) =
-            crate::text_encoding::decode_text(&bytes).filter(|d| !d.text.contains('\0'))
-        else {
-            return Ok(err_output(&format!(
-                    "Cannot read {} as text: it looks like a binary file. Use `bash` to inspect the raw bytes.",
-                    format_display_path(resolved)
-                )));
-        };
-        decoded = value;
-        (decoded.text.as_str(), decoded.encoding, decoded.had_errors)
-    };
-
-    let mut page = match paginate_lines(text, offset, limit, ctx.edit_snapshots.is_some()) {
-        Ok(page) => page,
-        Err(eof) => return Ok(past_end_output(raw_path, encoding, lossy, eof)),
-    };
-    let mut out = std::mem::take(&mut page.out);
-    if let Some(revision) = ctx.edit_snapshots.as_ref().and_then(|s| {
-        s.register(
-            "read",
-            resolved,
-            &bytes,
-            std::mem::take(&mut page.snapshot_rows),
-        )
-    }) {
-        out.insert_str(0, &format!("[revision={revision}]\n"));
-    }
-
-    let truncated = page.truncated();
-    let meta_notes = pagination_notes(&page, offset, limit, encoding, lossy);
-    if !meta_notes.is_empty() {
-        out.push_str("\n\n");
-        out.push_str(&meta_notes.join("\n"));
-    }
-
-    Ok(ToolExecutionOutput {
-        content: vec![ToolResultContentPart::Text { text: out }],
-        is_error: false,
-        details: Some(json!({
-            "path": raw_path,
-            "encoding": encoding,
-            "encodingLossy": lossy,
-            "truncated": truncated,
-            "linesFolded": page.lines_folded,
-            "totalLines": page.total_lines,
-            "eof": !truncated,
-            "nextOffset": truncated.then_some(page.end_line + 1),
-            "shownLines": format!("{offset}-{}", page.end_line)
-        })),
-    })
-}
-
-struct LinePage {
-    out: String,
-    end_line: usize,
-    total_lines: usize,
-    hit_byte_limit: bool,
-    lines_folded: bool,
-    snapshot_rows: Vec<(usize, String)>,
-}
-
-impl LinePage {
-    fn truncated(&self) -> bool {
-        self.end_line < self.total_lines || self.hit_byte_limit
-    }
-}
-
-struct PastEndInfo {
-    total_lines: usize,
-    past_end: bool,
-    last_page: usize,
-    message: String,
-}
-
-/// Shared `<line>| <text>` pagination used for both decoded text files and extracted PDF text.
-fn paginate_lines(
-    text: &str,
-    offset: usize,
-    limit: usize,
-    collect_snapshots: bool,
-) -> Result<LinePage, PastEndInfo> {
-    let total_lines =
-        text.matches('\n').count() + usize::from(!text.is_empty() && !text.ends_with('\n'));
-    if offset > total_lines {
-        // The last valid page reports EOF. An explicitly requested nonexistent
-        // line is still an error, with a usable offset for the final page.
-        let past_end = offset > total_lines.max(1);
-        let last_page = total_lines.saturating_sub(limit) + 1;
-        let message = if total_lines == 0 && past_end {
-            format!("Offset {offset} is beyond end of file (empty file, 0 lines). No page is available.")
-        } else if past_end {
-            format!("Offset {offset} is beyond end of file ({total_lines} lines total). Use offset={last_page} and limit={limit} for the last page.")
-        } else {
-            "(empty file — 0 lines, EOF)".to_string()
-        };
-        return Err(PastEndInfo {
-            total_lines,
-            past_end,
-            last_page,
-            message,
-        });
-    }
-
-    let start_idx = offset - 1;
-    let mut out = String::new();
-    let mut end_line = start_idx;
-    let mut hit_byte_limit = false;
-    let mut lines_folded = false;
-    let mut snapshot_rows = Vec::new();
-
-    for (i, line) in text
-        .split_terminator('\n')
-        .enumerate()
-        .skip(start_idx)
-        .take(limit)
-    {
-        let original_line = line;
-        let line = line.trim_end_matches('\r');
-        let folded = (line.len() > MAX_READ_LINE_CHARS)
-            .then(|| crate::tools::fold_long_line(line, MAX_READ_LINE_CHARS));
-        let shown = folded.as_deref().unwrap_or(line);
-        let previous_len = out.len();
-        if previous_len > 0 {
-            out.push('\n');
-        }
-        write!(out, "{}| {shown}", i + 1).unwrap();
-        if out.len() > MAX_TOOL_BYTES {
-            out.truncate(previous_len);
-            hit_byte_limit = true;
-            break;
-        }
-        if collect_snapshots
-            && shown == line
-            && (original_line == line
-                || ((i + 1 < total_lines || text.ends_with('\n'))
-                    && original_line.strip_suffix('\r') == Some(line)))
-        {
-            snapshot_rows.push((
-                i + 1,
-                out[previous_len..].trim_start_matches('\n').to_string(),
-            ));
-        }
-        lines_folded |= shown != line;
-        end_line = i + 1;
-    }
-
-    Ok(LinePage {
-        out,
-        end_line,
-        total_lines,
-        hit_byte_limit,
-        lines_folded,
-        snapshot_rows,
-    })
-}
-
-fn pagination_notes(
-    page: &LinePage,
-    offset: usize,
-    limit: usize,
-    encoding: &str,
-    lossy: bool,
-) -> Vec<String> {
-    let end_line = page.end_line;
-    let total_lines = page.total_lines;
-    let mut meta_notes: Vec<String> = Vec::new();
-    if page.hit_byte_limit && end_line < total_lines {
-        meta_notes.push(format!(
-                "[Output truncated at 50KB limit (lines {offset}-{end_line} of {total_lines}). Use offset={} to continue.]",
-                end_line + 1
-            ));
-    } else if page.hit_byte_limit {
-        meta_notes.push(format!(
-            "[Output truncated at 50KB limit on line {end_line} of {total_lines}.]"
-        ));
-    } else if end_line < total_lines {
-        meta_notes.push(format!(
-            "[Showing lines {offset}-{end_line} of {total_lines}. Use offset={} to continue.]",
-            end_line + 1
-        ));
-    } else if offset > 1 || total_lines == limit {
-        meta_notes.push(format!("[End of file at line {total_lines}.]"));
-    }
-    if page.lines_folded {
-        meta_notes.push(format!(
-                "[Some long lines were folded at {MAX_READ_LINE_CHARS} characters; use `bash` if you need exact untruncated slices.]"
-            ));
-    }
-    if encoding != "utf-8" || lossy {
-        if lossy {
-            meta_notes.push(format!(
-                "[Decoded as {encoding} (lossy: some invalid byte sequences were replaced).]"
-            ));
-        } else {
-            meta_notes.push(format!("[Decoded as {encoding}.]"));
-        }
-    }
-    meta_notes
-}
-
-fn past_end_output(
-    raw_path: &str,
-    encoding: &str,
-    lossy: bool,
-    eof: PastEndInfo,
-) -> ToolExecutionOutput {
-    ToolExecutionOutput {
-        content: vec![ToolResultContentPart::Text { text: eof.message }],
-        is_error: eof.past_end,
-        details: Some(json!({
-            "path": raw_path, "encoding": encoding, "encodingLossy": lossy,
-            "truncated": false, "totalLines": eof.total_lines, "shownLines": "0-0",
-            "eof": true, "nextOffset": null,
-            "suggestedOffset": (eof.past_end && eof.total_lines > 0).then_some(eof.last_page)
-        })),
-    }
-}
-
-fn read_pdf_bytes(
-    resolved: &std::path::Path,
-    raw_path: &str,
-    bytes: &[u8],
-    offset: usize,
-    limit: usize,
-) -> AppResult<ToolExecutionOutput> {
-    let extraction = match pdf::extract_pdf_text(bytes) {
-        Ok(extraction) => extraction,
-        Err(err) => {
-            return Ok(err_output(&format!(
-                "Cannot read PDF {}: {}",
-                format_display_path(resolved),
-                err.message()
-            )))
-        }
-    };
-    let encoding = "utf-8";
-    let lossy = false;
-    let mut page = match paginate_lines(&extraction.text, offset, limit, false) {
-        Ok(page) => page,
-        Err(eof) => return Ok(past_end_output(raw_path, encoding, lossy, eof)),
-    };
-    let line_truncated = page.truncated();
-    let pdf_truncated = extraction.extraction_truncated || extraction.page_limit_reached;
-    let mut meta_notes = pagination_notes(&page, offset, limit, encoding, lossy);
-    if extraction.page_limit_reached {
-        meta_notes.push(format!(
-            "[PDF has {} pages; only the first {} pages were extracted (page limit).]",
-            extraction.total_pages,
-            pdf::MAX_PDF_PAGES
-        ));
-    }
-    if extraction.extraction_truncated {
-        meta_notes.push(format!(
-            "[PDF text extraction stopped at the {}KB extracted-text limit; later content was omitted.]",
-            pdf::MAX_PDF_TEXT_BYTES / 1024
-        ));
-    }
-    if extraction.timed_out {
-        meta_notes.push(format!(
-            "[PDF text extraction timed out after {} seconds; pages extracted before the timeout were kept.]",
-            pdf::PDF_EXTRACT_TIMEOUT.as_secs()
-        ));
-    }
-    if !extraction.failed_pages.is_empty() {
-        meta_notes.push(format!(
-            "[PDF: {} page(s) could not be parsed and were skipped: {}]",
-            extraction.failed_pages.len(),
-            format_page_list(&extraction.failed_pages)
-        ));
-    }
-    if extraction.pages_without_text > 0 {
-        meta_notes.push(format!(
-            "[PDF: no extractable text on {} of {} parsed page(s) (possibly scanned images).]",
-            extraction.pages_without_text, extraction.pages_extracted
-        ));
-    }
-    let mut out = std::mem::take(&mut page.out);
-    if !meta_notes.is_empty() {
-        out.push_str("\n\n");
-        out.push_str(&meta_notes.join("\n"));
-    }
-
-    Ok(ToolExecutionOutput {
-        content: vec![ToolResultContentPart::Text { text: out }],
-        is_error: false,
-        details: Some(json!({
-            "path": raw_path,
-            "format": "pdf",
-            "encoding": encoding,
-            "encodingLossy": lossy,
-            "truncated": line_truncated || pdf_truncated,
-            "pdfTruncated": pdf_truncated,
-            "linesFolded": page.lines_folded,
-            "totalLines": page.total_lines,
-            "eof": !line_truncated,
-            "nextOffset": line_truncated.then_some(page.end_line + 1),
-            "shownLines": format!("{offset}-{}", page.end_line),
-            "totalPages": extraction.total_pages,
-            "pagesExtracted": extraction.pages_extracted,
-            "pagesWithoutText": extraction.pages_without_text,
-            "pageLimit": pdf::MAX_PDF_PAGES,
-            "pdfTimedOut": extraction.timed_out,
-            "skippedPages": extraction.failed_pages
-        })),
-    })
-}
-
-fn format_page_list(pages: &[u32]) -> String {
-    let shown: Vec<String> = pages.iter().take(10).map(|p| p.to_string()).collect();
-    if pages.len() > shown.len() {
-        format!(
-            "{}… (+{} more)",
-            shown.join(", "),
-            pages.len() - shown.len()
-        )
-    } else {
-        shown.join(", ")
-    }
-}
-
-pub fn image_mime_for_path(path: &std::path::Path) -> Option<&'static str> {
-    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-    match ext.as_str() {
-        "png" => Some("image/png"),
-        "jpg" | "jpeg" => Some("image/jpeg"),
-        "gif" => Some("image/gif"),
-        "webp" => Some("image/webp"),
-        _ => None,
-    }
-}
-
-fn err_output(msg: &str) -> ToolExecutionOutput {
-    ToolExecutionOutput::error(msg)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::llm::ToolResultContentPart;
+    use crate::tools::ToolContext;
+    use tokio_util::sync::CancellationToken;
 
-    #[tokio::test]
-    async fn pagination_distinguishes_eof_from_a_stale_offset() {
-        let dir = std::env::temp_dir().join(format!("pragent-eof-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let ctx = ToolContext {
-            cwd: dir.clone(),
-            ..Default::default()
-        };
-        for contents in ["a\nb\nc", "a\r\nb\r\nc\r\n"] {
-            std::fs::write(dir.join("page"), contents).unwrap();
-            for (offset, next, shown, error) in [
-                (1, Some(3), "1-2", false),
-                (3, None, "3-3", false),
-                (4, None, "0-0", true),
-                (100, None, "0-0", true),
-            ] {
-                let out = ReadTool
-                    .execute(
-                        json!({"path":"page", "offset":offset, "limit":2}),
-                        &ctx,
-                        CancellationToken::new(),
-                    )
-                    .await
-                    .unwrap();
-                assert_eq!(out.is_error, error);
-                let details = out.details.unwrap();
-                assert_eq!(details["totalLines"], 3);
-                assert_eq!(details["shownLines"], shown);
-                assert_eq!(details["nextOffset"], json!(next));
-                assert_eq!(details["eof"], next.is_none());
-                if offset == 3 {
-                    assert!(
-                        matches!(&out.content[0], ToolResultContentPart::Text {text} if text.contains("End of file at line 3"))
-                    );
-                }
-                if error {
-                    assert_eq!(details["suggestedOffset"], 2);
-                    assert!(
-                        matches!(&out.content[0], ToolResultContentPart::Text {text} if text.contains("offset=2"))
-                    );
-                }
-            }
+    fn request(offset: u64, limit: usize, max_line_length: usize, max_bytes: usize) -> ReadWindow {
+        ReadWindow {
+            offset,
+            limit,
+            max_line_length,
+            max_bytes,
         }
-        std::fs::write(dir.join("page"), "").unwrap();
-        assert!(!read_file(&ctx, "page", 1, 100).unwrap().is_error);
-        assert!(read_file(&ctx, "page", 2, 100).unwrap().is_error);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
-    #[tokio::test]
-    async fn read_reports_the_resolved_spelling_and_rejects_ambiguity() {
-        let dir = std::env::temp_dir().join(format!("pragent-copy-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let ctx = ToolContext {
-            cwd: dir.clone(),
-            ..Default::default()
-        };
-        let exact = "it's here.txt";
-        let copied = "it’s\u{202f}here.txt";
-        std::fs::write(dir.join(exact), "hello").unwrap();
-        let url = url::Url::from_file_path(dir.join(exact)).unwrap();
-        for path in [copied, url.as_str()] {
-            let out = ReadTool
-                .execute(json!({"path":path}), &ctx, CancellationToken::new())
-                .await
-                .unwrap();
-            assert!(!out.is_error, "{:?}", out.content);
-            assert!(
-                matches!(&out.content[0], ToolResultContentPart::Text {text} if text.contains("1| hello") && text.contains(exact))
-            );
-            assert_eq!(out.details.unwrap()["requestedPath"], path);
+    fn window_from(chunks: &[&str], req: ReadWindow) -> Result<WindowResult, String> {
+        let mut builder = WindowBuilder::new(req);
+        for chunk in chunks {
+            builder.push_chunk(chunk);
         }
-        std::fs::write(dir.join("it’s here.txt"), "other").unwrap();
-        let out = read_file(&ctx, copied, 1, 2).unwrap();
-        assert!(out.is_error);
-        assert!(
-            matches!(&out.content[0], ToolResultContentPart::Text {text} if text.contains("Multiple similar"))
+        builder.finish("test.txt")
+    }
+
+    #[test]
+    fn parses_canonical_arguments_and_rejects_legacy() {
+        let parsed = parse_args(&json!({"file_path": "a"})).unwrap();
+        assert_eq!(parsed.offset, 1);
+        assert_eq!(parsed.limit, READ_LIMIT);
+        let parsed = parse_args(&json!({"file_path": "a", "offset": 2, "limit": 3})).unwrap();
+        assert_eq!(parsed.offset, 2);
+        assert_eq!(parsed.limit, 3);
+        assert!(valid_read_arguments(&json!({"file_path": "a"})));
+        assert!(!valid_read_arguments(&json!({"path": "a"})));
+
+        assert!(parse_args(&json!({})).is_err());
+        assert!(parse_args(&json!({"file_path": "   "})).is_err());
+        assert!(parse_args(&json!({"file_path": "a", "path": "b"})).is_err());
+        assert!(parse_args(&json!({"file_path": "a", "oldText": "x"})).is_err());
+        assert!(parse_args(&json!({"file_path": "a", "offset": 0})).is_err());
+        assert!(parse_args(&json!({"file_path": "a", "offset": -1})).is_err());
+        assert!(parse_args(&json!({"file_path": "a", "limit": 0})).is_err());
+        assert!(parse_args(&json!({"file_path": "a", "limit": true})).is_err());
+        assert_eq!(
+            parse_args(&json!({"file_path": "a", "limit": 2001})).unwrap_err(),
+            "limit must be less than or equal to 2000"
         );
-        let missing = read_file(&ctx, "expired.png", 1, 2).unwrap();
-        assert!(missing.is_error);
-        assert!(
-            matches!(&missing.content[0], ToolResultContentPart::Text {text} if text.contains("find"))
+        assert!(parse_args(&json!({"file_path": "a", "limit": 2000})).is_ok());
+    }
+
+    #[test]
+    fn uses_10_mib_streaming_threshold() {
+        assert!(!should_stream(READ_STREAM_MIN_SIZE - 1));
+        assert!(should_stream(READ_STREAM_MIN_SIZE));
+        assert!(should_stream(READ_STREAM_MIN_SIZE + 1));
+    }
+
+    #[test]
+    fn renders_empty_file_and_rejects_out_of_range_offset() {
+        let mut empty_builder =
+            WindowBuilder::new(request(1, READ_LIMIT, READ_MAX_LINE_LENGTH, READ_MAX_BYTES));
+        let empty = empty_builder.finish("src/empty.txt").unwrap();
+        assert_eq!(empty.total_lines, 0);
+        assert_eq!(empty.lines.len(), 0);
+        let rendered = format_read_output("src/empty.txt", 1, &empty);
+        assert_eq!(
+            rendered,
+            "<path>src/empty.txt</path>\n<type>file</type>\n<content>\n(End of file - total 0 lines)\n</content>"
         );
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[tokio::test]
-    async fn dense_page_counts_empty_lines_and_only_reports_visible_folds() {
-        let dir = std::env::temp_dir().join(format!("pragent-page-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut text = "\n".repeat(1_000_000);
-        text.push_str(&format!("{}\r\n", "a".repeat(2000)).repeat(25));
-        text.push_str(&"界".repeat(2001));
-        std::fs::write(dir.join("log.txt"), text).unwrap();
-        let ctx = ToolContext {
-            cwd: dir.clone(),
-            ..Default::default()
-        };
-        for (offset, end, folded) in [(1_000_001, 1_000_025, false), (1_000_026, 1_000_026, true)] {
-            let out = ReadTool
-                .execute(
-                    json!({"path":"log.txt", "offset":offset}),
-                    &ctx,
-                    CancellationToken::new(),
-                )
-                .await
-                .unwrap();
-            let details = out.details.unwrap();
-            assert_eq!(details["totalLines"], 1_000_026);
-            assert_eq!(details["shownLines"], format!("{offset}-{end}"));
-            assert_eq!(details["linesFolded"], folded);
-        }
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[tokio::test]
-    async fn text_only_model_uses_image_limit_not_text_limit() {
-        let dir = std::env::temp_dir().join(format!("pragent-image-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = std::fs::File::create(dir.join("page.png")).unwrap();
-        file.set_len(MAX_READ_TEXT_BYTES + 1).unwrap();
-        let ctx = ToolContext {
-            cwd: dir.clone(),
-            ..Default::default()
-        };
-        let out = ReadTool
-            .execute(json!({"path":"page.png"}), &ctx, CancellationToken::new())
-            .await
-            .unwrap();
-        assert!(!out.is_error, "{:?}", out.content);
-        assert!(
-            matches!(&out.content[0], ToolResultContentPart::Text { text } if text.contains("does not support image"))
+        let mut oob_builder =
+            WindowBuilder::new(request(2, READ_LIMIT, READ_MAX_LINE_LENGTH, READ_MAX_BYTES));
+        let error = oob_builder.finish("src/empty.txt").unwrap_err();
+        assert_eq!(
+            error,
+            "offset 2 is out of range for \"src/empty.txt\" (0 lines)"
         );
-        drop(file);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
-    #[tokio::test]
-    async fn rejects_wrong_types_for_offset_and_limit() {
-        let dir = std::env::temp_dir().join(format!("pragent-read-types-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("sample.txt"), "one\ntwo\nthree\n").unwrap();
-        let ctx = ToolContext {
-            cwd: dir.clone(),
-            ..Default::default()
-        };
-
-        for (args, parameter) in [
-            (json!({"path":"sample.txt", "offset":"2"}), "offset"),
-            (json!({"path":"sample.txt", "limit":"2"}), "limit"),
-        ] {
-            let out = ReadTool
-                .execute(args, &ctx, CancellationToken::new())
-                .await
-                .unwrap();
-            assert!(out.is_error, "{parameter} with the wrong type must fail");
-            let text = format!("{:?}", out.content);
-            assert!(text.contains(parameter), "{text}");
-            assert!(text.contains("integer"), "{text}");
-        }
-
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[tokio::test]
-    async fn reads_pdf_text_with_page_markers_and_paginates_lines() {
-        let dir = std::env::temp_dir().join(format!("pragent-pdf-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let pdf = super::pdf::fixtures::build_test_pdf(&["Hello PDF!", "Second page"]);
-        // Uppercase extension must be detected case-insensitively.
-        std::fs::write(dir.join("REPORT.PDF"), &pdf).unwrap();
-        let ctx = ToolContext {
-            cwd: dir.clone(),
-            ..Default::default()
-        };
-
-        let first = ReadTool
-            .execute(
-                json!({"path":"REPORT.PDF", "offset":1, "limit":2}),
-                &ctx,
-                CancellationToken::new(),
-            )
-            .await
-            .unwrap();
-        assert!(!first.is_error, "{:?}", first.content);
-        let details = first.details.clone().unwrap();
-        assert_eq!(details["format"], "pdf");
-        assert_eq!(details["totalPages"], 2);
-        assert_eq!(details["pagesExtracted"], 2);
-        assert_eq!(details["shownLines"], "1-2");
-        assert_eq!(details["nextOffset"], 3);
-        assert_eq!(details["eof"], false);
-        assert!(
-            matches!(&first.content[0], ToolResultContentPart::Text { text } if text.starts_with("1| --- page 1 ---"))
-        );
-
-        // Follow nextOffset until EOF and verify both page markers are reachable.
-        let mut all = String::new();
-        if let ToolResultContentPart::Text { text } = &first.content[0] {
-            all.push_str(text);
-        }
-        let mut offset = details["nextOffset"].as_u64().unwrap() as usize;
-        let mut saw_eof = false;
-        for _ in 0..10 {
-            let out = ReadTool
-                .execute(
-                    json!({"path":"REPORT.PDF", "offset":offset, "limit":5}),
-                    &ctx,
-                    CancellationToken::new(),
-                )
-                .await
-                .unwrap();
-            assert!(!out.is_error, "{:?}", out.content);
-            if let ToolResultContentPart::Text { text } = &out.content[0] {
-                all.push('\n');
-                all.push_str(text);
-            }
-            let details = out.details.unwrap();
-            if details["eof"] == true {
-                saw_eof = true;
-                break;
-            }
-            offset = details["nextOffset"].as_u64().unwrap() as usize;
-        }
-        assert!(saw_eof, "pagination never reached EOF: {all}");
-        assert!(all.contains("--- page 1 ---"), "{all}");
-        assert!(all.contains("--- page 2 ---"), "{all}");
-        let compact: String = all.chars().filter(|c| !c.is_whitespace()).collect();
-        assert!(compact.contains("HelloPDF!"), "{all}");
-        assert!(compact.contains("Secondpage"), "{all}");
-
-        // Out-of-range offsets use the same EOF contract as text files.
-        let past = ReadTool
-            .execute(
-                json!({"path":"REPORT.PDF", "offset":9999}),
-                &ctx,
-                CancellationToken::new(),
-            )
-            .await
-            .unwrap();
-        assert!(past.is_error);
-        assert!(
-            matches!(&past.content[0], ToolResultContentPart::Text { text } if text.contains("beyond end of file"))
-        );
-
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[tokio::test]
-    async fn pdf_magic_routes_non_pdf_extensions_but_plain_text_mentions_stay_text() {
-        let dir = std::env::temp_dir().join(format!("pragent-pdfmagic-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let ctx = ToolContext {
-            cwd: dir.clone(),
-            ..Default::default()
-        };
-        std::fs::write(
-            dir.join("document.bin"),
-            super::pdf::fixtures::build_test_pdf(&["Magic routed"]),
+    #[test]
+    fn windows_chunks_and_strips_one_trailing_carriage_return() {
+        let window = window_from(
+            &["one\r", "\ntwo\nthree"],
+            request(1, READ_LIMIT, READ_MAX_LINE_LENGTH, READ_MAX_BYTES),
         )
         .unwrap();
+        assert_eq!(window.total_lines, 3);
+        assert_eq!(window.lines.len(), 3);
+        assert_eq!(window.lines[0].text, "one");
+        assert_eq!(window.lines[1].text, "two");
+        assert_eq!(window.lines[2].text, "three");
+        assert!(!window.truncated_by_bytes);
+
+        let page = format_read_output("a.txt", 1, &window);
+        assert!(page.contains("1: one\n2: two\n3: three\n\n(End of file - total 3 lines)"));
+        let tail = format_read_output("a.txt", 3, &window);
+        assert!(tail.contains("3: three\n\n(End of file - total 3 lines)"));
+
+        let last_line = window_from(
+            &["a\n"],
+            request(1, READ_LIMIT, READ_MAX_LINE_LENGTH, READ_MAX_BYTES),
+        )
+        .unwrap();
+        assert_eq!(last_line.total_lines, 1);
+        assert_eq!(last_line.lines.len(), 1);
+    }
+
+    #[test]
+    fn caps_lines_truncates_long_lines_and_reports_byte_cap() {
+        let long = "x".repeat(2005);
+        let window = window_from(
+            &[long.as_str()],
+            request(1, READ_LIMIT, READ_MAX_LINE_LENGTH, READ_MAX_BYTES),
+        )
+        .unwrap();
+        assert!(window.lines[0]
+            .text
+            .ends_with("... (line truncated to 2000 chars)"));
+        assert!(window.lines[0].text.starts_with("xxxxxxxxxx"));
+
+        let page = window_from(&["a\nb\nc\n"], request(2, 1, 100, READ_MAX_BYTES)).unwrap();
+        assert_eq!(page.total_lines, 3);
+        assert_eq!(page.lines.len(), 1);
+        assert_eq!(page.lines[0].number, 2);
+        assert!(format_read_output("a.txt", 2, &page)
+            .contains("(Showing lines 2-2 of 3. Use offset=3 to continue.)"));
+
+        let capped = window_from(&["abc\ndef\nghi\n"], request(1, 2000, 100, 5)).unwrap();
+        assert_eq!(capped.total_lines, 3);
+        assert_eq!(capped.lines.len(), 1);
+        assert!(capped.truncated_by_bytes);
+        assert!(format_read_output("a.txt", 1, &capped)
+            .contains("(Output capped. Showing lines 1-1. Use offset=2 to continue.)"));
+    }
+
+    #[test]
+    fn streams_utf8_across_chunk_boundaries_and_rejects_invalids() {
+        let bytes = "a中😀b\n".as_bytes();
+        let mut decoder = Utf8StreamDecoder::new();
+        assert_eq!(decoder.decode_chunk(&bytes[..2]).unwrap(), "a");
+        assert_eq!(decoder.decode_chunk(&bytes[2..5]).unwrap(), "中");
+        assert_eq!(decoder.decode_chunk(&bytes[5..]).unwrap(), "😀b\n");
+        assert!(decoder.finish().is_ok());
+
+        let overlong: [u8; 2] = [0xC0, 0xAF];
+        let mut overlong_decoder = Utf8StreamDecoder::new();
+        assert!(overlong_decoder.decode_chunk(&overlong).is_err());
+        let surrogate: [u8; 3] = [0xED, 0xA0, 0x80];
+        let mut surrogate_decoder = Utf8StreamDecoder::new();
+        assert!(surrogate_decoder.decode_chunk(&surrogate).is_err());
+
+        let partial: [u8; 2] = [0xE4, 0xB8];
+        let mut incomplete = Utf8StreamDecoder::new();
+        assert!(incomplete.decode_chunk(&partial).unwrap().is_empty());
+        assert!(incomplete.finish().is_err());
+    }
+
+    #[test]
+    fn builds_only_canonical_details() {
+        let window = window_from(
+            &["a\n"],
+            request(1, READ_LIMIT, READ_MAX_LINE_LENGTH, READ_MAX_BYTES),
+        )
+        .unwrap();
+        let input = ReadArgs {
+            file_path: "src/a.txt".into(),
+            offset: 1,
+            limit: READ_LIMIT,
+        };
+        let details = build_details("src/a.txt", &input, &window);
+        assert_eq!(details["path"], "src/a.txt");
+        assert_eq!(details["offset"], 1);
+        assert_eq!(details["lines"][0]["number"], 1);
+        assert_eq!(details["lines"][0]["text"], "a");
+        assert_eq!(details["totalLines"], 1);
+        assert!(details.get("truncated").is_none());
+        assert!(details.get("nextOffset").is_none());
+        assert!(details.get("version").is_none());
+    }
+
+    #[tokio::test]
+    async fn executes_read_with_display_path_details_errors_and_abort() {
+        let dir =
+            std::env::temp_dir().join(format!("pragent-read-native-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("sample.txt"), "alpha\r\nbeta\n").unwrap();
+        std::fs::write(dir.join("empty.txt"), "").unwrap();
+        std::fs::write(dir.join("bad.txt"), [0xB1u8, 0xA3u8]).unwrap();
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+        let resolved = crate::tools::resolve_workspace_read_path(&ctx, "sample.txt").unwrap();
+        let display = format_display_path(&resolved);
+
         let out = ReadTool
             .execute(
-                json!({"path":"document.bin"}),
+                json!({"file_path": "sample.txt"}),
                 &ctx,
                 CancellationToken::new(),
             )
             .await
             .unwrap();
-        assert!(!out.is_error, "{:?}", out.content);
-        assert_eq!(out.details.unwrap()["format"], "pdf");
-        assert!(
-            matches!(&out.content[0], ToolResultContentPart::Text { text } if text.contains("--- page 1 ---"))
-        );
+        assert!(!out.is_error);
+        let ToolResultContentPart::Text { text } = &out.content[0] else {
+            panic!("expected read text");
+        };
+        assert!(text.contains(&format!(
+            "<path>{display}</path>\n<type>file</type>\n<content>\n"
+        )));
+        assert!(text.contains("1: alpha\n2: beta\n\n(End of file - total 2 lines)"));
+        let details = out.details.unwrap();
+        assert_eq!(details["path"], display.as_str());
+        assert_eq!(details["offset"], 1);
+        assert_eq!(details["lines"].as_array().unwrap().len(), 2);
+        assert_eq!(details["totalLines"], 2);
 
-        // Plain text merely mentioning `%PDF-` later in the file must still read as text.
-        std::fs::write(
-            dir.join("notes.txt"),
-            "the header is %PDF-1.4\nsecond line\n",
-        )
-        .unwrap();
-        let text = ReadTool
-            .execute(json!({"path":"notes.txt"}), &ctx, CancellationToken::new())
+        let empty = ReadTool
+            .execute(
+                json!({"file_path": "empty.txt"}),
+                &ctx,
+                CancellationToken::new(),
+            )
             .await
             .unwrap();
-        assert!(!text.is_error, "{:?}", text.content);
-        assert!(text.details.unwrap().get("format").is_none());
-        assert!(
-            matches!(&text.content[0], ToolResultContentPart::Text { text } if text.contains("1| the header is %PDF-1.4"))
-        );
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[tokio::test]
-    async fn pdf_problem_files_return_graceful_errors_instead_of_binary() {
-        let dir = std::env::temp_dir().join(format!("pragent-pdferr-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let ctx = ToolContext {
-            cwd: dir.clone(),
-            ..Default::default()
+        assert!(!empty.is_error);
+        let ToolResultContentPart::Text { text: empty_text } = &empty.content[0] else {
+            panic!("expected read text");
         };
+        assert!(empty_text.contains("(End of file - total 0 lines)"));
+        assert_eq!(empty.details.unwrap()["lines"].as_array().unwrap().len(), 0);
 
-        let cases: Vec<(&str, Vec<u8>, &str)> = vec![
-            ("empty.pdf", Vec::new(), "empty"),
-            ("fake.pdf", b"just plain text".to_vec(), "%pdf-"),
-            (
-                "corrupt.pdf",
-                b"%PDF-1.4\nnot a real pdf body".to_vec(),
-                "corrupt",
-            ),
-            (
-                "scanned.pdf",
-                super::pdf::fixtures::build_test_pdf_without_text(1),
-                "scanned",
-            ),
-            (
-                "encrypted.pdf",
-                super::pdf::fixtures::build_encrypted_looking_pdf(),
-                "encrypted",
-            ),
-        ];
-        for (name, bytes, expected) in cases {
-            std::fs::write(dir.join(name), &bytes).unwrap();
-            let out = ReadTool
-                .execute(json!({"path":name}), &ctx, CancellationToken::new())
-                .await
-                .unwrap();
-            assert!(out.is_error, "{name} should fail: {:?}", out.content);
-            let ToolResultContentPart::Text { text } = &out.content[0] else {
-                panic!("{name}: expected a text-only error output");
-            };
-            assert!(
-                text.to_ascii_lowercase().contains(expected),
-                "{name}: expected {expected:?} in message: {text}"
-            );
-            assert!(
-                text.to_ascii_lowercase().contains("pdf"),
-                "{name}: message should explain the PDF problem: {text}"
-            );
-            // Never emit raw binary gibberish as file content.
-            assert!(
-                !text.contains('\u{0}'),
-                "{name}: binary NUL leaked: {text:?}"
-            );
-        }
-        std::fs::remove_dir_all(dir).unwrap();
+        let oob = ReadTool
+            .execute(
+                json!({"file_path": "sample.txt", "offset": 3}),
+                &ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(oob.is_error);
+        let ToolResultContentPart::Text { text: oob_text } = &oob.content[0] else {
+            panic!("expected error text");
+        };
+        assert!(oob_text.contains(&format!(
+            "offset 3 is out of range for \"{display}\" (2 lines)"
+        )));
+
+        let dir_target = ReadTool
+            .execute(json!({"file_path": "sub"}), &ctx, CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(dir_target.is_error);
+        let ToolResultContentPart::Text { text: dir_text } = &dir_target.content[0] else {
+            panic!("expected error text");
+        };
+        assert!(dir_text.contains("not a regular file"));
+
+        let invalid = ReadTool
+            .execute(
+                json!({"file_path": "bad.txt"}),
+                &ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(invalid.is_error);
+        let ToolResultContentPart::Text { text: invalid_text } = &invalid.content[0] else {
+            panic!("expected error text");
+        };
+        assert!(invalid_text.contains("not valid UTF-8 text"));
+
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let aborted = ReadTool
+            .execute(json!({"file_path": "sample.txt"}), &ctx, cancel)
+            .await;
+        assert!(matches!(aborted, Err(AppError::Aborted)));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

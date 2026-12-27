@@ -218,6 +218,7 @@ export function deriveFallbackSessionTitle(
 
 const STREAMABLE_TOOL_ARG_KEYS = [
   "path",
+  "file_path",
   "command",
   "pattern",
   "title",
@@ -236,11 +237,11 @@ const STREAMABLE_ARG_RES = STREAMABLE_TOOL_ARG_KEYS.map(
 );
 
 /**
- * Long file bodies (`write.content`, `edit.oldText/newText`) are frequently the *last* and
+ * Long file bodies (`write.content`, `edit.old_string/new_string`) are frequently the *last* and
  * largest JSON fields, so waiting for the closing quote would hide live progress until the
  * tool call is fully generated. These keys are decoded from an unterminated string instead.
  */
-const PARTIAL_TOOL_ARG_KEYS = ["content", "oldText", "newText"] as const;
+const PARTIAL_TOOL_ARG_KEYS = ["content", "old_string", "new_string"] as const;
 
 /** Guard against pathological multi-megabyte argument buffers being rescanned every frame. */
 const MAX_PARTIAL_ARG_CHARS = 4 * 1024 * 1024;

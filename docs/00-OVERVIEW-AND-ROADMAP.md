@@ -68,7 +68,7 @@ PRAgent/
         ├── config/                     # paths, settings, models, auth, secrets, ui_prefs, pricing, project_trust, logging, fingerprints, pkce
         ├── resources/                  # agents_md, skills, prompts
         ├── llm/                        # mod, registry, anthropic, openai_chat, openai_responses, gemini, desktop_probe, request_body
-        ├── tools/                      # mod, read (+pdf), write, edit (+snapshot), bash, grep, find, ls, web, jobs, verification, code_{navigate,structure,refactor,graph,debug}, computer (+native/macos/repl)
+        ├── tools/                      # mod, read (+pdf), write, edit, bash, grep, find, ls, web, jobs, verification, code_{navigate,structure,refactor,graph,debug}, computer (+native/macos/repl)
         ├── context/                    # Smart Context SQLite FTS5 索引与 context_search
         ├── mcp/                        # stdio/HTTP 客户端、OAuth、resources、prompts、discovery、apps
         ├── plugins/                    # 插件清单/校验/安装/运行时/CSP/内置插件管理

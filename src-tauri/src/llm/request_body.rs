@@ -42,13 +42,13 @@ impl Serialize for PathFirst<'_> {
         let Some(properties) = self.0.as_object() else {
             return self.0.serialize(serializer);
         };
-        let Some(path) = properties.get("path") else {
+        let Some(path) = properties.get("file_path") else {
             return properties.serialize(serializer);
         };
         let mut map = serializer.serialize_map(Some(properties.len()))?;
-        map.serialize_entry("path", path)?;
+        map.serialize_entry("file_path", path)?;
         for (key, value) in properties {
-            if key != "path" {
+            if key != "file_path" {
                 map.serialize_entry(key, value)?;
             }
         }
@@ -74,7 +74,7 @@ mod tests {
     }
 
     #[test]
-    fn file_tools_declare_path_before_body_across_providers() {
+    fn file_tools_declare_file_path_before_body_across_providers() {
         for tool in [EditTool.definition(), WriteTool.definition()] {
             let function = json!({"name": tool.name, "parameters": tool.parameters});
             for declaration in [
@@ -85,7 +85,7 @@ mod tests {
             ] {
                 let body = json!({"tools": [declaration], "messages": [{"content": "path"}]});
                 let wire = serde_json::to_string(&RequestBody(&body)).unwrap();
-                assert!(wire.contains(r#""properties":{"path":"#), "{wire}");
+                assert!(wire.contains(r#""properties":{"file_path":"#), "{wire}");
                 assert_eq!(serde_json::from_str::<Value>(&wire).unwrap(), body);
             }
         }

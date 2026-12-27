@@ -2296,7 +2296,6 @@ where
                         allow_outside_workspace: false,
                         strict_workspace_reads: false,
                         file_rewind: None,
-                        edit_snapshots: None,
                         jobs: None,
                         web_search: None,
                         ..Default::default()

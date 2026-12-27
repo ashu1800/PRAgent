@@ -1192,12 +1192,12 @@ async fn check_openai_chat_tools(legacy_mode: Option<&str>) {
     }
     let server = MockServer::start(vec![
         openai_chat_tool_sse(vec![
-            ("tc1", "write", json!({ "path": "src/app.rs", "content": "fn main() {\n    println!(\"old\");\n}\n" })),
-            ("tc2", "edit", json!({ "path": "src/app.rs", "oldText": "old", "newText": "new_value" })),
+            ("tc1", "write", json!({ "file_path": "src/app.rs", "content": "fn main() {\n    println!(\"old\");\n}\n" })),
+            ("tc2", "edit", json!({ "file_path": "src/app.rs", "old_string": "old", "new_string": "new_value" })),
             ("tc3", "grep", json!({ "pattern": "new_value", "path": "src" })),
             ("tc4", "find", json!({ "pattern": "*.rs" })),
             ("tc5", "ls", json!({ "path": "src" })),
-            ("tc6", "read", json!({ "path": "src/app.rs" })),
+            ("tc6", "read", json!({ "file_path": "src/app.rs" })),
             ("tc7", "bash", json!({ "command": "echo e2e-bash-ok" })),
         ]),
         openai_chat_text_sse("All 7 Pi built-in tools verified."),
@@ -1278,8 +1278,8 @@ async fn check_openai_chat_tools(legacy_mode: Option<&str>) {
     assert_eq!(recorded.len(), 2);
     // Verify all 7 tool results + bash output reached turn 2 request body
     let req2_str = recorded[1].to_string();
-    assert!(req2_str.contains("src/app.rs:2: "));
-    assert!(req2_str.contains("app.rs"));
+    assert!(req2_str.contains(r"src/app.rs\nLine 2: "));
+    assert!(req2_str.contains("(End of file - total 3 lines)"));
     assert!(req2_str.contains("e2e-bash-ok"));
 
     let _ = std::fs::remove_dir_all(base);
@@ -1290,7 +1290,7 @@ async fn e2e_responses_recovers_parallel_tool_arguments() {
     let (base, agent_dir, ws) = new_temp_env("responses_arguments");
     std::fs::write(ws.join("sample.txt"), "one\ntwo\nthree\nfour\nfive\n").unwrap();
     let item = |id: &str| json!({"type":"function_call", "id":id, "call_id":format!("call-{id}"), "name":"read"});
-    let args = |offset: usize| json!({"path":"sample.txt", "offset":offset, "limit":1});
+    let args = |offset: usize| json!({"file_path":"sample.txt", "offset":offset, "limit":1});
     let delta = |id: &str, seq: u64, text: &str| {
         json!({
             "type":"response.function_call_arguments.delta", "item_id":id, "sequence_number":seq, "delta":text
@@ -1301,7 +1301,7 @@ async fn e2e_responses_recovers_parallel_tool_arguments() {
         result["arguments"] = json!(args(offset).to_string());
         result
     };
-    let prefix = r#"{"path":"sample."#;
+    let prefix = r#"{"file_path":"sample."#;
     let mut broken = item("e");
     broken["arguments"] = json!(prefix);
     let events = vec![
@@ -1440,7 +1440,7 @@ async fn e2e_responses_keeps_input_prefix_across_tools_and_retry() {
         call(
             id,
             "read",
-            json!({"path":"sample.txt", "offset":offset, "limit":1}),
+            json!({"file_path":"sample.txt", "offset":offset, "limit":1}),
         )
     };
     let todos = json!({"todos":[{"id":"a","content":"Inspect sample","status":"in_progress"}]});
@@ -1754,12 +1754,16 @@ async fn e2e_workspace_rpc_keeps_agent_and_read_tools_in_the_selected_workspace(
     std::fs::create_dir(&other_cwd).unwrap();
     let server = MockServer::start(vec![
         openai_chat_tool_sse(vec![
-            ("local-read", "read", json!({"path":"inside.txt"})),
-            ("outside-read", "read", json!({"path":"../outside.txt"})),
+            ("local-read", "read", json!({"file_path":"inside.txt"})),
+            (
+                "outside-read",
+                "read",
+                json!({"file_path":"../outside.txt"}),
+            ),
             (
                 "denied-write",
                 "write",
-                json!({"path":"marker","content":"not allowed"}),
+                json!({"file_path":"marker","content":"not allowed"}),
             ),
             (
                 "denied-goal",
@@ -2275,12 +2279,12 @@ async fn e2e_steer_and_followup_queues_and_skip_pairing() {
             (
                 "tc_keep",
                 "write",
-                json!({ "path": "first.txt", "content": "one" }),
+                json!({ "file_path": "first.txt", "content": "one" }),
             ),
             (
                 "tc_skip",
                 "write",
-                json!({ "path": "second.txt", "content": "two" }),
+                json!({ "file_path": "second.txt", "content": "two" }),
             ),
         ]),
         openai_chat_text_sse("Steered turn done"),
@@ -3565,7 +3569,7 @@ async fn e2e_computer_use_repl_image_approval_is_not_session_input_approval() {
 async fn e2e_computer_use_mixed_tools_keep_task_and_results_after_takeover() {
     let (base, dir, workspace) = new_temp_env("mixed_computer_tools");
     std::fs::write(workspace.join("SKILL.md"), "skill-result-marker").unwrap();
-    let read = json!({"path": "SKILL.md"});
+    let read = json!({"file_path": "SKILL.md"});
     let server = MockServer::start(vec![
         openai_chat_tool_sse(vec![
             ("first-read", "read", read.clone()),
@@ -3663,10 +3667,10 @@ async fn e2e_computer_use_explicit_task_keeps_normal_tools_and_stops_on_real_fai
     let (base, dir, workspace) = new_temp_env("explicit_mixed_tools");
     std::fs::write(workspace.join("notes.txt"), "notes-result-marker").unwrap();
     let server = MockServer::start(vec![
-        openai_chat_tool_sse(vec![("notes", "read", json!({"path":"notes.txt"}))]),
+        openai_chat_tool_sse(vec![("notes", "read", json!({"file_path":"notes.txt"}))]),
         openai_chat_tool_sse(vec![
             ("repl", "cua_repl", json!({"code":"console.log('test ok')"})),
-            ("missing", "read", json!({"path":"missing.txt"})),
+            ("missing", "read", json!({"file_path":"missing.txt"})),
             (
                 "after-error",
                 "cua_repl",
@@ -4906,7 +4910,7 @@ async fn e2e_desktop_question_round_trip_does_not_approve_or_run_sibling_tools()
             (
                 "early_write",
                 "write",
-                json!({"path": "early.txt", "content": "no"}),
+                json!({"file_path": "early.txt", "content": "no"}),
             ),
             (
                 "question",
@@ -4916,14 +4920,14 @@ async fn e2e_desktop_question_round_trip_does_not_approve_or_run_sibling_tools()
             (
                 "late_write",
                 "write",
-                json!({"path": "late.txt", "content": "no"}),
+                json!({"file_path": "late.txt", "content": "no"}),
             ),
         ]),
         openai_chat_tool_sse(vec![
             (
                 "blocked_write",
                 "write",
-                json!({"path": "blocked.txt", "content": "no"}),
+                json!({"file_path": "blocked.txt", "content": "no"}),
             ),
             ("blocked_bash", "bash", json!({"command": "echo no"})),
         ]),
@@ -5188,17 +5192,17 @@ async fn e2e_plan_mode_and_goal_mode_and_rpc_loop() {
     std::fs::write(ws.join("existing.txt"), "original").unwrap();
     let srv = MockServer::start(vec![
         openai_chat_tool_sse(vec![
-            ("read_first", "read", json!({ "path": "existing.txt" })),
-            ("blocked_write", "write", json!({ "path": "blocked.txt", "content": "no" })),
-            ("blocked_edit", "edit", json!({ "path": "existing.txt", "old_string": "original", "new_string": "changed" })),
+            ("read_first", "read", json!({ "file_path": "existing.txt" })),
+            ("blocked_write", "write", json!({ "file_path": "blocked.txt", "content": "no" })),
+            ("blocked_edit", "edit", json!({ "file_path": "existing.txt", "old_string": "original", "new_string": "changed" })),
             ("blocked_bash", "bash", json!({ "command": "echo no > bash.txt" })),
             ("blocked_mcp", "mcp__mock__write", json!({})),
             ("p1", "exit_plan_mode", json!({ "title": "Draft", "plan": "1. Do X" })),
-            ("blocked_after_rejection", "write", json!({ "path": "rejected.txt", "content": "no" })),
+            ("blocked_after_rejection", "write", json!({ "file_path": "rejected.txt", "content": "no" })),
         ]),
         openai_chat_tool_sse(vec![
             ("p2", "exit_plan_mode", json!({ "title": "Final", "plan": "1. Do X\n2. Verify" })),
-            ("approved_write", "write", json!({ "path": "approved.txt", "content": "yes" })),
+            ("approved_write", "write", json!({ "file_path": "approved.txt", "content": "yes" })),
         ]),
         openai_chat_text_sse("Plan approved and executed."),
     ])
@@ -5513,26 +5517,28 @@ async fn enterprise_tools_security_atomic_and_cli_parser() {
         allow_outside_workspace: false,
         strict_workspace_reads: false,
         file_rewind: None,
-        edit_snapshots: None,
         jobs: None,
         web_search: None,
         ..Default::default()
     };
 
-    // grep respects .gitignore + context lines + glob
+    // 在仓库根目录测试 .gitignore 与 include 的筛选。
+    std::fs::create_dir_all(ws.join(".git")).unwrap();
     let grep_out = GrepTool
         .execute(
-            json!({ "pattern": "needle", "glob": "*.rs", "context": 1 }),
+            json!({ "pattern": "needle", "include": "*.rs" }),
             &ctx,
             CancellationToken::new(),
         )
         .await
         .unwrap();
     assert!(!grep_out.is_error);
-    let gtxt = format!("{:?}", grep_out.content);
-    assert!(gtxt.contains("sub/a.rs:2: beta needle gamma"));
-    assert!(gtxt.contains("sub/a.rs-1- alpha"));
-    assert!(!gtxt.contains("ignored_dir"));
+    assert!(
+        matches!(&grep_out.content[..], [ToolResultContentPart::Text { text }]
+        if text == "Found 1 match\n\nsub/a.rs\nLine 2: beta needle gamma"),
+        "{:?}",
+        grep_out.content
+    );
 
     // find glob match
     let find_out = FindTool
@@ -5631,26 +5637,29 @@ async fn e2e_file_tools_ergonomics_and_clean_paths() {
         allow_outside_workspace: false,
         strict_workspace_reads: false,
         file_rewind: None,
-        edit_snapshots: None,
         jobs: None,
         web_search: None,
         ..Default::default()
     };
 
-    // 1. Reading a directory omits `\\?\` prefix and hints `ls`/`find`.
+    // 1. 目录不是文件，错误信息不应包含 Windows 扩展路径前缀。
     let read_dir = ReadTool
-        .execute(json!({ "path": "sub" }), &ctx, CancellationToken::new())
+        .execute(
+            json!({ "file_path": "sub" }),
+            &ctx,
+            CancellationToken::new(),
+        )
         .await
         .unwrap();
     assert!(read_dir.is_error);
     let rdir_txt = format!("{:?}", read_dir.content);
     assert!(!rdir_txt.contains(r"\\?\"), "{rdir_txt}");
-    assert!(rdir_txt.contains("ls"), "{rdir_txt}");
+    assert!(rdir_txt.contains("not a regular file"), "{rdir_txt}");
 
     // 2. Reading an empty file succeeds cleanly without bogus `1| `.
     let read_empty = ReadTool
         .execute(
-            json!({ "path": "empty.txt" }),
+            json!({ "file_path": "empty.txt" }),
             &ctx,
             CancellationToken::new(),
         )
@@ -5658,30 +5667,34 @@ async fn e2e_file_tools_ergonomics_and_clean_paths() {
         .unwrap();
     assert!(!read_empty.is_error);
     let empty_txt = format!("{:?}", read_empty.content);
-    assert!(empty_txt.contains("empty file"), "{empty_txt}");
+    assert!(
+        empty_txt.contains("(End of file - total 0 lines)"),
+        "{empty_txt}"
+    );
+    assert_eq!(read_empty.details.unwrap()["lines"], json!([]));
 
     // 3. `edit` and `write` on directory reject gracefully without panics or `\\?\`.
     let edit_dir = EditTool
         .execute(
-            json!({ "path": "sub", "oldText": "x", "newText": "y" }),
+            json!({ "file_path": "sub", "old_string": "x", "new_string": "y" }),
             &ctx,
             CancellationToken::new(),
         )
         .await
         .unwrap();
     assert!(edit_dir.is_error);
-    assert!(format!("{:?}", edit_dir.content).contains("directory"));
+    assert!(format!("{:?}", edit_dir.content).contains("not a regular file"));
 
     let write_dir = WriteTool
         .execute(
-            json!({ "path": "sub", "content": "hi" }),
+            json!({ "file_path": "sub", "content": "hi" }),
             &ctx,
             CancellationToken::new(),
         )
         .await
         .unwrap();
     assert!(write_dir.is_error);
-    assert!(format!("{:?}", write_dir.content).contains("directory"));
+    assert!(format!("{:?}", write_dir.content).contains("not a regular file"));
 
     // 4. `find` inside subdirectory returns workspace-relative `sub/a.rs` directly usable by `read`.
     let find_sub = FindTool
@@ -5725,10 +5738,10 @@ async fn e2e_file_tools_ergonomics_and_clean_paths() {
         );
     }
 
-    // 5. `grep` with context separates non-adjacent hunks with `--`.
+    // 5. 同一文件的多个匹配共用文件标题。
     let grep_ctx = GrepTool
         .execute(
-            json!({ "pattern": "match", "context": 1 }),
+            json!({ "pattern": "match", "include": "*.rs" }),
             &ctx,
             CancellationToken::new(),
         )
@@ -5736,7 +5749,8 @@ async fn e2e_file_tools_ergonomics_and_clean_paths() {
         .unwrap();
     assert!(!grep_ctx.is_error);
     let gctx_txt = format!("{:?}", grep_ctx.content);
-    assert!(gctx_txt.contains("--"), "{gctx_txt}");
+    assert!(gctx_txt.contains("Line 2: match1"), "{gctx_txt}");
+    assert!(gctx_txt.contains("Line 7: match2"), "{gctx_txt}");
 
     // 6. `grep` on a single outside file (Full Access) retains its file path and strips `\\?\`.
     let mut full_ctx = ctx.clone();
@@ -5751,14 +5765,17 @@ async fn e2e_file_tools_ergonomics_and_clean_paths() {
         .unwrap();
     assert!(!grep_out_file.is_error);
     let gof_txt = format!("{:?}", grep_out_file.content);
-    assert!(gof_txt.contains("outside.rs:1:"), "{gof_txt}");
+    assert!(
+        gof_txt.contains(r"outside.rs\nLine 1: hit outside"),
+        "{gof_txt}"
+    );
     assert!(!gof_txt.contains(r"\\?\"), "{gof_txt}");
 
     let _ = std::fs::remove_dir_all(base);
 }
 
 #[tokio::test]
-async fn e2e_write_preserves_bom_crlf_and_read_rejects_negative_offset() {
+async fn e2e_write_replaces_bom_crlf_and_read_rejects_negative_offset() {
     let (base, _agent_dir, ws) = new_temp_env("write_bom_read_neg");
     let bom_file = ws.join("bom.txt");
     std::fs::write(&bom_file, b"\xEF\xBB\xBFold\r\nline2\r\n").unwrap();
@@ -5771,16 +5788,15 @@ async fn e2e_write_preserves_bom_crlf_and_read_rejects_negative_offset() {
         allow_outside_workspace: false,
         strict_workspace_reads: false,
         file_rewind: None,
-        edit_snapshots: None,
         jobs: None,
         web_search: None,
         ..Default::default()
     };
 
-    // Overwriting with LF JSON text preserves BOM and CRLF.
+    // Canonical write replaces the complete UTF-8 content without preserving prior BOM/line endings.
     let wout = WriteTool
         .execute(
-            json!({ "path": "bom.txt", "content": "新内容\n第二行\n" }),
+            json!({ "file_path": "bom.txt", "content": "新内容\n第二行\n" }),
             &ctx,
             CancellationToken::new(),
         )
@@ -5788,14 +5804,12 @@ async fn e2e_write_preserves_bom_crlf_and_read_rejects_negative_offset() {
         .unwrap();
     assert!(!wout.is_error, "{:?}", wout.content);
     let raw = std::fs::read(&bom_file).unwrap();
-    assert!(raw.starts_with(b"\xEF\xBB\xBF"), "BOM lost: {raw:?}");
-    let decoded = std::str::from_utf8(&raw[3..]).unwrap();
-    assert_eq!(decoded, "新内容\r\n第二行\r\n");
+    assert_eq!(std::str::from_utf8(&raw).unwrap(), "新内容\n第二行\n");
 
     // Negative / zero `offset` and `limit` fail fast instead of clamping silently to 1.
     let neg_read = ReadTool
         .execute(
-            json!({ "path": "bom.txt", "offset": -2 }),
+            json!({ "file_path": "bom.txt", "offset": -2 }),
             &ctx,
             CancellationToken::new(),
         )
@@ -5803,11 +5817,11 @@ async fn e2e_write_preserves_bom_crlf_and_read_rejects_negative_offset() {
         .unwrap();
     assert!(neg_read.is_error);
     let neg_txt = format!("{:?}", neg_read.content);
-    assert!(neg_txt.contains("must be >= 1"), "{neg_txt}");
+    assert!(neg_txt.contains("positive integer"), "{neg_txt}");
 
     let zero_limit = ReadTool
         .execute(
-            json!({ "path": "bom.txt", "limit": 0 }),
+            json!({ "file_path": "bom.txt", "limit": 0 }),
             &ctx,
             CancellationToken::new(),
         )
@@ -5947,11 +5961,11 @@ async fn e2e_internal_permission_overrides_preserve_readonly_and_approval_gates(
     // Phase A: readOnly allows `read` and blocks mutating tools (`write`, `bash`)
     let server_ro = MockServer::start(vec![
         openai_chat_tool_sse(vec![
-            ("tc_r", "read", json!({ "path": "existing.txt" })),
+            ("tc_r", "read", json!({ "file_path": "existing.txt" })),
             (
                 "tc_w",
                 "write",
-                json!({ "path": "blocked.txt", "content": "nope" }),
+                json!({ "file_path": "blocked.txt", "content": "nope" }),
             ),
             ("tc_b", "bash", json!({ "command": "echo should_not_run" })),
             (
@@ -6041,27 +6055,27 @@ async fn e2e_internal_permission_overrides_preserve_readonly_and_approval_gates(
             (
                 "tc_deny",
                 "write",
-                json!({ "path": "denied.txt", "content": "x" }),
+                json!({ "file_path": "denied.txt", "content": "x" }),
             ),
             (
                 "tc_allow_sess",
                 "write",
-                json!({ "path": "b.txt", "content": "ok1" }),
+                json!({ "file_path": "b.txt", "content": "ok1" }),
             ),
             (
                 "tc_auto_sess",
                 "write",
-                json!({ "content": "ok1", "path": "b.txt" }),
+                json!({ "content": "ok1", "file_path": "b.txt" }),
             ),
             (
                 "tc_changed_args",
                 "write",
-                json!({ "path": "c.txt", "content": "ok2" }),
+                json!({ "file_path": "c.txt", "content": "ok2" }),
             ),
             (
                 "tc_enable_plan_while_waiting",
                 "write",
-                json!({ "path": "d.txt", "content": "no" }),
+                json!({ "file_path": "d.txt", "content": "no" }),
             ),
         ]),
         openai_chat_text_sse("Confirm complete"),
@@ -6581,7 +6595,7 @@ async fn e2e_manual_retry_after_tool_and_provider_error_reuses_context() {
     let (base, agent_dir, ws) = new_temp_env("manual_retry");
     std::fs::write(ws.join("sample.txt"), "saved tool output").unwrap();
     let server = MockServer::start(vec![
-        openai_chat_tool_sse(vec![("read1", "read", json!({"path":"sample.txt"}))]),
+        openai_chat_tool_sse(vec![("read1", "read", json!({"file_path":"sample.txt"}))]),
         MockHttpReply::Error {
             status: 402,
             body: "insufficient_quota".into(),
@@ -7322,7 +7336,7 @@ async fn e2e_subagent_fork_prefix_isolation_depth_cap_and_permissions() {
                     (
                         "tc_write_ro",
                         "write",
-                        json!({ "path": "x.txt", "content": "nope" }),
+                        json!({ "file_path": "x.txt", "content": "nope" }),
                     ),
                 ]);
             }
@@ -7333,7 +7347,11 @@ async fn e2e_subagent_fork_prefix_isolation_depth_cap_and_permissions() {
             return openai_chat_text_sse("Child respected depth cap and readOnly scope");
         }
         if !s.contains("parent-secret-fact") {
-            return openai_chat_tool_sse(vec![("tc_read", "read", json!({ "path": "data.txt" }))]);
+            return openai_chat_tool_sse(vec![(
+                "tc_read",
+                "read",
+                json!({ "file_path": "data.txt" }),
+            )]);
         }
         if !s.contains("started subagent forkie") {
             return openai_chat_tool_sse(vec![(

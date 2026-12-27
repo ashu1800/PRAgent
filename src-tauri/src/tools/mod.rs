@@ -6,6 +6,7 @@ pub(crate) mod code_refactor;
 pub(crate) mod code_structure;
 pub mod edit;
 pub mod find;
+mod fs_backend;
 pub mod grep;
 pub mod jobs;
 pub mod ls;
@@ -123,7 +124,6 @@ pub struct ToolContext {
     /// override for workspace RPC, not a user-facing permission mode.
     pub strict_workspace_reads: bool,
     pub file_rewind: Option<crate::session::file_rewind::FileRewindRecorder>,
-    pub edit_snapshots: Option<edit::snapshot::Store>,
     pub jobs: Option<jobs::JobContext>,
     pub web_search: Option<web::WebSearchRuntimeConfig>,
     /// 当前会话标识（供 `cua_repl` 保持持久化 JS 上下文）。
@@ -1229,6 +1229,7 @@ pub fn resolve_workspace_read_path(ctx: &ToolContext, raw_path: &str) -> AppResu
 
 /// Read-only input conveniences. Writes and permission decisions use the exact
 /// spelling. Every candidate goes through the normal workspace boundary.
+#[allow(dead_code)]
 fn resolve_read_input(ctx: &ToolContext, raw: &str) -> AppResult<(PathBuf, Option<String>)> {
     let input = raw.strip_prefix('@').unwrap_or(raw);
     if input.starts_with("file://") {
@@ -1322,13 +1323,13 @@ async fn run_file_mutation(
     ) -> AppResult<ToolExecutionOutput>,
 ) -> AppResult<ToolExecutionOutput> {
     let raw_path = args
-        .get("path")
+        .get("file_path")
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .trim();
     if raw_path.is_empty() {
         return Ok(ToolExecutionOutput::error(
-            "Missing required parameter: path",
+            "Missing required parameter: file_path",
         ));
     }
     let target = resolve_tool_path(&ctx.cwd, raw_path);
@@ -1356,7 +1357,7 @@ async fn run_file_mutation(
     .map_err(|e| AppError::Tool(format!("File operation failed: {e}")))?
 }
 
-fn commit_file(
+pub(crate) fn commit_file(
     ctx: &ToolContext,
     path: &Path,
     before: Option<&str>,
@@ -1381,9 +1382,6 @@ fn commit_file(
         return Err(AppError::Aborted);
     }
     crate::config::write_file_atomic(path, after.as_bytes())?;
-    if let Some(store) = &ctx.edit_snapshots {
-        store.invalidate(path);
-    }
     Ok(ctx
         .file_rewind
         .as_ref()
@@ -1394,6 +1392,7 @@ fn commit_file(
 const MAX_DIFF_BYTES: usize = 2 * 1024 * 1024;
 type StructuredDiff = (String, Vec<DiffHunk>, usize, usize, Option<usize>);
 
+#[allow(dead_code)]
 fn non_file_error(path: &Path, meta: &std::fs::Metadata) -> ToolExecutionOutput {
     let display = format_display_path(path);
     if meta.is_dir() {
@@ -1405,6 +1404,7 @@ fn non_file_error(path: &Path, meta: &std::fs::Metadata) -> ToolExecutionOutput 
     }
 }
 
+#[allow(dead_code)]
 fn editable_text(bytes: Vec<u8>, path: &Path) -> Result<String, String> {
     let invalid = |bytes: &[u8]| {
         let sample = &bytes[..bytes.len().min(8192)];
@@ -1607,18 +1607,18 @@ mod strict_workspace_read_tests {
         cancel.cancel();
         let write = write::WriteTool
             .execute(
-                serde_json::json!({"path":"new/file","content":"new"}),
+                serde_json::json!({"file_path":"new/file","content":"new"}),
                 &ctx,
                 cancel.clone(),
             )
             .await;
         let edit = edit::EditTool
             .execute(
-                serde_json::json!({"path":"inside.txt", "edits":[{"oldText":"inside", "newText":"changed"}]}),
+                serde_json::json!({"file_path":"inside.txt", "old_string":"inside", "new_string":"changed"}),
                 &ctx, cancel.clone(),
             ).await;
         let read = read::ReadTool
-            .execute(serde_json::json!({"path":"inside.txt"}), &ctx, cancel)
+            .execute(serde_json::json!({"file_path":"inside.txt"}), &ctx, cancel)
             .await;
         assert!(!ctx.cwd.join("new").exists());
         assert_eq!(
@@ -1641,7 +1641,7 @@ mod strict_workspace_read_tests {
         let _lock = crate::session::file_rewind::lock_file_mutation(&path).await;
         let cancel = CancellationToken::new();
         let write = write::WriteTool.execute(
-            serde_json::json!({"path":"inside.txt", "content":"changed"}),
+            serde_json::json!({"file_path":"inside.txt", "content":"changed"}),
             &ctx,
             cancel.clone(),
         );
@@ -1656,46 +1656,26 @@ mod strict_workspace_read_tests {
     }
 
     #[tokio::test]
-    async fn bomless_utf16_can_be_read_but_not_rewritten_as_utf8() {
+    async fn bomless_utf16_is_rejected_by_canonical_utf8_read() {
         let fixture = Fixture::new();
         let ctx = ToolContext {
             cwd: fixture.workspace(),
             ..Default::default()
         };
         let path = ctx.cwd.join("inside.txt");
-        let bytes: Vec<_> = "hello\n"
-            .encode_utf16()
-            .flat_map(u16::to_le_bytes)
-            .collect();
+        let bytes = vec![0xff, 0xfe, 0x00];
         std::fs::write(&path, &bytes).unwrap();
         let cancel = CancellationToken::new();
         let read = read::ReadTool
             .execute(
-                serde_json::json!({"path":"inside.txt"}),
+                serde_json::json!({"file_path":"inside.txt"}),
                 &ctx,
                 cancel.clone(),
             )
             .await
             .unwrap();
-        assert_eq!(read.details.unwrap()["encoding"], "utf-16le");
-        let edit = edit::EditTool
-            .execute(
-                serde_json::json!({"path":"inside.txt","edits":[{"oldText":"h","newText":"Hi"}]}),
-                &ctx,
-                cancel.clone(),
-            )
-            .await
-            .unwrap();
-        let write = write::WriteTool
-            .execute(
-                serde_json::json!({"path":"inside.txt","content":"hello"}),
-                &ctx,
-                cancel,
-            )
-            .await
-            .unwrap();
-        assert!(edit.is_error && write.is_error);
-        assert_eq!(std::fs::read(path).unwrap(), bytes);
+        assert!(read.is_error);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
     }
 
     #[test]

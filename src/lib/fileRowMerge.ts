@@ -43,13 +43,7 @@ export function extractToolFilePath(
   if (typeof details?.path === "string" && details.path.trim()) {
     return details.path.trim();
   }
-  const candidates = [
-    argumentsObj?.path,
-    argumentsObj?.file_path,
-    argumentsObj?.filePath,
-    argumentsObj?.target_file,
-    argumentsObj?.targetFile,
-  ];
+  const candidates = [argumentsObj?.file_path];
   for (const val of candidates) {
     if (typeof val === "string" && val.trim()) {
       return val.trim();

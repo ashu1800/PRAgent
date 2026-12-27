@@ -70,7 +70,6 @@ export function ToolGroupStatus({ counts }: { counts: ReturnType<typeof summariz
     counts.failed && t("tool.failedCount", { count: counts.failed }),
     counts.timeout && t("tool.timeoutCount", { count: counts.timeout }),
     counts.incomplete && t("tool.incompleteCount", { count: counts.incomplete }),
-    counts.nonzero && t("tool.nonzeroCount", { count: counts.nonzero }),
   ].filter(Boolean).join(" · ");
   const elapsed = counts.duration > 0 ? formatToolDuration(counts.duration) : "";
   if (!labels) return elapsed;

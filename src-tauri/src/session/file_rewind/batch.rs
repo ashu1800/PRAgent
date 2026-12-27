@@ -119,9 +119,6 @@ pub(crate) fn commit(
             }
             let path = root.join(&change.path);
             write_file_atomic(&path, change.after.as_bytes())?;
-            if let Some(store) = &ctx.edit_snapshots {
-                store.invalidate(&path);
-            }
             // 写后若无法确认文件仍归本批所有，不能用旧内容覆盖外部保存。
             written.push(None);
             let actual = current(root, &change.path)?;

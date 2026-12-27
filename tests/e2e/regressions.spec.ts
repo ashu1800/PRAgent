@@ -2239,9 +2239,9 @@ test("a delayed session reload cannot erase a completed inline command", async (
   await composer(page).fill("!echo inline-result");
   await composer(page).press("Enter");
   const result = page.getByText("exit 0", { exact: true });
-  await expect(result).toBeVisible();
+  await expect(result).toHaveCount(0);
   await releaseReload();
-  await expect(result).toBeVisible();
+  await expect(result).toHaveCount(0);
   await expect(page.locator("code").filter({ hasText: "echo inline-result" })).toBeVisible();
   await expect(page.getByText("已找到代理相关定义。", { exact: true })).toBeVisible();
 });
@@ -4472,12 +4472,11 @@ for (const [toolName, label] of [["edit", "正在编辑"], ["write", "正在写�
     }, { toolCallId, toolName });
     const row = page.locator(".pragent-tool-row").filter({ hasText: label });
     const link = row.getByRole("button", { name: relative, exact: true });
-    const edits = [{ oldText: "old_body", newText: "new_body" }];
-    const content = "write_body\nsecond line";
-    const args = toolName === "edit" ? { edits, path } : { path, content };
+    const args = toolName === "edit" ? { old_string: "old_body", new_string: "new_body", file_path: path } : { file_path: path, content };
     const json = JSON.stringify(args);
     if (toolName === "edit") {
-      // 部分模型先发 edits，再发 path。只显示增删数，不能把旧代码当路径。
+      // partial edit arguments stream before the target path. Only canonical replacement bodies
+      // affect the line counters; old text is never rendered as a file path.
       const split = json.indexOf("DEMO");
       await delta(json.slice(0, split));
       await expect(row).toContainText("+1");

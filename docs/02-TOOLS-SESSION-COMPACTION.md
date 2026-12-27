@@ -24,21 +24,20 @@ Pi 的核心约束：**所有工具返回给模型的文本上限为 `2000 行` 
   {
     "type": "object",
     "properties": {
-      "path": { "type": "string", "description": "Path relative to the workspace, absolute path, or local file:// URL" },
+      "file_path": { "type": "string", "description": "Path relative to the workspace, absolute path, or local file:// URL" },
       "offset": { "type": "integer", "minimum": 1, "description": "First line to read (1-indexed; for PDFs, the line in the extracted text). Use the next offset returned by the previous page and stop at EOF." },
       "limit": { "type": "integer", "minimum": 1, "description": "Maximum number of lines to read" }
     },
-    "required": ["path"]
+    "required": ["file_path"]
   }
   ```
 - **文件大小上限与预处理**：
   - 普通文本与 PDF 源文件上限：`MAX_READ_TEXT_BYTES = 20 MiB`；图片源文件上限：`MAX_READ_IMAGE_RAW_BYTES = 25 MiB`。
   - 支持本地 `file://` URL（解析后按 `resolve_workspace_read_path` 校验）。
 - **文本文件处理**：
-  1. 非 UTF-8 文本自动探测并解码（支持 GB18030/GBK、带或不带 BOM 的 UTF-16、Windows-1252），输出附带 `[Decoded as {encoding}.]` 或 `[Decoded as {encoding} (lossy: some invalid byte sequences were replaced).]` 提示；二进制内容返回错误。
-  2. 输出行带 1-indexed 前缀 `<line>| <text>`（传入 `edit` 的 `oldText` 时须去除行号前缀）。单行超过 `MAX_READ_LINE_CHARS = 2000` 字符时做中间折叠，并提示 `[Some long lines were folded at 2000 characters; use \`bash\` if you need exact untruncated slices.]`。
-  3. 按行切分，`offset` 默认 `1`（若 `offset > total_lines`，返回明确错误）；截取最多 `limit`（默认 2000）行，累计不超过 50 KB（`51,200` 字节）。未读到末尾时附加：
-     `\n\n[Showing lines {start}-{end} of {total}. Use offset={end + 1} to continue.]`
+ 1. 严格读取 UTF-8 文本；目录、二进制或无效 UTF-8 返回错误。大文件使用有界分块读取并在取消时立即停止。
+ 2. 输出行带 1-indexed 前缀 `<line>| <text>`。单行超过 `2000` 字节时安全截断并附带 `(line truncated)` 提示。
+ 3. 按行切分，`offset` 默认 `1`、`limit` 默认 `2000` 且最大 `2000`；未读到末尾时附加 `(Showing lines {start}-{end} of {total}. Use offset={end + 1} to continue.)`。空文件返回 `(End of file - total 0 lines)`。
 - **PDF 文件处理**（`.pdf` 扩展名或 `%PDF-` 文件头，检测先于文本解码）：
   - 逐页提取文本并插入 `--- page N ---` 标记，上限为 `200` 页、`8 MB` 提取文本、`20s` 超时；加密、损坏或扫描版纯图片 PDF 返回说明性错误。提取后的文本沿用相同的 `<line>| <text>` 分页、`offset`/`limit` 和 50 KB/2000 行上限。
 - **图片文件处理**（`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`）：
@@ -53,10 +52,10 @@ Pi 的核心约束：**所有工具返回给模型的文本上限为 `2000 行` 
   {
     "type": "object",
     "properties": {
-      "path": { "type": "string", "description": "Path to the file to write (relative or absolute)" },
+      "file_path": { "type": "string", "description": "Path to the file to write" },
       "content": { "type": "string", "description": "Content to write to the file" }
     },
-    "required": ["path", "content"]
+    "required": ["file_path", "content"]
   }
   ```
 - **执行逻辑**：
@@ -70,56 +69,17 @@ Pi 的核心约束：**所有工具返回给模型的文本上限为 `2000 行` 
 
 ---
 
-### 1.4 `edit` 工具 (`tools/edit.rs`、`tools/edit/snapshot.rs`)
+### 1.4 `edit` 工具 (`tools/edit.rs`)
 
-在「设置 → 智能体 → 文件编辑方式」选择全局模式。全局 `settings.json` 示例：
-
-```json
-{
-  "editMode": "auto",
-  "modelEditModes": { "my-provider/my-model": "snapshot" }
-}
-```
-
-- `auto`（默认）：只有显式配置为 `snapshot` 的 `provider/model` 使用快照，其余使用精确替换。`exact` 或 `snapshot` 强制指定全局模式，优先于模型配置。项目设置不能覆盖这些选择。
-- 两种模式沿用同一工具名，每次请求只向模型提供一种参数结构。缺少 `read` 或 `edit` 时不启用快照；计划模式和只读会话沿用原权限限制。此设置不改变 `write`、Shell 或 MCP 的权限。
-- 只修改不超过 10 MiB 的 UTF-8 文本。批次全部成功才原子写入；保留 BOM 和未编辑片段的换行符。无实际变化返回成功与 `fileUnchanged: true`，不写入。Diff、结构化 hunks、任务证据及可用时的文件回退记录沿用同一提交路径。
-
-**精确替换**
+按字面文本替换 UTF-8 文件内容。参数严格为 `file_path`、`old_string`、`new_string` 和可选 `replace_all`：
 
 ```json
-{"path":"src/App.tsx","edits":[{"oldText":"  return (","newText":"  return null;","startLine":42}]}
+{"file_path":"src/App.tsx","old_string":"  return (","new_string":"  return null;"}
 ```
 
-- 即使只有一次替换也使用 `edits`。后端兼容旧的顶层 `oldText` / `newText` 参数。不要复制 `read` 的行号前缀。
-- 精确子串优先匹配；没有精确匹配时可以对完整行的尾部空白、标点或统一缩进差异做有限容错。歧义或重叠时不猜测。单次替换的 `startLine` 是 1 起首选位置，未命中时仅接受其他位置唯一的精确匹配。配合 `replaceAll: true` 则从这一行开始替换全部匹配。
-- 按输入顺序应用，每一步看到前面步骤完成后的文本。子串匹配不会自动调整后续行缩进，需检查 Diff。
-
-**行号快照**
-
-```json
-{"path":"src/App.tsx","revision":"r0123456789ab","edits":[
-  {"op":"before","start":4,"end":4,"content":"  prepare();"},
-  {"op":"replace","start":9,"end":10,"content":"  return null;"}
-]}
-```
-
-- 使用本次运行的 `read` 或 `grep` 内容结果中的 `[revision=…]` 值。短标签只用于引用；写入时在文件锁内比对规范路径和含 BOM、换行的完整文件摘要。标签不能跨运行、恢复或分叉复用。成功写入后需重新读取。
-- `start`、`end` 是**原文件** 1 起闭区间，不随批内修改偏移。`before`、`after` 用同一个起止行作锚点，`delete` 的 `content` 必须是空字符串。`replace` 和插入传整行内容，不带行号或末尾换行。范围重叠或同一位置重复插入会整批拒绝。
-- 只有当前模型请求中完整显示的文件行可以修改。Smart Context 摘录的外层行号不是文件行号；摘要、折叠片段及被裁掉的行不能授权编辑。缺少标签或内容时用 `read` 指定 `offset`、`limit` 重新读取。过期时重新读取并重新定位，不能猜行号。
-- 每次运行保留最多 64 个文件页；一次 `grep` 最多复核前 32 个匹配文件、总共 16 MiB。其他匹配结果仍可搜索，编辑前需重新读取。
-
-**离线回放**
-
-在仓库根目录先执行 `cargo build --manifest-path src-tauri/Cargo.toml --bin pragent-cli`，再运行：
-
-```bash
-pnpm bench:pce
-pnpm bench:pce --suite r0 --first-pass-only
-pnpm bench:pce --suite snapshot --protocol openai-responses --json
-```
-
-`--protocol` 支持 `openai-completions`（默认）、`openai-responses`、`anthropic-messages` 和 `google-generative-ai`。`--case`、`--group` 可按题号和组过滤。脚本用临时工作区和回环地址模拟模型，真实执行 CLI，独立核对工具事件、拒写原因、目标文件及禁改文件字节。R0 的 `single-09` 保留首次缩进错误及显式重读纠正；`--first-pass-only` 会暴露首次失败并返回非零。模拟用量和耗时不能替代真实模型的成功率、成本或延迟对照。
+- `replace_all` 默认 `false`；此时 `old_string` 必须恰好匹配一次，否则拒绝且不写入。为 `true` 时替换所有字面匹配。空 `old_string` 和 `old_string == new_string` 均拒绝。
+- 不支持 `path`、`oldText` / `newText`、`edits`、`startLine` 或 revision 快照参数。依赖 schema 与运行时校验同时拒绝未知字段。
+- 只修改不超过 10 MiB 的 UTF-8 文本；保留 BOM 和未匹配片段的原字节文本。写入通过统一原子提交完成，启用会话文件回退时保留独立的 file-rewind 回滚记录。
 
 ---
 
@@ -187,7 +147,7 @@ pnpm bench:pce:semantic --group rust --json
 | 结构搜索 | `{"mode":"search","path":"src/app.ts","pattern":"add($$$)"}` | 返回匹配位置和 `text`（每项最多 512 字节）。调用模式不会匹配注释中的同名文本。空结果和无效模式不同 |
 | 仓库地图 | `{"mode":"repoMap","path":"src","limit":12}` | `files` 按工作区相对路径列出文件及其前 8 条声明；`cacheHits` 是本次复用的文件数。根目录传 `.` |
 
-只解析工作区内不超过 512 KiB 的 UTF-8 `.rs`、`.ts`、`.tsx`、`.mts`、`.cts` 文件。行号和 UTF-16 列号均从 1 开始。`limit` 是 1～60 的整数，前三种模式分别限制声明数、源码行数和匹配数（默认 60），地图限制文件数（默认 24）。每次结果最多 16 KiB，`limited: true` 表示已裁剪或存在未处理文件。结构结果不提供编辑快照，按行号快照修改前仍须 `read`；需要语义定义或引用时使用 `code_navigate`。
+只解析工作区内不超过 512 KiB 的 UTF-8 `.rs`、`.ts`、`.tsx`、`.mts`、`.cts` 文件。行号和 UTF-16 列号均从 1 开始。`limit` 是 1～60 的整数，前三种模式分别限制声明数、源码行数和匹配数（默认 60），地图限制文件数（默认 24）。每次结果最多 16 KiB，`limited: true` 表示已裁剪或存在未处理文件；需要语义定义或引用时使用 `code_navigate`。
 
 地图按需遍历，遵循 `.gitignore`、`.ignore`，跳过隐藏项、符号链接、嵌套 Git 仓库和 `node_modules`、`target`、`dist`、`build`。一次最多检查 4000 个目录条目、解析 8 MiB 源码，超出时请按子目录查询。只有再打开全局**代码结构声明索引**（`codeStructureIndex: true`，默认关闭）并使用持久会话，地图才会使用 `<Agent 目录>/code-structure/declarations.sqlite3`。复用前检查当前路径、内容摘要和解析器标识，仅缓存声明元数据，最多 2048 条文件记录。缓存不可用时重新解析，临时会话不建库。关闭开关不会清除旧缓存，退出程序后可删除该目录。普通会话历史仍按原有规则保存工具结果。
 

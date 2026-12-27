@@ -534,8 +534,6 @@ export interface TaskEvidence {
   truncated: boolean;
 }
 
-export type EditMode = "auto" | "exact" | "snapshot";
-
 export interface PiSettings {
   $schema?: string;
   defaultProvider?: string;
@@ -546,8 +544,6 @@ export interface PiSettings {
   enabledModels?: string[];
   disabledSkills?: string[];
   defaultTools?: string[];
-  editMode?: EditMode;
-  modelEditModes?: Record<string, EditMode>;
   diagnosticsAfterEdit?: boolean;
   codeStructure?: boolean;
   codeStructureIndex?: boolean;

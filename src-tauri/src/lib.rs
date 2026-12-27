@@ -473,7 +473,6 @@ mod tests {
             allow_outside_workspace: false,
             strict_workspace_reads: false,
             file_rewind: None,
-            edit_snapshots: None,
             jobs: None,
             web_search: None,
             ..Default::default()
@@ -482,9 +481,9 @@ mod tests {
         let out = tool
             .execute(
                 serde_json::json!({
-                    "path": "sample.txt",
-                    "oldText": "line1\nline2\nline3",
-                    "newText": "line1\nline2_edited\nline3"
+                    "file_path": "sample.txt",
+                    "old_string": "line1\r\nline2   \r\nline3",
+                    "new_string": "line1\r\nline2_edited\r\nline3"
                 }),
                 &ctx,
                 CancellationToken::new(),
@@ -497,7 +496,7 @@ mod tests {
 
         let read_out = ReadTool
             .execute(
-                serde_json::json!({ "path": "sample.txt" }),
+                serde_json::json!({ "file_path": "sample.txt" }),
                 &ctx,
                 CancellationToken::new(),
             )
@@ -584,14 +583,13 @@ mod tests {
             allow_outside_workspace: false,
             strict_workspace_reads: false,
             file_rewind: None,
-            edit_snapshots: None,
             jobs: None,
             web_search: None,
             ..Default::default()
         };
         let out = ReadTool
             .execute(
-                serde_json::json!({ "path": "big.txt" }),
+                serde_json::json!({ "file_path": "big.txt" }),
                 &ctx,
                 CancellationToken::new(),
             )
@@ -601,12 +599,13 @@ mod tests {
         let crate::llm::ToolResultContentPart::Text { text } = &out.content[0] else {
             panic!("expected text");
         };
-        assert!(text.contains("Use offset=2001 to continue."));
-        assert_eq!(out.details.as_ref().unwrap()["truncated"], true);
+        assert!(text.contains("1: line-1\n") && text.contains("2000: line-2000\n"));
+        assert!(text.contains("(Showing lines 1-2000 of 2500. Use offset=2001 to continue.)"));
+        assert_eq!(out.details.as_ref().unwrap()["totalLines"], 2500);
 
         let page2 = ReadTool
             .execute(
-                serde_json::json!({ "path": "big.txt", "offset": 2001, "limit": 600 }),
+                serde_json::json!({ "file_path": "big.txt", "offset": 2001, "limit": 600 }),
                 &ctx,
                 CancellationToken::new(),
             )
@@ -616,12 +615,16 @@ mod tests {
             panic!("expected text");
         };
         assert!(text2.contains("line-2500"));
-        assert_eq!(page2.details.as_ref().unwrap()["truncated"], false);
+        assert!(text2.contains("(End of file - total 2500 lines)"));
+        assert_eq!(
+            page2.details.unwrap()["lines"].as_array().unwrap().len(),
+            500
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
-    async fn test_read_decodes_gbk_text_file() {
+    async fn test_read_rejects_non_utf8_text_file() {
         let dir = std::env::temp_dir().join(format!("pragent-read-gbk-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("错误记录.txt");
@@ -643,28 +646,19 @@ mod tests {
             allow_outside_workspace: false,
             strict_workspace_reads: false,
             file_rewind: None,
-            edit_snapshots: None,
             jobs: None,
             web_search: None,
             ..Default::default()
         };
         let out = ReadTool
             .execute(
-                serde_json::json!({ "path": "错误记录.txt" }),
+                serde_json::json!({ "file_path": "错误记录.txt" }),
                 &ctx,
                 CancellationToken::new(),
             )
             .await
             .unwrap();
-        assert!(!out.is_error, "GBK text should not be rejected as binary");
-        let crate::llm::ToolResultContentPart::Text { text } = &out.content[0] else {
-            panic!("expected text");
-        };
-        assert_eq!(
-            text.trim_end(),
-            "1| 保存注册数量失败\n\n[Decoded as gb18030.]"
-        );
-        assert_eq!(out.details.as_ref().unwrap()["encoding"], "gb18030");
+        assert!(out.is_error, "canonical read must reject non-UTF-8 text");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -680,7 +674,6 @@ mod tests {
             allow_outside_workspace: false,
             strict_workspace_reads: false,
             file_rewind: None,
-            edit_snapshots: None,
             jobs: None,
             web_search: None,
             ..Default::default()
@@ -2529,7 +2522,6 @@ mod tests {
             allow_outside_workspace: false,
             strict_workspace_reads: false,
             file_rewind: None,
-            edit_snapshots: None,
             jobs: None,
             web_search: None,
             ..Default::default()
@@ -2537,7 +2529,7 @@ mod tests {
 
         let read_out = ReadTool
             .execute(
-                serde_json::json!({ "path": "code.rs" }),
+                serde_json::json!({ "file_path": "code.rs" }),
                 &ctx,
                 CancellationToken::new(),
             )
@@ -2547,13 +2539,13 @@ mod tests {
         else {
             panic!("expected read text");
         };
-        assert!(read_txt.contains("1| let foo = 1;"));
-        assert!(read_txt.contains("3| let baz = foo;"));
+        assert!(read_txt.contains("1: let foo = 1;"));
+        assert!(read_txt.contains("3: let baz = foo;"));
 
         // Multi-match without replaceAll reports line numbers
         let dup_err = EditTool
             .execute(
-                serde_json::json!({ "path": "code.rs", "oldText": "foo", "newText": "qux" }),
+                serde_json::json!({ "file_path": "code.rs", "old_string": "foo", "new_string": "qux" }),
                 &ctx,
                 CancellationToken::new(),
             )
@@ -2563,12 +2555,12 @@ mod tests {
         let crate::llm::ToolResultContentPart::Text { text: dup_msg } = &dup_err.content[0] else {
             panic!("expected error text");
         };
-        assert!(dup_msg.contains("line 1") && dup_msg.contains("line 2"));
+        assert!(dup_msg.contains("[1, 2, 3]"));
 
         // Line-number prefix mistake triggers tailored hint
         let prefix_err = EditTool
             .execute(
-                serde_json::json!({ "path": "code.rs", "oldText": "1| let foo = 1;", "newText": "let foo = 2;" }),
+                serde_json::json!({ "file_path": "code.rs", "old_string": "1: let foo = 1;", "new_string": "let foo = 2;" }),
                 &ctx,
                 CancellationToken::new(),
             )
@@ -2579,29 +2571,30 @@ mod tests {
         else {
             panic!("expected error text");
         };
-        assert!(prefix_msg.contains("prefixes from `read`"));
+        assert!(prefix_msg.contains("did not appear verbatim"));
 
         // replaceAll updates every match cleanly
         let ok_all = EditTool
             .execute(
-                serde_json::json!({ "path": "code.rs", "oldText": "foo", "newText": "qux", "replaceAll": true }),
+                serde_json::json!({ "file_path": "code.rs", "old_string": "foo", "new_string": "qux", "replace_all": true }),
                 &ctx,
                 CancellationToken::new(),
             )
             .await
             .unwrap();
         assert!(!ok_all.is_error);
-        assert_eq!(ok_all.details.as_ref().unwrap()["replacements"], 3);
+        assert!(ok_all.details.as_ref().unwrap().get("before").is_none());
+        assert!(ok_all.details.as_ref().unwrap().get("after").is_none());
         let updated = std::fs::read_to_string(&src).unwrap();
         assert_eq!(
             updated,
             "let qux = 1;\nlet bar = qux + 1;\nlet baz = qux;\n"
         );
 
-        // 3. Grep streaming `files` & `count` modes
+        // 3. 搜索按文件分组，不支持旧的输出模式。
         let grep_files = GrepTool
             .execute(
-                serde_json::json!({ "pattern": "qux", "mode": "files" }),
+                serde_json::json!({ "pattern": "qux" }),
                 &ctx,
                 CancellationToken::new(),
             )
@@ -2612,28 +2605,34 @@ mod tests {
         else {
             panic!("expected text");
         };
-        assert_eq!(gf_txt.trim(), "code.rs");
+        assert!(gf_txt.starts_with("Found 3 matches\n\n"));
+        assert!(gf_txt.contains("Line 1: let qux = 1;"));
 
-        let grep_count = GrepTool
-            .execute(
-                serde_json::json!({ "pattern": "qux", "mode": "count" }),
-                &ctx,
-                CancellationToken::new(),
-            )
-            .await
-            .unwrap();
-        let crate::llm::ToolResultContentPart::Text { text: gc_txt } = &grep_count.content[0]
-        else {
-            panic!("expected text");
-        };
-        assert_eq!(gc_txt.trim(), "code.rs: 3");
+        assert_eq!(
+            grep_files.details.unwrap()["matches"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+        for mode in ["files", "count"] {
+            let result = GrepTool
+                .execute(
+                    serde_json::json!({"pattern":"qux", "mode":mode}),
+                    &ctx,
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+            assert!(result.is_error);
+        }
 
         // 4. Write protects GBK/UTF-16LE from silent transcoding; Read exact line count, encoding notice & long-line fold; Grep binary & limit validation
         let gbk_bytes: [u8; 6] = [0xD6, 0xD0, 0xCE, 0xC4, 0x0D, 0x0A]; // "中文\r\n" in GB18030
         std::fs::write(ws.join("gbk.txt"), gbk_bytes).unwrap();
         let write_gbk = crate::tools::write::WriteTool
             .execute(
-                serde_json::json!({ "path": "gbk.txt", "content": "new utf8" }),
+                serde_json::json!({ "file_path": "gbk.txt", "content": "new utf8" }),
                 &ctx,
                 CancellationToken::new(),
             )
@@ -2644,22 +2643,17 @@ mod tests {
 
         let read_gbk = ReadTool
             .execute(
-                serde_json::json!({ "path": "gbk.txt" }),
+                serde_json::json!({ "file_path": "gbk.txt" }),
                 &ctx,
                 CancellationToken::new(),
             )
             .await
             .unwrap();
-        let crate::llm::ToolResultContentPart::Text { text: gbk_txt } = &read_gbk.content[0] else {
-            panic!("expected read text");
-        };
-        assert!(gbk_txt.contains("1| 中文"), "{gbk_txt}");
-        assert!(gbk_txt.contains("[Decoded as gb18030.]"), "{gbk_txt}");
-        assert_eq!(read_gbk.details.as_ref().unwrap()["totalLines"], 1);
+        assert!(read_gbk.is_error);
 
         let oob_gbk = ReadTool
             .execute(
-                serde_json::json!({ "path": "gbk.txt", "offset": 2 }),
+                serde_json::json!({ "file_path": "gbk.txt", "offset": 2 }),
                 &ctx,
                 CancellationToken::new(),
             )
@@ -2671,7 +2665,7 @@ mod tests {
         std::fs::write(ws.join("long.txt"), format!("{long_line}\n")).unwrap();
         let read_long = ReadTool
             .execute(
-                serde_json::json!({ "path": "long.txt" }),
+                serde_json::json!({ "file_path": "long.txt" }),
                 &ctx,
                 CancellationToken::new(),
             )
@@ -2681,7 +2675,10 @@ mod tests {
         else {
             panic!("expected read text");
         };
-        assert!(long_txt.contains("chars folded"), "{long_txt}");
+        assert!(
+            long_txt.contains("... (line truncated to 2000 chars)"),
+            "{long_txt}"
+        );
 
         let ctrl_bin: Vec<u8> = (0..128)
             .map(|i| if i % 4 == 0 { 0x01 } else { b'a' })
@@ -2698,7 +2695,7 @@ mod tests {
         let crate::llm::ToolResultContentPart::Text { text: gb_txt } = &grep_bin.content[0] else {
             panic!("expected grep text");
         };
-        assert_eq!(gb_txt, "No matches found.");
+        assert!(gb_txt.starts_with("Found 1 match\n\nrand_ctrl.bin"));
 
         let grep_zero = GrepTool
             .execute(

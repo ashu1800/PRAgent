@@ -62,17 +62,17 @@ fn policy_does_not_allow_a_project_to_change_local_cache_preferences() {
     assert_eq!(merged.mode, SmartContextMode::Off);
     assert!(!merged.enabled("bash"));
     assert!(!merged.enabled("read"));
-    assert!(data_read(&json!({"path":"logs/data.json"})));
+    assert!(data_read(&json!({"file_path":"logs/data.json"})));
     for path in [
         "src/lib.rs",
         "AGENTS.md",
         "docs/SKILL.md",
         "C:\\dir\\CLAUDE.md",
     ] {
-        assert!(!data_read(&json!({"path":path})));
+        assert!(!data_read(&json!({"file_path":path})));
     }
-    assert!(!data_read(&json!({"path":"archive.log", "offset":1})));
-    assert!(!data_read(&json!({"path":"archive.log", "limit":50})));
+    assert!(!data_read(&json!({"file_path":"archive.log", "offset":1})));
+    assert!(!data_read(&json!({"file_path":"archive.log", "limit":50})));
 }
 
 #[tokio::test]
@@ -115,12 +115,8 @@ async fn bypasses_errors_small_results_mixed_media_commands_and_explicit_pages()
 }
 
 #[tokio::test]
-async fn snapshot_edit_requires_complete_lines_in_the_projected_request() {
-    use crate::tools::{
-        edit::{snapshot, EditTool},
-        read::ReadTool,
-        AgentTool, ToolContext,
-    };
+async fn projected_read_keeps_canonical_edit_available() {
+    use crate::tools::{edit::EditTool, read::ReadTool, AgentTool, ToolContext};
     use tokio_util::sync::CancellationToken;
 
     let mut f = Fixture::new();
@@ -129,16 +125,14 @@ async fn snapshot_edit_requires_complete_lines_in_the_projected_request() {
         mode: SmartContextMode::Economy,
         ..Default::default()
     };
-    let store = snapshot::Store::default();
-    let mut ctx = ToolContext {
+    let ctx = ToolContext {
         cwd: f.root.clone(),
-        edit_snapshots: Some(store.for_call("page")),
         ..Default::default()
     };
     let path = f.root.join("data.json");
     let before = "one two three four\n".repeat(1000);
     std::fs::write(&path, &before).unwrap();
-    let args = json!({"path":"data.json"});
+    let args = json!({"file_path":"data.json"});
     let mut out = ReadTool
         .execute(args.clone(), &ctx, CancellationToken::new())
         .await
@@ -146,23 +140,8 @@ async fn snapshot_edit_requires_complete_lines_in_the_projected_request() {
     let ToolResultContentPart::Text { text } = &out.content[0] else {
         panic!()
     };
-    let revision = text
-        .lines()
-        .next()
-        .unwrap()
-        .strip_prefix("[revision=")
-        .unwrap()
-        .strip_suffix(']')
-        .unwrap()
-        .to_string();
-    let edit = |n| json!({"path":"data.json", "revision":revision, "edits":[{"op":"replace","start":n,"end":n,"content":"changed"}]});
-    assert!(
-        EditTool
-            .execute(edit(1), &ctx, CancellationToken::new())
-            .await
-            .unwrap()
-            .is_error
-    );
+    assert!(text.starts_with("<path>"));
+    assert_eq!(out.details.as_ref().unwrap()["totalLines"], 1000);
     f.prepare(policy)
         .await
         .capture("read", &args, &out)
@@ -193,55 +172,27 @@ async fn snapshot_edit_requires_complete_lines_in_the_projected_request() {
     });
     let mut built = f.mgr.build_llm_context(&PiSettings::default());
     f.prepare(policy).await.project(&mut built);
-    store.observe(&built.llm_messages);
-    let refused = EditTool
-        .execute(edit(500), &ctx, CancellationToken::new())
-        .await
-        .unwrap();
-    assert!(
-        refused.is_error
-            && matches!(&refused.content[0],ToolResultContentPart::Text{text} if text.contains("not visible"))
-    );
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
-
-    ctx.edit_snapshots = Some(store.for_call("more"));
-    let more = ReadTool
-        .execute(
-            json!({"path":"data.json","offset":500,"limit":1}),
-            &ctx,
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-    built.llm_messages.push(AgentMessage::ToolResult {
-        tool_call_id: "more".into(),
-        tool_name: "read".into(),
-        content: more.content,
-        details: more.details,
-        is_error: false,
-        timestamp: 3,
-    });
-    store.observe(&built.llm_messages);
-    let mut batch = edit(500);
-    batch["edits"]
-        .as_array_mut()
-        .unwrap()
-        .push(edit(1)["edits"][0].clone());
-    let result = EditTool
-        .execute(batch, &ctx, CancellationToken::new())
-        .await
-        .unwrap();
-    assert!(!result.is_error, "{:?}", result.content);
-    let after = std::fs::read_to_string(&path).unwrap();
-    assert_eq!(after.lines().filter(|s| *s == "changed").count(), 2);
-    std::fs::write(&path, &before).unwrap();
-    store.observe(&built.llm_messages);
+    assert!(built.llm_messages.iter().any(|m| matches!(m,
+        AgentMessage::ToolResult { content, .. } if matches!(&content[..], [ToolResultContentPart::Text { text }] if text.contains("Excerpt of read output"))
+    )));
+    let legacy = json!({"file_path":"data.json", "revision":"obsolete", "edits":[{"op":"replace", "start":1,"end":1,"content":"changed"}]});
     assert!(
         EditTool
-            .execute(edit(1), &ctx, CancellationToken::new())
+            .execute(legacy, &ctx, CancellationToken::new())
             .await
             .unwrap()
             .is_error
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    let canonical = json!({"file_path":"data.json", "old_string":"one", "new_string":"changed", "replace_all":true});
+    let result = EditTool
+        .execute(canonical, &ctx, CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(!result.is_error, "{:?}", result.content);
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        before.replace("one", "changed")
     );
 }
 
@@ -412,7 +363,7 @@ async fn economy_only_indexes_eligible_documents_and_first_web_page() {
             "nextOffset":24,"webFetch":{"nextOffset":1200}
         }),
     );
-    let args = json!({"path":"output.json"});
+    let args = json!({"file_path":"output.json"});
     let normal = f
         .prepare(SmartContextSettings {
             mode: SmartContextMode::Auto,
@@ -421,7 +372,7 @@ async fn economy_only_indexes_eligible_documents_and_first_web_page() {
         .await;
     assert!(normal.capture("read", &args, &out).await.is_none());
     assert!(ctx
-        .capture("read", &json!({"path":"output.json","offset":1}), &out)
+        .capture("read", &json!({"file_path":"output.json","offset":1}), &out)
         .await
         .is_none());
     for (name, next) in [("read", "offset=24"), ("web_fetch", "offset=1200")] {

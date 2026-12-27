@@ -53,10 +53,17 @@ pub(super) fn render(
             let _ = writeln!(out, "Exit code {code}");
         }
     } else if tool == "grep" {
-        if let Some(count) = details["matchCount"].as_u64() {
+        if let Some(count) = details["matches"]
+            .as_array()
+            .map(|rows| rows.len() as u64)
+            .or_else(|| details["matchCount"].as_u64())
+        {
             let _ = writeln!(out, "Matches reported by grep: {count}");
         }
-        if details["truncated"] == true {
+        if details["truncated"] == true
+            || details["incomplete"].is_string()
+            || text.starts_with("Found 250 of ")
+        {
             out.push_str("Search incomplete. This snapshot contains only the returned matches. Narrow the original search for more.\n");
         }
     } else if tool == "web_fetch" {
@@ -67,7 +74,11 @@ pub(super) fn render(
             );
         }
     } else if tool == "read" {
-        if let Some(next) = details["nextOffset"].as_u64() {
+        let next = details["nextOffset"].as_u64().or_else(|| {
+            let end = details["lines"].as_array()?.last()?["number"].as_u64()?;
+            (end < details["totalLines"].as_u64()?).then(|| end + 1)
+        });
+        if let Some(next) = next {
             let _ = writeln!(
                 out,
                 "Only the returned page is indexed. Continue read with offset={next}."

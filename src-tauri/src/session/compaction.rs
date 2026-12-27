@@ -1665,8 +1665,10 @@ fn serialize_segment_for_summary(entries: &[SessionLine]) -> (String, Compaction
                                     name,
                                     arguments,
                                 } => {
-                                    if let Some(path) =
-                                        arguments.get("path").and_then(|v| v.as_str())
+                                    if let Some(path) = arguments
+                                        .get("file_path")
+                                        .or_else(|| arguments.get("path"))
+                                        .and_then(|v| v.as_str())
                                     {
                                         match name.as_str() {
                                             "read" => {

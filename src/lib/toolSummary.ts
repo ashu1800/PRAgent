@@ -235,7 +235,7 @@ export function describeRunningCall(
   const fileOp = normalizeFileToolOp(c.toolName);
   const rawArg =
     fileOp
-      ? // File tools must never preview body fields (`content`/`oldText`/`newText`)
+      ? // File tools must never preview body fields (`content`/`old_string`/`new_string`)
         // while streaming; show only the target path once that argument arrives.
         toolFileDisplayPath(c.argumentsObj ?? {}, cwd, c.details)
       : c.toolName === "bash"

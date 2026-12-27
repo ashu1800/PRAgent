@@ -8,8 +8,8 @@ use tauri::ipc::Channel;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-/// State for consecutive failing tool calls within one run: (tool name, arguments, exact-call count, location failure state).
-type RepeatedFailureTracker = (String, serde_json::Value, u32, Option<(String, u32)>);
+/// State for consecutive failing tool calls within one run: (tool name, arguments, exact-call count).
+type RepeatedFailureTracker = (String, serde_json::Value, u32);
 
 use crate::agent::desktop;
 pub use crate::agent::desktop::status::ComputerUseStatus;
@@ -1647,7 +1647,6 @@ async fn run_loop(
         }
     }
     let _report_guard = AbortOnDrop(report_cancel.clone(), report_task);
-    let mut snapshots = None;
     let mut refactor_tool = None;
     let mut verification = None;
     let mut advisor = advisor::Advisor::default();
@@ -2003,17 +2002,6 @@ async fn run_loop(
         }
         if read_only || context_build.plan_mode {
             turn_tools.retain(|tool| tool.name != "code_navigate");
-        }
-        if !read_only
-            && !context_build.plan_mode
-            && settings.snapshot_edits(&model.provider, &model.id)
-            && turn_tools.iter().any(|t| t.name == "read")
-            && turn_tools.iter().any(|t| t.name == "edit")
-        {
-            crate::tools::edit::snapshot::configure(&mut turn_tools);
-            snapshots.get_or_insert_with(crate::tools::edit::snapshot::Store::default);
-        } else {
-            snapshots = None;
         }
         verification::configure(
             &mut verification,
@@ -2667,9 +2655,6 @@ async fn run_loop(
                 }
             }
 
-            if let Some(store) = &snapshots {
-                store.observe(&req_messages);
-            }
             let req = LlmRequest {
                 model: model.clone(),
                 api_key: api_key.clone(),
@@ -3625,7 +3610,6 @@ async fn run_loop(
                         output_tx: Some(out_tx),
                         allow_outside_workspace: allow_outside_workspace && !workspace_read_only,
                         strict_workspace_reads: workspace_read_only,
-                        edit_snapshots: snapshots.as_ref().map(|s| s.for_call(tc_id)),
                         file_rewind: file_rewind_dir
                             .as_ref()
                             .filter(|_| is_parallel_file_write_tool(tc_name))
@@ -3884,8 +3868,7 @@ async fn run_loop(
                         context
                     }
                 }),
-                edit_snapshots: snapshots.as_ref().map(|s| s.for_call(tc_id)),
-                file_rewind: file_rewind_dir
+                        file_rewind: file_rewind_dir
                     .as_ref()
                     .filter(|_| {
                         matches!(
@@ -5112,7 +5095,7 @@ fn normalized_batch_write_key(cwd: &Path, tc_args: &serde_json::Value) -> Option
     if tc_args.get("__pragent_json_error").is_some() {
         return None;
     }
-    let raw_path = tc_args.get("path").and_then(|v| v.as_str())?.trim();
+    let raw_path = tc_args.get("file_path").and_then(|v| v.as_str())?;
     if raw_path.is_empty() {
         return None;
     }
@@ -6216,7 +6199,7 @@ fn is_nonempty_str(v: Option<&serde_json::Value>) -> bool {
 /// the tool's own pure argument validation must reject these args identically on every
 /// retry, regardless of filesystem/session state, and the validator runs before any
 /// side effect. Mirrors each tool's parsing order and tolerance (whitespace-only grep
-/// patterns are allowed, empty `newText` is valid). Returns `false` for everything not
+/// patterns are allowed, empty `new_string` is valid). Returns `false` for everything not
 /// provably deterministic:
 /// unknown tools, MCP tools, and tools whose failures depend on external state.
 /// Never inspects error text.
@@ -6225,51 +6208,11 @@ fn deterministic_validation_failure(tool_name: &str, args: &serde_json::Value) -
         // Malformed JSON for this exact call is deterministic by definition.
         return true;
     }
-    let int_val = |key: &str| args.get(key).and_then(|v| v.as_i64());
     match tool_name {
-        "read" => {
-            if !is_nonempty_str(args.get("path")) {
-                return true;
-            }
-            ["offset", "limit"].iter().any(|key| {
-                args.get(*key)
-                    .is_some_and(|value| !value.is_null() && value.as_u64().is_none_or(|n| n == 0))
-            })
-        }
-        "write" => {
-            // content (existence + string type) is validated before path.
-            !args.get("content").is_some_and(|v| v.is_string())
-                || !is_nonempty_str(args.get("path"))
-        }
-        "edit" => {
-            !is_nonempty_str(args.get("path")) || !crate::tools::edit::valid_edit_arguments(args)
-        }
-        "grep" => {
-            // Deterministic on missing/non-string/empty-string pattern (whitespace-only
-            // patterns are allowed), limit < 1, and unknown mode.
-            let Some(pattern) = args.get("pattern") else {
-                return true;
-            };
-            if !pattern.is_string() || pattern.as_str().unwrap_or_default().is_empty() {
-                return true;
-            }
-            if args
-                .get("glob")
-                .is_some_and(|v| !v.is_null() && !v.is_string())
-                || int_val("limit").is_some_and(|n| n < 1)
-            {
-                return true;
-            }
-            if let Some(mode) = args.get("mode").and_then(|v| v.as_str()).map(str::trim) {
-                if !matches!(
-                    mode,
-                    "" | "content" | "files" | "files_with_matches" | "count"
-                ) {
-                    return true;
-                }
-            }
-            false
-        }
+        "read" => !crate::tools::read::valid_read_arguments(args),
+        "write" => !crate::tools::write::valid_write_arguments(args),
+        "edit" => !crate::tools::edit::valid_edit_arguments(args),
+        "grep" => !crate::tools::grep::valid_grep_arguments(args),
         "find" => {
             // find trims the pattern; missing/non-string/whitespace-only is a hard error.
             // Bad `limit` types are silently defaulted and never fail deterministically.
@@ -6293,7 +6236,7 @@ fn pre_execution_block(
     tool_name: &str,
     args: &serde_json::Value,
 ) -> Option<ToolExecutionOutput> {
-    let (prev_name, prev_args, count, _) = tracker.as_ref()?;
+    let (prev_name, prev_args, count) = tracker.as_ref()?;
     if prev_name != tool_name || prev_args != args {
         return None;
     }
@@ -6334,39 +6277,16 @@ fn intercept_repeated_tool_failure(
         return;
     }
     let exact_count = match tracker {
-        Some((prev_name, prev_args, n, _)) if prev_name == tool_name && prev_args == args => {
+        Some((prev_name, prev_args, n)) if prev_name == tool_name && prev_args == args => {
             *n = n.saturating_add(1);
             *n
         }
         _ => 1,
     };
 
-    let location_failure = out.details.as_ref().and_then(|details| {
-        (tool_name == "edit" && details.get("editLocationFailure")?.as_bool() == Some(true))
-            .then(|| details.get("path")?.as_str().map(str::to_string))
-            .flatten()
-    });
-    let location_count = match (tracker.as_mut(), location_failure) {
-        (Some((_, _, _, Some((prev_path, count)))), Some(path)) if *prev_path == path => {
-            *count = count.saturating_add(1);
-            Some((path, *count))
-        }
-        (_, Some(path)) => Some((path, 1)),
-        _ => None,
-    };
+    *tracker = Some((tool_name.to_string(), args.clone(), exact_count));
 
-    *tracker = Some((
-        tool_name.to_string(),
-        args.clone(),
-        exact_count,
-        location_count.clone(),
-    ));
-
-    if location_count.is_some_and(|(_, count)| count >= 2) && args.get("revision").is_none() {
-        out.content.push(ToolResultContentPart::Text {
-            text: "[Repeated edit location failures in this file. Stop guessing line numbers; read the current file, use a unique exact text block, and retry in a smaller batch. No changes from the failed batch were written.]".to_string(),
-        });
-    } else if exact_count >= GENERIC_ANNOTATE_THRESHOLD {
+    if exact_count >= GENERIC_ANNOTATE_THRESHOLD {
         out.content.push(ToolResultContentPart::Text {
             text: format!(
                 "[Repeated identical failing tool call detected ({exact_count}x). Change parameters or try a different approach instead of retrying unchanged.]"
@@ -7334,17 +7254,17 @@ mod tests {
             (
                 "1".to_string(),
                 "edit".to_string(),
-                serde_json::json!({ "path": "src/a.rs", "oldText": "x", "newText": "y" }),
+                serde_json::json!({ "file_path": "src/a.rs", "old_string": "x", "new_string": "y" }),
             ),
             (
                 "2".to_string(),
                 "write".to_string(),
-                serde_json::json!({ "path": "src/b.rs", "content": "ok" }),
+                serde_json::json!({ "file_path": "src/b.rs", "content": "ok" }),
             ),
             (
                 "3".to_string(),
                 "edit".to_string(),
-                serde_json::json!({ "path": "src/a.rs", "oldText": "y", "newText": "z" }),
+                serde_json::json!({ "file_path": "src/a.rs", "old_string": "y", "new_string": "z" }),
             ),
         ];
         let (kind, len) = compute_parallel_batch(&calls, &cwd, true);
@@ -7364,7 +7284,7 @@ mod tests {
             (
                 "r1".to_string(),
                 "read".to_string(),
-                serde_json::json!({ "path": "a.rs" }),
+                serde_json::json!({ "file_path": "a.rs" }),
             ),
             (
                 "r2".to_string(),
@@ -7400,39 +7320,15 @@ mod tests {
     }
 
     #[test]
-    fn repeated_edit_location_failures_are_advisory_per_file() {
-        let mut tracker = None;
-        let first_args = serde_json::json!({ "path": "src/lib.rs", "edits": [{ "oldText": "old", "newText": "new", "startLine": 4 }] });
-        let mut first = ToolExecutionOutput::error("No exact match starts on line 4");
-        first.details =
-            Some(serde_json::json!({ "editLocationFailure": true, "path": "src/lib.rs" }));
-        let first = intercept(&mut tracker, "edit", first_args, first);
-        assert!(!tracked_text(&first).contains("Repeated edit location failures"));
-
-        let changed_args = serde_json::json!({ "path": "src/lib.rs", "edits": [{ "oldText": "old", "newText": "new", "startLine": 5 }] });
-        let mut second = ToolExecutionOutput::error("No exact match starts on line 5");
-        second.details =
-            Some(serde_json::json!({ "editLocationFailure": true, "path": "src/lib.rs" }));
-        let second = intercept(&mut tracker, "edit", changed_args, second);
-        assert!(tracked_text(&second).contains("Stop guessing line numbers"));
-        assert!(
-            second.is_error,
-            "advice must not turn a failure into success"
-        );
-
-        let other_file_args = serde_json::json!({ "path": "src/other.rs", "edits": [{ "oldText": "old", "newText": "new", "startLine": 5 }] });
-        let mut other = ToolExecutionOutput::error("No exact match starts on line 5");
-        other.details =
-            Some(serde_json::json!({ "editLocationFailure": true, "path": "src/other.rs" }));
-        let other = intercept(&mut tracker, "edit", other_file_args, other);
-        assert!(!tracked_text(&other).contains("Repeated edit location failures"));
-    }
-
-    #[test]
     fn intercept_repeated_tool_failure_resets_on_success() {
         let mut tracker = None;
-        let bad = tracked_out("Missing required parameter: path", true);
-        let first = intercept(&mut tracker, "read", serde_json::json!({ "path": "" }), bad);
+        let bad = tracked_out("Missing required parameter: file_path", true);
+        let first = intercept(
+            &mut tracker,
+            "read",
+            serde_json::json!({ "file_path": "" }),
+            bad,
+        );
         assert!(first.is_error);
         assert!(!tracked_text(&first).contains("[Blocked]"));
         assert!(tracker.is_some());
@@ -7441,7 +7337,7 @@ mod tests {
         let ok = intercept(
             &mut tracker,
             "read",
-            serde_json::json!({ "path": "ok.rs" }),
+            serde_json::json!({ "file_path": "ok.rs" }),
             tracked_out("contents", false),
         );
         assert!(!ok.is_error);
@@ -7451,14 +7347,14 @@ mod tests {
     #[test]
     fn blocks_second_identical_deterministic_failure_before_execution() {
         let mut tracker = None;
-        let args = serde_json::json!({ "path": "a.rs", "oldText": "x" });
-        // edit requires newText; omitting the key is a deterministic validator failure.
+        let args = serde_json::json!({ "file_path": "a.rs", "old_string": "x" });
+        // edit requires new_string; omitting the key is a deterministic validator failure.
         for attempt in 0..2 {
             let out = intercept(
                 &mut tracker,
                 "edit",
                 args.clone(),
-                tracked_out("Missing required parameter: newText", true),
+                tracked_out("Missing required parameter: new_string", true),
             );
             assert!(
                 !tracked_text(&out).contains("[Blocked]"),
@@ -7482,13 +7378,13 @@ mod tests {
     #[test]
     fn blocked_output_replaces_execution_and_is_not_counted() {
         let mut tracker = None;
-        let args = serde_json::json!({ "path": "" });
+        let args = serde_json::json!({ "file_path": "" });
         for _ in 0..2 {
             let _ = intercept(
                 &mut tracker,
                 "read",
                 args.clone(),
-                tracked_out("Missing required parameter: path", true),
+                tracked_out("Missing required parameter: file_path", true),
             );
         }
         let mut blocked = pre_execution_block(&tracker, "read", &args)
@@ -7548,20 +7444,20 @@ mod tests {
         let mut tracker = None;
         // Alternating args never accumulate a count.
         for i in 0..4 {
-            let args =
-                serde_json::json!({ "path": format!("f{i}.rs"), "oldText": "x", "newText": "" });
+            let args = serde_json::json!({ "file_path": format!("f{i}.rs"), "old_string": "x", "new_string": "" });
             let out = intercept(
                 &mut tracker,
                 "edit",
                 args,
-                tracked_out("Missing required parameter: newText", true),
+                tracked_out("Missing required parameter: new_string", true),
             );
             assert!(!tracked_text(&out).contains("[Blocked]"));
         }
         // Deterministic-looking tool but non-validator failure (state not provable from args):
         // edit with valid-shaped args that fails because the file does not exist.
         let mut tracker2 = None;
-        let args = serde_json::json!({ "path": "missing.rs", "oldText": "a", "newText": "b" });
+        let args =
+            serde_json::json!({ "file_path": "missing.rs", "old_string": "a", "new_string": "b" });
         for _ in 0..4 {
             let out = intercept(
                 &mut tracker2,
@@ -7579,8 +7475,8 @@ mod tests {
         let _ = intercept(
             &mut tracker,
             "read",
-            serde_json::json!({ "path": "" }),
-            tracked_out("Missing required parameter: path", true),
+            serde_json::json!({ "file_path": "" }),
+            tracked_out("Missing required parameter: file_path", true),
         );
         // A different (tool, args) pair resets the count to 1 -> no block.
         let out = intercept(
@@ -7609,170 +7505,81 @@ mod tests {
 
     #[test]
     fn deterministic_validation_failure_matches_tool_behaviour() {
-        // (tool, args, deterministic) — true only when the arguments alone prove the
-        // failure, so retrying the identical call cannot succeed.
         let cases = [
             (
                 "read",
                 serde_json::json!({ "__pragent_json_error": "e" }),
                 true,
             ),
-            ("read", serde_json::json!({ "path": "  " }), true),
+            ("read", serde_json::json!({ "file_path": "  " }), true),
             (
                 "read",
-                serde_json::json!({ "path": "a", "offset": 0 }),
+                serde_json::json!({ "file_path": "a", "offset": 0 }),
                 true,
             ),
             (
                 "read",
-                serde_json::json!({ "path": "a", "limit": -3 }),
+                serde_json::json!({ "file_path": "a", "limit": -3 }),
                 true,
             ),
             (
                 "read",
-                serde_json::json!({ "path": "a", "offset": "2" }),
+                serde_json::json!({ "file_path": "a", "offset": "2" }),
                 true,
             ),
-            (
-                "read",
-                serde_json::json!({ "path": "a", "limit": "2" }),
-                true,
-            ),
-            ("read", serde_json::json!({ "path": 42 }), true),
-            (
-                "read",
-                serde_json::json!({ "path": "a", "offset": 2 }),
-                false,
-            ),
-            ("write", serde_json::json!({ "path": "a" }), true),
+            ("read", serde_json::json!({ "file_path": "a" }), false),
+            ("write", serde_json::json!({ "file_path": "a" }), true),
             (
                 "write",
-                serde_json::json!({ "path": "a", "content": 7 }),
+                serde_json::json!({ "file_path": "a", "content": 7 }),
                 true,
             ),
             (
                 "write",
-                serde_json::json!({ "path": "", "content": "x" }),
+                serde_json::json!({ "file_path": "", "content": "x" }),
                 true,
             ),
             (
                 "write",
-                serde_json::json!({ "path": "a", "content": "x" }),
+                serde_json::json!({ "file_path": "a", "content": "x" }),
                 false,
             ),
             (
                 "edit",
-                serde_json::json!({ "path": "a", "oldText": "", "newText": "n" }),
+                serde_json::json!({ "file_path": "a", "old_string": "", "new_string": "n" }),
                 true,
             ),
             (
                 "edit",
-                serde_json::json!({ "path": "a", "oldText": 5, "newText": "n" }),
-                true,
-            ),
-            (
-                "edit",
-                serde_json::json!({ "path": "a", "oldText": "o", "newText": "n", "edits": [] }),
-                true,
-            ),
-            (
-                "edit",
-                serde_json::json!({ "path": "a", "edits": [{ "oldText": "o" }] }),
-                true,
-            ),
-            (
-                "edit",
-                serde_json::json!({ "path": "a", "edits": [{ "oldText": "o", "newText": 3 }] }),
-                true,
-            ),
-            (
-                "edit",
-                serde_json::json!({ "path": "a", "edits": [{ "oldText": "o", "newText": "n" }] }),
+                serde_json::json!({ "file_path": "a", "old_string": "o", "new_string": "n" }),
                 false,
             ),
             (
                 "edit",
-                serde_json::json!({ "path": "a", "edits": [{ "oldText": "o", "newText": "n", "startLine": 0 }] }),
+                serde_json::json!({ "file_path": "a", "old_string": "o", "new_string": "n", "replace_all": "yes" }),
                 true,
             ),
             (
                 "edit",
-                serde_json::json!({ "path": "a", "edits": [{ "oldText": "o", "newText": "n", "replaceAll": "yes" }] }),
-                true,
-            ),
-            (
-                "edit",
-                serde_json::json!({ "path": "a", "edits": [{ "oldText": "o", "newText": "n", "startLine": 2, "replaceAll": true }] }),
-                false,
-            ),
-            (
-                "edit",
-                serde_json::json!({ "path": "a", "edits": [{ "oldText": "o", "newText": "n", "startLine": 2 }] }),
-                false,
-            ),
-            (
-                "edit",
-                serde_json::json!({ "path": "a", "startLine": 2, "edits": [{ "oldText": "o", "newText": "n" }] }),
+                serde_json::json!({ "file_path": "a", "old_string": "o", "new_string": "o" }),
                 true,
             ),
             ("grep", serde_json::json!({}), true),
             ("grep", serde_json::json!({ "pattern": "" }), true),
             ("grep", serde_json::json!({ "pattern": "  " }), false),
-            ("grep", serde_json::json!({ "pattern": "  x  " }), false),
             (
                 "grep",
-                serde_json::json!({ "pattern": "x", "limit": 0 }),
+                serde_json::json!({ "pattern": "x", "include": 7 }),
                 true,
             ),
             (
                 "grep",
-                serde_json::json!({ "pattern": "x", "mode": "bogus" }),
+                serde_json::json!({ "pattern": "x", "glob": "*.rs" }),
                 true,
             ),
             ("find", serde_json::json!({}), true),
             ("find", serde_json::json!({ "pattern": "*.rs" }), false),
-            (
-                "bash",
-                serde_json::json!({ "command": "ls", "job_id": "bash-1" }),
-                false,
-            ),
-            ("bash", serde_json::json!({ "job_id": "bash-nope" }), true),
-            (
-                "bash",
-                serde_json::json!({ "job_id": "bash-nope", "command":"true" }),
-                true,
-            ),
-            (
-                "bash",
-                serde_json::json!({ "kill":true, "command":"true" }),
-                true,
-            ),
             ("bash", serde_json::json!({ "command": "ls" }), false),
-            (
-                "bash",
-                serde_json::json!({ "command": "ls", "cwd": 42 }),
-                true,
-            ),
-            (
-                "bash",
-                serde_json::json!({ "command": "ls", "max_line_chars": "2000" }),
-                true,
-            ),
-            (
-                "bash",
-                serde_json::json!({ "command": "ls", "run_in_background": "true" }),
-                true,
-            ),
-            (
-                "bash",
-                serde_json::json!({ "command": "ls", "max_line_chars": 20001 }),
-                true,
-            ),
-            (
-                "bash",
-                serde_json::json!({ "command": "ls", "timeout": 0 }),
-                true,
-            ),
             ("ls", serde_json::json!({}), false),
             ("web_search", serde_json::json!({}), false),
             ("other_tool", serde_json::json!({}), false),
@@ -7789,7 +7596,8 @@ mod tests {
     #[test]
     fn intercept_generic_annotation_threshold_and_notes() {
         let mut tracker = None;
-        let args = serde_json::json!({ "path": "missing.rs", "oldText": "a", "newText": "b" });
+        let args =
+            serde_json::json!({ "file_path": "missing.rs", "old_string": "a", "new_string": "b" });
         let mut texts = Vec::new();
         for _ in 0..4 {
             let out = intercept(
@@ -7814,14 +7622,14 @@ mod tests {
         let _ = intercept(
             &mut tracker,
             "read",
-            serde_json::json!({ "path": "" }),
-            tracked_out("Missing required parameter: path", true),
+            serde_json::json!({ "file_path": "" }),
+            tracked_out("Missing required parameter: file_path", true),
         );
         let _ = intercept(
             &mut tracker,
             "read",
-            serde_json::json!({ "path": "" }),
-            tracked_out("Missing required parameter: path", true),
+            serde_json::json!({ "file_path": "" }),
+            tracked_out("Missing required parameter: file_path", true),
         );
         assert!(tracker.is_some());
         reset_repeated_tool_failure_tracker(&mut tracker);

@@ -61,7 +61,6 @@ import {
   getLiveFileStats,
   isCodeRefactorWrite,
   readCodeRefactorFiles,
-  readEditLineOps,
   toolModifiedPaths,
 } from "../src/lib/liveFileStats.ts";
 import { applyContextUsage, describeRingArc, formatByteSize, formatContextTokens, getContextBreakdown, withModelContextWindow } from "../src/lib/contextStats.ts";
@@ -4091,10 +4090,10 @@ describe("agentHelpers", () => {
   });
 
   it("extracts partial path and command fields from incomplete streaming tool JSON", () => {
-    const partialEdit = '{"path": "internal/service/sms.go", "oldText": "line1\\nline2';
+    const partialEdit = '{"file_path": "internal/service/sms.go", "old_string": "line1\\nline2';
     assert.deepEqual(extractPartialToolArgs(partialEdit), {
-      path: "internal/service/sms.go",
-      oldText: "line1\nline2",
+      file_path: "internal/service/sms.go",
+      old_string: "line1\nline2",
     });
 
     const partialBash = '{"command": "cargo test --lib", "timeoutMs": 5';
@@ -4106,9 +4105,9 @@ describe("agentHelpers", () => {
 
     // File bodies stream as unterminated strings so line counters can tick up early.
     const partialWrite =
-      '{"path": "src/a.ts", "content": "export const a = 1;\\nconsole.log(a);\\nexport';
+      '{"file_path": "src/a.ts", "content": "export const a = 1;\\nconsole.log(a);\\nexport';
     assert.deepEqual(extractPartialToolArgs(partialWrite), {
-      path: "src/a.ts",
+      file_path: "src/a.ts",
       content: "export const a = 1;\nconsole.log(a);\nexport",
     });
     // A trailing partial escape must not corrupt the decoded tail.
@@ -6312,12 +6311,12 @@ describe("tool summary coverage", () => {
 
   it("keeps live file targets workspace-relative without mistaking source code for paths", () => {
     const edit = { toolName: "edit", status: "streamingArgs" };
-    const args = { oldText: "import x", newText: "import y", filePath: "D:/Repo/src/中文 文件.ts" };
+    const args = { old_string: "import x", new_string: "import y", file_path: "D:/Repo/src/中文 文件.ts" };
     assert.equal(describeRunningCall({ ...edit, argumentsObj: args }, t, "d:/repo/"), "tool.running.edit · src/中文 文件.ts");
     assert.equal(describeRunningCall({ ...edit, argumentsObj: { edits: [args] } }, t), "tool.running.edit");
     const longPath = "src/" + "directory/".repeat(12) + "target.ts";
-    assert.ok(describeRunningCall({ ...edit, argumentsObj: { path: longPath } }, t).endsWith("/target.ts"));
-    assert.equal(describeRunningCall({ toolName: "write", argumentsObj: { path: "/other/file" } }, t, "/repo"), "tool.running.write · /other/file");
+    assert.ok(describeRunningCall({ ...edit, argumentsObj: { file_path: longPath } }, t).endsWith("/target.ts"));
+    assert.equal(describeRunningCall({ toolName: "write", argumentsObj: { file_path: "/other/file" } }, t, "/repo"), "tool.running.write · /other/file");
   });
 
   it("describes running calls across argument sources and collapses long output", () => {
@@ -6336,7 +6335,7 @@ describe("tool summary coverage", () => {
       [{ toolName: "edit", argumentsObj: {} }, "tool.running.edit"],
       [{ toolName: "write", argumentsObj: {} }, "tool.running.write"],
       [
-        { toolName: "write", argumentsObj: { path: "src/app.ts", content: "secret body" } },
+        { toolName: "write", argumentsObj: { file_path: "src/app.ts", content: "secret body" } },
         "tool.running.write · src/app.ts",
       ],
       [
@@ -7092,7 +7091,7 @@ describe("UX polish, layout hysteresis, command palette, and toast queue", () =>
       {
         toolCallId: "t1",
         toolName: "read",
-        argumentsObj: { path: "e:\\PRAgent\\src\\App.tsx" },
+        argumentsObj: { file_path: "e:\\PRAgent\\src\\App.tsx" },
         status: "done" as const,
         durationMs: 12,
       },
@@ -7106,7 +7105,7 @@ describe("UX polish, layout hysteresis, command palette, and toast queue", () =>
       {
         toolCallId: "t3",
         toolName: "edit",
-        argumentsObj: { path: "E:/PRAgent/src/App.tsx" },
+        argumentsObj: { file_path: "E:/PRAgent/src/App.tsx" },
         status: "done" as const,
         durationMs: 25,
         details: { addedLines: 5, removedLines: 2 },
@@ -7114,7 +7113,7 @@ describe("UX polish, layout hysteresis, command palette, and toast queue", () =>
       {
         toolCallId: "t4",
         toolName: "edit",
-        argumentsObj: { path: "E:/PRAgent/src/App.tsx" },
+        argumentsObj: { file_path: "E:/PRAgent/src/App.tsx" },
         status: "running" as const,
         details: { addedLines: 3, removedLines: 0 },
       },
@@ -7350,81 +7349,36 @@ describe("liveFileStats", () => {
       lines: 2,
     });
     assert.deepEqual(
-      getLiveFileStats("edit", { path: "a.ts", oldText: "one", newText: "one\ntwo" }),
+      getLiveFileStats("edit", { file_path: "a.ts", old_string: "one", new_string: "one\ntwo" }),
       { kind: "edit", addedLines: 1, removedLines: 0 }
     );
+    assert.equal(getLiveFileStats("write", { file_path: "a.ts" }), null);
+    assert.equal(getLiveFileStats("read", { file_path: "a.ts" }), null);
+    // `new_string` still streaming: do not advertise deletions until replacement text arrives.
+    assert.equal(getLiveFileStats("edit", { file_path: "a.ts", old_string: "one" }), null);
+  });
+
+  it("derives canonical edit stats from literal replacement arguments", () => {
     assert.deepEqual(
       getLiveFileStats("edit", {
-        path: "a.ts",
-        edits: [
-          { oldText: "one", newText: "one\ntwo" },
-          { oldText: "remove\nthis", newText: "remove" },
-        ],
+        file_path: "a.ts",
+        old_string: "one\ntwo",
+        new_string: "one\nthree",
       }),
       { kind: "edit", addedLines: 1, removedLines: 1 }
     );
-    assert.equal(getLiveFileStats("write", { path: "a.ts" }), null);
-    assert.equal(getLiveFileStats("read", { path: "a.ts" }), null);
-    // `newText` still streaming: do not advertise deletions that have not happened yet.
-    assert.equal(getLiveFileStats("edit", { path: "a.ts", oldText: "one" }), null);
-  });
-
-  it("parses snapshot edit ops and ignores legacy or invalid entries", () => {
     assert.deepEqual(
-      readEditLineOps({
-        path: "a.ts",
-        edits: [
-          { op: "replace", start: 2, end: 4, content: "x\ny" },
-          { oldText: "old", newText: "new" },
-          { op: "delete", start: 1, end: 0, content: "" },
-          { op: "before", start: 0, end: 0, content: "n" },
-          { op: "append", start: 1, end: 1, content: "n" },
-          { op: "after", start: 5, end: 5, content: "tail" },
-        ],
-      }),
-      [
-        { op: "replace", start: 2, end: 4, content: "x\ny" },
-        { op: "after", start: 5, end: 5, content: "tail" },
-      ]
-    );
-    assert.deepEqual(readEditLineOps({ path: "a.ts", edits: "bad" }), []);
-  });
-
-  it("derives edit stats for snapshot line ops without legacy fields", () => {
-    assert.deepEqual(
-      getLiveFileStats("edit", {
-        path: "a.ts",
-        revision: "rev-1",
-        edits: [{ op: "replace", start: 2, end: 4, content: "x\ny" }],
-      }),
-      { kind: "edit", addedLines: 2, removedLines: 3 }
-    );
-    assert.deepEqual(
-      getLiveFileStats("edit", {
-        path: "a.ts",
-        revision: "rev-1",
-        edits: [
-          { op: "before", start: 1, end: 1, content: "head\nmore" },
-          { op: "after", start: 3, end: 3, content: "tail" },
-          { op: "delete", start: 5, end: 6, content: "" },
-        ],
-      }),
-      { kind: "edit", addedLines: 3, removedLines: 2 }
-    );
-    assert.deepEqual(
-      getLiveFileStats("edit", { path: "a.ts", edits: [{ op: "delete", start: 3, end: 3, content: "" }] }),
+      getLiveFileStats("edit", { file_path: "a.ts", old_string: "one", new_string: "" }),
       { kind: "edit", addedLines: 0, removedLines: 1 }
     );
-    // Streaming partial snapshot args have no valid ops yet; do not advertise pending deletions.
-    assert.equal(getLiveFileStats("edit", { path: "a.ts", content: "replace body" }), null);
+    // Removed snapshot and camelCase fields are not interpreted as canonical edits.
     assert.equal(
-      getLiveFileStats("edit", { path: "a.ts", edits: [{ op: "replace", start: 2, end: 4 }] }),
+      getLiveFileStats("edit", { path: "a.ts", oldText: "one", newText: "one\ntwo" }),
       null
     );
-    // Old exact-text edits remain unchanged.
-    assert.deepEqual(
-      getLiveFileStats("edit", { path: "a.ts", oldText: "one\ntwo", newText: "one\nthree" }),
-      { kind: "edit", addedLines: 1, removedLines: 1 }
+    assert.equal(
+      getLiveFileStats("edit", { file_path: "a.ts", edits: [{ op: "delete", start: 3, end: 3, content: "" }] }),
+      null
     );
   });
 

@@ -57,7 +57,7 @@ fn data_read(args: &Value) -> bool {
     if ["offset", "limit"].iter().any(|k| !args[*k].is_null()) {
         return false;
     }
-    let Some(name) = args["path"]
+    let Some(name) = args["file_path"]
         .as_str()
         .and_then(|s| s.rsplit(['/', '\\']).next())
     else {
