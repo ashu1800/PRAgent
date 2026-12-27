@@ -1913,15 +1913,16 @@ test("session card actions hide after mouse leaves and remain keyboard accessibl
   await composer(page).fill("测试慢响应");
   await composer(page).press("Enter");
   await expect.poll(async () => (await probe(page)).activeRuns).toBe(1);
-  await expect(orb).toBeVisible();
+  const orbVisible = () => orb.evaluate((el) => el.checkVisibility({ opacityProperty: true }));
+  await expect.poll(orbVisible).toBe(true);
 
   await row.hover();
   await expect(archive).toHaveCSS("opacity", "1");
-  await expect(orb).toHaveCSS("display", "none");
+  await expect.poll(orbVisible).toBe(false);
   await page.mouse.move(800, 400);
   await expect(archive).toHaveCSS("opacity", "0");
   await expect(more).toHaveCSS("opacity", "0");
-  await expect(orb).toBeVisible();
+  await expect.poll(orbVisible).toBe(true);
 });
 
 test("移除工作区归档全部会话，保留其他工作区并支持单条恢复", async ({ page }) => {
@@ -4186,6 +4187,80 @@ test("a running session stays visible in its workspace after the first prompt", 
   await page.evaluate(() => document.documentElement.setAttribute("data-motion", "reduced"));
   await expect(bar).toHaveCSS("animation-name", "none");
   await expect(bar).toBeVisible();
+});
+
+test("aurora active running session keeps its indicator anchored outside the title button", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("pragent-experience-prefs-v1", JSON.stringify({ palettePreset: "aurora" }));
+  });
+  await open(page, "scenario=session&theme=light&speed=slow");
+  await expect(page.locator("html")).toHaveAttribute("data-palette", "aurora");
+  const sidebar = page.locator("aside").first();
+  await sidebar.getByRole("button", { name: "在此工作区新建会话" }).first().click();
+  const composer = page.locator("[data-composer-input]");
+  await composer.fill("极光运行态指示条定位回归");
+  await composer.press("Enter");
+  const row = sidebar.locator('.pragent-session-row[data-active="true"][data-running="true"]').first();
+  await expect(row).toBeVisible();
+  const indicator = row.locator(".pragent-sidebar-indicator");
+  await expect(indicator).toHaveCSS("position", "absolute");
+  const [indBox, titleBox] = await Promise.all([
+    indicator.boundingBox(),
+    row.locator("button").first().boundingBox(),
+  ]);
+  expect(indBox && titleBox && indBox.x + indBox.width <= titleBox.x).toBe(true);
+});
+
+test("aurora smooths sparse 500ms bursts and mid-sized prose bursts across frames", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("pragent-experience-prefs-v1", JSON.stringify({ palettePreset: "aurora" }));
+  });
+  await open(page, "scenario=session&theme=light");
+  await expect(page.locator("html")).toHaveAttribute("data-palette", "aurora");
+  const stream = await startFastStream(page);
+  const result = await stream.evaluate(async (emit) => {
+    const sample = async (selector: string, send: () => void, frames = 26) => {
+      const el = () => document.querySelector(selector);
+      const before = el()?.textContent?.length ?? 0;
+      send();
+      const deltas: number[] = [];
+      for (let i = 0; i < frames; i++) {
+        await new Promise<void>((r) => requestAnimationFrame(() => r()));
+        deltas.push((el()?.textContent?.length ?? 0) - before);
+      }
+      return deltas;
+    };
+    // Warm up thinking cadence to ~500ms.
+    emit({ type: "thinkingDelta", contentIndex: 0, delta: "开始思考。" });
+    await new Promise((r) => setTimeout(r, 480));
+    const thinkChunk = "正在核对密钥保存和读取路径的一致性，确保添加第二把密钥时不会覆盖默认密钥。".repeat(3);
+    const thinkDeltas = await sample(
+      '[data-thinking-streaming="true"] > div',
+      () => emit({ type: "thinkingDelta", contentIndex: 0, delta: thinkChunk }),
+      28
+    );
+    // Mid-sized 418-char prose burst should animate instead of dumping in frame 1.
+    emit({ type: "textDelta", contentIndex: 1, delta: "结论如下：" });
+    await new Promise((r) => setTimeout(r, 480));
+    const proseChunk = "说明这一处保存逻辑忽略了第二个参数。".repeat(24);
+    const proseDeltas = await sample(
+      '[data-stream-answer="1"] .prose-dsh',
+      () => emit({ type: "textDelta", contentIndex: 1, delta: proseChunk }),
+      24
+    );
+    emit({ type: "messageEnd", entryId: "fast-reply", stopReason: "stop", api: "anthropic-messages", provider: "mock", modelId: "mock" });
+    return { thinkLen: thinkChunk.length, thinkDeltas, proseLen: proseChunk.length, proseDeltas };
+  });
+  // First updated frame must show only a partial prefix, not the entire burst.
+  const details = JSON.stringify(result);
+  const firstThink = result.thinkDeltas.find((d) => d > 0) ?? 0;
+  expect(firstThink, details).toBeGreaterThan(0);
+  expect(firstThink, details).toBeLessThan(result.thinkLen);
+  expect(new Set(result.thinkDeltas.filter((d) => d > 0)).size, details).toBeGreaterThan(8);
+  const firstProse = result.proseDeltas.find((d) => d > 0) ?? 0;
+  expect(firstProse, details).toBeGreaterThan(0);
+  expect(firstProse, details).toBeLessThan(result.proseLen);
+  expect(new Set(result.proseDeltas.filter((d) => d > 0)).size, details).toBeGreaterThan(8);
 });
 
 test("streaming thinking block keeps clearance above StickyRunningStatus and composer even after switching from a scrolled-up session", async ({

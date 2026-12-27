@@ -201,7 +201,7 @@ const SessionRowRightBadge: React.FC<{
         role="img"
         aria-label={label}
         title={label}
-        className={`pragent-running-orb ${
+        className={`pragent-running-orb mr-2 ${
           menuOpen ? "hidden" : "inline-flex items-center justify-center"
         }`}
       >

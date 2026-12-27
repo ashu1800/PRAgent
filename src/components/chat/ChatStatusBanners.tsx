@@ -120,7 +120,7 @@ export const ChatStatusBanners: React.FC = memo(() => {
           data-task-reminder={failed && lastRunId ? taskReminderKey({ kind: "failure", id: lastRunId }) : undefined}
           data-recovery={recovery?.reason}
           data-tone={failed ? "error" : "warning"}
-          className="pragent-run-notice pragent-animate-popover my-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs"
+          className={`pragent-run-notice pragent-animate-popover${failed ? " pragent-error-shake" : ""} my-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs`}
         >
           <div role={failed ? "alert" : "status"} className="flex min-w-0 flex-[1_1_18rem] items-start gap-2">
             <AlertTriangle aria-hidden="true" className="mt-0.5 size-4 shrink-0" />

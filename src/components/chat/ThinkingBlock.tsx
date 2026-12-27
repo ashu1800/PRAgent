@@ -150,10 +150,8 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
     const aurora = palettePreset === "aurora";
     // 合并工具步骤时，按首个非空包的实际行高占位，文字仍从短前缀开始逐帧显示。
     const [preview, setPreview] = useState<{ length: number; height: number }>();
-    const previewChars = aurora && holdExpanded && isStreaming && !preview ? thinking.length : 0;
-    const renderedThinking = useSmoothStreamText(
-      thinking, isStreaming, aurora, holdExpanded && !aurora ? thinking.length : undefined
-    );
+    const previewChars = holdExpanded && isStreaming && !preview ? thinking.length : 0;
+    const renderedThinking = useSmoothStreamText(thinking, isStreaming, aurora);
     const reduced = useReducedEffects();
     const useSteppedWindow = reasoningStepped && !reduced;
 

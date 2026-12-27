@@ -89,16 +89,26 @@ impl AuthStore {
         Self::set_api_key_profile(path, provider, None, api_key)
     }
 
+    /// Maps a profile `key_id` to its `auth.json` entry key.
+    /// `"default"` and `None` share the provider's primary entry so UI profile ids and
+    /// legacy/default credentials never diverge into a separate `::key:default` slot.
+    pub(crate) fn profile_entry_key(provider: &str, key_id: Option<&str>) -> String {
+        match key_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty() && *id != "default")
+        {
+            Some(id) => format!("{provider}::key:{id}"),
+            None => provider.to_owned(),
+        }
+    }
+
     pub fn set_api_key_profile(
         path: &Path,
         provider: String,
         key_id: Option<String>,
         api_key: Option<String>,
     ) -> AppResult<bool> {
-        let entry = key_id
-            .filter(|id| !id.trim().is_empty())
-            .map(|id| format!("{provider}::key:{id}"))
-            .unwrap_or(provider);
+        let entry = Self::profile_entry_key(&provider, key_id.as_deref());
         Self::update(path, |store| {
             match api_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 Some(key) if is_protected(key) => Err(crate::error::AppError::InvalidArg(
@@ -172,8 +182,11 @@ impl AuthStore {
         key_id: Option<&str>,
         models_cfg: &ModelsConfig,
     ) -> Option<(String, &'static str)> {
-        if let Some(key_id) = key_id.filter(|id| !id.trim().is_empty()) {
-            let profile_entry = format!("{provider}::key:{key_id}");
+        if let Some(key_id) = key_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty() && *id != "default")
+        {
+            let profile_entry = Self::profile_entry_key(provider, Some(key_id));
             if let Some(AuthCredential::ApiKey { key }) = self.entries.get(&profile_entry) {
                 if let Some(plain) = read_secret(key).filter(|value| !value.trim().is_empty()) {
                     return Some((plain, "auth.json"));
@@ -405,6 +418,63 @@ mod tests {
         );
         std::fs::remove_dir_all(dir).unwrap();
     }
+
+    #[test]
+    fn default_profile_id_maps_to_primary_entry() {
+        assert_eq!(AuthStore::profile_entry_key("acme", None), "acme");
+        assert_eq!(
+            AuthStore::profile_entry_key("acme", Some("default")),
+            "acme"
+        );
+        assert_eq!(AuthStore::profile_entry_key("acme", Some("")), "acme");
+        assert_eq!(
+            AuthStore::profile_entry_key("acme", Some("team-b")),
+            "acme::key:team-b"
+        );
+
+        let dir =
+            std::env::temp_dir().join(format!("pragent-auth-default-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("auth.json");
+        AuthStore::set_api_key(&path, "acme".into(), Some("primary-key".into())).unwrap();
+        AuthStore::set_api_key_profile(
+            &path,
+            "acme".into(),
+            Some("team-b".into()),
+            Some("team-b-key".into()),
+        )
+        .unwrap();
+
+        // Updating the UI's "default" profile id updates the primary key, never a separate slot.
+        AuthStore::set_api_key_profile(
+            &path,
+            "acme".into(),
+            Some("default".into()),
+            Some("rotated-primary".into()),
+        )
+        .unwrap();
+        let store = AuthStore::load(&path).unwrap();
+        assert!(!store.entries.contains_key("acme::key:default"));
+        assert_eq!(
+            store.resolve_api_key("acme", &ModelsConfig::default()),
+            Some(("rotated-primary".into(), "auth.json"))
+        );
+        assert_eq!(
+            store.resolve_api_key_for_model("acme", Some("team-b"), &ModelsConfig::default()),
+            Some(("team-b-key".into(), "auth.json"))
+        );
+
+        // Removing a named profile leaves the primary default key intact.
+        AuthStore::set_api_key_profile(&path, "acme".into(), Some("team-b".into()), None).unwrap();
+        assert_eq!(
+            AuthStore::load(&path)
+                .unwrap()
+                .resolve_api_key("acme", &ModelsConfig::default()),
+            Some(("rotated-primary".into(), "auth.json"))
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn legacy_oauth_entries_are_tolerated_but_not_resolved() {
         let dir =

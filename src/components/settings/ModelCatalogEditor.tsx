@@ -78,6 +78,12 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
   const fieldId = useId();
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const endpoints = providerEndpoints(baseUrl, protocol);
+  const hasMultipleKeys = keyProfiles.length > 1;
+  // 多密钥时行首比单密钥多一个密钥下拉框，表头与行网格必须同步使用对应的列数，
+  // 否则第 6 个子元素（删除按钮）会被挤到第二行，下拉框也会落入 24px 的展开按钮列。
+  const catalogGridCols = hasMultipleKeys
+    ? "grid-cols-[14px_1fr_1fr_minmax(104px,0.6fr)_24px_24px]"
+    : "grid-cols-[14px_1fr_1fr_24px_24px]";
   const [fetching, setFetching] = useState<"test" | "import" | null>(null);
   const [fetchInfo, setFetchInfo] = useState<{ text: string; isError?: boolean } | null>(
     null
@@ -329,10 +335,11 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
       ) : (
         <div className="space-y-2">
           {/* Column Header Labels so left=Model ID vs right=Display Name is unmistakable */}
-          <div className="grid grid-cols-[14px_1fr_1fr_24px_24px] items-center gap-2 px-3 text-[11px] font-medium text-tx-muted">
+          <div className={`grid ${catalogGridCols} items-center gap-2 px-3 text-[11px] font-medium text-tx-muted`}>
             <span />
             <span>{t("models.colModelId")}</span>
             <span>{t("models.colDisplayName")}</span>
+            {hasMultipleKeys && <span />}
             <span />
             <span />
           </div>
@@ -375,8 +382,8 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
                     dragIdx === idx ? "opacity-60" : ""
                   }`}
                 >
-                  {/* Row Header: ≡ | Model ID input | Display Name input | > | Trash */}
-                  <div className="grid grid-cols-[14px_1fr_1fr_24px_24px] items-center gap-2">
+                  {/* Row Header: ≡ | Model ID input | Display Name input | [API Key] | > | Trash */}
+                  <div className={`grid ${catalogGridCols} items-center gap-2`}>
                     <span
                       onMouseDown={() => setDragArmedIdx(idx)}
                       onMouseUp={() => setDragArmedIdx(null)}
@@ -407,9 +414,9 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
                       className="w-full min-w-0 rounded-lg border border-bd-subtle bg-canvas px-2.5 py-1.5 text-[12px] text-tx-primary placeholder:text-tx-muted focus:outline-none focus:border-bd-focus"
                     />
 
-                    {keyProfiles.length > 1 && (
+                    {hasMultipleKeys && (
                       <Select
-                        ariaLabel="API 密钥"
+                        ariaLabel={t("models.apiKeyLabel")}
                         value={m.apiKeyId ?? keyProfiles[0]?.id ?? ""}
                         onChange={(value) => onChange(models.map((item, itemIdx) => itemIdx === idx ? { ...item, apiKeyId: value || undefined } : item))}
                         className="w-full min-w-0 rounded-lg border border-bd-subtle bg-canvas px-2.5 py-1.5 text-[12px] text-tx-primary"

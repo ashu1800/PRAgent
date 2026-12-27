@@ -90,7 +90,13 @@ export function EditProviderDialog({ providerId, providerName, config, authStatu
       return;
     }
     const savedName = name.trim() || new URL(savedUrl).hostname;
-    const savedModels = models.map(normalizeProviderModel).filter((model) => model.id);
+    const validKeyIds = new Set(keyProfiles.map((profile) => profile.id));
+    const savedModels = models
+      .map(normalizeProviderModel)
+      .filter((model) => model.id)
+      .map((model) => model.apiKeyId && !validKeyIds.has(model.apiKeyId)
+        ? { ...model, apiKeyId: undefined }
+        : model);
 
     setSaving(true);
     clearFeedback();
@@ -112,16 +118,13 @@ export function EditProviderDialog({ providerId, providerName, config, authStatu
       setBaseUrl(savedUrl);
       setModels(savedModels);
       setDirty(false);
-      if (apiKey) {
-        const first = Object.entries(keyDrafts).find(([, value]) => value.trim());
-        if (first) await onSaveKey(first[1].trim(), first[0] === "default" ? undefined : first[0]);
-      }
       for (const keyId of removedKeyIds) {
         await onSaveKey(null, keyId === "default" ? undefined : keyId);
       }
-      for (const [keyId, draft] of Object.entries(keyDrafts)) {
-        if (draft.trim() && (!apiKey || draft.trim() !== apiKey)) {
-          await onSaveKey(draft.trim(), keyId === "default" ? undefined : keyId);
+      for (const profile of keyProfiles) {
+        const draft = keyDrafts[profile.id]?.trim();
+        if (draft) {
+          await onSaveKey(draft, profile.id === "default" ? undefined : profile.id);
         }
       }
       onClose();
@@ -199,7 +202,7 @@ export function EditProviderDialog({ providerId, providerName, config, authStatu
             <div key={profile.id} className="rounded-lg border border-bd-subtle bg-canvas/40 p-2.5 space-y-2">
               <div className="flex items-center gap-2">
                 <input className={`${FIELD_CLASS} flex-1`} aria-label={`密钥名称 ${index + 1}`} value={profile.name ?? ""} placeholder={`密钥 ${index + 1}`} onChange={(event) => { setKeyProfiles((prev) => prev.map((item) => item.id === profile.id ? { ...item, name: event.target.value } : item)); markDirty(); }} />
-                {keyProfiles.length > 1 && <button type="button" className="text-[11px] text-danger" onClick={() => { setKeyProfiles((prev) => prev.filter((item) => item.id !== profile.id)); setRemovedKeyIds((prev) => [...prev, profile.id]); markDirty(); }}>删除</button>}
+                {keyProfiles.length > 1 && <button type="button" className="text-[11px] text-danger" onClick={() => { setKeyProfiles((prev) => prev.filter((item) => item.id !== profile.id)); setKeyDrafts((prev) => { const next = { ...prev }; delete next[profile.id]; return next; }); setRemovedKeyIds((prev) => prev.includes(profile.id) ? prev : [...prev, profile.id]); markDirty(); }}>删除</button>}
               </div>
               <div className="flex gap-2">
                 <input type="password" aria-label={index === 0 ? t("models.apiKey") : `API 密钥 ${index + 1}`} className={`${FIELD_CLASS} flex-1 font-mono`} value={draft} placeholder={configured ? "••••••••••••••••" : t("models.apiKeyPlaceholderNew")} onChange={(event) => { setKeyDrafts((prev) => ({ ...prev, [profile.id]: event.target.value })); clearFeedback(); }} />

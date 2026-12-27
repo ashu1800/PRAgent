@@ -2582,6 +2582,34 @@ button.pragent-hero-card:focus-visible {
   scrollbar-color: color-mix(in srgb, var(--ui-scrollbar) 72%, transparent) transparent;
 }
 
+/* 仅聊天正文使用细滚动条。WebView2 需重置标准颜色才能应用伪元素样式。 */
+@supports selector(::-webkit-scrollbar) {
+  .pragent-chat-scroll {
+    scrollbar-color: auto;
+  }
+  .pragent-chat-scroll::-webkit-scrollbar-button:vertical {
+    display: none;
+    height: 0;
+  }
+  .pragent-chat-scroll::-webkit-scrollbar-track:vertical {
+    margin-block: 6px;
+  }
+  .pragent-chat-scroll::-webkit-scrollbar-thumb:vertical {
+    min-height: 32px;
+    background-color: color-mix(in srgb, var(--ui-text-secondary) 32%, transparent);
+  }
+  .pragent-chat-scroll::-webkit-scrollbar-thumb:vertical:hover {
+    border-inline-width: 1px;
+    background-color: color-mix(in srgb, var(--ui-text-secondary) 55%, transparent);
+  }
+  .pragent-chat-scroll::-webkit-scrollbar-thumb:vertical:active {
+    background-color: var(--ui-text-secondary);
+  }
+}
+@supports not selector(::-webkit-scrollbar) {
+  .pragent-chat-scroll { scrollbar-width: thin; }
+}
+
 /* 面板截住越界滚动；导入清单和输出到达边缘后仍能滚动外层正文。 */
 :is(.pragent-plugins-view nav > div, .pragent-plugin-scroll, .pragent-agent-header, .pragent-agent-record, .pragent-agent-footer) {
   overscroll-behavior-y: contain;
@@ -3054,6 +3082,7 @@ pre.pragent-tool-stream { max-height: 12lh; }
   100% { opacity: 0; transform: scaleY(1); }
 }
 [data-motion="reduced"] [data-turn-landing="jump"]::after { animation: none; }
+[data-motion="reduced"] .pragent-error-shake { animation: none; }
 
 ::highlight(pragent-conversation-match) {
   background-color: color-mix(in srgb, var(--ui-accent) 24%, var(--ui-bg-elevated));
@@ -4532,6 +4561,18 @@ a.pragent-file-chip code.pragent-file-chip > svg {
   from { opacity: 0; transform: translateY(var(--enter-y, -3px)); }
   to { opacity: 1; transform: none; }
 }
+
+@keyframes pragent-error-shake {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  20% { transform: translate3d(-3px, 0, 0); }
+  40% { transform: translate3d(3px, 0, 0); }
+  60% { transform: translate3d(-2px, 0, 0); }
+  80% { transform: translate3d(2px, 0, 0); }
+}
+.pragent-error-shake {
+  animation: pragent-error-shake 360ms var(--ui-ease-out) both;
+}
+
 .pragent-select-menu[data-side="above"],
 .dsw-composer-menu.bottom-full,
 .pragent-command-menu,
@@ -9684,7 +9725,6 @@ html[data-composer-resizing="true"] .dsh-chat-width-handle :is(.dsh-chat-width-l
   );
 }
 [data-palette="aurora"] .pragent-session-row[data-running="true"] .pragent-sidebar-indicator {
-  position: relative;
   overflow: hidden;
   background-image: none;
   box-shadow:
@@ -9807,32 +9847,6 @@ html[data-composer-resizing="true"] .dsh-chat-width-handle :is(.dsh-chat-width-l
   --wave-c2: var(--pragent-prism-2);
   --wave-c3: color-mix(in srgb, var(--pragent-prism-2) 50%, var(--pragent-prism-3));
   --wave-c4: var(--pragent-prism-3);
-}
-
-.pragent-running-orb::before {
-  content: "";
-  position: absolute;
-  inset: -1px -2px;
-  border-radius: 4px;
-  display: none;
-  pointer-events: none;
-}
-
-/* 仅极光磨砂保留克制的棱镜柔光，使用径向渐变羽化代替实时 filter: blur(4px)。 */
-[data-palette="aurora"] .pragent-running-orb::before {
-  display: block;
-  inset: -4px -5px;
-  background: radial-gradient(
-    closest-side,
-    color-mix(in srgb, var(--pragent-prism-2) 55%, transparent),
-    color-mix(in srgb, var(--pragent-prism-3) 32%, transparent) 55%,
-    transparent 100%
-  );
-  opacity: 0.42;
-}
-
-[data-theme="dark"][data-palette="aurora"] .pragent-running-orb::before {
-  opacity: 0.62;
 }
 
 /* 按主题微调 5 柱色阶层次 */
@@ -10096,7 +10110,8 @@ details[open]::details-content {
     .pragent-effort-particle, .pragent-effort-ember, .pragent-star-twinkle, .pragent-sparkle-pop,
     .pragent-wait-spark-spin, .pragent-wait-orbit-spin, .pragent-wait-petal-spin,
     .pragent-wait-pulse, .pragent-wait-wave, .queue-calendar .queue-page,
-    [data-turn-landing="jump"]::after, .dsh-bubble-enter-grow
+    [data-turn-landing="jump"]::after, .dsh-bubble-enter-grow,
+    .pragent-error-shake
   ) {
     animation: none !important;
   }

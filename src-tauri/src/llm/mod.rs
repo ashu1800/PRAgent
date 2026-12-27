@@ -511,6 +511,11 @@ pub enum LlmStreamEvent {
         content_index: usize,
         partial_json: String,
     },
+    /// A Responses completion snapshot replaces streamed fragments; it is not a delta.
+    ToolCallArgsSnapshot {
+        content_index: usize,
+        json: String,
+    },
     ToolCallEnd {
         content_index: usize,
     },

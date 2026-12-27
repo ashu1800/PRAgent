@@ -1286,6 +1286,136 @@ async fn check_openai_chat_tools(legacy_mode: Option<&str>) {
 }
 
 #[tokio::test]
+async fn e2e_responses_recovers_parallel_tool_arguments() {
+    let (base, agent_dir, ws) = new_temp_env("responses_arguments");
+    std::fs::write(ws.join("sample.txt"), "one\ntwo\nthree\nfour\nfive\n").unwrap();
+    let item = |id: &str| json!({"type":"function_call", "id":id, "call_id":format!("call-{id}"), "name":"read"});
+    let args = |offset: usize| json!({"path":"sample.txt", "offset":offset, "limit":1});
+    let delta = |id: &str, seq: u64, text: &str| {
+        json!({
+            "type":"response.function_call_arguments.delta", "item_id":id, "sequence_number":seq, "delta":text
+        })
+    };
+    let done = |id: &str, offset: usize| {
+        let mut result = item(id);
+        result["arguments"] = json!(args(offset).to_string());
+        result
+    };
+    let prefix = r#"{"path":"sample."#;
+    let mut broken = item("e");
+    broken["arguments"] = json!(prefix);
+    let events = vec![
+        json!({"type":"response.output_item.added", "item":item("a")}),
+        json!({"type":"response.output_item.added", "item":item("b")}),
+        // 不同调用复用序号，同一个调用重发同一片段。
+        delta("a", 1, prefix),
+        delta("b", 1, prefix),
+        delta("a", 1, prefix),
+        delta("a", 2, r#"txt","offset":1,"limit":1}"#),
+        delta("b", 2, r#"txt","offset":2,"limit":1}"#),
+        json!({"type":"response.output_item.done", "item":item("a")}),
+        json!({"type":"response.output_item.done", "item":item("b")}),
+        // 丢失尾部，完整参数只在 arguments.done 中出现。
+        json!({"type":"response.output_item.added", "item":item("c")}),
+        delta("c", 3, prefix),
+        json!({"type":"response.function_call_arguments.done", "item_id":"c", "arguments":args(3).to_string()}),
+        json!({"type":"response.output_item.done", "item":item("c")}),
+        // 中转省略 added，且只转发了尾部。
+        delta("d", 4, r#"txt"}"#),
+        json!({"type":"response.output_item.done", "item":done("d", 4)}),
+        // 最后一个调用只在整个响应结束时提供完整对象。
+        json!({"type":"response.output_item.added", "item":item("e")}),
+        delta("e", 5, prefix),
+        json!({"type":"response.output_item.done", "item":broken}),
+        json!({"type":"response.completed", "response":{"output":[done("e", 5)]}}),
+    ];
+    let server = MockServer::start(vec![
+        MockHttpReply::Sse {
+            chunks: events.iter().map(|v| format!("data: {v}\n\n")).collect(),
+            delay_per_chunk_ms: 0,
+        },
+        MockHttpReply::Sse {
+            chunks: vec![
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"done\"}\n\n".into(),
+                "data: {\"type\":\"response.completed\",\"response\":{}}\n\n".into(),
+            ],
+            delay_per_chunk_ms: 0,
+        },
+    ])
+    .await;
+    write_mock_provider_config(
+        &agent_dir,
+        "mock",
+        &server.base_url,
+        ApiProtocol::OpenaiResponses,
+        "m",
+        128_000,
+    );
+    let session =
+        SessionManager::create_in_memory(&ws, "mock", "m", ThinkingLevel::Off, None).unwrap();
+    let sid = session.header.id.clone();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    start_agent_run_with_sink(
+        Arc::new(AppRuntimeState::new()),
+        Arc::new(tokio::sync::Mutex::new(session)),
+        sid,
+        "arguments".into(),
+        AgentMessage::User {
+            content: vec![UserContentPart::Text {
+                text: "Read sample".into(),
+            }],
+            timestamp: Utc::now().timestamp_millis(),
+        },
+        ActiveRunHandle::new("arguments".into()),
+        AgentRunOptions {
+            agent_dir_override: Some(agent_dir),
+            non_interactive: true,
+            ..Default::default()
+        },
+        EventSink::Channel(tx),
+    )
+    .await;
+    let mut ready = Vec::new();
+    let mut executed = Vec::new();
+    loop {
+        match recv_ev(&mut rx).await.expect("RunFinished") {
+            AgentStreamEvent::ToolCallReady {
+                tool_call_id,
+                arguments,
+                ..
+            } => ready.push((tool_call_id, arguments)),
+            AgentStreamEvent::ToolExecEnd {
+                tool_call_id,
+                is_error,
+                ..
+            } => executed.push((tool_call_id, is_error)),
+            AgentStreamEvent::RunFinished { status, error, .. } => {
+                assert_eq!(status, "completed", "{error:?}");
+                break;
+            }
+            _ => {}
+        }
+    }
+    std::fs::remove_dir_all(base).unwrap();
+    ready.sort_by_key(|(id, _)| id.clone());
+    executed.sort();
+    let expected: Vec<_> = ['a', 'b', 'c', 'd', 'e']
+        .into_iter()
+        .enumerate()
+        .map(|(i, id)| (format!("call-{id}"), args(i + 1)))
+        .collect();
+    assert_eq!(ready, expected);
+    assert_eq!(
+        executed,
+        expected
+            .into_iter()
+            .map(|(id, _)| (id, false))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(server.requests.lock().await.len(), 2);
+}
+
+#[tokio::test]
 async fn e2e_responses_keeps_input_prefix_across_tools_and_retry() {
     let (base, agent_dir, ws) = new_temp_env("responses_prefix");
     std::fs::write(ws.join("sample.txt"), "first\nsecond\n").unwrap();

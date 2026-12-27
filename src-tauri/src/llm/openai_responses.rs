@@ -72,11 +72,8 @@ impl LlmProvider for OpenAiResponsesProvider {
         let mut stream = super::strip_leading_utf8_bom(response.bytes_stream()).eventsource();
         let mut usage = TokenUsage::default();
         let mut item_to_idx: HashMap<String, usize> = HashMap::new();
-        // Arguments for `function_call_arguments.delta` whose item was never announced by
-        // `output_item.added`; flushed when `output_item.done` supplies the name.
-        let mut unnamed_call_args: HashMap<String, String> = HashMap::new();
-        let mut emitted_call_args: HashSet<usize> = HashSet::new();
-        let mut argument_sequences = HashSet::new();
+        let mut calls: HashMap<String, ResponseCall> = HashMap::new();
+        let mut pending_ends = Vec::new();
         let mut unnamed_text_idx: Option<usize> = None;
         let mut unnamed_thinking_idx: Option<usize> = None;
         let mut thinking_stream_kind: HashMap<usize, &'static str> = HashMap::new();
@@ -127,6 +124,18 @@ impl LlmProvider for OpenAiResponsesProvider {
                             .unwrap_or("")
                             .to_string();
                         let kind = item_obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                        if kind == "function_call" {
+                            let id = response_call_id(item_obj);
+                            if !id.is_empty() {
+                                saw_tool_call = true;
+                                calls.entry(id.to_owned()).or_default().start(
+                                    item_obj,
+                                    &mut next_idx,
+                                    &tx,
+                                );
+                            }
+                            continue;
+                        }
                         let idx = next_idx;
                         next_idx += 1;
                         if !item_id.is_empty() {
@@ -136,30 +145,8 @@ impl LlmProvider for OpenAiResponsesProvider {
                         } else if kind == "message" {
                             unnamed_text_idx = Some(idx);
                         }
-                        match kind {
-                            "reasoning" => {
-                                let _ =
-                                    tx.send(LlmStreamEvent::ThinkingStart { content_index: idx });
-                            }
-                            "function_call" => {
-                                saw_tool_call = true;
-                                let call_id = item_obj
-                                    .get("call_id")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("")
-                                    .to_string();
-                                let name = item_obj
-                                    .get("name")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("")
-                                    .to_string();
-                                let _ = tx.send(LlmStreamEvent::ToolCallStart {
-                                    content_index: idx,
-                                    id: call_id,
-                                    name,
-                                });
-                            }
-                            _ => {}
+                        if kind == "reasoning" {
+                            let _ = tx.send(LlmStreamEvent::ThinkingStart { content_index: idx });
                         }
                     }
                 }
@@ -239,54 +226,35 @@ impl LlmProvider for OpenAiResponsesProvider {
                         }
                     }
                 }
-                "response.function_call_arguments.delta" => {
-                    // 同一响应的序号唯一。不能按文本去重，输入中可能本来就有相邻相同字符。
-                    if val
-                        .get("sequence_number")
-                        .and_then(Value::as_u64)
-                        .is_some_and(|seq| !argument_sequences.insert(seq))
-                    {
+                "response.function_call_arguments.delta"
+                | "response.function_call_arguments.done" => {
+                    let item_id = val["item_id"].as_str().unwrap_or_default();
+                    if item_id.is_empty() {
                         continue;
                     }
-                    let item_id = val.get("item_id").and_then(|v| v.as_str()).unwrap_or("");
-                    if !item_id.is_empty() {
-                        if let Some(&idx) = item_to_idx.get(item_id) {
-                            if let Some(delta) = val.get("delta").and_then(|v| v.as_str()) {
-                                if !delta.is_empty() {
-                                    emitted_call_args.insert(idx);
-                                }
-                                let _ = tx.send(LlmStreamEvent::ToolCallArgsDelta {
-                                    content_index: idx,
-                                    partial_json: delta.to_string(),
-                                });
-                            }
-                        } else {
-                            // Non-standard proxies may skip `output_item.added`; buffer the
-                            // shards instead of dropping them. `ToolCallStart` is deferred
-                            // until `output_item.done` so the block gets a real `name`.
-                            unnamed_call_args
-                                .entry(item_id.to_string())
-                                .or_default()
-                                .push_str(val.get("delta").and_then(|v| v.as_str()).unwrap_or(""));
+                    let call = calls.entry(item_id.to_owned()).or_default();
+                    if ev_type == "response.function_call_arguments.done" {
+                        call.snapshot(&val);
+                    } else if let Some(delta) = val["delta"].as_str().filter(|s| !s.is_empty()) {
+                        // 兼容中转按调用重置序号。不同序号的相同字符不能去重。
+                        if val["sequence_number"]
+                            .as_u64()
+                            .is_some_and(|seq| !call.sequences.insert(seq))
+                        {
+                            continue;
                         }
-                    }
-                }
-                "response.function_call_arguments.done" => {
-                    let item_id = val.get("item_id").and_then(|v| v.as_str()).unwrap_or("");
-                    let args_str = val.get("arguments").and_then(|v| v.as_str()).unwrap_or("");
-                    if !item_id.is_empty() && !args_str.is_empty() {
-                        if let Some(&idx) = item_to_idx.get(item_id) {
-                            if emitted_call_args.insert(idx) {
-                                let _ = tx.send(LlmStreamEvent::ToolCallArgsDelta {
-                                    content_index: idx,
-                                    partial_json: args_str.to_string(),
-                                });
-                            }
-                        } else {
-                            let buf = unnamed_call_args.entry(item_id.to_string()).or_default();
-                            if buf.is_empty() {
-                                buf.push_str(args_str);
-                            }
+                        if call.item_done && !call.finished {
+                            // 保持结束边界：迟到的片段不能参与组装，能力探测也要能识别乱序。
+                            call.finish(&tx);
+                        }
+                        if !call.finished {
+                            call.buffer.push_str(delta);
+                        }
+                        if let Some(content_index) = call.index {
+                            let _ = tx.send(LlmStreamEvent::ToolCallArgsDelta {
+                                content_index,
+                                partial_json: delta.to_owned(),
+                            });
                         }
                     }
                 }
@@ -294,63 +262,25 @@ impl LlmProvider for OpenAiResponsesProvider {
                     if let Some(item_obj) = val.get("item") {
                         let item_type = item_obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
                         let raw_item_id = item_obj.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                        let call_id = item_obj
-                            .get("call_id")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
-                        let item_id = if !raw_item_id.is_empty() {
-                            raw_item_id
-                        } else {
-                            call_id
-                        };
-                        let item_args = item_obj
-                            .get("arguments")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
                         if item_type == "function_call" {
-                            if let Some(idx) = item_to_idx.get(item_id).copied() {
-                                if !item_args.is_empty() && emitted_call_args.insert(idx) {
-                                    let _ = tx.send(LlmStreamEvent::ToolCallArgsDelta {
-                                        content_index: idx,
-                                        partial_json: item_args.to_string(),
-                                    });
-                                }
-                                let _ = tx.send(LlmStreamEvent::ToolCallEnd { content_index: idx });
-                            } else if !item_id.is_empty() {
-                                saw_tool_call = true;
-                                let idx = next_idx;
-                                next_idx += 1;
-                                item_to_idx.insert(item_id.to_string(), idx);
-                                let _ = tx.send(LlmStreamEvent::ToolCallStart {
-                                    content_index: idx,
-                                    id: if !call_id.is_empty() {
-                                        call_id
-                                    } else {
-                                        item_id
-                                    }
-                                    .to_string(),
-                                    name: item_obj
-                                        .get("name")
-                                        .and_then(|v| v.as_str())
-                                        .unwrap_or("")
-                                        .to_string(),
-                                });
-                                if let Some(buf) = unnamed_call_args.remove(item_id) {
-                                    if !buf.is_empty() {
-                                        emitted_call_args.insert(idx);
-                                        let _ = tx.send(LlmStreamEvent::ToolCallArgsDelta {
-                                            content_index: idx,
-                                            partial_json: buf,
-                                        });
-                                    }
-                                } else if !item_args.is_empty() {
-                                    emitted_call_args.insert(idx);
-                                    let _ = tx.send(LlmStreamEvent::ToolCallArgsDelta {
-                                        content_index: idx,
-                                        partial_json: item_args.to_string(),
-                                    });
-                                }
-                                let _ = tx.send(LlmStreamEvent::ToolCallEnd { content_index: idx });
+                            let id = response_call_id(item_obj);
+                            if id.is_empty() {
+                                continue;
+                            }
+                            saw_tool_call = true;
+                            let call = calls.entry(id.to_owned()).or_default();
+                            call.start(item_obj, &mut next_idx, &tx);
+                            if call.item_done {
+                                continue;
+                            }
+                            call.item_done = true;
+                            call.snapshot(item_obj);
+                            // 完整分片仍在 item.done 时预览，只有缺失或损坏的参数需要等终态。
+                            if call.arguments.is_some() || complete_arguments(&call.buffer) {
+                                call.finish(&tx);
+                            } else {
+                                // 部分网关只在 response.completed.output 返回完整参数。
+                                pending_ends.push(id.to_owned());
                             }
                         } else if item_type == "reasoning" {
                             let idx = if !raw_item_id.is_empty() {
@@ -401,6 +331,24 @@ impl LlmProvider for OpenAiResponsesProvider {
                     } else {
                         StopReason::Stop
                     };
+                    if !pending_ends.is_empty() && stop_reason == StopReason::ToolUse {
+                        if let Some(output) =
+                            val.pointer("/response/output").and_then(Value::as_array)
+                        {
+                            for item in output.iter().filter(|item| item["type"] == "function_call")
+                            {
+                                if let Some(call) = calls.get_mut(response_call_id(item)) {
+                                    call.snapshot(item);
+                                }
+                            }
+                        }
+                    }
+                    // 仅补全已收到 output_item.done 的调用，不从终态创建工具。
+                    for id in pending_ends {
+                        if let Some(call) = calls.get_mut(&id) {
+                            call.finish(&tx);
+                        }
+                    }
                     let _ = tx.send(LlmStreamEvent::Usage(usage.clone()));
                     let _ = tx.send(LlmStreamEvent::Done {
                         stop_reason: stop_reason.clone(),
@@ -440,6 +388,100 @@ impl LlmProvider for OpenAiResponsesProvider {
             retry_after_ms: None,
         });
         Ok(())
+    }
+}
+
+fn response_call_id(item: &Value) -> &str {
+    item["id"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .or_else(|| item["call_id"].as_str())
+        .unwrap_or_default()
+}
+
+fn complete_arguments(json: &str) -> bool {
+    json.trim_start().starts_with('{') && serde_json::from_str::<Value>(json).is_ok()
+}
+
+#[derive(Default)]
+struct ResponseCall {
+    index: Option<usize>,
+    sequences: HashSet<u64>,
+    buffer: String,
+    arguments: Option<String>,
+    invalid_snapshot: Option<String>,
+    item_done: bool,
+    finished: bool,
+}
+
+impl ResponseCall {
+    fn start(
+        &mut self,
+        item: &Value,
+        next: &mut usize,
+        tx: &mpsc::UnboundedSender<LlmStreamEvent>,
+    ) {
+        if self.index.is_some() {
+            return;
+        }
+        let content_index = *next;
+        *next += 1;
+        self.index = Some(content_index);
+        let _ = tx.send(LlmStreamEvent::ToolCallStart {
+            content_index,
+            id: item["call_id"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| response_call_id(item))
+                .to_owned(),
+            name: item["name"].as_str().unwrap_or_default().to_owned(),
+        });
+        // 中转可能延迟或省略 added，收到带名称的 item 后再转发先到的片段。
+        if !self.buffer.is_empty() {
+            let _ = tx.send(LlmStreamEvent::ToolCallArgsDelta {
+                content_index,
+                partial_json: self.buffer.clone(),
+            });
+        }
+    }
+
+    fn snapshot(&mut self, event: &Value) {
+        if self.finished {
+            return;
+        }
+        let Some(args) = event["arguments"].as_str().filter(|s| !s.trim().is_empty()) else {
+            return;
+        };
+        if self.arguments.as_deref() == Some(args) {
+            return;
+        }
+        if complete_arguments(args) {
+            self.arguments = Some(args.to_owned());
+        } else if self.buffer.trim().is_empty() && self.arguments.is_none() {
+            // 只有损坏的快照时不能把缺失的参数当作合法的 {} 执行。
+            self.invalid_snapshot = Some(args.to_owned());
+        }
+    }
+
+    fn finish(&mut self, tx: &mpsc::UnboundedSender<LlmStreamEvent>) {
+        let Some(content_index) = self.index else {
+            return;
+        };
+        if self.finished {
+            return;
+        }
+        self.finished = true;
+        if self.buffer.trim().is_empty() && self.arguments.is_none() {
+            self.arguments = self.invalid_snapshot.take();
+        }
+        if let Some(json) = self.arguments.take().filter(|json| *json != self.buffer) {
+            let _ = tx.send(LlmStreamEvent::ToolCallArgsSnapshot {
+                content_index,
+                json,
+            });
+        }
+        self.buffer = String::new();
+        let _ = tx.send(LlmStreamEvent::ToolCallEnd { content_index });
     }
 }
 
@@ -957,6 +999,37 @@ mod stream_transport_tests {
         ]
     }
 
+    #[test]
+    fn broken_snapshot_is_not_an_empty_call_or_a_replacement_for_valid_json() {
+        for valid in [None, Some(r#"{"text":"complete"}"#)] {
+            let mut call = super::ResponseCall::default();
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let mut next = 0;
+            call.start(
+                &serde_json::json!({"id":"item-1","name":"read"}),
+                &mut next,
+                &tx,
+            );
+            if let Some(args) = valid {
+                call.snapshot(&serde_json::json!({"arguments":args}));
+            }
+            let broken = r#"{"text":"part"#;
+            call.snapshot(&serde_json::json!({"arguments":broken}));
+            call.finish(&tx);
+            assert!(matches!(
+                rx.try_recv(),
+                Ok(LlmStreamEvent::ToolCallStart { .. })
+            ));
+            assert!(
+                matches!(rx.try_recv(), Ok(LlmStreamEvent::ToolCallArgsSnapshot { json, .. }) if json == valid.unwrap_or(broken))
+            );
+            assert!(matches!(
+                rx.try_recv(),
+                Ok(LlmStreamEvent::ToolCallEnd { .. })
+            ));
+        }
+    }
+
     #[tokio::test]
     async fn eof_after_tool_item_is_an_error_without_done() {
         let mut chunks = tool_item_events();
@@ -1004,7 +1077,7 @@ mod stream_transport_tests {
                 .iter()
                 .filter(|event| matches!(event, LlmStreamEvent::ToolCallEnd { .. }))
                 .count(),
-            2
+            1
         );
         assert_eq!(
             events

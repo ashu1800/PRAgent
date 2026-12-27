@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { pickOption } from "./select-helpers";
+import { pickOption, pickOptionByName } from "./select-helpers";
 
 test("lists enabled providers first and reorders them after switching their status", async ({ page }) => {
   await page.goto("/?scenario=session");
@@ -425,4 +425,215 @@ test("模型管理标题与导航一致，搜索定位供应商配置和参考�
   await search.clear();
   await expect(settings.locator("[data-search-match]")).toHaveCount(0);
   await expect(library).toHaveAttribute("aria-expanded", "false");
+});
+
+test("model catalog rows keep key selector, expand and remove controls on one line", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
+  const settings = page.getByRole("dialog", { name: "设置", exact: true });
+  await settings.getByRole("button", { name: "模型管理", exact: true }).click();
+
+  // 编辑内置 Mock 提供商，默认已有模型列表
+  const mockCard = settings.locator("[data-provider-card]").filter({ hasText: "Mock" }).first();
+  await mockCard.getByRole("button", { name: "编辑", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: /^编辑提供商/ });
+  await expect(editor).toBeVisible();
+
+  const firstIdInput = editor.getByRole("textbox", { name: "模型 ID", exact: true }).first();
+  const keySelect = editor.getByRole("combobox", { name: "API 密钥", exact: true });
+
+  const rowMetrics = () => firstIdInput.evaluate((input) => {
+    const grid = input.parentElement!;
+    const rects = Array.from(grid.children).map((el) => {
+      const r = el.getBoundingClientRect();
+      return {
+        tag: el.tagName.toLowerCase(),
+        role: el.getAttribute("role"),
+        label: el.getAttribute("aria-label"),
+        expanded: el.getAttribute("aria-expanded"),
+        x: r.x,
+        centerY: r.y + r.height / 2,
+        width: r.width,
+      };
+    });
+    const listContainer = grid.parentElement!.parentElement!;
+    const header = listContainer.firstElementChild!;
+    const headerId = header.children[1].getBoundingClientRect();
+    const headerName = header.children[2].getBoundingClientRect();
+    return { rects, headerIdX: headerId.x, headerNameX: headerName.x };
+  });
+
+  const assertSingleLine = (m: Awaited<ReturnType<typeof rowMetrics>>, expectedCount: number) => {
+    expect(m.rects).toHaveLength(expectedCount);
+    const firstCenterY = m.rects[0].centerY;
+    for (const cell of m.rects) {
+      expect(Math.abs(cell.centerY - firstCenterY)).toBeLessThan(2);
+    }
+    const last = m.rects[m.rects.length - 1];
+    const secondLast = m.rects[m.rects.length - 2];
+    expect(last.label).toBe("移除模型");
+    expect(secondLast.expanded).not.toBeNull();
+    expect(last.x).toBeGreaterThan(secondLast.x);
+    expect(secondLast.x).toBeGreaterThan(m.rects[1].x);
+  };
+
+  // 单密钥：5 列，不显示密钥下拉框
+  await expect(keySelect).toHaveCount(0);
+  const single = await rowMetrics();
+  assertSingleLine(single, 5);
+  expect(Math.abs(single.headerIdX - single.rects[1].x)).toBeLessThan(2);
+  expect(Math.abs(single.headerNameX - single.rects[2].x)).toBeLessThan(2);
+
+  // 新增第二把密钥：6 列，密钥下拉框、展开按钮、删除按钮全部在同一行
+  await editor.getByRole("button", { name: "+ 新增密钥" }).click();
+  await expect(keySelect.first()).toBeVisible();
+  const multi = await rowMetrics();
+  assertSingleLine(multi, 6);
+  expect(multi.rects[3].role).toBe("combobox");
+  expect(multi.rects[3].width).toBeGreaterThanOrEqual(100);
+  expect(Math.abs(multi.headerIdX - multi.rects[1].x)).toBeLessThan(2);
+  expect(Math.abs(multi.headerNameX - multi.rects[2].x)).toBeLessThan(2);
+});
+
+test("additional api keys save under their own keyId without overwriting the default key", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).waitFor();
+
+  // Simulate auth.json storage on top of the browser mock so key overwrites/deletions surface.
+  await page.evaluate(() => {
+    type AuthStoreMap = Record<string, string>;
+    const win = window as unknown as {
+      __TAURI_INTERNALS__: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
+      __TEST_AUTH_STORE__: AuthStoreMap;
+    };
+    const store: AuthStoreMap = {};
+    win.__TEST_AUTH_STORE__ = store;
+    const internals = win.__TAURI_INTERNALS__;
+    const orig = internals.invoke.bind(internals);
+
+    internals.invoke = async (cmd, args) => {
+      if (cmd === "config_save_auth_key") {
+        const a = args as { provider: string; apiKey: string | null; keyId?: string | null };
+        const entry = a.keyId ? `${a.provider}::key:${a.keyId}` : a.provider;
+        if (a.apiKey === null) delete store[entry];
+        else store[entry] = a.apiKey;
+        return null;
+      }
+      const res = await orig(cmd, args);
+      if (cmd === "config_get_state" && res && typeof res === "object") {
+        const bundle = res as import("../../src/types/ipc").ConfigBundle;
+        const modelsConfig: import("../../src/types/ipc").ModelsConfig = {
+          ...bundle.modelsConfig,
+          providers: { ...bundle.modelsConfig.providers },
+        };
+        for (const [pid, prov] of Object.entries(modelsConfig.providers)) {
+          const apiKeys = (prov.apiKeys ?? []).map((k) => ({
+            ...k,
+            hasApiKey: Boolean(store[k.id === "default" ? pid : `${pid}::key:${k.id}`]),
+          }));
+          modelsConfig.providers[pid] = {
+            ...prov,
+            apiKeys,
+            hasApiKey: Boolean(store[pid]) || apiKeys.some((k) => k.hasApiKey),
+          };
+        }
+        const authStatuses = bundle.authStatuses.map((status) => {
+          const hasKey = Boolean(store[status.provider]);
+          return hasKey
+            ? { ...status, configured: true, source: "auth.json", masked_preview: "••••", auth_type: "api_key" }
+            : { ...status, configured: false, source: "none", masked_preview: null, auth_type: "none" };
+        });
+        for (const pid of Object.keys(modelsConfig.providers)) {
+          if (authStatuses.some((s) => s.provider === pid)) continue;
+          const hasKey = Boolean(store[pid]);
+          authStatuses.push({
+            provider: pid,
+            configured: hasKey,
+            source: hasKey ? "auth.json" : "none",
+            masked_preview: hasKey ? "••••" : null,
+            auth_type: hasKey ? "api_key" : "none",
+          });
+        }
+        return { ...bundle, modelsConfig, authStatuses };
+      }
+      return res;
+    };
+  });
+
+  const readStore = () => page.evaluate(() => ({ ...(window as unknown as { __TEST_AUTH_STORE__: Record<string, string> }).__TEST_AUTH_STORE__ }));
+
+  await page.locator("aside").first().getByRole("button", { name: /^软件设置/ }).click();
+  const settings = page.getByRole("dialog", { name: "设置", exact: true });
+  await settings.getByRole("button", { name: "模型管理", exact: true }).click();
+
+  // 1. 创建只有一个密钥的提供商并添加一个模型
+  await settings.getByRole("button", { name: "添加自定义提供商", exact: true }).click();
+  const addDialog = page.getByRole("dialog", { name: "添加自定义提供商", exact: true });
+  await addDialog.getByRole("textbox", { name: "显示名称", exact: true }).fill("MultiKey GW");
+  await addDialog.getByRole("textbox", { name: "API 地址", exact: true }).fill("https://multikey.example/v1");
+  await addDialog.getByLabel("API 密钥", { exact: true }).fill("sk-first-key");
+  await addDialog.getByRole("button", { name: "添加模型", exact: true }).click();
+  await addDialog.getByRole("textbox", { name: "模型 ID", exact: true }).fill("model-a");
+  await addDialog.getByRole("button", { name: "保存配置", exact: true }).click();
+  await expect(addDialog).toHaveCount(0);
+
+  const providerId = await page.evaluate(async () => {
+    const bundle = await (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string) => Promise<import("../../src/types/ipc").ConfigBundle> } }).__TAURI_INTERNALS__.invoke("config_get_state");
+    return Object.entries(bundle.modelsConfig.providers).find(([, p]) => p.name === "MultiKey GW")![0];
+  });
+  expect(await readStore()).toEqual({ [providerId]: "sk-first-key" });
+
+  const openEditor = async () => {
+    const card = settings.locator("[data-provider-card]").filter({ hasText: "MultiKey GW" }).first();
+    await card.getByRole("button", { name: "编辑", exact: true }).click();
+    const editor = page.getByRole("dialog", { name: "编辑提供商 MultiKey GW", exact: true });
+    await expect(editor).toBeVisible();
+    return editor;
+  };
+
+  // 2. 添加第二把密钥并绑定到模型上，默认密钥不能被覆盖
+  let editor = await openEditor();
+  await expect(editor.getByLabel("API 密钥 (auth.json)", { exact: true })).toHaveAttribute("placeholder", "••••••••••••••••");
+  await editor.getByRole("button", { name: "+ 新增密钥" }).click();
+  await editor.getByLabel("API 密钥 2", { exact: true }).fill("sk-second-key");
+  const modelKeySelect = editor.getByRole("combobox", { name: "API 密钥", exact: true }).first();
+  await pickOptionByName(page, modelKeySelect, "密钥 2");
+  await editor.getByRole("button", { name: "保存配置", exact: true }).click();
+  await expect(editor).toHaveCount(0);
+
+  const storeAfterAdd = await readStore();
+  expect(storeAfterAdd[providerId]).toBe("sk-first-key");
+  const namedEntries = Object.keys(storeAfterAdd).filter((k) => k.startsWith(`${providerId}::key:`));
+  expect(namedEntries).toHaveLength(1);
+  const secondKeyEntry = namedEntries[0];
+  const secondKeyId = secondKeyEntry.slice(`${providerId}::key:`.length);
+  expect(storeAfterAdd[secondKeyEntry]).toBe("sk-second-key");
+
+  const boundApiKeyId = await page.evaluate(async () => {
+    const bundle = await (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string) => Promise<import("../../src/types/ipc").ConfigBundle> } }).__TAURI_INTERNALS__.invoke("config_get_state");
+    return Object.values(bundle.modelsConfig.providers).find((p) => p.name === "MultiKey GW")!.models[0].apiKeyId;
+  });
+  expect(boundApiKeyId).toBe(secondKeyId);
+
+  // 3. 新增密钥后填了草稿又点删除，再保存配置：草稿不能残留写回
+  editor = await openEditor();
+  await editor.getByRole("button", { name: "+ 新增密钥" }).click();
+  await editor.getByLabel("API 密钥 3", { exact: true }).fill("sk-discarded-draft");
+  await editor.getByRole("textbox", { name: "密钥名称 3", exact: true }).locator("..").getByRole("button", { name: "删除", exact: true }).click();
+  await editor.getByRole("button", { name: "保存配置", exact: true }).click();
+  await expect(editor).toHaveCount(0);
+  expect(await readStore()).toEqual({ [providerId]: "sk-first-key", [secondKeyEntry]: "sk-second-key" });
+
+  // 4. 删除第二把密钥并保存：默认密钥仍在，模型的悬空 apiKeyId 被清理
+  editor = await openEditor();
+  await editor.getByRole("textbox", { name: "密钥名称 2", exact: true }).locator("..").getByRole("button", { name: "删除", exact: true }).click();
+  await editor.getByRole("button", { name: "保存配置", exact: true }).click();
+  await expect(editor).toHaveCount(0);
+
+  expect(await readStore()).toEqual({ [providerId]: "sk-first-key" });
+  const finalModelKeyId = await page.evaluate(async () => {
+    const bundle = await (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string) => Promise<import("../../src/types/ipc").ConfigBundle> } }).__TAURI_INTERNALS__.invoke("config_get_state");
+    return Object.values(bundle.modelsConfig.providers).find((p) => p.name === "MultiKey GW")!.models[0].apiKeyId;
+  });
+  expect(finalModelKeyId).toBeUndefined();
 });

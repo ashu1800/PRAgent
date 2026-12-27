@@ -5929,6 +5929,16 @@ async fn collect_stream_events(
                 saw_any_event = true;
                 emitted_visible_output = true;
             }
+            LlmStreamEvent::ToolCallArgsSnapshot {
+                content_index,
+                json,
+            } => {
+                if let Some(PartialBlock::ToolCall { json_buf, .. }) =
+                    blocks.get_mut(&content_index)
+                {
+                    *json_buf = json;
+                }
+            }
             LlmStreamEvent::ToolCallEnd { content_index } => {
                 let Some(block) = blocks.get_mut(&content_index) else {
                     continue;

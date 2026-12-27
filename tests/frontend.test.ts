@@ -81,7 +81,11 @@ import {
   runTaskAttentionItems,
 } from "../src/stores/sessionTaskAttention.ts";
 import { durations } from "../src/lib/motionTokens.ts";
-import { advanceSmoothCursor } from "../src/lib/streamSmoothing.ts";
+import {
+  advanceSmoothCursor,
+  sparseBurstHorizonMs,
+  updateBurstCadenceMs,
+} from "../src/lib/streamSmoothing.ts";
 import {
   shouldShowSidebarSessionFold,
   splitSidebarSessions,
@@ -4418,6 +4422,39 @@ describe("streamSmoothing", () => {
     const target = "hi😀there";
     const step = advanceSmoothCursor(0, target, 4, 0.7);
     assert.notEqual(step.nextLen, 3);
+  });
+
+  it("stretches pacing for sparse ~500ms bursts and quickly drops back on rapid arrivals", () => {
+    // Idle pauses reset cadence; sparse arrivals converge; rapid arrivals snap below threshold.
+    assert.equal(updateBurstCadenceMs(500, 2500), null);
+    const sparse = updateBurstCadenceMs(null, 500);
+    assert.equal(sparse, 500);
+    const horizon = sparseBurstHorizonMs(sparse);
+    assert.ok(horizon !== undefined && horizon >= 350 && horizon <= 400);
+
+    const spedUp = updateBurstCadenceMs(sparse, 80)!;
+    assert.ok(spedUp < 260);
+    assert.equal(sparseBurstHorizonMs(spedUp), undefined);
+
+    // 100-char burst on a ~390ms horizon spreads steadily instead of draining in ~90ms.
+    const target = "流".repeat(100);
+    for (const paceBursts of [false, true]) {
+      let len = 0;
+      let carry = 0;
+      let frames = 0;
+      let elapsed = 0;
+      while (len < target.length && elapsed < 500) {
+        elapsed += 16;
+        const step = advanceSmoothCursor(len, target, 16, carry, elapsed, paceBursts, horizon);
+        assert.ok(step.nextLen >= len && step.nextLen <= target.length);
+        len = step.nextLen;
+        carry = step.nextCarry;
+        frames++;
+      }
+      assert.equal(len, target.length);
+      assert.ok(frames >= 16, `paceBursts=${paceBursts} drained too fast in ${frames} frames`);
+      assert.ok(elapsed <= 450, `paceBursts=${paceBursts} dragged to ${elapsed}ms`);
+    }
   });
 });
 

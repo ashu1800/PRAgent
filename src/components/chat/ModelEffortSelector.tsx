@@ -136,8 +136,8 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
       }
       springTargetRef.current = clampedTarget;
       velocityRef.current = Math.max(-4, Math.min(4, initialVelocity));
-      const stiffness = 380;
-      const damping = 39; // 临界阻尼附近，跟手且顺滑吸附不来回震荡。
+      const stiffness = 620;
+      const damping = 50; // 临界阻尼（2*√620≈49.8），零回弹并在 ~320ms 内利落落位至精确终点。
       let lastNow = performance.now();
       const tick = (now: number) => {
         const dt = Math.min(0.032, Math.max(0.001, (now - lastNow) / 1000));
@@ -155,7 +155,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
         }
         // 不允许越过目标值往反方向回弹超出轨道边界。
         nextPos = Math.min(1, Math.max(0, nextPos));
-        if (Math.abs(nextPos - clampedTarget) < 0.0008 && Math.abs(nextVel) < 0.004) {
+        if (Math.abs(nextPos - clampedTarget) < 0.002 && Math.abs(nextVel) < 0.05) {
           velocityRef.current = 0;
           springTargetRef.current = null;
           springRafRef.current = null;
@@ -655,7 +655,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
               data-effort-mode={effortMode ? "true" : undefined}
               data-dragging={dragIdx !== null || undefined}
               aria-keyshortcuts="Control+Shift+E"
-              className="pragent-effort-box mt-1.5 shrink-0 px-2 pt-2.5 pb-1 transition-colors"
+              className="pragent-effort-box mt-1.5 shrink-0 px-2 pt-2.5 pb-1.5 transition-colors"
             >
               <div className="mb-2.5 flex items-center justify-between gap-2">
                 <span className="pragent-effort-heading text-[12px] font-semibold text-tx-secondary">
@@ -690,7 +690,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                 }}
                 onPointerCancel={cancelPointerDrag}
                 onLostPointerCapture={cancelPointerDrag}
-                className={`relative h-[58px] touch-pan-y select-none ${dragIdx !== null ? "cursor-grabbing" : "cursor-pointer"}`}
+                className={`relative h-[60px] touch-pan-y select-none ${dragIdx !== null ? "cursor-grabbing" : "cursor-pointer"}`}
               >
                 <div
                   ref={railRef}
@@ -749,7 +749,7 @@ export const ModelEffortSelector: React.FC<ModelEffortSelectorProps> = ({
                         // 鼠标和触摸统一由轨道的 pointerup 提交，按钮只处理键盘激活。
                         if (event.detail === 0) commitThinkingIndex(idx);
                       }}
-                      className="pragent-effort-option @container flex min-w-0 flex-1 cursor-pointer items-center justify-center rounded-md pt-[38px] text-[11px] leading-4 focus-visible:outline-2 focus-visible:outline-accent"
+                      className="pragent-effort-option @container flex min-w-0 flex-1 cursor-pointer items-center justify-center rounded-md pt-[40px] text-[11px] leading-4 focus-visible:outline-2 focus-visible:outline-accent"
                     >
                       {option.value === "medium" && option.label.toLowerCase() === "medium"
                         ? <span>{option.label.slice(0, 3)}<span className="@max-[44px]:hidden">{option.label.slice(3)}</span></span>

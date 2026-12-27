@@ -158,7 +158,7 @@ pub enum AuthCredential {
 ```
 **API Key 解析优先级**：
 1. 请求级临时覆盖（若有）
-2. `auth.json` 中模型绑定密钥 `{provider}::key:{key_id}`（`resolve_api_key_for_model`），再回退对应 `provider_id` 的 `api_key`（网页搜索密钥另存为 `websearch:{engine}`）
+2. `auth.json` 中模型绑定密钥 `{provider}::key:{key_id}`（`resolve_api_key_for_model`；`key_id` 为空或 `"default"` 时直接使用 `{provider}` 主键），再回退对应 `provider_id` 的 `api_key`（网页搜索密钥另存为 `websearch:{engine}`）
 3. 标准环境变量（`ANTHROPIC_API_KEY`、`OPENAI_API_KEY`、`GEMINI_API_KEY` / `GOOGLE_API_KEY`、`DEEPSEEK_API_KEY`、`OPENROUTER_API_KEY`）
 4. `models.json` 中对应 Provider 的 `apiKey`（若以 `$` 开头则查环境变量，否则取字面量）
 

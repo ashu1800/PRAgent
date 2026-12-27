@@ -7,8 +7,34 @@ export interface SmoothStepResult {
 export const IMMEDIATE_BACKLOG_CHARS = 16;
 /** A burst is spread over this window; larger performance budgets are met by a single frame. */
 export const BURST_WINDOW_MS = 90;
+/** Sparse arrival gaps at or above this threshold stretch pacing so output avoids sprint-and-freeze. */
+export const SPARSE_BURST_MIN_GAP_MS = 260;
+/** Maximum pacing horizon for sparse bursts so replies stay responsive while bridging gaps. */
+export const SPARSE_BURST_MAX_HORIZON_MS = 400;
+/** Gaps longer than this reset burst cadence tracking (new turn or idle pause). */
+const BURST_CADENCE_RESET_MS = 2000;
 /** Upper bound for one frame while the model is still streaming, below the 48-char jump budget. */
 const ACTIVE_BURST_STEP_CHARS = 16;
+
+export function updateBurstCadenceMs(prevCadenceMs: number | null, gapMs: number): number | null {
+  if (!Number.isFinite(gapMs) || gapMs <= 0 || gapMs > BURST_CADENCE_RESET_MS) {
+    return null;
+  }
+  if (prevCadenceMs === null || !Number.isFinite(prevCadenceMs) || prevCadenceMs <= 0) {
+    return gapMs;
+  }
+  // 加速到包时更快收敛以防积压落后；减速时平滑拉长以覆盖脉冲空档。
+  return gapMs < prevCadenceMs
+    ? prevCadenceMs * 0.4 + gapMs * 0.6
+    : prevCadenceMs * 0.6 + gapMs * 0.4;
+}
+
+export function sparseBurstHorizonMs(cadenceMs: number | null): number | undefined {
+  if (cadenceMs === null || !Number.isFinite(cadenceMs) || cadenceMs < SPARSE_BURST_MIN_GAP_MS) {
+    return undefined;
+  }
+  return Math.min(SPARSE_BURST_MAX_HORIZON_MS, Math.max(BURST_WINDOW_MS, cadenceMs * 0.78));
+}
 
 export function snapSurrogateBoundary(text: string, length: number): number {
   const end = Math.max(0, Math.min(text.length, length));
@@ -23,7 +49,8 @@ export function advanceSmoothCursor(
   dtMs: number,
   carry: number,
   quietMs = 0,
-  paceBursts = false
+  paceBursts = false,
+  sparseHorizonMs?: number
 ): SmoothStepResult {
   const remaining = target.length - displayedLen;
   if (remaining <= 0) {
@@ -34,8 +61,13 @@ export function advanceSmoothCursor(
     return { nextLen: target.length, nextCarry: 0 };
   }
 
-  // 非极光主题停更超过 200ms 时尾部立即补齐；极光主题继续按上限追平，避免整屏硬闪。
-  const timeLeft = 200 - quietMs;
+  const hasSparseHorizon =
+    sparseHorizonMs !== undefined && Number.isFinite(sparseHorizonMs) && sparseHorizonMs > BURST_WINDOW_MS;
+  const activeWindowMs = hasSparseHorizon ? sparseHorizonMs : BURST_WINDOW_MS;
+  const deadlineMs = hasSparseHorizon ? Math.max(200, sparseHorizonMs) : 200;
+
+  // 非极光主题停更超过截止时间时尾部立即补齐；极光主题继续按上限追平，避免整屏硬闪。
+  const timeLeft = deadlineMs - quietMs;
   if (!paceBursts && timeLeft <= 0) {
     return { nextLen: target.length, nextCarry: 0 };
   }
@@ -43,11 +75,11 @@ export function advanceSmoothCursor(
   // A delayed frame should not spend an entire line's budget at once. Distribute
   // the remainder of a burst over the short window left, including the current frame.
   const clampedDt = Math.min(48, Math.max(4, dtMs));
-  const drainHorizonMs = paceBursts
-    ? Math.min(BURST_WINDOW_MS, Math.max(1, BURST_WINDOW_MS - quietMs + clampedDt))
+  const drainHorizonMs = paceBursts || hasSparseHorizon
+    ? Math.min(activeWindowMs, Math.max(1, activeWindowMs - quietMs + clampedDt))
     : Math.min(remaining > 600 ? 60 : 110, Math.max(1, timeLeft));
-  // Keep pushing at a rate that matches fast models; the per-frame limit below prevents jumps.
-  const minCharsPerSec = remaining > 120 ? 1600 : 900;
+  // 稀疏脉冲到包时放宽最低速率下限，让 40–200 字的包均匀铺开在到来间隔内。
+  const minCharsPerSec = hasSparseHorizon ? 120 : remaining > 120 ? 1600 : 900;
   const charsPerSec = Math.max(minCharsPerSec, (remaining * 1000) / drainHorizonMs);
 
   const budget = carry + (charsPerSec * clampedDt) / 1000;
@@ -68,7 +100,7 @@ export function advanceSmoothCursor(
       Math.min(ACTIVE_BURST_STEP_CHARS, Math.round((ACTIVE_BURST_STEP_CHARS * clampedDt) / 16))
     );
     const catchUp = Math.min(Math.max(0, Math.floor(-timeLeft)), 24 + Math.ceil(remaining / 16));
-    const limit = quietMs < BURST_WINDOW_MS
+    const limit = quietMs < activeWindowMs
       ? activeFrameCap
       : Math.max(ACTIVE_BURST_STEP_CHARS, Math.ceil(remaining / 64), catchUp);
     step = Math.min(step, limit);

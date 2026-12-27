@@ -333,7 +333,7 @@ export function ModelsSettings({ searchTarget }: { searchTarget?: string } = {})
           config={editing.config}
           authStatus={authStatuses.find((entry) => entry.provider === editing.id)}
           onSave={(patch) => updateProvider(editing.id, patch)}
-          onSaveKey={(key) => saveAuthKey(editing.id, key, cwd || undefined)}
+          onSaveKey={(key, keyId) => saveAuthKey(editing.id, key, cwd || undefined, keyId)}
           onClose={closeDialog}
         />
       )}

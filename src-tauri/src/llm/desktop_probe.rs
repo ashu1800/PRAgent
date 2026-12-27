@@ -521,6 +521,13 @@ async fn run_round(
                 }
                 _ => invalid_call = true,
             },
+            LlmStreamEvent::ToolCallArgsSnapshot {
+                content_index,
+                json,
+            } => match round.call.as_mut() {
+                Some(call) if !call.ended && call.index == content_index => call.arguments = json,
+                _ => invalid_call = true,
+            },
             LlmStreamEvent::ToolCallEnd { content_index } => match round.call.as_mut() {
                 Some(call) if !call.ended && call.index == content_index => call.ended = true,
                 _ => invalid_call = true,

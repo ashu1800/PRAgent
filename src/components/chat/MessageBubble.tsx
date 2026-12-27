@@ -7,8 +7,6 @@ import {
   Scissors,
   GitBranch,
   GitFork,
-  Copy,
-  Check,
   ArrowRight,
   Terminal,
   Paperclip,
@@ -60,6 +58,7 @@ import { getRevisionChain, recordRevision } from "@/lib/revisionHistory";
 import { ImagePreviewModal, type PreviewImageData } from "@/components/ui/ImagePreviewModal";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { UserFileReferenceButton } from "@/components/ui/UserFileReference";
+import { CopyCheckIcon } from "@/components/ui/CopyFeedback";
 import { copyWithFeedback } from "@/lib/actionFeedback";
 import { toImageDataUrl } from "@/lib/imageData";
 import { copyImageOnContextMenu } from "@/lib/imageClipboard";
@@ -653,9 +652,10 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
             type="button"
             onClick={handleCopy}
             className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
+            data-copy-state={copied ? "copied" : "idle"}
             aria-label={t("msg.copy")}
           >
-            {copied ? <Check className="w-[14px] h-[14px] text-success" /> : <Copy className="w-[14px] h-[14px]" />}
+            <CopyCheckIcon copied={copied} size={14} />
           </button>
         </Tooltip>
       )}
