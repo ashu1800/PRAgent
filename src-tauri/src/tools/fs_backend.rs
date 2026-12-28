@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
-use crate::error::AppResult;
-use crate::tools::{commit_file, format_display_path, resolve_workspace_read_path, ToolContext};
+use crate::error::{AppError, AppResult};
+use crate::tools::{format_display_path, resolve_workspace_read_path, ToolContext};
 
 /// 与 schema 的 additionalProperties: false 一致，直接调用也不得绕过。
 pub(super) fn validate_keys(args: &serde_json::Value, allowed: &[&str]) -> Result<(), String> {
@@ -71,6 +71,12 @@ fn read_utf8_with_limit(path: &Path, max_bytes: Option<u64>) -> Result<ObservedT
     }
     let bytes = std::fs::read(path)
         .map_err(|error| format!("Unable to read {}: {error}", format_display_path(path)))?;
+    if bytes.contains(&0) {
+        return Err(format!(
+            "The file {} is a binary file (NUL byte).",
+            format_display_path(path)
+        ));
+    }
     let text = String::from_utf8(bytes).map_err(|_| {
         format!(
             "The file {} is not valid UTF-8 text.",
@@ -125,12 +131,93 @@ pub(super) fn attach_rewind(details: &mut serde_json::Value, receipt: Option<(St
 pub fn commit_text(
     ctx: &ToolContext,
     path: &Path,
-    before: Option<&str>,
+    before: Option<&ObservedText>,
     after: &str,
     cancel: &CancellationToken,
 ) -> AppResult<Option<(String, String)>> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+    if cancel.is_cancelled() {
+        return Err(AppError::Aborted);
     }
-    commit_file(ctx, path, before, after, cancel)
+    let pending = if ctx.file_rewind.is_some() {
+        if before.is_none() {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        crate::session::file_rewind::FileRewindRecorder::capture(
+            &ctx.cwd,
+            path,
+            before.map(|v| v.text.as_str()),
+            after,
+        )
+    } else {
+        None
+    };
+    // 校验与替换间仍非跨进程 CAS；同进程的文件锁覆盖整个读改写过程。
+    let result =
+        crate::config::write_file_atomic_guarded(path, after.as_bytes(), before.is_none(), || {
+            if let Some(observed) = before {
+                ensure_version(path, &observed.version).map_err(AppError::Tool)?;
+            }
+            if cancel.is_cancelled() {
+                return Err(AppError::Aborted);
+            }
+            Ok(())
+        });
+    match result {
+        Err(AppError::Io(error))
+            if before.is_none() && error.kind() == std::io::ErrorKind::AlreadyExists =>
+        {
+            return Err(AppError::Tool(format!(
+                "The file {} already exists — re-read the file, then retry",
+                format_display_path(path)
+            )));
+        }
+        other => other?,
+    }
+    // 替换成功后即使收到取消，也要完成回滚记录并返回真实结果。
+    Ok(ctx
+        .file_rewind
+        .as_ref()
+        .zip(pending)
+        .and_then(|(recorder, pending)| recorder.finish(&ctx.cwd, pending, after)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn refuses_stale_updates_and_racing_creates_without_leaving_temporary_files() {
+        let dir = std::env::temp_dir().join(format!("pragent-commit-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("sample.txt");
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+        let cancel = CancellationToken::new();
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        assert!(matches!(
+            commit_text(&ctx, &path, None, "ours", &cancelled),
+            Err(AppError::Aborted)
+        ));
+        assert!(!dir.exists());
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(&path, "original").unwrap();
+        let observed = read_utf8_for_write(&path).unwrap();
+        fs::write(&path, "external").unwrap();
+        let stale = commit_text(&ctx, &path, Some(&observed), "ours", &cancel).unwrap_err();
+        assert!(
+            stale.to_string().contains("changed before commit"),
+            "{stale}"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), "external");
+        let exists = commit_text(&ctx, &path, None, "ours", &cancel).unwrap_err();
+        assert!(exists.to_string().contains("already exists"), "{exists}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "external");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

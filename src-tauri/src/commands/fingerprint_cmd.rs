@@ -10,7 +10,9 @@ use tokio_util::sync::CancellationToken;
 use crate::agent::state::AppRuntimeState;
 use crate::config::auth::AuthStore;
 use crate::config::fingerprints::{self, ModelFingerprint};
-use crate::config::models::{build_resolved_providers, load_models_config, ResolvedModel};
+use crate::config::models::{
+    build_resolved_providers, load_models_config, ApiProtocol, ModelsConfig, ResolvedModel,
+};
 use crate::config::paths::PiPaths;
 use crate::error::AppError;
 use crate::llm::{is_context_overflow_error, LlmProvider};
@@ -40,6 +42,11 @@ pub enum FingerprintError {
     Config,
     Reference,
     Provider,
+    MissingKey,
+    RouteChanged,
+    ModelUnavailable,
+    Endpoint,
+    BadRequest,
     Auth,
     Quota,
     RateLimited,
@@ -79,14 +86,27 @@ fn retry_delay(failure: &TextRequestError, retries: usize) -> Result<Duration, F
         if text.contains("invalid api key") {
             return Err(FingerprintError::Auth);
         }
-        if is_context_overflow_error(message)
-            || text.contains("model not found")
+        if text.contains("model not found")
             || text.contains("模型不存在")
+            || text.contains("no available channel")
+            || text.contains("无可用渠道")
+            || text.contains("does not have access to model")
         {
+            return Err(FingerprintError::ModelUnavailable);
+        }
+        if text.contains("returned non-sse response") {
+            return Err(FingerprintError::Endpoint);
+        }
+        if is_context_overflow_error(message) {
             return Err(FingerprintError::Provider);
         }
     }
     if !failure.retryable {
+        match failure.status {
+            Some(404 | 405) => return Err(FingerprintError::Endpoint),
+            Some(400 | 422) => return Err(FingerprintError::BadRequest),
+            _ => {}
+        }
         return Err(FingerprintError::Provider);
     }
     let default = RETRY_DELAYS_MS
@@ -158,7 +178,12 @@ async fn collect_samples(
                     provider,
                     model,
                     api_key.map(str::to_owned),
-                    "",
+                    // 部分 Responses 网关要求非空 instructions。不要引入会话指令或修改挑战文本。
+                    if model.api == ApiProtocol::OpenaiResponses {
+                        "Follow the user's instructions exactly."
+                    } else {
+                        ""
+                    },
                     challenge.prompt.clone(),
                     model.max_tokens.min(4096),
                     cancel.clone(),
@@ -212,24 +237,63 @@ async fn collect_samples(
     .await
 }
 
+// 前端只传当前看到的绑定用于校验，不能通过 IPC 任意改用另一把密钥。
+fn fingerprint_target(
+    config: &ModelsConfig,
+    auth: &AuthStore,
+    provider: &str,
+    model_id: &str,
+    expected_key_id: Option<&str>,
+    expected_api: Option<ApiProtocol>,
+) -> Result<(ResolvedModel, Option<String>), FingerprintError> {
+    let model = build_resolved_providers(config)
+        .into_iter()
+        .find(|p| p.id == provider)
+        .and_then(|p| p.models.into_iter().find(|m| m.id == model_id))
+        .ok_or(FingerprintError::Config)?;
+    let id = config.model_key_id(&model).unwrap_or("default");
+    if expected_key_id.is_some_and(|expected| expected != id)
+        || expected_api.is_some_and(|expected| expected != model.api)
+    {
+        return Err(FingerprintError::RouteChanged);
+    }
+    let key = auth.resolve_model_key(&model, config);
+    if key.is_none()
+        && model.auth_header != Some(false)
+        && (id != "default" || config.providers[provider].api_keys.len() > 1)
+    {
+        let local = reqwest::Url::parse(&model.base_url)
+            .ok()
+            .is_some_and(|url| matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")));
+        if !local || id != "default" {
+            return Err(FingerprintError::MissingKey);
+        }
+    }
+    Ok((model, key))
+}
+
 #[tauri::command]
 pub async fn test_model_fingerprint(
     state: tauri::State<'_, Arc<AppRuntimeState>>,
     provider: String,
     model_id: String,
+    expected_key_id: Option<String>,
+    expected_api: Option<ApiProtocol>,
     on_progress: Channel<FingerprintProgress>,
 ) -> Result<ModelFingerprint, FingerprintError> {
     static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _lock = TEST_LOCK.try_lock().map_err(|_| FingerprintError::Busy)?;
     let paths = PiPaths::resolve();
     let config = load_models_config(&paths.models_path()).map_err(|_| FingerprintError::Config)?;
-    let model = build_resolved_providers(&config)
-        .into_iter()
-        .find(|p| p.id == provider)
-        .and_then(|p| p.models.into_iter().find(|m| m.id == model_id))
-        .ok_or(FingerprintError::Config)?;
     let auth = AuthStore::load(&paths.auth_path()).map_err(|_| FingerprintError::Config)?;
-    let api_key = auth.resolve_api_key(&provider, &config).map(|(key, _)| key);
+    let (model, api_key) = fingerprint_target(
+        &config,
+        &auth,
+        &provider,
+        &model_id,
+        expected_key_id.as_deref(),
+        expected_api,
+    )?;
     let client = state.providers.get(model.api);
 
     let deadline = Instant::now() + TEST_TIMEOUT;
@@ -329,6 +393,95 @@ mod tests {
         }}))
         .unwrap();
         build_resolved_providers(&config).remove(0).models.remove(0)
+    }
+
+    #[tokio::test]
+    async fn fingerprint_uses_bound_key_and_protocol_for_every_http_sample() {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+        let auth: AuthStore = serde_json::from_value(serde_json::json!({
+            "gw": {"type":"api_key", "key":"primary"},
+            "gw::key:second": {"type":"api_key", "key":"secondary"}
+        }))
+        .unwrap();
+        for api in [ApiProtocol::OpenaiResponses, ApiProtocol::AnthropicMessages] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/v1/", listener.local_addr().unwrap());
+            let mut config: ModelsConfig =
+                serde_json::from_value(serde_json::json!({"providers": {"gw": {
+                    "baseUrl":url, "api":"openai-responses",
+                    "apiKeys":[{"id":"default"}, {"id":"second"}],
+                    "models":[{"id":"first"}, {"id":"target", "apiKeyId":"second"}]
+                }}}))
+                .unwrap();
+            if api == ApiProtocol::AnthropicMessages {
+                config.providers.get_mut("gw").unwrap().api_keys[1].api = Some(api);
+            }
+            let resolve =
+                |store, id| fingerprint_target(&config, store, "gw", "target", Some(id), Some(api));
+            assert_eq!(
+                resolve(&auth, "default").unwrap_err(),
+                FingerprintError::RouteChanged
+            );
+            let mut missing = auth.clone();
+            missing.entries.remove("gw::key:second");
+            assert_eq!(
+                resolve(&missing, "second").unwrap_err(),
+                FingerprintError::MissingKey
+            );
+            let (model, key) = resolve(&auth, "second").unwrap();
+            let server = tokio::spawn(async move {
+                for _ in 0..SAMPLES {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let mut reader = BufReader::new(&mut socket);
+                    let mut headers = String::new();
+                    while !headers.ends_with("\r\n\r\n") {
+                        assert_ne!(reader.read_line(&mut headers).await.unwrap(), 0);
+                    }
+                    let headers = headers.to_ascii_lowercase();
+                    let len = headers
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length: "))
+                        .unwrap();
+                    let mut body = vec![0; len.parse().unwrap()];
+                    reader.read_exact(&mut body).await.unwrap();
+                    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                    assert_eq!(body["model"], "target");
+                    assert!(!headers.contains("primary"));
+                    let data = if api == ApiProtocol::OpenaiResponses {
+                        assert!(headers.starts_with("post /v1/responses "));
+                        assert!(headers.contains("authorization: bearer secondary\r\n"));
+                        assert!(!body["instructions"].as_str().unwrap().trim().is_empty());
+                        format!("data: {{\"type\":\"response.output_text.delta\",\"delta\":\"{}\"}}\n\ndata: {{\"type\":\"response.completed\"}}\n\n", sample_text())
+                    } else {
+                        assert!(headers.starts_with("post /v1/messages "));
+                        assert!(headers.contains("x-api-key: secondary\r\n"));
+                        format!("event: content_block_delta\ndata: {{\"delta\":{{\"type\":\"text_delta\",\"text\":\"{}\"}}}}\n\nevent: message_stop\ndata: {{}}\n\n", sample_text())
+                    };
+                    let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{data}", data.len());
+                    socket.write_all(reply.as_bytes()).await.unwrap();
+                }
+            });
+            let client = crate::llm::registry::ProviderRegistry::new().get(model.api);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let result = tokio::time::timeout_at(
+                deadline,
+                collect_samples(
+                    client.as_ref(),
+                    &model,
+                    key.as_deref(),
+                    &Channel::new(|_| Ok(())),
+                    deadline,
+                ),
+            )
+            .await
+            .unwrap();
+            tokio::time::timeout_at(deadline, server)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(result.unwrap().len(), SAMPLES);
+        }
     }
 
     #[tokio::test]
@@ -511,7 +664,17 @@ mod tests {
             ),
             (
                 vec![http(400, "bad request", 0)],
-                FingerprintError::Provider,
+                FingerprintError::BadRequest,
+                3,
+            ),
+            (
+                vec![http(404, "not found", 0)],
+                FingerprintError::Endpoint,
+                3,
+            ),
+            (
+                vec![http(404, "model_not_found", 0)],
+                FingerprintError::ModelUnavailable,
                 3,
             ),
         ] {

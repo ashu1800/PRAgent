@@ -19,30 +19,9 @@ Pi 的核心约束：**所有工具返回给模型的文本上限为 `2000 行` 
 ---
 
 ### 1.2 `read` 工具 (`tools/read.rs`)
-- **JSON Schema**：
-  ```json
-  {
-    "type": "object",
-    "properties": {
-      "file_path": { "type": "string", "description": "Path relative to the workspace, absolute path, or local file:// URL" },
-      "offset": { "type": "integer", "minimum": 1, "description": "First line to read (1-indexed; for PDFs, the line in the extracted text). Use the next offset returned by the previous page and stop at EOF." },
-      "limit": { "type": "integer", "minimum": 1, "description": "Maximum number of lines to read" }
-    },
-    "required": ["file_path"]
-  }
-  ```
-- **文件大小上限与预处理**：
-  - 普通文本与 PDF 源文件上限：`MAX_READ_TEXT_BYTES = 20 MiB`；图片源文件上限：`MAX_READ_IMAGE_RAW_BYTES = 25 MiB`。
-  - 支持本地 `file://` URL（解析后按 `resolve_workspace_read_path` 校验）。
-- **文本文件处理**：
- 1. 严格读取 UTF-8 文本；目录、二进制或无效 UTF-8 返回错误。大文件使用有界分块读取并在取消时立即停止。
- 2. 输出行带 1-indexed 前缀 `<line>| <text>`。单行超过 `2000` 字节时安全截断并附带 `(line truncated)` 提示。
- 3. 按行切分，`offset` 默认 `1`、`limit` 默认 `2000` 且最大 `2000`；未读到末尾时附加 `(Showing lines {start}-{end} of {total}. Use offset={end + 1} to continue.)`。空文件返回 `(End of file - total 0 lines)`。
-- **PDF 文件处理**（`.pdf` 扩展名或 `%PDF-` 文件头，检测先于文本解码）：
-  - 逐页提取文本并插入 `--- page N ---` 标记，上限为 `200` 页、`8 MB` 提取文本、`20s` 超时；加密、损坏或扫描版纯图片 PDF 返回说明性错误。提取后的文本沿用相同的 `<line>| <text>` 分页、`offset`/`limit` 和 50 KB/2000 行上限。
-- **图片文件处理**（`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`）：
-  - 若当前模型 `input` 支持 `"image"`：经 `normalize_image_for_llm` 归一化（`MAX_IMAGE_EDGE = 2000` 像素、`MAX_IMAGE_BYTES = 3_500_000` 字节，超限时缩放并以自适应质量 JPEG 重编码），转 Base64 返回 `ToolResultContentPart::Image { data, mime_type }` 与简短文本说明。
-  - 若模型不支持图片：返回文本提示说明该文件为图片且当前模型不支持视觉输入。
+- 必填 `file_path`；`offset` 为从 1 开始的行号，`limit` 为 1–2000 的整数，默认 2000。超过上限会报错，不会静默缩小窗口。
+- 只读取普通 UTF-8 文本文件。前 8192 字节含 NUL 或任意位置 UTF-8 无效时拒绝读取。文件达到 10 MiB 时分块解码。显示时跳过开头的 UTF-8 BOM，CRLF 不显示额外的回车。
+- 以 `1: 内容` 的格式展示行号；行号不是 `edit` 匹配文本的一部分。空文件为 0 行，末尾换行不另计空行。每行最多展示 2000 个 UTF-16 代码单元，不拆分字符；选中行正文预算为 50 KiB。需要续读时使用页尾给出的 `offset`。
 
 ---
 
@@ -58,14 +37,9 @@ Pi 的核心约束：**所有工具返回给模型的文本上限为 `2000 行` 
     "required": ["file_path", "content"]
   }
   ```
-- **执行逻辑**：
-  1. 拒绝含 NUL 字节或二进制内容，保留既有文件的 BOM 与 CRLF/LF 换行符；通过 `commit_file` → `write_file_atomic` 原子写入（自动创建父目录）。
-  2. 若文件已存在且大小未超过 `MAX_DIFF_BYTES = 2 MiB`，读取旧内容用 `similar` 生成 Unified Diff 存入 `details`（超过 2 MiB 时省略 Diff）；无内容变化时跳过写入并在 `details` 返回 `fileUnchanged: true`。
-  3. 返回文本：
-     - 无变化：`No changes needed in {raw_path}; content is identical.`
-     - 覆盖且文件超大：`Successfully wrote {written} bytes to {raw_path} (large file; diff omitted).`
-     - 常规覆盖：`Successfully wrote {written} bytes to {raw_path} (+{added} -{removed}, overwrote existing file; prefer \`edit\` for targeted edits).`
-     - 新建文件：`Successfully wrote {written} bytes to {raw_path}`
+- 创建或整文件覆盖，自动创建父目录。`content` 可以为空，按传入的 UTF-8 文本原样写入，不继承旧文件的 BOM、换行或尾换行。需要局部保留时用 `edit`。
+- `write` 和 `edit` 均拒绝修改含 NUL 或无效 UTF-8 的文件，也不允许写入含 NUL 的文本。两者经 `fs_backend::commit_text` 提交：新建时不覆盖并发出现的目标；更新时在临时文件刷盘后、原子替换前复核本次调用读到的内容摘要。这不是跨进程原子比较交换，也不验证上一次独立 `read` 后的变更。
+- 写入成功时 `details.operation` 为 `create` 或 `update`，`details.bytes` 是目标内容的 UTF-8 字节数。内容与原文件逐字节相同时跳过替换，返回 `fileUnchanged: true`，不改变之前的回滚记录。
 
 ---
 
@@ -77,9 +51,10 @@ Pi 的核心约束：**所有工具返回给模型的文本上限为 `2000 行` 
 {"file_path":"src/App.tsx","old_string":"  return (","new_string":"  return null;"}
 ```
 
-- `replace_all` 默认 `false`；此时 `old_string` 必须恰好匹配一次，否则拒绝且不写入。为 `true` 时替换所有字面匹配。空 `old_string` 和 `old_string == new_string` 均拒绝。
+- `replace_all` 默认 `false`；此时 `old_string` 必须恰好匹配一次，否则拒绝且不写入。为 `true` 时替换所有字面匹配。空 `old_string` 和仅换行形式不同或完全相同的替换均拒绝。
 - 不支持 `path`、`oldText` / `newText`、`edits`、`startLine` 或 revision 快照参数。依赖 schema 与运行时校验同时拒绝未知字段。
-- 只修改不超过 10 MiB 的 UTF-8 文本；保留 BOM 和未匹配片段的原字节文本。写入通过统一原子提交完成，启用会话文件回退时保留独立的 file-rewind 回滚记录。
+- 只修改不超过 10 MiB 的 UTF-8 文本。匹配时 LF 与 CRLF 等价，单独的回车、空格、缩进等仍须逐字匹配。替换文本的换行跟随各处匹配起始行的格式，末行没有换行符时沿用上一行。保留文件 BOM 和未匹配片段的原始字节。
+- 启用会话文件回退时，符合快照条件的 `edit` / `write` 结果附带 `fileRewindId`；单文件快照上限为 256 KiB，不能把写入成功等同于一定可以回退。
 
 ---
 

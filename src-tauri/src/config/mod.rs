@@ -24,16 +24,32 @@ use ui_prefs::UiPreferences;
 /// Writes bytes to `path` via a sibling temporary file + `sync_all` + atomic rename/replace
 /// so interrupted or concurrent writes never leave corrupted or deleted JSON on disk.
 pub fn write_file_atomic(path: &Path, bytes: &[u8]) -> AppResult<()> {
-    write_file_atomic_internal(path, bytes, false)
+    write_file_atomic_internal(path, bytes, false, false, || Ok(()))
 }
 
 /// Like `write_file_atomic`, but creates the temporary file with `0o600` permissions on Unix
 /// so secrets never briefly reside on disk with permissive `umask` defaults.
 pub fn write_file_atomic_private(path: &Path, bytes: &[u8]) -> AppResult<()> {
-    write_file_atomic_internal(path, bytes, true)
+    write_file_atomic_internal(path, bytes, true, false, || Ok(()))
 }
 
-fn write_file_atomic_internal(path: &Path, bytes: &[u8], _private_mode: bool) -> AppResult<()> {
+/// 文件工具独用：临时文件写完后再做版本/取消校验，新建不得覆盖已有目标。
+pub(crate) fn write_file_atomic_guarded(
+    path: &Path,
+    bytes: &[u8],
+    create_only: bool,
+    check: impl Fn() -> AppResult<()>,
+) -> AppResult<()> {
+    write_file_atomic_internal(path, bytes, false, create_only, check)
+}
+
+fn write_file_atomic_internal(
+    path: &Path,
+    bytes: &[u8],
+    _private_mode: bool,
+    create_only: bool,
+    check: impl Fn() -> AppResult<()>,
+) -> AppResult<()> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -45,7 +61,11 @@ fn write_file_atomic_internal(path: &Path, bytes: &[u8], _private_mode: bool) ->
         .and_then(|n| n.to_str())
         .unwrap_or("config");
     let tmp_path = parent.join(format!(".{file_name}.{}.tmp", uuid::Uuid::new_v4()));
-    let existing_permissions = std::fs::metadata(path).ok().map(|m| m.permissions());
+    let existing_permissions = if create_only {
+        None
+    } else {
+        std::fs::metadata(path).ok().map(|m| m.permissions())
+    };
 
     let write_res = (|| -> std::io::Result<()> {
         use std::io::Write;
@@ -92,26 +112,31 @@ fn write_file_atomic_internal(path: &Path, bytes: &[u8], _private_mode: bool) ->
     }
 
     #[cfg(windows)]
-    {
-        if let Err(replace_err) = replace_file_windows(&tmp_path, path) {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(replace_err.into());
-        }
-        Ok(())
-    }
-
+    let published = replace_file_windows(&tmp_path, path, create_only, check);
     #[cfg(not(windows))]
-    {
-        if let Err(rename_err) = std::fs::rename(&tmp_path, path) {
+    let published = check().and_then(|()| {
+        if create_only {
+            // 同目录硬链接只在目标不存在时发布已刷盘的完整内容。
+            std::fs::hard_link(&tmp_path, path)?;
             let _ = std::fs::remove_file(&tmp_path);
-            return Err(rename_err.into());
+        } else {
+            std::fs::rename(&tmp_path, path)?;
         }
         Ok(())
+    });
+    if published.is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
     }
+    published
 }
 
 #[cfg(windows)]
-fn replace_file_windows(src: &Path, dst: &Path) -> std::io::Result<()> {
+fn replace_file_windows(
+    src: &Path,
+    dst: &Path,
+    create_only: bool,
+    check: impl Fn() -> AppResult<()>,
+) -> AppResult<()> {
     use std::os::windows::ffi::OsStrExt;
     const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
     const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
@@ -147,14 +172,15 @@ fn replace_file_windows(src: &Path, dst: &Path) -> std::io::Result<()> {
     let src_w = wide_path(src)?;
     let dst_w = wide_path(dst)?;
 
-    for attempt in 0..5u64 {
-        let ok = unsafe {
-            MoveFileExW(
-                src_w.as_ptr(),
-                dst_w.as_ptr(),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-            )
+    let flags = MOVEFILE_WRITE_THROUGH
+        | if create_only {
+            0
+        } else {
+            MOVEFILE_REPLACE_EXISTING
         };
+    for attempt in 0..5u64 {
+        check()?;
+        let ok = unsafe { MoveFileExW(src_w.as_ptr(), dst_w.as_ptr(), flags) };
         if ok != 0 {
             return Ok(());
         }
@@ -168,7 +194,7 @@ fn replace_file_windows(src: &Path, dst: &Path) -> std::io::Result<()> {
             std::thread::sleep(std::time::Duration::from_millis(10 * (attempt + 1)));
             continue;
         }
-        return Err(err);
+        return Err(err.into());
     }
     unreachable!()
 }

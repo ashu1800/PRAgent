@@ -928,17 +928,6 @@ struct TurnLlmSetup {
     model: ResolvedModel,
 }
 
-fn configured_api_key_id<'a>(
-    models_cfg: &'a ModelsConfig,
-    model: &ResolvedModel,
-) -> Option<&'a str> {
-    models_cfg
-        .providers
-        .get(&model.provider)
-        .and_then(|provider| provider.models.iter().find(|entry| entry.id == model.id))
-        .and_then(|entry| entry.api_key_id.as_deref())
-}
-
 async fn resolve_turn_llm_setup(
     session_arc: &Arc<tokio::sync::Mutex<SessionManager>>,
     options: &AgentRunOptions,
@@ -1038,12 +1027,7 @@ async fn resolve_turn_llm_setup(
             .or_else(|| {
                 auth_store
                     .as_ref()?
-                    .resolve_api_key_for_model(
-                        &resolved_model.provider,
-                        configured_api_key_id(&models_cfg, &resolved_model),
-                        &models_cfg,
-                    )
-                    .map(|(k, _)| k)
+                    .resolve_model_key(&resolved_model, &models_cfg)
             });
         if let Some(route) = pinned {
             route.validate(&resolved_providers, &settings, key.as_deref())?;
@@ -1768,8 +1752,7 @@ async fn run_loop(
         let compaction_setup = resolve_compaction_model(&resolved_providers, &settings, &model)
             .map(|compaction_model| {
                 let compaction_api_key = if compaction_model.provider == model.provider
-                    && configured_api_key_id(&models_cfg, &compaction_model)
-                        == configured_api_key_id(&models_cfg, &model)
+                    && models_cfg.model_key_id(&compaction_model) == models_cfg.model_key_id(&model)
                 {
                     api_key.clone()
                 } else {
@@ -1777,13 +1760,7 @@ async fn run_loop(
                         .api_key_override_for_provider(&compaction_model.provider)
                         .or_else(|| {
                             auth_store.as_ref().and_then(|store| {
-                                store
-                                    .resolve_api_key_for_model(
-                                        &compaction_model.provider,
-                                        configured_api_key_id(&models_cfg, &compaction_model),
-                                        &models_cfg,
-                                    )
-                                    .map(|(key, _)| key)
+                                store.resolve_model_key(&compaction_model, &models_cfg)
                             })
                         })
                 };
@@ -3471,12 +3448,7 @@ async fn run_loop(
                             .or_else(|| {
                                 auth_store
                                     .as_ref()?
-                                    .resolve_api_key_for_model(
-                                        &standard.provider,
-                                        configured_api_key_id(&models_cfg, &standard),
-                                        &models_cfg,
-                                    )
-                                    .map(|(k, _)| k)
+                                    .resolve_model_key(&standard, &models_cfg)
                             });
                         let route = desktop::DesktopRoute::select(
                             &task_id,
@@ -6221,8 +6193,6 @@ fn deterministic_validation_failure(tool_name: &str, args: &serde_json::Value) -
         "bash" => crate::tools::bash::parse_request(args).is_err(),
         // ls has no required parameters and silently defaults bad optional values;
         // every ls failure depends on filesystem state.
-        // read clamps a positive limit above its cap; find/ls and web/MCP failures
-        // depend on external state and are deliberately absent.
         _ => false,
     }
 }

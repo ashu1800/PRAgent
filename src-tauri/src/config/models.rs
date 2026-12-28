@@ -103,6 +103,8 @@ pub struct ApiKeyConfig {
     pub id: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api: Option<ApiProtocol>,
     /// IPC-only hint populated from auth.json; never persisted in models.json.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_api_key: bool,
@@ -151,6 +153,38 @@ pub struct ModelsConfig {
     pub schema: Option<String>,
     #[serde(default)]
     pub providers: HashMap<String, ProviderConfig>,
+}
+
+impl ProviderConfig {
+    // 未绑定的旧模型使用默认密钥；默认密钥已移除时与编辑器一样使用第一项。
+    pub(crate) fn default_key_id(&self) -> Option<&str> {
+        self.api_keys
+            .iter()
+            .find(|key| key.id == "default")
+            .or_else(|| self.api_keys.first())
+            .map(|key| key.id.as_str())
+    }
+
+    pub(crate) fn key_protocol(&self, key_id: Option<&str>) -> ApiProtocol {
+        key_id
+            .or_else(|| self.default_key_id())
+            .and_then(|id| self.api_keys.iter().find(|key| key.id == id))
+            .and_then(|key| key.api)
+            .or(self.api)
+            .unwrap_or_default()
+    }
+}
+
+impl ModelsConfig {
+    pub(crate) fn model_key_id(&self, model: &ResolvedModel) -> Option<&str> {
+        let provider = self.providers.get(&model.provider)?;
+        provider
+            .models
+            .iter()
+            .find(|entry| entry.id == model.id)
+            .and_then(|entry| entry.api_key_id.as_deref())
+            .or_else(|| provider.default_key_id())
+    }
 }
 
 /// 全局模型配置中的桌面协议。模型名和供应商不能授予输入能力。
@@ -341,7 +375,7 @@ fn resolve_providers(custom: &ModelsConfig, include_disabled: bool) -> Vec<Resol
         .iter()
         .filter(|(_, cfg)| include_disabled || !cfg.disabled)
         .map(|(provider_id, cfg)| {
-            let api = cfg.api.unwrap_or(ApiProtocol::OpenaiCompletions);
+            let api = cfg.key_protocol(None);
             let resolved_models = cfg
                 .models
                 .iter()
@@ -349,7 +383,7 @@ fn resolve_providers(custom: &ModelsConfig, include_disabled: bool) -> Vec<Resol
                     to_resolved_model(
                         provider_id,
                         &cfg.base_url,
-                        m.api.unwrap_or(api),
+                        cfg.key_protocol(m.api_key_id.as_deref()),
                         &cfg.headers,
                         cfg.auth_header,
                         cfg.compat.as_ref(),
@@ -843,6 +877,37 @@ pub fn is_model_enabled(enabled_models: Option<&[String]>, provider: &str, model
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_profiles_resolve_protocol_and_model_binding() {
+        let config: ModelsConfig = serde_json::from_value(serde_json::json!({
+            "providers": { "acme": {
+                "api": "openai-responses",
+                "apiKeys": [
+                    {"id":"default", "api":"anthropic-messages"},
+                    {"id":"other", "api":"google-generative-ai"},
+                    {"id":"legacy"}
+                ],
+                "models": [
+                    {"id":"a"}, {"id":"b", "apiKeyId":"other"},
+                    {"id":"c", "apiKeyId":"legacy"},
+                    {"id":"d", "apiKeyId":"other", "api":"openai-completions"}
+                ]
+            }}
+        }))
+        .unwrap();
+        let providers = build_resolved_providers(&config);
+        let models = &providers[0].models;
+        let custom = find_resolved_model(&providers, "acme", "custom").unwrap();
+        assert_eq!(custom.api, ApiProtocol::AnthropicMessages);
+        assert_eq!(config.model_key_id(&custom), Some("default"));
+        assert_eq!(config.model_key_id(&models[0]), Some("default"));
+        assert_eq!(models[0].api, ApiProtocol::AnthropicMessages);
+        assert_eq!(config.model_key_id(&models[1]), Some("other"));
+        assert_eq!(models[1].api, ApiProtocol::GoogleGenerativeAi);
+        assert_eq!(models[2].api, ApiProtocol::OpenaiResponses);
+        assert_eq!(models[3].api, ApiProtocol::OpenaiCompletions);
+    }
     use crate::config::settings::ThinkingLevel;
 
     #[test]

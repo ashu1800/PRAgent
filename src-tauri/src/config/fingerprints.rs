@@ -188,9 +188,7 @@ pub fn list(
             let result = entry.result;
             let provider = providers.iter().find(|p| p.id == result.provider)?;
             let model = provider.models.iter().find(|m| m.id == result.model_id)?;
-            let key = auth
-                .resolve_api_key(&provider.id, config)
-                .map(|(key, _)| key);
+            let key = auth.resolve_model_key(model, config);
             (entry.route == route(model, key.as_deref())).then_some(result)
         })
         .collect()
@@ -368,6 +366,28 @@ mod tests {
         assert_eq!(missing.grade, None);
         assert_eq!(missing.target_rank, None);
         assert_eq!(missing.closest, "claude-sonnet-4.6");
+    }
+
+    #[test]
+    fn fingerprint_cache_tracks_the_bound_profile_not_the_primary_key() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let paths = PiPaths::resolve_with_dir(Some(&dir));
+        let mut config: ModelsConfig = serde_json::from_value(serde_json::json!({"providers": {
+            "gw": {"apiKeys":[{"id":"default"}, {"id":"b"}], "models":[{"id":"target", "apiKeyId":"b"}]}
+        }})).unwrap();
+        let mut auth: AuthStore = serde_json::from_value(serde_json::json!({
+            "gw":{"type":"api_key","key":"first"}, "gw::key:b":{"type":"api_key","key":"second"}
+        }))
+        .unwrap();
+        let providers = build_resolved_providers(&config);
+        let model = &providers[0].models[0];
+        let result = summarize(model, &[candidate("target", "test")], "v1".into());
+        save(&paths, model, Some("second"), &result).unwrap();
+        auth.entries.remove("gw");
+        assert_eq!(list(&paths, &providers, &config, &auth).len(), 1);
+        config.providers.get_mut("gw").unwrap().models[0].api_key_id = None;
+        assert!(list(&paths, &build_resolved_providers(&config), &config, &auth).is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

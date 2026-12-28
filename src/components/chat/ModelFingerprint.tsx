@@ -1,6 +1,7 @@
 import { useId } from "react";
 import { Fingerprint } from "lucide-react";
 import { translate, useI18n, type I18nKey } from "@/lib/i18n";
+import { modelKeyProfile, PROTOCOL_OPTIONS } from "@/components/settings/providerConfig";
 import { useAppStore } from "@/stores/useAppStore";
 import { appToast } from "@/lib/toast";
 import { useConfigStore } from "@/stores/useConfigStore";
@@ -12,6 +13,11 @@ const errorKeys: Record<string, I18nKey> = {
   config: "fingerprint.error.config",
   reference: "fingerprint.error.reference",
   provider: "fingerprint.error.provider",
+  missingKey: "fingerprint.error.missingKey",
+  routeChanged: "fingerprint.error.routeChanged",
+  modelUnavailable: "fingerprint.error.modelUnavailable",
+  endpoint: "fingerprint.error.endpoint",
+  badRequest: "fingerprint.error.badRequest",
   auth: "fingerprint.error.auth",
   quota: "fingerprint.error.quota",
   rateLimited: "fingerprint.error.rateLimited",
@@ -112,6 +118,10 @@ export function ModelFingerprintButton({ model, name, result, disabled }: {
     return fingerprintTest.provider === model.provider && fingerprintTest.modelId === model.id
       ? fingerprintTest : "busy";
   });
+  const provider = useConfigStore((s) => s.bundle?.modelsConfig.providers[model.provider]);
+  const profiles = provider?.apiKeys ?? [];
+  const profile = profiles.length > 1 ? modelKeyProfile(profiles, provider?.models.find((m) => m.id === model.id)?.apiKeyId) : undefined;
+  const route = profile && `${profile.name?.trim() || t("models.numberedKey", { index: profiles.indexOf(profile) + 1 })} · ${PROTOCOL_OPTIONS.find((p) => p.value === model.api)?.label ?? model.api}`;
   const current = task !== null && task !== "busy";
   const action = current ? `${t("fingerprint.title")} · ${name}` : t("fingerprint.test", { model: name });
 
@@ -129,7 +139,7 @@ export function ModelFingerprintButton({ model, name, result, disabled }: {
     } catch (err) {
       const key = errorKeys[err instanceof Error ? err.message : String(err)];
       appToast.error(resultText("fingerprint.failed"), {
-        message: `${name}\n${resultText(key ?? "fingerprint.error.unknown")}`,
+        message: [name, route, resultText(key ?? "fingerprint.error.unknown")].filter(Boolean).join("\n"),
         placement: "top-right", durationMs: 5000,
       });
     }
@@ -139,6 +149,7 @@ export function ModelFingerprintButton({ model, name, result, disabled }: {
     <Tooltip disabled={disabled} content={
       <div className="space-y-1">
         <p className="font-medium">{action}</p>
+        {route && <p className="text-tx-secondary">{route}</p>}
         {current ? <TestProgress progress={task.progress} /> : (
           <>
             {result && <FingerprintDetails result={result} />}

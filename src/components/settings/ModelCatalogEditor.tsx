@@ -16,7 +16,7 @@ import { Select } from "@/components/ui/Select";
 import { isDesktopComputerUseSupported } from "@/lib/computerTool";
 import { ReasoningLevelsEditor } from "./ReasoningLevelsEditor";
 import { ModelImportDialog } from "./ModelImportDialog";
-import { defaultGptContextWindow } from "./providerConfig";
+import { defaultGptContextWindow, modelKeyProfile, PROTOCOL_OPTIONS } from "./providerConfig";
 import { defaultReasoningLevelsForModel, inferModelCapabilities } from "@/lib/modelCapabilities";
 import { sameReasoningLevels } from "@/lib/modelPresets";
 import type { ApiKeyConfig, ApiProtocol, ModelDefinition } from "@/types/ipc";
@@ -26,9 +26,9 @@ interface ModelCatalogEditorProps {
   onChange: (nextModels: ModelDefinition[]) => void;
   baseUrl: string;
   protocol: ApiProtocol;
-  apiKey?: string;
+  keyDrafts: Record<string, string>;
   providerId?: string;
-  keyProfiles?: ApiKeyConfig[];
+  keyProfiles: ApiKeyConfig[];
   showCustomizedSubtitle?: boolean;
 }
 
@@ -69,15 +69,17 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
   onChange,
   baseUrl,
   protocol,
-  apiKey,
+  keyDrafts,
   providerId,
-  keyProfiles = [],
+  keyProfiles,
   showCustomizedSubtitle = false,
 }) => {
   const { t } = useI18n();
   const fieldId = useId();
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
-  const endpoints = providerEndpoints(baseUrl, protocol);
+  const defaultProfile = modelKeyProfile(keyProfiles);
+  const previewProtocol = defaultProfile?.api ?? protocol;
+  const endpoints = providerEndpoints(baseUrl, previewProtocol);
   const hasMultipleKeys = keyProfiles.length > 1;
   // 多密钥时行首比单密钥多一个密钥下拉框，表头与行网格必须同步使用对应的列数，
   // 否则第 6 个子元素（删除按钮）会被挤到第二行，下拉框也会落入 24px 的展开按钮列。
@@ -88,7 +90,10 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
   const [fetchInfo, setFetchInfo] = useState<{ text: string; isError?: boolean } | null>(
     null
   );
-  const [importCandidate, setImportCandidate] = useState<ModelDefinition[] | null>(null);
+  const [choosingKey, setChoosingKey] = useState<"test" | "import" | null>(null);
+  const [importCandidate, setImportCandidate] = useState<{
+    models: ModelDefinition[]; keyId: string; api: ApiProtocol;
+  } | null>(null);
   const importExistingIds = useMemo(() => new Set(models.map((m) => m.id)), [models]);
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const [dragArmedIdx, setDragArmedIdx] = useState<number | null>(null);
@@ -109,10 +114,11 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
   const requestVersion = useRef(0);
   React.useLayoutEffect(() => {
     setFetchInfo(null);
+    setChoosingKey(null);
     setFetching(null);
     setImportCandidate(null);
     return () => { requestVersion.current++; };
-  }, [providerId, baseUrl, protocol, apiKey]);
+  }, [providerId, baseUrl, protocol, keyProfiles, keyDrafts]);
 
   const getUid = (obj: object): string => {
     const pinned = uidMapRef.current.get(obj);
@@ -192,7 +198,7 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
   const handleAddModel = () => {
     const created: ModelDefinition = {
       id: "",
-      apiKeyId: keyProfiles[0]?.id,
+      apiKeyId: defaultProfile?.id,
       name: "",
       reasoning: false,
       input: ["text"],
@@ -206,8 +212,16 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
     setExpandedIds((prev) => ({ ...prev, [uid]: true }));
   };
 
-  const handleFetchModels = async (mode: "test" | "import") => {
+  const handleFetchModels = async (mode: "test" | "import", profile?: ApiKeyConfig) => {
     if (!endpoints || fetching) return;
+    if (hasMultipleKeys && !profile) {
+      setChoosingKey(mode);
+      setFetchInfo(null);
+      return;
+    }
+    setChoosingKey(null);
+    const selected = profile ?? defaultProfile;
+    const selectedApi = selected.api ?? protocol;
     const version = ++requestVersion.current;
     const start = performance.now();
     setFetching(mode);
@@ -215,9 +229,10 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
     try {
       const fetched = await api.configFetchModels(
         baseUrl.trim(),
-        protocol,
-        apiKey?.trim() || undefined,
-        providerId
+        selectedApi,
+        keyDrafts[selected.id]?.trim() || undefined,
+        providerId,
+        selected.id
       );
       if (version !== requestVersion.current) return;
       if (mode === "test") {
@@ -229,7 +244,7 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
         return;
       }
       // Fetched models are staged for selection; nothing is written to the provider yet.
-      setImportCandidate(fetched);
+      setImportCandidate({ models: fetched, keyId: selected.id, api: selectedApi });
     } catch (err) {
       if (version !== requestVersion.current) return;
       setFetchInfo({ text: t(providerErrorKey(err)), isError: true });
@@ -239,6 +254,7 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
   };
 
   const handleImportModels = (picked: ModelDefinition[]) => {
+    if (!importCandidate) return;
     const latest = latestModelsRef.current;
     const byId = new Set(latest.map((m) => m.id));
     const merged: ModelDefinition[] = [...latest];
@@ -248,13 +264,13 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
       // 目录已按服务商声明和模型 ID 补齐能力，不能再用预设覆盖显式的 false。
       merged.push({
         ...fm,
-        apiKeyId: keyProfiles[0]?.id,
+        apiKeyId: importCandidate.keyId,
         name: fm.name || fm.id,
         contextWindow: fm.contextWindow || (defaultGptContextWindow(fm.id) ?? DEFAULT_CONTEXT_WINDOW),
         maxTokens: fm.maxTokens || DEFAULT_MAX_TOKENS,
         input: fm.input ?? inferModelCapabilities(fm.id).input,
         reasoningLevels: fm.reasoning && !fm.reasoningLevels?.length
-          ? defaultReasoningLevelsForModel(fm.id, protocol)
+          ? defaultReasoningLevelsForModel(fm.id, importCandidate.api)
           : fm.reasoningLevels,
       });
       byId.add(fm.id);
@@ -314,6 +330,22 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
         </div>
       </div>
 
+      {choosingKey && (
+        <div role="group" aria-label={t("models.chooseCatalogKey")} className="space-y-1 rounded-lg border border-bd-subtle bg-surface p-2 text-[12px]">
+          <div className="flex items-center justify-between gap-2 px-2 py-1">
+            <span className="font-medium text-tx-primary">{t("models.chooseCatalogKey")}</span>
+            <button type="button" className="cursor-pointer text-tx-secondary hover:text-tx-primary" onClick={() => setChoosingKey(null)}>{t("common.cancel")}</button>
+          </div>
+          {keyProfiles.map((profile, i) => (
+            <button type="button" key={profile.id} onClick={() => void handleFetchModels(choosingKey, profile)}
+              className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-2 text-left text-tx-primary hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent">
+              <span className="min-w-0 truncate">{profile.name?.trim() || t("models.numberedKey", { index: i + 1 })}</span>
+              <span className="shrink-0 text-tx-secondary">{PROTOCOL_OPTIONS.find((option) => option.value === (profile.api ?? protocol))?.label}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
       {fetchInfo && (
         <div
           role={fetchInfo.isError ? "alert" : "status"}
@@ -351,8 +383,10 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
               const uid = seenUids.has(baseUid) ? `${baseUid}::dup-${idx}` : baseUid;
               seenUids.add(uid);
               const isExpanded = Boolean(expandedIds[uid]);
-              const modelEndpoints = isExpanded && endpoints && (m.api && m.api !== protocol || (m.api ?? protocol) === "google-generative-ai")
-                ? providerEndpoints(baseUrl, m.api ?? protocol, m.id) : null;
+              const modelKey = modelKeyProfile(keyProfiles, m.apiKeyId);
+              const modelApi = m.api ?? modelKey?.api ?? protocol;
+              const modelEndpoints = isExpanded && endpoints && (modelApi !== previewProtocol || modelApi === "google-generative-ai")
+                ? providerEndpoints(baseUrl, modelApi, m.id) : null;
               const inputTypes = m.input || ["text"];
               const hasText = inputTypes.includes("text");
               const hasImage = inputTypes.includes("image");
@@ -417,11 +451,11 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
                     {hasMultipleKeys && (
                       <Select
                         ariaLabel={t("models.apiKeyLabel")}
-                        value={m.apiKeyId ?? keyProfiles[0]?.id ?? ""}
+                        value={modelKey?.id ?? ""}
                         onChange={(value) => onChange(models.map((item, itemIdx) => itemIdx === idx ? { ...item, apiKeyId: value || undefined } : item))}
                         className="w-full min-w-0 rounded-lg border border-bd-subtle bg-canvas px-2.5 py-1.5 text-[12px] text-tx-primary"
                       >
-                        {keyProfiles.map((profile, profileIdx) => <option key={profile.id} value={profile.id}>{profile.name || `密钥 ${profileIdx + 1}`}</option>)}
+                        {keyProfiles.map((profile, profileIdx) => <option key={profile.id} value={profile.id}>{profile.name?.trim() || t("models.numberedKey", { index: profileIdx + 1 })}</option>)}
                       </Select>
                     )}
                     <button
@@ -683,7 +717,7 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
                                   reasoning: nextVal,
                                   reasoningLevels:
                                     nextVal && levels.length === 0
-                                      ? defaultReasoningLevelsForModel(m.id, protocol)
+                                      ? defaultReasoningLevelsForModel(m.id, modelApi)
                                       : levels,
                                 });
                               }}
@@ -710,7 +744,7 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
 
       <ModelImportDialog
         open={importCandidate !== null}
-        models={importCandidate ?? []}
+        models={importCandidate?.models ?? []}
         existingIds={importExistingIds}
         onCancel={() => setImportCandidate(null)}
         onImport={handleImportModels}

@@ -423,9 +423,7 @@ async fn llm_complete(
         format!("Selected model is unavailable: {provider_id}/{model_id}. Choose another model.")
     })?;
     let auth = AuthStore::load(&paths.auth_path()).map_err(|error| error.to_string())?;
-    let api_key = auth
-        .resolve_api_key(&model.provider, &models_cfg)
-        .map(|(key, _)| key);
+    let api_key = auth.resolve_model_key(&model, &models_cfg);
     let provider = state.providers.get(model.api);
 
     let (tx, mut rx) = mpsc::unbounded_channel();

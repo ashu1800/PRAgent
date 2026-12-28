@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { modelKeyProfile } from "@/components/settings/providerConfig";
 import { api } from "@/lib/tauri";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import type {
@@ -72,7 +73,10 @@ export const useConfigStore = create<ConfigStoreState>((set, get) => ({
     let task: NonNullable<ConfigStoreState["fingerprintTest"]> = { provider, modelId, progress: null };
     set({ fingerprintTest: task });
     try {
-      const result = await api.testModelFingerprint(provider, modelId, (progress) => {
+      const config = bundle?.modelsConfig.providers[provider];
+      const binding = config?.models.find((entry) => entry.id === modelId)?.apiKeyId;
+      const keyId = binding ?? modelKeyProfile(config?.apiKeys ?? [])?.id ?? "default";
+      const result = await api.testModelFingerprint(provider, modelId, keyId, model.api, (progress) => {
         // 迟到的通道消息不能串到下一次复测。
         if (get().fingerprintTest !== task) return;
         task = { ...task, progress };

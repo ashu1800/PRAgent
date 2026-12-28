@@ -1,3 +1,4 @@
+import { modelKeyProfile } from "@/components/settings/providerConfig";
 // Browser-only IPC mock. Loaded from main.tsx when VITE_MOCK_IPC=1; never bundled otherwise.
 // Every command in src/lib/tauri.ts resolves here; unknown commands warn and resolve null so the
 // UI stays up instead of white-screening.
@@ -2011,7 +2012,7 @@ export function installMockIpc() {
               id: pid,
               name: prov.name?.trim() || prevProv?.name || pid,
               baseUrl: prov.baseUrl ?? prevProv?.baseUrl ?? "",
-              api: prov.api ?? prevProv?.api ?? "openai-completions",
+              api: modelKeyProfile(prov.apiKeys ?? [])?.api ?? prov.api ?? prevProv?.api ?? "openai-completions",
               isBuiltin: prevProv?.isBuiltin ?? true,
               models: (prov.models ?? []).map((m) => {
                 const prevModel = prevModelById.get(m.id);
@@ -2019,7 +2020,7 @@ export function installMockIpc() {
                   id: m.id,
                   name: m.name ?? prevModel?.name ?? m.id,
                   provider: pid,
-                  api: m.api ?? prov.api ?? prevModel?.api ?? "openai-completions",
+                  api: m.api ?? modelKeyProfile(prov.apiKeys ?? [], m.apiKeyId)?.api ?? prov.api ?? prevModel?.api ?? "openai-completions",
                   baseUrl: prov.baseUrl ?? prevModel?.baseUrl ?? "",
                   reasoning: m.reasoning ?? prevModel?.reasoning ?? false,
                   supportsImage: m.input ? m.input.includes("image") : (prevModel?.supportsImage ?? false),

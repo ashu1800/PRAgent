@@ -1,17 +1,18 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useI18n } from "@/lib/i18n";
 import { Select } from "@/components/ui/Select";
-import type { ApiProtocol, ModelDefinition, ProviderConfig } from "@/types/ipc";
+import type { ApiKeyConfig, ApiProtocol, ModelDefinition, ProviderConfig } from "@/types/ipc";
 import { ProviderDialog, PROVIDER_DIALOG_PRIMARY, PROVIDER_DIALOG_SECONDARY } from "./ProviderDialog";
+import { ProviderKeyFields } from "./ProviderKeyFields";
 import { ModelCatalogEditor } from "./ModelCatalogEditor";
-import { DEFAULT_PROVIDER_PROTOCOL, PROTOCOL_OPTIONS, normalizeProviderModel, validProviderBaseUrl } from "./providerConfig";
+import { DEFAULT_PROVIDER_PROTOCOL, PROTOCOL_OPTIONS, modelKeyProfile, normalizeProviderModel, validProviderBaseUrl } from "./providerConfig";
 import { ProviderAdvancedFields, parseRetryStatusCodes, providerHeadersObject, validProviderHeaders, validProviderRetrySettings, type ProviderAdvancedConfig } from "./ProviderAdvancedFields";
 
 interface AddProviderDialogProps {
   configReady: boolean;
   onCreate: (config: ProviderConfig) => Promise<string>;
-  onSaveKey: (id: string, apiKey: string) => Promise<void>;
-  onCreated: (id: string, unsavedApiKey?: string) => void;
+  onSaveKey: (id: string, apiKey: string, keyId?: string) => Promise<void>;
+  onCreated: (id: string, unsavedKeys: Record<string, string>) => void;
   onClose: () => void;
 }
 
@@ -23,18 +24,19 @@ export function AddProviderDialog({ configReady, onCreate, onSaveKey, onCreated,
   const [name, setName] = useState("");
   const [baseUrl, setBaseUrl] = useState("");
   const [protocol, setProtocol] = useState<ApiProtocol>(DEFAULT_PROVIDER_PROTOCOL);
-  const [apiKey, setApiKey] = useState("");
+  const [keyProfiles, setKeyProfiles] = useState<ApiKeyConfig[]>([{ id: "default", name: t("models.defaultKey") }]);
+  const [keyDrafts, setKeyDrafts] = useState<Record<string, string>>({});
   const [models, setModels] = useState<ModelDefinition[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
-  const [keyRecovery, setKeyRecovery] = useState<{ providerId: string; error: string } | null>(null);
+  const [keyRecovery, setKeyRecovery] = useState<{ providerId: string; profile: ApiKeyConfig; error: string } | null>(null);
   const [advanced, setAdvanced] = useState<ProviderAdvancedConfig>({ headers: [], retryStatusCodes: "", retryStatusMaxRetries: "" });
   const recoveryKeyInput = useRef<HTMLInputElement>(null);
 
   const recovering = keyRecovery !== null;
   const cleanName = name.trim();
   const cleanUrl = baseUrl.trim();
-  const cleanKey = apiKey.trim();
+  const recoveryDraft = keyRecovery ? keyDrafts[keyRecovery.profile.id] ?? "" : "";
   const invalidHeaders = !validProviderHeaders(advanced.headers);
   const invalidRetrySettings = !validProviderRetrySettings(advanced);
   const canCreate = Boolean(configReady && cleanUrl && !invalidHeaders && !invalidRetrySettings && !creating && !recovering);
@@ -43,24 +45,33 @@ export function AddProviderDialog({ configReady, onCreate, onSaveKey, onCreated,
     if (recovering && !creating) recoveryKeyInput.current?.focus();
   }, [recovering, creating]);
 
-  const retrySaveKey = async () => {
-    if (!cleanKey || !keyRecovery || creating) return;
-    const { providerId } = keyRecovery;
-    setCreating(true);
-    try {
-      await onSaveKey(providerId, cleanKey);
-      onClose();
-    } catch (err) {
-      setKeyRecovery({ providerId, error: err instanceof Error ? err.message : String(err) });
-    } finally {
-      setCreating(false);
+  const savePendingKeys = async (providerId: string) => {
+    const pending = { ...keyDrafts };
+    for (const profile of keyProfiles) {
+      const draft = pending[profile.id]?.trim();
+      if (!draft) continue;
+      try {
+        await onSaveKey(providerId, draft, profile.id === "default" ? undefined : profile.id);
+        delete pending[profile.id];
+      } catch (err) {
+        setKeyDrafts(pending);
+        setKeyRecovery({ providerId, profile, error: err instanceof Error ? err.message : String(err) });
+        return;
+      }
     }
+    onClose();
   };
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (recovering) {
-      await retrySaveKey();
+      if (creating || !recoveryDraft.trim()) return;
+      setCreating(true);
+      try {
+        await savePendingKeys(keyRecovery.providerId);
+      } finally {
+        setCreating(false);
+      }
       return;
     }
     if (!canCreate) return;
@@ -71,7 +82,7 @@ export function AddProviderDialog({ configReady, onCreate, onSaveKey, onCreated,
 
     const catalog = new Map<string, ModelDefinition>();
     for (const model of models.map(normalizeProviderModel)) {
-      if (model.id) catalog.set(model.id, model);
+      if (model.id) catalog.set(model.id, { ...model, apiKeyId: modelKeyProfile(keyProfiles, model.apiKeyId).id });
     }
 
     setCreating(true);
@@ -82,6 +93,7 @@ export function AddProviderDialog({ configReady, onCreate, onSaveKey, onCreated,
         name: cleanName || new URL(cleanUrl).hostname,
         baseUrl: cleanUrl,
         api: protocol,
+        apiKeys: keyProfiles,
         models: [...catalog.values()],
         ...(headers ? { headers } : {}),
         ...(advanced.authHeader !== undefined ? { authHeader: advanced.authHeader } : {}),
@@ -89,15 +101,7 @@ export function AddProviderDialog({ configReady, onCreate, onSaveKey, onCreated,
         ...(advanced.retryStatusCodes.trim() ? { retryStatusCodes: parseRetryStatusCodes(advanced.retryStatusCodes) } : {}),
         ...(advanced.retryStatusMaxRetries.trim() ? { retryStatusMaxRetries: Number(advanced.retryStatusMaxRetries) } : {}),
       });
-      if (cleanKey) {
-        try {
-          await onSaveKey(providerId, cleanKey);
-        } catch (err) {
-          setKeyRecovery({ providerId, error: err instanceof Error ? err.message : String(err) });
-          return;
-        }
-      }
-      onClose();
+      await savePendingKeys(providerId);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -106,7 +110,7 @@ export function AddProviderDialog({ configReady, onCreate, onSaveKey, onCreated,
   };
 
   const continueToEditor = () => {
-    if (keyRecovery) onCreated(keyRecovery.providerId, cleanKey);
+    if (keyRecovery) onCreated(keyRecovery.providerId, keyDrafts);
   };
 
   return (
@@ -128,7 +132,7 @@ export function AddProviderDialog({ configReady, onCreate, onSaveKey, onCreated,
               <button type="button" disabled={creating} onClick={continueToEditor} className={PROVIDER_DIALOG_SECONDARY}>
                 {t("models.continueToEdit")}
               </button>
-              <button type="submit" disabled={creating || !cleanKey} className={PROVIDER_DIALOG_PRIMARY}>
+              <button type="submit" disabled={creating || !recoveryDraft.trim()} className={PROVIDER_DIALOG_PRIMARY}>
                 {t("models.retrySaveKey")}
               </button>
             </>
@@ -146,8 +150,8 @@ export function AddProviderDialog({ configReady, onCreate, onSaveKey, onCreated,
         <div className="space-y-3 rounded-xl border border-warning/30 bg-warning-bg/40 p-3">
           <p role="status" className="text-[12px] text-tx-primary">{t("models.providerCreatedKeyPending")}</p>
           <label className={LABEL_CLASS}>
-            <span>{t("models.apiKeyOptional")}</span>
-            <input ref={recoveryKeyInput} type="password" value={apiKey} onChange={(event) => setApiKey(event.target.value)} className={`${FIELD_CLASS} font-mono`} />
+            <span>{t("models.apiKeyOptional")}{keyProfiles.length > 1 && ` · ${keyRecovery.profile.name || keyRecovery.profile.id}`}</span>
+            <input ref={recoveryKeyInput} type="password" value={recoveryDraft} onChange={(event) => setKeyDrafts({ ...keyDrafts, [keyRecovery.profile.id]: event.target.value })} className={`${FIELD_CLASS} font-mono`} />
           </label>
         </div>
       ) : (
@@ -184,17 +188,9 @@ export function AddProviderDialog({ configReady, onCreate, onSaveKey, onCreated,
             {PROTOCOL_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
           </Select>
         </label>
-        <label className={LABEL_CLASS}>
-          <span>{t("models.apiKeyOptional")}</span>
-          <input
-            type="password"
-            value={apiKey}
-            onChange={(event) => setApiKey(event.target.value)}
-            placeholder={t("models.apiKeyPlaceholderNew")}
-            className={`${FIELD_CLASS} font-mono`}
-          />
-        </label>
       </div>
+
+      <ProviderKeyFields profiles={keyProfiles} drafts={keyDrafts} onProfiles={setKeyProfiles} onDrafts={setKeyDrafts} />
 
       <ProviderAdvancedFields value={advanced} onChange={setAdvanced} />
 
@@ -204,7 +200,8 @@ export function AddProviderDialog({ configReady, onCreate, onSaveKey, onCreated,
           onChange={setModels}
           baseUrl={baseUrl}
           protocol={protocol}
-          apiKey={apiKey}
+          keyProfiles={keyProfiles}
+          keyDrafts={keyDrafts}
         />
       </div>
       </>

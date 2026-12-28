@@ -24,6 +24,9 @@ fn parse_args(args: &serde_json::Value) -> Result<(&str, &str), String> {
         .get("content")
         .and_then(serde_json::Value::as_str)
         .ok_or_else(|| "content must be a string".to_string())?;
+    if content.contains('\0') {
+        return Err("content must not contain NUL bytes".into());
+    }
     fs_backend::validate_keys(args, &["file_path", "content"])?;
     Ok((file_path, content))
 }
@@ -86,13 +89,25 @@ fn write_file(
     } else {
         None
     };
+    if let Some(observed) = existing.as_ref().filter(|v| v.text == content) {
+        // 即使字节不变，原子替换也会更改文件身份，使本轮更早的快照失效。
+        if let Err(error) = fs_backend::ensure_version(resolved, &observed.version) {
+            return Ok(ToolExecutionOutput::error(error));
+        }
+        let display = format_display_path(resolved);
+        return Ok(ToolExecutionOutput::text_with_details(
+            format!(
+                "<path>{display}</path>\n<type>file</type>\n<content>\nFile unchanged\n</content>"
+            ),
+            json!({"path":display, "operation":"update", "bytes":content.len(), "fileUnchanged":true}),
+        ));
+    }
     let operation = if existing.is_some() {
         "update"
     } else {
         "create"
     };
-    let before = existing.as_ref().map(|value| value.text.as_str());
-    let file_rewind = fs_backend::commit_text(ctx, resolved, before, content, cancel)?;
+    let file_rewind = fs_backend::commit_text(ctx, resolved, existing.as_ref(), content, cancel)?;
 
     let display_path = format_display_path(resolved);
     let verb = if operation == "create" {
@@ -125,6 +140,7 @@ mod tests {
 
     #[test]
     fn accepts_empty_content() {
+        assert!(parse_args(&json!({"file_path":"a", "content":"a\0b"})).is_err());
         assert_eq!(
             parse_args(&json!({"file_path": "a", "content": ""}))
                 .unwrap()

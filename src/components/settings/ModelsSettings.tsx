@@ -14,10 +14,10 @@ import { AddProviderDialog } from "./AddProviderDialog";
 import { EditProviderDialog } from "./EditProviderDialog";
 import { SettingsGroup } from "./SettingsGroup";
 import { SettingsPageHeader } from "./SettingsPageHeader";
-import { DEFAULT_PROVIDER_PROTOCOL, PROTOCOL_OPTIONS, generateProviderId, getProviderDisplayName } from "./providerConfig";
+import { DEFAULT_PROVIDER_PROTOCOL, PROTOCOL_OPTIONS, generateProviderId, getProviderDisplayName, modelKeyProfile } from "./providerConfig";
 import type { AuthStatusEntry, ProviderConfig } from "@/types/ipc";
 
-type ProviderDialogState = { kind: "add" } | { kind: "edit"; id: string; initialApiKey?: string } | null;
+type ProviderDialogState = { kind: "add" } | { kind: "edit"; id: string; initialKeyDrafts?: Record<string, string> } | null;
 type ProviderLayout = "cards" | "list";
 type ProviderGroupKey = "enabled" | "disabled";
 
@@ -166,8 +166,8 @@ export function ModelsSettings({ searchTarget }: { searchTarget?: string } = {})
     });
   };
 
-  const finishCreateProvider = (id: string, initialApiKey = "") => {
-    setDialog({ kind: "edit", id, initialApiKey });
+  const finishCreateProvider = (id: string, initialKeyDrafts: Record<string, string>) => {
+    setDialog({ kind: "edit", id, initialKeyDrafts });
   };
 
   const handleDeleteProvider = async (p: { id: string; name: string }) => {
@@ -182,10 +182,15 @@ export function ModelsSettings({ searchTarget }: { searchTarget?: string } = {})
     }
     setActionError(null);
     try {
-      await saveModels((next) => {
+      const profiles = await saveModels((next) => {
+        const keys = next.providers[p.id]?.apiKeys ?? [];
         delete next.providers[p.id];
+        return keys;
       });
       await saveAuthKey(p.id, null, cwd || undefined);
+      for (const profile of profiles) {
+        if (profile.id !== "default") await saveAuthKey(p.id, null, cwd || undefined, profile.id);
+      }
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
     }
@@ -319,7 +324,7 @@ export function ModelsSettings({ searchTarget }: { searchTarget?: string } = {})
         <AddProviderDialog
           configReady={Boolean(bundle)}
           onCreate={createProvider}
-          onSaveKey={(id, key) => saveAuthKey(id, key, cwd || undefined)}
+          onSaveKey={(id, key, keyId) => saveAuthKey(id, key, cwd || undefined, keyId)}
           onCreated={finishCreateProvider}
           onClose={closeDialog}
         />
@@ -327,7 +332,7 @@ export function ModelsSettings({ searchTarget }: { searchTarget?: string } = {})
       {editing && (
         <EditProviderDialog
           key={editing.id}
-          initialApiKey={dialog?.kind === "edit" && dialog.id === editing.id ? dialog.initialApiKey : undefined}
+          initialKeyDrafts={dialog?.kind === "edit" && dialog.id === editing.id ? dialog.initialKeyDrafts : undefined}
           providerId={editing.id}
           providerName={editing.name}
           config={editing.config}
@@ -413,8 +418,10 @@ function ProviderCard({ providerId, providerName, config, authStatus, layout, on
     }
   };
 
-  const protocolId = config.api ?? DEFAULT_PROVIDER_PROTOCOL;
-  const protocolLabel = PROTOCOL_OPTIONS.find((item) => item.value === protocolId)?.label ?? protocolId;
+  const providerApi = config.api ?? DEFAULT_PROVIDER_PROTOCOL;
+  const protocolId = modelKeyProfile(config.apiKeys ?? [])?.api ?? providerApi;
+  const protocols = new Set([protocolId, ...(config.apiKeys ?? []).map((key) => key.api ?? providerApi)]);
+  const protocolLabel = PROTOCOL_OPTIONS.filter((item) => protocols.has(item.value)).map((item) => item.label).join(" / ");
   const modelCount = config.models?.length ?? 0;
   const hostLabel = (() => {
     try {
@@ -448,10 +455,10 @@ function ProviderCard({ providerId, providerName, config, authStatus, layout, on
       <span className="rounded-[5px] border border-bd-divider bg-hover px-1.5 py-[1px] text-[11px] leading-4 text-tx-secondary shrink-0">
         {t("models.customBadge")}
       </span>
-      {authStatus?.configured && (
+      {(authStatus?.configured || config.apiKeys?.some((key) => key.hasApiKey)) && (
         <span
           className="h-2 w-2 rounded-full bg-success shrink-0"
-          title={authStatus.source || t("models.authConfiguredFallback")}
+          title={authStatus?.configured ? authStatus.source : t("models.authConfiguredFallback")}
         />
       )}
     </>

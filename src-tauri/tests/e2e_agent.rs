@@ -5770,6 +5770,7 @@ async fn e2e_file_tools_ergonomics_and_clean_paths() {
         "{gof_txt}"
     );
     assert!(!gof_txt.contains(r"\\?\"), "{gof_txt}");
+    assert!(!gof_txt.contains("//?/"), "{gof_txt}");
 
     let _ = std::fs::remove_dir_all(base);
 }

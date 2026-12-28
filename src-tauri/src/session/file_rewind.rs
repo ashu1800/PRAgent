@@ -1001,6 +1001,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn identical_write_preserves_previous_rewind_receipt() {
+        let mut f = Fixture::new();
+        let path = f.cwd.join("a.txt");
+        fs::write(&path, "before").unwrap();
+        let args = json!({"file_path":"a.txt", "content":"after"});
+        f.call(WriteTool, args.clone(), true).await;
+        let details = f.call(WriteTool, args, true).await;
+        assert_eq!(details["fileUnchanged"], true);
+        assert!(details.get("fileRewindId").is_none());
+        let view = preview(&f.session, &f.records, &f.turn).unwrap();
+        assert_eq!(
+            apply(&f.session, &f.records, &f.turn, &view.token).unwrap(),
+            1
+        );
+        assert_eq!(fs::read_to_string(path).unwrap(), "before");
+    }
+
+    #[tokio::test]
     async fn canonical_edit_records_one_receipt_and_rewinds_exact_bytes() {
         let mut f = Fixture::new();
         let path = f.cwd.join("中文.txt");
@@ -1024,6 +1042,30 @@ mod tests {
             1
         );
         assert_eq!(fs::read_to_string(path).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn edit_lf_input_in_crlf_file_rewinds_exact_bytes() {
+        let mut f = Fixture::new();
+        let path = f.cwd.join("中文.txt");
+        let before = "\u{feff}首行\r\n内容\r\n末行\n尾行";
+        fs::write(&path, before).unwrap();
+        f.call(
+            EditTool,
+            json!({"file_path":"中文.txt", "old_string":"首行\n内容", "new_string":"首段\n新内容\n新增"}),
+            true,
+        )
+        .await;
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "\u{feff}首段\r\n新内容\r\n新增\r\n末行\n尾行"
+        );
+        let view = preview(&f.session, &f.records, &f.turn).unwrap();
+        assert_eq!(
+            apply(&f.session, &f.records, &f.turn, &view.token).unwrap(),
+            1
+        );
+        assert_eq!(fs::read(path).unwrap(), before.as_bytes());
     }
 
     #[tokio::test]

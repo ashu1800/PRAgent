@@ -259,9 +259,7 @@ async fn probe_computer_use(
         return Ok(ComputerUseProbeResult::Candidate { route });
     }
 
-    let key = AuthStore::load(&paths.auth_path())?
-        .resolve_api_key(&candidate.provider, &config)
-        .map(|(key, _)| key);
+    let key = AuthStore::load(&paths.auth_path())?.resolve_model_key(candidate, &config);
     let target = ProbeTarget::configured(candidate, key)?;
     let outcome = if recheck {
         state
@@ -444,37 +442,34 @@ fn same_base_url(saved: &str, requested: &str) -> bool {
         .is_some_and(|(saved, requested)| saved == requested)
 }
 
-fn resolve_key_for_probe(
-    api_key: Option<String>,
-    provider_id: Option<&str>,
-    requested_base_url: Option<&str>,
-    requested_api: ApiProtocol,
-) -> (Option<String>, String) {
-    if let Some(k) = api_key
-        .map(|k| k.trim().to_string())
-        .filter(|k| !k.is_empty())
+fn stored_probe_key(
+    config: &ModelsConfig,
+    auth: &AuthStore,
+    provider_id: &str,
+    key_id: Option<&str>,
+    base_url: &str,
+    api: ApiProtocol,
+) -> AppResult<Option<String>> {
+    let mismatch = || AppError::Config("catalog route changed".into());
+    let provider = config.providers.get(provider_id).ok_or_else(mismatch)?;
+    let key_id = key_id
+        .or_else(|| provider.default_key_id())
+        .unwrap_or("default");
+    // 仅允许使用已保存的密钥及其原有地址、协议；不向新填入的端点发送凭据。
+    if (!provider.api_keys.is_empty() || key_id != "default")
+        && !provider.api_keys.iter().any(|key| key.id == key_id)
+        || provider.key_protocol(Some(key_id)) != api
+        || !same_base_url(&provider.base_url, base_url)
     {
-        return (Some(k), "input".to_string());
+        return Err(mismatch());
     }
-    if let Some(pid) = provider_id.map(str::trim).filter(|s| !s.is_empty()) {
-        let paths = PiPaths::resolve();
-        let models_cfg = load_models_config(&paths.models_path()).unwrap_or_default();
-        // Never send a stored credential to a URL the user just typed. Stored keys are only
-        // eligible when the requested URL matches the provider's configured base URL.
-        let same_provider_url = requested_base_url.is_some_and(|requested| {
-            models_cfg.providers.get(pid).is_some_and(|provider| {
-                provider.api.unwrap_or(ApiProtocol::OpenaiCompletions) == requested_api
-                    && same_base_url(&provider.base_url, requested)
-            })
-        });
-        if same_provider_url {
-            let auth = AuthStore::load(&paths.auth_path()).unwrap_or_default();
-            if let Some((k, src)) = auth.resolve_api_key(pid, &models_cfg) {
-                return (Some(k), src.to_string());
-            }
-        }
+    let key = auth
+        .resolve_api_key_for_model(provider_id, Some(key_id), config)
+        .map(|(key, _)| key);
+    if key_id != "default" && key.is_none() {
+        return Err(AppError::Config("catalog key unavailable".into()));
     }
-    (None, "none".to_string())
+    Ok(key)
 }
 
 #[tauri::command]
@@ -483,9 +478,31 @@ pub async fn config_fetch_models(
     api: ApiProtocol,
     api_key: Option<String>,
     provider_id: Option<String>,
+    key_id: Option<String>,
 ) -> AppResult<Vec<ModelDefinition>> {
-    let (resolved_key, _) =
-        resolve_key_for_probe(api_key, provider_id.as_deref(), Some(&base_url), api);
+    let resolved_key = if let Some(key) = api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+    {
+        Some(key.to_owned())
+    } else if let Some(pid) = provider_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        let paths = PiPaths::resolve();
+        stored_probe_key(
+            &load_models_config(&paths.models_path())?,
+            &AuthStore::load(&paths.auth_path())?,
+            pid,
+            key_id.as_deref(),
+            &base_url,
+            api,
+        )?
+    } else {
+        None
+    };
     let (status, body_text, _) =
         probe_models_endpoint(&base_url, api, resolved_key.as_deref()).await?;
 
@@ -904,6 +921,34 @@ pub async fn reset_web_search_health() -> AppResult<()> {
 mod model_catalog_tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn key_profiles_catalog_uses_only_selected_saved_route() {
+        let base = "https://example.invalid/v1";
+        let config: ModelsConfig = serde_json::from_value(serde_json::json!({"providers": {"acme": {
+            "baseUrl":base, "apiKeys":[{"id":"default"}, {"id":"b", "api":"anthropic-messages"}, {"id":"empty"}]
+        }}})).unwrap();
+        let auth: AuthStore = serde_json::from_value(serde_json::json!({
+            "acme":{"type":"api_key", "key":"primary"},
+            "acme::key:b":{"type":"api_key", "key":"secondary"}
+        }))
+        .unwrap();
+        let probe = |id, url, api| stored_probe_key(&config, &auth, "acme", Some(id), url, api);
+        let chat = ApiProtocol::OpenaiCompletions;
+        let messages = ApiProtocol::AnthropicMessages;
+        assert_eq!(
+            probe("b", base, messages).unwrap().as_deref(),
+            Some("secondary")
+        );
+        assert_eq!(
+            probe("default", base, chat).unwrap().as_deref(),
+            Some("primary")
+        );
+        assert!(probe("b", base, chat).is_err());
+        assert!(probe("b", "https://another.invalid", messages).is_err());
+        assert!(probe("empty", base, chat).is_err());
+        assert!(probe("unknown", base, chat).is_err());
+    }
 
     #[test]
     fn computer_use_probe_only_accepts_the_confirmed_recipient() {

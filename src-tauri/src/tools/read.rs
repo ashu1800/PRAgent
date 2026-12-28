@@ -21,6 +21,7 @@ pub const READ_MAX_LINE_LENGTH: usize = 2000;
 pub const READ_MAX_BYTES: usize = 50 * 1024;
 pub const READ_STREAM_MIN_SIZE: u64 = 10 * 1024 * 1024;
 
+const BINARY_SAMPLE_BYTES: usize = 8192;
 const READ_STREAM_CHUNK_BYTES: usize = 16 * 1024;
 
 /// 资源展开和附件预览仍复用的图像规范化 helper；canonical `read` 不会调用它。
@@ -500,6 +501,8 @@ fn load_window(
         };
         let mut chunk = [0u8; READ_STREAM_CHUNK_BYTES];
         let mut decoder = Utf8StreamDecoder::new();
+        let mut sample_left = BINARY_SAMPLE_BYTES;
+        let mut first_text = true;
         loop {
             if cancel.is_cancelled() {
                 return Err(AppError::Aborted);
@@ -512,6 +515,11 @@ fn load_window(
                     return Ok(Err(format!("cannot read \"{display_path}\": {error}")));
                 }
             };
+            let sample_len = count.min(sample_left);
+            if chunk[..sample_len].contains(&0) {
+                return Ok(Err(format!("cannot read \"{display_path}\": binary file")));
+            }
+            sample_left -= sample_len;
             let text = match decoder.decode_chunk(&chunk[..count]) {
                 Ok(text) => text,
                 Err(_) => {
@@ -521,7 +529,14 @@ fn load_window(
                 }
             };
             if !text.is_empty() {
-                builder.push_chunk(&text);
+                // 与 TextDecoder 一致，仅跳过文件开头的一个 BOM，而非每块开头。
+                let decoded = if first_text {
+                    text.strip_prefix('\u{feff}').unwrap_or(&text)
+                } else {
+                    &text
+                };
+                first_text = false;
+                builder.push_chunk(decoded);
             }
             if cancel.is_cancelled() {
                 return Err(AppError::Aborted);
@@ -542,15 +557,18 @@ fn load_window(
         if cancel.is_cancelled() {
             return Err(AppError::Aborted);
         }
+        if bytes[..bytes.len().min(BINARY_SAMPLE_BYTES)].contains(&0) {
+            return Ok(Err(format!("cannot read \"{display_path}\": binary file")));
+        }
         let text = match std::str::from_utf8(&bytes) {
-            Ok(text) => text.to_owned(),
+            Ok(text) => text.strip_prefix('\u{feff}').unwrap_or(text),
             Err(_) => {
                 return Ok(Err(format!(
                     "cannot read \"{display_path}\": not valid UTF-8 text"
                 )));
             }
         };
-        builder.push_chunk(&text);
+        builder.push_chunk(text);
         if cancel.is_cancelled() {
             return Err(AppError::Aborted);
         }
@@ -576,8 +594,8 @@ impl AgentTool for ReadTool {
                 "additionalProperties": false,
                 "properties": {
                     "file_path": { "type": "string", "description": "Path to read, resolved by the filesystem backend." },
-                    "offset": { "type": "number", "description": "1-based first line to return. Defaults to 1." },
-                    "limit": { "type": "number", "description": "Maximum number of lines to return. Defaults to 2000." }
+                    "offset": { "type": "integer", "minimum": 1, "description": "1-based first line to return. Defaults to 1." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": READ_LIMIT, "description": "Maximum number of lines to return. Defaults to 2000." }
                 },
                 "required": ["file_path"]
             }),
@@ -654,7 +672,12 @@ mod tests {
         assert!(parse_args(&json!({"file_path": "a", "offset": 0})).is_err());
         assert!(parse_args(&json!({"file_path": "a", "offset": -1})).is_err());
         assert!(parse_args(&json!({"file_path": "a", "limit": 0})).is_err());
-        assert!(parse_args(&json!({"file_path": "a", "limit": true})).is_err());
+        for bad in [json!(true), json!(null), json!(1.5), json!("2")] {
+            assert!(!valid_read_arguments(&json!({"file_path":"a","limit":bad})));
+            assert!(!valid_read_arguments(
+                &json!({"file_path":"a","offset":bad})
+            ));
+        }
         assert_eq!(
             parse_args(&json!({"file_path": "a", "limit": 2001})).unwrap_err(),
             "limit must be less than or equal to 2000"
@@ -792,11 +815,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn binary_text_is_rejected_by_read_edit_and_write() {
+        let dir = std::env::temp_dir().join(format!("pragent-nul-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+        let path = dir.join("sample");
+        let original = b"a\0b";
+        std::fs::write(&path, original).unwrap();
+        let cancel = CancellationToken::new();
+        let read = ReadTool
+            .execute(json!({"file_path":"sample"}), &ctx, cancel.clone())
+            .await
+            .unwrap();
+        let edit = crate::tools::edit::EditTool
+            .execute(
+                json!({"file_path":"sample","old_string":"a","new_string":"c"}),
+                &ctx,
+                cancel.clone(),
+            )
+            .await
+            .unwrap();
+        let write = crate::tools::write::WriteTool
+            .execute(
+                json!({"file_path":"sample","content":"new"}),
+                &ctx,
+                cancel.clone(),
+            )
+            .await
+            .unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len(READ_STREAM_MIN_SIZE)
+            .unwrap();
+        let streamed = ReadTool
+            .execute(json!({"file_path":"sample"}), &ctx, cancel)
+            .await
+            .unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(read.is_error && edit.is_error && write.is_error && streamed.is_error);
+        assert_eq!(bytes, original);
+    }
+
+    #[tokio::test]
     async fn executes_read_with_display_path_details_errors_and_abort() {
         let dir =
             std::env::temp_dir().join(format!("pragent-read-native-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("sample.txt"), "alpha\r\nbeta\n").unwrap();
+        std::fs::write(dir.join("sample.txt"), "\u{feff}alpha\r\nbeta\n").unwrap();
         std::fs::write(dir.join("empty.txt"), "").unwrap();
         std::fs::write(dir.join("bad.txt"), [0xB1u8, 0xA3u8]).unwrap();
         std::fs::create_dir_all(dir.join("sub")).unwrap();

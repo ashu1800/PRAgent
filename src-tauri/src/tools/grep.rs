@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::io::Read;
 use std::path::Path;
 
@@ -61,7 +63,7 @@ fn parse_args(args: &serde_json::Value) -> Result<GrepArgs, String> {
         return Err("pattern must be a non-empty string".into());
     }
     let path = match args.get("path") {
-        None | Some(serde_json::Value::Null) => None,
+        None => None,
         Some(value) => {
             let value = value
                 .as_str()
@@ -73,7 +75,7 @@ fn parse_args(args: &serde_json::Value) -> Result<GrepArgs, String> {
         }
     };
     let include = match args.get("include") {
-        None | Some(serde_json::Value::Null) => None,
+        None => None,
         Some(value) => {
             let value = value
                 .as_str()
@@ -131,7 +133,7 @@ fn compile_include(include: Option<&str>) -> Result<Option<GlobSet>, String> {
     let Some(include) = include else {
         return Ok(None);
     };
-    let pattern = if include.contains('/') {
+    let pattern = if include.contains(['/', '\\']) {
         include.replace('\\', "/")
     } else {
         format!("**/{include}")
@@ -153,7 +155,7 @@ impl AgentTool for GrepTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "grep".into(),
-            description: "Search file contents with a ripgrep regular expression. Returns matching lines with line numbers, grouped by file. Returns up to 250 matches; a larger result reports where the complete match list was saved.".into(),
+            description: "Search file contents with a ripgrep regular expression. Returns matching lines with line numbers, grouped by file. Returns up to 250 matching lines and the total count. Narrow pattern, path, or include for larger results.".into(),
             parameters: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -274,10 +276,7 @@ impl AgentTool for GrepTool {
 }
 
 fn display_relative(cwd: &Path, path: &Path) -> String {
-    path.strip_prefix(cwd)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('\\', "/")
+    crate::workspace::format_display_path(path.strip_prefix(cwd).unwrap_or(path)).replace('\\', "/")
 }
 
 fn search_file_streaming(
@@ -415,25 +414,17 @@ fn format_matches(matches: &[GrepMatch], total: usize) -> String {
     } else {
         format!("Found {total} matches")
     };
-    let mut body = String::new();
-    let mut previous_path: Option<&str> = None;
+    // 路径按首次出现排序，同一文件内保留匹配顺序。
+    let mut groups = Vec::<String>::new();
+    let mut indices = HashMap::new();
     for item in matches {
-        if let Some(prev) = previous_path {
-            if prev == item.path.as_str() {
-                body.push('\n');
-            } else {
-                body.push_str("\n\n");
-                body.push_str(&item.path);
-                body.push('\n');
-            }
-        } else {
-            body.push_str(&item.path);
-            body.push('\n');
-        }
-        body.push_str(&format!("Line {}: {}", item.line_number, item.line));
-        previous_path = Some(item.path.as_str());
+        let index = *indices.entry(item.path.as_str()).or_insert_with(|| {
+            groups.push(item.path.clone());
+            groups.len() - 1
+        });
+        let _ = write!(groups[index], "\nLine {}: {}", item.line_number, item.line);
     }
-    let mut output = format!("{header}\n\n{body}");
+    let mut output = format!("{header}\n\n{}", groups.join("\n\n"));
     if total > matches.len() {
         output.push_str("\n\n(The complete result could not be saved; narrow pattern, path, or include to see more.)");
     }
@@ -495,6 +486,22 @@ mod tests {
     }
 
     #[test]
+    fn rejects_explicit_null_search_filters() {
+        assert!(!valid_grep_arguments(
+            &json!({"pattern":"x", "include":null})
+        ));
+        assert!(!valid_grep_arguments(&json!({"pattern":"x", "path":null})));
+    }
+
+    #[test]
+    fn normalizes_windows_include_before_anchoring() {
+        let glob = compile_include(Some(r"src\*.rs")).unwrap().unwrap();
+        assert!(glob.is_match("src/main.rs"));
+        assert!(!glob.is_match("other/src/main.rs"));
+        assert!(!glob.is_match("src/nested/main.rs"));
+    }
+
+    #[test]
     fn previews_lines_on_utf8_boundaries_and_marks_cuts() {
         assert_eq!(preview_line("short", 2000), "short");
         assert_eq!(preview_line("ééé", 4), "éé (line truncated)");
@@ -514,14 +521,14 @@ mod tests {
                 line: "first".into(),
             },
             GrepMatch {
-                path: "b.rs".into(),
-                line_number: 3,
-                line: "second".into(),
-            },
-            GrepMatch {
                 path: "a.rs".into(),
                 line_number: 2,
                 line: "third".into(),
+            },
+            GrepMatch {
+                path: "b.rs".into(),
+                line_number: 3,
+                line: "second".into(),
             },
         ];
         assert_eq!(

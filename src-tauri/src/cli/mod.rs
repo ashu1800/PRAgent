@@ -2152,8 +2152,7 @@ where
                     .api_key_override_for_provider(&model.provider)
                     .or_else(|| {
                         auth_store
-                            .resolve_api_key(&model.provider, &models_cfg)
-                            .map(|(k, _)| k)
+                            .resolve_model_key(&model, &models_cfg)
                     });
                 let registry = ProviderRegistry::new();
                 let llm = registry.get(model.api);

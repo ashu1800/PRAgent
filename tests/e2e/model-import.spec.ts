@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { pickOption } from "./select-helpers";
 
 async function openProviderDraft(page: import("@playwright/test").Page) {
   await page.goto("/?scenario=session");
@@ -101,4 +102,58 @@ test("fetched models wait for an explicit selection instead of filling the confi
       )
     )
   ).toBe(false);
+});
+
+
+test("多密钥先选择再获取，导入绑定所选密钥并沿用其协议", async ({ page }) => {
+  const form = await openProviderDraft(page);
+  await form.getByRole("textbox", { name: "显示名称", exact: true }).fill("Key Routes");
+  await form.getByLabel("API 密钥", { exact: true }).fill("draft-one");
+  await form.getByRole("button", { name: "+ 新增密钥" }).click();
+  await form.getByLabel("密钥名称 2").fill("Team B");
+  await form.getByLabel("API 密钥 2", { exact: true }).fill("draft-two");
+  await pickOption(page, form.getByRole("combobox", { name: "密钥 1 的兼容协议" }), "google-generative-ai");
+  await pickOption(page, form.getByRole("combobox", { name: "密钥 2 的兼容协议" }), "openai-responses");
+  const requests = await page.evaluateHandle(() => {
+    const ipc = (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> } }).__TAURI_INTERNALS__;
+    const orig = ipc.invoke.bind(ipc);
+    const seen: unknown[] = [];
+    ipc.invoke = async (cmd, args) => {
+      if (cmd === "config_fetch_models") seen.push({
+        api: args?.api, keyId: args?.keyId, draft: args?.apiKey === "draft-two" ? "second" : args?.apiKey ? "other" : "none",
+      });
+      return orig(cmd, args);
+    };
+    return seen;
+  });
+  const fetchButton = form.getByRole("button", { name: "获取可用模型" });
+  const chooser = page.getByRole("group", { name: "选择要使用的密钥" });
+  await fetchButton.click();
+  await chooser.getByRole("button", { name: "取消" }).click();
+  await expect(chooser).toHaveCount(0);
+  await fetchButton.click();
+  await expect(chooser.getByRole("button", { name: /默认密钥.*Google Gemini/ })).toBeVisible();
+  expect(await requests.jsonValue()).toEqual([]);
+  await chooser.getByRole("button", { name: /Team B.*OpenAI Responses/ }).click();
+  await page.getByRole("dialog", { name: "选择要导入的模型" }).getByRole("button", { name: /导入所选/ }).click();
+  const bound = form.getByRole("combobox", { name: "API 密钥", exact: true }).first();
+  await expect(bound).toContainText("Team B");
+  const keyId = await bound.getAttribute("data-value");
+  expect(keyId).toMatch(/^key-/);
+  expect(await requests.jsonValue()).toEqual([{ api: "openai-responses", keyId, draft: "second" }]);
+  await form.getByRole("button", { name: "保存配置", exact: true }).click();
+  await expect(form).toHaveCount(0);
+  await page.locator("[data-provider-card]").filter({ hasText: "Key Routes" }).getByRole("button", { name: "编辑", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "编辑提供商 Key Routes" });
+  await expect(editor.getByRole("combobox", { name: "密钥 1 的兼容协议" })).toHaveAttribute("data-value", "google-generative-ai");
+  await expect(editor.getByRole("combobox", { name: "密钥 2 的兼容协议" })).toHaveAttribute("data-value", "openai-responses");
+  await editor.getByRole("button", { name: "Mock Sonnet" }).click();
+  await expect(editor.getByText("POST http://127.0.0.1:11434/v1/responses", { exact: true })).toBeVisible();
+  await editor.getByRole("button", { name: "获取可用模型" }).click();
+  await chooser.getByRole("button", { name: /Team B/ }).click();
+  await expect(page.getByRole("dialog", { name: "选择要导入的模型" })).toBeVisible();
+  expect(await requests.jsonValue()).toEqual([
+    { api: "openai-responses", keyId, draft: "second" },
+    { api: "openai-responses", keyId, draft: "none" },
+  ]);
 });

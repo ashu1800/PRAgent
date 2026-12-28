@@ -1,4 +1,4 @@
-import type { ApiProtocol, ModelDefinition, ResolvedProvider } from "@/types/ipc";
+import type { ApiKeyConfig, ApiProtocol, ModelDefinition, ResolvedProvider } from "@/types/ipc";
 import { modelIdWithoutProvider } from "../../lib/modelPricing.ts";
 
 export const DEFAULT_PROVIDER_PROTOCOL: ApiProtocol = "openai-completions";
@@ -9,6 +9,10 @@ export const PROTOCOL_OPTIONS: { value: ApiProtocol; label: string }[] = [
   { value: "anthropic-messages", label: "Anthropic Messages" },
   { value: "google-generative-ai", label: "Google Gemini" },
 ];
+
+export function modelKeyProfile(profiles: ApiKeyConfig[], id?: string) {
+  return profiles.find((key) => key.id === id) ?? profiles.find((key) => key.id === "default") ?? profiles[0];
+}
 
 export function generateProviderId(
   providers: Record<string, unknown>,

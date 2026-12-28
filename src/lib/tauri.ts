@@ -541,18 +541,19 @@ export const api = {
     baseUrl: string,
     api: ApiProtocol,
     apiKey?: string,
-    providerId?: string
+    providerId?: string,
+    keyId?: string
   ): Promise<ModelDefinition[]> {
-    return invoke("config_fetch_models", { baseUrl, api, apiKey, providerId });
+    return invoke("config_fetch_models", { baseUrl, api, apiKey, providerId, keyId });
   },
 
   fingerprintReference(action: "status" | "automatic" | "manual"): Promise<FingerprintReference> {
     return invoke("fingerprint_reference", { action });
   },
 
-  testModelFingerprint(provider: string, modelId: string, onProgress: (progress: FingerprintProgress) => void) {
+  testModelFingerprint(provider: string, modelId: string, expectedKeyId: string, expectedApi: ApiProtocol, onProgress: (progress: FingerprintProgress) => void) {
     return invokeWithChannel<FingerprintProgress, ModelFingerprint>(
-      "test_model_fingerprint", { provider, modelId }, "onProgress", onProgress
+      "test_model_fingerprint", { provider, modelId, expectedKeyId, expectedApi }, "onProgress", onProgress
     );
   },
 

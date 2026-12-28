@@ -10,6 +10,42 @@ async function holdFingerprint(page: Page) {
   return () => release.evaluate((resolve) => resolve());
 }
 
+test("多密钥指纹使用模型所绑定的协议与密钥 ID，不发送密钥内容", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  await expect(page.getByRole("tab", { name: "修复 formatDuration" })).toBeVisible();
+  const requests = await page.evaluateHandle(async () => {
+    const path = "/src/stores/useConfigStore.ts";
+    const { useConfigStore } = await import(path);
+    await useConfigStore.getState().saveModels((models: import("../../src/types/ipc").ModelsConfig) => {
+      const [provider] = Object.values(models.providers);
+      provider.api = "openai-completions";
+      provider.apiKeys = [{ id: "default", name: "Primary" }, { id: "team-b", name: "Team B", api: "openai-responses" }];
+      provider.models[0].apiKeyId = "team-b";
+      delete provider.models[0].api;
+    });
+    const ipc = (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> } }).__TAURI_INTERNALS__;
+    const orig = ipc.invoke.bind(ipc);
+    const seen: unknown[] = [];
+    ipc.invoke = async (cmd, args) => {
+      if (cmd === "test_model_fingerprint") {
+        seen.push([args?.expectedKeyId, args?.expectedApi, Boolean(args?.apiKey)]);
+        throw new Error("modelUnavailable");
+      }
+      return orig(cmd, args);
+    };
+    return seen;
+  });
+  await page.locator(".pragent-model-trigger").click();
+  const button = page.getByRole("menuitem", { name: "测试 Mock Sonnet 的模型指纹" });
+  await button.hover();
+  await expect(page.getByRole("tooltip")).toContainText("Team B · OpenAI Responses");
+  await button.click();
+  const error = page.locator('[data-toast-tone="error"]');
+  await expect(error).toContainText("Team B · OpenAI Responses");
+  await expect(error).toContainText("当前密钥无法使用该模型");
+  expect(await requests.jsonValue()).toEqual([["team-b", "openai-responses", false]]);
+});
+
 test("指纹测试只标记被测模型，期间可调整推理、切换模型和编辑草稿", async ({ page }) => {
   await page.goto("/?scenario=session&computerUseModels");
   await expect(page.getByRole("tab", { name: "修复 formatDuration" })).toBeVisible();
@@ -42,7 +78,7 @@ test("指纹测试只标记被测模型，期间可调整推理、切换模型�
   await expect(page.getByRole("tooltip")).toContainText("正在收集样本 · 2/3");
   const slider = page.getByRole("slider", { name: "推理等级" });
   await slider.press("End");
-  await expect(slider).toHaveAttribute("aria-valuetext", "XHigh");
+  await expect(slider).toHaveAttribute("aria-valuetext", "极高");
   await other.click();
   await expect(trigger).toContainText("Mock Text");
   await expect(trigger.locator(".pragent-fingerprint-live")).toHaveCount(0);

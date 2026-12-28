@@ -618,6 +618,7 @@ export interface ModelDefinition {
 export interface ApiKeyConfig {
   id: string;
   name?: string;
+  api?: ApiProtocol;
   hasApiKey?: boolean;
 }
 

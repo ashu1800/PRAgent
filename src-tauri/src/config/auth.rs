@@ -3,7 +3,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::models::{ModelsConfig, ResolvedProvider};
+use crate::config::models::{ModelsConfig, ResolvedModel, ResolvedProvider};
 use crate::config::secrets::{is_protected, read_secret, remove_secret, SecretWrites};
 use crate::error::AppResult;
 
@@ -176,6 +176,15 @@ impl AuthStore {
         self.resolve_api_key_for_model(provider, None, models_cfg)
     }
 
+    pub(crate) fn resolve_model_key(
+        &self,
+        model: &ResolvedModel,
+        config: &ModelsConfig,
+    ) -> Option<String> {
+        self.resolve_api_key_for_model(&model.provider, config.model_key_id(model), config)
+            .map(|(key, _)| key)
+    }
+
     pub fn resolve_api_key_for_model(
         &self,
         provider: &str,
@@ -186,11 +195,23 @@ impl AuthStore {
             .map(str::trim)
             .filter(|id| !id.is_empty() && *id != "default")
         {
+            let profiles = models_cfg
+                .providers
+                .get(provider)
+                .map(|p| p.api_keys.as_slice())
+                .unwrap_or_default();
+            // 有密钥列表时只允许已声明的绑定，不读取已移除的条目，也不串用主密钥。
+            if !profiles.is_empty() && !profiles.iter().any(|key| key.id == key_id) {
+                return None;
+            }
             let profile_entry = Self::profile_entry_key(provider, Some(key_id));
             if let Some(AuthCredential::ApiKey { key }) = self.entries.get(&profile_entry) {
                 if let Some(plain) = read_secret(key).filter(|value| !value.trim().is_empty()) {
                     return Some((plain, "auth.json"));
                 }
+            }
+            if !profiles.is_empty() {
+                return None;
             }
         }
 

@@ -3,17 +3,18 @@ import { appConfirm } from "@/components/ui/AppDialog";
 import { useI18n } from "@/lib/i18n";
 import { Select } from "@/components/ui/Select";
 import type { ApiKeyConfig, ApiProtocol, AuthStatusEntry, ProviderConfig } from "@/types/ipc";
+import { ProviderKeyFields } from "./ProviderKeyFields";
 import { ModelCatalogEditor } from "./ModelCatalogEditor";
 import { ProviderAdvancedFields, parseRetryStatusCodes, providerHeadersObject, readProviderAdvancedConfig, validProviderHeaders, validProviderRetrySettings, type ProviderAdvancedConfig } from "./ProviderAdvancedFields";
-import { ProviderDialog, PROVIDER_DIALOG_PRIMARY, PROVIDER_DIALOG_SECONDARY } from "./ProviderDialog";
-import { DEFAULT_PROVIDER_PROTOCOL, PROTOCOL_OPTIONS, normalizeProviderModel, validProviderBaseUrl } from "./providerConfig";
+import { ProviderDialog, PROVIDER_DIALOG_PRIMARY } from "./ProviderDialog";
+import { DEFAULT_PROVIDER_PROTOCOL, PROTOCOL_OPTIONS, modelKeyProfile, normalizeProviderModel, validProviderBaseUrl } from "./providerConfig";
 
 interface EditProviderDialogProps {
   providerId: string;
   providerName: string;
   config: ProviderConfig;
   authStatus?: AuthStatusEntry;
-  initialApiKey?: string;
+  initialKeyDrafts?: Record<string, string>;
   onSave: (patch: Partial<ProviderConfig>) => Promise<void>;
   onSaveKey: (apiKey: string | null, keyId?: string) => Promise<void>;
   onClose: () => void;
@@ -22,18 +23,19 @@ interface EditProviderDialogProps {
 const LABEL_CLASS = "block space-y-1.5 text-[12px] font-medium text-tx-primary";
 const FIELD_CLASS = "block w-full min-w-0 rounded-[10px] border border-bd-subtle bg-canvas px-3 py-2 text-[12.5px] text-tx-primary placeholder:text-tx-muted focus:outline-none focus:border-bd-focus";
 
-export function EditProviderDialog({ providerId, providerName, config, authStatus, initialApiKey = "", onSave, onSaveKey, onClose }: EditProviderDialogProps) {
+export function EditProviderDialog({ providerId, providerName, config, authStatus, initialKeyDrafts = {}, onSave, onSaveKey, onClose }: EditProviderDialogProps) {
   const { t } = useI18n();
   const [name, setName] = useState(providerName);
   const [baseUrl, setBaseUrl] = useState(config.baseUrl);
   const [protocol, setProtocol] = useState(config.api ?? DEFAULT_PROVIDER_PROTOCOL);
   const [retryPolicy, setRetryPolicy] = useState(config.retryPolicy ?? "default");
   const [models, setModels] = useState(config.models);
-  const initialProfiles: ApiKeyConfig[] = config.apiKeys?.length
-    ? config.apiKeys
-    : [{ id: "default", name: "默认密钥", hasApiKey: authStatus?.configured }];
-  const [keyProfiles, setKeyProfiles] = useState<ApiKeyConfig[]>(initialProfiles);
-  const [keyDrafts, setKeyDrafts] = useState<Record<string, string>>({ default: initialApiKey });
+  const [keyProfiles, setKeyProfiles] = useState<ApiKeyConfig[]>(() => {
+    const profiles = config.apiKeys?.length ? config.apiKeys : [{ id: "default", name: t("models.defaultKey") }];
+    return profiles.map((profile) => profile.id === "default" && authStatus?.configured
+      ? { ...profile, hasApiKey: true } : profile);
+  });
+  const [keyDrafts, setKeyDrafts] = useState(initialKeyDrafts);
   const [removedKeyIds, setRemovedKeyIds] = useState<string[]>([]);
   const [advanced, setAdvanced] = useState<ProviderAdvancedConfig>(() => readProviderAdvancedConfig(config));
   const [dirty, setDirty] = useState(false);
@@ -74,6 +76,7 @@ export function EditProviderDialog({ providerId, providerName, config, authStatu
     try {
       await onSaveKey(key, keyId === "default" ? undefined : keyId);
       setKeyDrafts((prev) => ({ ...prev, [keyId]: "" }));
+      setKeyProfiles((prev) => prev.map((item) => item.id === keyId ? { ...item, hasApiKey: Boolean(key) } : item));
       setSaved(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -90,12 +93,13 @@ export function EditProviderDialog({ providerId, providerName, config, authStatu
       return;
     }
     const savedName = name.trim() || new URL(savedUrl).hostname;
+    const fallbackId = modelKeyProfile(keyProfiles).id;
     const validKeyIds = new Set(keyProfiles.map((profile) => profile.id));
     const savedModels = models
       .map(normalizeProviderModel)
       .filter((model) => model.id)
-      .map((model) => model.apiKeyId && !validKeyIds.has(model.apiKeyId)
-        ? { ...model, apiKeyId: undefined }
+      .map((model) => !validKeyIds.has(model.apiKeyId ?? "default")
+        ? { ...model, apiKeyId: fallbackId === "default" ? undefined : fallbackId }
         : model);
 
     setSaving(true);
@@ -108,7 +112,7 @@ export function EditProviderDialog({ providerId, providerName, config, authStatu
         retryPolicy,
         retryStatusCodes: parseRetryStatusCodes(advanced.retryStatusCodes),
         retryStatusMaxRetries: advanced.retryStatusMaxRetries.trim() ? Number(advanced.retryStatusMaxRetries) : undefined,
-        apiKeys: keyProfiles.map(({ id, name }) => ({ id, name })),
+        apiKeys: keyProfiles.map(({ id, name, api }) => ({ id, name, api })),
         models: savedModels,
         headers: providerHeadersObject(advanced.headers),
         authHeader: advanced.authHeader,
@@ -193,27 +197,19 @@ export function EditProviderDialog({ providerId, providerName, config, authStatu
         </label>
       </div>
 
-      <div className="space-y-2">
-        <div className={LABEL_CLASS}><span>{t("models.apiKeyLabel")}</span></div>
-        {keyProfiles.map((profile, index) => {
-          const draft = keyDrafts[profile.id] ?? "";
-          const configured = Boolean(profile.hasApiKey || (index === 0 && authStatus?.configured));
-          return (
-            <div key={profile.id} className="rounded-lg border border-bd-subtle bg-canvas/40 p-2.5 space-y-2">
-              <div className="flex items-center gap-2">
-                <input className={`${FIELD_CLASS} flex-1`} aria-label={`密钥名称 ${index + 1}`} value={profile.name ?? ""} placeholder={`密钥 ${index + 1}`} onChange={(event) => { setKeyProfiles((prev) => prev.map((item) => item.id === profile.id ? { ...item, name: event.target.value } : item)); markDirty(); }} />
-                {keyProfiles.length > 1 && <button type="button" className="text-[11px] text-danger" onClick={() => { setKeyProfiles((prev) => prev.filter((item) => item.id !== profile.id)); setKeyDrafts((prev) => { const next = { ...prev }; delete next[profile.id]; return next; }); setRemovedKeyIds((prev) => prev.includes(profile.id) ? prev : [...prev, profile.id]); markDirty(); }}>删除</button>}
-              </div>
-              <div className="flex gap-2">
-                <input type="password" aria-label={index === 0 ? t("models.apiKey") : `API 密钥 ${index + 1}`} className={`${FIELD_CLASS} flex-1 font-mono`} value={draft} placeholder={configured ? "••••••••••••••••" : t("models.apiKeyPlaceholderNew")} onChange={(event) => { setKeyDrafts((prev) => ({ ...prev, [profile.id]: event.target.value })); clearFeedback(); }} />
-                {draft.trim() && <button type="button" className={PROVIDER_DIALOG_SECONDARY} onClick={() => void saveKeyOnly(profile.id, draft.trim())}>{t("models.saveKey")}</button>}
-                {!draft.trim() && configured && <button type="button" className="cursor-pointer rounded-lg px-3 py-1.5 text-[12px] text-tx-secondary hover:bg-danger-bg hover:text-danger" onClick={() => void saveKeyOnly(profile.id, null)}>{t("models.deleteBtn")}</button>}
-              </div>
-            </div>
-          );
-        })}
-        <button type="button" className={PROVIDER_DIALOG_SECONDARY} onClick={() => { const id = `key-${Date.now()}`; setKeyProfiles((prev) => [...prev, { id, name: `密钥 ${prev.length + 1}` }]); markDirty(); }}>+ 新增密钥</button>
-      </div>
+      <ProviderKeyFields
+        profiles={keyProfiles}
+        savedProfiles={config.apiKeys}
+        drafts={keyDrafts}
+        onProfiles={(next) => { setKeyProfiles(next); markDirty(); }}
+        onDrafts={(next) => { setKeyDrafts(next); clearFeedback(); }}
+        onRemove={(id) => {
+          if (id === "default" || config.apiKeys?.some((key) => key.id === id)) {
+            setRemovedKeyIds((prev) => [...prev, id]);
+          }
+        }}
+        onSaveKey={saveKeyOnly}
+      />
 
       <ProviderAdvancedFields value={advanced} onChange={(next) => { setAdvanced(next); markDirty(); }} />
 
@@ -224,7 +220,7 @@ export function EditProviderDialog({ providerId, providerName, config, authStatu
           baseUrl={baseUrl}
           protocol={protocol}
           providerId={providerId}
-          apiKey={keyDrafts.default ?? ""}
+          keyDrafts={keyDrafts}
           keyProfiles={keyProfiles}
           showCustomizedSubtitle
         />

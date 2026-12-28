@@ -40,7 +40,12 @@ impl LlmProvider for AnthropicProvider {
             }
         }
 
-        let endpoint = format!("{}/v1/messages", req.model.base_url.trim_end_matches('/'));
+        let base = req.model.base_url.trim_end_matches('/');
+        let endpoint = if base.ends_with("/v1") {
+            format!("{base}/messages")
+        } else {
+            format!("{base}/v1/messages")
+        };
         let body = build_anthropic_body(&req);
 
         let mut builder = self

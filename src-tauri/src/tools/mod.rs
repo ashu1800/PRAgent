@@ -1351,42 +1351,13 @@ async fn run_file_mutation(
             Ok(path) => path,
             Err(e) => return Ok(ToolExecutionOutput::error(e.to_string())),
         };
-        apply(&args, &ctx, &raw_path, &resolved, &cancel)
+        match apply(&args, &ctx, &raw_path, &resolved, &cancel) {
+            Err(AppError::Tool(message)) => Ok(ToolExecutionOutput::error(message)),
+            result => result,
+        }
     })
     .await
     .map_err(|e| AppError::Tool(format!("File operation failed: {e}")))?
-}
-
-pub(crate) fn commit_file(
-    ctx: &ToolContext,
-    path: &Path,
-    before: Option<&str>,
-    after: &str,
-    cancel: &CancellationToken,
-) -> AppResult<Option<(String, String)>> {
-    if cancel.is_cancelled() {
-        return Err(AppError::Aborted);
-    }
-    let pending = if ctx.file_rewind.is_some() {
-        if before.is_none() {
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-        }
-        crate::session::file_rewind::FileRewindRecorder::capture(&ctx.cwd, path, before, after)
-    } else {
-        None
-    };
-    // 落盘前是最后一个取消点。替换一旦成功，就应返回真实结果并完成回滚记录。
-    if cancel.is_cancelled() {
-        return Err(AppError::Aborted);
-    }
-    crate::config::write_file_atomic(path, after.as_bytes())?;
-    Ok(ctx
-        .file_rewind
-        .as_ref()
-        .zip(pending)
-        .and_then(|(recorder, pending)| recorder.finish(&ctx.cwd, pending, after)))
 }
 
 const MAX_DIFF_BYTES: usize = 2 * 1024 * 1024;

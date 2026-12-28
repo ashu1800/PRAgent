@@ -484,9 +484,7 @@ pub async fn session_switch_branch(
                         &built.active_model_id,
                     ) {
                         let auth = AuthStore::load(&paths.auth_path())?;
-                        let api_key = auth
-                            .resolve_api_key(&model.provider, &models_cfg)
-                            .map(|(k, _)| k);
+                        let api_key = auth.resolve_model_key(&model, &models_cfg);
                         job = Some((abandoned, model, api_key));
                     }
                 }
@@ -771,9 +769,7 @@ pub async fn session_compact(
                 })?;
         let model = resolve_compaction_model(&providers, &settings, &session_model)?;
         let auth = AuthStore::load(&paths.auth_path())?;
-        let api_key = auth
-            .resolve_api_key(&model.provider, &models_cfg)
-            .map(|(k, _)| k);
+        let api_key = auth.resolve_model_key(&model, &models_cfg);
         let keep_recent = keep_recent_tokens(&session_model, &settings);
         let context_window = session_model.context_window;
         let job = prepare_compaction_job(&mgr, keep_recent)?;
