@@ -7,17 +7,18 @@ test("composer specular edge blade follows the mouse, highlights focus, orbits w
   await expect(shell).toHaveAttribute("data-composer-glow", "true");
 
   const glowOpacity = () => shell.evaluate((element) => getComputedStyle(element, "::after").opacity);
-  const glowFilter = () => shell.evaluate((element) => getComputedStyle(element, "::after").filter);
+  const rimOpacity = () => shell.evaluate((element) => getComputedStyle(element, "::before").opacity);
   const beam = shell.locator(".pragent-composer-beam");
   const glowAnim = () => beam.evaluate((element) => getComputedStyle(element, "::after").animationName);
 
   // Idle: edge specular blade stays hidden and blur-free.
   await expect.poll(glowOpacity).toBe("0");
-  await expect.poll(glowFilter).toBe("none");
+  await expect.poll(rimOpacity).toBe("0");
 
-  // Focus-within: illuminates crisp top-edge specular rim without outer blur.
+  // Focus-within: illuminates crisp top-edge specular rim (::before) without pointer glow.
   await editor.focus();
-  await expect.poll(glowOpacity).toBe("0.78");
+  await expect.poll(rimOpacity).toBe("0.78");
+  await expect.poll(glowOpacity).toBe("0");
 
   const moveOverComposer = async (x: number, y: number) => {
     const box = await shell.boundingBox();
@@ -31,15 +32,18 @@ test("composer specular edge blade follows the mouse, highlights focus, orbits w
   );
   await moveOverComposer(0.78, 0.34);
   await expect.poll(glowOpacity).toBe("1");
+  await expect.poll(rimOpacity).toBe("0");
   await expect.poll(glowPosition).toEqual([78, 34]);
   await moveOverComposer(0.25, 0.55);
   await expect.poll(glowPosition).toEqual([25, 55]);
 
   // Moving away restores focus-within rim (0.78), and blurring returns to idle (0).
   await page.mouse.move(0, 0);
-  await expect.poll(glowOpacity).toBe("0.78");
+  await expect.poll(rimOpacity).toBe("0.78");
+  await expect.poll(glowOpacity).toBe("0");
   await expect(editor).toBeFocused();
   await editor.evaluate((el) => el.blur());
+  await expect.poll(rimOpacity).toBe("0");
   await expect.poll(glowOpacity).toBe("0");
 
   const colors = () => shell.evaluate((element) => {
@@ -65,12 +69,18 @@ test("composer specular edge blade follows the mouse, highlights focus, orbits w
   await page.getByRole("button", { name: "发送消息", exact: true }).click();
   await expect(shell).toHaveAttribute("data-running", "true");
   await expect(beam).toBeVisible();
-  await expect(beam).toHaveCSS("opacity", "1");
+  // 指针仍在输入框内：悬停光效淡出轨道并显示指针光。
   await expect.poll(glowAnim).toBe("pragent-composer-beam-orbit");
+  await expect.poll(() => beam.evaluate((element) => getComputedStyle(element).opacity)).toBe("0");
+  await expect.poll(glowOpacity).toBe("1");
+  // 移开输入框后轨道恢复显示。
+  await page.mouse.move(0, 0);
+  await expect.poll(() => beam.evaluate((element) => getComputedStyle(element).opacity)).toBe("1");
   await moveOverComposer(0.6, 0.4);
-  await expect(beam).toBeHidden();
+  await expect.poll(() => beam.evaluate((element) => getComputedStyle(element).opacity)).toBe("0");
   await expect.poll(glowOpacity).toBe("1");
   await page.mouse.move(0, 0);
+  await expect.poll(() => beam.evaluate((element) => getComputedStyle(element).opacity)).toBe("1");
   await expect(beam).toBeVisible();
 });
 

@@ -34,7 +34,7 @@ export const SIDEBAR_WIDTH_MAX = 420;
 
 export const DEFAULT_HOTKEYS = {
   // 常用快捷键：新建会话、输入框、停止运行、侧边栏和设置。
-  togglePlanMode: "",
+  togglePlanMode: "Shift+Tab",
   cycleModelForward: "",
   cycleModelBackward: "",
   toggleWorkbench: "",
