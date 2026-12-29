@@ -52,6 +52,8 @@ import {
   isToolSummaryError,
   LIVE_PROCESS_ENTRY_ID,
   planProcessSegments,
+  summarizeToolOutcomes,
+  toolOutcome,
 } from "../src/lib/processSegments.ts";
 import { applyComputerUseStatus, computerApprovalIssue, computerAuthorizationIssue, computerDesktopChangeHint, computerHostReadback, computerReceiptLabel, computerRunInfo, computerToolAction, computerUseIssue, computerUseRecipientKey, findComputerScreenshot, isComputerCommand, isComputerInput, isComputerPointTool, isComputerToolName, keyName, resolveComputerUseRecipient, sanitizeComputerUseEndpoint } from "../src/lib/computerTool.ts";
 import { describeRunningCall, summarizeCompletedCalls } from "../src/lib/toolSummary.ts";
@@ -972,6 +974,8 @@ describe("session run state", () => {
       compactionStartedAt: null,
       compactionProgress: null,
       retryInfo: null,
+      compactionNotice: null,
+      cacheWarning: null,
       lastError: null,
       steeringQueue: [],
       followUpQueue: [],
@@ -7731,5 +7735,29 @@ describe("liveFileStats", () => {
     assert.deepEqual(toolModifiedPaths("write", false, { fileUnchanged: true, path: "src/b.ts" }), ["src/b.ts"]);
     assert.deepEqual(toolModifiedPaths("edit", true, { path: "src/a.ts" }), []);
     assert.deepEqual(toolModifiedPaths("bash", false, {}), []);
+  });
+
+  it("separates recoverable edit/read misses from hard tool failures", () => {
+    const missCall = {
+      status: "error",
+      toolName: "edit",
+      details: { recoverableMiss: true, errorKind: "edit_not_found" },
+      durationMs: 2,
+    };
+    const hardCall = {
+      status: "error",
+      toolName: "write",
+      durationMs: 5,
+    };
+    assert.equal(toolOutcome(missCall), "miss");
+    assert.equal(toolOutcome(hardCall), "failed");
+    const summary = summarizeToolOutcomes([missCall]);
+    assert.equal(summary.missed, 1);
+    assert.equal(summary.failed, 0);
+    assert.equal(summary.errorCount, 0);
+    const mixed = summarizeToolOutcomes([missCall, hardCall]);
+    assert.equal(mixed.missed, 1);
+    assert.equal(mixed.failed, 1);
+    assert.equal(mixed.errorCount, 1);
   });
 });

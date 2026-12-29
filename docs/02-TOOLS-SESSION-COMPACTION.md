@@ -51,9 +51,9 @@ Pi 的核心约束：**所有工具返回给模型的文本上限为 `2000 行` 
 {"file_path":"src/App.tsx","old_string":"  return (","new_string":"  return null;"}
 ```
 
-- `replace_all` 默认 `false`；此时 `old_string` 必须恰好匹配一次，否则拒绝且不写入。为 `true` 时替换所有字面匹配。空 `old_string` 和仅换行形式不同或完全相同的替换均拒绝。
-- 不支持 `path`、`oldText` / `newText`、`edits`、`startLine` 或 revision 快照参数。依赖 schema 与运行时校验同时拒绝未知字段。
-- 只修改不超过 10 MiB 的 UTF-8 文本。匹配时 LF 与 CRLF 等价，单独的回车、空格、缩进等仍须逐字匹配。替换文本的换行跟随各处匹配起始行的格式，末行没有换行符时沿用上一行。保留文件 BOM 和未匹配片段的原始字节。
+- `replace_all` 默认 `false`；此时 `old_string` 必须恰好匹配一次，否则拒绝且不写入。为 `true` 时替换所有字面匹配。空 `old_string` 和仅换行形式不同或完全相同的替换均拒绝（并返回可恢复 `recoverableMiss` 提示）。
+- 支持原子多块编辑 `edits: [{ old_string, new_string, replace_all? }]`（与顶层 `old_string`/`new_string` 互斥）；任一块失败都不会写入磁盘。仍拒绝 `path`、`oldText` / `newText`、`startLine` 等未知字段。
+- 只修改不超过 10 MiB 的 UTF-8 文本。优先按字面匹配（LF 与 CRLF 等价，单独的回车仍须逐字匹配）；字面 0 命中且 `!replace_all` 时，会尝试行首/行尾空白及行内连续水平空白归一化匹配，**仅当全文件恰好唯一命中 1 处**时才应用并尽量保留原文件缩进。仍未命中时返回最近似行号、原文片段及 Tab/空格差异提示。保留文件 BOM 和未匹配片段的原始字节。
 - 启用会话文件回退时，符合快照条件的 `edit` / `write` 结果附带 `fileRewindId`；单文件快照上限为 256 KiB，不能把写入成功等同于一定可以回退。
 
 ---
@@ -293,7 +293,7 @@ pnpm bench:pce:advanced --case graph-04
 ### 3.5 上下文缓存稳定性与 Shadow 备份
 - **无状态 `reasoning` 占位项过滤**（`llm/openai_responses.rs`）：当 `store == false` 时，仅回放带非空 `encrypted_content` 的 `reasoning` 项，跳过缺失该字段的占位项（例如部分 Chat-to-Responses 中转生成的桩块），避免污染后续请求前缀。`store == true` 时保留原有回放行为。
 - **`prompt_cache_key` 规范化**（`llm/openai_responses.rs`）：合法且长度 ≤ 64 的 ASCII key（如会话 UUID 与 `{uuid}-{short_id}`）原样保留；超长或含非 ASCII 字符时折叠为确定性的 `pk-<56-hex>`（59 字符）。
-- **脱敏前缀缓存遥测**（`RUST_LOG=pragent::responses_cache=debug`）：按 `cache_key`（最多保留 64 项）记录 `instructions` / `tools` / `input` 项的短 SHA-256 指纹、`prefix_change`（`first` / `none` / `instructions` / `tools` / `input_prefix` / `no_key`）、`cached_tokens`、`block_aligned`、`chars_per_token`、`ttft_ms` 与回放/丢弃推理项计数；不包含消息正文或密钥。前缀逐字节一致但 `cached_tokens == 0`（`input_tokens >= 1024`），或大请求下 `chars_per_token` 突变超过 `1.35x` 时输出告警，便于区分客户端变动与上游中转异常。
+- **脱敏前缀缓存遥测与轻提醒**（`RUST_LOG=pragent::responses_cache=debug`）：按 `cache_key`（最多保留 64 项）记录 `instructions` / `tools` / `input` 项的短 SHA-256 指纹、`prefix_change`（`first` / `none` / `instructions` / `tools` / `input_prefix` / `no_key`）、`cached_tokens`、`block_aligned`、`chars_per_token`、`ttft_ms` 与回放/丢弃推理项计数；不包含消息正文或密钥。前缀逐字节一致但 `cached_tokens == 0`（`input_tokens >= 1024`），或大请求下 `chars_per_token` 突变超过 `1.35x` 时输出告警并通过 `CacheWarning` 在前端状态栏展示可关闭轻提醒，便于区分客户端变动与上游中转异常。
 - **独立末尾临时提醒**（`agent/runner.rs`）：`append_transient_user_reminder` 始终追加独立的末尾 `AgentMessage::User`（`timestamp: 0`），不再原地修改上一轮真实 `User` 消息正文，防止 Turn 1 到工具轮次间破坏前缀缓存。
 - **内容寻址 Shadow 备份**（`session/context_compact.rs`）：工具结果 Shadow 文件改用正文 SHA-256 前 24 位十六进制命名（`<digest24>.txt`），避免压缩引起消息下标变化后发生覆盖或错配。
 - **持久化分阶段 Observation Masking**（`session/schema.rs`、`session/context_compact.rs`、`session/manager.rs`、`agent/runner.rs`）：在自动摘要压缩（默认 90%）前引入 65% 水位（`OBSERVATION_MASK_TRIGGER_PERCENT = 65`）。触发时若保留近期 `keep_recent_tokens` 后仍有至少 `8,000` 字符（约 2k tokens）的成功纯文本历史工具输出（跳过错误、`todo_write` / `exit_plan_mode` / `record_verification` / `ask_user` 与已掩码条目）可折叠，则向 JSONL 追加单调推进的 `SessionPayload::ObservationMask { throughEntryId, maskedResults, savedChars, tokensBefore }` 水位记录。仅在投影模型请求副本时替换占位文本并保持 `ToolCall`/`ToolResult` 配对与 UI 原文完整；`usage_min_msg_start` 自动跳过掩码前的旧 `Assistant.usage`，后续 `Compaction` 会重置该水位。`SmartContext::project` 会保留已掩码条目，且估算掩码收益时以预览长度为准。

@@ -583,6 +583,64 @@ fn load_window(
     }
 }
 
+fn file_stem_lower(lower: &str) -> &str {
+    match lower.rsplit_once('.') {
+        Some((stem, _)) if !stem.is_empty() => stem,
+        _ => lower,
+    }
+}
+
+fn suggest_similar_siblings(ctx: &ToolContext, raw_path: &str) -> Vec<String> {
+    let candidate = crate::tools::resolve_tool_path(&ctx.cwd, raw_path);
+    let Some(parent) = candidate.parent() else {
+        return Vec::new();
+    };
+    let Some(target_name) = candidate.file_name().and_then(|s| s.to_str()) else {
+        return Vec::new();
+    };
+    if (ctx.strict_workspace_reads || !ctx.allow_outside_workspace)
+        && crate::workspace::ensure_within_workspace(&ctx.cwd, parent).is_err()
+    {
+        return Vec::new();
+    }
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    let target_lower = target_name.to_lowercase();
+    let target_stem = file_stem_lower(&target_lower);
+    let target_tokens: Vec<&str> = target_stem
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| s.len() >= 2)
+        .collect();
+    let mut scored: Vec<(usize, String)> = Vec::new();
+    for entry in entries.flatten().take(512) {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.is_empty() {
+            continue;
+        }
+        let lower = name.to_lowercase();
+        let stem = file_stem_lower(&lower);
+        let mut score = 0usize;
+        if stem == target_stem {
+            score = 1000;
+        } else if (target_stem.len() >= 2 && lower.contains(target_stem))
+            || (stem.len() >= 2 && target_stem.contains(stem))
+        {
+            score = 500;
+        } else if !target_tokens.is_empty() {
+            let shared = target_tokens.iter().filter(|t| lower.contains(**t)).count();
+            if shared > 0 {
+                score = shared * 120;
+            }
+        }
+        if score > 0 {
+            scored.push((score, name));
+        }
+    }
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    scored.into_iter().take(5).map(|(_, name)| name).collect()
+}
+
 #[async_trait]
 impl AgentTool for ReadTool {
     fn definition(&self) -> ToolDefinition {
@@ -617,6 +675,31 @@ impl AgentTool for ReadTool {
         };
         let resolved = match fs_backend::resolve_read(ctx, &input.file_path) {
             Ok(path) => path,
+            Err(AppError::NotFound(msg)) => {
+                tracing::debug!(
+                    target: "pragent::tool_errors",
+                    tool = "read",
+                    outcome = "read_not_found",
+                    "Read path not found"
+                );
+                let suggestions = suggest_similar_siblings(ctx, &input.file_path);
+                let text = if suggestions.is_empty() {
+                    msg
+                } else {
+                    format!(
+                        "{msg}\nSimilar entries in the same directory:\n- {}",
+                        suggestions.join("\n- ")
+                    )
+                };
+                return Ok(ToolExecutionOutput {
+                    content: vec![crate::llm::ToolResultContentPart::Text { text }],
+                    is_error: true,
+                    details: Some(json!({
+                        "recoverableMiss": true,
+                        "errorKind": "read_not_found",
+                    })),
+                });
+            }
             Err(error) => return Ok(ToolExecutionOutput::error(error.to_string())),
         };
         let display_path = format_display_path(&resolved);
@@ -960,6 +1043,47 @@ mod tests {
             .execute(json!({"file_path": "sample.txt"}), &ctx, cancel)
             .await;
         assert!(matches!(aborted, Err(AppError::Aborted)));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn missing_read_suggests_similar_siblings_and_marks_recoverable_miss() {
+        let dir = std::env::temp_dir().join(format!("pragent-read-miss-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("keys_test.go"), "package api\n").unwrap();
+        std::fs::write(dir.join("keys_handler.go"), "package api\n").unwrap();
+        std::fs::write(dir.join(".gitignore"), "target/\n").unwrap();
+        std::fs::write(dir.join("unrelated.md"), "doc\n").unwrap();
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+
+        let missing = ReadTool
+            .execute(
+                json!({"file_path": "keys_integration_test.go"}),
+                &ctx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(missing.is_error);
+        assert_eq!(
+            missing.details.as_ref().unwrap()["recoverableMiss"],
+            json!(true)
+        );
+        assert_eq!(
+            missing.details.as_ref().unwrap()["errorKind"],
+            json!("read_not_found")
+        );
+        let ToolResultContentPart::Text { text } = &missing.content[0] else {
+            panic!("expected text");
+        };
+        assert!(text.contains("keys_test.go"), "{text}");
+        assert!(text.contains("keys_handler.go"), "{text}");
+        assert!(!text.contains(".gitignore"), "{text}");
+        assert!(!text.contains("unrelated.md"), "{text}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

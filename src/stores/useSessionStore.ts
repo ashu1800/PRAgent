@@ -195,6 +195,8 @@ interface SessionStoreState {
   compactionStartedAt: number | null;
   compactionProgress: CompactionProgressInfo | null;
   retryInfo: { attempt: number; maxAttempts: number; seconds: number } | null;
+  compactionNotice: string | null;
+  cacheWarning: { kind: string; message: string } | null;
   lastError: string | null;
   steeringQueue: QueuedInput[];
   followUpQueue: QueuedInput[];
@@ -267,6 +269,8 @@ interface SessionStoreState {
   updateQueued: (queueType: "steer" | "followUp", itemId: string, text: string) => Promise<boolean>;
   compactNow: (customInstructions?: string) => Promise<void>;
   clearError: () => void;
+  clearCompactionNotice: () => void;
+  dismissCacheWarning: () => void;
   controlTimelineTask: (
     action: TimelineControlAction,
     treeId: string,
@@ -449,11 +453,15 @@ function finishCompaction(
   state: SessionStoreState,
   sessionId: string,
   contextStats?: SessionLoadedState["contextStats"],
+  error?: string,
 ) {
   return updateSessionRun(
     state,
     sessionId,
-    (rs) => setSessionCompacting(rs, false),
+    (rs) => ({
+      ...setSessionCompacting(rs, false),
+      compactionNotice: error && error.trim() ? error.trim() : null,
+    }),
     (current) => applySessionContextStats(current, contextStats),
   );
 }
@@ -579,6 +587,8 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   runningSessionId: null,
                ...finishCompactionState(),
   retryInfo: null,
+  compactionNotice: null,
+  cacheWarning: null,
   lastError: null,
   steeringQueue: [],
   followUpQueue: [],
@@ -1088,6 +1098,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
                   waitingForModel: true,
                   lastRunStatus: null,
                   lastError: null,
+                  compactionNotice: null,
                   retryInfo: null,
                   liveTools: {},
                   pendingEntries: [...rs.pendingEntries, optimisticEntry],
@@ -1200,6 +1211,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
           waitingForModel: true,
           lastRunStatus: null,
           lastError: null,
+          compactionNotice: null,
           retryInfo: null,
         }))
       );
@@ -1271,6 +1283,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
           waitingForModel: true,
           lastRunStatus: null,
           lastError: null,
+          compactionNotice: null,
           retryInfo: null,
           liveTools: {},
         })
@@ -1535,7 +1548,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
           if (ev.type === "compactionProgress") {
             set((s) => updateSessionRun(s, originSessionId, (rs) => updateCompactionProgress(rs, ev.progress)));
           } else if (ev.type === "compactionEnd") {
-            set((s) => finishCompaction(s, originSessionId, ev.contextStats));
+            set((s) => finishCompaction(s, originSessionId, ev.contextStats, ev.error));
           }
       });
       if (deletedSessionIds.has(originSessionId)) {
@@ -1568,6 +1581,24 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       ...updateSessionRun(s, cur.sessionId, (rs) => ({ ...rs, lastError: null, lastErrorKind: undefined, lastRunStatus: null })),
       taskAttention: updateTaskAttention(s.taskAttention, cur.sessionId, cur.sessionPath, ["failure"], []),
     }));
+  },
+
+  clearCompactionNotice() {
+    const cur = get().current;
+    if (!cur) {
+      set({ compactionNotice: null });
+      return;
+    }
+    set((s) => updateSessionRun(s, cur.sessionId, (rs) => ({ ...rs, compactionNotice: null })));
+  },
+
+  dismissCacheWarning() {
+    const cur = get().current;
+    if (!cur) {
+      set({ cacheWarning: null });
+      return;
+    }
+    set((s) => updateSessionRun(s, cur.sessionId, (rs) => ({ ...rs, cacheWarning: null })));
   },
 }));
 
@@ -1770,7 +1801,12 @@ function handleStreamEvent(
       break;
 
     case "compactionStart":
-      set((s) => updateSessionRun(s, originSessionId, (rs) => setSessionCompacting(rs, true, ev.reason)));
+      set((s) =>
+        updateSessionRun(s, originSessionId, (rs) => ({
+          ...setSessionCompacting(rs, true, ev.reason),
+          compactionNotice: null,
+        }))
+      );
       break;
 
     case "compactionProgress":
@@ -1778,7 +1814,16 @@ function handleStreamEvent(
       break;
 
     case "compactionEnd":
-      set((s) => finishCompaction(s, originSessionId, ev.contextStats));
+      set((s) => finishCompaction(s, originSessionId, ev.contextStats, ev.error));
+      break;
+
+    case "cacheWarning":
+      set((s) =>
+        updateSessionRun(s, originSessionId, (rs) => ({
+          ...rs,
+          cacheWarning: { kind: ev.kind, message: ev.message },
+        }))
+      );
       break;
 
     case "planModeChanged":

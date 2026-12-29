@@ -1086,6 +1086,10 @@ export interface ToolResultDetails {
   path?: string;
   fileUnchanged?: boolean;
   fileRewindId?: string;
+  recoverableMiss?: boolean;
+  errorKind?: string;
+  normalizedMatch?: boolean;
+  editCount?: number;
   recordedPath?: string;
   diff?: string;
   hunks?: DiffHunk[];
@@ -1118,6 +1122,9 @@ export interface ToolResultDetails {
   timeoutMs?: number;
   jobId?: string;
   background?: boolean;
+  daemon?: boolean;
+  autoPromoted?: boolean;
+  notifyOnComplete?: boolean;
   status?: string;
   timeline?: TimelineTaskReceipt | null;
   todoList?: TodoListDetails;
@@ -1324,6 +1331,8 @@ export interface ContextStats {
   localCompactedResults?: number;
   localCompactionSavedChars?: number;
   localShadowFiles?: number;
+  maskedResults?: number;
+  maskedSavedChars?: number;
 }
 
 export interface SessionSearchHit {
@@ -1756,7 +1765,8 @@ export type AgentStreamEvent =
   | { type: "retrying"; attempt: number; maxAttempts: number; delayMs: number; reason: string }
   | { type: "compactionStart"; reason: "auto" | "manual" }
   | { type: "compactionProgress"; progress: CompactionProgressInfo }
-  | { type: "compactionEnd"; entryId: string; summary: string; tokensBefore: number; firstKeptEntryId: string; contextStats?: ContextStats }
+  | { type: "compactionEnd"; entryId: string; summary: string; tokensBefore: number; firstKeptEntryId: string; contextStats?: ContextStats; error?: string }
+  | { type: "cacheWarning"; kind: string; message: string }
   | { type: "planModeChanged"; planMode: boolean }
   | { type: "planReviewRequested"; reviewId: string; title?: string; plan: string }
   | { type: "planReviewResolved"; reviewId: string; approved: boolean }

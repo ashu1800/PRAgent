@@ -45,6 +45,10 @@ pub struct ContextStats {
     pub local_compaction_saved_chars: usize,
     #[serde(default)]
     pub local_shadow_files: usize,
+    #[serde(default)]
+    pub masked_results: usize,
+    #[serde(default)]
+    pub masked_saved_chars: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -170,6 +174,7 @@ pub struct SessionContextBuild {
     pub prompt_cache_key: String,
     pub estimated_tokens: u32,
     pub local_compact_stats: crate::session::context_compact::ContextCompactStats,
+    pub(crate) observation_mask_stats: crate::session::context_compact::ObservationMaskStats,
     /// Index in `llm_messages` where messages after the latest compaction boundary start.
     /// Everything before it is compaction summary + kept history, not sent as-is to the LLM.
     pub post_compaction_msg_start: usize,
@@ -1458,6 +1463,8 @@ impl SessionManager {
                 )
         });
         let mut usage_min_msg_start = post_compaction_msg_start;
+        let mut observation_mask_stats =
+            crate::session::context_compact::ObservationMaskStats::default();
         if let (Some(m_idx), Some(through_id)) = (last_mask_idx, last_mask_through_id) {
             if let Some(mask_pos) = path
                 .iter()
@@ -1495,6 +1502,7 @@ impl SessionManager {
                     &mask_ids,
                 );
                 if mask_stats.masked_results > 0 {
+                    observation_mask_stats = mask_stats;
                     // 掩码生效后，跳过掩码水位之前的所有旧 `Assistant.usage`，避免高估导致误触发压缩。
                     let post_mask_assistants = path[m_idx + 1..]
                         .iter()
@@ -1602,6 +1610,7 @@ impl SessionManager {
             ),
             estimated_tokens,
             local_compact_stats,
+            observation_mask_stats,
             post_compaction_msg_start,
             usage_min_msg_start,
         }
@@ -1831,6 +1840,8 @@ impl SessionManager {
             local_compacted_results: built.local_compact_stats.compacted_results,
             local_compaction_saved_chars: built.local_compact_stats.saved_chars,
             local_shadow_files: built.local_compact_stats.shadow_files.len(),
+            masked_results: built.observation_mask_stats.masked_results,
+            masked_saved_chars: built.observation_mask_stats.saved_chars,
         }
     }
 
@@ -4660,6 +4671,10 @@ mod tests {
 
         let reopened = SessionManager::open(&mgr.file_path).unwrap();
         let masked_build = reopened.build_context(&settings);
+        assert_eq!(masked_build.observation_mask_stats.masked_results, 1);
+        let masked_stats = reopened.context_stats_from_build(&settings, 128_000, &masked_build);
+        assert_eq!(masked_stats.masked_results, 1);
+        assert!(masked_stats.masked_saved_chars > 0);
         assert!(
             masked_build.estimated_tokens < 10_000,
             "stale pre-mask usage must be ignored (got {})",

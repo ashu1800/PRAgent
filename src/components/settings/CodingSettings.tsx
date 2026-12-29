@@ -327,6 +327,10 @@ export const CodingSettings: React.FC<CodingSettingsProps> = ({ settings, saving
         </span>
       </h2>
       <div id={panelId}>
+        <p className="mb-2 flex items-start gap-1.5 rounded-lg bg-canvas/60 px-2.5 py-2 text-[11.5px] leading-[17px] text-tx-secondary">
+          <Info className="mt-0.5 size-3.5 shrink-0 text-tx-muted" aria-hidden="true" />
+          <span>{t("settings.codingPrerequisite")}</span>
+        </p>
         <section data-setting="settings.codingPreset.title" aria-label={t("settings.codingPreset.title")} className="pb-3">
           <p className="mt-0.5 text-[12px] leading-[18px] text-tx-secondary">{t("settings.codingPreset.desc")}</p>
           <div className="mt-2 flex flex-wrap gap-1.5">

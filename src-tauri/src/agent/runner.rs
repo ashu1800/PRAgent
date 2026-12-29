@@ -234,6 +234,13 @@ pub enum AgentStreamEvent {
             skip_serializing_if = "Option::is_none"
         )]
         context_stats: Option<crate::session::manager::ContextStats>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Non-fatal prompt-cache anomaly surfaced for a dismissible UI reminder.
+    CacheWarning {
+        kind: String,
+        message: String,
     },
     PlanModeChanged {
         #[serde(rename = "planMode")]
@@ -6040,6 +6047,9 @@ async fn collect_stream_events(
             LlmStreamEvent::Usage(u) => {
                 usage = Some(u);
             }
+            LlmStreamEvent::CacheWarning { kind, message } => {
+                channel.send(AgentStreamEvent::CacheWarning { kind, message });
+            }
             LlmStreamEvent::Done { stop_reason: sr } => {
                 stop_reason = sr;
                 saw_done = true;
@@ -6594,6 +6604,7 @@ async fn run_runner_compaction(
     });
     let mut outcome = RunnerCompactionOutcome::Skipped;
     let mut completed_ev = None;
+    let mut failure_reason: Option<String> = None;
     match execute_compaction_job_with_progress(
         job,
         compaction_provider.as_ref(),
@@ -6638,10 +6649,12 @@ async fn run_runner_compaction(
                         tokens_before: out.tokens_before,
                         first_kept_entry_id: out.first_kept_entry_id,
                         context_stats: Some(context_stats),
+                        error: None,
                     });
                 }
                 Err(err) => {
                     tracing::warn!("Failed to commit compaction summary: {err}");
+                    failure_reason = Some(err.to_string());
                 }
             }
         }
@@ -6652,11 +6665,13 @@ async fn run_runner_compaction(
                 tokens_before: 0,
                 first_kept_entry_id: String::new(),
                 context_stats: None,
+                error: None,
             });
             return RunnerCompactionOutcome::Aborted;
         }
         Err(err) => {
             tracing::warn!("Auto-compaction summarization failed: {err}");
+            failure_reason = Some(err.to_string());
         }
     }
     channel.send(
@@ -6666,6 +6681,7 @@ async fn run_runner_compaction(
             tokens_before: 0,
             first_kept_entry_id: String::new(),
             context_stats: None,
+            error: failure_reason,
         }),
     );
     outcome

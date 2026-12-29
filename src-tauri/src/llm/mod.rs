@@ -520,6 +520,11 @@ pub enum LlmStreamEvent {
         content_index: usize,
     },
     Usage(TokenUsage),
+    /// Non-fatal prompt-cache anomaly reported by a provider (sanitized metadata only).
+    CacheWarning {
+        kind: String,
+        message: String,
+    },
     Done {
         stop_reason: StopReason,
     },

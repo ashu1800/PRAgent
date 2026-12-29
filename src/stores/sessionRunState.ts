@@ -39,6 +39,8 @@ export interface SessionRunState extends ApprovalState, StreamingState, Compacti
   runStartedAt: number | null;
   lastRunStatus: "completed" | "aborted" | "error" | null;
   retryInfo: { attempt: number; maxAttempts: number; seconds: number } | null;
+  compactionNotice: string | null;
+  cacheWarning: { kind: string; message: string } | null;
   lastError: string | null;
   lastErrorKind?: RunErrorKind;
   steeringQueue: QueuedInput[];
@@ -58,6 +60,8 @@ export function createEmptyRunState(): SessionRunState {
     runStartedAt: null,
     lastRunStatus: null,
     retryInfo: null,
+    compactionNotice: null,
+    cacheWarning: null,
     lastError: null,
     steeringQueue: [],
     followUpQueue: [],
@@ -83,6 +87,8 @@ export function projectRunState(sessionId: string | null | undefined, state?: Se
     compactionStartedAt: active.compactionStartedAt,
     compactionProgress: active.compactionProgress,
     retryInfo: active.retryInfo,
+    compactionNotice: active.compactionNotice,
+    cacheWarning: active.cacheWarning,
     lastError: active.lastError,
     steeringQueue: active.steeringQueue,
     followUpQueue: active.followUpQueue,

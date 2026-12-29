@@ -1140,7 +1140,7 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                       <Select
                         ariaLabel={t("settings.bashAutoBackground")}
                         disabled={saving}
-                        value={String(globalSettings.bashAutoBackgroundSecs ?? 60)}
+                        value={String(globalSettings.bashAutoBackgroundSecs ?? 120)}
                         onChange={(value) => {
                           const next = Number(value);
                           if (Number.isFinite(next)) void updateGlobal({ bashAutoBackgroundSecs: next });
@@ -1257,6 +1257,21 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                         </div>
                       </Collapse>
                     </div>
+
+                    {isDesktopComputerUseSupported() && (
+                      <SettingRow
+                        asLabel
+                        setting="settings.computerUseEnabled"
+                        title={t("settings.computerUseEnabled")}
+                        status={t("settings.computerUseQuickHint")}
+                      >
+                        <ToggleSwitch
+                          checked={computerUseEnabled}
+                          disabled={saving}
+                          onChange={(checked) => void updateGlobal({ computerUse: { enabled: checked } })}
+                        />
+                      </SettingRow>
+                    )}
                   </div>
                 </SettingsGroup>
 

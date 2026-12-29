@@ -260,7 +260,7 @@ export interface ToolCardProps {
 
 const stopLabels = {
   denied: "computer.denied", missing: "tool.status.missing", timeout: "tool.status.timeout",
-  interrupted: "tool.status.interrupted", failed: null, active: null, done: null, nonzero: null,
+  interrupted: "tool.status.interrupted", failed: null, miss: null, active: null, done: null, nonzero: null,
 } as const;
 
 function formatToolElapsed(ms: number): string {
@@ -1010,7 +1010,22 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
             <AwaitingFollowupStatus />
           ) : null}
 
-          {stopLabel && !questionResult ? (
+          {toolName === "bash" &&
+          !isError &&
+          !stopLabel &&
+          details?.background === true &&
+          details.status !== "failed" &&
+          details.status !== "error" &&
+          details.status !== "cancelled" &&
+          details.status !== "aborted" ? (
+            <span
+              className="pragent-tool-status"
+              data-tone={details.notifyOnComplete === false ? "aborted" : "completed"}
+              data-bash-bg-callback={details.notifyOnComplete === false ? "silent" : "wake"}
+            >
+              {t(details.notifyOnComplete === false ? "tool.bash.bgSilent" : "tool.bash.bgWake")}
+            </span>
+          ) : stopLabel && !questionResult ? (
             <span className="pragent-tool-status" data-tone={outcome === "timeout" ? "error" : "aborted"}>
               {t(stopLabel)}{details?.exitCode != null && ` · exit ${details.exitCode}`}
             </span>
@@ -1034,6 +1049,10 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
             <span className="pragent-tool-status" data-tone="completed">
               <Check className="size-[13px]" />
               {t("tool.status.done")}
+            </span>
+          ) : outcome === "miss" ? (
+            <span className="pragent-tool-status" data-tone="aborted">
+              {t("tool.status.missed")}
             </span>
           ) : isError ? (
             <span className="pragent-tool-status" data-tone="error">

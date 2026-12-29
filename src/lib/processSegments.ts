@@ -18,6 +18,7 @@ export function toolOutcome({ status, toolName, details, missingResult }: ToolOu
   if (details?.aborted || details?.cancelled || details?.status === "cancelled" || details?.status === "aborted") return "interrupted";
   if (toolName === "bash" && details?.signal != null) return "failed";
   if (toolName === "bash" && typeof details?.exitCode === "number" && details.exitCode !== 0) return "nonzero";
+  if (status === "error" && details?.recoverableMiss === true) return "miss";
   return status === "error" || (toolName === "bash" && (details?.status === "failed" || details?.status === "error")) ? "failed" : "done";
 }
 
@@ -27,11 +28,12 @@ export function isToolSummaryError(call: ToolOutcomeInput): boolean {
 }
 
 export function summarizeToolOutcomes(calls: readonly (ToolOutcomeInput & { durationMs?: number })[]) {
-  const counts = { failed: 0, timeout: 0, incomplete: 0, nonzero: 0, duration: 0 };
+  const counts = { failed: 0, missed: 0, timeout: 0, incomplete: 0, nonzero: 0, duration: 0 };
   for (const call of calls) {
     counts.duration += call.durationMs ?? 0;
     const result = toolOutcome(call);
-    if (result === "missing" || result === "interrupted") counts.incomplete++;
+    if (result === "miss") counts.missed++;
+    else if (result === "missing" || result === "interrupted") counts.incomplete++;
     else if (result === "failed" || result === "timeout" || result === "nonzero") counts[result]++;
   }
   return { ...counts, errorCount: counts.failed + counts.timeout + counts.incomplete };

@@ -931,6 +931,7 @@ impl AgentTool for BashTool {
                                 "jobId": job_id,
                                 "background": true,
                                 "autoPromoted": true,
+                                "notifyOnComplete": true,
                                 "foregroundThresholdSecs": auto_bg_secs,
                                 "cwd": cwd_display,
                                 "status": "started",

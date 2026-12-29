@@ -616,7 +616,7 @@ impl PiSettings {
     }
 
     pub fn effective_bash_auto_background_secs(&self) -> u64 {
-        self.bash_auto_background_secs.unwrap_or(60).min(600)
+        self.bash_auto_background_secs.unwrap_or(120).min(600)
     }
 
     pub fn effective_project_doc_max_bytes(&self) -> usize {
@@ -1145,5 +1145,13 @@ mod patch_tests {
         assert!(update_global_settings(&path, |_| json!({"customRules": {}})).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), malformed);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn default_bash_auto_background_is_120_secs() {
+        assert_eq!(
+            PiSettings::default().effective_bash_auto_background_secs(),
+            120
+        );
     }
 }

@@ -626,18 +626,31 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
                   </div>
                 </div>
 
-                {contextStats && (contextStats.localCompactedResults ?? 0) > 0 && (
-                  <div className="mt-3 border-t border-bd-divider pt-2 text-[11.5px] text-tx-secondary">
-                    <div className="flex items-center justify-between gap-2">
-                      <span>{t("stats.composer.localCompaction")}</span>
-                      <span className="font-mono tabular-nums text-tx-primary">
-                        {t("stats.composer.localCompactionDetail", {
-                          count: String(contextStats.localCompactedResults),
-                          chars: new Intl.NumberFormat().format(contextStats.localCompactionSavedChars ?? 0),
-                          shadow: String(contextStats.localShadowFiles ?? 0),
-                        })}
-                      </span>
-                    </div>
+                {contextStats && ((contextStats.localCompactedResults ?? 0) > 0 || (contextStats.maskedResults ?? 0) > 0) && (
+                  <div className="mt-3 space-y-1 border-t border-bd-divider pt-2 text-[11.5px] text-tx-secondary">
+                    {(contextStats.maskedResults ?? 0) > 0 && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span>{t("stats.composer.observationMask")}</span>
+                        <span className="font-mono tabular-nums text-tx-primary">
+                          {t("stats.composer.observationMaskDetail", {
+                            count: String(contextStats.maskedResults),
+                            chars: new Intl.NumberFormat().format(contextStats.maskedSavedChars ?? 0),
+                          })}
+                        </span>
+                      </div>
+                    )}
+                    {(contextStats.localCompactedResults ?? 0) > 0 && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span>{t("stats.composer.localCompaction")}</span>
+                        <span className="font-mono tabular-nums text-tx-primary">
+                          {t("stats.composer.localCompactionDetail", {
+                            count: String(contextStats.localCompactedResults),
+                            chars: new Intl.NumberFormat().format(contextStats.localCompactionSavedChars ?? 0),
+                            shadow: String(contextStats.localShadowFiles ?? 0),
+                          })}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 )}
 

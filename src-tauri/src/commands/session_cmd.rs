@@ -726,6 +726,7 @@ fn close_manual_compaction(
                 tokens_before: 0,
                 first_kept_entry_id: String::new(),
                 context_stats: None,
+                error: Some(err.to_string()),
             });
             Err(err)
         }
@@ -833,6 +834,7 @@ pub async fn session_compact(
                 tokens_before: 0,
                 first_kept_entry_id: String::new(),
                 context_stats: None,
+                error: Some(e.to_string()),
             });
             return Err(e);
         }
@@ -856,6 +858,7 @@ pub async fn session_compact(
                 tokens_before: 0,
                 first_kept_entry_id: String::new(),
                 context_stats: None,
+                error: Some("Cannot commit compaction while agent is running".to_string()),
             });
             return Err(AppError::Session(
                 "Cannot commit compaction while agent is running".to_string(),
@@ -896,6 +899,7 @@ pub async fn session_compact(
         tokens_before: out.tokens_before,
         first_kept_entry_id: out.first_kept_entry_id,
         context_stats,
+        error: None,
     });
     Ok(())
 }
@@ -1384,12 +1388,14 @@ mod tests {
                 tokens_before,
                 first_kept_entry_id,
                 context_stats,
+                error,
             } => {
                 assert!(entry_id.is_empty());
                 assert!(summary.is_empty());
                 assert_eq!(*tokens_before, 0);
                 assert!(first_kept_entry_id.is_empty());
                 assert!(context_stats.is_none());
+                assert!(error.is_some());
             }
             _ => panic!("expected CompactionEnd"),
         }

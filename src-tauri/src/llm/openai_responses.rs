@@ -342,14 +342,19 @@ impl LlmProvider for OpenAiResponsesProvider {
                             .unwrap_or(0);
                         let total = u.get("total_tokens").and_then(|v| v.as_u64());
                         apply_inclusive_prompt_usage(&mut usage, raw_in, output, cached, total);
-                        report_responses_cache_telemetry(
+                        if let Some((kind, message)) = report_responses_cache_telemetry(
                             &fingerprint,
                             &prefix_diff,
                             raw_in,
                             cached,
                             output,
                             ttft_ms,
-                        );
+                        ) {
+                            let _ = tx.send(LlmStreamEvent::CacheWarning {
+                                kind: kind.to_string(),
+                                message,
+                            });
+                        }
                     }
                     let incomplete = val
                         .pointer("/response/incomplete_details/reason")
@@ -704,7 +709,7 @@ fn report_responses_cache_telemetry(
     cached_tokens: u64,
     output_tokens: u64,
     ttft_ms: Option<u64>,
-) {
+) -> Option<(&'static str, String)> {
     let hit_pct = if input_tokens > 0 {
         (cached_tokens as f64 / input_tokens as f64) * 100.0
     } else {
@@ -754,9 +759,18 @@ fn report_responses_cache_telemetry(
             ttft_ms = ?ttft_ms,
             "Responses prefix matched previous request byte-for-byte, but upstream returned cached_tokens=0 (possible shard miss, TTL expiry, or relay stripping usage)"
         );
+        return Some((
+            "zero_cache_unchanged_prefix",
+            format!("input_tokens={input_tokens}, cached_tokens=0"),
+        ));
     }
     if let (Some(prev), Some(now)) = (diff.prev_chars_per_token, chars_per_token) {
-        if input_tokens >= 4096 && prev_tokens >= 4096 && (now / prev > 1.35 || prev / now > 1.35) {
+        if input_tokens >= 4096
+            && prev_tokens >= 4096
+            && prev > 0.0
+            && now > 0.0
+            && (now / prev > 1.35 || prev / now > 1.35)
+        {
             tracing::warn!(
                 target: "pragent::responses_cache",
                 cache_key = ?fp.cache_key,
@@ -766,8 +780,13 @@ fn report_responses_cache_telemetry(
                 cached_tokens,
                 "Abrupt tokenizer ratio shift detected on Responses endpoint (possible heterogeneous upstream channel switching)"
             );
+            return Some((
+                "tokenizer_ratio_shift",
+                format!("chars/token {prev:.2} -> {now:.2} (input_tokens={input_tokens})"),
+            ));
         }
     }
+    None
 }
 
 pub fn build_responses_body(req: &LlmRequest) -> Value {
@@ -1289,6 +1308,54 @@ mod tests {
             record_request_fingerprint(&make(Some(key), "i2", "t2", &["a", "c"])).change,
             "instructions"
         );
+    }
+
+    #[test]
+    fn reports_cache_anomalies_for_zero_cache_and_tokenizer_shift() {
+        use super::{
+            record_request_fingerprint, report_responses_cache_telemetry,
+            ResponsesPrefixFingerprint,
+        };
+
+        let key = format!("test-warn-{}", uuid::Uuid::new_v4());
+        let fp1 = ResponsesPrefixFingerprint {
+            cache_key: Some(key.clone()),
+            instructions_hash: "i1".into(),
+            tools_hash: "t1".into(),
+            item_hashes: vec!["a".into()],
+            prompt_chars: 40_000,
+            replayed_reasoning: 0,
+            dropped_reasoning: 0,
+            store: false,
+        };
+        let d1 = record_request_fingerprint(&fp1);
+        assert!(report_responses_cache_telemetry(&fp1, &d1, 10_000, 0, 50, None).is_none());
+
+        // Same prefix, cached_tokens=0 -> zero_cache_unchanged_prefix.
+        let d2 = record_request_fingerprint(&fp1);
+        let warn1 = report_responses_cache_telemetry(&fp1, &d2, 10_000, 0, 50, None)
+            .expect("expected zero-cache warning");
+        assert_eq!(warn1.0, "zero_cache_unchanged_prefix");
+
+        // Healthy cache hit with stable ratio -> None.
+        let d3 = record_request_fingerprint(&fp1);
+        assert!(report_responses_cache_telemetry(&fp1, &d3, 10_000, 8_192, 50, None).is_none());
+
+        // Same chars, abrupt input_tokens jump (chars/tok 4.0 -> 2.0) -> tokenizer_ratio_shift.
+        let fp4 = ResponsesPrefixFingerprint {
+            cache_key: Some(key),
+            instructions_hash: "i1".into(),
+            tools_hash: "t1".into(),
+            item_hashes: vec!["a".into(), "b".into()],
+            prompt_chars: 40_000,
+            replayed_reasoning: 0,
+            dropped_reasoning: 0,
+            store: false,
+        };
+        let d4 = record_request_fingerprint(&fp4);
+        let warn2 = report_responses_cache_telemetry(&fp4, &d4, 20_000, 4_096, 50, None)
+            .expect("expected tokenizer ratio shift warning");
+        assert_eq!(warn2.0, "tokenizer_ratio_shift");
     }
 }
 

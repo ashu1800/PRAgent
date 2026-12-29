@@ -68,6 +68,7 @@ export function ToolGroupStatus({ counts }: { counts: ReturnType<typeof summariz
   const { t } = useI18n();
   const labels = [
     counts.failed && t("tool.failedCount", { count: counts.failed }),
+    counts.missed && t("tool.missedCount", { count: counts.missed }),
     counts.timeout && t("tool.timeoutCount", { count: counts.timeout }),
     counts.incomplete && t("tool.incompleteCount", { count: counts.incomplete }),
   ].filter(Boolean).join(" · ");
