@@ -1,5 +1,4 @@
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { isMotionReduced } from "@/lib/motion";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { formatCacheHitRate } from "@/lib/agentHelpers";
@@ -103,11 +102,6 @@ function useDelayedPresence(open: boolean): { mounted: boolean; closing: boolean
       return;
     }
     if (!mounted) return;
-    if (isMotionReduced()) {
-      setMounted(false);
-      setClosing(false);
-      return;
-    }
     setClosing(true);
     const timer = window.setTimeout(() => {
       setMounted(false);

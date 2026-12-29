@@ -7,8 +7,6 @@ import { appendComposerReference } from "@/lib/composerDraft";
 import { stripAttachedFilesXml } from "@/lib/agentHelpers";
 import { useI18n } from "@/lib/i18n";
 import { toImageDataUrl } from "@/lib/imageData";
-import { isMotionReduced } from "@/lib/motion";
-import { useReducedEffects } from "@/lib/useMotionEnabled";
 import type { QueuedInput } from "@/types/ipc";
 
 type QueueEdit = { id: string; original: string; text: string; saving?: boolean };
@@ -66,7 +64,6 @@ function SessionQueue({ host, sessionId }: QueueBannerProps & { sessionId: strin
     if (document.activeElement === document.body) editTrigger.current.focus({ preventScroll: true });
     editTrigger.current = null;
   }, [edit, pending]);
-  const reduced = useReducedEffects();
   const count = followUpQueue.length;
   const index = Math.max(0, followUpQueue.findIndex((item) => item.id === page?.id));
   const current = followUpQueue[index];
@@ -82,10 +79,6 @@ function SessionQueue({ host, sessionId }: QueueBannerProps & { sessionId: strin
     const target = followUpQueue[index + step];
     if (locked || !target || !current) return;
     const direction = step > 0 ? "next" : "previous";
-    if (isMotionReduced()) {
-      setPage({ id: target.id });
-      return;
-    }
     const next: QueuePage = { id: target.id, from: current.id, direction };
     // 首次切页直接用 CSS 起点。只有当前动画还未结束才读取两个页面的实时位置。
     if (rowRef.current?.querySelector(".queue-leaving")) {
@@ -96,11 +89,6 @@ function SessionQueue({ host, sessionId }: QueueBannerProps & { sessionId: strin
     }
     setPage(next);
   }, [current, followUpQueue, index, locked]);
-
-  // 动画中途切到减弱动效时，取消事件不会完成，主动清掉离场页。
-  useEffect(() => {
-    if (reduced && page?.from) setPage({ id: page.id });
-  }, [reduced, page]);
 
   useEffect(() => {
     const row = rowRef.current;

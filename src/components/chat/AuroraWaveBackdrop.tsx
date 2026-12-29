@@ -1,6 +1,6 @@
 import React, { memo, useEffect, useRef } from "react";
 import { useAppStore } from "@/stores/useAppStore";
-import { isMotionReduced, watchPixelRatio } from "@/lib/motion";
+import { watchPixelRatio } from "@/lib/motion";
 import type { PalettePreset } from "@/lib/experiencePrefs";
 import { geometry, hash1, paletteStops, type Rgb } from "@/lib/backdrop/palettes";
 import { createPlayer, type BackdropPlayer, type BackdropState } from "@/lib/backdrop/playback";
@@ -535,7 +535,6 @@ export const AuroraWaveBackdrop: React.FC<{ paused?: boolean }> = memo(({ paused
     const host = hostRef.current!;
     const seat = host.parentElement!;
     const forcedColors = window.matchMedia("(forced-colors: active)");
-    const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
     let canvas: HTMLCanvasElement;
     // 等待 Worker 或主线程 WebGL 接管时，首帧仍需跟随主题、尺寸和像素密度。
     let preview: BackdropPlayer | undefined;
@@ -551,7 +550,7 @@ export const AuroraWaveBackdrop: React.FC<{ paused?: boolean }> = memo(({ paused
       preview = undefined;
       canvas = next;
       observer.disconnect();
-      if (previousCanvas && previousCanvas !== next && previousCanvas.parentElement === host && !isMotionReduced()) {
+      if (previousCanvas && previousCanvas !== next && previousCanvas.parentElement === host) {
         // 剥离退场画布的数据属性，避免交叉淡入期间出现重复的 [data-aurora-wave] / [data-theme-backdrop]。
         delete previousCanvas.dataset.auroraWave;
         delete previousCanvas.dataset.themeBackdrop;
@@ -616,7 +615,7 @@ export const AuroraWaveBackdrop: React.FC<{ paused?: boolean }> = memo(({ paused
         height: Math.max(1, Math.round(rect.height)),
         dpr: pixelRatio(),
         dark: useAppStore.getState().resolvedTheme === "dark",
-        running: !pauseRef.current && !isMotionReduced(),
+        running: !pauseRef.current,
       };
       if (!player) {
         // 用当前主题的 2D 首帧覆盖 Worker 启动和着色器编译时间。
@@ -662,8 +661,6 @@ export const AuroraWaveBackdrop: React.FC<{ paused?: boolean }> = memo(({ paused
       sync();
     };
     const observer = new ResizeObserver(scheduleResize);
-    const motionObserver = new MutationObserver(sync);
-    motionObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-motion"] });
     const stopWatchingRatio = watchPixelRatio(scheduleResize);
     const unsubscribe = useAppStore.subscribe((next, prev) => {
       if (next.activeMainView !== prev.activeMainView || next.resolvedTheme !== prev.resolvedTheme) sync();
@@ -672,7 +669,6 @@ export const AuroraWaveBackdrop: React.FC<{ paused?: boolean }> = memo(({ paused
     window.addEventListener("resize", scheduleResize);
     document.addEventListener("visibilitychange", sync);
     forcedColors.addEventListener("change", sync);
-    motion.addEventListener("change", sync);
     syncRef.current = sync;
     sync();
     return () => {
@@ -682,12 +678,10 @@ export const AuroraWaveBackdrop: React.FC<{ paused?: boolean }> = memo(({ paused
       window.clearTimeout(inputTimer);
       window.clearTimeout(resizeTimer);
       observer.disconnect();
-      motionObserver.disconnect();
       seat.removeEventListener("input", onInput);
       window.removeEventListener("resize", scheduleResize);
       document.removeEventListener("visibilitychange", sync);
       forcedColors.removeEventListener("change", sync);
-      motion.removeEventListener("change", sync);
       player?.dispose();
       host.replaceChildren();
     };

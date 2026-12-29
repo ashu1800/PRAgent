@@ -4,7 +4,6 @@ import { useSessionLive, useSessionStore } from "@/stores/useSessionStore";
 import { useSubagentStore } from "@/stores/useSubagentStore";
 import { useI18n } from "@/lib/i18n";
 import { useBashJobs } from "@/hooks/useBashJobs";
-import { useReducedEffects } from "@/lib/useMotionEnabled";
 import { durations } from "@/lib/motionTokens";
 import { bashCommandTitle } from "@/lib/agentHelpers";
 import { subagentToolLabel } from "@/lib/toolSummary";
@@ -75,7 +74,6 @@ function useDocumentVisible() {
  */
 const PolarWaitLoader: React.FC<{ active: boolean }> = ({ active }) => {
   const dotRefs = useRef<(HTMLSpanElement | null)[]>([]);
-  const reduced = useReducedEffects();
 
   useEffect(() => {
     const sampleModePoint = (mode: WaitLoaderMode, idx: number, phase: number, animate: boolean): [number, number, number] => {
@@ -109,7 +107,7 @@ const PolarWaitLoader: React.FC<{ active: boolean }> = ({ active }) => {
       }
     };
 
-    if (reduced || !active) {
+    if (!active) {
       applyStatic(LOADER_MODES[0]);
       return;
     }
@@ -156,7 +154,7 @@ const PolarWaitLoader: React.FC<{ active: boolean }> = ({ active }) => {
       window.clearInterval(modeTimer);
       window.cancelAnimationFrame(raf);
     };
-  }, [reduced, active]);
+  }, [active]);
 
   return (
     <span className="relative inline-flex h-5 w-6 shrink-0 items-center justify-center" aria-hidden="true">
@@ -174,16 +172,15 @@ const PolarWaitLoader: React.FC<{ active: boolean }> = ({ active }) => {
 };
 
 /**
- * Palette-tailored 14px activity loader for StickyRunningStatus; respects reduced-motion.
+ * Palette-tailored 14px activity loader for StickyRunningStatus.
  */
 const PaletteWaitLoader: React.FC<{ palettePreset: PalettePreset; active: boolean }> = ({ palettePreset, active }) => {
-  const reducedEffects = useReducedEffects();
-  const reduced = !active || reducedEffects;
+  const inactive = !active;
 
   if (palettePreset === "claude") {
     return (
       <svg aria-hidden="true" viewBox="0 0 16 16" className="h-3.5 w-3.5 shrink-0 text-accent">
-        <g className={reduced ? "" : "pragent-wait-spark-spin"}>
+        <g className={inactive ? "" : "pragent-wait-spark-spin"}>
           <path
             d="M8 2.1v2.6M8 11.3v2.6M2.1 8h2.6M11.3 8h2.6M3.8 3.8l1.85 1.85M10.35 10.35l1.85 1.85M12.2 3.8l-1.85 1.85M5.65 10.35L3.8 12.2"
             stroke="currentColor"
@@ -214,7 +211,7 @@ const PaletteWaitLoader: React.FC<{ palettePreset: PalettePreset; active: boolea
           stroke="currentColor"
           strokeWidth="1.35"
           strokeLinecap="round"
-          className={reduced ? "" : "pragent-wait-orbit-spin"}
+          className={inactive ? "" : "pragent-wait-orbit-spin"}
           style={{ transformBox: "view-box", transformOrigin: "8px 8px" }}
         />
         <circle
@@ -222,7 +219,7 @@ const PaletteWaitLoader: React.FC<{ palettePreset: PalettePreset; active: boolea
           cy="8"
           r="1.5"
           fill="currentColor"
-          className={reduced ? "" : "pragent-wait-pulse"}
+          className={inactive ? "" : "pragent-wait-pulse"}
         />
       </svg>
     );
@@ -238,8 +235,8 @@ const PaletteWaitLoader: React.FC<{ palettePreset: PalettePreset; active: boolea
             cy="8"
             r="1.55"
             fill="currentColor"
-            className={reduced ? "" : "pragent-wait-wave"}
-            style={reduced ? undefined : { animationDelay: `${i * 150}ms` }}
+            className={inactive ? "" : "pragent-wait-wave"}
+            style={inactive ? undefined : { animationDelay: `${i * 150}ms` }}
           />
         ))}
       </svg>
@@ -250,7 +247,7 @@ const PaletteWaitLoader: React.FC<{ palettePreset: PalettePreset; active: boolea
     return (
       <svg aria-hidden="true" viewBox="0 0 16 16" className="h-3.5 w-3.5 shrink-0 text-accent">
         <circle cx="8" cy="8" r="5" fill="none" stroke="currentColor" strokeWidth="0.9" opacity="0.28" />
-        <g className={reduced ? "" : "pragent-wait-orbit-spin"}>
+        <g className={inactive ? "" : "pragent-wait-orbit-spin"}>
           <circle cx="8" cy="3" r="1.5" fill="currentColor" />
           <circle cx="8" cy="13" r="1.1" fill="currentColor" opacity="0.6" />
         </g>
@@ -261,7 +258,7 @@ const PaletteWaitLoader: React.FC<{ palettePreset: PalettePreset; active: boolea
   if (palettePreset === "rose") {
     return (
       <svg aria-hidden="true" viewBox="0 0 16 16" className="h-3.5 w-3.5 shrink-0 text-accent">
-        <g className={reduced ? "" : "pragent-wait-petal-spin"}>
+        <g className={inactive ? "" : "pragent-wait-petal-spin"}>
           {[0, 120, 240].map((angle) => (
             <ellipse
               key={angle}

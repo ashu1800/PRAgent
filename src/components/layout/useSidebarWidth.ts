@@ -1,6 +1,5 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { durations } from "@/lib/motionTokens";
-import { useReducedEffects } from "@/lib/useMotionEnabled";
 
 // 共享同一次收折触发的动画时长，确保 TitleBar 与 LeftSidebar 反向连点时仍同步收尾。
 let sharedSidebarTransition: { collapsed: boolean; duration: number; time: number } | null = null;
@@ -13,7 +12,6 @@ export function useSidebarWidth<T extends HTMLElement>(collapsed: boolean, surfa
   const lastWidth = useRef(0);
   const running = useRef<Animation[]>([]);
   const [animating, setAnimating] = useState(false);
-  const reduced = useReducedEffects();
 
   useLayoutEffect(() => {
     const element = ref.current!;
@@ -56,7 +54,7 @@ export function useSidebarWidth<T extends HTMLElement>(collapsed: boolean, surfa
     running.current = [];
     const to = element.getBoundingClientRect().width;
     lastWidth.current = to;
-    if (wasCollapsed === collapsed || reduced || typeof element.animate !== "function" || Math.abs(to - from) < 0.5) {
+    if (wasCollapsed === collapsed || typeof element.animate !== "function" || Math.abs(to - from) < 0.5) {
       setAnimating(false);
       return;
     }
@@ -91,7 +89,7 @@ export function useSidebarWidth<T extends HTMLElement>(collapsed: boolean, surfa
     };
     width.onfinish = settle;
     width.oncancel = settle;
-  }, [collapsed, reduced, surface]);
+  }, [collapsed, surface]);
 
   return { ref, animating };
 }

@@ -96,7 +96,6 @@ test("light presets keep sidebar hints, message links, edit previews and primary
 });
 
 test("the open settings backdrop follows the selected light preset and brightness", async ({ page }) => {
-  await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/?scenario=session&theme=light");
   await page.getByRole("button", { name: /^软件设置/ }).click();
   const dialog = page.getByRole("dialog", { name: "设置", exact: true });
@@ -114,7 +113,6 @@ test("the open settings backdrop follows the selected light preset and brightnes
 });
 
 test("classic home artwork follows each light preset, dims in dark, and stays out of forced colors", async ({ page }) => {
-  await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/?scenario=empty&theme=light");
   const art = page.locator(".pragent-classic-home .ui-hero-aura");
   const background = () => art.evaluate((element) => getComputedStyle(element, "::after").backgroundImage);
@@ -185,7 +183,6 @@ test("the palette picker supports keyboard selection and returns to the sidebar 
 
 test("the drawer palette picker keeps the keyboard focus visible after a viewport resize", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 780 });
-  await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/?scenario=session");
   await page.getByRole("button", { name: /展开侧边栏/ }).click();
   const trigger = page.getByRole("button", { name: triggerLabel, exact: true });
@@ -225,7 +222,6 @@ test("the drawer palette picker keeps the keyboard focus visible after a viewpor
 
 test("the English picker keeps its focused option visible after resizing at 17px", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 780 });
-  await page.emulateMedia({ reducedMotion: "reduce" });
   await page.addInitScript(() =>
     localStorage.setItem("pragent-mock-ui-prefs", JSON.stringify({ locale: "en", fontSize: 17 }))
   );
@@ -260,7 +256,6 @@ test("the English picker keeps its focused option visible after resizing at 17px
 
 test("the drawer palette picker fits and scrolls in a short, narrow window", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 360 });
-  await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/?scenario=session");
   await page.getByRole("button", { name: /展开侧边栏/ }).click();
   const trigger = page.getByRole("button", { name: triggerLabel, exact: true });

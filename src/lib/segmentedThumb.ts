@@ -7,7 +7,6 @@
  * and React render paths without layoutId collisions across concurrent modals.
  */
 
-import { isMotionReduced } from "./motion";
 
 const CONTAINER_SELECTOR =
   ".dsw-settings-segmented, .pragent-send-mode, .pragent-segmented";
@@ -117,7 +116,7 @@ export function installSegmentedThumb(): () => void {
     // 换行时跳过斜向飞越动画，避免滑块穿过两行文字之间。
     const wrappedRow = state.lastY !== null && Math.abs(y - state.lastY) > h * 0.6;
     const shouldAnimate =
-      animate && !wrappedRow && thumb.hasAttribute(PLACED_ATTR) && !isMotionReduced();
+      animate && !wrappedRow && thumb.hasAttribute(PLACED_ATTR);
     state.lastY = y;
 
     if (!shouldAnimate) {

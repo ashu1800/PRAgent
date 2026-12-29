@@ -30,7 +30,6 @@ import {
 } from "@/lib/commandPalette";
 import { appToast } from "@/lib/toast";
 import { getProviderDisplayName } from "@/components/settings/providerConfig";
-import { useReducedEffects } from "@/lib/useMotionEnabled";
 import { durations } from "@/lib/motionTokens";
 import { Kbd } from "@/components/ui/Kbd";
 import { ModalBackdrop } from "@/components/ui/ModalShell";
@@ -53,22 +52,16 @@ const CATEGORY_ORDER: readonly PaletteCategory[] = [
 export const CommandPalette: React.FC<{ onClosed?: () => void }> = ({ onClosed }) => {
   const open = useAppStore((s) => s.commandPaletteOpen);
   const setOpen = useAppStore((s) => s.setCommandPaletteOpen);
-  const reducedEffects = useReducedEffects();
   const [mounted, setMounted] = useState(open);
   if (open && !mounted) setMounted(true);
   useEffect(() => {
     if (open || !mounted) return;
-    if (reducedEffects) {
-      setMounted(false);
-      onClosed?.();
-      return;
-    }
     const timer = window.setTimeout(() => {
       setMounted(false);
       onClosed?.();
     }, durations.fast + 20);
     return () => window.clearTimeout(timer);
-  }, [open, mounted, reducedEffects, onClosed]);
+  }, [open, mounted, onClosed]);
   const openSettings = useAppStore((s) => s.openSettings);
   const setShortcutsOpen = useAppStore((s) => s.setShortcutsOpen);
   const setActiveMainView = useAppStore((s) => s.setActiveMainView);

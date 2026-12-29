@@ -599,8 +599,6 @@ test("files and changes prioritize content at the minimum window size", async ({
   await filter.press("Enter");
   await expect(tree).toBeHidden();
   await expect(source).toBeFocused();
-  await page.emulateMedia({ reducedMotion: "reduce" });
-  await expect(page.locator("html")).toHaveAttribute("data-motion", "reduced");
   for (const width of [820, 360]) {
     await page.setViewportSize({ width, height: 580 });
     await directory.press("Enter");

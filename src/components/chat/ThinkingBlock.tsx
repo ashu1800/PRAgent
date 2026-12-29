@@ -4,7 +4,6 @@ import { useI18n } from "@/lib/i18n";
 import type { PalettePreset } from "@/lib/experiencePrefs";
 import { copyWithFeedback } from "@/lib/actionFeedback";
 import { markUserLayoutIntent } from "@/lib/layoutIntent";
-import { useReducedEffects } from "@/lib/useMotionEnabled";
 import { extractThinkingPreview, formatThinkingDuration } from "@/lib/agentHelpers";
 import { useSmoothStreamText } from "@/lib/useSmoothStreamText";
 import { useAppStore } from "@/stores/useAppStore";
@@ -144,8 +143,7 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
     const [preview, setPreview] = useState<{ length: number; height: number }>();
     const previewChars = holdExpanded && isStreaming && !preview ? thinking.length : 0;
     const renderedThinking = useSmoothStreamText(thinking, isStreaming, aurora);
-    const reduced = useReducedEffects();
-    const useSteppedWindow = reasoningStepped && !reduced;
+    const useSteppedWindow = reasoningStepped;
 
     const setManualPaused = (paused: boolean) => {
       manualScrollModeRef.current = paused;

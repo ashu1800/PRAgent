@@ -839,7 +839,6 @@ export interface UiPreferences {
   preferLocalAnthropicFonts?: boolean;
   fontFamilySans?: string;
   fontFamilyMono?: string;
-  motionMode?: "system" | "reduced";
   groupToolCalls?: boolean;
   lastCwd?: string;
   recentCwds: string[];

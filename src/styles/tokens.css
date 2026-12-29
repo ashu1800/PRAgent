@@ -66,7 +66,6 @@
   --dsh-claude-duration-stagger: 70ms;
   --dsh-claude-duration-dot-morph: 680ms;
   --dsh-claude-duration-dot-settle: 80ms;
-  --dsh-claude-duration-reduced: 0.01ms;
 
   --dsh-claude-period-dot-orbit: 2400ms;
   --dsh-claude-period-dot-cross: 1200ms;

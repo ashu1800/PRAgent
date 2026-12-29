@@ -1,5 +1,4 @@
 import { flushSync } from "react-dom";
-import { isMotionReduced } from "./motion";
 
 type Scene = "theme" | "main" | "home" | "image";
 let current: { skip: () => void; updated: Promise<void> } | undefined;
@@ -31,7 +30,7 @@ export function transitionView(
 
   skipViewTransition();
   if (typeof document === "undefined" || typeof document.startViewTransition !== "function" ||
-    document.hidden || isMotionReduced()) {
+    document.hidden) {
     update();
     return;
   }

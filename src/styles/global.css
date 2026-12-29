@@ -841,21 +841,6 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
   -webkit-text-fill-color: currentColor;
 }
 
-[data-motion="reduced"] .pragent-main-tab[data-active] .pragent-chat-tab-label {
-  background: none;
-  -webkit-text-fill-color: var(--ui-text-primary);
-  color: var(--ui-text-primary);
-  animation: none;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  :root:not([data-motion="full"]) .pragent-main-tab[data-active] .pragent-chat-tab-label {
-    background: none;
-    -webkit-text-fill-color: var(--ui-text-primary);
-    color: var(--ui-text-primary);
-    animation: none;
-  }
-}
 .pragent-main-tab[data-dragging] {
   z-index: 2;
   background: var(--ui-bg-elevated);
@@ -1100,7 +1085,7 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
 }
 [data-theme="dark"] .pragent-tray-mode { background-color: var(--ui-accent); }
 [data-theme="dark"] .pragent-tray-mode > span { transform: translateX(16px); }
-[data-motion="full"] .pragent-tray-menu {
+.pragent-tray-menu {
   & button { transition: background-color var(--ui-dur-fast), color var(--ui-dur-fast); }
   & button > svg { transition: color var(--ui-dur-fast); }
   & .pragent-tray-mode { transition: background-color var(--ui-dur-base) var(--ui-ease-snap); }
@@ -1624,12 +1609,6 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
 [data-theme="dark"][data-palette="rose"] .pragent-composer-shell:focus-within {
   border-color: rgba(236, 160, 182, 0.24);
   box-shadow: inset 0 1px 0 rgba(252, 218, 228, 0.09), 0 12px 32px rgba(0, 0, 0, 0.50);
-}
-
-[data-motion="reduced"] .pragent-composer-beam,
-[data-motion="reduced"] .pragent-composer-shell[data-composer-glow="true"]::after {
-  display: none !important;
-  animation: none !important;
 }
 
 @media (forced-colors: active) {
@@ -2950,9 +2929,6 @@ pre.pragent-tool-stream { max-height: 12lh; }
   18%, 62% { opacity: 1; transform: scaleY(1); animation-timing-function: var(--ui-ease-exit); }
   100% { opacity: 0; transform: scaleY(1); }
 }
-[data-motion="reduced"] [data-turn-landing="jump"]::after { animation: none; }
-[data-motion="reduced"] .pragent-error-shake { animation: none; }
-
 ::highlight(pragent-conversation-match) {
   background-color: color-mix(in srgb, var(--ui-accent) 24%, var(--ui-bg-elevated));
   color: var(--ui-text-primary);
@@ -2999,85 +2975,6 @@ pre.pragent-tool-stream { max-height: 12lh; }
   background: linear-gradient(110deg, color-mix(in srgb, var(--pragent-prism-core) 9%, transparent), transparent 78%), var(--ui-bg-elevated);
   border-color: color-mix(in srgb, var(--ui-accent) 22%, var(--ui-border-subtle));
   color: color-mix(in srgb, var(--ui-accent-ink) 75%, var(--ui-text-primary));
-}
-
-[data-motion="reduced"] {
-  --ui-dur-fast: 0ms;
-  --ui-dur-snap: 0ms;
-  --ui-dur-base: 0ms;
-  --ui-dur-layout: 0ms;
-  --ui-dur-panel: 0ms;
-  --ui-dur-page: 0ms;
-  --ui-dur-slow: 0ms;
-  --dsh-claude-duration-instant: 0.01ms;
-  --dsh-claude-duration-feedback: 0.01ms;
-  --dsh-claude-duration-reveal: 0.01ms;
-  --dsh-claude-duration-enter: 0.01ms;
-  --dsh-claude-duration-roll: 0.01ms;
-  --dsh-claude-duration-swap: 0.01ms;
-  --dsh-claude-duration-tab-underline: 0.01ms;
-  --dsh-claude-duration-flight: 0.01ms;
-  --dsh-claude-duration-step: 0.01ms;
-}
-
-[data-motion="reduced"] .transition,
-[data-motion="reduced"] .transition-colors,
-[data-motion="reduced"] .transition-opacity,
-[data-motion="reduced"] .transition-all,
-[data-motion="reduced"] .transition-transform,
-[data-motion="reduced"] .transition-shadow,
-[data-motion="reduced"] .dsh-smooth-caret,
-[data-motion="reduced"] .pragent-activity-tab,
-[data-motion="reduced"] .pragent-activity-badge,
-[data-motion="reduced"] .pragent-activity-ghost {
-  transition-duration: 0.001ms !important;
-  animation-duration: 0.001ms !important;
-}
-
-
-[data-motion="reduced"] .animate-spin,
-[data-motion="reduced"] .animate-pulse,
-[data-motion="reduced"] .animate-ping,
-[data-motion="reduced"] .animate-bounce,
-[data-motion="reduced"] .dsh-thinking-scroll[data-thinking-streaming="true"]::before,
-[data-motion="reduced"] .dsh-sweep-band,
-[data-motion="reduced"] .dsh-sweep-glyphs,
-[data-motion="reduced"] .dsh-roll-digit-exit,
-[data-motion="reduced"] .dsh-roll-digit-enter,
-[data-motion="reduced"] .dsh-file-roll-out,
-[data-motion="reduced"] .dsh-file-roll-in,
-[data-motion="reduced"] .dsh-swap-out,
-[data-motion="reduced"] .dsh-swap-in,
-[data-motion="reduced"] .dsh-process-icon-out,
-[data-motion="reduced"] .dsh-process-icon-in,
-[data-motion="reduced"] .dsh-icon-live-think .dsh-thinking-spark,
-[data-motion="reduced"] .dsh-icon-live-edit,
-[data-motion="reduced"] .dsh-icon-live-pulse,
-[data-motion="reduced"] .dsh-bubble-enter-grow {
-  animation: none !important;
-}
-
-[data-motion="reduced"] .pragent-animate-backdrop,
-[data-motion="reduced"] .pragent-modal-backdrop,
-[data-motion="reduced"] .pragent-animate-modal,
-[data-motion="reduced"] .pragent-animate-popover,
-[data-motion="reduced"] .pragent-animate-drawer {
-  animation: none !important;
-}
-
-[data-motion="reduced"] :is(.pragent-main-tab, .pragent-tab-action, .pragent-nav-menu button, .pragent-nav-menu svg, .pragent-new-session, .pragent-session-row, .pragent-sidebar-action),
-[data-motion="reduced"] :is(.pragent-code-actions button, .pragent-composer-pill, .pragent-send-btn, .pragent-stop-btn, .pragent-task-toggle),
-[data-motion="reduced"] :is(.pragent-nav-menu [role="option"], .pragent-select-menu [role="option"], .pragent-palette-option, .pragent-dialog-card button, .pragent-dialog-card input),
-[data-motion="reduced"] :is(.pragent-composer-input, .pragent-command-option, .pragent-draft-tools button, .pragent-thinking-copy),
-[data-motion="reduced"] :is(.pragent-extension-card, .pragent-plugins-view button, .pragent-activity-detail button, .pragent-agent-inspector button),
-[data-motion="reduced"] .pragent-process-toggle,
-[data-motion="reduced"] .pragent-tool-actions button,
-[data-motion="reduced"] .pragent-process-chevron,
-[data-motion="reduced"] .dsh-collapse,
-[data-motion="reduced"] .dsh-collapse > .dsh-collapse-inner,
-[data-motion="reduced"] .pragent-sidebar-collapse,
-[data-motion="reduced"] .pragent-sidebar-collapse > .pragent-sidebar-collapse-inner {
-  transition: none !important;
 }
 
 /* Reasoning-effort slider (ModelEffortSelector) — palette-driven, not a fixed accent. */
@@ -3366,23 +3263,6 @@ html:not([data-palette]) .pragent-effort-motif-aurora {
   animation: pragent-wait-wave 1.15s ease-in-out infinite;
 }
 
-[data-motion="reduced"] .pragent-effort-shimmer,
-[data-motion="reduced"] .pragent-effort-sway,
-[data-motion="reduced"] .pragent-effort-float,
-[data-motion="reduced"] .pragent-effort-bubble,
-[data-motion="reduced"] .pragent-effort-dust,
-[data-motion="reduced"] .pragent-effort-particle,
-[data-motion="reduced"] .pragent-effort-ember,
-[data-motion="reduced"] .pragent-star-twinkle,
-[data-motion="reduced"] .pragent-sparkle-pop,
-[data-motion="reduced"] .pragent-wait-spark-spin,
-[data-motion="reduced"] .pragent-wait-orbit-spin,
-[data-motion="reduced"] .pragent-wait-petal-spin,
-[data-motion="reduced"] .pragent-wait-pulse,
-[data-motion="reduced"] .pragent-wait-wave {
-  animation: none !important;
-}
-
 /* 为输入框上方的候选项留出空间；编辑区独立滚动，附件不再逐行推高草稿。 */
 .pragent-composer-root {
   --composer-room: calc(100dvh - var(--ui-titlebar-h) - var(--title-tabs-extra, 0px));
@@ -3533,12 +3413,6 @@ html:not([data-palette]) .pragent-effort-motif-aurora {
     transform: translate3d(0, 8px, 0) scale(0.96);
   }
 }
-[data-motion="reduced"] .pragent-metrics-panel {
-  transition: none !important;
-}
-@media (prefers-reduced-motion: reduce) {
-  :root:not([data-motion="full"]) .pragent-metrics-panel { transition: none !important; }
-}
 .pragent-metrics-panel .pragent-test-tube-col {
   position: sticky;
   top: 0;
@@ -3622,7 +3496,7 @@ html:not([data-palette]) .pragent-effort-motif-aurora {
 :is(.pragent-composer-pill, .pragent-tab-add):enabled:active {
   box-shadow: inset 0 1px 3px rgb(0 0 0 / 14%);
 }
-[data-motion="full"] :is(.pragent-composer-pill, .pragent-tab-add):enabled:active {
+:is(.pragent-composer-pill, .pragent-tab-add):enabled:active {
   scale: 0.98;
   transition-duration: var(--ui-dur-fast);
 }
@@ -4031,25 +3905,6 @@ a.pragent-file-chip code.pragent-file-chip > svg {
   background: color-mix(in srgb, var(--ui-accent-ink) 78%, transparent);
   animation: pragent-compaction-slide 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
-@media (prefers-reduced-motion: reduce) {
-  :root:not([data-motion="full"]) .pragent-compaction-fill {
-    transition: none;
-  }
-  :root:not([data-motion="full"]) .pragent-compaction-indeterminate {
-    width: 100%;
-    opacity: 0.35;
-    animation: none;
-  }
-}
-[data-motion="reduced"] .pragent-compaction-fill {
-  transition: none;
-}
-[data-motion="reduced"] .pragent-compaction-indeterminate {
-  width: 100%;
-  opacity: 0.35;
-  animation: none;
-}
-
 :is(.queue-dock, [data-goal-attached], .pragent-run-notice) button {
   min-width: 26px;
   min-height: 26px;
@@ -4352,12 +4207,6 @@ a.pragent-file-chip code.pragent-file-chip > svg {
   .dsw-composer-seat:has(.queue-dock, .pragent-goal-error) { position: relative; }
 }
 
-[data-motion="reduced"] :is(.queue-dock, [data-goal-attached], .pragent-run-notice) button {
-  transition: none !important;
-}
-[data-motion="reduced"] .queue-calendar .queue-page { animation: none; }
-[data-motion="reduced"] .queue-leaving { display: none; }
-
 /* 遮罩只渐变自身底色，面板入场时文字和焦点环保持不透明。 */
 @keyframes pragent-backdrop-in {
   from { background-color: transparent; }
@@ -4479,8 +4328,6 @@ a.pragent-file-chip code.pragent-file-chip > svg {
   transform-origin: left center;
   animation: pragent-toast-countdown linear forwards;
 }
-[data-motion="reduced"] .pragent-toast-progress { display: none; }
-
 /* Smooth Caret overlay (features/caret/caret.css) */
 @keyframes dsh-caret-blink {
   0%, 44% { opacity: 1; }
@@ -4515,11 +4362,6 @@ a.pragent-file-chip code.pragent-file-chip > svg {
 
 .pragent-stream-caret {
   animation: dsh-caret-blink 1.1s linear infinite;
-}
-
-[data-motion="reduced"] .pragent-stream-caret {
-  animation: none;
-  opacity: 0.7;
 }
 
 [data-palette="aurora"] .dsh-smooth-caret-blink {
@@ -4576,7 +4418,7 @@ a.pragent-file-chip code.pragent-file-chip > svg {
   transition-duration: var(--ui-dur-snap);
   transition-timing-function: var(--ui-ease-out);
 }
-[data-motion="full"] :is(.pragent-send-btn, .pragent-stop-btn):active {
+:is(.pragent-send-btn, .pragent-stop-btn):active {
   scale: 0.95;
   transition-duration: var(--ui-dur-fast);
 }
@@ -4696,11 +4538,6 @@ a.pragent-file-chip code.pragent-file-chip > svg {
   pointer-events: none;
 }
 
-[data-motion="reduced"] .pragent-stop-btn::before,
-[data-motion="reduced"] .pragent-stop-ring::before {
-  animation: none !important;
-}
-
 @media (forced-colors: active) {
   .pragent-stop-btn::before,
   .pragent-stop-ring {
@@ -4724,13 +4561,6 @@ a.pragent-file-chip code.pragent-file-chip > svg {
 
 .dsh-smooth-caret-blink[data-typing="false"] {
   animation: dsh-caret-blink 1.1s linear infinite;
-}
-
-[data-motion="reduced"] .dsh-smooth-caret-blink[data-typing="false"],
-[data-motion="reduced"] .dsh-smooth-caret-blink,
-[data-motion="reduced"] .dsh-smooth-caret {
-  animation: none !important;
-  transition: none !important;
 }
 
 /* CSS Custom Highlight 12-step streaming reveal (`useChatReveal`); uses currentColor to preserve syntax/link hues. */
@@ -5527,10 +5357,6 @@ input:focus-visible + :is(.pragent-checkbox-box, .pragent-switch-track) {
   .pragent-setting-row:has(input[type="range"], [role="combobox"], input[type="text"]) > .pragent-setting-field,
   .pragent-setting-field > :is([role="combobox"], input[type="text"], .pragent-stepper) { width: 100%; }
 }
-[data-motion="reduced"] :is(.pragent-settings-dialog *, .pragent-settings-option) {
-  transition: none !important;
-}
-
 .dsw-settings-nav-item {
   display: flex;
   width: 100%;
@@ -5676,12 +5502,6 @@ input:focus-visible + :is(.pragent-checkbox-box, .pragent-switch-track) {
 .pragent-send-mode[data-seg-ready="true"] button {
   transition: color var(--ui-dur-base) var(--ui-ease-snap);
 }
-[data-motion="reduced"] .pragent-seg-thumb {
-  transition: none;
-}
-@media (prefers-reduced-motion: reduce) {
-  .pragent-seg-thumb { transition: none; }
-}
 @media (forced-colors: active) {
   .pragent-seg-thumb { display: none; }
   :is(.dsw-settings-segmented, .pragent-segmented, .pragent-send-mode)[data-seg-ready="true"]
@@ -5728,8 +5548,8 @@ input:focus-visible + :is(.pragent-checkbox-box, .pragent-switch-track) {
   outline: 2px solid var(--ui-accent-ink);
   outline-offset: 2px;
 }
-[data-motion="full"] :is(.pragent-dismiss, .pragent-btn-primary, .pragent-dialog-actions button, .pragent-toast-action):enabled:active,
-[data-motion="full"] input:enabled:active + .pragent-checkbox-box {
+:is(.pragent-dismiss, .pragent-btn-primary, .pragent-dialog-actions button, .pragent-toast-action):enabled:active,
+input:enabled:active + .pragent-checkbox-box {
   scale: 0.97;
   transition-duration: var(--ui-dur-fast);
 }
@@ -6561,7 +6381,7 @@ button.pragent-hero-card:active {
   background-color: var(--ui-bg-hover-solid);
   box-shadow: none;
 }
-[data-motion="full"] button.pragent-hero-card:active {
+button.pragent-hero-card:active {
   transform: scale(0.985);
 }
 @media (forced-colors: active) {
@@ -7704,11 +7524,6 @@ button.pragent-hero-card:active {
 .pragent-beacon-dot {
   animation: pragent-beacon-breathe 2s ease-in-out infinite;
 }
-[data-motion="reduced"] .pragent-beacon-dot { animation: none; }
-@media (prefers-reduced-motion: reduce) {
-  :root:not([data-motion="full"]) .pragent-beacon-dot { animation: none; }
-}
-
 @keyframes pragent-fingerprint-flow {
   0%, 100% { stop-color: var(--fp-cyan); }
   25% { stop-color: var(--fp-blue); }
@@ -7719,10 +7534,6 @@ button.pragent-hero-card:active {
 .pragent-fingerprint-live stop:nth-child(2) { animation-delay: -0.6s; }
 .pragent-fingerprint-live stop:nth-child(3) { animation-delay: -1.2s; }
 .pragent-fingerprint-live stop:nth-child(4) { animation-delay: -1.8s; }
-[data-motion="reduced"] .pragent-fingerprint-live stop { animation: none; }
-@media (prefers-reduced-motion: reduce) {
-  :root:not([data-motion="full"]) .pragent-fingerprint-live stop { animation: none; }
-}
 .pragent-model-test:not([aria-disabled="true"]):is(:hover, :focus-visible) {
   color: var(--ui-accent-ink);
   background: color-mix(in srgb, var(--ui-accent) 12%, transparent);
@@ -7972,14 +7783,6 @@ button.pragent-hero-card:active {
 @keyframes pragent-activity-badge-exit {
   0% { opacity: 1; transform: scale(1); }
   100% { opacity: 0; transform: scale(0.55); }
-}
-
-[data-motion="reduced"] .pragent-activity-ghost {
-  animation: none;
-  opacity: 0;
-}
-[data-motion="reduced"] .pragent-activity-ghost .pragent-activity-badge {
-  animation: none;
 }
 
 .pragent-activity-tab {
@@ -8406,10 +8209,6 @@ html[data-chat-resizing="true"] .dsh-chat-width-handle :is(.dsh-chat-width-line,
 html[data-composer-resizing="true"] .dsh-chat-width-handle :is(.dsh-chat-width-line, .dsh-chat-width-line::after, .dsh-chat-width-grip, .dsh-chat-width-hud) {
   transition-property: opacity, transform, background-color !important;
 }
-[data-motion="reduced"] :is(.dsh-chat-width-line, .dsh-chat-width-line::after, .dsh-chat-width-grip) {
-  transition: none !important;
-}
-
 /* Process row semantic action icon transitions & subtle active motion */
 @keyframes dsh-process-icon-out {
   from {
@@ -8678,14 +8477,6 @@ html[data-composer-resizing="true"] .dsh-chat-width-handle :is(.dsh-chat-width-l
 @keyframes pragent-wb-loading-pulse {
   0%, 100% { opacity: 0.62; }
   50% { opacity: 1; }
-}
-[data-motion="reduced"] .pragent-wb-loading {
-  animation: none;
-}
-@media (prefers-reduced-motion: reduce) {
-  :root:not([data-motion="full"]) .pragent-wb-loading {
-    animation: none;
-  }
 }
 .pragent-wb-state[data-tone="error"] {
   box-sizing: border-box;
@@ -8998,22 +8789,6 @@ html[data-composer-resizing="true"] .dsh-chat-width-handle :is(.dsh-chat-width-l
   transition: transform var(--ui-dur-layout) var(--ui-ease-out);
 }
 
-[data-motion="reduced"] .pragent-tube-bubble {
-  animation: none;
-}
-[data-motion="reduced"] .pragent-tube-liquid-rect {
-  transition: none;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  :root:not([data-motion="full"]) .pragent-tube-bubble {
-    animation: none;
-  }
-  :root:not([data-motion="full"]) .pragent-tube-liquid-rect {
-    transition: none;
-  }
-}
-
 /* =========================================================
  * Sidebar Active Session Card, Indicator & Running Orb
  * =========================================================
@@ -9199,7 +8974,7 @@ html[data-composer-resizing="true"] .dsh-chat-width-handle :is(.dsh-chat-width-l
   background-color: var(--ui-bg-hover-solid);
   box-shadow: none;
 }
-[data-motion="full"] .pragent-new-session:active {
+.pragent-new-session:active {
   transform: scale(0.985);
 }
 
@@ -9456,29 +9231,6 @@ html[data-composer-resizing="true"] .dsh-chat-width-handle :is(.dsh-chat-width-l
   animation-delay: -0.8s;
 }
 
-[data-motion="reduced"] .pragent-sidebar-indicator::before,
-[data-motion="reduced"] .pragent-running-bar {
-  animation: none !important;
-  will-change: auto;
-}
-[data-motion="reduced"] .pragent-running-bar:nth-child(1) { transform: scaleY(0.55); }
-[data-motion="reduced"] .pragent-running-bar:nth-child(2) { transform: scaleY(0.8); }
-[data-motion="reduced"] .pragent-running-bar:nth-child(3) { transform: scaleY(1); }
-[data-motion="reduced"] .pragent-running-bar:nth-child(4) { transform: scaleY(0.7); }
-[data-motion="reduced"] .pragent-running-bar:nth-child(5) { transform: scaleY(0.45); }
-@media (prefers-reduced-motion: reduce) {
-  :root:not([data-motion="full"]) .pragent-sidebar-indicator::before,
-  :root:not([data-motion="full"]) .pragent-running-bar {
-    animation: none !important;
-    will-change: auto;
-  }
-  :root:not([data-motion="full"]) .pragent-running-bar:nth-child(1) { transform: scaleY(0.55); }
-  :root:not([data-motion="full"]) .pragent-running-bar:nth-child(2) { transform: scaleY(0.8); }
-  :root:not([data-motion="full"]) .pragent-running-bar:nth-child(3) { transform: scaleY(1); }
-  :root:not([data-motion="full"]) .pragent-running-bar:nth-child(4) { transform: scaleY(0.7); }
-  :root:not([data-motion="full"]) .pragent-running-bar:nth-child(5) { transform: scaleY(0.45); }
-}
-
 /* =========================================================
  * 克制交互动效底座：height: auto 过渡、骨架屏、错峰入场、阅读进度条、液态玻璃药丸
  * ========================================================= */
@@ -9578,15 +9330,6 @@ details[open]::details-content {
 .pragent-code-fade-in {
   animation: pragent-layer-fade-in var(--ui-dur-snap) var(--ui-ease-out);
 }
-[data-motion="reduced"] .pragent-code-fade-in {
-  animation: none;
-}
-@media (prefers-reduced-motion: reduce) {
-  :root:not([data-motion="full"]) .pragent-code-fade-in {
-    animation: none !important;
-  }
-}
-
 .pragent-reading-progress-fill {
   height: 100%;
   width: 100%;
@@ -9614,63 +9357,4 @@ details[open]::details-content {
   border-radius: inherit;
   pointer-events: none;
   background: radial-gradient(70% 55% at 24% 12%, rgba(255, 255, 255, 0.18), transparent 72%);
-}
-
-[data-motion="reduced"] details::details-content,
-[data-motion="reduced"] .pragent-collapse-body,
-[data-motion="reduced"] .pragent-skeleton::after,
-[data-motion="reduced"] .pragent-settings-stack > *,
-[data-motion="reduced"] .pragent-settings-preset::before {
-  animation: none !important;
-  transition: none !important;
-}
-[data-motion="reduced"] .pragent-settings-preset::before,
-[data-motion="reduced"] .pragent-skeleton::after {
-  display: none;
-}
-@media (prefers-reduced-motion: reduce) {
-  :root:not([data-motion="full"]) {
-    --ui-dur-fast: 0ms;
-    --ui-dur-snap: 0ms;
-    --ui-dur-base: 0ms;
-    --ui-dur-layout: 0ms;
-    --ui-dur-panel: 0ms;
-    --ui-dur-page: 0ms;
-    --ui-dur-slow: 0ms;
-  }
-  :root:not([data-motion="full"]) :is(
-    .animate-spin, .animate-pulse, .animate-ping, .animate-bounce,
-    .pragent-animate-backdrop, .pragent-modal-backdrop, .pragent-animate-modal, .pragent-animate-popover, .pragent-animate-drawer,
-    .pragent-composer-beam::after, .pragent-stop-btn::before, .pragent-stop-ring::before,
-    .pragent-stream-caret, .dsh-smooth-caret-blink, .pragent-activity-ghost, .pragent-activity-badge,
-    .dsh-thinking-scroll[data-thinking-streaming="true"]::before, .dsh-sweep-band, .dsh-sweep-glyphs,
-    .pragent-effort-sway, .pragent-effort-float, .pragent-effort-bubble, .pragent-effort-dust,
-    .pragent-effort-particle, .pragent-effort-ember, .pragent-star-twinkle, .pragent-sparkle-pop,
-    .pragent-wait-spark-spin, .pragent-wait-orbit-spin, .pragent-wait-petal-spin,
-    .pragent-wait-pulse, .pragent-wait-wave, .queue-calendar .queue-page,
-    [data-turn-landing="jump"]::after, .dsh-bubble-enter-grow,
-    .pragent-error-shake
-  ) {
-    animation: none !important;
-  }
-  :root:not([data-motion="full"]) :is(
-    details::details-content, .pragent-collapse-body, .pragent-skeleton::after,
-    .pragent-settings-stack > *, .pragent-settings-preset::before
-  ) {
-    animation: none !important;
-    transition: none !important;
-  }
-  :root:not([data-motion="full"]) :is(
-    .pragent-settings-preset::before, .pragent-skeleton::after, .pragent-toast-progress
-  ) {
-    display: none;
-  }
-  :root:not([data-motion="full"]) :is(
-    .dsh-collapse, .pragent-sidebar-collapse, .dsh-smooth-caret,
-    .transition, .transition-colors, .transition-opacity, .transition-all, .transition-transform, .transition-shadow,
-    .pragent-activity-tab, .pragent-activity-badge, .pragent-activity-ghost,
-    .pragent-composer-shell, .pragent-scroll-pill, .pragent-reading-progress-fill
-  ) {
-    transition: none !important;
-  }
 }

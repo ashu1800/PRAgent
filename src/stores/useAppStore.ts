@@ -60,7 +60,6 @@ interface AppStoreState {
   preferLocalAnthropicFonts: boolean;
   fontFamilySans: string;
   fontFamilyMono: string;
-  motionMode: "system" | "reduced";
   sidebarCollapsed: boolean;
   sidebarWidth: number;
   mobileDrawerOpen: boolean;
@@ -105,7 +104,6 @@ interface AppStoreState {
   setPreferLocalAnthropicFonts: (enabled: boolean) => void;
   setFontFamilySans: (family: string) => void;
   setFontFamilyMono: (family: string) => void;
-  setMotionMode: (mode: "system" | "reduced") => void;
   toggleSidebar: () => void;
   setSidebarWidth: (width: number) => void;
   setMobileDrawerOpen: (open: boolean) => void;
@@ -253,34 +251,6 @@ function initialFontMono(): string {
   return readStorageItem("pragent-font-mono") || "";
 }
 
-const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
-
-function systemPrefersReducedMotion(): boolean {
-  return typeof window !== "undefined" && typeof window.matchMedia === "function"
-    ? window.matchMedia(REDUCED_MOTION_QUERY).matches
-    : false;
-}
-
-/**
- * `mode` is the user's preference ("system" follows the OS, "reduced" forces it off). The
- * `data-motion` attribute carries the resolved value so the existing CSS rules keep working:
- * "system" + OS reduce → "reduced", otherwise "full".
- */
-function applyDomMotion(mode: "system" | "reduced"): "system" | "reduced" {
-  const normalized: "system" | "reduced" = mode === "reduced" ? "reduced" : "system";
-  if (typeof document !== "undefined") {
-    const resolved = normalized === "reduced" || systemPrefersReducedMotion() ? "reduced" : "full";
-    document.documentElement.setAttribute("data-motion", resolved);
-  }
-  writeStorageItem("pragent-motion", normalized);
-  return normalized;
-}
-
-function initialMotionMode(): "system" | "reduced" {
-  const saved = readStorageItem("pragent-motion");
-  return applyDomMotion(saved === "reduced" ? "reduced" : "system");
-}
-
 function applyDomTheme(pref: "light" | "dark", fontSize: number): "light" | "dark" {
   if (typeof document !== "undefined") {
     document.documentElement.setAttribute("data-theme", pref);
@@ -297,7 +267,6 @@ let persistChain: Promise<void> = Promise.resolve();
 // archives/pins/workspace order on disk with empty lists (seen after an update restart).
 let prefsHydrated = false;
 let persistFailureNotified = false;
-let motionListenerBound = false;
 let beforeUnloadBound = false;
 let settingsGuardSeq = 0;
 
@@ -344,13 +313,6 @@ function initialFontSize(): number {
 }
 
 export const useAppStore = create<AppStoreState>((set, get) => {
-  // Re-resolve `data-motion` when the OS flips reduced-motion.
-  if (typeof window !== "undefined" && !motionListenerBound && typeof window.matchMedia === "function") {
-    motionListenerBound = true;
-    const motionMq = window.matchMedia(REDUCED_MOTION_QUERY);
-    motionMq.addEventListener?.("change", () => applyDomMotion(get().motionMode));
-  }
-
   const schedulePersistPrefs = () => {
     if (persistTimer) clearTimeout(persistTimer);
     persistTimer = setTimeout(() => {
@@ -384,7 +346,6 @@ export const useAppStore = create<AppStoreState>((set, get) => {
   })(),
   fontFamilySans: initialFontSans(),
   fontFamilyMono: initialFontMono(),
-  motionMode: initialMotionMode(),
   sidebarCollapsed: false,
   sidebarWidth: initialSidebarWidth(),
   mobileDrawerOpen: false,
@@ -456,7 +417,6 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     const fontFamilySans = hasPendingDebounce ? cur.fontFamilySans : (prefs.fontFamilySans ?? "");
     const fontFamilyMono = hasPendingDebounce ? cur.fontFamilyMono : (prefs.fontFamilyMono ?? "");
     applyDomFonts(preferLocalAnthropicFonts, fontFamilySans, fontFamilyMono);
-    const motionMode = applyDomMotion(prefs.motionMode === "reduced" ? "reduced" : "system");
     const locale: AppLocale = prefs.locale === "en" ? "en" : "zh-CN";
     writeStorageItem("pragent-locale", locale);
     document.documentElement.lang = locale;
@@ -473,7 +433,6 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       preferLocalAnthropicFonts,
       fontFamilySans,
       fontFamilyMono,
-      motionMode,
       sidebarCollapsed: prefs.sidebarCollapsed,
       sidebarWidth,
       groupToolCalls: prefs.groupToolCalls ?? true,
@@ -541,12 +500,6 @@ export const useAppStore = create<AppStoreState>((set, get) => {
     applyDomFonts(s.preferLocalAnthropicFonts, s.fontFamilySans, family);
     set({ fontFamilyMono: family });
     schedulePersistPrefs();
-  },
-
-  setMotionMode(mode) {
-    const motionMode = applyDomMotion(mode);
-    set({ motionMode });
-    get().persistPrefs();
   },
 
   toggleSidebar() {
@@ -939,7 +892,6 @@ export const useAppStore = create<AppStoreState>((set, get) => {
       preferLocalAnthropicFonts: s.preferLocalAnthropicFonts,
       fontFamilySans: s.fontFamilySans,
       fontFamilyMono: s.fontFamilyMono,
-      motionMode: s.motionMode,
       sidebarCollapsed: s.sidebarCollapsed,
       sidebarWidth: s.sidebarWidth,
       groupToolCalls: s.groupToolCalls,

@@ -1,15 +1,6 @@
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { LazyMotion, MotionConfig, type FeatureBundle } from "motion/react";
-import { skipViewTransition } from "@/lib/viewTransition";
-import { isMotionReduced } from "@/lib/motion";
-import { MotionEnabledContext, ReducedEffectsContext } from "@/lib/useMotionEnabled";
-
-function subscribeToMotionPreference(notify: () => void) {
-  // useAppStore 已将系统与应用偏好合并。全树共享一次监听，Portal 也使用同一状态。
-  const observer = new MutationObserver(notify);
-  observer.observe(document.documentElement, { attributeFilter: ["data-motion"] });
-  return () => observer.disconnect();
-}
+import { MotionEnabledContext } from "@/lib/useMotionEnabled";
 
 function createFeatureLoader() {
   // LazyMotion 在挂载时只调用一次 loader。保持 Provider 和子树身份稳定，
@@ -20,13 +11,11 @@ function createFeatureLoader() {
 }
 
 export function MotionProvider({ children }: { children: ReactNode }) {
-  const reduced = useSyncExternalStore(subscribeToMotionPreference, isMotionReduced);
   const [loader] = useState(createFeatureLoader);
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
-    if (reduced) skipViewTransition();
-    if (reduced || ready) return;
+    if (ready) return;
     let active = true;
     let retries = 1;
     const listen = () => {
@@ -57,15 +46,13 @@ export function MotionProvider({ children }: { children: ReactNode }) {
       active = false;
       stopListening();
     };
-  }, [loader, ready, reduced]);
+  }, [loader, ready]);
 
   return (
-    <ReducedEffectsContext.Provider value={reduced}>
-      <MotionEnabledContext.Provider value={ready && !reduced}>
-        <MotionConfig reducedMotion={reduced ? "always" : "never"} skipAnimations={reduced}>
-          <LazyMotion features={loader.load} strict>{children}</LazyMotion>
-        </MotionConfig>
-      </MotionEnabledContext.Provider>
-    </ReducedEffectsContext.Provider>
+    <MotionEnabledContext.Provider value={ready}>
+      <MotionConfig reducedMotion="never" skipAnimations={false}>
+        <LazyMotion features={loader.load} strict>{children}</LazyMotion>
+      </MotionConfig>
+    </MotionEnabledContext.Provider>
   );
 }

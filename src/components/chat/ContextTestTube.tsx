@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useId, useRef } from "react";
 import { formatContextTokens } from "@/lib/contextStats";
-import { useReducedEffects } from "@/lib/useMotionEnabled";
 
 interface ContextTestTubeProps {
   /** Context usage ratio clamped to [0, 1]. */
@@ -173,7 +172,6 @@ export const ContextTestTube: React.FC<ContextTestTubeProps> = ({
     }
   }, []);
 
-  const reduced = useReducedEffects();
   const ensureLoop = useCallback(() => {
     const p = physicsRef.current;
     if (p.rafId || fillHeightRef.current <= 0) return;
@@ -232,18 +230,18 @@ export const ContextTestTube: React.FC<ContextTestTubeProps> = ({
 
   const excite = useCallback(
     (tiltImpulse: number, rippleBoost: number) => {
-      if (fillHeightRef.current <= 0 || reduced) return;
+      if (fillHeightRef.current <= 0) return;
       const p = physicsRef.current;
       p.tiltVel = Math.max(-72, Math.min(72, p.tiltVel + tiltImpulse));
       p.ripple = Math.min(1.25, Math.max(p.ripple, rippleBoost));
       ensureLoop();
     },
-    [ensureLoop, reduced]
+    [ensureLoop]
   );
 
   useEffect(() => {
     const p = physicsRef.current;
-    if (reduced || fillHeight <= 0) {
+    if (fillHeight <= 0) {
       if (p.rafId) window.cancelAnimationFrame(p.rafId);
       p.rafId = p.tilt = p.tiltVel = p.ripple = p.surfaceVel = 0;
       p.displaySurfaceY = surfaceY;
@@ -251,7 +249,7 @@ export const ContextTestTube: React.FC<ContextTestTubeProps> = ({
       excite(10, 0.35);
     }
     applyFrame();
-  }, [applyFrame, excite, fillHeight, surfaceY, reduced]);
+  }, [applyFrame, excite, fillHeight, surfaceY]);
 
   useEffect(() => {
     const p = physicsRef.current;

@@ -109,7 +109,7 @@ const SETTINGS_NAV_GROUPS: ReadonlyArray<{
       {
         id: "experience",
         labelKey: "settings.nav.experience",
-        keywords: "appearance chat theme palette font size ligatures layout width motion thinking tool calls 外观 对话 主题 配色 字体 字号 连字 布局 宽度 动效 思考 工具调用",
+        keywords: "appearance chat theme palette font size ligatures layout width thinking tool calls 外观 对话 主题 配色 字体 字号 连字 布局 宽度 思考 工具调用",
       },
       {
         id: "agent",
@@ -167,7 +167,7 @@ const connectionRows: I18nKey[] = [
 const searchRows: Partial<Record<NavItem["id"], I18nKey[]>> = {
   general: ["settings.language", "settings.systemNotifications"],
   experience: [
-    "settings.theme", "settings.experience.palette", "settings.fontSize", "settings.motion",
+    "settings.theme", "settings.experience.palette", "settings.fontSize",
     "settings.experience.chatWidth", "settings.hideThinking", "settings.groupToolCalls", ...typographyRows,
   ],
   agent: [
@@ -265,8 +265,6 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
   const setFontFamilySans = useAppStore((s) => s.setFontFamilySans);
   const fontFamilyMono = useAppStore((s) => s.fontFamilyMono);
   const setFontFamilyMono = useAppStore((s) => s.setFontFamilyMono);
-  const motionMode = useAppStore((s) => s.motionMode);
-  const setMotionMode = useAppStore((s) => s.setMotionMode);
   const groupToolCalls = useAppStore((s) => s.groupToolCalls);
   const setGroupToolCalls = useAppStore((s) => s.setGroupToolCalls);
   const hotkeys = useAppStore((s) => s.hotkeys);
@@ -1043,27 +1041,6 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                     </div>
                   </SettingRow>
 
-                  <SettingRow setting="settings.motion" title={t("settings.motion")}>
-                    <div className={segmentedWrap} role="group" aria-label={t("settings.motion")}>
-                      {(
-                        [
-                          { id: "system", label: t("settings.motion.system") },
-                          { id: "reduced", label: t("settings.motion.reduced") },
-                        ] as const
-                      ).map((opt) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          aria-pressed={motionMode === opt.id}
-                          onClick={() => setMotionMode(opt.id)}
-                          data-active={motionMode === opt.id || undefined}
-                          className="dsw-settings-segment cursor-pointer"
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
-                  </SettingRow>
                 </SettingsGroup>}
 
                 {section === "experience" && <SettingsGroup

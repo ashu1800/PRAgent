@@ -263,7 +263,7 @@ test("scrolling the conversation keeps the icons fixed, and settled subagents le
   expect(remaining.y + remaining.height / 2).toBeCloseTo(view.y + view.height / 2, 0);
 });
 
-test("activity rail animates entry, exit, reflow, and honors reduced motion", async ({ page }) => {
+test("activity rail animates entry, exit, and reflow", async ({ page }) => {
   await page.goto("/?scenario=long&jobs=sample&subagents=running");
   const railGroup = page.getByRole("group", { name: "后台活动" });
   const rail = page.locator("[data-activity-rail]");
@@ -329,31 +329,6 @@ test("activity rail animates entry, exit, reflow, and honors reduced motion", as
   await waitForRailCentered(page, railGroup);
   await expect.poll(async () => rail.evaluate((el) => el.getAnimations({ subtree: true }).length)).toBe(0);
 
-  await page.evaluate(() => document.documentElement.setAttribute("data-motion", "reduced"));
-  await page.evaluate(async () => {
-    const { useSubagentStore } = await import("/src/stores/useSubagentStore.ts");
-    const store = useSubagentStore.getState();
-    const tree = Object.values(store.subagentTrees)[0];
-    const next = { ...tree.subagents[0], name: "worker-5", childId: "worker-5", startedAt: Date.now() };
-    store.updateSubagentTree(tree.rootSessionId, {
-      ...tree, running: 5, subagents: [...tree.subagents, next],
-    });
-  });
-  await expect(icons).toHaveCount(5);
-  expect(await icons.last().evaluate((el) => el.getAnimations().length)).toBe(0);
-  expect(await rail.evaluate((el) => el.getAnimations().length)).toBe(0);
-  await page.evaluate(async () => {
-    const { useSubagentStore } = await import("/src/stores/useSubagentStore.ts");
-    const store = useSubagentStore.getState();
-    const tree = Object.values(store.subagentTrees)[0];
-    store.updateSubagentTree(tree.rootSessionId, {
-      ...tree,
-      running: 4,
-      subagents: tree.subagents.map((sub) => (sub.childId === "worker-5" ? { ...sub, status: "completed" } : sub)),
-    });
-  });
-  await expect(icons).toHaveCount(4);
-  await expect(page.locator("[data-activity-exit]")).toHaveCount(0);
 });
 
 test("last activity exits in place before the rail unmounts", async ({ page }) => {

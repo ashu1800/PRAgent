@@ -60,13 +60,14 @@ const appearances = BACKDROP_PRESETS.flatMap((preset) => ["light", "dark"].map((
 for (const { preset, theme } of appearances) {
   test(`the ${theme} ${preset} keeps its 2D appearance when the worker takes over`, async ({ page }) => {
     await selectPreset(page, preset);
-    // 两种绘制器暂停在相同起始相位。先保留 2D 启动画布，再放行 Worker。
-    await page.emulateMedia({ reducedMotion: "reduce" });
+    // 冻结 Worker 的帧时钟，让 2D 启动画布与 Worker 首帧停留在同一起始相位。
     let resume!: () => void;
     const ready = new Promise<void>((resolve) => { resume = resolve; });
     await page.route("**/aurora.worker.ts*", async (route) => {
       await ready;
-      await route.continue();
+      const response = await route.fetch();
+      const body = await response.text();
+      await route.fulfill({ response, body: `${body}\nself.requestAnimationFrame = () => 0;\n` });
     });
     await page.goto(`/?scenario=session&theme=${theme}`, { waitUntil: "domcontentloaded" });
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
@@ -109,7 +110,6 @@ for (const { preset, theme } of appearances) {
 
 test("the visible 2D preview tracks theme and pixel density while the worker loads", async ({ page }) => {
   await selectPreset(page, "forest");
-  await page.emulateMedia({ reducedMotion: "reduce" });
   let resume!: () => void;
   const ready = new Promise<void>((resolve) => { resume = resolve; });
   await page.route("**/aurora.worker.ts*", async (route) => {
@@ -392,17 +392,6 @@ test("the aurora worker keeps drawing during typing and while the visible window
   expect(await count()).toBe(paused);
   await openMainView(page, "对话");
   await expect.poll(count).toBeGreaterThan(paused);
-  await page.evaluate(() => { document.documentElement.dataset.motion = "reduced"; });
-  const reduced = await count();
-  await page.waitForTimeout(160);
-  expect(await count()).toBe(reduced);
-  // 动画已暂停，切换配色只需一帧，光晕和点阵一起提交，无需再画整屏蒙版。
-  await page.evaluate(async () => {
-    const { useAppStore } = await import("/src/stores/useAppStore.ts");
-    useAppStore.getState().setTheme("light");
-  });
-  await expect.poll(count).toBe(reduced + 1);
-  expect((await page.evaluate(backdropStats)).lit).toBeGreaterThan(0);
   await page.emulateMedia({ forcedColors: "active" });
   await expect(page.locator("[data-aurora-wave]")).toBeHidden();
 });

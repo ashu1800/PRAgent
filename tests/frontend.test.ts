@@ -5801,7 +5801,6 @@ describe("streamSlide and collapse busy guards", () => {
     const base = {
       following: true,
       streaming: true,
-      reducedMotion: false,
       holding: false,
       userIntent: false,
       collapseBusy: false,
@@ -5810,7 +5809,6 @@ describe("streamSlide and collapse busy guards", () => {
     assert.equal(shouldSlide(base), true);
     assert.equal(shouldSlide({ ...base, collapseBusy: true }), false);
     assert.equal(shouldSlide({ ...base, userIntent: true }), false);
-    assert.equal(shouldSlide({ ...base, reducedMotion: true }), false);
     assert.equal(shouldSlide({ ...base, grewPx: 0.2 }), false);
   });
 
@@ -6218,7 +6216,6 @@ describe("index.html first-frame bootstrap", () => {
   function runFirstFrame(options: {
     storage?: Record<string, string>;
     prefersDark?: boolean;
-    prefersReducedMotion?: boolean;
   } = {}) {
     const html = fs.readFileSync(path.join(ROOT, "index.html"), "utf8");
     const match = /<script>\s*([\s\S]*?)<\/script>/.exec(html);
@@ -6242,12 +6239,7 @@ describe("index.html first-frame bootstrap", () => {
     };
     const window = {
       matchMedia: (query: string) => ({
-        matches:
-          query === "(prefers-color-scheme: dark)"
-            ? Boolean(options.prefersDark)
-            : query === "(prefers-reduced-motion: reduce)"
-              ? Boolean(options.prefersReducedMotion)
-              : false,
+        matches: query === "(prefers-color-scheme: dark)" ? Boolean(options.prefersDark) : false,
       }),
     };
     const localStorage = {
@@ -6264,7 +6256,6 @@ describe("index.html first-frame bootstrap", () => {
     const { attributes, properties, documentElement } = runFirstFrame();
     assert.equal(attributes.get("data-theme"), "light");
     assert.equal(attributes.get("data-palette"), "aurora");
-    assert.equal(attributes.get("data-motion"), "full");
     assert.equal(attributes.get("data-process-layout"), "column");
     assert.equal(attributes.get("data-home-layout"), "classic");
     assert.equal(attributes.get("data-turn-nav-position"), "left-center");
@@ -6278,43 +6269,26 @@ describe("index.html first-frame bootstrap", () => {
     assert.equal(documentElement.lang, "zh-CN");
   });
 
-  it("falls back for invalid theme, font size, locale and motion values", () => {
+  it("falls back for invalid theme, font size, locale and sidebar values", () => {
     const { attributes, properties, documentElement } = runFirstFrame({
       storage: {
         "pragent-theme": "sepia",
         "pragent-font-size": "99",
         "pragent-locale": "fr",
-        "pragent-motion": "weird",
         "pragent-sidebar-width": "9999",
       },
     });
     assert.equal(attributes.get("data-theme"), "light");
     assert.equal(properties.has("--dsw-font-size-base"), false);
     assert.equal(properties.has("--ui-sidebar-w"), false);
-    assert.equal(attributes.get("data-motion"), "full");
     assert.equal(documentElement.lang, "zh-CN");
   });
 
-  it("resolves system theme and reduced-motion preferences", () => {
+  it("resolves system theme preferences", () => {
     const dark = runFirstFrame({ storage: { "pragent-theme": "system" }, prefersDark: true });
     assert.equal(dark.attributes.get("data-theme"), "dark");
     const light = runFirstFrame({ storage: { "pragent-theme": "system" }, prefersDark: false });
     assert.equal(light.attributes.get("data-theme"), "light");
-    const forcedReduced = runFirstFrame({
-      storage: { "pragent-motion": "reduced" },
-      prefersReducedMotion: false,
-    });
-    assert.equal(forcedReduced.attributes.get("data-motion"), "reduced");
-    const osReduced = runFirstFrame({
-      storage: { "pragent-motion": "system" },
-      prefersReducedMotion: true,
-    });
-    assert.equal(osReduced.attributes.get("data-motion"), "reduced");
-    const full = runFirstFrame({
-      storage: { "pragent-motion": "system" },
-      prefersReducedMotion: false,
-    });
-    assert.equal(full.attributes.get("data-motion"), "full");
   });
 
   it("applies experience prefs and migrations consistently with runtime", () => {

@@ -1,7 +1,7 @@
 /**
  * DSH + dsh-claude-style conversation UI & interaction preferences.
- * Stored independently in localStorage so theme palettes, layout choices,
- * and motion toggles apply synchronously before first paint without breaking
+ * Stored independently in localStorage so theme palettes and layout choices
+ * apply synchronously before first paint without breaking
  * existing Tauri UiPreferences serialization.
  */
 

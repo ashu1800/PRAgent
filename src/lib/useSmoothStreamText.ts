@@ -1,5 +1,4 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { useReducedEffects } from "./useMotionEnabled";
 import {
   IMMEDIATE_BACKLOG_CHARS,
   advanceSmoothCursor,
@@ -23,8 +22,7 @@ export function useSmoothStreamText(
   initialChars = 4,
   adaptive = false,
 ): string {
-  const reduced = useReducedEffects();
-  const active = streaming && !reduced;
+  const active = streaming;
   const immediateBacklogChars = adaptive ? BODY_IMMEDIATE_BACKLOG_CHARS : IMMEDIATE_BACKLOG_CHARS;
   const largeBacklogChars = adaptive ? BODY_LARGE_BACKLOG_CHARS : Infinity;
   const [displayedLen, setDisplayedLen] = useState(() =>

@@ -1,19 +1,3 @@
-/**
- * Resolved reduced-motion check aligned with `useAppStore` (`data-motion="reduced"`).
- * Falls back to the system media query when running before the store initializes.
- */
-export function isMotionReduced(): boolean {
-  if (typeof document !== "undefined") {
-    const attr = document.documentElement.getAttribute("data-motion");
-    if (attr === "reduced") return true;
-    if (attr === "full") return false;
-  }
-  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
-    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  }
-  return false;
-}
-
 /** 跨屏时 CSS 尺寸可能不变。每次离开当前像素密度，都要改为监听新密度。 */
 export function watchPixelRatio(onChange: () => void): () => void {
   let ratio = window.devicePixelRatio;

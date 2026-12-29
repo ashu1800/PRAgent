@@ -32,16 +32,6 @@ function initialTrayState(): TrayUiState {
   };
 }
 
-function applyTrayDomMotion(): void {
-  let reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  try {
-    reduced ||= localStorage.getItem("pragent-motion") === "reduced";
-  } catch {
-    // 无法读取本地设置时跟随系统。
-  }
-  document.documentElement.dataset.motion = reduced ? "reduced" : "full";
-}
-
 function dismissMenu() {
   void api.trayHideMenu().catch(() => {});
 }
@@ -77,18 +67,14 @@ export const TrayMenuWindow: React.FC = () => {
   }, [locale, theme]);
 
   useLayoutEffect(() => {
-    // 原生窗口隐藏后会复用，主窗口可能已更改配色和动效偏好。
+    // 原生窗口隐藏后会复用，主窗口可能已更改配色偏好。
     document.documentElement.dataset.palette = loadExperiencePrefs().palettePreset;
-    applyTrayDomMotion();
     menuRef.current?.focus({ preventScroll: true });
   }, [openKey]);
 
   useEffect(() => {
     let active = true;
     let receivedUpdate = false;
-    const motionMq = window.matchMedia("(prefers-reduced-motion: reduce)");
-    motionMq.addEventListener("change", applyTrayDomMotion);
-
     const subscriptions = ["tray-menu://opened", "tray-menu://prefs", "tray-menu://run-status"].map((name) =>
       listen<TrayUiState | TrayRunStatus>(name, ({ payload }) => {
         if (!active || !payload) return;
@@ -109,7 +95,6 @@ export const TrayMenuWindow: React.FC = () => {
 
     return () => {
       active = false;
-      motionMq.removeEventListener("change", applyTrayDomMotion);
       for (const subscription of subscriptions) void subscription.then((unlisten) => unlisten?.());
     };
   }, []);

@@ -28,7 +28,6 @@
  * back up without a second copy of the card fighting for it.
  */
 
-import { isMotionReduced } from "./motion";
 import {
   computeArrowLaunchOrigin,
   FlightRect,
@@ -252,7 +251,6 @@ function updateRibbon(
 }
 
 function spawnLandingEffects(targetEl: HTMLElement, rect: FlightRect): void {
-  if (isMotionReduced()) return;
   const ring = document.createElement("div");
   ring.setAttribute("aria-hidden", "true");
   ring.setAttribute("data-send-flight-ring", "true");
@@ -312,7 +310,7 @@ function finishFlight(flight: ActiveFlight, holdLock = true): void {
   }
 }
 
-/** 减弱动效、隐藏窗口和连续发送时，立即交回真实气泡。 */
+/** 隐藏窗口和连续发送时，立即交回真实气泡。 */
 export function cancelSendFlight(): void {
   pendingFlight = null;
   if (activeFlight) finishFlight(activeFlight, false);
@@ -322,7 +320,7 @@ export function cancelSendFlight(): void {
 
 export function captureSendFlightSource(text: string): void {
   cancelSendFlight();
-  if (typeof document === "undefined" || document.hidden || isMotionReduced() || !text.trim()) return;
+  if (typeof document === "undefined" || document.hidden || !text.trim()) return;
 
   // Prefer the text area for validity checks while recording the composer box top rim
   // so the arrow launches straight up from directly beneath the destination bubble.
@@ -356,7 +354,7 @@ export function isSendFlightLocked(): boolean {
  * StrictMode double effect (or a re-render) retry instead of silently dropping the flight.
  * Once the card exists it owns the animation and cleans itself up on finish.
  *
- * When no flight is pending (feature off, reduced motion, expired capture) the bubble is
+ * When no flight is pending (feature off, expired capture) the bubble is
  * left untouched and gets the normal CSS entrance instead.
  */
 export function launchSendFlight(targetEl: HTMLElement | null): (() => void) | void {
@@ -370,7 +368,7 @@ export function launchSendFlight(targetEl: HTMLElement | null): (() => void) | v
   }
 
   const source = pendingFlight;
-  if (!source || isMotionReduced() || performance.now() - source.capturedAt > 1200) {
+  if (!source || performance.now() - source.capturedAt > 1200) {
     targetEl.classList.add("dsh-bubble-enter-grow");
     return;
   }

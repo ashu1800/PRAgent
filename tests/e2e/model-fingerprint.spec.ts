@@ -70,8 +70,6 @@ test("指纹测试只标记被测模型，期间可调整推理、切换模型�
   await menu.getByRole("menuitem", { name: "测试 Mock Text 的模型指纹" }).dispatchEvent("click");
   const stop = running.locator("linearGradient stop").first();
   await expect(stop).toHaveCSS("animation-name", "pragent-fingerprint-flow");
-  await page.evaluate(() => document.documentElement.setAttribute("data-motion", "reduced"));
-  await expect(stop).toHaveCSS("animation-name", "none");
   await expect(running.locator("svg")).toBeVisible();
   await sonnet.hover();
   await running.hover();

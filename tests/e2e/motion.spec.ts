@@ -49,29 +49,25 @@ test("blocked layout features leave settings, popovers and dismissal usable", as
   await expect(page.locator(".pragent-theme-picker")).toHaveCount(0);
 });
 
-test("motion preference interrupts settings exits, sidebar reversals and future transitions", async ({ page }) => {
+test("keeps full motion even when the system prefers reduced motion", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/?scenario=session");
   const composer = page.locator("[data-composer-input]");
   await expect(composer).toBeVisible();
+  await expect(page.locator("html")).not.toHaveAttribute("data-motion", "reduced");
   await page.locator("#main-tab-chat").press("Control+Comma");
   const dialog = page.getByRole("dialog", { name: "设置" });
   await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "外观与对话", exact: true }).click();
+  await expect(page.locator('[data-setting="settings.motion"]')).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: /^(减弱|Reduced|系统|System)$/ })).toHaveCount(0);
   await page.keyboard.press("Escape");
-  await page.keyboard.press("Control+Comma");
-  await expect(dialog).toBeVisible();
-  await expect(page.locator(".pragent-settings-dialog")).toHaveCount(1);
-  await page.keyboard.press("Escape");
-  await page.emulateMedia({ reducedMotion: "reduce" });
   await expect(page.locator(".pragent-settings-dialog")).toHaveCount(0);
-  await expect(page.locator("html")).toHaveAttribute("data-motion", "reduced");
-  await page.emulateMedia({ reducedMotion: "no-preference" });
   const collapse = page.getByRole("button", { name: /收起侧边栏/ });
   await collapse.click();
   await page.keyboard.press("Control+b");
-  await page.emulateMedia({ reducedMotion: "reduce" });
   await expect(collapse).toBeVisible();
   const aside = page.locator(".pragent-desktop-sidebar aside");
-  await expect.poll(() => aside.evaluate((el) => el.getAnimations().length)).toBe(0);
   await expect(aside).toHaveCSS("width", "288px");
   await openMainView(page, "计划");
   await expect(page.locator("#main-view-plan")).toBeVisible();
@@ -204,25 +200,6 @@ for (const entry of ["markdown", "draft", "sent"] as const) {
       .toEqual([["thumb"], ["preview"], ["preview"], ["thumb"]]);
   });
 }
-
-test("reducing motion during a send reveals the bubble and cancels every flight layer", async ({ page }) => {
-  await page.goto("/?scenario=empty");
-  const composer = page.locator("[data-composer-input]");
-  await composer.fill("首条消息在飞行中关闭动效");
-  await page.evaluate(() => {
-    const observer = new MutationObserver(() => {
-      if (!document.querySelector("[data-send-flight-ghost]")) return;
-      observer.disconnect();
-      document.documentElement.dataset.motion = "reduced";
-    });
-    observer.observe(document.body, { subtree: true, childList: true });
-  });
-  await composer.press("Enter");
-  await expect(page.locator("html")).toHaveAttribute("data-motion", "reduced");
-  await expect(page.locator("[data-user-bubble]").last()).toHaveCSS("opacity", "1");
-  await expect(page.locator("[data-send-flight-ghost], [data-send-flight-ribbon], [data-send-flight-ring], [data-view-transition]")).toHaveCount(0);
-  await expect(composer).toBeEditable();
-});
 
 test("the home canvas transitions to chat and reveals the first reply when message flight is disabled", async ({ page }) => {
   await page.goto("/?scenario=empty&speed=slow");

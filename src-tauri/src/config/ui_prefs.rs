@@ -17,10 +17,6 @@ fn default_sidebar_width() -> u32 {
     288
 }
 
-fn default_motion_mode() -> String {
-    "system".to_string()
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct UiPreferences {
@@ -37,8 +33,6 @@ pub struct UiPreferences {
     pub font_family_sans: String,
     #[serde(default)]
     pub font_family_mono: String,
-    #[serde(default = "default_motion_mode")]
-    pub motion_mode: String, // "system" | "reduced"
     #[serde(default = "default_true")]
     pub group_tool_calls: bool,
     pub last_cwd: Option<String>,
@@ -82,7 +76,6 @@ impl Default for UiPreferences {
             prefer_local_anthropic_fonts: true,
             font_family_sans: String::new(),
             font_family_mono: String::new(),
-            motion_mode: default_motion_mode(),
             group_tool_calls: true,
             last_cwd: None,
             recent_cwds: Vec::new(),

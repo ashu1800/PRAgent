@@ -37,7 +37,6 @@ import { useI18n } from "@/lib/i18n";
 import { getProviderDisplayName } from "@/components/settings/providerConfig";
 import { clampThinkingLevel, modelThinkingLevels } from "@/lib/modelPresets";
 import { replaceComposerEditor } from "@/lib/composerEditor";
-import { isMotionReduced } from "@/lib/motion";
 import { useComposerAutocomplete } from "@/hooks/useComposerAutocomplete";
 import { useComposerAttachments } from "@/hooks/useComposerAttachments";
 import { useSessionModelContext } from "@/hooks/useSessionModelContext";
@@ -906,7 +905,7 @@ export const Composer: React.FC<ComposerProps> = ({
           data-running={isRunning && !isWorkspaceTrigger ? "true" : undefined}
           data-has-tray={!isInline && bottomTray ? "true" : undefined}
           onPointerMove={(event) => {
-            if (event.pointerType !== "mouse" || !composerGlowEnabled || isMotionReduced()) return;
+            if (event.pointerType !== "mouse" || !composerGlowEnabled) return;
             const target = event.currentTarget;
             const clientX = event.clientX;
             const clientY = event.clientY;

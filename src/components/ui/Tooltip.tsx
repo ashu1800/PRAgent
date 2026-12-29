@@ -85,13 +85,6 @@ export const Tooltip: React.FC<TooltipProps> = ({
       return false;
     });
     setCoords((prev) => (prev.ready ? { ...prev, ready: false } : prev));
-    const reduced = document.documentElement.dataset.motion === "reduced";
-    if (reduced) {
-      setMounted(false);
-      setAnchor(null);
-      anchorElRef.current = null;
-      return;
-    }
     exitTimerRef.current = window.setTimeout(() => {
       exitTimerRef.current = null;
       setMounted(false);

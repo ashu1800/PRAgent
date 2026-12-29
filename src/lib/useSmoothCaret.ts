@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { isMotionReduced } from "./motion";
 
 export interface SmoothCaretState {
   visible: boolean;
@@ -77,7 +76,7 @@ export function useSmoothCaret(
     (isTyping: boolean) => {
       const hide = hideCaret;
 
-      if (!enabled || isMotionReduced()) {
+      if (!enabled) {
         hide();
         return;
       }
@@ -312,19 +311,6 @@ export function useSmoothCaret(
       typeof ResizeObserver !== "undefined" ? new ResizeObserver(remeasure) : null;
     observer?.observe(editor);
     if (wrapperRef.current) observer?.observe(wrapperRef.current);
-    const motionObserver =
-      typeof MutationObserver !== "undefined"
-        ? new MutationObserver(remeasure)
-        : null;
-    motionObserver?.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["data-motion"],
-    });
-    const motionMedia =
-      typeof window.matchMedia === "function"
-        ? window.matchMedia("(prefers-reduced-motion: reduce)")
-        : null;
-    motionMedia?.addEventListener("change", remeasure);
     window.addEventListener("resize", remeasure);
     window.visualViewport?.addEventListener("resize", remeasure);
     window.addEventListener("blur", onWindowBlur);
@@ -339,8 +325,6 @@ export function useSmoothCaret(
       editor.removeEventListener("blur", onBlur);
       document.removeEventListener("selectionchange", onSelectionChange);
       observer?.disconnect();
-      motionObserver?.disconnect();
-      motionMedia?.removeEventListener("change", remeasure);
       window.removeEventListener("resize", remeasure);
       window.visualViewport?.removeEventListener("resize", remeasure);
       window.removeEventListener("blur", onWindowBlur);

@@ -6,7 +6,7 @@ import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
 import { computeAnchoredMenuStyle, handleMenuKeyDown, openMenuOnArrow } from "@/lib/floatingMenu";
-import { isMotionReduced, watchPixelRatio } from "@/lib/motion";
+import { watchPixelRatio } from "@/lib/motion";
 import { api } from "@/lib/tauri";
 import {
   buildHeatmapGrid,
@@ -85,7 +85,6 @@ const HomeRippleCanvas: React.FC<{ enabled: boolean }> = ({ enabled }) => {
       baseCanvas.height = Math.max(1, Math.round(height * dpr));
       baseCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
       baseCtx.clearRect(0, 0, width, height);
-      if (isMotionReduced()) return;
       baseCtx.font = `11px ${monoFont}`;
       baseCtx.textAlign = "center";
       baseCtx.textBaseline = "middle";
@@ -131,7 +130,6 @@ const HomeRippleCanvas: React.FC<{ enabled: boolean }> = ({ enabled }) => {
 
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
-      if (isMotionReduced()) return;
       if (baseCanvas.width && baseCanvas.height) {
         ctx.drawImage(baseCanvas, 0, 0);
       }
@@ -214,7 +212,6 @@ const HomeRippleCanvas: React.FC<{ enabled: boolean }> = ({ enabled }) => {
 
     const parent = canvas.parentElement;
     const onPointerMove = (e: PointerEvent) => {
-      if (isMotionReduced()) return;
       const rect = canvas.getBoundingClientRect();
       pointer.x = e.clientX - rect.left;
       pointer.y = e.clientY - rect.top;
@@ -282,7 +279,7 @@ const HomeRippleCanvas: React.FC<{ enabled: boolean }> = ({ enabled }) => {
     });
     appearance.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["data-theme", "data-palette", "data-motion"],
+      attributeFilter: ["data-theme", "data-palette"],
     });
     const ro = new ResizeObserver(scheduleResize);
     ro.observe(canvas);

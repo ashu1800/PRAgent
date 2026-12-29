@@ -43,11 +43,6 @@
           }
           var locale = localStorage.getItem("pragent-locale") === "en" ? "en" : "zh-CN";
           root.lang = locale;
-          var motionMode = localStorage.getItem("pragent-motion") === "reduced" ? "reduced" : "system";
-          root.setAttribute(
-            "data-motion",
-            motionMode === "reduced" || media("(prefers-reduced-motion: reduce)") ? "reduced" : "full"
-          );
           var palettes = ["aurora", "claude", "harness", "forest", "dusk", "rose"];
           var activePalette = "aurora";
           var processLayout = "column";

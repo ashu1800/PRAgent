@@ -89,7 +89,6 @@ test("browses queued messages in the composer without reordering them or delayin
   const scrollTop = () => page.locator(".pragent-chat-scroll").evaluate((el) => el.scrollTop);
   const before = await scrollTop();
   const flips = await dock.evaluateHandle((row) => {
-    document.documentElement.dataset.motion = "full";
     const seen: string[] = [];
     row.addEventListener("animationstart", (event) => {
       if ((event as AnimationEvent).animationName === "queue-page-in") {
@@ -118,11 +117,8 @@ test("browses queued messages in the composer without reordering them or delayin
   await page.keyboard.press("ArrowUp");
   await page.keyboard.press("ArrowUp");
   await expect(current).toHaveText("第一条排队");
-  await page.evaluate(() => { document.documentElement.dataset.motion = "reduced"; });
-  await expect(dock.locator(".queue-leaving")).toHaveCount(0);
   await dock.getByRole("button", { name: "下一条排队消息" }).click();
   await expect(current).toHaveText("第二条排队");
-  await expect(current).toHaveCSS("animation-name", "none");
   await dock.getByRole("button", { name: "编辑排队消息" }).press("ArrowDown");
   await expect(count).toHaveText("3 / 3");
   await expect(current).toHaveText("第三条排队");

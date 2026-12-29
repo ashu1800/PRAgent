@@ -7,7 +7,6 @@ import { bashCommandTitle } from "@/lib/agentHelpers";
 import { useI18n } from "@/lib/i18n";
 import { api } from "@/lib/tauri";
 import { appToast } from "@/lib/toast";
-import { useReducedEffects } from "@/lib/useMotionEnabled";
 import { useAppStore } from "@/stores/useAppStore";
 import { useSessionLive } from "@/stores/useSessionStore";
 import { useSubagentStore } from "@/stores/useSubagentStore";
@@ -170,13 +169,12 @@ export const ActivityRail = memo(function ActivityRail({ sessionId, running }: {
   const hasItems = visible && items.length > 0;
   const itemKey = items.map((item) => item.id).join("\u001f");
 
-  const reduced = useReducedEffects();
   useLayoutEffect(() => {
     const clearTimers = () => {
       for (const timer of ghostTimersRef.current.values()) window.clearTimeout(timer);
       ghostTimersRef.current.clear();
     };
-    if (!visible || reduced) {
+    if (!visible) {
       clearTimers();
       for (const animation of animationsRef.current.values()) animation.cancel();
       animationsRef.current.clear();
@@ -223,7 +221,7 @@ export const ActivityRail = memo(function ActivityRail({ sessionId, running }: {
       return;
     }
 
-    if (!reduced && (removedItems.length || addedItems.some((item) => ghosts.some((ghost) => ghost.item.id === item.id)))) {
+    if (removedItems.length || addedItems.some((item) => ghosts.some((ghost) => ghost.item.id === item.id))) {
       for (const item of removedItems) {
         for (const suffix of [":move", ":enter", ":badge", ":dot"]) {
           animationsRef.current.get(`${item.id}${suffix}`)?.cancel();
@@ -255,7 +253,7 @@ export const ActivityRail = memo(function ActivityRail({ sessionId, running }: {
     }
 
     if (items.length === 0) {
-      if (old && removedItems.length && !reduced) setFrozenRailTop(old.railTop);
+      if (old && removedItems.length) setFrozenRailTop(old.railTop);
       prevLayoutRef.current = emptySnapshot(old?.railTop ?? 0);
       return;
     }
@@ -276,8 +274,6 @@ export const ActivityRail = memo(function ActivityRail({ sessionId, running }: {
       newSnapshot.indices[item.id] = itemIndex;
     });
     prevLayoutRef.current = newSnapshot;
-
-    if (reduced) return;
 
     const animateAddedItems = (entering: Activity[]) => {
       entering.forEach((item, addIndex) => {
@@ -407,7 +403,7 @@ export const ActivityRail = memo(function ActivityRail({ sessionId, running }: {
     }
 
     animateAddedItems(addedItems);
-  }, [itemKey, visible, reduced]);
+  }, [itemKey, visible]);
 
   useEffect(() => {
     return () => {

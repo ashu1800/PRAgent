@@ -6,7 +6,6 @@ import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
 import { appConfirm } from "@/components/ui/AppDialog";
 import { ToggleSwitch } from "@/components/ui/FormControls";
-import { useReducedEffects } from "@/lib/useMotionEnabled";
 import { durations } from "@/lib/motionTokens";
 import { ProviderIcon } from "@/components/ui/ProviderIcon";
 import { Tooltip } from "@/components/ui/Tooltip";
@@ -69,7 +68,6 @@ export function ModelsSettings({ searchTarget }: { searchTarget?: string } = {})
   const [collapsedGroups, setCollapsedGroups] = useState<Record<ProviderGroupKey, boolean>>(readCollapsedProviderGroups);
   const listRef = useRef<HTMLDivElement>(null);
   const pendingFlipRef = useRef<{ tops: Map<string, number>; toggledId: string } | null>(null);
-  const reduced = useReducedEffects();
   const runningFlipAnimationsRef = useRef<Map<string, Animation>>(new Map());
   const editing = dialog?.kind === "edit" ? providers.find((provider) => provider.id === dialog.id) : undefined;
   const closeDialog = () => setDialog(null);
@@ -121,7 +119,6 @@ export function ModelsSettings({ searchTarget }: { searchTarget?: string } = {})
   useLayoutEffect(() => {
     const pending = pendingFlipRef.current;
     pendingFlipRef.current = null;
-    if (reduced) return clearProviderFlipAnimations();
     if (!pending) return;
 
     listRef.current?.querySelectorAll<HTMLElement>("[data-provider-card]").forEach((el) => {
@@ -298,7 +295,7 @@ export function ModelsSettings({ searchTarget }: { searchTarget?: string } = {})
                       onDelete={() => handleDeleteProvider(provider)}
                       onToggleEnabled={async (enabled) => {
                         setActionError(null);
-                        pendingFlipRef.current = reduced ? null : { tops: captureProviderTops(), toggledId: provider.id };
+                        pendingFlipRef.current = { tops: captureProviderTops(), toggledId: provider.id };
                         clearProviderFlipAnimations();
                         try {
                           await updateProvider(provider.id, { disabled: !enabled });

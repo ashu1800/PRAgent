@@ -51,14 +51,6 @@ test("composer specular edge blade follows the mouse, highlights focus, orbits w
   await expect.poll(async () => (await colors())[1]).not.toBe(initialSecondary);
   await expect.poll(async () => (await colors())[0]).not.toBe(initialBorder);
 
-  await page.emulateMedia({ reducedMotion: "reduce" });
-  await expect(page.locator("html")).toHaveAttribute("data-motion", "reduced");
-  await moveOverComposer(0.6, 0.4);
-  await expect(shell).not.toHaveAttribute("data-glow-active", "true");
-  await expect.poll(() => shell.evaluate((element) => getComputedStyle(element, "::after").display)).toBe("none");
-  await page.emulateMedia({ reducedMotion: "no-preference" });
-  await expect(page.locator("html")).toHaveAttribute("data-motion", "full");
-
   await page.keyboard.press("Shift+Tab");
   await expect(shell).toHaveAttribute("data-plan-mode", "true");
   await expect(shell).not.toHaveAttribute("data-composer-glow", "true");
@@ -80,8 +72,6 @@ test("composer specular edge blade follows the mouse, highlights focus, orbits w
   await expect.poll(glowOpacity).toBe("1");
   await page.mouse.move(0, 0);
   await expect(beam).toBeVisible();
-  await page.emulateMedia({ reducedMotion: "reduce" });
-  await expect(beam).toBeHidden();
 });
 
 test("plan mode badge matches the model selector radius and has per-palette styles", async ({ page }) => {
@@ -197,7 +187,6 @@ test("a background result cannot restart its countdown after a burst of notifica
 });
 
 test("toast countdown pauses for both mouse and keyboard and resumes only the time left", async ({ page }) => {
-  await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/?scenario=session");
   await expect(page.locator("[data-turn-id]").first()).toBeVisible();
   const toastUrl = await page.evaluate(() => performance.getEntriesByType("resource")
@@ -210,7 +199,7 @@ test("toast countdown pauses for both mouse and keyboard and resumes only the ti
   }, toastUrl);
   const toast = page.locator('[data-toast-tone="warning"]');
   await expect(toast).toBeVisible();
-  await expect(toast.locator(".pragent-toast-progress")).toBeHidden();
+  await expect(toast.locator(".pragent-toast-progress")).toBeVisible();
   await page.clock.runFor(2000);
   await toast.dispatchEvent("mouseover");
   await page.clock.runFor(4000);
@@ -230,7 +219,6 @@ test("toast countdown pauses for both mouse and keyboard and resumes only the ti
 });
 
 test("compact confirmations and queued prompts keep their actions inside a short window", async ({ page }) => {
-  await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/?scenario=session");
   const composer = page.locator("[data-composer-input]");
   await composer.focus();
@@ -576,15 +564,12 @@ test("托盘菜单保留英文文案，重新打开时同步配色、减少动�
   await expect(items.last()).toBeFocused();
   await page.evaluate(async () => {
     localStorage.setItem("pragent-experience-prefs-v1", JSON.stringify({ palettePreset: "forest" }));
-    localStorage.setItem("pragent-motion", "reduced");
     const ipc = (window as unknown as { __TAURI_INTERNALS__: { invoke: CallableFunction } }).__TAURI_INTERNALS__;
     const payload = await ipc.invoke("tray_get_state");
     await ipc.invoke("__mock_emit_event", { event: "tray-menu://opened", payload });
   });
   await expect(menu).toBeFocused();
   await expect(html).toHaveAttribute("data-palette", "forest");
-  await expect(html).toHaveAttribute("data-motion", "reduced");
-  await expect(menu).toHaveCSS("animation-name", "none");
   await expect(theme).toHaveAccessibleDescription(/Dark/);
 });
 

@@ -78,8 +78,6 @@ export interface SlideGate {
   following: boolean;
   /** Content is streaming right now. */
   streaming: boolean;
-  /** The reader asked for less motion. */
-  reducedMotion: boolean;
   /** The answer-start hold owns the position; nothing may slide under it. */
   holding: boolean;
   /** A user-driven disclosure change owns the layout for this moment. */
@@ -109,6 +107,6 @@ export function resolveSlideGrowthPx(params: {
 /** Whether a commit's growth should be drawn as a glide. */
 export function shouldSlide(gate: SlideGate): boolean {
   if (!gate.following || gate.holding || gate.userIntent || gate.collapseBusy) return false;
-  if (gate.reducedMotion || !gate.streaming) return false;
+  if (!gate.streaming) return false;
   return gate.grewPx > 0.5 && gate.grewPx <= SLIDE_MAX_PX;
 }

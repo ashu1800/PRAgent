@@ -1839,7 +1839,6 @@ test("sidebar drawer keeps the IDE submenu separate and inside the viewport", as
 });
 
 test("session archives immediately and can be undone from a two-second toast", async ({ page }) => {
-  await page.emulateMedia({ reducedMotion: "reduce" });
   await open(page, "scenario=session&theme=dark");
   const sidebar = page.locator("aside").first();
   const row = sidebar
@@ -2576,7 +2575,7 @@ test("font preferences use bundled variable fonts and apply custom fonts live", 
   await expect(root).toHaveAttribute("data-chat-width-mode", "auto");
 });
 
-test("settings modal supports nav search filtering, theme buttons, and reduced motion", async ({ page }) => {
+test("settings modal supports nav search filtering and theme buttons", async ({ page }) => {
   await open(page, "scenario=session&theme=dark");
   await page.keyboard.press("Control+Comma");
   const settings = page.getByRole("dialog", { name: /设置|Settings/i });
@@ -2588,12 +2587,6 @@ test("settings modal supports nav search filtering, theme buttons, and reduced m
   await lightBtn.click();
   await expect(lightBtn).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-
-  // Motion toggle sets data-motion="reduced" on root html element
-  await settings.getByRole("button", { name: /^减弱$|^Reduced$/i }).click();
-  await expect(page.locator("html")).toHaveAttribute("data-motion", "reduced");
-  await settings.getByRole("button", { name: /^系统$|^System$/i }).click();
-  await expect(page.locator("html")).not.toHaveAttribute("data-motion", "reduced");
 
   // Left sidebar search filters nav items and Enter switches to top match
   const searchInput = settings.getByPlaceholder(/搜索设置|Search/i);
@@ -4184,8 +4177,6 @@ test("a running session stays visible in its workspace after the first prompt", 
   await expect(bar).toHaveCSS("animation-name", "pragent-wave-bar");
   await page.evaluate(() => document.documentElement.setAttribute("data-window-blur", "true"));
   await expect(bar).toHaveCSS("animation-play-state", "running");
-  await page.evaluate(() => document.documentElement.setAttribute("data-motion", "reduced"));
-  await expect(bar).toHaveCSS("animation-name", "none");
   await expect(bar).toBeVisible();
 });
 
@@ -4366,41 +4357,8 @@ test("workspace open-in-app submenu lists the file manager first, then installed
   await expect(page.locator('[role="menu"]:visible')).toHaveCount(0);
 });
 
-test("live reveal clears on reduced motion and only highlights newly arrived text on resume", async ({ page }) => {
-  await open(page, "scenario=session");
-  const stream = await startFastStream(page);
-  const live = page.locator("[data-stream-answer] .prose-dsh").last();
-  const push = (delta: string) => stream.evaluate((emit, delta) => {
-    emit({ type: "textDelta", contentIndex: 0, delta });
-  }, delta);
-  const motion = (mode: "reduced" | "system") => page.evaluate(async (mode) => {
-    const { useAppStore } = await import("/src/stores/useAppStore.ts");
-    useAppStore.getState().setMotionMode(mode);
-  }, mode);
-  const highlighted = () => page.evaluate(() => Array.from(CSS.highlights.keys()).some((name) => name.startsWith("dsh-reveal-")));
-  await push("原有段落");
-  await expect(live).toHaveText("原有段落");
-  await push("逐步显示".repeat(24));
-  await expect.poll(highlighted, { intervals: [16, 32, 50] }).toBe(true);
-  await motion("reduced");
-  await expect.poll(highlighted).toBe(false);
-  await push("即时显示😀");
-  await expect(live).toContainText("即时显示😀");
-  await motion("system");
-  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-  expect(await highlighted()).toBe(false);
-  await push("仅新文字");
-  await expect.poll(highlighted, { intervals: [16, 32, 50] }).toBe(true);
-  await stream.evaluate((emit) => {
-    emit({ type: "messageEnd", entryId: "fast-reply", stopReason: "stop", api: "anthropic-messages", provider: "mock", modelId: "mock" });
-  });
-  await expect(page.locator("[data-turn-id]").last()).toContainText("即时显示😀仅新文字");
-  await expect.poll(highlighted).toBe(false);
-});
-
 test("settling a long streamed code fence keeps its DOM while the next paragraph starts", async ({ page }) => {
   // 一包补完代码、闭合围栏并开始新段落，不能在最终解析回包前拆掉已显示的代码块。
-  await page.emulateMedia({ reducedMotion: "reduce" });
   await open(page, "scenario=session&theme=dark");
   const stream = await startFastStream(page);
   const push = (delta: string) => stream.evaluate((emit, delta) => {

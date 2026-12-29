@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState } from "react";
-import { useReducedEffects } from "@/lib/useMotionEnabled";
 
 interface AnimatedNumberProps {
   value: number;
@@ -9,21 +8,20 @@ interface AnimatedNumberProps {
 
 /**
  * 克制的数字滚动组件：仅用于统计摘要卡片在刷新/切换筛选时做短时数值过渡（默认 300ms）。
- * 减弱动效时立即显示目标值，不用于实时流式速率等高频跳动指标。
+ * 不用于实时流式速率等高频跳动指标。
  */
 export const AnimatedNumber: React.FC<AnimatedNumberProps> = ({
   value,
   format,
   durationMs = 300,
 }) => {
-  const reduced = useReducedEffects();
   const safeTarget = Number.isFinite(value) ? value : 0;
   const [display, setDisplay] = useState(safeTarget);
   const currentRef = useRef(safeTarget);
 
   useEffect(() => {
     const startValue = currentRef.current;
-    if (reduced || durationMs <= 0 || startValue === safeTarget) {
+    if (durationMs <= 0 || startValue === safeTarget) {
       currentRef.current = safeTarget;
       setDisplay(safeTarget);
       return;
@@ -40,7 +38,7 @@ export const AnimatedNumber: React.FC<AnimatedNumberProps> = ({
     };
     raf = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(raf);
-  }, [safeTarget, durationMs, reduced]);
+  }, [safeTarget, durationMs]);
 
-  return <>{format(reduced ? safeTarget : display)}</>;
+  return <>{format(display)}</>;
 };

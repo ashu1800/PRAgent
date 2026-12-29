@@ -89,7 +89,6 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
   });
 
   test("find updates one highlighted hit, wraps over older turns, and gives way to the latest output", async ({ page }) => {
-    await page.emulateMedia({ reducedMotion: "reduce" });
     await page.goto("/?scenario=long&theme=dark");
     const composer = page.locator("[data-composer-input]");
     await composer.press("Control+f");
@@ -128,7 +127,6 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
   });
 
   test("turn rail takes one Tab stop, previews on arrows and jumps only when activated", async ({ page }) => {
-    await page.emulateMedia({ reducedMotion: "reduce" });
     await page.goto("/?scenario=long");
     const rail = page.getByRole("group", { name: "对话轮次" });
     const current = rail.locator('[aria-current="true"]');
@@ -145,7 +143,7 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     await expect(current).toHaveAttribute("data-turn-nav-mark", "1");
     const landed = page.locator('[data-turn-landing="jump"]');
     await expect(landed).toHaveAttribute("data-turn-id", "lu1");
-    expect(await landed.evaluate((el) => getComputedStyle(el, "::after").animationName)).toBe("none");
+    expect(await landed.evaluate((el) => getComputedStyle(el, "::after").animationName)).toBe("pragent-turn-landing");
     await page.keyboard.press("Tab");
     await expect(rail.locator(":focus")).toHaveCount(0);
   });

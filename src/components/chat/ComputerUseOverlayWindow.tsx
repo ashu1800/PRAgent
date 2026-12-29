@@ -11,16 +11,6 @@ function initialTheme(): "light" | "dark" {
   return document.documentElement.dataset.theme === "dark" ? "dark" : "light";
 }
 
-function applyOverlayDomMotion(): void {
-  let reduced = typeof window !== "undefined" && Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
-  try {
-    reduced ||= localStorage.getItem("pragent-motion") === "reduced";
-  } catch {
-    // 无法读取本地设置时跟随系统。
-  }
-  document.documentElement.dataset.motion = reduced ? "reduced" : "full";
-}
-
 export function ComputerUseOverlayWindow() {
   const [status, setStatus] = useState<OverlayStatus | null>(null);
   const [leaving, setLeaving] = useState(false);
@@ -33,18 +23,9 @@ export function ComputerUseOverlayWindow() {
     root.dataset.window = "computer-use-status";
     root.dataset.theme = theme;
     root.dataset.palette = prefs.palettePreset;
-    applyOverlayDomMotion();
     root.lang = document.documentElement.lang || "zh-CN";
     document.body.style.background = "transparent";
     document.body.style.overflow = "hidden";
-    const mq = window.matchMedia?.("(prefers-reduced-motion: reduce)");
-    const syncMotion = () => applyOverlayDomMotion();
-    mq?.addEventListener("change", syncMotion);
-    window.addEventListener("storage", syncMotion);
-    return () => {
-      mq?.removeEventListener("change", syncMotion);
-      window.removeEventListener("storage", syncMotion);
-    };
   }, [theme]);
 
   useEffect(() => {
@@ -53,13 +34,6 @@ export function ComputerUseOverlayWindow() {
       if (!active || !payload?.sessionId) return;
       window.clearTimeout(hideTimerRef.current);
       if (payload.phase === "ended") {
-        const reduced = document.documentElement.dataset.motion === "reduced";
-        if (reduced) {
-          setLeaving(false);
-          setStatus(null);
-          void api.computerUseOverlayHide().catch(() => {});
-          return;
-        }
         setLeaving(true);
         hideTimerRef.current = window.setTimeout(() => {
           if (!active) return;

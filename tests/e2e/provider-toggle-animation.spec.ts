@@ -60,10 +60,10 @@ test("provider cards animate to their new positions when toggling enabled", asyn
   expect(calls.every((call) => call.easing === "cubic-bezier(0.22, 1, 0.36, 1)")).toBe(true);
   const moving = () => cards.evaluateAll((nodes) => nodes.filter((el) => el.getAnimations().length).length);
   expect(await moving()).toBeGreaterThan(0);
-  await page.emulateMedia({ reducedMotion: "reduce" });
-  await expect.poll(moving).toBe(0);
+  // 取消被暂停的 FLIP 动画，确认清理逻辑恢复卡片层级后再次切换会重新触发动画。
+  await cards.evaluateAll((nodes) => nodes.forEach((el) => el.getAnimations().forEach((animation) => animation.cancel())));
   await expect.poll(() => cards.evaluateAll((nodes) => nodes.every((el) => !el.style.zIndex))).toBe(true);
   await settings.getByRole("switch", { name: "启用 Alpha Provider", exact: true }).click();
   await expect(cards.first()).toHaveAttribute("data-provider-card", "alpha-provider");
-  expect(await page.evaluate(() => window.__providerFlipCalls?.length)).toBe(calls.length);
+  await expect.poll(() => page.evaluate(() => window.__providerFlipCalls?.length ?? 0)).toBeGreaterThan(calls.length);
 });

@@ -43,8 +43,6 @@ import {
   smoothGrowthGapMs,
 } from "@/lib/streamSlide";
 import { isCollapseBusy, isUserLayoutIntent } from "@/lib/layoutIntent";
-import { isMotionReduced } from "@/lib/motion";
-import { useReducedEffects } from "@/lib/useMotionEnabled";
 import { cancelSendFlight, isSendFlightLocked } from "@/lib/sendFlight";
 import { useChatReveal } from "@/lib/useChatReveal";
 import type { AssistantContentPart, DisplayEntry } from "@/types/ipc";
@@ -424,7 +422,6 @@ const UPWARD_SCROLL_KEYS = new Set(["ArrowUp", "PageUp", "Home"]);
 export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverlay, worktreeNotice }) => {
   const sessionId = useSessionStore((s) => s.current?.sessionId);
   const searchTarget = useAppStore((s) => s.sessionSearchTarget);
-  const reducedEffects = useReducedEffects();
   const chatRevealEnabled = useAppStore((s) => s.activeMainView === "chat" && s.experience.chatRevealEnabled);
   const aurora = useAppStore((s) => s.experience.palettePreset === "aurora");
   const linearEntries = useSessionStore((s) => s.current?.linearEntries);
@@ -461,7 +458,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   // 首页转场期间运行已开始，正文容器要等画布切换后才挂载。
-  useChatReveal(contentRef, chatRevealEnabled && !reducedEffects, isRunningInSession);
+  useChatReveal(contentRef, chatRevealEnabled, isRunningInSession);
   const spacerRef = useRef<HTMLDivElement>(null);
   const bottomSpacerPxRef = useRef(0);
   const currentTurnRef = useRef<HTMLDivElement>(null);
@@ -555,7 +552,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
 
   useLayoutEffect(() => {
     const finishMotion = () => {
-      if (!reducedEffects && !document.hidden) return;
+      if (!document.hidden) return;
       cancelSendFlight();
       stopSlide();
       const el = scrollRef.current;
@@ -567,7 +564,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
     finishMotion();
     document.addEventListener("visibilitychange", finishMotion);
     return () => document.removeEventListener("visibilitychange", finishMotion);
-  }, [reducedEffects, stopSlide, stopSmoothScroll]);
+  }, [stopSlide, stopSmoothScroll]);
 
   const resetBottomSpacer = useCallback(() => {
     bottomSpacerPxRef.current = 0;
@@ -1072,7 +1069,6 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
         shouldSlide({
           following: autoStickRef.current,
           streaming: isRunningInSession,
-          reducedMotion: isMotionReduced(),
           holding: false,
           userIntent: isUserLayoutIntent(),
           collapseBusy: isCollapseBusy(),
@@ -1404,7 +1400,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
     setAutoStick(true);
     stopSmoothScroll();
     const distance = target - startTop;
-    if (Math.abs(distance) < 4 || isMotionReduced()) {
+    if (Math.abs(distance) < 4) {
       reconcileScroll("bottom");
       return;
     }
