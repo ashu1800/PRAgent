@@ -1251,6 +1251,7 @@ mod tests {
                     details: Some(CompactionDetails {
                         read_files: vec!["legacy.rs".to_string()],
                         modified_files: vec!["old_edit.rs".to_string()],
+                        ..Default::default()
                     }),
                 },
                 raw_payload: None,

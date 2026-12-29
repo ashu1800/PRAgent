@@ -1,7 +1,6 @@
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { isMotionReduced } from "@/lib/motion";
 import { useConfigStore } from "@/stores/useConfigStore";
-import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { formatCacheHitRate } from "@/lib/agentHelpers";
 import { describeRingArc, formatContextTokens, getContextBreakdown } from "@/lib/contextStats";
@@ -155,7 +154,6 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
     const running = useSessionStore((s) => s.isRunning && s.runningSessionId === s.current?.sessionId);
     const linearEntries = useSessionStore((s) => s.current?.linearEntries);
     const resolvedProviders = useConfigStore((s) => s.bundle?.resolvedProviders);
-    const palettePreset = useAppStore((s) => s.experience.palettePreset);
     const { locale, t } = useI18n();
 
     const metrics = useMemo(
@@ -269,14 +267,6 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
             className="pragent-context-ring shrink-0"
             aria-hidden="true"
           >
-            {palettePreset === "deepseek" && (
-              <g stroke="currentColor" strokeOpacity="0.28" strokeWidth="2.4">
-                <line x1="24" y1="1.5" x2="24" y2="5.5" />
-                <line x1="24" y1="42.5" x2="24" y2="46.5" />
-                <line x1="1.5" y1="24" x2="5.5" y2="24" />
-                <line x1="42.5" y1="24" x2="46.5" y2="24" />
-              </g>
-            )}
             <circle
               cx={METER_CENTER}
               cy={METER_CENTER}
@@ -302,7 +292,7 @@ export const ComposerMetricsBar: React.FC<ComposerMetricsBarProps> = memo(
                 fill="none"
                 stroke={ringColor}
                 strokeWidth={METER_STROKE}
-                strokeLinecap={palettePreset === "deepseek" ? "butt" : "round"}
+                strokeLinecap="round"
               />
             )}
           </svg>

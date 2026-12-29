@@ -32,14 +32,6 @@ const motifs: Record<PalettePreset, React.ReactNode> = {
       <path d="M101 38c2-6 9-6 12-1s-3 8-7 6c-3-1-6-2-5-5Z" />
     </g>
   ),
-  deepseek: (
-    <g fill="none" stroke="var(--pragent-prism-2)">
-      <path d="M58 0v52M68 0v52M78 0v52M88 0v52M98 0v52M108 0v52M118 0v52M52 6h68M52 16h68M52 26h68M52 36h68M52 46h68" strokeWidth=".55" opacity=".4" />
-      <path d="M52 33h13l7-9 9 4 11-16 11 12 8-6h11" strokeWidth="1.2" opacity=".82" />
-      <path d="m92 9 3 3-3 3-3-3Z" fill="var(--ui-bg-canvas)" />
-      <circle cx="103" cy="24" r="1.6" fill="var(--pragent-prism-1)" />
-    </g>
-  ),
   forest: (
     <g fill="none" stroke="var(--pragent-prism-2)" strokeWidth=".9">
       <path d="M62 54C80 43 89 31 102 8m-12 18 18 2m-23 6-11-9m20-7-2-8m-14 33 21-4" opacity=".85" />
@@ -114,6 +106,20 @@ export function ThemePicker() {
   useLayoutEffect(() => {
     if (open) panelRef.current?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus();
   }, [open]);
+
+  useLayoutEffect(() => {
+    if (!position) return;
+    const menu = panelRef.current?.querySelector<HTMLElement>("[role=menu]");
+    const active = document.activeElement;
+    if (!menu || !active || !menu.contains(active)) return;
+    const itemRect = active.getBoundingClientRect();
+    const menuRect = menu.getBoundingClientRect();
+    if (itemRect.top < menuRect.top) {
+      menu.scrollTop -= Math.ceil(menuRect.top - itemRect.top);
+    } else if (itemRect.bottom > menuRect.bottom) {
+      menu.scrollTop += Math.ceil(itemRect.bottom - menuRect.bottom);
+    }
+  }, [position]);
 
   useEffect(() => {
     if (!open) return;

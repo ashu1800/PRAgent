@@ -162,7 +162,8 @@ export type WebSearchEngine =
   | "brave"
   | "serper"
   | "exa"
-  | "searxng";
+  | "searxng"
+  | "keenable";
 
 export interface WebSearchSettings {
   enabled?: boolean;

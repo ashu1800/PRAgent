@@ -1,7 +1,7 @@
 # 04 — 前端视觉、Tailwind v4 主题映射与 DSH 交互规范
 
 > [!WARNING]
-> **历史设计稿（已由后续实现演进覆盖）**：本文保留早期 DSH 初始视觉方案供参考。当前实际实现已演进为 `--ui-*` 语义 token 体系（旧 `--dsw-*` 变量仅保留为别名指向 `--ui-*`）、6 套调色板（`claude` 定义于 `:root`，另含 `deepseek`、`aurora`（`index.html` 默认）、`forest`、`dusk`、`rose`）、Light/Dark 双模式（无 `System`）、5 个本地可变字体（`public/fonts/`）、`ui-prefs.json`（默认位于 `~/.pragent/`，可用 `PRAGENT_AGENT_DIR` 覆盖）以及无右侧 `RightWorkbench` 的 `TitleBar (40px)` + `LeftSidebar (288px, 216..420px)` + `MainViewHost` 布局。下文关键事实已同步修正，完整交互以[工作台指南](12-WORKBENCH.md)和[动效方案](15-MOTION.md)为准。
+> **历史设计稿（已由后续实现演进覆盖）**：本文保留早期 DSH 初始视觉方案供参考。当前实际实现已演进为 `--ui-*` 语义 token 体系（旧 `--dsw-*` 变量仅保留为别名指向 `--ui-*`）、6 套调色板（`claude` 定义于 `:root`，另含 `harness`（灰阶清蓝）、`aurora`（`index.html` 默认）、`forest`、`dusk`、`rose`）、Light/Dark 双模式（无 `System`）、5 个本地可变字体（`public/fonts/`）、`ui-prefs.json`（默认位于 `~/.pragent/`，可用 `PRAGENT_AGENT_DIR` 覆盖）以及无右侧 `RightWorkbench` 的 `TitleBar (40px)` + `LeftSidebar (288px, 216..420px)` + `MainViewHost` 布局。下文关键事实已同步修正，完整交互以[工作台指南](12-WORKBENCH.md)和[动效方案](15-MOTION.md)为准。
 
 > **视觉对齐原则**：早期原型复刻 **DeepSeek Harness（DSH）Web UI** 的极简克制美学——所有组件通过 CSS 变量语义化 Token（现为 `--ui-*`，旧 `--dsw-*` 已别名至 `--ui-*`）接入 **Tailwind CSS v4 `@theme`**，禁止在组件中硬编码颜色值，确保 Light / Dark 主题与多调色板无缝切换。
 

@@ -23,7 +23,7 @@ interface WebSearchSettingsProps {
 }
 
 const API_KEY_ENGINES: ReadonlyArray<{
-  id: "tavily" | "bocha" | "brave" | "serper" | "exa";
+  id: "tavily" | "bocha" | "brave" | "serper" | "exa" | "keenable";
   label: string;
 }> = [
   { id: "tavily", label: "Tavily AI" },
@@ -31,6 +31,7 @@ const API_KEY_ENGINES: ReadonlyArray<{
   { id: "brave", label: "Brave Search" },
   { id: "serper", label: "Serper (Google)" },
   { id: "exa", label: "Exa Search" },
+  { id: "keenable", label: "Keenable" },
 ];
 
 const ALL_WEB_SEARCH_ENGINES: WebSearchEngine[] = [
@@ -49,6 +50,7 @@ const ALL_WEB_SEARCH_ENGINES: WebSearchEngine[] = [
   "serper",
   "exa",
   "searxng",
+  "keenable",
 ];
 
 function sameEngineList(left: readonly WebSearchEngine[], right: readonly WebSearchEngine[]): boolean {
@@ -124,6 +126,7 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
       engine === "brave" ||
       engine === "serper" ||
       engine === "exa" ||
+      engine === "keenable" ||
       engine === "searxng"
     ) {
       setSelectedKeyEngine(engine);
@@ -339,6 +342,7 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
                 <option value="brave">{t("settings.webSearchEngine.brave")}</option>
                 <option value="serper">{t("settings.webSearchEngine.serper")}</option>
                 <option value="exa">{t("settings.webSearchEngine.exa")}</option>
+                <option value="keenable">{t("settings.webSearchEngine.keenable")}</option>
               </optgroup>
               <optgroup label={t("settings.webSearchGroup.selfHosted")}>
                 <option value="searxng">{t("settings.webSearchEngine.searxng")}</option>

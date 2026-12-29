@@ -1,6 +1,6 @@
 /*
  * Design tokens aligned 1:1 with DeepSeek Harness + dsh-claude-style (docs/STYLE.md).
- * Six built-in palette cards (aurora default, claude, deepseek, forest, dusk, rose),
+ * Six built-in palette cards (aurora default, claude, harness, forest, dusk, rose),
  * dual light/dark canvases, semantic context/diff tones, and unified motion tokens.
  * Legacy --dsw-* names alias to --ui-* at the bottom of this file.
  */
@@ -129,7 +129,7 @@
   --ui-logo-badge-border: #3d312b;
 }
 
-/* Palette: DeepSeek Harness neutral UI */
+/* Palette: Neutral Blue (灰阶清蓝) */
 [data-theme="light"][data-palette="harness"] {
   --ui-accent: #4176e6;
   --ui-accent-hover: #3568d4;
@@ -158,7 +158,7 @@
   --ui-text-primary: #0f1115;
   --ui-text-secondary: #3c3c3d;
   --ui-text-tertiary: #545557;
-  --ui-text-muted: #81858c;
+  --ui-text-muted: #646a73;
   --ui-border-subtle: rgba(0, 0, 0, 0.04);
   --ui-border-strong: rgba(0, 0, 0, 0.10);
   --ui-border-divider: rgba(0, 0, 0, 0.06);
@@ -166,7 +166,7 @@
   --ui-success: #22c55e;
   --ui-warning: #dd8629;
   --ui-danger: #ec1313;
-  --dsh-claude-link: #4176e6;
+  --dsh-claude-link: #2563eb;
   --dsh-claude-inline-code-bg: #f5f5f5;
   --dsh-claude-inline-code-fg: #0f1115;
   --ui-term-bg: #ffffff;
@@ -201,7 +201,7 @@
   --ui-text-primary: #f5f7fa;
   --ui-text-secondary: #d4d4d4;
   --ui-text-tertiary: #a2a4a6;
-  --ui-text-muted: #81858c;
+  --ui-text-muted: #999da5;
   --ui-border-subtle: rgba(255, 255, 255, 0.06);
   --ui-border-strong: rgba(255, 255, 255, 0.12);
   --ui-border-divider: rgba(255, 255, 255, 0.06);
@@ -486,151 +486,6 @@
   --ui-term-bright-magenta: #e2a8e6;
   --ui-term-bright-cyan: #89d9e0;
   --ui-term-bright-white: #ffffff;
-}
-
-/* =========================================================
- * Palette: DeepSeek
- * ========================================================= */
-[data-theme="light"][data-palette="deepseek"] {
-  --ui-accent: #2e56db;
-  --ui-accent-hover: #2346bd;
-  --ui-accent-subtle: rgba(77, 107, 254, 0.14);
-  --ui-accent-border: rgba(77, 107, 254, 0.28);
-  --ui-accent-tint: #dce4f7;
-  --ui-accent-ink: #2146bf;
-  --ui-shade-rgb: 25 59 124;
-  --ui-bg-sidebar: #e6edf9;
-  --ui-bg-canvas: #f9fbff;
-  --ui-bg-surface: #eff4fc;
-  --ui-bg-elevated: #ffffff;
-  --ui-bg-selector: #f4f8ff;
-  --ui-bg-user-bubble: #e4eeff;
-  --ui-bg-hover-solid: #dce6f6;
-  --ui-bg-active: rgba(95, 124, 255, 0.26);
-  --ui-bg-code: #f0f5fc;
-  --ui-chip: #e7effb;
-  --ui-table-head: #e4edfc;
-  --ui-text-primary: #13223b;
-  --ui-text-secondary: #425571;
-  --ui-text-tertiary: #546580;
-  --ui-text-muted: #576680;
-  --dsh-claude-link: #3b56d9;
-  --dsh-claude-link-underline: rgba(59, 86, 217, 0.6);
-  --dsh-claude-link-hover: #2e41c0;
-  --dsh-claude-inline-code-bg: rgba(4, 4, 6, 0.05);
-  --dsh-claude-inline-code-fg: #0f1115;
-  --dsh-claude-logo-ink: #4d6bfe;
-  --dsh-claude-shimmer: #131416;
-  --ui-diff-add-bg: rgba(5, 150, 105, 0.10);
-  --ui-diff-add-text: #067854;
-  --ui-diff-del-bg: rgba(225, 29, 72, 0.10);
-  --ui-diff-del-text: #c01940;
-  --dsh-claude-context-messages: #4d6bfe;
-  --dsh-claude-context-assistant: #6366f1;
-  --dsh-claude-context-tool-call: #8b5cf6;
-  --dsh-claude-context-tool-result: #0891b2;
-  --dsh-claude-context-tools: #0284c7;
-  --dsh-claude-context-attachment: #059669;
-  --dsh-claude-context-system: #d97706;
-  --dsh-claude-context-fixed: #848892;
-  --ui-scrollbar: rgba(209, 210, 213, 0.9);
-  --ui-scrollbar-hover: rgba(134, 135, 138, 0.8);
-  --ui-term-bg: #fbfcff;
-  --ui-term-fg: #131416;
-  --ui-term-cursor: #4d6bfe;
-  --ui-term-selection: rgba(77, 107, 254, 0.22);
-  --ui-term-black: #131416;
-  --ui-term-red: #cf2248;
-  --ui-term-green: #097d56;
-  --ui-term-yellow: #a85e04;
-  --ui-term-blue: #2f54eb;
-  --ui-term-magenta: #7c3aed;
-  --ui-term-cyan: #087ea4;
-  --ui-term-white: #5e6675;
-  --ui-term-bright-black: #6c7380;
-  --ui-term-bright-red: #e11d48;
-  --ui-term-bright-green: #059669;
-  --ui-term-bright-yellow: #c26f06;
-  --ui-term-bright-blue: #4d6bfe;
-  --ui-term-bright-magenta: #8b5cf6;
-  --ui-term-bright-cyan: #0284c7;
-  --ui-term-bright-white: #131416;
-}
-
-[data-theme="dark"][data-palette="deepseek"] {
-  --ui-accent: #4d6bfe;
-  --ui-accent-hover: #6a84ff;
-  --ui-accent-subtle: rgba(77, 107, 254, 0.18);
-  --ui-accent-border: rgba(77, 107, 254, 0.35);
-  --ui-accent-tint: #252f4c;
-  --ui-accent-ink: #7594fd;
-  --ui-brand: #3b5ae4;
-  --ui-brand-fg: #f4f7ff;
-  --ui-bg-sidebar: #0f1218;
-  --ui-bg-canvas: #141821;
-  --ui-bg-surface: #1b202a;
-  --ui-bg-elevated: #22252d;
-  --ui-bg-composer: #0e1117;
-  --ui-bg-popover: #22252d;
-  --ui-bg-selector: #2b2f37;
-  --ui-bg-user-bubble: #262b36;
-  --ui-bg-hover: rgba(251, 255, 255, 0.08);
-  --ui-bg-hover-solid: #2b2f37;
-  --ui-bg-active: rgba(77, 107, 254, 0.3);
-  --ui-bg-code: #10141c;
-  --ui-bg-card: #1d2028;
-  --ui-chip: #2b2f37;
-  --ui-table-head: #22252d;
-  --ui-text-primary: #f4f9ff;
-  --ui-text-secondary: #b1bac7;
-  --ui-text-tertiary: #94a0b0;
-  --ui-text-muted: #8a95a6;
-  --ui-border-subtle: rgba(214, 226, 255, 0.11);
-  --ui-border-strong: rgba(214, 226, 255, 0.19);
-  --ui-border-divider: rgba(214, 226, 255, 0.075);
-  --ui-border-l3: rgba(214, 226, 255, 0.24);
-  --ui-bevel-top: rgba(206, 222, 255, 0.065);
-  --dsh-claude-link: #8fa4ff;
-  --dsh-claude-link-underline: rgba(143, 164, 255, 0.6);
-  --dsh-claude-link-hover: #91b1ff;
-  --dsh-claude-inline-code-bg: rgba(251, 255, 255, 0.05);
-  --dsh-claude-inline-code-fg: #eef1f8;
-  --dsh-claude-logo-ink: #4d6bfe;
-  --dsh-claude-shimmer: #f4f9ff;
-  --ui-diff-add-bg: rgba(52, 211, 153, 0.14);
-  --ui-diff-add-text: #34d399;
-  --ui-diff-del-bg: rgba(251, 113, 133, 0.15);
-  --ui-diff-del-text: #fb7185;
-  --dsh-claude-context-messages: #6a84ff;
-  --dsh-claude-context-assistant: #818cf8;
-  --dsh-claude-context-tool-call: #a78bfa;
-  --dsh-claude-context-tool-result: #22d3ee;
-  --dsh-claude-context-tools: #38bdf8;
-  --dsh-claude-context-attachment: #34d399;
-  --dsh-claude-context-system: #fbbf24;
-  --dsh-claude-context-fixed: #88929f;
-  --ui-scrollbar: rgba(55, 59, 64, 0.9);
-  --ui-scrollbar-hover: rgba(105, 109, 115, 0.9);
-  --ui-term-bg: #13161d;
-  --ui-term-fg: #f4f9ff;
-  --ui-term-cursor: #4d6bfe;
-  --ui-term-selection: rgba(77, 107, 254, 0.3);
-  --ui-term-black: #1a1f2b;
-  --ui-term-red: #f7768e;
-  --ui-term-green: #73daca;
-  --ui-term-yellow: #e0af68;
-  --ui-term-blue: #7aa2f7;
-  --ui-term-magenta: #bb9af7;
-  --ui-term-cyan: #7dcfff;
-  --ui-term-white: #c0caf5;
-  --ui-term-bright-black: #7b86a6;
-  --ui-term-bright-red: #ff899d;
-  --ui-term-bright-green: #8ce6d8;
-  --ui-term-bright-yellow: #f0c27d;
-  --ui-term-bright-blue: #96b9ff;
-  --ui-term-bright-magenta: #cdb4ff;
-  --ui-term-bright-cyan: #9de0ff;
-  --ui-term-bright-white: #f4f9ff;
 }
 
 /* =========================================================
@@ -1019,7 +874,7 @@
   --ui-text-primary: #fcf9ff;
   --ui-text-secondary: #c0b9c8;
   --ui-text-tertiary: #a39bad;
-  --ui-text-muted: #9990a6;
+  --ui-text-muted: #a39bad;
   --ui-border-subtle: rgba(228, 220, 255, 0.11);
   --ui-border-strong: rgba(228, 220, 255, 0.18);
   --ui-border-divider: rgba(228, 220, 255, 0.075);
@@ -1165,7 +1020,7 @@
   --ui-text-primary: #fcf8fa;
   --ui-text-secondary: #c9bcc1;
   --ui-text-tertiary: #aea0a6;
-  --ui-text-muted: #a09298;
+  --ui-text-muted: #aea0a6;
   --ui-bevel-top: rgba(252, 224, 232, 0.055);
   --ui-border-subtle: rgba(255, 250, 252, 0.105);
   --ui-border-strong: rgba(255, 250, 252, 0.18);
@@ -1233,29 +1088,6 @@
   --ui-logo-badge-bg-start: #231d1a;
   --ui-logo-badge-bg-end: #161210;
   --ui-logo-badge-border: #3d312b;
-}
-
-[data-palette="deepseek"] {
-  --ui-font-prose: var(--ui-font-sans);
-  --ui-radius: 6px;
-  --ui-radius-hero-composer: 12px;
-  --ui-radius-user-bubble: 14px;
-  --ui-radius-card: 6px;
-  --ui-radius-dialog: 10px;
-  --ui-radius-popover: 8px;
-  --ui-radius-pill: 5px;
-  --ui-radius-canvas: 8px;
-  --ui-logo-leg-start: #60a5fa;
-  --ui-logo-leg-end: #4d6bfe;
-  --ui-logo-badge-bg-start: #1a2133;
-  --ui-logo-badge-bg-end: #101420;
-  --ui-logo-badge-border: #2a3654;
-}
-
-[data-theme="dark"][data-palette="deepseek"] {
-  --ui-shadow-composer: 0 1px 3px rgba(0, 0, 0, 0.36);
-  --ui-shadow-composer-focus: 0 0 0 1px rgba(77, 107, 254, 0.32), 0 4px 14px rgba(0, 0, 0, 0.4);
-  --ui-shadow-popover: 0 1px 3px rgba(0, 0, 0, 0.30), 0 8px 20px -4px rgba(0, 0, 0, 0.44);
 }
 
 [data-palette="aurora"] {

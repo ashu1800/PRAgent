@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { LANDSCAPE_PNG } from "../../src/mocks/fixtures";
 import { openMainView } from "./main-view-helpers";
 
 const features = /\/src\/lib\/motionFeatures\.ts/;
@@ -105,11 +106,13 @@ for (const capability of ["native", "missing", "throw"] as const) {
     await composer.fill("保留这段输入");
     const root = page.locator("html");
     const brightness = page.getByRole("button", { name: /^外观主题:/ });
-    await brightness.evaluate((button: HTMLButtonElement) => {
-      button.click();
-      button.click();
-      button.click();
-    });
+    for (const expected of ["dark", "light", "dark"]) {
+      const applied = await brightness.evaluate((button: HTMLButtonElement) => {
+        button.click();
+        return document.documentElement.dataset.theme;
+      });
+      expect(applied).toBe(expected);
+    }
     await expect(root).toHaveAttribute("data-theme", "dark");
     await openMainView(page, "计划");
     await expect(page.locator("#main-view-plan")).toBeVisible();
@@ -142,8 +145,63 @@ for (const capability of ["native", "missing", "throw"] as const) {
     await expect(page.locator("[data-view-transition], [data-shared-image]")).toHaveCount(0);
     const scenes = await page.evaluate(() => (window as unknown as { scenes: string[] }).scenes);
     if (capability === "missing") expect(scenes).toEqual([]);
-    else expect(scenes).toEqual(expect.arrayContaining(["theme", "main", "image"]));
+    else expect(scenes).toEqual(expect.arrayContaining(["main", "image"]));
+    expect(scenes).not.toContain("theme");
     if (capability === "native") expect(scenes).toContain("image:ready");
+  });
+}
+
+for (const entry of ["markdown", "draft", "sent"] as const) {
+  test(`shared image returns to the original thumbnail (${entry})`, async ({ page }) => {
+    await page.goto("/?scenario=session&chatImages");
+    const composer = page.locator("[data-composer-input]");
+    await expect(composer).toBeVisible();
+    let trigger = page.getByRole("button", { name: "预览图片：工作区图片" });
+    if (entry !== "markdown") {
+      await page.locator('#main-view-chat input[type="file"][accept*="image/png"]').setInputFiles({
+        name: "preview.png", mimeType: "image/png", buffer: Buffer.from(LANDSCAPE_PNG, "base64"),
+      });
+      trigger = page.locator(".pragent-attachment-preview");
+      await expect(trigger).toBeVisible();
+      if (entry === "sent") {
+        await composer.fill("预览转场测试");
+        await composer.press("Enter");
+        trigger = page.locator("[data-user-image-gallery]").last().locator("button").first();
+        await expect(trigger).toBeVisible();
+        await expect(page.locator('[data-turn-id^="pending-"]')).toHaveCount(0);
+      }
+    }
+    await trigger.locator("img").evaluate(async (thumb: HTMLImageElement) => {
+      await thumb.decode();
+      const start = document.startViewTransition.bind(document);
+      const owners: string[][] = [];
+      Object.assign(window, { owners });
+      const capture = () => {
+        const images = [thumb, ...document.querySelectorAll(".pragent-lightbox-frame img")];
+        owners.push(images.filter((img) => getComputedStyle(img).viewTransitionName === "pragent-image")
+          .map((img) => img === thumb ? "thumb" : "preview"));
+      };
+      Object.defineProperty(document, "startViewTransition", {
+        value: (apply: () => void) => {
+          if (document.documentElement.dataset.viewTransition !== "image") return start(apply);
+          capture();
+          // 在 DOM 提交后立即记录，等退场节点卸载再检查会掩盖归属错误。
+          const transition = start(() => { apply(); capture(); });
+          void transition.ready.catch(() => owners.push(["skipped"]));
+          return transition;
+        },
+      });
+    });
+    const markers = page.locator("[data-view-transition], [data-shared-image], [data-view-capture]");
+    await trigger.click();
+    await expect(page.getByRole("dialog", { name: "预览图片" })).toBeVisible();
+    await expect(markers).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(trigger).toBeFocused();
+    await expect(markers).toHaveCount(0);
+    await expect(page.locator(".pragent-lightbox-backdrop")).toHaveCount(0);
+    expect(await page.evaluate(() => (window as unknown as { owners: string[][] }).owners))
+      .toEqual([["thumb"], ["preview"], ["preview"], ["thumb"]]);
   });
 }
 

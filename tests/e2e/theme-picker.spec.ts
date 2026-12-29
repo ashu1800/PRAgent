@@ -102,6 +102,7 @@ test("the open settings backdrop follows the selected light preset and brightnes
   const dialog = page.getByRole("dialog", { name: "设置", exact: true });
   const shade = () => page.locator(".pragent-settings-backdrop").evaluate((el) => getComputedStyle(el).backgroundColor);
   await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "外观与对话", exact: true }).click();
   const aurora = await shade();
   await dialog.getByRole("button", { name: /森野苔绿/ }).click();
   await expect.poll(shade).not.toBe(aurora);
@@ -112,7 +113,7 @@ test("the open settings backdrop follows the selected light preset and brightnes
   await expect.poll(shade).toBe(forest);
 });
 
-test("classic home artwork follows the light preset and stays out of dark and forced colors", async ({ page }) => {
+test("classic home artwork follows each light preset, dims in dark, and stays out of forced colors", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/?scenario=empty&theme=light");
   const art = page.locator(".pragent-classic-home .ui-hero-aura");
@@ -137,7 +138,13 @@ test("classic home artwork follows the light preset and stays out of dark and fo
   await expect.poll(background).toMatch(/^url\(/);
   await page.getByRole("button", { name: /^外观主题:/ }).click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-  expect(await background()).toBe("none");
+  await expect.poll(background).toMatch(/^url\(/);
+  await expect.poll(() => art.evaluate((element) => getComputedStyle(element, "::after").opacity)).toBe("0.22");
+  await expect.poll(() => art.evaluate((element) => getComputedStyle(element, "::after").maskImage)).toContain("linear-gradient");
+  await page.emulateMedia({ forcedColors: "active" });
+  await expect.poll(background).toBe("none");
+  await page.emulateMedia({ forcedColors: "none" });
+  await expect.poll(background).toMatch(/^url\(/);
 });
 
 test("the palette picker supports keyboard selection and returns to the sidebar tab order", async ({ page }) => {
@@ -173,6 +180,81 @@ test("the palette picker supports keyboard selection and returns to the sidebar 
   await page.keyboard.press("Enter");
   await expect(options).toBeHidden();
   await expect(root).toHaveAttribute("data-palette", "claude");
+  await expect(trigger).toBeFocused();
+});
+
+test("the drawer palette picker keeps the keyboard focus visible after a viewport resize", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 780 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/?scenario=session");
+  await page.getByRole("button", { name: /展开侧边栏/ }).click();
+  const trigger = page.getByRole("button", { name: triggerLabel, exact: true });
+  const menu = page.getByRole("menu", { name: triggerLabel });
+  const rose = menu.getByRole("menuitemradio", { name: "蔷薇绯红", exact: true });
+
+  await trigger.press("ArrowDown");
+  await expect(menu).toBeVisible();
+  await page.keyboard.press("End");
+  await expect(rose).toBeFocused();
+  await expect(rose).toBeInViewport({ ratio: 1 });
+
+  await page.setViewportSize({ width: 320, height: 360 });
+  await expect(rose).toBeInViewport({ ratio: 1 });
+  const fitsMenu = () =>
+    rose.evaluate((item) => {
+      const menu = item.closest<HTMLElement>("[role=menu]")!;
+      const itemRect = item.getBoundingClientRect();
+      const menuRect = menu.getBoundingClientRect();
+      return itemRect.top >= menuRect.top && itemRect.bottom <= menuRect.bottom;
+    });
+  await expect.poll(fitsMenu).toBe(true);
+  await expect(rose).toBeFocused();
+  await expect(page.locator("html")).toHaveAttribute("data-palette", "aurora");
+  await page.keyboard.press("Enter");
+  await expect(menu).toBeHidden();
+  await expect(page.locator("html")).toHaveAttribute("data-palette", "rose");
+  await expect(trigger).toBeFocused();
+
+  await trigger.press("ArrowDown");
+  await expect(menu).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+  await expect(page.locator("html")).toHaveAttribute("data-palette", "rose");
+  await expect(trigger).toBeFocused();
+});
+
+test("the English picker keeps its focused option visible after resizing at 17px", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 780 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.addInitScript(() =>
+    localStorage.setItem("pragent-mock-ui-prefs", JSON.stringify({ locale: "en", fontSize: 17 }))
+  );
+  await page.goto("/?scenario=session");
+  await page.getByRole("button", { name: /Expand sidebar/ }).click();
+  const trigger = page.getByRole("button", { name: "Choose theme", exact: true });
+  const menu = page.getByRole("menu", { name: "Choose theme" });
+  const rose = menu.getByRole("menuitemradio", { name: "Rose Ink", exact: true });
+
+  await trigger.press("ArrowDown");
+  await expect(menu).toBeVisible();
+  await page.keyboard.press("End");
+  await expect(rose).toBeFocused();
+  await expect(rose).toBeInViewport({ ratio: 1 });
+  await page.setViewportSize({ width: 320, height: 360 });
+  const fitsMenu = () =>
+    rose.evaluate((item) => {
+      const menu = item.closest<HTMLElement>("[role=menu]")!;
+      const itemRect = item.getBoundingClientRect();
+      const menuRect = menu.getBoundingClientRect();
+      return itemRect.top >= menuRect.top && itemRect.bottom <= menuRect.bottom;
+    });
+  await expect.poll(fitsMenu).toBe(true);
+  await expect(rose).toBeInViewport({ ratio: 0.99 });
+  await expect(rose).toBeFocused();
+  await expect(page.locator("html")).toHaveAttribute("data-palette", "aurora");
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+  await expect(page.locator("html")).toHaveAttribute("data-palette", "aurora");
   await expect(trigger).toBeFocused();
 });
 

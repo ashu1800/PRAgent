@@ -9,6 +9,23 @@ export interface PaletteMatchItem {
   priorityBoost?: number;
 }
 
+/** Selects default results per category so a busy category cannot starve other entry types. */
+export function selectDefaultPaletteItems<T extends PaletteMatchItem>(
+  items: readonly T[],
+  categoryOrder: readonly PaletteCategory[],
+  limits: Partial<Record<PaletteCategory, number>>
+): T[] {
+  const byCategory = new Map<PaletteCategory, T[]>();
+  for (const category of categoryOrder) byCategory.set(category, []);
+  for (const item of items) byCategory.get(item.category)?.push(item);
+
+  return categoryOrder.flatMap((category) =>
+    (byCategory.get(category) ?? [])
+      .sort((a, b) => (b.priorityBoost ?? 0) - (a.priorityBoost ?? 0))
+      .slice(0, Math.max(0, limits[category] ?? 0))
+  );
+}
+
 /**
  * Scores and filters command palette entries by case-insensitive token matching,
  * prioritizing prefix matches and attention-needing sessions when query is empty or ties occur.

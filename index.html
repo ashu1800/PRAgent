@@ -19,55 +19,102 @@
               return element;
             };
           }
-          var pref = localStorage.getItem("pragent-theme") || "system";
-          var resolved =
-            pref === "system"
-              ? window.matchMedia("(prefers-color-scheme: dark)").matches
-                ? "dark"
-                : "light"
-              : pref;
-          document.documentElement.setAttribute("data-theme", resolved);
-          var fontSize = localStorage.getItem("pragent-font-size");
-          if (fontSize) {
-            document.documentElement.style.setProperty("--dsw-font-size-base", fontSize + "px");
+          var root = document.documentElement;
+          var media = function (query) {
+            return typeof window.matchMedia === "function" && window.matchMedia(query).matches;
+          };
+          var rawTheme = localStorage.getItem("pragent-theme");
+          var resolvedTheme =
+            rawTheme === "dark"
+              ? "dark"
+              : rawTheme === "system"
+                ? media("(prefers-color-scheme: dark)")
+                  ? "dark"
+                  : "light"
+                : "light";
+          root.setAttribute("data-theme", resolvedTheme);
+          var fontSize = Number(localStorage.getItem("pragent-font-size"));
+          if (isFinite(fontSize) && fontSize >= 12 && fontSize <= 17) {
+            root.style.setProperty("--dsw-font-size-base", fontSize + "px");
           }
-          var sidebarW = Number(localStorage.getItem("pragent-sidebar-width"));
+          var sidebarW = Math.round(Number(localStorage.getItem("pragent-sidebar-width")));
           if (sidebarW >= 216 && sidebarW <= 420) {
-            document.documentElement.style.setProperty("--ui-sidebar-w", sidebarW + "px");
+            root.style.setProperty("--ui-sidebar-w", sidebarW + "px");
           }
-          var locale = localStorage.getItem("pragent-locale") || "zh-CN";
-          document.documentElement.lang = locale;
-          var palettes = ["aurora", "claude", "deepseek", "forest", "dusk", "rose"];
+          var locale = localStorage.getItem("pragent-locale") === "en" ? "en" : "zh-CN";
+          root.lang = locale;
+          var motionMode = localStorage.getItem("pragent-motion") === "reduced" ? "reduced" : "system";
+          root.setAttribute(
+            "data-motion",
+            motionMode === "reduced" || media("(prefers-reduced-motion: reduce)") ? "reduced" : "full"
+          );
+          var palettes = ["aurora", "claude", "harness", "forest", "dusk", "rose"];
           var activePalette = "aurora";
+          var processLayout = "column";
+          var homeLayout = "classic";
+          var turnNavPosition = "left-center";
+          var proseFont = "auto";
+          var codeLigatures = "true";
+          var chatContentWidth = null;
+          var composerWidth = null;
           var expRaw = localStorage.getItem("pragent-experience-prefs-v1");
           if (expRaw) {
-            var exp = JSON.parse(expRaw);
-            if (exp && typeof exp === "object") {
-              var palette = exp.palettePreset === "parchment" ? "aurora" : exp.palettePreset;
-              if (palettes.indexOf(palette) !== -1) {
-                activePalette = palette;
+            try {
+              var exp = JSON.parse(expRaw);
+              if (exp && typeof exp === "object") {
+                var palette = exp.palettePreset === "parchment"
+                  ? "aurora"
+                  : exp.palettePreset === "deepseek"
+                    ? "harness"
+                    : exp.palettePreset;
+                if (palettes.indexOf(palette) !== -1) {
+                  activePalette = palette;
+                }
+                if (exp.processLayout === "column" || exp.processLayout === "flat") {
+                  processLayout = exp.processLayout;
+                }
+                if (exp.homeLayout === "classic" || exp.homeLayout === "studio") {
+                  homeLayout = exp.homeLayout;
+                }
+                var navPositions = ["left-top", "left-center", "right-center"];
+                if (navPositions.indexOf(exp.turnNavPosition) !== -1) {
+                  turnNavPosition = exp.turnNavPosition;
+                }
+                if (exp.proseFont === "auto" || exp.proseFont === "serif" || exp.proseFont === "sans") {
+                  proseFont = exp.proseFont;
+                }
+                if (typeof exp.codeLigatures === "boolean") {
+                  codeLigatures = exp.codeLigatures ? "true" : "false";
+                }
+                if (typeof exp.chatContentWidth === "number" && isFinite(exp.chatContentWidth)) {
+                  chatContentWidth = Math.max(520, Math.min(1600, Math.round(exp.chatContentWidth)));
+                }
+                if (typeof exp.composerWidth === "number" && isFinite(exp.composerWidth)) {
+                  composerWidth = Math.max(520, Math.min(1600, Math.round(exp.composerWidth)));
+                }
               }
-              if (exp.processLayout === "column" || exp.processLayout === "flat") {
-                document.documentElement.setAttribute("data-process-layout", exp.processLayout);
-              }
-              if (exp.homeLayout === "classic" || exp.homeLayout === "studio") {
-                document.documentElement.setAttribute("data-home-layout", exp.homeLayout);
-              }
-              var navPositions = ["left-top", "left-center", "right-center"];
-              if (navPositions.indexOf(exp.turnNavPosition) !== -1) {
-                document.documentElement.setAttribute("data-turn-nav-position", exp.turnNavPosition);
-              }
-              if (typeof exp.chatContentWidth === "number" && isFinite(exp.chatContentWidth)) {
-                var cw = Math.max(520, Math.min(1600, Math.round(exp.chatContentWidth)));
-                document.documentElement.style.setProperty("--dsh-chat-content-width", cw + "px");
-                document.documentElement.style.setProperty("--dsh-composer-card-max-width", (cw + 32) + "px");
-                document.documentElement.setAttribute("data-chat-width-mode", "custom");
-              } else {
-                document.documentElement.setAttribute("data-chat-width-mode", "auto");
-              }
-            }
+            } catch (e) {}
           }
-          document.documentElement.setAttribute("data-palette", activePalette);
+          root.setAttribute("data-palette", activePalette);
+          root.setAttribute("data-process-layout", processLayout);
+          root.setAttribute("data-home-layout", homeLayout);
+          root.setAttribute("data-turn-nav-position", turnNavPosition);
+          root.setAttribute("data-prose-font", proseFont);
+          root.setAttribute("data-code-ligatures", codeLigatures);
+          if (chatContentWidth !== null) {
+            root.style.setProperty("--dsh-chat-content-width", chatContentWidth + "px");
+            root.setAttribute("data-chat-width-mode", "custom");
+          } else {
+            root.style.removeProperty("--dsh-chat-content-width");
+            root.setAttribute("data-chat-width-mode", "auto");
+          }
+          if (composerWidth !== null) {
+            root.style.setProperty("--dsh-composer-card-max-width", composerWidth + "px");
+            root.setAttribute("data-composer-width-mode", "custom");
+          } else {
+            root.style.removeProperty("--dsh-composer-card-max-width");
+            root.setAttribute("data-composer-width-mode", "auto");
+          }
         } catch (e) {}
       })();
     </script>

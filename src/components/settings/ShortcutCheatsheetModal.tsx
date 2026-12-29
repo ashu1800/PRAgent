@@ -160,7 +160,7 @@ export const ShortcutCheatsheetModal: React.FC<{ onClosed?: () => void }> = ({ o
             type="button"
             onClick={() => {
               setShortcutsOpen(false);
-              openSettings("hotkeys");
+              void openSettings("hotkeys");
             }}
             className="shrink-0 rounded-[var(--ui-radius-pill)] border border-bd-strong bg-canvas px-2.5 py-1 text-tx-primary hover:bg-hover transition-colors cursor-pointer"
           >

@@ -50,7 +50,11 @@ import {
   type SidebarSessionBadgeKind,
 } from "@/lib/sessionNotifications";
 import { isSupersededSessionPath } from "@/lib/revisionHistory";
-import { shouldShowSidebarSessionFold, splitSidebarSessions } from "@/lib/sidebarSessions";
+import {
+  matchesSidebarWorkspaceQuery,
+  shouldShowSidebarSessionFold,
+  splitSidebarSessions,
+} from "@/lib/sidebarSessions";
 import { useI18n, fileManagerLabelKey, type I18nKey } from "@/lib/i18n";
 import { FileManagerIcon, IdeIcon } from "@/components/ui/AppIcons";
 import { appAlert, appConfirm, appPrompt } from "@/components/ui/AppDialog";
@@ -60,6 +64,7 @@ import { BrandLogo } from "@/components/ui/BrandLogo";
 import { Collapse } from "@/components/ui/Collapse";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { useDelayedPresence } from "@/hooks/useDelayedPresence";
+import { useOutsideDismiss } from "@/hooks/useOutsideDismiss";
 import { Select } from "@/components/ui/Select";
 import { UserFileReferenceText } from "@/components/ui/UserFileReference";
 import { stripUserFileReferences } from "@/lib/userMessageLayout";
@@ -545,19 +550,13 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const setTheme = useAppStore((s) => s.setTheme);
   const openSettings = useAppStore((s) => s.openSettings);
   const toolsRef = useRef<HTMLDivElement>(null);
+  const toolsButtonRef = useRef<HTMLButtonElement>(null);
   const [toolsOpen, setToolsOpen] = useState(false);
   const toolsPresence = useDelayedPresence(toolsOpen);
+  useOutsideDismiss(toolsRef, toolsOpen, () => setToolsOpen(false));
   useEffect(() => {
     if (!toolsOpen) return;
-    const dismiss = (event: Event) => {
-      if (event.target instanceof Node && !toolsRef.current?.contains(event.target)) setToolsOpen(false);
-    };
-    document.addEventListener("pointerdown", dismiss);
-    document.addEventListener("focusin", dismiss);
-    return () => {
-      document.removeEventListener("pointerdown", dismiss);
-      document.removeEventListener("focusin", dismiss);
-    };
+    toolsRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus({ preventScroll: true });
   }, [toolsOpen]);
   const setSessionImportOpen = useAppStore((s) => s.setSessionImportOpen);
   const lastProvider = useAppStore((s) => s.lastProvider);
@@ -775,13 +774,14 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   }, [appSubmenuOpen, idesLoading, installedIdes]);
 
   const onResizePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || !e.isPrimary) return;
     e.preventDefault();
     dragCleanupRef.current?.();
     draggingRef.current = true;
     const handle = e.currentTarget;
+    const pointerId = e.pointerId;
     handle.setAttribute("data-resizing", "true");
-    handle.setPointerCapture?.(e.pointerId);
+    handle.setPointerCapture?.(pointerId);
     const startX = e.clientX;
     const startWidth = sidebarWidth;
     let latestWidth = startWidth;
@@ -795,6 +795,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       const clamped = Math.max(SIDEBAR_WIDTH_MIN, Math.min(SIDEBAR_WIDTH_MAX, Math.round(width)));
       latestWidth = clamped;
       document.documentElement.style.setProperty("--ui-sidebar-w", `${clamped}px`);
+      handle.setAttribute("aria-valuenow", String(clamped));
     };
 
     const onMove = (pe: PointerEvent) => {
@@ -812,6 +813,9 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     const cleanup = () => {
       draggingRef.current = false;
       handle.removeAttribute("data-resizing");
+      if (handle.hasPointerCapture?.(pointerId)) {
+        handle.releasePointerCapture?.(pointerId);
+      }
       if (rafId !== null) {
         cancelAnimationFrame(rafId);
         rafId = null;
@@ -836,6 +840,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     const onCancel = () => {
       cleanup();
       document.documentElement.style.setProperty("--ui-sidebar-w", `${startWidth}px`);
+      handle.setAttribute("aria-valuenow", String(startWidth));
       setSidebarWidth(startWidth);
     };
 
@@ -943,11 +948,12 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       const ws = project || "__default__";
       const group = ensureWs(ws);
       const displayWsLabel = ws === "__default__" ? t("sidebar.defaultWorkspace") : ws;
+      const workspaceAlias = workspaceAliases[normWs(ws)] ?? "";
       if (
         !q ||
         (s.name || "").toLowerCase().includes(q) ||
         s.previewText.toLowerCase().includes(q) ||
-        displayWsLabel.toLowerCase().includes(q)
+        matchesSidebarWorkspaceQuery(q, displayWsLabel, workspaceAlias)
       ) {
         group.items.push(s);
       }
@@ -978,7 +984,9 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
     if (q) {
       entries = entries.filter(
-        (g) => g.sessions.length > 0 || g.wsPath.toLowerCase().includes(q)
+        (group) =>
+          group.sessions.length > 0 ||
+          matchesSidebarWorkspaceQuery(q, group.wsPath, workspaceAliases[group.wsKey] ?? "")
       );
     }
 
@@ -1472,7 +1480,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       inert={collapsed}
       aria-hidden={collapsed || undefined}
       style={{
-        width: collapsed ? 0 : forceExpanded ? 288 : "var(--ui-sidebar-w)",
+        width: collapsed ? 0 : forceExpanded ? SIDEBAR_WIDTH_DEFAULT : "var(--ui-sidebar-w)",
       }}
       className={`relative flex h-full shrink-0 flex-col bg-sidebar select-none ${
         animatingCollapse ? "overflow-hidden" : ""
@@ -1503,7 +1511,11 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               if (next === null) return;
               event.preventDefault();
               setSidebarWidth(next);
-              persistPrefs();
+            }}
+            onKeyUp={(event) => {
+              if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) {
+                persistPrefs();
+              }
             }}
             onDoubleClick={() => {
               setSidebarWidth(SIDEBAR_WIDTH_DEFAULT);
@@ -1520,7 +1532,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       <div
         ref={surfaceRef}
         data-collapsed={collapsed ? "true" : undefined}
-        style={{ width: forceExpanded ? 288 : "var(--ui-sidebar-w)" }}
+        style={{ width: forceExpanded ? SIDEBAR_WIDTH_DEFAULT : "var(--ui-sidebar-w)" }}
         className="pragent-sidebar-surface flex h-full min-h-0 min-w-0 flex-col px-2.5 pt-2 pb-2"
       >
       {/* 新建会话保留主题表面的纹理，焦点轮廓不参与布局。 */}
@@ -1712,7 +1724,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                   </Select>
                 </div>
               </div>
-              <button type="button" className="flex items-center gap-1.5 self-start rounded-md px-1 py-1 text-[12px] text-tx-secondary hover:bg-hover hover:text-tx-primary cursor-pointer" onClick={() => openSettings("archived")}>
+              <button type="button" className="flex items-center gap-1.5 self-start rounded-md px-1 py-1 text-[12px] text-tx-secondary hover:bg-hover hover:text-tx-primary cursor-pointer" onClick={() => void openSettings("archived")}>
                 <Archive size={14} aria-hidden="true" />{t("sidebar.manageArchived")}
               </button>
               <p className="text-[11px] text-tx-muted">{t("sidebar.searchQueryLimit")}</p>
@@ -2162,7 +2174,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         <Tooltip content={t("sidebar.appSettings")}>
           <button
             type="button"
-            onClick={() => openSettings("general")}
+            onClick={() => void openSettings("general")}
             className="flex flex-1 items-center gap-2 rounded-[var(--ui-radius-pill)] px-1.5 py-1.5 text-[13.5px] font-medium text-tx-secondary hover:bg-hover hover:text-tx-primary transition-colors min-w-0 cursor-pointer"
             aria-label={`${t("sidebar.appSettings")}: ${activeProviderLabel}`}
           >
@@ -2173,16 +2185,21 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         </Tooltip>
 
         <div className="flex items-center gap-0.5 shrink-0">
-          <div ref={toolsRef} className="relative" onKeyDown={(event) => {
-            if (event.key === "Escape" && toolsOpen) {
-              event.stopPropagation();
-              setToolsOpen(false);
-              toolsRef.current?.querySelector("button")?.focus();
-            }
-          }}>
-            <button type="button" aria-label={t("sidebar.tools")} title={t("sidebar.tools")} aria-haspopup="menu" aria-expanded={toolsOpen}
+          <div ref={toolsRef} className="relative">
+            <button
+              ref={toolsButtonRef}
+              type="button"
+              aria-label={t("sidebar.tools")}
+              title={t("sidebar.tools")}
+              aria-haspopup="menu"
+              aria-expanded={toolsOpen}
+              onKeyDown={(event) => {
+                if (toolsOpen) handleMenuKeyDown(event, event.currentTarget, () => setToolsOpen(false));
+                else openMenuOnArrow(event);
+              }}
               className="grid size-8 cursor-pointer place-items-center rounded-lg text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary"
-              onClick={() => setToolsOpen(!toolsOpen)}>
+              onClick={() => setToolsOpen(!toolsOpen)}
+            >
               <MoreHorizontal size={17} aria-hidden="true" />
             </button>
             {toolsPresence.mounted && (
@@ -2192,6 +2209,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                 inert={!toolsOpen || undefined}
                 role="menu"
                 aria-label={t("sidebar.tools")}
+                onKeyDown={(event) => handleMenuKeyDown(event, toolsButtonRef.current!, () => setToolsOpen(false))}
                 className="pragent-nav-menu pragent-animate-popover absolute bottom-full right-0 z-30 mb-2 w-40 bg-popover text-tx-primary dsw-shadow-popover"
               >
                 {(["usage", "archived"] as const).map((id) => (
@@ -2201,9 +2219,9 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
                     role="menuitem"
                     className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-[13px] text-tx-primary transition-colors hover:bg-hover"
                     onClick={() => {
-                      toolsRef.current?.querySelector("button")?.focus();
+                      toolsButtonRef.current?.focus({ preventScroll: true });
                       setToolsOpen(false);
-                      openSettings(id);
+                      void openSettings(id);
                     }}
                   >
                     {id === "usage" ? <BarChart3 size={15} aria-hidden="true" /> : <Archive size={15} aria-hidden="true" />}
@@ -2213,7 +2231,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               </div>
             )}
           </div>
-          {!collapsed && <ThemePicker />}
+          {!settledCollapsed && <ThemePicker />}
           <Tooltip content={`${t("settings.theme")}: ${themeLabel}`}>
             <button
               type="button"

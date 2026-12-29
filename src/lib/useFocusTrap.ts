@@ -26,14 +26,14 @@ export function useFocusTrap<T extends HTMLElement>(active: boolean) {
     const focusables = () =>
       Array.from(
         container.querySelectorAll<HTMLElement>(
-          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [contenteditable]:not([contenteditable="false"]), [tabindex]:not([tabindex="-1"])'
         )
-      ).filter((el) => el.getClientRects().length > 0); // offsetParent is null for position:fixed
+      ).filter((el) => el.getClientRects().length > 0 && !el.closest("[inert]")); // offsetParent is null for position:fixed
 
     const list = focusables();
     const first =
       list.find((el) => el.dataset.dialogAutofocus === "true") ?? list[0];
-    first?.focus();
+    first?.focus({ preventScroll: true });
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Tab") return;
@@ -58,7 +58,7 @@ export function useFocusTrap<T extends HTMLElement>(active: boolean) {
     container.addEventListener("keydown", onKeyDown);
     return () => {
       container.removeEventListener("keydown", onKeyDown);
-      if (previous?.isConnected) previous.focus();
+      if (previous?.isConnected) previous.focus({ preventScroll: true });
     };
   }, [active]);
 

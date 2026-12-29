@@ -19,7 +19,7 @@ float opacity() {
     return a * clamp(vRadius + 0.5 - abs(vOffset.y), 0.0, min(2.0 * vRadius, 1.0));
   }
 #endif
-#if defined(DEEPSEEK) || defined(FOREST) || defined(DUSK)
+#if defined(FOREST) || defined(DUSK)
   if (vShape == HALO) {
     float r = min(length(vOffset) / vRadius, 1.0);
     return r < vGradient.x ? mix(a, vGradient.y, r / vGradient.x)
@@ -80,16 +80,6 @@ void main() {
 #ifdef ROSE
   if (vShape == BAND) {
     result = fade * silk();
-  } else
-#endif
-#ifdef DEEPSEEK
-  if (vShape == TRACE) {
-    float core = clamp(vRadius + 0.5 - abs(vOffset.y), 0.0, min(2.0 * vRadius, 1.0));
-    float trail = vGradient.x;
-    float glow = bell(vOffset.y / (2.4 * uDpr)) * (0.09 * vReveal + 0.23 * trail);
-    float alpha = fade * min(1.0, (vColor.a + 0.28 * trail) * core + glow);
-    vec3 tip = uDark ? vec3(0.70, 1.0, 1.0) : vec3(0.0, 0.32, 0.92);
-    result = vec4(mix(vColor.rgb, tip, trail * 0.80) * alpha, alpha);
   } else
 #endif
   {

@@ -118,7 +118,7 @@ test("plan mode badge matches the model selector radius and has per-palette styl
     planEl.style.transition = "none";
     const result: Record<string, string> = {};
     for (const theme of ["light", "dark"]) {
-      for (const palette of ["claude", "deepseek", "aurora", "forest", "dusk", "rose"]) {
+      for (const palette of ["claude", "harness", "aurora", "forest", "dusk", "rose"]) {
         root.dataset.theme = theme;
         root.dataset.palette = palette;
         const style = getComputedStyle(planEl);

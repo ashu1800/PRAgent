@@ -72,12 +72,17 @@ export function MainViewTabs({ title }: MainViewTabsProps) {
   const pluginTabs = useMemo(() => listPluginToolTabs(plugins), [plugins]);
   const pluginTabById = useMemo(() => new Map(pluginTabs.map((tab) => [tab.id, tab])), [pluginTabs]);
   const tabs = useMemo(
-    () => storedTabs.filter((view) => isPluginToolTabId(view) ? pluginTabById.has(view) : MAIN_VIEWS.includes(view)),
+    () =>
+      storedTabs.filter(
+        (view) =>
+          (view as string) !== "chat" &&
+          (isPluginToolTabId(view) ? pluginTabById.has(view) : MAIN_VIEWS.includes(view))
+      ),
     [storedTabs, pluginTabById]
   );
 
   useEffect(() => {
-    const valid = new Set<string>(MAIN_VIEWS);
+    const valid = new Set<string>(MAIN_VIEWS.filter((view) => view !== "chat"));
     for (const tab of pluginTabs) valid.add(tab.id);
     reconcileToolTabs(valid);
   }, [active, pluginTabs, reconcileToolTabs]);
@@ -87,6 +92,7 @@ export function MainViewTabs({ title }: MainViewTabsProps) {
     if (!strip) return;
     // 按可用宽度平分整枚标签，避免窗口收窄时只露出相邻标签的关闭按钮。
     const minWidth = parseFloat(getComputedStyle(strip).getPropertyValue("--tab-min-width"));
+    if (!Number.isFinite(minWidth) || minWidth <= 0) return;
     const selected = active === "chat" ? -1 : tabs.indexOf(active);
     const observer = new ResizeObserver(([entry]) => {
       const width = entry.contentRect.width;
@@ -353,6 +359,11 @@ function AddTabButton({ options, activeView }: { options: ToolTabOption[]; activ
   const { mounted: menuMounted, state: menuState } = useDelayedPresence(open);
   const lastHighlightedRef = useRef<ToolMainView | null>(highlighted);
   if (highlighted !== null) lastHighlightedRef.current = highlighted;
+  const highlightedOption = highlighted ?? lastHighlightedRef.current;
+  const activeOptionId =
+    highlightedOption && options.some((option) => option.id === highlightedOption)
+      ? highlightedOption
+      : null;
   const triggerRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -437,7 +448,7 @@ function AddTabButton({ options, activeView }: { options: ToolTabOption[]; activ
             role="listbox"
             tabIndex={-1}
             aria-label={t("mainView.addTab")}
-            aria-activedescendant={`main-option-${highlighted ?? lastHighlightedRef.current}`}
+            aria-activedescendant={activeOptionId ? `main-option-${activeOptionId}` : undefined}
             className="min-h-0 overflow-y-auto overscroll-contain outline-none"
           >
             {options.map(({ id, label, Icon, badge }) => (

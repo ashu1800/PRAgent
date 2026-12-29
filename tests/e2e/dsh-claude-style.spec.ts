@@ -8,14 +8,14 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     const heroHeadline = page.locator("text=/今天想|build|Ask anything|准备好/i").first();
     await expect(heroHeadline).toBeVisible();
 
-    // Open Settings and switch palette preset to DeepSeek Blue & Home Layout to Studio
+    // Open Settings and switch palette preset to Neutral Blue & Home Layout to Studio
     await page.keyboard.press("Control+Comma");
     const dialog = page.getByRole("dialog", { name: /设置|Settings/i });
     await expect(dialog).toBeVisible();
 
     await dialog.getByRole("button", { name: "外观与对话", exact: true }).click();
-    await dialog.getByRole("button", { name: /澄蓝网格|DeepSeek Blue/i }).click();
-    await expect(page.locator("html")).toHaveAttribute("data-palette", "deepseek");
+    await dialog.getByRole("button", { name: /灰阶清蓝|Neutral Blue/i }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-palette", "harness");
 
     await dialog.getByRole("button", { name: /排版与布局细节|Typography and layout details/i }).click();
     await dialog.getByRole("button", { name: /^工作台$|^Studio$/i }).click();

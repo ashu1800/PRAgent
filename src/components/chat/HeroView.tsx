@@ -28,7 +28,6 @@ const PALETTE_RIPPLE_CONFIG: Record<
   { glyphs: readonly string[]; gap: number; freq: number; speed: number; radius: number }
 > = {
   claude: { glyphs: ["·", "+", "◦", "×", "∗", "◇"], gap: 42, freq: 0.055, speed: 0.0045, radius: 210 },
-  deepseek: { glyphs: ["·", "+", "×", "◇", "÷", "≡"], gap: 36, freq: 0.072, speed: 0.0056, radius: 195 },
   aurora: { glyphs: ["·", "✦", "·", "◦", "·", "✧"], gap: 48, freq: 0.032, speed: 0.0024, radius: 225 },
   forest: { glyphs: ["·", "◦", "∘", "✳", "·", "◦"], gap: 44, freq: 0.044, speed: 0.0033, radius: 220 },
   dusk: { glyphs: ["·", "✦", "✧", "◦", "·", "∗"], gap: 48, freq: 0.048, speed: 0.0038, radius: 230 },
@@ -193,21 +192,6 @@ const HomeRippleCanvas: React.FC<{ enabled: boolean }> = ({ enabled }) => {
               ctx.lineTo(x2, y2);
             }
           }
-          ctx.stroke();
-        } else if (palettePreset === "deepseek") {
-          ctx.strokeStyle = accent;
-          ctx.lineWidth = 0.75;
-          ctx.globalAlpha = 0.18 * idleFade;
-          ctx.beginPath();
-          ctx.arc(pointer.x, pointer.y, 26, 0, Math.PI * 2);
-          ctx.moveTo(pointer.x - 14, pointer.y);
-          ctx.lineTo(pointer.x - 6, pointer.y);
-          ctx.moveTo(pointer.x + 6, pointer.y);
-          ctx.lineTo(pointer.x + 14, pointer.y);
-          ctx.moveTo(pointer.x, pointer.y - 14);
-          ctx.lineTo(pointer.x, pointer.y - 6);
-          ctx.moveTo(pointer.x, pointer.y + 6);
-          ctx.lineTo(pointer.x, pointer.y + 14);
           ctx.stroke();
         } else if (palettePreset === "aurora") {
           const ringPhase = (now * 0.00083) % 1;

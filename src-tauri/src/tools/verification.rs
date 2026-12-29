@@ -33,16 +33,16 @@ impl AgentTool for RecordVerificationTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "record_verification".to_string(),
-            description: "Record what was verified for this task: the exact reproduction input, the result before the change, and the result after. Use status `unverified` when you could not run it. Do not include credentials, tokens, or secrets. The record is attached to the task receipt; it does not run anything itself.".to_string(),
+            description: "Attach reproduction input and before/after results to the task receipt (no secrets; does not run commands). Use `unverified` if not run.".to_string(),
             parameters: json!({
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
-                    "summary": { "type": "string", "description": "What this verification proves, in one sentence" },
-                    "reproduce": { "type": "string", "description": "Exact command or steps used to reproduce/observe the behavior" },
-                    "before": { "type": "string", "description": "Observed result before the fix (optional)" },
-                    "after": { "type": "string", "description": "Observed result after the fix (optional)" },
-                    "status": { "type": "string", "enum": ["passed", "failed", "unverified"], "description": "passed = the reproduction now succeeds; failed = it still fails; unverified = not run or inconclusive" }
+                    "summary": { "type": "string", "description": "One-sentence proof summary." },
+                    "reproduce": { "type": "string", "description": "Exact command or steps." },
+                    "before": { "type": "string" },
+                    "after": { "type": "string" },
+                    "status": { "type": "string", "enum": ["passed", "failed", "unverified"] }
                 },
                 "required": ["summary", "reproduce", "status"]
             }),

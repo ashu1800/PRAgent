@@ -113,44 +113,6 @@ export const EffortSliderMotif = memo(function EffortSliderMotif({
         {sparkle(146, 8, 3.2, "0.4s", "2.3s")}
       </g>
 
-      {/* DeepSeek — layered currents and rising bubbles. */}
-      <g className="pragent-effort-motif pragent-effort-motif-deepseek">
-        <path
-          d="M0 23 Q 12 17 24 23 T 48 23 T 72 23 T 96 23 T 120 23 T 144 23 T 168 23 T 192 23 T 216 23 T 240 23 T 264 23 T 288 23"
-          stroke="currentColor"
-          strokeWidth="1"
-          fill="none"
-          opacity="0.28"
-        />
-        <path
-          d="M0 26 Q 14 21 28 26 T 56 26 T 84 26 T 112 26 T 140 26 T 168 26 T 196 26 T 224 26 T 252 26 T 280 26"
-          stroke="currentColor"
-          strokeWidth="0.8"
-          fill="none"
-          opacity="0.18"
-        />
-        {Array.from({ length: 9 }, (_, i) => {
-          const x = 18 + ((i * 31) % 264);
-          const y = 6 + ((i * 7) % 14);
-          const r = i % 3 === 0 ? 2.1 : 1.4;
-          return (
-            <circle
-              key={`bubble-${i}`}
-              cx={x}
-              cy={y}
-              r={r}
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="0.7"
-              opacity={i % 2 === 0 ? 0.55 : 0.32}
-              className="pragent-effort-bubble"
-              style={{ animationDelay: `${(i % 4) * 0.6}s`, animationDuration: `${3 + (i % 3) * 0.7}s` }}
-            />
-          );
-        })}
-        {sparkle(78, 8, 3.2, "0.5s", "2.6s")}
-      </g>
-
       {/* Aurora — airy soft bokeh dots and delicate shimmer lines. */}
       <g className="pragent-effort-motif pragent-effort-motif-aurora">
         {Array.from({ length: 30 }, (_, i) => {

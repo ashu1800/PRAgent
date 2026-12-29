@@ -21,8 +21,9 @@ use crate::config::settings::{
 use crate::error::{AppError, AppResult};
 use crate::llm::registry::ProviderRegistry;
 use crate::session::compaction::{
-    commit_compaction_summary, execute_compaction_job_with_progress, keep_recent_tokens,
-    prepare_compaction_job, run_branch_summary, CompactionOutput, CompactionProgressInfo,
+    commit_compaction_summary_with_validation, execute_compaction_job_with_progress,
+    keep_recent_tokens, prepare_compaction_job_for_manual, run_branch_summary, CompactionOutput,
+    CompactionProgressInfo, CompactionValidation,
 };
 use crate::session::manager::{SessionLoadedState, SessionManager};
 use crate::session::path::{list_sessions, SessionSummary};
@@ -749,7 +750,7 @@ pub async fn session_compact(
         .map(|r| Arc::clone(r.value()))
         .ok_or_else(|| AppError::NotFound(format!("Session not loaded: {session_id}")))?;
 
-    let (lease, job, model, api_key, context_window, settings) = {
+    let (lease, job, session_model, model, api_key, context_window, settings) = {
         let mut mgr = session_arc.lock().await;
         let lease = mgr.try_acquire_run_lease()?;
         mgr.refresh_from_disk()?;
@@ -772,8 +773,16 @@ pub async fn session_compact(
         let api_key = auth.resolve_model_key(&model, &models_cfg);
         let keep_recent = keep_recent_tokens(&session_model, &settings);
         let context_window = session_model.context_window;
-        let job = prepare_compaction_job(&mgr, keep_recent)?;
-        (lease, job, model, api_key, context_window, settings)
+        let job = prepare_compaction_job_for_manual(&mgr, keep_recent)?;
+        (
+            lease,
+            job,
+            session_model,
+            model,
+            api_key,
+            context_window,
+            settings,
+        )
     };
     let initial_progress = CompactionProgressInfo {
         phase: "preparing".to_string(),
@@ -853,7 +862,21 @@ pub async fn session_compact(
             ));
         }
         let mut mgr = session_arc.lock().await;
-        let out = commit_compaction_summary(&mut mgr, computed);
+        let validation = CompactionValidation {
+            settings: &settings,
+            context_window,
+            max_output_tokens: session_model.max_tokens,
+            system_prompt: None,
+            tools: None,
+            model: Some(&session_model),
+            todo_enabled: mgr.header.origin.as_deref() != Some("subagent"),
+            smart_context: None,
+            drop_trailing_error_assistant: false,
+            transient_reminders: &[],
+            plugin_request_reminder: None,
+            agent_dir_override: None,
+        };
+        let out = commit_compaction_summary_with_validation(&mut mgr, computed, &validation);
         let context_stats = out
             .as_ref()
             .ok()

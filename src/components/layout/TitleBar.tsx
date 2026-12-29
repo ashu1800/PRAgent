@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   PanelLeft,
@@ -30,6 +30,7 @@ import { openLocalFileHref } from "@/lib/openLocalFileLink";
 import { appToast } from "@/lib/toast";
 import { useI18n } from "@/lib/i18n";
 import { useDelayedPresence } from "@/hooks/useDelayedPresence";
+import { useOutsideDismiss } from "@/hooks/useOutsideDismiss";
 import { useSidebarWidth } from "./useSidebarWidth";
 import { MainViewTabs } from "./MainViewTabs";
 import type { TrayRunStatus } from "@/types/ipc";
@@ -88,35 +89,23 @@ export const TitleBar: React.FC = () => {
         if (active) setRunStatus(status);
       }).catch(() => {});
     };
-    refresh();
-    const timer = window.setInterval(() => {
+    const refreshIfVisible = () => {
       if (document.visibilityState === "visible") refresh();
-    }, 5000);
+    };
+    refresh();
+    const timer = window.setInterval(refreshIfVisible, 5000);
     window.addEventListener("focus", refresh);
-    document.addEventListener("visibilitychange", refresh);
+    document.addEventListener("visibilitychange", refreshIfVisible);
     return () => {
       active = false;
       window.clearInterval(timer);
       window.removeEventListener("focus", refresh);
-      document.removeEventListener("visibilitychange", refresh);
+      document.removeEventListener("visibilitychange", refreshIfVisible);
     };
   }, []);
 
-  useEffect(() => {
-    if (!runMenuOpen) return;
-    const onPointerDown = (e: Event) => {
-      const target = e.target as Node | null;
-      if (runMenuRef.current && !runMenuRef.current.contains(target)) {
-        setRunMenuOpen(false);
-      }
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("focusin", onPointerDown);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("focusin", onPointerDown);
-    };
-  }, [runMenuOpen]);
+  useOutsideDismiss(runMenuRef, runMenuOpen, () => setRunMenuOpen(false));
+  useOutsideDismiss(recentMenuRef, recentMenuOpen, () => setRecentMenuOpen(false));
 
   useEffect(() => {
     if (!runMenuOpen) return;
@@ -125,34 +114,17 @@ export const TitleBar: React.FC = () => {
     (first ?? menu)?.focus({ preventScroll: true });
   }, [runMenuOpen]);
 
-  useEffect(() => {
-    if (!recentMenuOpen) return;
-    const onPointerDown = (e: Event) => {
-      const target = e.target as Node | null;
-      if (recentMenuRef.current && !recentMenuRef.current.contains(target)) {
-        setRecentMenuOpen(false);
-      }
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("focusin", onPointerDown);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("focusin", onPointerDown);
-    };
-  }, [recentMenuOpen]);
+  const appWin = useMemo(() => getCurrentWindow(), []);
 
   useEffect(() => {
-    const win = getCurrentWindow();
-    win.isMaximized().then(setMaximized).catch(() => {});
-    const unlistenPromise = win.onResized(() => {
-      win.isMaximized().then(setMaximized).catch(() => {});
+    appWin.isMaximized().then(setMaximized).catch(() => {});
+    const unlistenPromise = appWin.onResized(() => {
+      appWin.isMaximized().then(setMaximized).catch(() => {});
     });
     return () => {
       unlistenPromise.then((u) => u()).catch(() => {});
     };
-  }, []);
-
-  const appWin = getCurrentWindow();
+  }, [appWin]);
 
   const handleOpenFolder = async () => {
     try {
@@ -180,6 +152,12 @@ export const TitleBar: React.FC = () => {
     sessionName ||
     fallbackTitle ||
     t("header.untitledSession");
+
+  const archivedSet = useMemo(() => new Set(archivedSessionIds), [archivedSessionIds]);
+  const recentSessions = useMemo(
+    () => sessions.filter((s) => !archivedSet.has(s.sessionId)).slice(0, 8),
+    [sessions, archivedSet]
+  );
 
   const canGoBack = sessionHistoryIndex > 0;
   const canGoForward = sessionHistoryIndex >= 0 && sessionHistoryIndex < sessionHistoryLen - 1;
@@ -362,19 +340,12 @@ export const TitleBar: React.FC = () => {
                 <div className="px-[10px] py-1 text-[12px] font-medium text-tx-secondary">
                   {t("titlebar.recentSessions")}
                 </div>
-                {(() => {
-                  const archivedSet = new Set(archivedSessionIds);
-                  const recentList = sessions
-                    .filter((s) => !archivedSet.has(s.sessionId))
-                    .slice(0, 8);
-                  if (recentList.length === 0) {
-                    return (
-                      <div className="px-[10px] py-2 text-[12px] text-tx-secondary">
-                        {t("titlebar.noRecentSessions")}
-                      </div>
-                    );
-                  }
-                  return recentList.map((s, index) => {
+                {recentSessions.length === 0 ? (
+                  <div className="px-[10px] py-2 text-[12px] text-tx-secondary">
+                    {t("titlebar.noRecentSessions")}
+                  </div>
+                ) : (
+                  recentSessions.map((s, index) => {
                     const isCurrent = s.sessionId === sessionId;
                     const wsLabel = (s.projectCwd ?? s.cwd).split(/[\\/]/).filter(Boolean).pop() || s.cwd;
                     return (
@@ -410,8 +381,8 @@ export const TitleBar: React.FC = () => {
                         <span className="max-w-[38%] shrink-0 truncate text-[11.5px] text-tx-secondary" title={wsLabel}>{wsLabel}</span>
                       </button>
                     );
-                  });
-                })()}
+                  })
+                )}
               </div>
             )}
           </div>

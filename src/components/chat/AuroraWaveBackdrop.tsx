@@ -228,109 +228,7 @@ function drawClaudeContours(
   }
 }
 
-/** 3. DeepSeek 澄蓝：透视工程网格 + 实时谐波信号线 + 脉冲遥测节点。 */
-function drawDeepSeekSignal(
-  ctx: CanvasRenderingContext2D,
-  w: number,
-  h: number,
-  t: number,
-  isDark: boolean
-): void {
-  const stops = paletteStops("deepseek", isDark);
-  drawRadialWash(ctx, w, h, t, stops, isDark ? 0.25 : 0.19, [
-    { x: 0.22 + Math.sin(t * 0.32) * 0.12, y: 0.8 + Math.cos(t * 0.25) * 0.06, rx: 0.35, p: 0 },
-    { x: 0.54 + Math.cos(t * 0.28) * 0.14, y: 0.88 + Math.sin(t * 0.22) * 0.05, rx: 0.38, p: 0.28 },
-    { x: 0.84 + Math.sin(t * 0.24 + 0.9) * 0.1, y: 0.76 + Math.cos(t * 0.27) * 0.07, rx: 0.32, p: 0.58 },
-  ]);
-
-  // 透视工程地平线网格
-  const gridAlpha = isDark ? 0.16 : 0.12;
-  const horizonY = h * 0.34;
-  ctx.lineWidth = 0.75;
-  const rows = 9;
-  for (let r = 0; r < rows; r += 1) {
-    const d = r / (rows - 1);
-    const eased = d * d;
-    const y = horizonY + eased * (h - horizonY);
-    const [cr, cg, cb] = samplePalette(stops, 0.15 + d * 0.35);
-    ctx.strokeStyle = `rgba(${cr}, ${cg}, ${cb}, ${(gridAlpha * (0.28 + d * 0.72)).toFixed(3)})`;
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(w, y);
-    ctx.stroke();
-  }
-
-  const vLines = 18;
-  const drift = ((t * 0.18) % 1) / vLines;
-  for (let c = -2; c <= vLines + 2; c += 1) {
-    const u = c / vLines + drift - 0.5;
-    const xTop = w * (0.5 + u * 0.72);
-    const xBot = w * (0.5 + u * 1.48);
-    ctx.strokeStyle = `rgba(${isDark ? "96, 165, 250" : "56, 98, 235"}, ${(gridAlpha * 0.85).toFixed(3)})`;
-    ctx.beginPath();
-    ctx.moveTo(xTop, horizonY);
-    ctx.lineTo(xBot, h);
-    ctx.stroke();
-  }
-
-  // 三条相位锁定示波器谐波信号线 + 移动发光脉冲点
-  const waves = [
-    { amp: 0.14, freq: 2.6, speed: 1.05, yFrac: 0.54, p: 0.05, width: 1.35 },
-    { amp: 0.1, freq: 3.4, speed: -0.82, yFrac: 0.66, p: 0.36, width: 1.05 },
-    { amp: 0.08, freq: 1.9, speed: 0.64, yFrac: 0.78, p: 0.66, width: 0.9 },
-  ];
-  const steps = geometry.deepseek.steps(w);
-
-  for (let wi = 0; wi < waves.length; wi += 1) {
-    const wv = waves[wi];
-    const [cr, cg, cb] = samplePalette(stops, wv.p + t * 0.05);
-    const lineAlpha = isDark ? 0.56 - wi * 0.12 : 0.44 - wi * 0.09;
-    ctx.strokeStyle = `rgba(${cr}, ${cg}, ${cb}, ${lineAlpha.toFixed(3)})`;
-    ctx.lineWidth = wv.width;
-    ctx.beginPath();
-    const evalY = (u: number) => {
-      const envelope = 0.42 + Math.sin(u * Math.PI) * 0.58;
-      const carrier =
-        Math.sin(u * Math.PI * 2 * wv.freq - t * wv.speed + wi * 1.4) * 0.74 +
-        Math.cos(u * Math.PI * 2 * (wv.freq * 0.48) + t * 0.5) * 0.26;
-      return h * wv.yFrac - carrier * h * wv.amp * envelope;
-    };
-    for (let s = 0; s <= steps; s += 1) {
-      const u = s / steps;
-      const x = u * w;
-      const y = evalY(u);
-      if (s === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    }
-    ctx.stroke();
-
-    // 沿信号线巡航的遥测脉冲点（接近左右边界时平滑淡出，避免硬跳回起点）。
-    for (let k = 0; k < 2; k += 1) {
-      const u = ((t * (0.095 + wi * 0.022) + k * 0.5 + wi * 0.27) % 1 + 1) % 1;
-      const edgeFade = Math.min(1, Math.min(u, 1 - u) * 10);
-      if (edgeFade < 0.02) continue;
-      const px = u * w;
-      const py = evalY(u);
-      const glow = ctx.createRadialGradient(px, py, 0, px, py, 9.5);
-      glow.addColorStop(0, `rgba(${cr}, ${cg}, ${cb}, ${((isDark ? 0.85 : 0.72) * edgeFade).toFixed(3)})`);
-      glow.addColorStop(0.35, `rgba(${cr}, ${cg}, ${cb}, ${(0.28 * edgeFade).toFixed(3)})`);
-      glow.addColorStop(1, `rgba(${cr}, ${cg}, ${cb}, 0)`);
-      ctx.fillStyle = glow;
-      ctx.beginPath();
-      ctx.arc(px, py, 9.5, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.globalAlpha = edgeFade;
-      ctx.fillStyle = isDark ? "#e0f2fe" : "#2563eb";
-      ctx.beginPath();
-      ctx.arc(px, py, 1.9, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.globalAlpha = 1;
-    }
-  }
-}
-
-/** 4. 森野苔绿：摇曳林隙光幕 + 缓慢上升的荧光孢子与萤火虫。 */
+/** 3. 森野苔绿：摇曳林隙光幕 + 缓慢上升的荧光孢子与萤火虫。 */
 function drawForestCanopy(
   ctx: CanvasRenderingContext2D,
   w: number,
@@ -426,7 +324,7 @@ function drawForestCanopy(
   }
 }
 
-/** 5. 暮紫微光：暮色星云光带 + 呼吸星点与微弱星座连线。 */
+/** 4. 暮紫微光：暮色星云光带 + 呼吸星点与微弱星座连线。 */
 function drawDuskNebula(
   ctx: CanvasRenderingContext2D,
   w: number,
@@ -498,7 +396,7 @@ function drawDuskNebula(
   }
 }
 
-/** 6. 蔷薇绯红：多层缎面丝绸飘带 + 斜向飘落的柔和花瓣散景。 */
+/** 5. 蔷薇绯红：多层缎面丝绸飘带 + 斜向飘落的柔和花瓣散景。 */
 function drawRoseSilk(
   ctx: CanvasRenderingContext2D,
   w: number,
@@ -607,9 +505,6 @@ function drawThemeBackdrop(
       break;
     case "claude":
       drawClaudeContours(ctx, w, h, t, isDark);
-      break;
-    case "deepseek":
-      drawDeepSeekSignal(ctx, w, h, t, isDark);
       break;
     case "forest":
       drawForestCanopy(ctx, w, h, t, isDark);

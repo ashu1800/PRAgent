@@ -66,13 +66,13 @@ pub struct PendingUserQuestion {
 pub(crate) fn definition() -> ToolDefinition {
     ToolDefinition {
         name: TOOL_NAME.to_string(),
-        description: "Pause to ask the user one necessary clarification or decision. Use the user's language. Offer useful choices when known; free-text answers and cancellation are always available. Do not ask for secrets or use this as permission to execute tools. Call it alone and wait for the answer before taking dependent actions. If the user cancels, do not guess the answer or immediately ask the same question again.".to_string(),
+        description: "Pause to ask one necessary clarification in the user's language (no secrets or tool-permission prompts). Call alone and wait; do not repeat immediately if cancelled.".to_string(),
         parameters: json!({
             "type": "object",
             "additionalProperties": false,
             "properties": {
                 "question": {"type": "string", "minLength": 1, "maxLength": MAX_QUESTION},
-                "multiSelect": {"type": "boolean", "description": "Defaults to false. Set to true when several options may apply together; leave it off for mutually exclusive choices."},
+                "multiSelect": {"type": "boolean", "description": "Allow multiple choices (default false)."},
                 "options": {
                     "type": "array", "maxItems": MAX_OPTIONS,
                     "items": {

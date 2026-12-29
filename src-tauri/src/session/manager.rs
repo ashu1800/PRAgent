@@ -173,6 +173,9 @@ pub struct SessionContextBuild {
     /// Index in `llm_messages` where messages after the latest compaction boundary start.
     /// Everything before it is compaction summary + kept history, not sent as-is to the LLM.
     pub post_compaction_msg_start: usize,
+    /// Usage floor used by token estimation; advances past either compaction or an active
+    /// `ObservationMask` watermark so stale pre-mask `Assistant.usage` is never reused.
+    pub(crate) usage_min_msg_start: usize,
 }
 
 impl SessionContextBuild {
@@ -184,7 +187,7 @@ impl SessionContextBuild {
         ) {
             content.push(UserContentPart::Text { text });
             self.estimated_tokens =
-                estimate_messages_tokens_from(&self.llm_messages, self.post_compaction_msg_start);
+                estimate_messages_tokens_from(&self.llm_messages, self.usage_min_msg_start);
         }
     }
 
@@ -358,6 +361,12 @@ impl Drop for SessionRunLease {
     fn drop(&mut self) {
         let _ = self.file.unlock();
     }
+}
+
+enum LocalCompactMode<'a> {
+    UiStats,
+    WriteShadow(Option<&'a Path>),
+    Preview(Option<&'a Path>),
 }
 
 impl SessionManager {
@@ -1084,7 +1093,7 @@ impl SessionManager {
     }
 
     pub fn build_context(&self, settings: &PiSettings) -> SessionContextBuild {
-        self.build_context_inner(settings, true, None)
+        self.build_context_inner(settings, true, None, LocalCompactMode::UiStats)
     }
 
     /// 活动分支上最近的 Plan Mode 状态，用于进入桌面任务前的可用性检查。
@@ -1136,7 +1145,35 @@ impl SessionManager {
 
     /// 供 Agent 执行主循环使用的轻量上下文构建：跳过 UI 专用 `display_entries` 与标签映射构建。
     pub fn build_llm_context(&self, settings: &PiSettings) -> SessionContextBuild {
-        self.build_context_inner(settings, false, None)
+        self.build_context_inner(settings, false, None, LocalCompactMode::WriteShadow(None))
+    }
+
+    /// 与 `build_llm_context` 等价，但显式指定 `agent_dir` 作为 shadow 目录根路径。
+    pub(crate) fn build_llm_context_in_agent_dir(
+        &self,
+        settings: &PiSettings,
+        agent_dir_override: Option<&Path>,
+    ) -> SessionContextBuild {
+        self.build_context_inner(
+            settings,
+            false,
+            None,
+            LocalCompactMode::WriteShadow(agent_dir_override),
+        )
+    }
+
+    /// 供压缩候选校验使用的无副作用上下文构建：与真实发送路径保持一致，但不写入或覆盖 shadow 文件。
+    pub(crate) fn build_llm_context_for_preview(
+        &self,
+        settings: &PiSettings,
+        agent_dir_override: Option<&Path>,
+    ) -> SessionContextBuild {
+        self.build_context_inner(
+            settings,
+            false,
+            None,
+            LocalCompactMode::Preview(agent_dir_override),
+        )
     }
 
     /// 独立任务复用活动分支的模型和权限状态，不复制主会话的历史图片、消息或摘要。
@@ -1145,7 +1182,12 @@ impl SessionManager {
         settings: &PiSettings,
         task: AgentMessage,
     ) -> SessionContextBuild {
-        self.build_context_inner(settings, false, Some(task))
+        self.build_context_inner(
+            settings,
+            false,
+            Some(task),
+            LocalCompactMode::WriteShadow(None),
+        )
     }
 
     fn build_context_inner(
@@ -1153,6 +1195,7 @@ impl SessionManager {
         settings: &PiSettings,
         include_display_entries: bool,
         task: Option<AgentMessage>,
+        local_compact_mode: LocalCompactMode<'_>,
     ) -> SessionContextBuild {
         let path = self.active_path_entries();
         let labels = if include_display_entries {
@@ -1179,6 +1222,8 @@ impl SessionManager {
         let mut team_state = TeamState::new(team_default_enabled);
 
         let mut last_compaction_idx: Option<usize> = None;
+        let mut last_mask_idx: Option<usize> = None;
+        let mut last_mask_through_id: Option<&str> = None;
         let mut compaction_count = 0usize;
         let mut seen_model_change = false;
 
@@ -1231,8 +1276,16 @@ impl SessionManager {
                 }
                 SessionPayload::Compaction { .. } => {
                     last_compaction_idx = Some(idx);
+                    last_mask_idx = None;
+                    last_mask_through_id = None;
                     todo_at_compaction = latest_todo;
                     compaction_count += 1;
+                }
+                SessionPayload::ObservationMask {
+                    through_entry_id, ..
+                } => {
+                    last_mask_idx = Some(idx);
+                    last_mask_through_id = Some(through_entry_id.as_str());
                 }
                 _ => {}
             }
@@ -1332,7 +1385,6 @@ impl SessionManager {
                 ..
             } = &path[c_idx].payload
             {
-                llm_messages.push(compaction_to_user_message(summary, details.as_ref()));
                 let mut kept_start = path
                     .iter()
                     .position(|e| e.id == *first_kept_entry_id)
@@ -1343,6 +1395,29 @@ impl SessionManager {
                 // call and keep the pair together.
                 kept_start = rewind_boundary_for_tool_pair(&path, c_idx, kept_start);
                 compacted_end = kept_start.min(c_idx);
+                let mut checkpoint = compaction_to_user_message(summary, details.as_ref());
+                // 正常终答结束压缩时的任务；之后的新请求不应再次拿到已完成任务的提示。
+                let task_finished = path[c_idx + 1..]
+                    .iter()
+                    .any(|entry| entry.payload.is_final_reply());
+                // 只从压缩时的活动路径恢复原话。后续输入仍留在原位置，不改写缓存前缀。
+                if !task_finished {
+                    let task_start_id = details
+                        .as_ref()
+                        .and_then(|details| details.task_start_id.as_deref());
+                    if let (AgentMessage::User { content, .. }, Some(text)) = (
+                        &mut checkpoint,
+                        super::compaction::compacted_task(
+                            &path[..c_idx],
+                            compacted_end,
+                            &self.header,
+                            task_start_id,
+                        ),
+                    ) {
+                        content.push(UserContentPart::Text { text });
+                    }
+                }
+                llm_messages.push(checkpoint);
                 let mut kept = Vec::new();
                 for entry in path.iter().take(c_idx).skip(kept_start) {
                     push_entry_to_llm(&mut kept, entry);
@@ -1382,20 +1457,110 @@ impl SessionManager {
                     &llm_messages[post_compaction_msg_start..],
                 )
         });
-        let local_compact_stats = if include_display_entries {
-            crate::session::context_compact::compact_tool_results(&mut llm_messages)
-        } else {
-            let shadow_root = crate::config::paths::PiPaths::resolve()
-                .agent_dir
-                .join("compaction-shadow");
-            crate::session::context_compact::compact_tool_results_with_shadow(
-                &mut llm_messages,
-                Some(&self.header.id),
-                Some(&shadow_root),
-            )
+        let mut usage_min_msg_start = post_compaction_msg_start;
+        if let (Some(m_idx), Some(through_id)) = (last_mask_idx, last_mask_through_id) {
+            if let Some(mask_pos) = path
+                .iter()
+                .take(m_idx)
+                .enumerate()
+                .skip(compacted_end)
+                .find_map(|(idx, entry)| (entry.id == through_id).then_some(idx))
+            {
+                let mut mask_ids = HashSet::new();
+                for (idx, entry) in path
+                    .iter()
+                    .enumerate()
+                    .take(mask_pos + 1)
+                    .skip(compacted_end)
+                {
+                    if last_compaction_idx == Some(idx) {
+                        continue;
+                    }
+                    if let SessionPayload::Message {
+                        message:
+                            AgentMessage::ToolResult {
+                                tool_call_id,
+                                is_error: false,
+                                ..
+                            },
+                    } = &entry.payload
+                    {
+                        if !tool_call_id.is_empty() {
+                            mask_ids.insert(tool_call_id.as_str());
+                        }
+                    }
+                }
+                let mask_stats = crate::session::context_compact::mask_tool_results_by_id(
+                    &mut llm_messages,
+                    &mask_ids,
+                );
+                if mask_stats.masked_results > 0 {
+                    // 掩码生效后，跳过掩码水位之前的所有旧 `Assistant.usage`，避免高估导致误触发压缩。
+                    let post_mask_assistants = path[m_idx + 1..]
+                        .iter()
+                        .filter(|entry| {
+                            matches!(
+                                entry.payload,
+                                SessionPayload::Message {
+                                    message: AgentMessage::Assistant { .. }
+                                } | SessionPayload::SubagentMessage {
+                                    message: AgentMessage::Assistant { .. },
+                                    ..
+                                }
+                            )
+                        })
+                        .count();
+                    let mask_usage_floor = if post_mask_assistants == 0 {
+                        llm_messages.len()
+                    } else {
+                        let mut seen = 0usize;
+                        llm_messages
+                            .iter()
+                            .enumerate()
+                            .rev()
+                            .find_map(|(idx, msg)| {
+                                if matches!(msg, AgentMessage::Assistant { .. }) {
+                                    seen += 1;
+                                    if seen == post_mask_assistants {
+                                        return Some(idx);
+                                    }
+                                }
+                                None
+                            })
+                            .unwrap_or(post_compaction_msg_start)
+                    };
+                    usage_min_msg_start = usage_min_msg_start.max(mask_usage_floor);
+                }
+            }
+        }
+        let local_compact_stats = match local_compact_mode {
+            LocalCompactMode::UiStats => {
+                crate::session::context_compact::compact_tool_results(&mut llm_messages)
+            }
+            LocalCompactMode::WriteShadow(agent_dir_override) => {
+                let shadow_root = agent_dir_override
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| crate::config::paths::PiPaths::resolve().agent_dir)
+                    .join("compaction-shadow");
+                crate::session::context_compact::compact_tool_results_with_shadow(
+                    &mut llm_messages,
+                    Some(&self.header.id),
+                    Some(&shadow_root),
+                )
+            }
+            LocalCompactMode::Preview(agent_dir_override) => {
+                let shadow_root = agent_dir_override
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| crate::config::paths::PiPaths::resolve().agent_dir)
+                    .join("compaction-shadow");
+                crate::session::context_compact::compact_tool_results_preview(
+                    &mut llm_messages,
+                    Some(&self.header.id),
+                    Some(&shadow_root),
+                )
+            }
         };
-        let estimated_tokens =
-            estimate_messages_tokens_from(&llm_messages, post_compaction_msg_start);
+        let estimated_tokens = estimate_messages_tokens_from(&llm_messages, usage_min_msg_start);
 
         if track_results {
             for entry in &path[..compacted_end] {
@@ -1438,7 +1603,141 @@ impl SessionManager {
             estimated_tokens,
             local_compact_stats,
             post_compaction_msg_start,
+            usage_min_msg_start,
         }
+    }
+
+    /// 规划当前压缩纪元内可持久化的观察掩码水位：保留最近 `keep_recent_tokens` 不动，
+    /// 仅当新增可节省字符数达到门槛时返回单调推进的新水位。
+    pub(crate) fn plan_observation_mask(
+        &self,
+        keep_recent_tokens: u32,
+        smart_context_active: bool,
+    ) -> Option<crate::session::context_compact::ObservationMaskPlan> {
+        use crate::session::context_compact::{
+            estimate_mask_saved_chars, maskable_tool_result_chars, ObservationMaskPlan,
+            OBSERVATION_MASK_MIN_SAVED_CHARS,
+        };
+
+        let path = self.active_path_entries();
+        let last_compaction_idx = path
+            .iter()
+            .rposition(|entry| matches!(entry.payload, SessionPayload::Compaction { .. }));
+        let compacted_end = match last_compaction_idx {
+            Some(c_idx) => {
+                if let SessionPayload::Compaction {
+                    first_kept_entry_id,
+                    ..
+                } = &path[c_idx].payload
+                {
+                    let raw_kept = path
+                        .iter()
+                        .position(|e| e.id == *first_kept_entry_id)
+                        .unwrap_or(c_idx + 1);
+                    rewind_boundary_for_tool_pair(&path, c_idx, raw_kept).min(c_idx)
+                } else {
+                    c_idx + 1
+                }
+            }
+            None => 0,
+        };
+        let prev_mask_pos = path
+            .iter()
+            .enumerate()
+            .skip(last_compaction_idx.map_or(0, |c| c + 1))
+            .rev()
+            .find_map(|(idx, entry)| match &entry.payload {
+                SessionPayload::ObservationMask {
+                    through_entry_id, ..
+                } => path
+                    .iter()
+                    .take(idx)
+                    .enumerate()
+                    .skip(compacted_end)
+                    .find_map(|(pos, e)| (e.id == *through_entry_id).then_some(pos)),
+                _ => None,
+            });
+
+        let mut recent_tokens = 0u32;
+        let mut cutoff = None;
+        for idx in (compacted_end..path.len()).rev() {
+            if last_compaction_idx == Some(idx) {
+                continue;
+            }
+            let entry_tokens = match &path[idx].payload {
+                SessionPayload::Message { message }
+                | SessionPayload::SubagentMessage { message, .. } => estimate_msg_chars(message)
+                    .div_ceil(4)
+                    .min(u32::MAX as usize)
+                    as u32,
+                _ => 0,
+            };
+            if entry_tokens == 0 {
+                continue;
+            }
+            if recent_tokens >= keep_recent_tokens {
+                cutoff = Some(idx);
+                break;
+            }
+            recent_tokens = recent_tokens.saturating_add(entry_tokens);
+        }
+        let cutoff = cutoff?;
+        if prev_mask_pos.is_some_and(|prev| cutoff <= prev) {
+            return None;
+        }
+
+        let mut total_masked = 0usize;
+        let mut total_saved = 0usize;
+        let mut new_masked = 0usize;
+        let mut new_saved = 0usize;
+        let mut last_eligible_id: Option<&str> = None;
+        for (idx, entry) in path.iter().enumerate().take(cutoff + 1).skip(compacted_end) {
+            if last_compaction_idx == Some(idx) {
+                continue;
+            }
+            let SessionPayload::Message { message } = &entry.payload else {
+                continue;
+            };
+            let Some(raw_chars) = maskable_tool_result_chars(message) else {
+                continue;
+            };
+            let AgentMessage::ToolResult {
+                tool_name, details, ..
+            } = message
+            else {
+                continue;
+            };
+            let preview_chars = smart_context_active
+                .then(|| {
+                    details
+                        .as_ref()?
+                        .get("smartContext")?
+                        .get("preview")?
+                        .as_str()
+                        .map(|s| s.chars().count())
+                })
+                .flatten();
+            let saved = estimate_mask_saved_chars(tool_name, raw_chars, preview_chars);
+            if saved == 0 {
+                continue;
+            }
+            total_masked += 1;
+            total_saved = total_saved.saturating_add(saved);
+            last_eligible_id = Some(entry.id.as_str());
+            if prev_mask_pos.is_none_or(|prev| idx > prev) {
+                new_masked += 1;
+                new_saved = new_saved.saturating_add(saved);
+            }
+        }
+
+        if new_masked == 0 || new_saved < OBSERVATION_MASK_MIN_SAVED_CHARS {
+            return None;
+        }
+        Some(ObservationMaskPlan {
+            through_entry_id: last_eligible_id?.to_string(),
+            masked_results: total_masked,
+            saved_chars: total_saved,
+        })
     }
 
     pub fn to_loaded_state(
@@ -2293,18 +2592,25 @@ pub(super) fn rewind_boundary_for_tool_pair(
     if kept_start >= boundary_idx {
         return kept_start;
     }
-    let Some(tool_call_id) = tool_result_call_id(&path[kept_start].payload).map(str::to_owned)
-    else {
-        return kept_start;
-    };
     let segment_start = path[..kept_start]
         .iter()
         .rposition(|entry| matches!(entry.payload, SessionPayload::Compaction { .. }))
         .map_or(0, |idx| idx + 1);
-    path[segment_start..kept_start]
-        .iter()
-        .rposition(|entry| assistant_has_tool_call(&entry.payload, &tool_call_id))
-        .map_or(kept_start, |offset| segment_start + offset)
+    let mut rewind_to = kept_start;
+    // Boundary 可能落在 call 和 result 之间的宿主元数据上。扫描整个保留
+    // 区间，而不是只检查首项，避免后续合法 ToolResult 被修复逻辑误删。
+    for entry in &path[kept_start..boundary_idx] {
+        let Some(tool_call_id) = tool_result_call_id(&entry.payload) else {
+            continue;
+        };
+        if let Some(offset) = path[segment_start..kept_start]
+            .iter()
+            .rposition(|candidate| assistant_has_tool_call(&candidate.payload, tool_call_id))
+        {
+            rewind_to = rewind_to.min(segment_start + offset);
+        }
+    }
+    rewind_to
 }
 
 fn repair_unpaired_tool_calls(messages: Vec<AgentMessage>) -> Vec<AgentMessage> {
@@ -2501,7 +2807,7 @@ pub fn estimate_messages_tokens_from(messages: &[AgentMessage], min_usage_idx: u
     base.saturating_add(estimate_content_tokens(tail))
 }
 
-fn estimate_content_tokens(messages: &[AgentMessage]) -> u32 {
+pub(crate) fn estimate_content_tokens(messages: &[AgentMessage]) -> u32 {
     messages.iter().fold(0u32, |tokens, msg| {
         tokens.saturating_add(estimate_msg_chars(msg).div_ceil(4).min(u32::MAX as usize) as u32)
     })
@@ -3302,6 +3608,257 @@ mod tests {
     }
 
     #[test]
+    fn compaction_keeps_unread_group_before_steers_and_notices() {
+        use crate::session::compaction::prepare_compaction_job_for_active_turn;
+        let mut mgr = in_memory_mgr();
+        let mut append = |message| {
+            mgr.append_payload(SessionPayload::Message { message })
+                .unwrap()
+                .id
+        };
+        append(user("已结束的任务"));
+        append(assistant(
+            vec![AssistantContentPart::Text {
+                text: "完成".repeat(500),
+            }],
+            None,
+        ));
+        let task = append(user("核对订单，并导出"));
+        append(assistant(vec![tool_call("old")], None));
+        append(tool_result("old"));
+        append(user("先不要导出"));
+        let group = append(assistant(vec![tool_call("a"), tool_call("b")], None));
+        append(tool_result("a"));
+        append(tool_result("b"));
+        append(user("再查缺项"));
+        append(user("<system-reminder>宿主提醒</system-reminder>"));
+        for budget in [0, 1, 3] {
+            let job = prepare_compaction_job_for_active_turn(&mgr, budget).unwrap();
+            assert_eq!(job.plan.first_kept_entry_id, group);
+            assert_eq!(job.plan.turn_prefix_entries[0].id, task);
+            assert!(job.prefix_transcript.contains("先不要导出"));
+            assert!(!job.history_transcript.contains("核对订单"));
+        }
+    }
+
+    #[test]
+    fn compaction_restores_only_missing_inflight_instructions() {
+        let mut mgr = in_memory_mgr();
+        let settings = PiSettings::default();
+        let append = |mgr: &mut SessionManager, message| {
+            mgr.append_payload(SessionPayload::Message { message })
+                .unwrap()
+                .id
+        };
+        append(&mut mgr, user("已结束的旧任务"));
+        append(
+            &mut mgr,
+            assistant(
+                vec![AssistantContentPart::Text {
+                    text: "完成".into(),
+                }],
+                None,
+            ),
+        );
+        append(
+            &mut mgr,
+            AgentMessage::User {
+                content: vec![
+                    UserContentPart::Text {
+                        text: "核对订单\n\n<attached_files>\n附件正文\n</attached_files>".into(),
+                    },
+                    UserContentPart::Image {
+                        data: "image-data".into(),
+                        mime_type: "image/png".into(),
+                    },
+                ],
+                timestamp: 1,
+            },
+        );
+        append(&mut mgr, assistant(vec![tool_call("old")], None));
+        append(&mut mgr, tool_result("old"));
+        append(&mut mgr, user("改成只读"));
+        for notice in [
+            "<goal_continue round=\"2\">自动续跑</goal_continue>",
+            "<background_job_completed job_id=\"a\">后台日志</background_job_completed>",
+            "<system-reminder>系统提醒</system-reminder>",
+        ] {
+            append(&mut mgr, user(notice));
+        }
+        mgr.append_payload(SessionPayload::SubagentMessage {
+            message: user("子代理回执"),
+            source: crate::session::schema::MessageSource::SubagentSettled {
+                sender_session_id: "worker".into(),
+                sender_name: "worker".into(),
+                stop_reason: "completed".into(),
+                summary: "done".into(),
+            },
+        })
+        .unwrap();
+        let recent = append(&mut mgr, assistant(vec![tool_call("recent")], None));
+        append(&mut mgr, tool_result("recent"));
+        append(&mut mgr, user("只列出缺项"));
+        mgr.append_payload(SessionPayload::Compaction {
+            summary: "进度".into(),
+            first_kept_entry_id: recent,
+            tokens_before: 2000,
+            details: None,
+        })
+        .unwrap();
+        append(&mut mgr, user("先停下"));
+        let built = mgr.build_llm_context(&settings);
+        assert_eq!(built.post_compaction_msg_start, 4);
+        let messages = serde_json::to_string(&built.llm_messages).unwrap();
+        for text in ["核对订单", "改成只读", "只列出缺项", "先停下"] {
+            assert_eq!(messages.matches(text).count(), 1, "{text}");
+        }
+        for text in [
+            "已结束的旧任务",
+            "附件正文",
+            "image-data",
+            "自动续跑",
+            "后台日志",
+            "系统提醒",
+            "子代理回执",
+        ] {
+            assert!(!messages.contains(text), "{text}");
+        }
+        assert!(messages.find("核对订单").unwrap() < messages.find("改成只读").unwrap());
+        assert!(matches!(
+            built.llm_messages[1],
+            AgentMessage::Assistant { .. }
+        ));
+        assert!(matches!(
+            built.llm_messages[2],
+            AgentMessage::ToolResult { .. }
+        ));
+        assert_eq!(
+            built.estimated_tokens,
+            estimate_messages_tokens(&built.llm_messages)
+        );
+        let display = mgr.build_context(&settings).display_entries;
+        assert!(!serde_json::to_string(&display)
+            .unwrap()
+            .contains("<task-at-compaction>"));
+
+        append(
+            &mut mgr,
+            assistant(
+                vec![AssistantContentPart::Text {
+                    text: "已完成".into(),
+                }],
+                None,
+            ),
+        );
+        let completed =
+            serde_json::to_string(&mgr.build_llm_context(&settings).llm_messages).unwrap();
+        assert!(!completed.contains("核对订单"));
+        assert!(!completed.contains("<task-at-compaction>"));
+
+        // 上一轮正常结束后再压缩，不能从更早的摘要边界捞回已结束的任务。
+        append(
+            &mut mgr,
+            assistant(
+                vec![AssistantContentPart::Text {
+                    text: "已停止".into(),
+                }],
+                None,
+            ),
+        );
+        append(&mut mgr, user("新任务：检查库存"));
+        let next = append(&mut mgr, assistant(vec![tool_call("inventory")], None));
+        append(&mut mgr, tool_result("inventory"));
+        mgr.append_payload(SessionPayload::Compaction {
+            summary: "新进度".into(),
+            first_kept_entry_id: next,
+            tokens_before: 2000,
+            details: None,
+        })
+        .unwrap();
+        let next = serde_json::to_string(&mgr.build_llm_context(&settings).llm_messages).unwrap();
+        assert!(next.contains("新任务：检查库存"));
+        assert!(
+            !next.contains("核对订单") && !next.contains("改成只读") && !next.contains("先停下")
+        );
+    }
+
+    #[test]
+    fn compaction_in_child_restores_only_its_parents_instructions() {
+        use crate::session::schema::MessageSource;
+
+        let mut mgr = in_memory_mgr();
+        mgr.header.origin = Some("subagent".into());
+        mgr.header.parent_session = Some("parent".into());
+        for (sender, text) in [("parent", "核对授权范围"), ("peer", "其他代理的消息")]
+        {
+            mgr.append_payload(SessionPayload::SubagentMessage {
+                message: user(text),
+                source: MessageSource::AgentMessage {
+                    sender_session_id: sender.into(),
+                    sender_name: sender.into(),
+                },
+            })
+            .unwrap();
+        }
+        let kept = mgr
+            .append_payload(SessionPayload::Message {
+                message: assistant(vec![tool_call("verify")], None),
+            })
+            .unwrap();
+        mgr.append_payload(SessionPayload::Message {
+            message: tool_result("verify"),
+        })
+        .unwrap();
+        mgr.append_payload(SessionPayload::Compaction {
+            summary: "进度".into(),
+            first_kept_entry_id: kept.id,
+            tokens_before: 2000,
+            details: None,
+        })
+        .unwrap();
+        let built = mgr.build_llm_context(&PiSettings::default());
+        let checkpoint = serde_json::to_string(&built.llm_messages[0]).unwrap();
+        assert!(checkpoint.contains("parent agent") && checkpoint.contains("核对授权范围"));
+        assert!(!checkpoint.contains("其他代理的消息"));
+    }
+
+    #[test]
+    fn compaction_bounds_task_without_losing_the_latest_correction() {
+        let mut mgr = in_memory_mgr();
+        for text in [
+            format!("检查清单{}不得写入", "甲".repeat(4000)),
+            format!("只看第二项{}等我确认", "乙".repeat(4000)),
+        ] {
+            mgr.append_payload(SessionPayload::Message {
+                message: user(&text),
+            })
+            .unwrap();
+        }
+        let kept = mgr
+            .append_payload(SessionPayload::Message {
+                message: assistant(vec![tool_call("check")], None),
+            })
+            .unwrap();
+        mgr.append_payload(SessionPayload::Message {
+            message: tool_result("check"),
+        })
+        .unwrap();
+        mgr.append_payload(SessionPayload::Compaction {
+            summary: "短摘要".into(),
+            first_kept_entry_id: kept.id,
+            tokens_before: 9000,
+            details: None,
+        })
+        .unwrap();
+        let built = mgr.build_llm_context(&PiSettings::default());
+        let checkpoint = serde_json::to_string(&built.llm_messages[0]).unwrap();
+        for text in ["检查清单", "不得写入", "只看第二项", "等我确认"] {
+            assert!(checkpoint.contains(text), "未保留：{text}");
+        }
+        assert!(checkpoint.chars().count() < 2600);
+    }
+
+    #[test]
     fn compaction_boundary_on_tool_result_keeps_the_pair() {
         let mut mgr = in_memory_mgr();
         mgr.append_payload(SessionPayload::Message {
@@ -3999,6 +4556,170 @@ mod tests {
         assert_eq!(state.context_stats.output_tokens, 0);
         assert_eq!(state.context_stats.messages_tokens, 0);
         assert_eq!(state.context_stats.compaction_count, 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn observation_mask_persists_watermark_ignores_stale_usage_and_resets_on_compaction() {
+        use crate::llm::{StopReason, TokenUsage, ToolResultContentPart};
+
+        let dir = std::env::temp_dir().join(format!("pragent-obs-mask-{}", uuid::Uuid::new_v4()));
+        let mut mgr = SessionManager::create_with_options(
+            &dir,
+            Some(&dir),
+            true,
+            "mock",
+            "mock-model",
+            ThinkingLevel::Off,
+            None,
+        )
+        .unwrap();
+        let settings = PiSettings::default();
+        let large_a = "A".repeat(12_000);
+        let large_b = "B".repeat(12_000);
+
+        let u1 = mgr
+            .append_payload(SessionPayload::Message {
+                message: AgentMessage::User {
+                    content: vec![UserContentPart::Text {
+                        text: "step 1".into(),
+                    }],
+                    timestamp: 1,
+                },
+            })
+            .unwrap();
+        mgr.append_payload(SessionPayload::Message {
+            message: assistant(vec![tool_call("c1")], None),
+        })
+        .unwrap();
+        let tr1 = mgr
+            .append_payload(SessionPayload::Message {
+                message: AgentMessage::ToolResult {
+                    tool_call_id: "c1".into(),
+                    tool_name: "read".into(),
+                    content: vec![ToolResultContentPart::Text {
+                        text: large_a.clone(),
+                    }],
+                    is_error: false,
+                    details: None,
+                    timestamp: 2,
+                },
+            })
+            .unwrap();
+        mgr.append_payload(SessionPayload::Message {
+            message: assistant(
+                vec![tool_call("c2")],
+                Some(TokenUsage {
+                    input: 80_000,
+                    output: 500,
+                    cache_read: 0,
+                    cache_write: 0,
+                    total_tokens: 80_500,
+                    duration_ms: None,
+                    ttft_ms: None,
+                }),
+            ),
+        })
+        .unwrap();
+        mgr.append_payload(SessionPayload::Message {
+            message: AgentMessage::ToolResult {
+                tool_call_id: "c2".into(),
+                tool_name: "read".into(),
+                content: vec![ToolResultContentPart::Text { text: large_b }],
+                is_error: false,
+                details: None,
+                timestamp: 3,
+            },
+        })
+        .unwrap();
+
+        let unmasked = mgr.build_llm_context(&settings);
+        let unmasked_tokens = unmasked.estimated_tokens;
+        assert!(unmasked_tokens > 80_000);
+
+        // With keep_recent=1000, tr1 falls behind the cutoff while tr2 remains unmasked.
+        let plan = mgr
+            .plan_observation_mask(1_000, false)
+            .expect("expected mask plan for tr1");
+        assert_eq!(plan.through_entry_id, tr1.id);
+        assert_eq!(plan.masked_results, 1);
+        assert!(
+            plan.saved_chars >= crate::session::context_compact::OBSERVATION_MASK_MIN_SAVED_CHARS
+        );
+
+        mgr.append_payload(SessionPayload::ObservationMask {
+            through_entry_id: plan.through_entry_id,
+            masked_results: plan.masked_results,
+            saved_chars: plan.saved_chars,
+            tokens_before: unmasked_tokens,
+        })
+        .unwrap();
+        // Watermark is monotonic: planning again with the same history is a no-op.
+        assert!(mgr.plan_observation_mask(1_000, false).is_none());
+
+        let reopened = SessionManager::open(&mgr.file_path).unwrap();
+        let masked_build = reopened.build_context(&settings);
+        assert!(
+            masked_build.estimated_tokens < 10_000,
+            "stale pre-mask usage must be ignored (got {})",
+            masked_build.estimated_tokens
+        );
+        assert!(masked_build
+            .llm_messages
+            .iter()
+            .any(crate::session::context_compact::is_masked_observation_message));
+        // UI display entries keep original full text untouched.
+        assert!(masked_build.display_entries.iter().any(|entry| matches!(
+            entry,
+            DisplayEntry::Message {
+                message: AgentMessage::ToolResult { tool_call_id, content, .. },
+                ..
+            } if tool_call_id == "c1"
+                && matches!(&content[0], ToolResultContentPart::Text { text } if text == &large_a)
+        )));
+
+        // Fresh assistant usage after the mask is respected again.
+        mgr.append_payload(SessionPayload::Message {
+            message: AgentMessage::Assistant {
+                content: vec![AssistantContentPart::Text { text: "ok".into() }],
+                api: crate::config::models::ApiProtocol::default(),
+                provider: "mock".into(),
+                model: "mock-model".into(),
+                usage: Some(TokenUsage {
+                    input: 4_200,
+                    output: 100,
+                    cache_read: 0,
+                    cache_write: 0,
+                    total_tokens: 4_300,
+                    duration_ms: None,
+                    ttft_ms: None,
+                }),
+                stop_reason: Some(StopReason::Stop),
+                error_message: None,
+                timestamp: 4,
+            },
+        })
+        .unwrap();
+        let post_mask = mgr.build_llm_context(&settings);
+        assert_eq!(post_mask.estimated_tokens, 4_300);
+
+        // A later compaction resets the mask watermark so kept messages stay intact.
+        mgr.append_payload(SessionPayload::Compaction {
+            summary: "summary".into(),
+            first_kept_entry_id: u1.id,
+            tokens_before: 4_300,
+            details: None,
+        })
+        .unwrap();
+        let after_compact = mgr.build_llm_context(&settings);
+        assert!(
+            !after_compact
+                .llm_messages
+                .iter()
+                .any(crate::session::context_compact::is_masked_observation_message),
+            "subsequent compaction must reset earlier observation mask watermark"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

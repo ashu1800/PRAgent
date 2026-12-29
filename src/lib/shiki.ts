@@ -9,9 +9,7 @@ let highlightCacheBytes = 0;
 
 const PALETTE_SHIKI_THEMES: Record<PalettePreset, { light: string; dark: string }> = {
   harness: { light: "github-light-default", dark: "github-dark-default" },
-
   claude: { light: "github-light-default", dark: "vesper" },
-  deepseek: { light: "github-light-default", dark: "tokyo-night" },
   aurora: { light: "catppuccin-latte", dark: "tokyo-night" },
   forest: { light: "everforest-light", dark: "everforest-dark" },
   dusk: { light: "catppuccin-latte", dark: "catppuccin-mocha" },

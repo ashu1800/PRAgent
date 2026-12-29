@@ -57,9 +57,10 @@ use crate::mcp::manager::McpCatalogTool;
 use crate::mcp::resources::{self as mcp_resources, ResourceAction};
 use crate::mcp::{load_mcp_config, McpManager, McpToolExposure};
 use crate::session::compaction::{
-    commit_compaction_summary, complete_text_once, execute_compaction_job_with_progress,
-    keep_recent_tokens, prepare_compaction_job_for_active_turn, should_auto_compact,
-    CompactionProgressInfo,
+    commit_compaction_summary_with_validation, complete_text_once,
+    execute_compaction_job_with_progress, keep_recent_tokens,
+    prepare_compaction_job_for_active_turn, should_auto_compact, CompactionProgressInfo,
+    CompactionValidation,
 };
 use crate::session::goal::{
     advance_continuation_round, agent_create_goal, agent_update_goal, AgentUpdateGoalArgs,
@@ -1067,7 +1068,7 @@ async fn resolve_turn_llm_setup(
     })
 }
 
-fn strip_foreign_reasoning(messages: &mut [AgentMessage], route: &ResolvedModel) {
+pub(crate) fn strip_foreign_reasoning(messages: &mut [AgentMessage], route: &ResolvedModel) {
     for message in messages {
         if let AgentMessage::Assistant {
             api,
@@ -2336,6 +2337,7 @@ async fn run_loop(
         let pending_entry_id = crate::session::manager::short_id();
         let mut attempt = 0u32;
         let mut compaction_attempted = false;
+        let mut mask_attempted = false;
         let mut prompt_overhead;
 
         let (
@@ -2433,25 +2435,122 @@ async fn run_loop(
             // 工具结果入库后、准备下一次响应前检查一次。仅统计实际发出的工具。
             let (system, tools) = estimate_prompt_and_tools(&system_prompt, &request_tools);
             prompt_overhead = system.saturating_add(tools);
-            let used = context_build.context_tokens(prompt_overhead);
+            let mut used = context_build.context_tokens(prompt_overhead);
+            // 先于 90% 摘要压缩尝试持久化 65% 观察掩码：无 LLM 摘要成本且保留系统/摘要前缀缓存。
+            if !desktop_mode
+                && attempt == 1
+                && !mask_attempted
+                && crate::session::context_compact::should_mask_observations(
+                    model.context_window,
+                    crate::session::compaction::auto_compact_threshold_percent(&settings),
+                    used,
+                )
+            {
+                mask_attempted = true;
+                let smart_active = smart_context
+                    .as_ref()
+                    .is_some_and(SmartContext::has_results);
+                let maybe_masked = {
+                    let mut mgr = session_arc.lock().await;
+                    if let Some(plan) = mgr.plan_observation_mask(keep_recent, smart_active) {
+                        match mgr.append_payload(
+                            crate::session::schema::SessionPayload::ObservationMask {
+                                through_entry_id: plan.through_entry_id.clone(),
+                                masked_results: plan.masked_results,
+                                saved_chars: plan.saved_chars,
+                                tokens_before: used,
+                            },
+                        ) {
+                            Ok(_) => {
+                                tracing::debug!(
+                                    target: "pragent::responses_cache",
+                                    through_entry_id = %plan.through_entry_id,
+                                    masked_results = plan.masked_results,
+                                    saved_chars = plan.saved_chars,
+                                    tokens_before = used,
+                                    "Committed persisted observation mask watermark"
+                                );
+                                let mut rebuilt = mgr.build_llm_context_in_agent_dir(
+                                    &settings,
+                                    Some(&paths.agent_dir),
+                                );
+                                if todo_enabled {
+                                    rebuilt.restore_compacted_todos();
+                                }
+                                Some(rebuilt)
+                            }
+                            Err(err) => {
+                                tracing::warn!(
+                                    "Failed to persist observation mask watermark: {err}"
+                                );
+                                None
+                            }
+                        }
+                    } else {
+                        None
+                    }
+                };
+                if let Some(mut rebuilt) = maybe_masked {
+                    if let Some(smart) = smart_context.as_ref().filter(|s| s.has_results()) {
+                        smart.project(&mut rebuilt);
+                    }
+                    context_build = rebuilt;
+                    used = context_build.context_tokens(prompt_overhead);
+                }
+            }
             // 桌面请求已经按任务限长；压缩主会话无法缩小它，反而会带回无关历史。
             if !desktop_mode
                 && attempt == 1
                 && !compaction_attempted
                 && should_auto_compact(&model, &settings, used)
             {
+                let include_plan_snapshot = matches!(
+                    context_build.llm_messages.last(),
+                    Some(AgentMessage::User { .. })
+                );
+                let mut transient_reminders = Vec::new();
+                if options.subagent_meta.is_none() && timeline_enabled {
+                    if let Some(reminder) = build_timeline_turn_reminder(
+                        &context_build.timeline_state.view,
+                        stale_timeline_steps,
+                        tl_cfg.effective_reminder_iterations(),
+                        include_plan_snapshot,
+                    ) {
+                        transient_reminders.push(reminder);
+                    }
+                }
+                if options.subagent_meta.is_none() && allow_special_tools {
+                    if let Some(plugins) = state.plugins() {
+                        transient_reminders.extend(
+                            plugins
+                                .before_turn_reminders(&session_id, include_plan_snapshot)
+                                .await,
+                        );
+                    }
+                }
                 match run_runner_compaction(
                     session_arc,
                     channel,
                     &compaction_setup,
                     CompactionInput {
-                        todo_enabled,
                         keep_recent,
                         tokens_before: used,
-                        context_window: model.context_window,
+                        validation: CompactionValidation {
+                            settings: &settings,
+                            context_window: model.context_window,
+                            max_output_tokens: model.max_tokens,
+                            system_prompt: Some(&system_prompt),
+                            tools: Some(&request_tools),
+                            model: Some(&model),
+                            todo_enabled,
+                            smart_context: smart_context.as_ref(),
+                            drop_trailing_error_assistant: retrying && turn_index == 1,
+                            transient_reminders: &transient_reminders,
+                            plugin_request_reminder: Some(&plugin_request_reminder),
+                            agent_dir_override: Some(&paths.agent_dir),
+                        },
                     },
                     None,
-                    &settings,
                     &handle.cancel,
                 )
                 .await
@@ -2459,6 +2558,7 @@ async fn run_loop(
                     RunnerCompactionOutcome::Aborted => return Ok(true),
                     RunnerCompactionOutcome::Compacted(updated) => {
                         compaction_attempted = true;
+                        mask_attempted = false;
                         context_build = *updated;
                         attempt = 0;
                         continue;
@@ -2563,7 +2663,7 @@ async fn run_loop(
             } else {
                 Vec::new()
             };
-            let combined_reminder = {
+            let transient_reminders = {
                 let mut parts = Vec::new();
                 if let Some(reminder) = timeline_reminder
                     .as_deref()
@@ -2577,11 +2677,21 @@ async fn run_loop(
                         parts.push(trimmed.to_string());
                     }
                 }
+                parts
+            };
+            let combined_reminder = {
+                let mut parts = transient_reminders.clone();
                 if todo_enabled && context_build.todo_result_missing {
                     parts.push(format!(
                         "Saved todoList (tool result missing): {}",
                         serde_json::json!({ "todos": &context_build.todo_list })
                     ));
+                }
+                if let Some(refs) = smart_context
+                    .as_ref()
+                    .and_then(|smart| smart.compacted_refs_reminder(&context_build))
+                {
+                    parts.push(refs);
                 }
                 (!parts.is_empty()).then(|| parts.join("\n\n"))
             };
@@ -2868,14 +2978,25 @@ async fn run_loop(
                             channel,
                             &compaction_setup,
                             CompactionInput {
-                                todo_enabled,
                                 // 实际溢出时，即使常规保留量大于整个历史，也要保留一次安全切分机会。
                                 keep_recent: 0,
                                 tokens_before: used,
-                                context_window: model.context_window,
+                                validation: CompactionValidation {
+                                    settings: &settings,
+                                    context_window: model.context_window,
+                                    max_output_tokens: model.max_tokens,
+                                    system_prompt: Some(&system_prompt),
+                                    tools: Some(&request_tools),
+                                    model: Some(&model),
+                                    todo_enabled,
+                                    smart_context: smart_context.as_ref(),
+                                    drop_trailing_error_assistant: retrying && turn_index == 1,
+                                    transient_reminders: &transient_reminders,
+                                    plugin_request_reminder: Some(&plugin_request_reminder),
+                                    agent_dir_override: Some(&paths.agent_dir),
+                                },
                             },
                             Some("Emergency compaction after context window overflow error."),
-                            &settings,
                             &handle.cancel,
                         )
                         .await
@@ -5038,15 +5159,12 @@ async fn persist_failed_assistant_partial(
     Ok(Some(saved.id))
 }
 
-fn append_transient_user_reminder(messages: &mut Vec<AgentMessage>, reminder: String) {
-    if let Some(AgentMessage::User { content, .. }) = messages.last_mut() {
-        content.push(UserContentPart::Text { text: reminder });
-    } else {
-        messages.push(AgentMessage::User {
-            content: vec![UserContentPart::Text { text: reminder }],
-            timestamp: 0,
-        });
-    }
+pub(crate) fn append_transient_user_reminder(messages: &mut Vec<AgentMessage>, reminder: String) {
+    // 始终作为独立的末尾临时消息追加，避免改写上一轮真实 User 消息而破坏前缀缓存。
+    messages.push(AgentMessage::User {
+        content: vec![UserContentPart::Text { text: reminder }],
+        timestamp: 0,
+    });
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -6413,11 +6531,10 @@ enum RunnerCompactionOutcome {
     Skipped,
 }
 
-struct CompactionInput {
-    todo_enabled: bool,
+struct CompactionInput<'a> {
     keep_recent: u32,
     tokens_before: u32,
-    context_window: u32,
+    validation: CompactionValidation<'a>,
 }
 
 async fn run_runner_compaction(
@@ -6428,9 +6545,8 @@ async fn run_runner_compaction(
         Option<String>,
         Arc<dyn crate::llm::LlmProvider>,
     )>,
-    input: CompactionInput,
+    input: CompactionInput<'_>,
     custom_instructions: Option<&str>,
-    settings: &PiSettings,
     cancel: &CancellationToken,
 ) -> RunnerCompactionOutcome {
     let (compaction_model, compaction_api_key, compaction_provider) = match compaction_setup {
@@ -6501,14 +6617,20 @@ async fn run_runner_compaction(
                 progress: committing,
             });
             let mut mgr = session_arc.lock().await;
-            match commit_compaction_summary(&mut mgr, computed) {
+            match commit_compaction_summary_with_validation(&mut mgr, computed, &input.validation) {
                 Ok(out) => {
-                    let mut context = mgr.build_llm_context(settings);
-                    if input.todo_enabled {
+                    let mut context = mgr.build_llm_context_in_agent_dir(
+                        input.validation.settings,
+                        input.validation.agent_dir_override,
+                    );
+                    if input.validation.todo_enabled {
                         context.restore_compacted_todos();
                     }
-                    let context_stats =
-                        mgr.context_stats_from_build(settings, input.context_window, &context);
+                    let context_stats = mgr.context_stats_from_build(
+                        input.validation.settings,
+                        input.validation.context_window,
+                        &context,
+                    );
                     outcome = RunnerCompactionOutcome::Compacted(Box::new(context));
                     completed_ev = Some(AgentStreamEvent::CompactionEnd {
                         entry_id: out.entry_id,
@@ -7604,5 +7726,42 @@ mod tests {
         assert!(tracker.is_some());
         reset_repeated_tool_failure_tracker(&mut tracker);
         assert!(tracker.is_none());
+    }
+
+    #[test]
+    fn append_transient_user_reminder_keeps_existing_user_message_immutable() {
+        let original_text = "keep this user prompt byte-identical".to_string();
+        let mut messages = vec![AgentMessage::User {
+            content: vec![UserContentPart::Text {
+                text: original_text.clone(),
+            }],
+            timestamp: 12345,
+        }];
+        let reminder = "<system-reminder>mode hint</system-reminder>".to_string();
+        append_transient_user_reminder(&mut messages, reminder.clone());
+
+        assert_eq!(messages.len(), 2);
+        match &messages[0] {
+            AgentMessage::User { content, timestamp } => {
+                assert_eq!(*timestamp, 12345);
+                assert_eq!(content.len(), 1);
+                match &content[0] {
+                    UserContentPart::Text { text } => assert_eq!(text, &original_text),
+                    _ => panic!("expected original text part"),
+                }
+            }
+            _ => panic!("expected original user message"),
+        }
+        match &messages[1] {
+            AgentMessage::User { content, timestamp } => {
+                assert_eq!(*timestamp, 0);
+                assert_eq!(content.len(), 1);
+                match &content[0] {
+                    UserContentPart::Text { text } => assert_eq!(text, &reminder),
+                    _ => panic!("expected reminder text part"),
+                }
+            }
+            _ => panic!("expected standalone trailing reminder message"),
+        }
     }
 }

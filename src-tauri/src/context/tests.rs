@@ -277,6 +277,19 @@ async fn snapshot_survives_reload_and_compaction_but_not_branch_switch_or_cache_
     assert!(
         matches!(&content[0], ToolResultContentPart::Text{text} if text.contains(&id) && !text.contains("unique_result"))
     );
+    // Project must preserve already-masked tool outputs instead of restoring previews.
+    let mut masked = f.mgr.build_llm_context(&PiSettings::default());
+    if let AgentMessage::ToolResult { content, .. } = &mut masked.llm_messages[1] {
+        *content = vec![ToolResultContentPart::Text {
+            text: "[Observation masked: grep output (2000 chars) omitted]".into(),
+        }];
+    }
+    ctx.project(&mut masked);
+    assert!(matches!(
+        &masked.llm_messages[1],
+        AgentMessage::ToolResult { content, .. }
+            if matches!(&content[0], ToolResultContentPart::Text { text } if text.starts_with("[Observation masked:"))
+    ));
     f.mgr
         .append_payload(SessionPayload::Compaction {
             summary: "done".into(),
@@ -286,13 +299,23 @@ async fn snapshot_survives_reload_and_compaction_but_not_branch_switch_or_cache_
         })
         .unwrap();
     let mut compacted = f.mgr.build_llm_context(&PiSettings::default());
+    let summary_before = serde_json::to_value(&compacted.llm_messages[0]).unwrap();
     ctx.project(&mut compacted);
-    let AgentMessage::User { content, .. } = &compacted.llm_messages[0] else {
-        panic!()
-    };
-    assert!(content
-        .iter()
-        .any(|part| matches!(part,UserContentPart::Text{text} if text.contains(&id))));
+    assert_eq!(
+        serde_json::to_value(&compacted.llm_messages[0]).unwrap(),
+        summary_before,
+        "compaction checkpoint message must remain immutable"
+    );
+    let refs_note = ctx
+        .compacted_refs_reminder(&compacted)
+        .expect("expected pre-compaction refs reminder");
+    assert!(refs_note.contains(&id));
+    // Re-projecting stays idempotent.
+    ctx.project(&mut compacted);
+    assert_eq!(
+        serde_json::to_value(&compacted.llm_messages[0]).unwrap(),
+        summary_before
+    );
     let input = json!({"query":"unique_result", "result_id":id});
     let found = f.prepare(policy).await.search(&input).await;
     assert!(

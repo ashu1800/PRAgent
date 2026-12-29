@@ -37,32 +37,21 @@ pub fn todo_write_tool_definition() -> ToolDefinition {
     ToolDefinition {
         name: TODO_WRITE_TOOL_NAME.to_string(),
         description: format!(
-            "Replace the current session todoList with the complete ordered list (max {MAX_TODO_ITEMS} items). \
-Use this to plan and track multi-step work: send all current items on every call, including unchanged and completed items. \
-Each item needs a unique `id`, concise `content`, and `status` (`pending`, `in_progress`, or `completed`). \
-At most one item may be `in_progress`. Send an empty array to clear the list."
+            "Replace the session todoList (max {MAX_TODO_ITEMS} items; send full list, `[]` clears, at most one `in_progress`)."
         ),
         parameters: serde_json::json!({
             "type": "object",
             "properties": {
                 "todos": {
                     "type": "array",
-                    "description": "Complete ordered todo list to replace the current one. Empty array clears the list.",
                     "items": {
                         "type": "object",
                         "properties": {
-                            "id": {
-                                "type": "string",
-                                "description": "Stable unique ID within the list, 1–80 characters."
-                            },
-                            "content": {
-                                "type": "string",
-                                "description": "Short outcome-based task description, 1–500 characters."
-                            },
+                            "id": { "type": "string", "description": "Unique id (1–80 chars)." },
+                            "content": { "type": "string", "description": "Task text (1–500 chars)." },
                             "status": {
                                 "type": "string",
-                                "enum": ["pending", "in_progress", "completed"],
-                                "description": "pending=not started, in_progress=currently working, completed=finished and verified."
+                                "enum": ["pending", "in_progress", "completed"]
                             }
                         },
                         "required": ["id", "content", "status"]

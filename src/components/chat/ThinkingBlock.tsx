@@ -59,14 +59,6 @@ const PaletteThinkingGlyph: React.FC<{
   palettePreset: PalettePreset;
   className?: string;
 }> = ({ palettePreset, className = "w-3.5 h-3.5" }) => {
-  if (palettePreset === "deepseek") {
-    return (
-      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.35} strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
-        <path d="M8 2.2 13 5.1v5.8L8 13.8 3 10.9V5.1L8 2.2Z" />
-        <circle cx="8" cy="8" r="1.6" fill="currentColor" stroke="none" />
-      </svg>
-    );
-  }
   if (palettePreset === "aurora") {
     return (
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.35} strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">

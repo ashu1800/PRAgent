@@ -180,31 +180,6 @@ const PaletteWaitLoader: React.FC<{ palettePreset: PalettePreset; active: boolea
   const reducedEffects = useReducedEffects();
   const reduced = !active || reducedEffects;
 
-  if (palettePreset === "deepseek") {
-    return (
-      <svg aria-hidden="true" viewBox="0 0 16 16" className="h-3.5 w-3.5 shrink-0 text-accent">
-        <circle
-          cx="8"
-          cy="8"
-          r="5.5"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.25"
-          strokeDasharray="18 10"
-          className={reduced ? "" : "origin-center animate-spin"}
-        />
-        <circle
-          cx="8"
-          cy="8"
-          r="2.25"
-          fill="currentColor"
-          opacity="0.9"
-          className={reduced ? "" : "pragent-wait-pulse"}
-        />
-      </svg>
-    );
-  }
-
   if (palettePreset === "claude") {
     return (
       <svg aria-hidden="true" viewBox="0 0 16 16" className="h-3.5 w-3.5 shrink-0 text-accent">

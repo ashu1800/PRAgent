@@ -555,20 +555,20 @@ impl AgentTool for BashTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "bash".to_string(),
-            description: "Execute a shell command in a fresh shell with no stdin. Always provide a concise `description` summarizing what the command does (shown as the display title in the UI until expanded). For `timeout`, pass an integer number of seconds from 1 to 86400 (default 300); do not pass milliseconds or fractions. Fast commands complete directly; foreground commands exceeding the short auto-background threshold automatically move into a background job that keeps this turn alive and resumes you on completion. Pass `run_in_background: true` to start a long command detached: the turn can end (or you can keep working) and you are called back with its result when it finishes; pass `notify_on_complete: false` for a pure fire-and-forget daemon that never wakes you. Pass `job_id` (`wait_secs` / `kill: true`) to inspect or stop a job.".to_string(),
+            description: "Run a shell command in a fresh shell (no stdin). Always pass a concise `description` for the UI title. `timeout` is integer seconds 1..=86400 (default 300), not ms. Long foreground commands auto-background and wake you on completion. Use `run_in_background: true` for detached commands (`notify_on_complete: false` for daemons). Pass `job_id` (`wait_secs` / `kill: true`) to inspect or stop a job.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "description": { "type": "string", "description": "Short, human-readable title/summary of what this command does (e.g., \"Check git status\", \"Run unit tests\"). Displayed in the UI instead of the raw command until the details are expanded." },
-                    "command": { "type": "string", "minLength": 1, "pattern": "\\S", "description": "Non-empty shell command to execute. Omit `job_id` when starting a command." },
-                    "timeout": { "type": "integer", "minimum": 1, "maximum": 86400, "description": "Optional timeout as a whole number of seconds from 1 to 86400 (default 300); do not use milliseconds or fractions. Applies to both foreground commands and background jobs." },
-                    "cwd": { "type": "string", "description": "Optional working directory for this command (absolute, or relative to the workspace root). Defaults to the workspace root." },
-                    "max_line_chars": { "type": "integer", "minimum": 100, "maximum": 20000, "description": "Fold any output line longer than this many characters (default 2000). The middle of the line is replaced with an ellipsis marker." },
-                    "run_in_background": { "type": "boolean", "description": "Start the command detached from the call's lifetime and return its `job_id` immediately without blocking. Use this (not `&`/`nohup`) for servers, watchers, and long builds. By default the completion wakes you with a fresh turn so you can react to the result." },
-                    "notify_on_complete": { "type": "boolean", "description": "Only with `run_in_background`: whether to be called back when the job finishes (default true). Set false for servers/watchers that run until you stop them, so a later shutdown does not wake the conversation." },
-                    "job_id": { "type": "string", "minLength": 1, "pattern": "\\S", "description": "Background job ID to inspect or stop. Omit `command` when polling. Any accompanying command is ignored." },
-                    "kill": { "type": "boolean", "description": "With `job_id`: terminate a running background job (and its entire process tree) and return its final status and output tail. Idempotent if the job has already finished." },
-                    "wait_secs": { "type": "integer", "minimum": 0, "maximum": 3600, "description": "With `job_id` (and without `kill`): wait up to this many seconds for the job to finish before returning its current status and output tail. 0 (default) returns immediately." }
+                    "description": { "type": "string", "description": "Short UI title summarizing the command (e.g. \"Check git status\")." },
+                    "command": { "type": "string", "minLength": 1, "pattern": "\\S", "description": "Shell command to run. Omit `job_id` when starting." },
+                    "timeout": { "type": "integer", "minimum": 1, "maximum": 86400, "description": "Timeout as a whole number of seconds 1..=86400 (default 300)." },
+                    "cwd": { "type": "string", "description": "Working directory (absolute or workspace-relative)." },
+                    "max_line_chars": { "type": "integer", "minimum": 100, "maximum": 20000, "description": "Fold output lines longer than this (default 2000)." },
+                    "run_in_background": { "type": "boolean", "description": "Detach immediately and return `job_id` (use instead of `&`/`nohup`)." },
+                    "notify_on_complete": { "type": "boolean", "description": "With `run_in_background`: wake on finish (default true; false for daemons)." },
+                    "job_id": { "type": "string", "minLength": 1, "pattern": "\\S", "description": "Background job ID to inspect/stop; ignores any accompanying command." },
+                    "kill": { "type": "boolean", "description": "With `job_id`: kill job process tree and return status/tail." },
+                    "wait_secs": { "type": "integer", "minimum": 0, "maximum": 3600, "description": "With `job_id` (no `kill`): wait up to N seconds (default 0)." }
                 },
                 "anyOf": [
                     { "required": ["command"] },

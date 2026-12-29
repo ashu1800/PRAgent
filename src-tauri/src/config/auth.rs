@@ -269,7 +269,9 @@ impl AuthStore {
     }
 
     pub fn list_web_search_statuses(&self) -> Vec<AuthStatusEntry> {
-        const ENGINES: &[&str] = &["tavily", "bocha", "brave", "serper", "exa", "searxng"];
+        const ENGINES: &[&str] = &[
+            "tavily", "bocha", "brave", "serper", "exa", "searxng", "keenable",
+        ];
         ENGINES
             .iter()
             .map(|engine| match self.resolve_web_search_key(engine) {
@@ -364,6 +366,7 @@ fn env_vars_for_web_search(engine: &str) -> &'static [&'static str] {
         "serper" => &["SERPER_API_KEY"],
         "exa" => &["EXA_API_KEY"],
         "searxng" => &["SEARXNG_API_KEY"],
+        "keenable" => &["KEENABLE_API_KEY"],
         _ => &[],
     }
 }

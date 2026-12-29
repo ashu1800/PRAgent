@@ -320,6 +320,7 @@ pub enum WebSearchEngine {
     Serper,
     Exa,
     Searxng,
+    Keenable,
 }
 
 impl<'de> Deserialize<'de> for WebSearchEngine {
@@ -354,6 +355,7 @@ impl WebSearchEngine {
             "serper" => Self::Serper,
             "exa" => Self::Exa,
             "searxng" => Self::Searxng,
+            "keenable" => Self::Keenable,
             _ => return None,
         })
     }
@@ -376,6 +378,7 @@ impl WebSearchEngine {
             Self::Serper => "serper",
             Self::Exa => "exa",
             Self::Searxng => "searxng",
+            Self::Keenable => "keenable",
         }
     }
 
@@ -386,6 +389,7 @@ impl WebSearchEngine {
         Self::Serper,
         Self::Exa,
         Self::Searxng,
+        Self::Keenable,
     ];
 }
 

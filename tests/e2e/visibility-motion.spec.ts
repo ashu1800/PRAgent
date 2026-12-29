@@ -14,7 +14,7 @@ test("隐藏页面暂停运行加载动画和计时，恢复后继续", async ({
     if (!session) throw new Error("mock session unavailable");
     const appState = useAppStore.getState();
     useAppStore.setState({
-      experience: { ...appState.experience, palettePreset: "deepseek" },
+      experience: { ...appState.experience, palettePreset: "aurora" },
     });
     useSessionStore.setState({ isRunning: true, runningSessionId: session.sessionId });
   });
@@ -22,7 +22,7 @@ test("隐藏页面暂停运行加载动画和计时，恢复后继续", async ({
   const status = page.locator(".pragent-live-status");
   const timer = status.getByRole("timer");
   await expect(status).toBeVisible();
-  await expect(status.locator("svg .animate-spin")).toHaveCount(1);
+  await expect(status.locator("svg .pragent-wait-orbit-spin")).toHaveCount(1);
   const initial = await timer.innerText();
   await expect.poll(() => timer.innerText()).not.toBe(initial);
 
@@ -32,12 +32,12 @@ test("隐藏页面暂停运行加载动画和计时，恢复后继续", async ({
     document.dispatchEvent(new Event("visibilitychange"));
   }, visible);
   await setPageVisible(false);
-  await expect(status.locator("svg .animate-spin")).toHaveCount(0);
+  await expect(status.locator("svg .pragent-wait-orbit-spin")).toHaveCount(0);
   const frozen = await timer.innerText();
   await page.waitForTimeout(450);
   await expect(timer).toHaveText(frozen);
 
   await setPageVisible(true);
-  await expect(status.locator("svg .animate-spin")).toHaveCount(1);
+  await expect(status.locator("svg .pragent-wait-orbit-spin")).toHaveCount(1);
   await expect.poll(() => timer.innerText()).not.toBe(frozen);
 });

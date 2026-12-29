@@ -242,7 +242,7 @@ pnpm bench:pce:advanced --case graph-04
 
 1. `agent/runner.rs` 在并行和串行工具完成后统一调用 `finalize_tool_output`。`SmartContext::capture` 筛选成功的纯文本结果，在阻塞线程中生成确定性预览并把快照写入 SQLite。MCP 在原有展示限额生效前建立索引。Bash 只读取本次原生工具实际写出的、通过日志目录校验的文件。
 2. `details.smartContext` 记录 `id`、`originalBytes`、`previewBytes`、`indexedBytes` 和可选预览。原始 `content` 沿用工具自身的输出上限。`Store` 在同一事务里写入元数据、按行分块的文本和 FTS5 trigram 索引。短词按行匹配，命中再逐行验证。索引失败不会改变原工具的成功或失败状态。
-3. `SessionManager` 从活动路径收集引用，按压缩边界区分已摘要与保留的结果。每次模型请求在工具列表确定后检查来源、会话 ID、工作区、会话文件、有效期和可用索引。具备回查条件时，才把 `context_search` 加入本次工具定义，并在估算 token 前更新请求副本。压缩摘要可附带最近八条可用引用，重试从原消息重新构建。
+3. `SessionManager` 从活动路径收集引用，按压缩边界区分已摘要与保留的结果。每次模型请求在工具列表确定后检查来源、会话 ID、工作区、会话文件、有效期和可用索引。具备回查条件时，才把 `context_search` 加入本次工具定义，并在估算 token 前更新请求副本。`SmartContext::project` 仅替换未掩码的结果预览，不再原地改写 `llm_messages[0]` 摘要消息；最近八条可用压缩前引用改为通过 `compacted_refs_reminder` 作为独立末尾提醒附加，避免缓存过期或延迟 MCP 工具变更击穿前缀缓存。重试从原消息重新构建。
 4. `context_search` 只能使用本次请求允许的结果 ID。成功回查在 `details.searchBytes` 记录返回字节数。查询失败、查无匹配和结果已失效分别报告，不读取模型传入的文件路径。清理缓存、删除会话、关闭功能后不再使用对应的索引。
 
 ---
@@ -255,8 +255,11 @@ pnpm bench:pce:advanced --case graph-04
 - 触发条件：`context_tokens >= model.context_window * threshold_percent / 100`（默认 `threshold_percent = 90`，夹取范围 `1..=99`）。自动压缩始终启用，用户只能调整阈值、近期保留量及可选的专用压缩模型（`resolve_compaction_model`，留空时沿用当前对话模型）。
 
 ### 3.2 `firstKeptEntryId` 切分点算法
-生产路径通过 `find_compaction_cut_index` / `find_cut_index_in_active` 从当前 `leaf` 沿活动路径倒序累加 Token 估算值（`chars.div_ceil(4)`），直到累计达到 `keep_recent_tokens`（优先级：模型 `compactionKeepRecentTokens` → 项目/全局 `compaction.keepRecentTokens` → 默认 `20000`，且不超过 `(context_window / 2).max(1)`）；支持 split-turn 感知边界切分（旧 `find_safe_cut_index` 仅保留在 `#[cfg(test)]`）。
-- **安全边界规则**：切分点 `first_kept_entry_id` **不能落在 `Assistant(tool_use)` 与其配对 `ToolResult` 之间**！若落在 ToolResult 上，必须继续往前移动到对应的 `UserMessage` 或该 Turn 的起点，保证被保留部分的上下文完整合法。
+生产路径通过 `find_compaction_cut_index_with_mode` / `find_cut_index_in_active` 从当前 `leaf` 沿活动路径倒序累加 Token 估算值（`chars.div_ceil(4)`），直到累计达到 `keep_recent_tokens`（优先级：模型 `compactionKeepRecentTokens` → 项目/全局 `compaction.keepRecentTokens` → 默认 `20000`，且不超过 `(context_window / 2).max(1)`）；支持 split-turn 感知边界切分（旧 `find_safe_cut_index` 仅保留在 `#[cfg(test)]`）。
+- **自动与手动/RPC 模式**：`ActiveTurn`（自动/溢出压缩）在最新用户提示后无新内容时不让该提示占用保留预算；`Manual`（手动/RPC 压缩）正常将末尾消息计入 `keep_recent_tokens`，但若末尾用户消息前紧跟未消费工具结果，仍保护该工具组不被拆开。连续回合内压缩后若 `active_entries` 已不含原始 `User` 条目，会跳过末尾宿主通知并继续按工具轮次切分，确保同一回合可连续多次压缩。
+- **安全边界规则**：切分点 `first_kept_entry_id` 不能拆开 `Assistant(tool_use)` 与配对的 `ToolResult`。旧记录的切点若落在结果上，重建时回退到对应的工具调用。
+- **执行中任务**：自动压缩和超窗重试可能只保留最近的工具调用及结果。重建请求时，从压缩当时的活动分支找回本轮被裁掉的用户指令和纠正，在摘要消息中附上 `<task-at-compaction>`。已保留的输入不重复，后续指令优先；压缩后出现正常助手终答时，不再注入已完成任务。正文合计最多 2048 个字符，超长时分别保留原任务与最新纠正的首尾；不复制图片、附件正文、后台通知或子代理回执。子代理仅恢复本轮来自父代理的委派。该片段计入请求估算，不另写入 JSONL 或聊天记录。
+- **提交前候选校验**：`commit_compaction_summary_with_validation` 在写入原会话前，克隆候选会话并按与真实发送端等价的纯计算投影估算完整请求（复用真实 `system_prompt` / `tools`、`restore_compacted_todos`、`SmartContext::project`、末尾失败助手残片剥离、`strip_foreign_reasoning`、`todo_result_missing` 与临时/插件提醒，并使用不写入或不覆盖 shadow 文件的 `compact_tool_results_preview`）。正文估算直接调用 `estimate_content_tokens`（计入全部消息正文，忽略压缩前旧 `usage`）。候选必须确实变小（`after < before`）；`context_window > 0` 时还须不超过预留输出预算（`max_output_tokens.min(context_window / 2)`）和安全余量（`(context_window / 20).min(2048)`）后的安全输入预算，`context_window == 0` 时跳过窗口上限仅要求确实变小。被拒绝的候选不会改写历史、活动叶或 shadow 文件。
 
 ### 3.3 摘要 Prompt 模板（`COMPACTION_PROMPT`）
 将 `cut_point` 之前的消息序列化为可读对话文本，连同累计提取的 `readFiles`（上限 `MAX_SUMMARY_READ_FILES = 80`）和 `modifiedFiles`（上限 `MAX_SUMMARY_MODIFIED_FILES = 60`）列表，发给压缩模型（无工具调用）要求使用对话主导语言按以下固定 Markdown 结构输出：
@@ -276,13 +279,25 @@ pnpm bench:pce:advanced --case graph-04
 ## Progress and Verification
 - [Completed work and exact checks/results; never claim an unrun check passed]
 
+## Parked or Superseded Work
+- [Briefly note paused/deferred threads and dropped approaches so they are not revived]
+
 ## Open Issues and Next Step
 - [Unresolved blockers/questions, unfinished requests, then the single most useful next action]
 
 ## Critical Details
 - [Commands, errors, configuration values, identifiers, and other facts required to continue]
 ```
-摘要完成后，在原路径中记录 `CompactionDetails { read_files, modified_files }` 并向 JSONL 追加 `Compaction` 节点。
+摘要完成后，在原路径中记录 `CompactionDetails { read_files, modified_files }` 并向 JSONL 追加 `Compaction` 节点。提示词规则同时要求将检查点控制在约 `6,000` 字符以内，并在提炼后丢弃已被取代的尝试与冗长日志。
+
+### 3.5 上下文缓存稳定性与 Shadow 备份
+- **无状态 `reasoning` 占位项过滤**（`llm/openai_responses.rs`）：当 `store == false` 时，仅回放带非空 `encrypted_content` 的 `reasoning` 项，跳过缺失该字段的占位项（例如部分 Chat-to-Responses 中转生成的桩块），避免污染后续请求前缀。`store == true` 时保留原有回放行为。
+- **`prompt_cache_key` 规范化**（`llm/openai_responses.rs`）：合法且长度 ≤ 64 的 ASCII key（如会话 UUID 与 `{uuid}-{short_id}`）原样保留；超长或含非 ASCII 字符时折叠为确定性的 `pk-<56-hex>`（59 字符）。
+- **脱敏前缀缓存遥测**（`RUST_LOG=pragent::responses_cache=debug`）：按 `cache_key`（最多保留 64 项）记录 `instructions` / `tools` / `input` 项的短 SHA-256 指纹、`prefix_change`（`first` / `none` / `instructions` / `tools` / `input_prefix` / `no_key`）、`cached_tokens`、`block_aligned`、`chars_per_token`、`ttft_ms` 与回放/丢弃推理项计数；不包含消息正文或密钥。前缀逐字节一致但 `cached_tokens == 0`（`input_tokens >= 1024`），或大请求下 `chars_per_token` 突变超过 `1.35x` 时输出告警，便于区分客户端变动与上游中转异常。
+- **独立末尾临时提醒**（`agent/runner.rs`）：`append_transient_user_reminder` 始终追加独立的末尾 `AgentMessage::User`（`timestamp: 0`），不再原地修改上一轮真实 `User` 消息正文，防止 Turn 1 到工具轮次间破坏前缀缓存。
+- **内容寻址 Shadow 备份**（`session/context_compact.rs`）：工具结果 Shadow 文件改用正文 SHA-256 前 24 位十六进制命名（`<digest24>.txt`），避免压缩引起消息下标变化后发生覆盖或错配。
+- **持久化分阶段 Observation Masking**（`session/schema.rs`、`session/context_compact.rs`、`session/manager.rs`、`agent/runner.rs`）：在自动摘要压缩（默认 90%）前引入 65% 水位（`OBSERVATION_MASK_TRIGGER_PERCENT = 65`）。触发时若保留近期 `keep_recent_tokens` 后仍有至少 `8,000` 字符（约 2k tokens）的成功纯文本历史工具输出（跳过错误、`todo_write` / `exit_plan_mode` / `record_verification` / `ask_user` 与已掩码条目）可折叠，则向 JSONL 追加单调推进的 `SessionPayload::ObservationMask { throughEntryId, maskedResults, savedChars, tokensBefore }` 水位记录。仅在投影模型请求副本时替换占位文本并保持 `ToolCall`/`ToolResult` 配对与 UI 原文完整；`usage_min_msg_start` 自动跳过掩码前的旧 `Assistant.usage`，后续 `Compaction` 会重置该水位。`SmartContext::project` 会保留已掩码条目，且估算掩码收益时以预览长度为准。
+- **默认提示词与工具 Schema 瘦身**（`agent/system_prompt.rs`、`agent/desktop.rs`、`tools/{computer,bash,mod,web,verification}.rs`、`agent/{todo,user_question}.rs`、`context/mod.rs`）：将 `cua_repl` 的完整 API 手册从常驻工具 Schema 迁入仅在 `desktop_mode` 注入的 `desktop::system_prompt`（`CUA_REPL_REFERENCE`），并精简默认系统提示词与 `computer_*` / `bash` / `subagent*` / `goal*` / `team_task_*` / `web_search` / `record_verification` / `todo_write` / `ask_user` / `exit_plan_mode` / `context_search` 的冗余描述，保留全部参数约束与安全语义。
 
 ### 3.4 实时压缩进度上报与前端展示
 - **流式进度结构**（`session/compaction.rs`）：`CompactionProgressInfo` 包含 `phase`（`preparing` / `summarizing` / `splitting` / `merging` / `committing`）、`reason`（`auto` / `manual`）、`model`、`tokensBefore`、`round`、`completedChunks`、`totalChunks`、`receivedChars`、`requestCount`、`splitCount`。

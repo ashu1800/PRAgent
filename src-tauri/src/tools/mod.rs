@@ -360,103 +360,64 @@ pub fn subagent_tool_definitions_scoped(
     model_selection: bool,
     allow_delegation_spawn: bool,
 ) -> Vec<ToolDefinition> {
+    let description_prop = serde_json::json!({
+        "type": "string",
+        "description": "3-5 word task label in the user's language."
+    });
+    let name_prop = serde_json::json!({
+        "type": "string",
+        "description": "Optional unique name (`[a-z][a-z0-9-]*`, max 32 chars; `lead` reserved). Defaults to `agent-N`."
+    });
+    let provider_prop = serde_json::json!({
+        "type": "string",
+        "description": "Optional provider id (pair with `model`). Omit both to use default/inherited model."
+    });
+    let model_prop = serde_json::json!({
+        "type": "string",
+        "description": "Optional model id (pair with `provider`)."
+    });
+    let reasoning_prop = serde_json::json!({
+        "type": "string",
+        "description": "Optional effort (`off`|`minimal`|`low`|`medium`|`high`|`xhigh`|`max`). Omit to inherit default."
+    });
+
     let mut spawn_props = serde_json::Map::new();
-    spawn_props.insert(
-        "description".to_string(),
-        serde_json::json!({
-            "type": "string",
-            "description": "A short (3-5 word) description of the delegated task, for display. Use the language of the user's current request."
-        }),
-    );
-    spawn_props.insert(
-        "name".to_string(),
-        serde_json::json!({
-            "type": "string",
-            "description": "Optional short name for the subagent, unique among the subagents you create: lower-case letters, digits, and hyphens, starting with a letter, at most 32 characters; lead is reserved for the root agent. Omitted names default to agent-1, agent-2, and so on."
-        }),
-    );
+    spawn_props.insert("description".to_string(), description_prop.clone());
+    spawn_props.insert("name".to_string(), name_prop.clone());
     spawn_props.insert(
         "prompt".to_string(),
         serde_json::json!({
             "type": "string",
-            "description": "The complete, self-contained task for the subagent. It does not share this conversation's context, so include everything it needs."
+            "description": "Complete self-contained task; child does not see this conversation."
         }),
     );
     if model_selection {
-        spawn_props.insert(
-            "provider".to_string(),
-            serde_json::json!({
-                "type": "string",
-                "description": "Optional LLM provider id for the subagent (must be passed together with `model`). Omit both `provider` and `model` to use the configured subagent default, or inherit the main agent's model when no default is set. Use a provider id listed by `list_subagent_models`."
-            }),
-        );
-        spawn_props.insert(
-            "model".to_string(),
-            serde_json::json!({
-                "type": "string",
-                "description": "Optional model id within that provider (must be passed together with `provider`)."
-            }),
-        );
-        spawn_props.insert(
-            "reasoning_effort".to_string(),
-            serde_json::json!({
-                "type": "string",
-                "description": "Optional reasoning effort (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`). Can be set together with `provider`+`model`, or set alone while using the selected model. Omit to use the configured default, or inherit the main agent's reasoning effort when unset."
-            }),
-        );
+        spawn_props.insert("provider".to_string(), provider_prop.clone());
+        spawn_props.insert("model".to_string(), model_prop.clone());
+        spawn_props.insert("reasoning_effort".to_string(), reasoning_prop.clone());
     }
 
     let mut fork_props = serde_json::Map::new();
-    fork_props.insert(
-        "description".to_string(),
-        serde_json::json!({
-            "type": "string",
-            "description": "A short (3-5 word) description of the delegated task, for display. Use the language of the user's current request."
-        }),
-    );
-    fork_props.insert(
-        "name".to_string(),
-        serde_json::json!({
-            "type": "string",
-            "description": "Optional short name for the subagent, unique among the subagents you create: lower-case letters, digits, and hyphens, starting with a letter, at most 32 characters; lead is reserved for the root agent. Omitted names default to agent-1, agent-2, and so on."
-        }),
-    );
+    fork_props.insert("description".to_string(), description_prop);
+    fork_props.insert("name".to_string(), name_prop);
     fork_props.insert(
         "prompt".to_string(),
         serde_json::json!({
             "type": "string",
-            "description": "The task for the subagent. It already sees this conversation's completed turns, so build on them freely and state only what is new."
+            "description": "New task building on this conversation's completed turns."
         }),
     );
     if model_selection {
-        fork_props.insert(
-            "provider".to_string(),
-            serde_json::json!({
-                "type": "string",
-                "description": "Optional LLM provider id for the subagent (must be passed together with `model`). Omit both `provider` and `model` to use the configured subagent default, or inherit the main agent's model. Use a provider id listed by `list_subagent_models`."
-            }),
-        );
-        fork_props.insert(
-            "model".to_string(),
-            serde_json::json!({
-                "type": "string",
-                "description": "Optional model id within that provider (must be passed together with `provider`)."
-            }),
-        );
-        fork_props.insert(
-            "reasoning_effort".to_string(),
-            serde_json::json!({
-                "type": "string",
-                "description": "Optional reasoning effort (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`). Can be set together with `provider`+`model`, or set alone while using the configured/inherited model. Omit to use the configured default, or inherit the main agent's reasoning effort when unset."
-            }),
-        );
+        fork_props.insert("provider".to_string(), provider_prop);
+        fork_props.insert("model".to_string(), model_prop);
+        fork_props.insert("reasoning_effort".to_string(), reasoning_prop);
     }
 
     let mut defs = Vec::new();
     if allow_delegation_spawn {
         defs.push(ToolDefinition {
             name: "subagent".to_string(),
-            description: "Delegate a self-contained task to a subagent (a separate agent that works in its own context) to offload focused, independent work — research, a scoped implementation, an analysis — so it does not consume this conversation's context. The subagent returns its result, not its intermediate steps. This tool starts an independently managed subagent and immediately returns its name. If you are still online when it finishes, the runtime automatically delivers its completion notice. Use `send_message` to steer it while running or continue its conversation after it finishes.".to_string(),
+            description: "Spawn a subagent in a fresh context for self-contained work; returns its name immediately and notifies you on completion. Use `send_message` to steer or continue.".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": spawn_props,
@@ -472,7 +433,7 @@ pub fn subagent_tool_definitions_scoped(
         });
         defs.push(ToolDefinition {
             name: "subagent_fork".to_string(),
-            description: "Delegate a task to a subagent that inherits this conversation: a child agent seeded with all completed turns so far (it does not see the current in-flight turn). Use this when the subtask builds on this conversation's context — a follow-up analysis, a review, a continuation — without consuming this conversation's context for the work itself. You receive its result, not its intermediate steps. This tool starts an independently managed subagent and immediately returns its name. Use `send_message` to steer it while running or continue its conversation after it finishes.".to_string(),
+            description: "Spawn a subagent seeded with completed turns (excludes current in-flight turn); returns its name immediately and notifies you on completion. Use `send_message` to steer or continue.".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": fork_props,
@@ -489,17 +450,17 @@ pub fn subagent_tool_definitions_scoped(
         if model_selection {
             defs.push(ToolDefinition {
                 name: "list_subagent_models".to_string(),
-                description: "Inspect the routes available for explicit subagent model selection. No arguments: authorized providers. `provider`: that provider's authorized models. `provider` + `model`: that model and its reasoning efforts.".to_string(),
+                description: "List authorized subagent providers, models (`provider`), or efforts (`provider`+`model`).".to_string(),
                 parameters: serde_json::json!({
                     "type": "object",
                     "properties": {
                         "provider": {
                             "type": "string",
-                            "description": "Provider id from the no-argument listing."
+                            "description": "Provider id from empty query."
                         },
                         "model": {
                             "type": "string",
-                            "description": "Exact model id; requires provider."
+                            "description": "Model id (requires `provider`)."
                         }
                     },
                     "anyOf": [
@@ -514,7 +475,7 @@ pub fn subagent_tool_definitions_scoped(
     defs.extend([
         ToolDefinition {
             name: "list_agents".to_string(),
-            description: "List your entire subagent tree: the root agent and all reachable continuable descendants, including yourself. Shared capacity reports running/limit; do not spawn more agents when capacity is limited. Rows carry names, descriptions, and status. While you remain active, you will be notified when a direct child finishes; there is no need to keep checking its status. Use send_message to continue the conversation.".to_string(),
+            description: "List the subagent tree (names, status, running/limit). Direct children auto-notify on completion; do not poll.".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {}
@@ -522,17 +483,17 @@ pub fn subagent_tool_definitions_scoped(
         },
         ToolDefinition {
             name: "send_message".to_string(),
-            description: "Send a message to an agent in your subagent tree. A working agent receives it at its next step; an idle agent starts a new turn with it. Returns delivery confirmation.".to_string(),
+            description: "Message an agent in your subagent tree (delivered next step if running, starts a turn if idle).".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
                     "agent": {
                         "type": "string",
-                        "description": "The name of another agent in your subagent tree (e.g. `lead`, `reviewer`, `reviewer/checker`), as shown by list_agents."
+                        "description": "Agent name from `list_agents` (e.g. `lead`, `reviewer`)."
                     },
                     "message": {
                         "type": "string",
-                        "description": "The message to deliver to the agent."
+                        "description": "Message text."
                     }
                 },
                 "required": ["agent", "message"]
@@ -540,7 +501,7 @@ pub fn subagent_tool_definitions_scoped(
         },
         ToolDefinition {
             name: "wait_agent".to_string(),
-            description: "Wait for input at your next step, including agent messages, completion notifications, and user steering. Returns immediately if new input is pending (`timedOut: false`), or if nothing is running that could wake you (`nothingToWaitFor: true`).".to_string(),
+            description: "Wait for agent messages, completions, or user steering. Returns immediately if input is pending or nothing is running.".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -548,20 +509,20 @@ pub fn subagent_tool_definitions_scoped(
                         "type": "integer",
                         "minimum": 10000,
                         "maximum": 3600000,
-                        "description": format!("Wait duration in milliseconds, from 10000 through 3600000. Defaults to {WAIT_AGENT_DEFAULT_TIMEOUT_MS}.")
+                        "description": format!("Wait ms 10000..=3600000 (default {WAIT_AGENT_DEFAULT_TIMEOUT_MS}).")
                     }
                 }
             }),
         },
         ToolDefinition {
             name: "interrupt_agent".to_string(),
-            description: "Ask a subagent to stop its current work. This call returns without waiting for it to stop. You can continue a local subagent's conversation later with send_message. Subagents it started will keep running.".to_string(),
+            description: "Request a descendant subagent to stop (non-blocking; its own children continue). Continuable later via `send_message`.".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
                     "agent": {
                         "type": "string",
-                        "description": "The name of an agent created under you: your direct child or a deeper descendant."
+                        "description": "Descendant agent name."
                     }
                 },
                 "required": ["agent"]
@@ -609,27 +570,28 @@ pub fn team_tool_definitions() -> Vec<ToolDefinition> {
     vec![
         ToolDefinition {
             name: "team_task_create".to_string(),
-            description: "Create one unowned pending task on the shared Agent Team task board.".to_string(),
+            description: "Create an unowned pending task on the shared Agent Team board."
+                .to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
                     "subject": {
                         "type": "string",
-                        "description": "Concise task title."
+                        "description": "Task title."
                     },
                     "description": {
                         "type": "string",
-                        "description": "Complete task details and acceptance criteria."
+                        "description": "Task details and acceptance criteria."
                     },
                     "blocked_by": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Task ids (e.g. task-1) that must complete first."
+                        "description": "Blocker task ids."
                     },
                     "write_scopes": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Advisory file or directory prefixes relative to workspace root (no absolute paths or '..')."
+                        "description": "Relative write prefixes (no abs paths or `..`)."
                     }
                 },
                 "required": ["subject", "description"]
@@ -637,97 +599,66 @@ pub fn team_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "team_task_list".to_string(),
-            description: "List shared Agent Team tasks with readiness, owner, revision, blockers, and write-scope overlap warnings. `owner` and `unowned` can be combined; the intersection is empty and returns no tasks.".to_string(),
+            description: "List team tasks (`owner` + `unowned` together yield empty).".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
                     "status": {
                         "type": "string",
-                        "enum": ["pending", "in_progress", "completed"],
-                        "description": "Optional exact status filter."
+                        "enum": ["pending", "in_progress", "completed"]
                     },
                     "owner": {
                         "type": "string",
-                        "description": "Optional owner agent name filter. Can be combined with unowned; the intersection is empty."
+                        "description": "Owner filter (with `unowned`, intersection is empty)."
                     },
                     "unowned": {
                         "type": "boolean",
-                        "description": "Filter tasks by whether they have no owner. Can be combined with owner; the intersection is empty."
+                        "description": "Unowned filter (with `owner`, intersection is empty)."
                     },
                     "ready": {
-                        "type": "boolean",
-                        "description": "Optional readiness filter."
+                        "type": "boolean"
                     },
                     "cursor": {
                         "type": "integer",
-                        "minimum": 0,
-                        "description": "Zero-based result offset. Defaults to 0."
+                        "minimum": 0
                     },
                     "limit": {
                         "type": "integer",
                         "minimum": 1,
                         "maximum": 100,
-                        "description": "Number of rows, 1 through 100. Defaults to 50."
+                        "description": "Rows (default 50)."
                     }
                 }
             }),
         },
         ToolDefinition {
             name: "team_task_get".to_string(),
-            description: "Read the latest value and revision of one shared team task before modifying or executing it.".to_string(),
+            description: "Read one shared team task and its revision.".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "task_id": {
-                        "type": "string",
-                        "description": "Shared task id (e.g. task-1)."
-                    }
+                    "task_id": { "type": "string" }
                 },
                 "required": ["task_id"]
             }),
         },
         ToolDefinition {
             name: "team_task_update".to_string(),
-            description: "Compare-and-set a shared team task transition using the latest expected_revision from team_task_get or team_task_list.".to_string(),
+            description: "CAS-update a team task using `expected_revision`.".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "task_id": {
-                        "type": "string",
-                        "description": "Shared task id."
-                    },
-                    "expected_revision": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "description": "Current task revision used as the CAS precondition."
-                    },
+                    "task_id": { "type": "string" },
+                    "expected_revision": { "type": "integer", "minimum": 1 },
                     "action": {
                         "type": "string",
-                        "enum": ["claim", "release", "edit", "set_dependencies", "complete", "reopen", "reassign", "delete"],
-                        "description": "Task transition to apply."
+                        "enum": ["claim", "release", "edit", "set_dependencies", "complete", "reopen", "reassign", "delete"]
                     },
-                    "subject": {
-                        "type": "string",
-                        "description": "Replacement title for edit."
-                    },
-                    "description": {
-                        "type": "string",
-                        "description": "Replacement details for edit."
-                    },
-                    "blocked_by": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "Complete blocker list for set_dependencies."
-                    },
-                    "write_scopes": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "Replacement workspace-relative write scopes for edit."
-                    },
-                    "owner": {
-                        "type": "string",
-                        "description": "Agent name (e.g. 'lead', 'backend', 'reviewer/checker') for root-only reassign; omit to unassign."
-                    }
+                    "subject": { "type": "string" },
+                    "description": { "type": "string" },
+                    "blocked_by": { "type": "array", "items": { "type": "string" } },
+                    "write_scopes": { "type": "array", "items": { "type": "string" } },
+                    "owner": { "type": "string", "description": "Root-only `reassign` target; omit to unassign." }
                 },
                 "required": ["task_id", "expected_revision", "action"],
                 "oneOf": [
@@ -1043,7 +974,7 @@ pub fn goal_tool_definitions() -> Vec<ToolDefinition> {
     vec![
         ToolDefinition {
             name: "get_goal".to_string(),
-            description: "Inspect the current session's persistent long-running goal state (goalId, revision, objective, phase, roundsUsed, maxGoalRounds), or null if none.".to_string(),
+            description: "Read the session's persistent goal state, or null.".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {}
@@ -1051,19 +982,19 @@ pub fn goal_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "create_goal".to_string(),
-            description: "Create a persistent long-running goal for multi-turn autonomous execution in this session (at most one unfinished goal can exist at a time).".to_string(),
+            description: "Create a persistent multi-turn goal (at most one active).".to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
                     "objective": {
                         "type": "string",
-                        "description": "Clear, verifiable statement of the end-to-end objective"
+                        "description": "Verifiable end-to-end objective."
                     },
                     "max_goal_rounds": {
                         "type": "integer",
                         "minimum": 1,
                         "maximum": 2000,
-                        "description": "Optional round cap for automatic continuation (default 256)"
+                        "description": "Optional round cap (default 256)."
                     }
                 },
                 "required": ["objective"]
@@ -1071,21 +1002,22 @@ pub fn goal_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "update_goal".to_string(),
-            description: "Update the current goal state with compare-and-set revision checks (`edit`, `pause`, `resume`, `complete`, `blocked`). Call `complete` when verified done, or `blocked` when stuck awaiting user/external action.".to_string(),
+            description:
+                "CAS-update the current goal (`edit`|`pause`|`resume`|`complete`|`blocked`)."
+                    .to_string(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "goal_id": { "type": "string", "description": "Current goal ID" },
-                    "revision": { "type": "integer", "minimum": 1, "description": "Expected current revision from get_goal or system guidance" },
+                    "goal_id": { "type": "string" },
+                    "revision": { "type": "integer", "minimum": 1 },
                     "action": {
                         "type": "string",
-                        "enum": ["edit", "pause", "resume", "complete", "blocked"],
-                        "description": "Transition action to perform"
+                        "enum": ["edit", "pause", "resume", "complete", "blocked"]
                     },
-                    "objective": { "type": "string", "description": "Updated objective (used with `edit`)" },
-                    "max_goal_rounds": { "type": "integer", "minimum": 1, "maximum": 2000, "description": "Updated round limit (used with `edit` or `resume`)" },
-                    "blocked_reason": { "type": "string", "minLength": 1, "pattern": "\\S", "description": "Non-empty human-readable explanation required when action is `blocked`" },
-                    "summary": { "type": "string", "description": "Optional completion summary when action is `complete`" }
+                    "objective": { "type": "string" },
+                    "max_goal_rounds": { "type": "integer", "minimum": 1, "maximum": 2000 },
+                    "blocked_reason": { "type": "string", "minLength": 1, "pattern": "\\S" },
+                    "summary": { "type": "string" }
                 },
                 "required": ["goal_id", "revision", "action"],
                 "oneOf": [
@@ -1107,18 +1039,13 @@ pub fn goal_tool_definitions() -> Vec<ToolDefinition> {
 pub fn exit_plan_mode_tool_definition() -> ToolDefinition {
     ToolDefinition {
         name: "exit_plan_mode".to_string(),
-        description: "Present your finished Markdown implementation plan to the user for review before making code changes or running mutating commands. Only call this when Plan Mode is active and exploration and design are complete.".to_string(),
+        description: "Submit the finished Markdown plan for user review (Plan Mode only)."
+            .to_string(),
         parameters: serde_json::json!({
             "type": "object",
             "properties": {
-                "title": {
-                    "type": "string",
-                    "description": "Concise title summarizing the implementation plan"
-                },
-                "plan": {
-                    "type": "string",
-                    "description": "Complete, structured Markdown plan covering objective, target files, ordered steps, edge cases, and verification"
-                }
+                "title": { "type": "string" },
+                "plan": { "type": "string", "description": "Markdown plan: goal, files, steps, edge cases, verification." }
             },
             "required": ["plan"]
         }),

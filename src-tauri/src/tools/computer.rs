@@ -448,35 +448,35 @@ fn definition_for(name: &'static str) -> ToolDefinition {
         || json!({ "type": "string", "description": "Opaque token from `computer_windows`." });
     let (description, parameters) = match name {
         "cua_repl" => (
-            "Persistent JavaScript REPL for Windows & macOS Computer Use (Codex-style `cua` global API). State persists across calls within the session. Supports top-level `await` and `console.log`. Key API: `await cua.checkPermissions()`, `await cua.openPermissionSettings('accessibility'|'screen')`, `await cua.listApps(query?)`, `await cua.launchApp(target, { args?, waitMs?, activate? })`, `await cua.openUrl(url)`, `await cua.listWindows({ includeMinimized?, query? })`, `await cua.getApp(tokenOrNameOrPid)` (or `{pid?,title?,process?}`; on AMBIGUOUS_WINDOW choose the exact window token), `await cua.getState()`, `await cua.getScreenScreenshot()`, `await cua.listBrowserTabs(port?)`, `await cua.openBrowserTab(url, port?)`, `await cua.activateBrowserTab(id, port?)`, `await cua.closeBrowserTab(id, port?)`, `await cua.screenClick(x, y, { button?, count?, coordSpace? })`, `await cua.screenDoubleClick(x, y, opts?)`, `await cua.screenRightClick(x, y, opts?)`, `await cua.screenMoveMouse(x, y, opts?)`, `await cua.screenDrag([x1, y1], [x2, y2], opts?)`, `await cua.screenScroll(x, y, deltaY, deltaX?, opts?)`, `await cua.screenType(text, { method? })`, `await cua.screenKey(key)`, `await cua.screenHotkey(keys)`, `await cua.readClipboard()`, `await cua.writeClipboard(text)`, `await cua.sleep(ms)`, `await cua.waitForUser(message)` (pause for QR/password/CAPTCHA/UAC/permission prompts). Screen coordinates auto-scale from the latest `getScreenScreenshot()` (works accurately on 2K/4K/dual monitors). App handle methods: `app.activate()`, `app.restore()`, `app.minimize()`, `app.maximize()`, `app.close()`, `app.refresh()`, `app.getAXState()`, `app.getScreenshot()`, `app.getState({ includeText?, includeScreenshot? })`, `app.getAXStateAndScreenshot()`, `app.query({ role?, name?, id?, text?, limit? })`, `app.click(target, { button?, count?, mode? })`, `app.doubleClick(target)`, `app.rightClick(target)`, `app.hover(target)`, `app.moveMouse(x, y)`, `app.drag(from, to, opts?)`, `app.scroll(target, deltaY, opts?)`, `app.typeText(text, target?, opts?)`, `app.setValue(target, value)`, `app.pressKey(key, opts?)`, `app.hotkey(keys, opts?)`, `app.waitFor(selector, { timeoutMs?, intervalMs?, stableMs? })`, `app.waitForAll([selector,...], opts?)` (1-16 unique matches in one scan, in order; wait for enabled:true or valueEquals:'literal' on a readable field, not text). After reflow use `await app.waitForAll([{control:field,valueEquals:wanted},{control:button,enabled:true}],{stableMs:250})` only for original wait results with canRelocate:true (same window, unique ID). Use the new objects; this only reads, never repeats input. Otherwise wait again by explicit selectors. `app.waitForWindowClose(timeoutMs?)`. Targets can be `[x, y]`, `{ x, y }`, a control object from `app.query(...)`, a selector `{ role?, name?, id?, text? }`, or numeric index from the last getAXState/getState. Selectors and waitFor require one match; exact:true matches whole strings. On AMBIGUOUS_TARGET inspect app.query() and choose explicitly; on STALE_TARGET read again. Use returned control objects directly, not copied coordinates. On Windows or macOS, query beyond a truncated overview with app.query(); a query index alone is not a target. snapshotTruncated:true marks partial candidates. INCOMPLETE_SNAPSHOT proves neither absence nor uniqueness; do not guess. On Windows prefer app.setValue(target, value) for fields, app.setChecked(target, true/false) for a desired checkbox state, and app.click(target) for buttons. Use app.selectOption(target, 'Exact label') for single-choice lists or supported comboboxes (role:'list' or 'combobox'); case and spaces matter. For an offscreen control in the Windows accessibility tree, use app.scrollIntoView(target) instead of guessing wheel steps. verified:true means at least partly in view, not clickable; refresh controls after scrolling. For Windows tree nodes use app.setExpanded({role:'treeitem',name:'Folder',exact:true}, true/false), then wait for the desired child after expanding; query results retain role:'row' with treeItem:true. setChecked, setExpanded, selectOption and scrollIntoView require auto/background controls, not coordinates. submitted:false with verified:true means already satisfied. Never use text entry as proof of selection. For a new exact status label use app.clickAndWait(target, 'Saved', {timeoutMs?,intervalMs?}) on Windows auto/background; statusObserved:true confirms the label, not task success. STATUS_ALREADY_PRESENT sends no click. Supported UIA patterns work without screenshots. Only verified:true confirms control state, not task success. After OUTCOME_UNKNOWN or READBACK_MISMATCH inspect the result, never blindly repeat. Screenshots returned by `getScreenshot()`/`getScreenScreenshot()`/`getState()` are automatically attached as images.",
+            "Persistent JS REPL for Windows/macOS Computer Use (`cua` global API; top-level `await`, `console.log`). Key calls: `cua.listApps/launchApp/listWindows/getApp/getState/getScreenScreenshot/waitForUser`, `cua.screenClick/DoubleClick/RightClick/Drag/Scroll/Type/Key/Hotkey`, browser tabs, clipboard; `app.activate/getAXState/getScreenshot/query/click/setValue/typeText/pressKey/hotkey/waitFor`. Use semantic controls before raw coords; check `verified:true` and never guess on `AMBIGUOUS_TARGET`/`STALE_TARGET`/`OUTCOME_UNKNOWN`. Screenshots auto-attach as images.",
             json!({
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
-                    "code": { "type": "string", "minLength": 1, "description": "JavaScript code to execute in the persistent cua_repl context." },
-                    "allowScreenshots": { "type": "boolean", "description": "Default false. Request separate user approval to capture images (including the whole screen) during this call only. Requires an active Computer Use task and a vision-capable model." },
-                    "reset": { "type": "boolean", "description": "Optional: reset the persistent JS context before running code." },
-                    "timeoutMs": { "type": "integer", "minimum": 1000, "maximum": 180000, "description": "Optional execution timeout in milliseconds (default 60000)." }
+                    "code": { "type": "string", "minLength": 1, "description": "JS code for the persistent cua_repl context." },
+                    "allowScreenshots": { "type": "boolean", "description": "Default false. Request separate approval to capture images in this call (requires active Computer Use task and vision model)." },
+                    "reset": { "type": "boolean", "description": "Reset persistent JS context first." },
+                    "timeoutMs": { "type": "integer", "minimum": 1000, "maximum": 180000, "description": "Timeout in ms (default 60000)." }
                 },
                 "required": ["code"]
             }),
         ),
         "computer_launch_app" => (
-            "Launch or focus a Windows application by name (Chinese or English, e.g. 'CodeBuddy CN', 'WeGame', 'QQ', 'notepad'), Start Menu/Desktop shortcut, executable path, or http/https/ms-settings URL. Reuses and activates an already-running matching window when `args` is omitted. Returns resolved path and matching window tokens.",
+            "Launch or focus a Windows app by name, shortcut, exe path, or http/https/ms-settings URL (reuses running match when `args` omitted). Returns path and window tokens.",
             json!({
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
-                    "app": { "type": "string", "minLength": 1, "description": "Application name, shortcut, executable path, or URL." },
-                    "args": { "type": "string", "description": "Optional command-line arguments." },
-                    "waitMs": { "type": "integer", "minimum": 0, "maximum": 15000, "description": "Optional wait time for a window to appear (default 1500)." },
-                    "activate": { "type": "boolean", "description": "Bring matched window to foreground (default true)." }
+                    "app": { "type": "string", "minLength": 1, "description": "App name, shortcut, exe path, or URL." },
+                    "args": { "type": "string", "description": "Optional CLI args." },
+                    "waitMs": { "type": "integer", "minimum": 0, "maximum": 15000, "description": "Window wait ms (default 1500)." },
+                    "activate": { "type": "boolean", "description": "Bring to foreground (default true)." }
                 },
                 "required": ["app"]
             }),
         ),
         "computer_activate_window" => (
-            "Restore, focus/activate, minimize, maximize, close, move, or resize a selected Windows window.",
+            "Control a selected Windows window (`activate`, `restore`, `minimize`, `maximize`, `close`, `move`, `resize`).",
             json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -492,11 +492,11 @@ fn definition_for(name: &'static str) -> ToolDefinition {
             }),
         ),
         "computer_windows" => (
-            "List visible Windows desktop windows. Returns opaque `window` tokens with process and title, bound to the window's process identity. The result may be saved to the session and sent to the active model.",
+            "List visible Windows desktop windows with opaque `window` tokens, process, and title.",
             json!({ "type": "object", "additionalProperties": false, "properties": {} }),
         ),
         "computer_observe" => (
-            "Capture one selected window as an image (requires a vision-capable model). Coordinates match the returned screenshot. `frameSettled` is true when consecutive captured frames match or no new Windows.Graphics.Capture frame arrives for 150 ms; if changing frames continue through the 250 ms sample, the latest snapshot is returned with false. This is a visual hint, not proof that the app is ready. The result may be saved to the session and sent to the active model.",
+            "Capture a window screenshot (requires vision model). Coordinates match the image. `frameSettled` is a visual hint, not proof of readiness.",
             json!({
                 "type": "object", "additionalProperties": false,
                 "properties": { "window": window() },
@@ -504,7 +504,7 @@ fn definition_for(name: &'static str) -> ToolDefinition {
             }),
         ),
         "computer_inspect" => (
-            "Read the selected window's UI Automation tree and read-only controls. Each index/path applies only to this reading, never as an action target. Password values are omitted. The result may be saved to the session and sent to the active model.",
+            "Read a window's UI Automation tree (read-only; indices are not action targets; passwords omitted).",
             json!({
                 "type": "object", "additionalProperties": false,
                 "properties": { "window": window() },
@@ -512,7 +512,7 @@ fn definition_for(name: &'static str) -> ToolDefinition {
             }),
         ),
         "computer_click" => (
-            "Click (x, y) in the selected window using pixels from the latest screenshot; does not move the global pointer.",
+            "Click (x, y) in the latest window screenshot without moving the global pointer.",
             json!({
                 "type": "object", "additionalProperties": false,
                 "properties": {
@@ -524,7 +524,7 @@ fn definition_for(name: &'static str) -> ToolDefinition {
             }),
         ),
         "computer_type" => (
-            "Type plain text into the selected window. No control characters. Use computer_key for Enter or Tab. Verify the result with computer_inspect or computer_observe.",
+            "Type plain text (no control chars) into the selected window. Use `computer_key` for Enter/Tab; verify afterwards.",
             json!({
                 "type": "object", "additionalProperties": false,
                 "properties": {
@@ -535,7 +535,7 @@ fn definition_for(name: &'static str) -> ToolDefinition {
             }),
         ),
         "computer_key" => (
-            "Press a key or hotkey combo (e.g. 'enter', 'tab', 'ctrl+l', 'alt+tab', 'ctrl+shift+esc') in the selected window. Uses background messages for safe native single keys/ctrl+a/ctrl+z and foreground SendInput fallback when enabled.",
+            "Press a key or hotkey combo (e.g. `enter`, `tab`, `ctrl+l`, `alt+tab`) in the selected window.",
             json!({
                 "type": "object", "additionalProperties": false,
                 "properties": {
@@ -546,7 +546,7 @@ fn definition_for(name: &'static str) -> ToolDefinition {
             }),
         ),
         "computer_scroll" => (
-            "Scroll at (x, y) in the latest computer_observe screenshot. Use 1 to 20 wheel notches, positive up or negative down.",
+            "Scroll at (x, y) in the latest screenshot (`delta`: -20..20, positive up).",
             json!({
                 "type": "object", "additionalProperties": false,
                 "properties": {
@@ -559,7 +559,7 @@ fn definition_for(name: &'static str) -> ToolDefinition {
             }),
         ),
         "computer_drag" => (
-            "Drag within one control in the selected window from (x, y) to (toX, toY) using pixels from the latest computer_observe screenshot. Does not move the global pointer; cross-control, cross-window and file drags are not supported.",
+            "Drag within one control from (x, y) to (toX, toY) in the latest screenshot (no cross-control/window/file drags).",
             json!({
                 "type": "object", "additionalProperties": false,
                 "properties": {

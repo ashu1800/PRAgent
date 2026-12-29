@@ -49,6 +49,7 @@ pub(crate) const MAX_REDIRECTS: usize = 5;
 const FETCH_CACHE_TTL_SECS: u64 = 300;
 const FETCH_CACHE_MAX_ENTRIES: usize = 32;
 const DESKTOP_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const KEENABLE_BASE_URL: &str = "https://api.keenable.ai";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -159,7 +160,8 @@ impl WebSearchRuntimeConfig {
             | WebSearchEngine::Bocha
             | WebSearchEngine::Brave
             | WebSearchEngine::Serper
-            | WebSearchEngine::Exa => self.key_for(engine).is_some(),
+            | WebSearchEngine::Exa
+            | WebSearchEngine::Keenable => self.key_for(engine).is_some(),
             WebSearchEngine::Searxng => self
                 .searxng_url
                 .as_deref()
@@ -239,6 +241,7 @@ const ENGINE_NAMES: &[&str] = &[
     "serper",
     "exa",
     "searxng",
+    "keenable",
 ];
 
 fn parse_engine_str(raw: &str) -> Result<WebSearchEngine, String> {
@@ -527,6 +530,7 @@ async fn run_single_engine(
         WebSearchEngine::Serper => search_serper(&client, params, cfg).await,
         WebSearchEngine::Exa => search_exa(&client, params, cfg).await,
         WebSearchEngine::Searxng => search_searxng(&client, params, cfg).await,
+        WebSearchEngine::Keenable => search_keenable(&client, params, cfg).await,
         WebSearchEngine::Juejin | WebSearchEngine::Csdn => {
             community::search(engine, &client, params).await
         }
@@ -1114,6 +1118,89 @@ pub fn parse_searxng_results(val: &Value, max: usize) -> Result<Vec<SearchResult
 }
 
 // ---------------------------------------------------------------------------
+// Keenable (POST /v1/search, POST /v1/fetch, X-API-Key)
+// ---------------------------------------------------------------------------
+
+async fn search_keenable(
+    client: &Client,
+    params: &SearchParams,
+    cfg: &WebSearchRuntimeConfig,
+) -> Result<Vec<SearchResultItem>, String> {
+    let key = cfg
+        .key_for(WebSearchEngine::Keenable)
+        .ok_or_else(|| "Missing Keenable API key.".to_string())?;
+    let mut body = json!({
+        "query": effective_query_with_domains(params),
+        "max_results": params.max_results,
+        "snippet_max_length": 500,
+    });
+    if let Some(rec) = params.recency {
+        body["published_after"] = json!(match rec {
+            Recency::Day => "1d",
+            Recency::Week => "7d",
+            Recency::Month => "30d",
+            Recency::Year => "1y",
+        });
+    }
+    let resp = client
+        .post(format!("{KEENABLE_BASE_URL}/v1/search"))
+        .header(CONTENT_TYPE, "application/json")
+        .header("X-API-Key", key)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("Keenable request error: {e}"))?;
+    let (status, text) = read_bounded_text(resp).await?;
+    if !status.is_success() {
+        return Err(format!(
+            "Keenable HTTP {status}: {}",
+            truncate_chars(&text, 240)
+        ));
+    }
+    let val: Value =
+        serde_json::from_str(&text).map_err(|e| format!("Invalid Keenable JSON: {e}"))?;
+    parse_keenable_results(&val, params.max_results)
+}
+
+pub fn parse_keenable_results(val: &Value, max: usize) -> Result<Vec<SearchResultItem>, String> {
+    let arr = val
+        .get("results")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| "Keenable response missing `results` array.".to_string())?;
+    Ok(arr
+        .iter()
+        .filter_map(|item| {
+            let url = item.get("url")?.as_str()?.trim().to_string();
+            let title = item
+                .get("title")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&url)
+                .trim()
+                .to_string();
+            let snippet = item
+                .get("snippet")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let published_at = item
+                .get("published_at")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            Some(SearchResultItem {
+                title,
+                url,
+                snippet: truncate_chars(&snippet, 500),
+                published_at,
+                source_engine: Some("keenable".to_string()),
+            })
+        })
+        .take(max)
+        .collect())
+}
+
+// ---------------------------------------------------------------------------
 // Keyless Search Engines
 // ---------------------------------------------------------------------------
 
@@ -1460,6 +1547,133 @@ fn slice_chars(input: &str, offset: usize, max_chars: usize) -> (String, usize, 
     )
 }
 
+#[derive(Debug)]
+struct KeenableFetchPage {
+    url: String,
+    title: Option<String>,
+    content: String,
+}
+
+fn parse_keenable_fetch_page(val: &Value) -> Result<KeenableFetchPage, String> {
+    let first = val
+        .get("results")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| arr.first())
+        .ok_or_else(|| "Keenable fetch response missing `results` array.".to_string())?;
+    if let Some(content) = first.get("content").and_then(|v| v.as_str()) {
+        let url = first
+            .get("url")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let title = first
+            .get("title")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        return Ok(KeenableFetchPage {
+            url,
+            title,
+            content: content.to_string(),
+        });
+    }
+    let error = first.get("error");
+    let code = error
+        .and_then(|e| e.get("code"))
+        .and_then(|v| v.as_str())
+        .or_else(|| first.get("status").and_then(|v| v.as_str()))
+        .unwrap_or("fetch_failed");
+    let message = error
+        .and_then(|e| e.get("message"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("page could not be read");
+    Err(format!("Keenable fetch failed: {code}: {message}"))
+}
+
+/// Uses Keenable `POST /v1/fetch` for `web_fetch` when an API key is configured.
+/// Returns `Ok(None)` when the service should be skipped or the caller may fall back to a direct fetch.
+async fn fetch_via_keenable(
+    initial_url: &Url,
+    cache_key: &str,
+    raw_html: bool,
+    cfg: &WebSearchRuntimeConfig,
+    cancel: &CancellationToken,
+    allow_service: bool,
+) -> Result<Option<CachedPage>, String> {
+    if raw_html || !allow_service || cfg.disabled_engines.contains(&WebSearchEngine::Keenable) {
+        return Ok(None);
+    }
+    let Some(key) = cfg.key_for(WebSearchEngine::Keenable) else {
+        return Ok(None);
+    };
+    let client = build_http_client(cfg.timeout_secs, cfg.proxy_url.as_deref(), true)?;
+    let body = json!({
+        "urls": [initial_url.as_str()],
+        "content": { "max_chars": MAX_FETCH_CHARS },
+    });
+    let send_fut = client
+        .post(format!("{KEENABLE_BASE_URL}/v1/fetch"))
+        .header(CONTENT_TYPE, "application/json")
+        .header("X-API-Key", key)
+        .json(&body)
+        .send();
+    let resp = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Err("Cancelled.".to_string()),
+        r = send_fut => r.map_err(|e| format!("Keenable fetch error: {e}"))?,
+    };
+    let (status, text) = read_bounded_text(resp).await?;
+    if !status.is_success() {
+        let err = format!(
+            "Keenable fetch HTTP {status}: {}",
+            truncate_chars(&text, 240)
+        );
+        return if cfg.fallback_enabled {
+            Ok(None)
+        } else {
+            Err(err)
+        };
+    }
+    let val: Value =
+        serde_json::from_str(&text).map_err(|e| format!("Invalid Keenable fetch JSON: {e}"))?;
+    let parsed = match parse_keenable_fetch_page(&val) {
+        Ok(page) => page,
+        Err(err) => {
+            return if cfg.fallback_enabled {
+                Ok(None)
+            } else {
+                Err(err)
+            }
+        }
+    };
+    let final_url = if parsed.url.is_empty() {
+        initial_url.to_string()
+    } else {
+        match validate_public_http_url(&parsed.url) {
+            Ok(url) => url.to_string(),
+            Err(err) => {
+                return if cfg.fallback_enabled {
+                    Ok(None)
+                } else {
+                    Err(err)
+                }
+            }
+        }
+    };
+    let built = CachedPage {
+        url: cache_key.to_string(),
+        final_url,
+        title: parsed.title,
+        content_type: "text/markdown".to_string(),
+        text: parsed.content,
+        cached_at: Instant::now(),
+    };
+    put_cached_page(built.clone());
+    Ok(Some(built))
+}
+
 async fn load_page(
     raw_url: &str,
     raw_html: bool,
@@ -1483,6 +1697,17 @@ async fn load_page(
         .filter(|page| Url::parse(&page.final_url).is_ok_and(|u| allowed(&u)));
 
     let page = if let Some(hit) = cached {
+        hit
+    } else if let Some(hit) = fetch_via_keenable(
+        &initial_url,
+        &cache_key,
+        raw_html,
+        cfg,
+        &cancel,
+        scope.is_none(),
+    )
+    .await?
+    {
         hit
     } else {
         let client = build_http_client(cfg.timeout_secs, cfg.proxy_url.as_deref(), true)?;
@@ -1647,42 +1872,21 @@ impl AgentTool for WebSearchTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "web_search".to_string(),
-            description: "Search the public web for up-to-date information, documentation, error messages, or external references. Auto routes by language and developer intent and fuses ranked results. Returns titles, URLs, and snippets; follow up with `web_fetch` to read a specific page in full.".to_string(),
+            description: "Search the public web (auto-routed and fused). Returns titles, URLs, and snippets; use `web_fetch` to read a page.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "query": {
-                        "type": "string",
-                        "description": "Search query string (1–400 characters)."
-                    },
+                    "query": { "type": "string", "description": "1–400 chars." },
                     "engine": {
                         "type": "string",
                         "enum": ENGINE_NAMES,
-                        "description": "Optional override. Omit for configured default. github searches repositories, github_issues searches issues, pypi expects an exact package name. juejin and csdn are domain-scoped web searches."
+                        "description": "Optional override (`github`, `github_issues`, exact `pypi` name, `juejin`/`csdn` domain)."
                     },
-                    "deep": {
-                        "type": "boolean",
-                        "description": "Optional deeper search. May query additional sources and read up to three public result pages to improve snippets and rerank locally. Default false."
-                    },
-                    "max_results": {
-                        "type": "integer",
-                        "description": "Maximum results to return (1–10, default 6)."
-                    },
-                    "recency": {
-                        "type": "string",
-                        "enum": ["day", "week", "month", "year"],
-                        "description": "Optional freshness filter."
-                    },
-                    "include_domains": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "Optional list of hostnames to restrict results to (e.g. [\"docs.rs\", \"github.com\"])."
-                    },
-                    "exclude_domains": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "Optional list of hostnames to exclude."
-                    }
+                    "deep": { "type": "boolean", "description": "Fetch up to 3 result pages to rerank (default false)." },
+                    "max_results": { "type": "integer", "description": "1–10 (default 6)." },
+                    "recency": { "type": "string", "enum": ["day", "week", "month", "year"] },
+                    "include_domains": { "type": "array", "items": { "type": "string" } },
+                    "exclude_domains": { "type": "array", "items": { "type": "string" } }
                 },
                 "required": ["query"]
             }),
@@ -1950,6 +2154,57 @@ mod tests {
             "results": [{ "title": "X1", "url": "https://f.com", "content": "Meta result" }]
         });
         assert_eq!(parse_searxng_results(&searxng, 5).unwrap()[0].title, "X1");
+
+        let keenable = json!({
+            "query": "rust",
+            "mode": "pro",
+            "results": [{
+                "title": "K1",
+                "url": "https://g.com",
+                "snippet": "Keenable snippet",
+                "published_at": "2026-10-30T00:00:00Z",
+                "acquired_at": "2026-11-03T08:57:22Z"
+            }]
+        });
+        let parsed = parse_keenable_results(&keenable, 5).unwrap();
+        assert_eq!(parsed[0].title, "K1");
+        assert_eq!(parsed[0].snippet, "Keenable snippet");
+        assert_eq!(
+            parsed[0].published_at.as_deref(),
+            Some("2026-10-30T00:00:00Z")
+        );
+        assert_eq!(parsed[0].source_engine.as_deref(), Some("keenable"));
+    }
+
+    #[test]
+    fn parses_keenable_fetch_pages_and_errors() {
+        let ok = json!({
+            "status": "ok",
+            "results": [{
+                "status": "ok",
+                "url": "https://example.com/final",
+                "title": "Example Page",
+                "content": "# Heading\n\nBody text.",
+                "truncated": false,
+                "total_chars": 22
+            }]
+        });
+        let page = parse_keenable_fetch_page(&ok).unwrap();
+        assert_eq!(page.url, "https://example.com/final");
+        assert_eq!(page.title.as_deref(), Some("Example Page"));
+        assert_eq!(page.content, "# Heading\n\nBody text.");
+
+        let failed = json!({
+            "status": "failed",
+            "results": [{
+                "url": "https://example.com/paywall",
+                "status": "failed",
+                "error": { "status": 422, "code": "target_paywalled", "message": "Paywall" }
+            }]
+        });
+        let err = parse_keenable_fetch_page(&failed).unwrap_err();
+        assert!(err.contains("target_paywalled"), "{err}");
+        assert!(err.contains("Paywall"), "{err}");
     }
 
     #[test]

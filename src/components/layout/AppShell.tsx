@@ -13,54 +13,20 @@ import { useCanvasScene } from "./useCanvasScene";
 import { ChatSurface } from "@/components/chat/ChatSurface";
 import { useBackgroundJobCallbacks } from "@/hooks/useBackgroundJobCallbacks";
 import { useFullscreenHotkey } from "@/hooks/useFullscreenHotkey";
-
-import { useReducedEffects } from "@/lib/useMotionEnabled";
-import { durations } from "@/lib/motionTokens";
+import { useDelayedPresence } from "@/hooks/useDelayedPresence";
+import { matchesHotkey } from "./shellHotkeys";
 
 const RemoteWorkspaceDialog = lazy(() => import("@/components/workbench/RemoteWorkspaceDialog"));
 
-function matchesHotkey(e: KeyboardEvent, combo: string): boolean {
-  if (!combo) return false;
-  const parts = combo.split("+").map((p) => p.trim().toLowerCase());
-  const keyTarget = parts[parts.length - 1];
-  const wantMod = parts.includes("mod");
-  const wantCtrl = parts.includes("ctrl");
-  const wantShift = parts.includes("shift");
-  const wantAlt = parts.includes("alt");
-
-  const hasMod = e.ctrlKey || e.metaKey;
-  if (wantMod !== hasMod && !(wantCtrl && e.ctrlKey)) return false;
-  if (wantCtrl && !e.ctrlKey) return false;
-  if (wantShift !== e.shiftKey) return false;
-  if (wantAlt !== e.altKey) return false;
-
-  const actual = e.key.toLowerCase();
-  if (keyTarget === "escape") return actual === "escape";
-  if (keyTarget === "tab") return actual === "tab" || e.code === "Tab";
-  if (keyTarget === "`" && e.code === "Backquote") return true;
-  return actual === keyTarget;
-}
-
 export const AppShell: React.FC = () => {
   const [remoteWorkspace, setRemoteWorkspace] = useState<"ssh" | "wsl">();
-  const [drawerMounted, setDrawerMounted] = useState(false);
-  const reducedEffects = useReducedEffects();
   // Detached background jobs call the model back from here, regardless of which
   // conversation is on screen (the run updates its own session and unread badge).
   useBackgroundJobCallbacks();
   useFullscreenHotkey();
   const mobileDrawerOpen = useAppStore((s) => s.mobileDrawerOpen);
   const setMobileDrawerOpen = useAppStore((s) => s.setMobileDrawerOpen);
-  if (mobileDrawerOpen && !drawerMounted) setDrawerMounted(true);
-  useEffect(() => {
-    if (mobileDrawerOpen || !drawerMounted) return;
-    if (reducedEffects) {
-      setDrawerMounted(false);
-      return;
-    }
-    const timer = window.setTimeout(() => setDrawerMounted(false), durations.fast + 20);
-    return () => window.clearTimeout(timer);
-  }, [mobileDrawerOpen, drawerMounted, reducedEffects]);
+  const { mounted: drawerMounted, state: drawerState } = useDelayedPresence(mobileDrawerOpen);
   const requestedView = useAppStore((s) => s.activeMainView);
   const setCurrentSessionId = useAppStore((s) => s.setCurrentSessionId);
   const setTreeModalOpen = useAppStore((s) => s.setTreeModalOpen);
@@ -92,13 +58,19 @@ export const AppShell: React.FC = () => {
       ...DEFAULT_HOTKEYS,
       ...(hotkeys as Partial<Record<HotkeyAction, string>>),
     };
+    const reportActionError = (err: unknown) => {
+      appToast.error(err instanceof Error ? err.message : String(err));
+    };
+    const runAction = (promise: Promise<unknown>) => {
+      void promise.catch(reportActionError);
+    };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       const appState = useAppStore.getState();
       const targetEl = e.target as HTMLElement | null;
       const inTerminal = Boolean(targetEl?.closest(".xterm"));
       const inEditable = Boolean(
-        targetEl?.closest("input, textarea, select, [contenteditable='true']")
+        targetEl?.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])")
       );
       // xterm 和编辑器优先处理自己的组合键。
       if (inTerminal) return;
@@ -120,6 +92,13 @@ export const AppShell: React.FC = () => {
         return;
       }
 
+      // 长按只保留会话历史导航与模型循环；切换类快捷键避免反复开合。
+      const repeatAllowed =
+        (e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) ||
+        matchesHotkey(e, resolved.cycleModelForward) ||
+        matchesHotkey(e, resolved.cycleModelBackward);
+      if (e.repeat && !repeatAllowed) return;
+
       if (e.key === "Escape") {
         if (appState.commandPaletteOpen) {
           appState.setCommandPaletteOpen(false);
@@ -130,7 +109,7 @@ export const AppShell: React.FC = () => {
           return;
         }
         if (appState.settingsOpen) {
-          appState.closeSettings();
+          runAction(appState.closeSettings());
           return;
         }
         if (appState.treeModalOpen) {
@@ -184,7 +163,7 @@ export const AppShell: React.FC = () => {
         );
         const nextIdx =
           curIdx < 0
-            ? 0
+            ? delta > 0 ? 0 : candidates.length - 1
             : (curIdx + delta + candidates.length) % candidates.length;
         const target = candidates[nextIdx];
         if (!sessState.current && cwd) {
@@ -196,8 +175,6 @@ export const AppShell: React.FC = () => {
 
       if (
         !inEditable &&
-        !appState.settingsOpen &&
-        !appState.treeModalOpen &&
         e.altKey &&
         !e.ctrlKey &&
         !e.metaKey &&
@@ -207,9 +184,7 @@ export const AppShell: React.FC = () => {
         const targetPath = appState.navigateSessionHistory(e.key === "ArrowLeft" ? -1 : 1);
         if (targetPath) {
           e.preventDefault();
-          void sessState.openSession(targetPath).catch((err) => {
-            appToast.error(err instanceof Error ? err.message : String(err));
-          });
+          void sessState.openSession(targetPath).catch(reportActionError);
         }
         return;
       }
@@ -230,54 +205,38 @@ export const AppShell: React.FC = () => {
       ) {
         e.preventDefault();
         appState.toggleTranscriptExpanded();
-      } else if (
-        !inEditable &&
-        !appState.settingsOpen &&
-        !appState.treeModalOpen &&
-        matchesHotkey(e, resolved.cycleModelBackward)
-      ) {
+      } else if (!inEditable && matchesHotkey(e, resolved.cycleModelBackward)) {
         e.preventDefault();
-        cycleModel(-1);
-      } else if (
-        !inEditable &&
-        !appState.settingsOpen &&
-        !appState.treeModalOpen &&
-        matchesHotkey(e, resolved.cycleModelForward)
-      ) {
+        void cycleModel(-1).catch(reportActionError);
+      } else if (!inEditable && matchesHotkey(e, resolved.cycleModelForward)) {
         e.preventDefault();
-        cycleModel(1);
-      } else if (
-        !inTerminal &&
-        !appState.settingsOpen &&
-        !appState.treeModalOpen &&
-        matchesHotkey(e, resolved.togglePlanMode)
-      ) {
+        void cycleModel(1).catch(reportActionError);
+      } else if (matchesHotkey(e, resolved.togglePlanMode)) {
         // 回看消息、切换导航焦点时，Shift+Tab 应退回上一个控件。
         if (e.key === "Tab" && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey &&
             targetEl?.closest("[data-turn-id], [data-titlebar-chrome], aside, [data-sidebar-menu]")) return;
         e.preventDefault();
-        sessState.togglePlanMode();
+        void sessState.togglePlanMode().catch(reportActionError);
       } else if (!inEditable && matchesHotkey(e, resolved.toggleSidebar)) {
         e.preventDefault();
         appState.toggleSidebar();
       } else if (!inEditable && matchesHotkey(e, resolved.newSession) && cwd) {
         e.preventDefault();
-        sessState.createNewSession(cwd);
+        void sessState.createNewSession(cwd).catch(reportActionError);
       } else if (!inEditable && matchesHotkey(e, resolved.openTree) && sessState.current) {
         e.preventDefault();
         setTreeModalOpen(!appState.treeModalOpen);
       } else if (!inEditable && matchesHotkey(e, resolved.openSettings)) {
         e.preventDefault();
-        openSettings("general");
+        void openSettings("general").catch(reportActionError);
       } else if (
         !inEditable &&
-        !inTerminal &&
         matchesHotkey(e, resolved.compactSession) &&
         sessState.current &&
         !sessState.isRunning
       ) {
         e.preventDefault();
-        sessState.compactNow();
+        void sessState.compactNow().catch(reportActionError);
       } else if (!inEditable && matchesHotkey(e, resolved.focusComposer)) {
         e.preventDefault();
         focusComposer();
@@ -295,7 +254,7 @@ export const AppShell: React.FC = () => {
         sessState.isRunning
       ) {
         e.preventDefault();
-        sessState.abortRun();
+        void sessState.abortRun().catch(reportActionError);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -328,12 +287,12 @@ export const AppShell: React.FC = () => {
         {drawerMounted && (
           <div className="fixed inset-0 z-50 flex md:hidden" inert={!mobileDrawerOpen} aria-hidden={!mobileDrawerOpen || undefined}>
             <div
-              data-state={mobileDrawerOpen ? "open" : "closing"}
+              data-state={drawerState}
               className="pragent-animate-backdrop fixed inset-0 bg-black/30 backdrop-blur-[1px]"
               onClick={() => setMobileDrawerOpen(false)}
             />
             <div
-              data-state={mobileDrawerOpen ? "open" : "closing"}
+              data-state={drawerState}
               className="pragent-animate-drawer relative z-10 flex h-full"
             >
               <LeftSidebar

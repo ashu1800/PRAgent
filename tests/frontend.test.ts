@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import vm from "node:vm";
+
+import { matchesHotkey } from "../src/components/layout/shellHotkeys.ts";
 
 import { createPlayer } from "../src/lib/backdrop/playback.ts";
 import {
@@ -86,6 +89,7 @@ import {
   updateBurstCadenceMs,
 } from "../src/lib/streamSmoothing.ts";
 import {
+  matchesSidebarWorkspaceQuery,
   shouldShowSidebarSessionFold,
   splitSidebarSessions,
 } from "../src/lib/sidebarSessions.ts";
@@ -262,7 +266,10 @@ import {
   markCollapseBusy,
   resetUserLayoutIntent,
 } from "../src/lib/layoutIntent.ts";
-import { filterAndRankPaletteItems } from "../src/lib/commandPalette.ts";
+import {
+  filterAndRankPaletteItems,
+  selectDefaultPaletteItems,
+} from "../src/lib/commandPalette.ts";
 import { appToast, useToastStore } from "../src/lib/toast.ts";
 import { highlightCodeHtml, inferLangFromPath, peekHighlightedHtml, resolveShikiThemeName } from "../src/lib/shiki.ts";
 import {
@@ -3325,6 +3332,14 @@ describe("sidebar session preview", () => {
   const make = (count: number) =>
     Array.from({ length: count }, (_, i) => ({ sessionId: `s${i}`, updatedAt: i }));
 
+  it("matches workspace paths and aliases case-insensitively, while empty queries match all", () => {
+    assert.equal(matchesSidebarWorkspaceQuery("", "E:/Projects/PRAgent", "Agent App"), true);
+    assert.equal(matchesSidebarWorkspaceQuery("  ", "E:/Projects/PRAgent", "Agent App"), true);
+    assert.equal(matchesSidebarWorkspaceQuery("pragent", "E:/Projects/PRAgent", "Agent App"), true);
+    assert.equal(matchesSidebarWorkspaceQuery("agent app", "E:/Projects/PRAgent", "Agent App"), true);
+    assert.equal(matchesSidebarWorkspaceQuery("studio", "E:/Projects/PRAgent", "Agent App"), false);
+  });
+
   it("previews the newest three sessions and folds the rest", () => {
     const slice = splitSidebarSessions(make(9));
     assert.deepEqual(slice.visible.map((s) => s.sessionId), ["s0", "s1", "s2"]);
@@ -6094,6 +6109,9 @@ describe("experience preferences", () => {
 
   it("sanitizes invalid values and clamps custom chat width", () => {
     assert.deepEqual(sanitizeExperiencePrefs(null), DEFAULT_EXPERIENCE_PREFS);
+    assert.equal(DEFAULT_EXPERIENCE_PREFS.palettePreset, "aurora");
+    assert.equal(sanitizeExperiencePrefs({ palettePreset: "deepseek" }).palettePreset, "harness");
+    assert.equal(sanitizeExperiencePrefs({ palettePreset: "parchment" }).palettePreset, "aurora");
     const sanitized = sanitizeExperiencePrefs({
       palettePreset: "rose",
       homeLayout: "studio",
@@ -6189,6 +6207,222 @@ describe("experience preferences", () => {
       applyDomChatContentWidth(900);
       applyDomExperiencePrefs(DEFAULT_EXPERIENCE_PREFS);
     });
+  });
+});
+
+describe("index.html first-frame bootstrap", () => {
+  function runFirstFrame(options: {
+    storage?: Record<string, string>;
+    prefersDark?: boolean;
+    prefersReducedMotion?: boolean;
+  } = {}) {
+    const html = fs.readFileSync(path.join(ROOT, "index.html"), "utf8");
+    const match = /<script>\s*([\s\S]*?)<\/script>/.exec(html);
+    assert.ok(match, "index.html must contain an inline bootstrap script");
+    const attributes = new Map<string, string>();
+    const properties = new Map<string, string>();
+    const storage = new Map<string, string>(Object.entries(options.storage ?? {}));
+    const documentElement = {
+      lang: "",
+      style: {
+        setProperty: (key: string, value: string) => properties.set(key, value),
+        removeProperty: (key: string) => properties.delete(key),
+      },
+      setAttribute: (key: string, value: string) => attributes.set(key, value),
+      getAttribute: (key: string) => attributes.get(key) ?? null,
+    };
+    const document = {
+      documentElement,
+      getElementById: () => null,
+      createElement: () => ({}),
+    };
+    const window = {
+      matchMedia: (query: string) => ({
+        matches:
+          query === "(prefers-color-scheme: dark)"
+            ? Boolean(options.prefersDark)
+            : query === "(prefers-reduced-motion: reduce)"
+              ? Boolean(options.prefersReducedMotion)
+              : false,
+      }),
+    };
+    const localStorage = {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        storage.set(key, String(value));
+      },
+    };
+    vm.runInNewContext(match[1], { document, window, localStorage });
+    return { attributes, properties, documentElement };
+  }
+
+  it("writes defaults for every first-frame preference", () => {
+    const { attributes, properties, documentElement } = runFirstFrame();
+    assert.equal(attributes.get("data-theme"), "light");
+    assert.equal(attributes.get("data-palette"), "aurora");
+    assert.equal(attributes.get("data-motion"), "full");
+    assert.equal(attributes.get("data-process-layout"), "column");
+    assert.equal(attributes.get("data-home-layout"), "classic");
+    assert.equal(attributes.get("data-turn-nav-position"), "left-center");
+    assert.equal(attributes.get("data-prose-font"), "auto");
+    assert.equal(attributes.get("data-code-ligatures"), "true");
+    assert.equal(attributes.get("data-chat-width-mode"), "auto");
+    assert.equal(attributes.get("data-composer-width-mode"), "auto");
+    assert.equal(properties.has("--dsw-font-size-base"), false);
+    assert.equal(properties.has("--dsh-chat-content-width"), false);
+    assert.equal(properties.has("--dsh-composer-card-max-width"), false);
+    assert.equal(documentElement.lang, "zh-CN");
+  });
+
+  it("falls back for invalid theme, font size, locale and motion values", () => {
+    const { attributes, properties, documentElement } = runFirstFrame({
+      storage: {
+        "pragent-theme": "sepia",
+        "pragent-font-size": "99",
+        "pragent-locale": "fr",
+        "pragent-motion": "weird",
+        "pragent-sidebar-width": "9999",
+      },
+    });
+    assert.equal(attributes.get("data-theme"), "light");
+    assert.equal(properties.has("--dsw-font-size-base"), false);
+    assert.equal(properties.has("--ui-sidebar-w"), false);
+    assert.equal(attributes.get("data-motion"), "full");
+    assert.equal(documentElement.lang, "zh-CN");
+  });
+
+  it("resolves system theme and reduced-motion preferences", () => {
+    const dark = runFirstFrame({ storage: { "pragent-theme": "system" }, prefersDark: true });
+    assert.equal(dark.attributes.get("data-theme"), "dark");
+    const light = runFirstFrame({ storage: { "pragent-theme": "system" }, prefersDark: false });
+    assert.equal(light.attributes.get("data-theme"), "light");
+    const forcedReduced = runFirstFrame({
+      storage: { "pragent-motion": "reduced" },
+      prefersReducedMotion: false,
+    });
+    assert.equal(forcedReduced.attributes.get("data-motion"), "reduced");
+    const osReduced = runFirstFrame({
+      storage: { "pragent-motion": "system" },
+      prefersReducedMotion: true,
+    });
+    assert.equal(osReduced.attributes.get("data-motion"), "reduced");
+    const full = runFirstFrame({
+      storage: { "pragent-motion": "system" },
+      prefersReducedMotion: false,
+    });
+    assert.equal(full.attributes.get("data-motion"), "full");
+  });
+
+  it("applies experience prefs and migrations consistently with runtime", () => {
+    const { attributes, properties } = runFirstFrame({
+      storage: {
+        "pragent-experience-prefs-v1": JSON.stringify({
+          palettePreset: "deepseek",
+          processLayout: "flat",
+          homeLayout: "studio",
+          turnNavPosition: "right-center",
+          proseFont: "serif",
+          codeLigatures: false,
+          chatContentWidth: 900,
+          composerWidth: 700,
+        }),
+      },
+    });
+    assert.equal(attributes.get("data-palette"), "harness");
+    assert.equal(attributes.get("data-process-layout"), "flat");
+    assert.equal(attributes.get("data-home-layout"), "studio");
+    assert.equal(attributes.get("data-turn-nav-position"), "right-center");
+    assert.equal(attributes.get("data-prose-font"), "serif");
+    assert.equal(attributes.get("data-code-ligatures"), "false");
+    assert.equal(properties.get("--dsh-chat-content-width"), "900px");
+    assert.equal(attributes.get("data-chat-width-mode"), "custom");
+    assert.equal(properties.get("--dsh-composer-card-max-width"), "700px");
+    assert.equal(attributes.get("data-composer-width-mode"), "custom");
+  });
+
+  it("does not derive composer width from chat width and clamps out-of-range widths", () => {
+    const chatOnly = runFirstFrame({
+      storage: {
+        "pragent-experience-prefs-v1": JSON.stringify({ chatContentWidth: 900 }),
+      },
+    });
+    assert.equal(chatOnly.properties.get("--dsh-chat-content-width"), "900px");
+    assert.equal(chatOnly.properties.has("--dsh-composer-card-max-width"), false);
+    assert.equal(chatOnly.attributes.get("data-composer-width-mode"), "auto");
+
+    const clamped = runFirstFrame({
+      storage: {
+        "pragent-experience-prefs-v1": JSON.stringify({
+          chatContentWidth: 99999,
+          composerWidth: 100,
+        }),
+      },
+    });
+    assert.equal(clamped.properties.get("--dsh-chat-content-width"), "1600px");
+    assert.equal(clamped.properties.get("--dsh-composer-card-max-width"), "520px");
+  });
+
+  it("keeps defaults when stored experience prefs JSON is corrupt", () => {
+    const { attributes, properties } = runFirstFrame({
+      storage: { "pragent-experience-prefs-v1": "{not-json" },
+    });
+    assert.equal(attributes.get("data-palette"), "aurora");
+    assert.equal(attributes.get("data-prose-font"), "auto");
+    assert.equal(attributes.get("data-code-ligatures"), "true");
+    assert.equal(attributes.get("data-chat-width-mode"), "auto");
+    assert.equal(properties.has("--dsh-chat-content-width"), false);
+  });
+});
+
+describe("shell hotkeys", () => {
+  const event = (
+    key: string,
+    mods: Partial<Record<"ctrl" | "meta" | "shift" | "alt", boolean>> = {},
+    code?: string
+  ) => ({
+    key,
+    code,
+    ctrlKey: Boolean(mods.ctrl),
+    metaKey: Boolean(mods.meta),
+    shiftKey: Boolean(mods.shift),
+    altKey: Boolean(mods.alt),
+  });
+
+  it("matches mod combos with exactly one of Ctrl or Meta", () => {
+    assert.equal(matchesHotkey(event("b", { ctrl: true }), "Mod+B"), true);
+    assert.equal(matchesHotkey(event("b", { meta: true }), "Mod+B"), true);
+    assert.equal(matchesHotkey(event("b", { ctrl: true, meta: true }), "Mod+B"), false);
+    assert.equal(matchesHotkey(event("b", { shift: true }), "Mod+B"), false);
+    assert.equal(matchesHotkey(event("b", { ctrl: true, shift: true }), "Mod+B"), false);
+    assert.equal(matchesHotkey(event("b", { ctrl: true, alt: true }), "Mod+B"), false);
+    assert.equal(matchesHotkey(event("b"), "Mod+B"), false);
+  });
+
+  it("keeps Ctrl and Meta exact when the combo has no mod", () => {
+    assert.equal(matchesHotkey(event("k", { ctrl: true }), "Ctrl+K"), true);
+    assert.equal(matchesHotkey(event("k", { meta: true }), "Ctrl+K"), false);
+    assert.equal(matchesHotkey(event("k", { ctrl: true, meta: true }), "Ctrl+K"), false);
+    assert.equal(matchesHotkey(event("k", { ctrl: true, shift: true }), "Ctrl+K"), false);
+    assert.equal(matchesHotkey(event("k", { meta: true }), "Meta+K"), true);
+    assert.equal(matchesHotkey(event("k", { ctrl: true }), "Meta+K"), false);
+  });
+
+  it("matches Alt/Shift combos, Escape, Tab and backquote", () => {
+    assert.equal(matchesHotkey(event("ArrowLeft", { alt: true }), "Alt+ArrowLeft"), true);
+    assert.equal(matchesHotkey(event("ArrowLeft"), "Alt+ArrowLeft"), false);
+    assert.equal(matchesHotkey(event("Escape"), "Escape"), true);
+    assert.equal(matchesHotkey(event("Escape", { shift: true }), "Escape"), false);
+    assert.equal(matchesHotkey(event("Tab", { shift: true }), "Shift+Tab"), true);
+    assert.equal(matchesHotkey(event("Unidentified", {}, "Tab"), "Shift+Tab"), false);
+    assert.equal(matchesHotkey(event("Tab", {}, "Tab"), "Tab"), true);
+    assert.equal(matchesHotkey(event("`", {}, "Backquote"), "`"), true);
+  });
+
+  it("is case-insensitive and rejects empty combos", () => {
+    assert.equal(matchesHotkey(event("B", { ctrl: true }), "mod+b"), true);
+    assert.equal(matchesHotkey(event("b", { ctrl: true }), "MOD+B"), true);
+    assert.equal(matchesHotkey(event("b", { ctrl: true }), ""), false);
+    assert.equal(matchesHotkey(event("b", { ctrl: true }), "   "), false);
   });
 });
 
@@ -6371,6 +6605,30 @@ describe("tool summary coverage", () => {
 });
 
 describe("UX polish, layout hysteresis, command palette, and toast queue", () => {
+  it("selects default items per category so a large session list cannot starve actions or workspaces", () => {
+    const sessions = Array.from({ length: 40 }, (_, index) => ({
+      id: `session-${index}`,
+      category: "session" as const,
+      title: `Session ${index}`,
+      priorityBoost: 500 - index,
+    }));
+    const items = [
+      ...sessions,
+      { id: "action", category: "action" as const, title: "Open settings", priorityBoost: 10 },
+      { id: "model", category: "model" as const, title: "Model X", priorityBoost: 5 },
+      { id: "workspace", category: "workspace" as const, title: "Project", priorityBoost: 0 },
+    ];
+
+    const selected = selectDefaultPaletteItems(
+      items,
+      ["session", "action", "model", "workspace"],
+      { session: 8, action: 5, model: 5, workspace: 5 }
+    );
+    assert.equal(selected.length, 11);
+    assert.deepEqual(selected.slice(0, 8).map((item) => item.id), sessions.slice(0, 8).map((item) => item.id));
+    assert.deepEqual(selected.slice(8).map((item) => item.category), ["action", "model", "workspace"]);
+  });
+
   it("ranks command palette items by priorityBoost and query prefix matches", () => {
     const items = [
       { id: "a", category: "session" as const, title: "Fix login", subtitle: "web", priorityBoost: 10 },
@@ -6430,8 +6688,8 @@ describe("UX polish, layout hysteresis, command palette, and toast queue", () =>
   it("maps each of the 6 palette presets to curated light/dark Shiki themes", () => {
     assert.equal(resolveShikiThemeName("light", "claude"), "github-light-default");
     assert.equal(resolveShikiThemeName("dark", "claude"), "vesper");
-    assert.equal(resolveShikiThemeName("light", "deepseek"), "github-light-default");
-    assert.equal(resolveShikiThemeName("dark", "deepseek"), "tokyo-night");
+    assert.equal(resolveShikiThemeName("light", "harness"), "github-light-default");
+    assert.equal(resolveShikiThemeName("dark", "harness"), "github-dark-default");
     assert.equal(resolveShikiThemeName("light", "aurora"), "catppuccin-latte");
     assert.equal(resolveShikiThemeName("dark", "aurora"), "tokyo-night");
     assert.equal(resolveShikiThemeName("light", "forest"), "everforest-light");
@@ -6440,6 +6698,49 @@ describe("UX polish, layout hysteresis, command palette, and toast queue", () =>
     assert.equal(resolveShikiThemeName("dark", "dusk"), "catppuccin-mocha");
     assert.equal(resolveShikiThemeName("light", "rose"), "rose-pine-dawn");
     assert.equal(resolveShikiThemeName("dark", "rose"), "rose-pine-moon");
+  });
+
+  it("keeps palette secondary text and links at WCAG AA contrast on their surfaces", () => {
+    const css = fs.readFileSync(new URL("../src/styles/tokens.css", import.meta.url), "utf8");
+    const readTokens = (selector: string) => {
+      const escapedSelector = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const match = css.match(new RegExp(`${escapedSelector}\\s*\\{([^}]*)\\}`));
+      assert.ok(match, `Missing palette token block: ${selector}`);
+      return Object.fromEntries(
+        [...match[1].matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)].map(([, name, value]) => [name, value.trim()])
+      );
+    };
+    const contrastRatio = (foreground: string, background: string) => {
+      const luminance = (hex: string) => {
+        const channels = hex.slice(1).match(/../g)?.map((channel) => parseInt(channel, 16) / 255);
+        assert.equal(channels?.length, 3, `Expected a hex color, received ${hex}`);
+        const [r, g, b] = channels!.map((channel) =>
+          channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
+        );
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      const values = [luminance(foreground), luminance(background)].sort((a, b) => b - a);
+      return (values[0] + 0.05) / (values[1] + 0.05);
+    };
+
+    const lightHarness = readTokens('[data-theme="light"][data-palette="harness"]');
+    for (const backgroundName of [
+      "--ui-bg-canvas", "--ui-bg-surface", "--ui-bg-elevated", "--ui-bg-sidebar", "--ui-bg-selector", "--ui-bg-code",
+    ]) {
+      const ratio = contrastRatio(lightHarness["--dsh-claude-link"], lightHarness[backgroundName]);
+      assert.ok(ratio >= 4.5, `Harness light link on ${backgroundName} is ${ratio.toFixed(2)}:1`);
+    }
+
+    for (const [palette, backgroundName] of [
+      ["harness", "--ui-bg-elevated"],
+      ["harness", "--ui-bg-selector"],
+      ["dusk", "--ui-bg-selector"],
+      ["rose", "--ui-bg-selector"],
+    ]) {
+      const tokens = readTokens(`[data-theme="dark"][data-palette="${palette}"]`);
+      const ratio = contrastRatio(tokens["--ui-text-muted"], tokens[backgroundName]);
+      assert.ok(ratio >= 4.5, `${palette} dark muted text on ${backgroundName} is ${ratio.toFixed(2)}:1`);
+    }
   });
 
   it("infers languages and reuses cached Shiki highlight output", async () => {
@@ -7134,7 +7435,7 @@ describe("UX polish, layout hysteresis, command palette, and toast queue", () =>
 
   it("sanitizes experience preferences cleanly and preserves valid fields", () => {
     const sanitized = sanitizeExperiencePrefs({
-      palettePreset: "deepseek",
+      palettePreset: "harness",
       homeLayout: "studio",
       processLayout: "invalid" as unknown as "column",
       collapseTiming: "immediate",
@@ -7143,7 +7444,7 @@ describe("UX polish, layout hysteresis, command palette, and toast queue", () =>
       chatContentWidth: 960,
     });
 
-    assert.equal(sanitized.palettePreset, "deepseek");
+    assert.equal(sanitized.palettePreset, "harness");
     assert.equal(sanitized.homeLayout, "studio");
     assert.equal(sanitized.processLayout, DEFAULT_EXPERIENCE_PREFS.processLayout);
     assert.equal(sanitized.collapseTiming, "immediate");

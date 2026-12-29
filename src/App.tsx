@@ -87,7 +87,11 @@ const GIT_DIFF_REFRESH_INTERVAL_MS = 2_000;
 let cachedStartupPromise: Promise<CliStartupOptions | null> | null = null;
 function fetchStartupOptionsOnce(): Promise<CliStartupOptions | null> {
   if (!cachedStartupPromise) {
-    cachedStartupPromise = api.configGetStartupOptions().catch(() => null);
+    cachedStartupPromise = api.configGetStartupOptions().catch(() => {
+      // A failed read must not stay cached: the retry button should ask the backend again.
+      cachedStartupPromise = null;
+      return null;
+    });
   }
   return cachedStartupPromise;
 }
@@ -153,48 +157,52 @@ export const App: React.FC = () => {
       "__TAURI_INTERNALS__" in window &&
       import.meta.env.VITE_MOCK_IPC !== "1"
     ) {
-      void import("@tauri-apps/api/event").then(async ({ listen }) => {
-        const u1 = await listen("tray://new-session", () => {
-          if (active) {
-            const cwd = useWorkspaceStore.getState().projectCwd || undefined;
-            if (!cwd) return;
+      void import("@tauri-apps/api/event")
+        .then(async ({ listen }) => {
+          const u1 = await listen("tray://new-session", () => {
+            if (active) {
+              const cwd = useWorkspaceStore.getState().projectCwd || undefined;
+              if (!cwd) return;
+              void useSessionStore
+                .getState()
+                .createNewSession(cwd)
+                .catch((err) => {
+                  appToast.error(err instanceof Error ? err.message : String(err));
+                });
+            }
+          });
+          const u2 = await listen<UiPreferences>("app://ui-prefs-updated", (event) => {
+            if (active && event.payload) {
+              useAppStore.getState().hydrateFromPrefs(event.payload);
+            }
+          });
+          const u3 = await listen<string>("tray://open-session", (event) => {
+            if (!active || !event.payload) return;
             void useSessionStore
               .getState()
-              .createNewSession(cwd)
+              .openSession(event.payload)
+              .then(() => {
+                const app = useAppStore.getState();
+                app.setActiveMainView("chat");
+                app.setMobileDrawerOpen(false);
+              })
               .catch((err) => {
                 appToast.error(err instanceof Error ? err.message : String(err));
               });
+          });
+          if (!active) {
+            u1();
+            u2();
+            u3();
+          } else {
+            unlistenTrayNewSession = u1;
+            unlistenPrefsSync = u2;
+            unlistenTrayOpenSession = u3;
           }
+        })
+        .catch((err) => {
+          console.error("Failed to initialize app event listeners:", err);
         });
-        const u2 = await listen<UiPreferences>("app://ui-prefs-updated", (event) => {
-          if (active && event.payload) {
-            useAppStore.getState().hydrateFromPrefs(event.payload);
-          }
-        });
-        const u3 = await listen<string>("tray://open-session", (event) => {
-          if (!active || !event.payload) return;
-          void useSessionStore
-            .getState()
-            .openSession(event.payload)
-            .then(() => {
-              const app = useAppStore.getState();
-              app.setActiveMainView("chat");
-              app.setMobileDrawerOpen(false);
-            })
-            .catch((err) => {
-              appToast.error(err instanceof Error ? err.message : String(err));
-            });
-        });
-        if (!active) {
-          u1();
-          u2();
-          u3();
-        } else {
-          unlistenTrayNewSession = u1;
-          unlistenPrefsSync = u2;
-          unlistenTrayOpenSession = u3;
-        }
-      });
     }
 
     return () => {
@@ -303,14 +311,16 @@ export const App: React.FC = () => {
         // project fetch inside setCwd would then discard via refreshSeq, leaving bundle=null.
         const startupOpts = await fetchStartupOptionsOnce();
         if (cancelled) return;
-        const [initialBundle] = await Promise.all([
-          refreshConfig(startupOpts?.cwd),
-          loadSessionList(),
-        ]);
+        // Apply backend UI preferences as soon as config lands; the session list keeps loading
+        // in parallel and is awaited before its entries are read.
+        const sessionListPromise = loadSessionList();
+        const initialBundle = await refreshConfig(startupOpts?.cwd);
         if (cancelled) return;
 
         hydrateFromPrefs(initialBundle.uiPrefs);
         void useConfigStore.getState().checkReference("status");
+        await sessionListPromise;
+        if (cancelled) return;
         const sessions = useSessionStore.getState().sessions;
         const targetCwd = startupOpts?.cwd || initialBundle.uiPrefs.lastCwd;
 

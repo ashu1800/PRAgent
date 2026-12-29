@@ -5,7 +5,7 @@
  * existing Tauri UiPreferences serialization.
  */
 
-export const PALETTE_PRESETS = ["harness", "aurora", "claude", "deepseek", "forest", "dusk", "rose"] as const;
+export const PALETTE_PRESETS = ["aurora", "claude", "harness", "forest", "dusk", "rose"] as const;
 export type PalettePreset = typeof PALETTE_PRESETS[number];
 export type HomeLayoutMode = "classic" | "studio";
 export type ProcessLayoutMode = "column" | "flat";
@@ -48,7 +48,7 @@ export interface ExperiencePrefs {
 }
 
 export const DEFAULT_EXPERIENCE_PREFS: ExperiencePrefs = {
-  palettePreset: "harness",
+  palettePreset: "aurora",
   homeLayout: "classic",
   homeRipple: true,
   processLayout: "column",
@@ -78,7 +78,12 @@ const VALID_PROSE_FONTS = new Set<ProseFontMode>(["auto", "serif", "sans"]);
 export function sanitizeExperiencePrefs(raw: unknown): ExperiencePrefs {
   if (!raw || typeof raw !== "object") return { ...DEFAULT_EXPERIENCE_PREFS };
   const obj = raw as Record<string, unknown>;
-  const migratedPalette = obj.palettePreset === "parchment" ? "aurora" : obj.palettePreset;
+  const migratedPalette =
+    obj.palettePreset === "parchment"
+      ? "aurora"
+      : obj.palettePreset === "deepseek"
+        ? "harness"
+        : obj.palettePreset;
   return {
     palettePreset: VALID_PALETTES.has(migratedPalette as PalettePreset)
       ? (migratedPalette as PalettePreset)

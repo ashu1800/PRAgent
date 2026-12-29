@@ -2771,21 +2771,21 @@ test("settings keep palette presets visible while secondary options are folded",
 
   await settings.getByRole("button", { name: "外观与对话", exact: true }).click();
   const presets = settings.getByRole("button", { name: /排版与布局细节|Typography and layout details/i });
-  const deepSeek = settings.getByRole("button", { name: /澄蓝网格|DeepSeek Blue/i });
+  const neutralBlue = settings.getByRole("button", { name: /灰阶清蓝|Neutral Blue/i });
   await expect(presets).toHaveAttribute("aria-expanded", "false");
   await expect(settings.getByRole("heading", { name: /色彩主题预设|Color & Typography Preset/i })).toBeVisible();
-  await expect(deepSeek).toBeVisible();
+  await expect(neutralBlue).toBeVisible();
   await expect(settings.getByPlaceholder(/JetBrains Mono/i)).toHaveCount(0);
 
-  await deepSeek.click();
-  await expect(page.locator("html")).toHaveAttribute("data-palette", "deepseek");
+  await neutralBlue.click();
+  await expect(page.locator("html")).toHaveAttribute("data-palette", "harness");
 
   await presets.click();
   await expect(presets).toHaveAttribute("aria-expanded", "true");
   await expect(settings.getByPlaceholder(/JetBrains Mono/i)).toBeVisible();
   await presets.click();
   await expect(presets).toHaveAttribute("aria-expanded", "false");
-  await expect(deepSeek).toBeVisible();
+  await expect(neutralBlue).toBeVisible();
 
   await settings.getByPlaceholder(/搜索设置|Search/i).fill("连字");
   await expect(presets).toHaveAttribute("aria-expanded", "true");

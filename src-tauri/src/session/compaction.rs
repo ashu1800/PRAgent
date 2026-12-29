@@ -13,13 +13,16 @@ use crate::config::settings::{PiSettings, ThinkingBudgets, ThinkingLevel};
 use crate::error::{AppError, AppResult};
 use crate::llm::{
     is_context_overflow_error, is_transport_failure_message, AgentMessage, AssistantContentPart,
-    LlmProvider, LlmRequest, LlmStreamEvent, StopReason, TokenUsage, ToolResultContentPart,
-    UserContentPart,
+    LlmProvider, LlmRequest, LlmStreamEvent, StopReason, TokenUsage, ToolDefinition,
+    ToolResultContentPart, UserContentPart,
 };
 use crate::session::manager::{
     bash_execution_to_user_message, estimate_msg_chars, estimate_text_equiv_chars, SessionManager,
 };
-use crate::session::schema::{AuxiliaryUsage, CompactionDetails, SessionLine, SessionPayload};
+use crate::session::schema::{
+    user_prompt_body, AuxiliaryUsage, CompactionDetails, MessageSource, SessionHeader, SessionLine,
+    SessionPayload,
+};
 
 #[derive(Default)]
 struct AggregatedUsage {
@@ -279,6 +282,9 @@ Use this structure (keep every section; write "(none)" when empty):
 ## Progress and Verification
 - [Completed work and exact checks/results; never claim an unrun check passed]
 
+## Parked or Superseded Work
+- [Briefly note paused/deferred threads and dropped approaches so they are not revived]
+
 ## Open Issues and Next Step
 - [Unresolved blockers/questions, unfinished requests, then the single most useful next action]
 
@@ -288,6 +294,7 @@ Use this structure (keep every section; write "(none)" when empty):
 Rules:
 - Write in the dominant language of the conversation. Preserve exact paths, commands, identifiers, error strings, and numeric values verbatim.
 - Prefer concrete facts over generic descriptions. Retain failures and negative results as well as successes.
+- Keep the checkpoint concise (target well under 6,000 characters); drop superseded attempts and verbose logs once distilled.
 - Do not mark work complete unless the transcript verifies it; keep pending work explicit.
 - Merge prior summaries with newer facts, correcting stale state instead of copying it forward.
 - Do not invent facts, omit user corrections, or include hidden reasoning.
@@ -310,26 +317,29 @@ pub struct CompactionPlan {
     pub is_split_turn: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CompactionCutMode {
+    /// 保留原有边界逻辑（公开测试/旧接口）。
+    Legacy,
+    /// 自动/溢出压缩：未跟新内容的最新用户提示不占 `keep_recent_tokens` 预算，且跳过活动回合内的用户边界。
+    ActiveTurn,
+    /// 手动/RPC 压缩：正常情况下将最新消息计入 `keep_recent_tokens` 预算；若其前紧跟未消费工具组，则保留该工具组。
+    Manual,
+}
+
 /// Computes which entries get summarized vs kept, including split-turn handling when a single
 /// turn exceeds `keep_recent_tokens`.
 pub fn compute_compaction_plan(
     path: &[SessionLine],
     keep_recent_tokens: u32,
 ) -> AppResult<CompactionPlan> {
-    compute_compaction_plan_inner(path, keep_recent_tokens, false)
-}
-
-fn compute_compaction_plan_for_active_turn(
-    path: &[SessionLine],
-    keep_recent_tokens: u32,
-) -> AppResult<CompactionPlan> {
-    compute_compaction_plan_inner(path, keep_recent_tokens, true)
+    compute_compaction_plan_inner(path, keep_recent_tokens, CompactionCutMode::Legacy)
 }
 
 fn compute_compaction_plan_inner(
     path: &[SessionLine],
     keep_recent_tokens: u32,
-    preserve_current_user_prompt: bool,
+    cut_mode: CompactionCutMode,
 ) -> AppResult<CompactionPlan> {
     // 上一轮摘要已经覆盖当前会话。仅元数据变化也不应重复发起摘要。
     if path
@@ -387,10 +397,14 @@ fn compute_compaction_plan_inner(
         ));
     }
 
-    let cut_idx = if preserve_current_user_prompt {
-        find_compaction_cut_index(&active_entries, keep_recent_tokens)
-    } else {
-        find_cut_index_in_active(&active_entries, keep_recent_tokens)
+    let cut_idx = match cut_mode {
+        CompactionCutMode::Legacy => find_cut_index_in_active(&active_entries, keep_recent_tokens),
+        CompactionCutMode::ActiveTurn => {
+            find_compaction_cut_index_with_mode(&active_entries, keep_recent_tokens, true)
+        }
+        CompactionCutMode::Manual => {
+            find_compaction_cut_index_with_mode(&active_entries, keep_recent_tokens, false)
+        }
     };
     if !active_entries[..cut_idx]
         .iter()
@@ -403,29 +417,15 @@ fn compute_compaction_plan_inner(
 
     let first_kept_entry_id = active_entries[cut_idx].id.clone();
 
-    let is_turn_start = matches!(
-        active_entries[cut_idx].payload,
-        SessionPayload::Message {
-            message: AgentMessage::User { .. }
-        } | SessionPayload::SubagentMessage {
-            message: AgentMessage::User { .. },
-            ..
-        } | SessionPayload::BashExecution { .. }
-    );
+    let is_turn_start = is_real_user_prompt_entry(&active_entries[cut_idx])
+        || matches!(
+            active_entries[cut_idx].payload,
+            SessionPayload::BashExecution { .. }
+        );
 
     let mut is_split_turn = false;
     let (history_entries, turn_prefix_entries) = if !is_turn_start {
-        if let Some(turn_start) = active_entries[..cut_idx].iter().rposition(|e| {
-            matches!(
-                e.payload,
-                SessionPayload::Message {
-                    message: AgentMessage::User { .. }
-                } | SessionPayload::SubagentMessage {
-                    message: AgentMessage::User { .. },
-                    ..
-                }
-            )
-        }) {
+        if let Some(turn_start) = find_active_turn_start(&active_entries[..cut_idx]) {
             is_split_turn = true;
             (
                 active_entries[..turn_start].to_vec(),
@@ -488,31 +488,90 @@ fn merge_bounded_file_lists(
     set.into_iter().take(cap).collect()
 }
 
+fn is_real_user_prompt_entry(entry: &SessionLine) -> bool {
+    match &entry.payload {
+        SessionPayload::Message {
+            message: AgentMessage::User { content, .. },
+        }
+        | SessionPayload::SubagentMessage {
+            message: AgentMessage::User { content, .. },
+            ..
+        } => user_prompt_body(content).is_some_and(|text| !text.trim().is_empty()),
+        _ => false,
+    }
+}
+
+fn find_active_turn_start(entries: &[SessionLine]) -> Option<usize> {
+    let start = entries
+        .iter()
+        .rposition(|entry| entry.payload.is_final_reply())
+        .map_or(0, |idx| idx + 1);
+    entries[start..]
+        .iter()
+        .position(is_real_user_prompt_entry)
+        .map(|idx| start + idx)
+}
+
+fn find_task_start_id(path: &[SessionLine], header: &SessionHeader) -> Option<String> {
+    let start = path
+        .iter()
+        .rposition(|entry| {
+            entry.payload.is_final_reply()
+                || matches!(entry.payload, SessionPayload::SubagentDescriptor { .. })
+        })
+        .map_or(0, |idx| idx + 1);
+    path[start..].iter().find_map(|entry| {
+        let is_current_prompt = match &entry.payload {
+            SessionPayload::Message {
+                message: AgentMessage::User { content, .. },
+            } if header.origin.as_deref() != Some("subagent") => {
+                user_prompt_body(content).is_some_and(|text| !text.trim().is_empty())
+            }
+            SessionPayload::SubagentMessage {
+                message: AgentMessage::User { content, .. },
+                source:
+                    MessageSource::AgentMessage {
+                        sender_session_id, ..
+                    },
+            } if header.origin.as_deref() == Some("subagent")
+                && header.parent_session.as_ref() == Some(sender_session_id) =>
+            {
+                user_prompt_body(content).is_some_and(|text| !text.trim().is_empty())
+            }
+            _ => false,
+        };
+        is_current_prompt.then(|| entry.id.clone())
+    })
+}
+
 pub fn prepare_compaction_job(
     mgr: &SessionManager,
     keep_recent_tokens: u32,
 ) -> AppResult<PreparedCompactionJob> {
-    prepare_compaction_job_inner(mgr, keep_recent_tokens, false)
+    prepare_compaction_job_inner(mgr, keep_recent_tokens, CompactionCutMode::Legacy)
 }
 
 pub(crate) fn prepare_compaction_job_for_active_turn(
     mgr: &SessionManager,
     keep_recent_tokens: u32,
 ) -> AppResult<PreparedCompactionJob> {
-    prepare_compaction_job_inner(mgr, keep_recent_tokens, true)
+    prepare_compaction_job_inner(mgr, keep_recent_tokens, CompactionCutMode::ActiveTurn)
+}
+
+pub(crate) fn prepare_compaction_job_for_manual(
+    mgr: &SessionManager,
+    keep_recent_tokens: u32,
+) -> AppResult<PreparedCompactionJob> {
+    prepare_compaction_job_inner(mgr, keep_recent_tokens, CompactionCutMode::Manual)
 }
 
 fn prepare_compaction_job_inner(
     mgr: &SessionManager,
     keep_recent_tokens: u32,
-    preserve_current_user_prompt: bool,
+    cut_mode: CompactionCutMode,
 ) -> AppResult<PreparedCompactionJob> {
     let path: Vec<SessionLine> = mgr.active_path_entries().into_iter().cloned().collect();
-    let plan = if preserve_current_user_prompt {
-        compute_compaction_plan_for_active_turn(&path, keep_recent_tokens)?
-    } else {
-        compute_compaction_plan(&path, keep_recent_tokens)?
-    };
+    let plan = compute_compaction_plan_inner(&path, keep_recent_tokens, cut_mode)?;
 
     let (mut history_transcript, hist_details, hist_tokens) =
         serialize_segment_for_summary(&plan.history_entries);
@@ -540,6 +599,9 @@ fn prepare_compaction_job_inner(
             prefix_details.modified_files,
             MAX_SUMMARY_MODIFIED_FILES,
         ),
+        // 每次都从当前活动分支重新锚定。旧摘要里的 ID 只在兼容读取时作为
+        // fallback，不能在新任务已经结束后无条件继承并再次注入旧任务。
+        task_start_id: find_task_start_id(&path, &mgr.header),
     };
     let tokens_before = hist_tokens + prefix_tokens;
 
@@ -639,9 +701,80 @@ pub async fn execute_compaction_job_with_progress(
     })
 }
 
+/// 候选压缩提交校验所复用的真实请求投影参数。
+pub(crate) struct CompactionValidation<'a> {
+    pub settings: &'a PiSettings,
+    pub context_window: u32,
+    /// 当前对话模型的最大输出预算（未知时传 0）。
+    pub max_output_tokens: u32,
+    /// 真实发送的 system prompt；为空时按当前会话工作区构造基础提示词。
+    pub system_prompt: Option<&'a str>,
+    /// 真实发送的工具定义；为空时按设置构造默认工具集。
+    pub tools: Option<&'a [ToolDefinition]>,
+    /// 当前对话模型，用于执行与发送端一致的推理内容过滤。
+    pub model: Option<&'a ResolvedModel>,
+    /// 是否恢复压缩前的 todo 快照及缺失提醒。
+    pub todo_enabled: bool,
+    /// 当前请求的 smart-context 投影（只读复用，无副作用）。
+    pub smart_context: Option<&'a crate::context::SmartContext>,
+    /// 是否与 turn_index == 1 重试一样剔除末尾失败的助手残片。
+    pub drop_trailing_error_assistant: bool,
+    /// 追加到请求副本的临时提醒（timeline / plugin 提醒）。
+    pub transient_reminders: &'a [String],
+    /// 请求级插件提醒。
+    pub plugin_request_reminder: Option<&'a str>,
+    /// 显式 `agent_dir` 覆盖，确保 shadow 可用性检查与真实运行目录一致。
+    pub agent_dir_override: Option<&'a std::path::Path>,
+}
+
+impl<'a> CompactionValidation<'a> {
+    pub(crate) fn basic(settings: &'a PiSettings, context_window: u32) -> Self {
+        Self {
+            settings,
+            context_window,
+            max_output_tokens: 0,
+            system_prompt: None,
+            tools: None,
+            model: None,
+            todo_enabled: false,
+            smart_context: None,
+            drop_trailing_error_assistant: false,
+            transient_reminders: &[],
+            plugin_request_reminder: None,
+            agent_dir_override: None,
+        }
+    }
+}
+
 pub fn commit_compaction_summary(
     mgr: &mut SessionManager,
     computed: ComputedCompactionSummary,
+) -> AppResult<CompactionOutput> {
+    commit_compaction_summary_inner(mgr, computed, None)
+}
+
+pub fn commit_compaction_summary_checked(
+    mgr: &mut SessionManager,
+    computed: ComputedCompactionSummary,
+    settings: &PiSettings,
+    context_window: u32,
+) -> AppResult<CompactionOutput> {
+    let validation = CompactionValidation::basic(settings, context_window);
+    commit_compaction_summary_inner(mgr, computed, Some(&validation))
+}
+
+pub(crate) fn commit_compaction_summary_with_validation(
+    mgr: &mut SessionManager,
+    computed: ComputedCompactionSummary,
+    validation: &CompactionValidation<'_>,
+) -> AppResult<CompactionOutput> {
+    commit_compaction_summary_inner(mgr, computed, Some(validation))
+}
+
+fn commit_compaction_summary_inner(
+    mgr: &mut SessionManager,
+    computed: ComputedCompactionSummary,
+    validation: Option<&CompactionValidation<'_>>,
 ) -> AppResult<CompactionOutput> {
     // 允许摘要生成期间的标注或改名，但不能覆盖已切换的历史或另一份摘要。
     let path = mgr.active_path_entries();
@@ -670,15 +803,18 @@ pub fn commit_compaction_summary(
     }
     // 同批写入用量和摘要，保持摘要条目为活动叶，防止只写入其中一项。
     let mut payloads = Vec::with_capacity(2);
-    if let Some(usage) = computed.usage {
+    if let Some(usage) = computed.usage.clone() {
         payloads.push(SessionPayload::AuxiliaryUsage(usage));
     }
     payloads.push(SessionPayload::Compaction {
         summary: computed.summary.clone(),
         first_kept_entry_id: computed.first_kept_entry_id.clone(),
         tokens_before: computed.tokens_before,
-        details: Some(computed.details),
+        details: Some(computed.details.clone()),
     });
+    if let Some(validation) = validation {
+        validate_compaction_candidate(mgr, &payloads, validation)?;
+    }
     let appended = mgr
         .append_payloads_batch(payloads)?
         .pop()
@@ -692,6 +828,154 @@ pub fn commit_compaction_summary(
     })
 }
 
+/// 估算在预留输出预算和安全余量后，真实请求允许占用的最大输入 token 数。
+/// 当 `context_window == 0`（未配置窗口）时返回 `None`，仅要求压缩后确实变小。
+fn effective_input_budget(context_window: u32, max_output_tokens: u32) -> Option<u32> {
+    if context_window == 0 {
+        return None;
+    }
+    let output_reserve = max_output_tokens.min(context_window / 2);
+    let safety_margin = (context_window / 20).min(2_048);
+    Some(
+        context_window
+            .saturating_sub(output_reserve)
+            .saturating_sub(safety_margin)
+            .max(1),
+    )
+}
+
+fn validate_compaction_candidate(
+    mgr: &SessionManager,
+    payloads: &[SessionPayload],
+    validation: &CompactionValidation<'_>,
+) -> AppResult<()> {
+    let before = estimated_request_tokens(mgr, validation);
+    let mut candidate = mgr.clone();
+    candidate.persist = false;
+    candidate.file_path = std::path::PathBuf::new();
+    candidate.append_payloads_batch(payloads.to_vec())?;
+    let after = estimated_request_tokens(&candidate, validation);
+    let input_budget =
+        effective_input_budget(validation.context_window, validation.max_output_tokens);
+    tracing::debug!(
+        before,
+        after,
+        context_window = validation.context_window,
+        max_output_tokens = validation.max_output_tokens,
+        ?input_budget,
+        "Validated compaction candidate"
+    );
+    if after >= before {
+        return Err(AppError::Session(format!(
+            "Compaction did not reduce the request (before {before}, after {after} tokens)"
+        )));
+    }
+    if let Some(budget) = input_budget {
+        if after > budget {
+            return Err(AppError::Session(format!(
+                "Compacted request still exceeds the safe input budget ({after}/{budget} tokens for window {})",
+                validation.context_window
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// 按与真实发送端等价的纯计算投影估算完整请求 token（含全部消息正文，忽略旧 usage）。
+fn estimated_request_tokens(mgr: &SessionManager, validation: &CompactionValidation<'_>) -> u32 {
+    let mut built =
+        mgr.build_llm_context_for_preview(validation.settings, validation.agent_dir_override);
+    if validation.todo_enabled {
+        built.restore_compacted_todos();
+    }
+    if let Some(smart) = validation.smart_context {
+        if smart.has_results() {
+            smart.project(&mut built);
+        }
+    }
+    let compacted_refs = validation
+        .smart_context
+        .and_then(|smart| smart.compacted_refs_reminder(&built));
+    let mut req_messages = built.llm_messages;
+    if validation.drop_trailing_error_assistant {
+        while matches!(
+            req_messages.last(),
+            Some(AgentMessage::Assistant {
+                stop_reason: Some(StopReason::Error),
+                ..
+            })
+        ) {
+            req_messages.pop();
+        }
+    }
+    if let Some(model) = validation.model {
+        crate::agent::runner::strip_foreign_reasoning(&mut req_messages, model);
+    }
+    let combined_reminder = {
+        let mut parts = Vec::new();
+        for reminder in validation.transient_reminders {
+            let trimmed = reminder.trim();
+            if !trimmed.is_empty() {
+                parts.push(trimmed.to_string());
+            }
+        }
+        if validation.todo_enabled && built.todo_result_missing {
+            parts.push(format!(
+                "Saved todoList (tool result missing): {}",
+                serde_json::json!({ "todos": &built.todo_list })
+            ));
+        }
+        if let Some(refs) = compacted_refs {
+            parts.push(refs);
+        }
+        (!parts.is_empty()).then(|| parts.join("\n\n"))
+    };
+    if let Some(reminder) = crate::agent::system_prompt::build_transient_mode_reminder_with_timeline(
+        built.plan_mode,
+        built.goal_state.as_ref(),
+        combined_reminder.as_deref(),
+    ) {
+        crate::agent::runner::append_transient_user_reminder(&mut req_messages, reminder);
+    }
+    if let Some(plugin_req) = validation
+        .plugin_request_reminder
+        .filter(|text| !text.is_empty())
+    {
+        crate::agent::runner::append_transient_user_reminder(
+            &mut req_messages,
+            plugin_req.to_string(),
+        );
+    }
+    let owned_system_prompt;
+    let system_prompt = match validation.system_prompt {
+        Some(prompt) => prompt,
+        None => {
+            owned_system_prompt = crate::agent::system_prompt::build_system_prompt(
+                std::path::Path::new(&mgr.header.cwd),
+                validation.settings.shell_path.as_deref(),
+            );
+            &owned_system_prompt
+        }
+    };
+    let owned_tools;
+    let tools = match validation.tools {
+        Some(tools) => tools,
+        None => {
+            owned_tools = crate::tools::tool_definitions_for_selection(
+                validation.settings.default_tools.as_deref(),
+                true,
+            );
+            &owned_tools
+        }
+    };
+    let (system_tokens, tools_tokens) =
+        super::manager::estimate_prompt_and_tools(system_prompt, tools);
+    system_tokens
+        .saturating_add(tools_tokens)
+        .saturating_add(super::manager::estimate_content_tokens(&req_messages))
+}
+
+#[allow(clippy::too_many_arguments)]
 pub async fn run_compaction(
     mgr: &mut SessionManager,
     provider: &dyn LlmProvider,
@@ -700,11 +984,30 @@ pub async fn run_compaction(
     keep_recent_tokens: u32,
     custom_instructions: Option<&str>,
     cancel: CancellationToken,
+    settings: &PiSettings,
+    context_window: u32,
+    max_output_tokens: u32,
+    session_model: Option<&ResolvedModel>,
+    agent_dir_override: Option<&std::path::Path>,
 ) -> AppResult<CompactionOutput> {
-    let job = prepare_compaction_job(mgr, keep_recent_tokens)?;
+    let job = prepare_compaction_job_for_manual(mgr, keep_recent_tokens)?;
     let computed =
         execute_compaction_job(job, provider, model, api_key, custom_instructions, cancel).await?;
-    commit_compaction_summary(mgr, computed)
+    let validation = CompactionValidation {
+        settings,
+        context_window,
+        max_output_tokens,
+        system_prompt: None,
+        tools: None,
+        model: session_model,
+        todo_enabled: mgr.header.origin.as_deref() != Some("subagent"),
+        smart_context: None,
+        drop_trailing_error_assistant: false,
+        transient_reminders: &[],
+        plugin_request_reminder: None,
+        agent_dir_override,
+    };
+    commit_compaction_summary_with_validation(mgr, computed, &validation)
 }
 
 pub async fn run_branch_summary(
@@ -922,6 +1225,11 @@ pub(crate) async fn complete_text_attempt_with_progress(
 
 impl TextResponse {
     fn into_text(self, allow_length_truncation: bool) -> AppResult<(String, Option<TokenUsage>)> {
+        if self.requested_tool {
+            return Err(AppError::Llm(
+                "Summarizer requested a tool instead of returning text".to_string(),
+            ));
+        }
         let output = self.text;
         if self.truncated {
             if !allow_length_truncation || output.trim().chars().count() < 80 {
@@ -936,7 +1244,9 @@ impl TextResponse {
                     return Ok((prefix.to_string(), self.usage));
                 }
             }
-            return Ok((output.trim_end().to_string(), self.usage));
+            return Err(AppError::Llm(
+                "Summarizer output was truncated before a complete line".to_string(),
+            ));
         }
         if output.trim().is_empty() {
             return Err(AppError::Llm("Summarizer returned empty text".to_string()));
@@ -1476,35 +1786,120 @@ fn has_unpaired_leading_tool_result(slice: &[SessionLine]) -> bool {
     !collect_unpaired_leading_tool_call_ids(slice).is_empty()
 }
 
+#[cfg(test)]
 fn find_compaction_cut_index(entries: &[SessionLine], keep_recent_tokens: u32) -> usize {
-    // 当前提示不占历史保留预算，且提示后可能已写入辅助用量等元数据。
-    let Some(last) = entries
-        .iter()
-        .rposition(|entry| estimate_entry_chars(entry) > 0)
-    else {
+    find_compaction_cut_index_with_mode(entries, keep_recent_tokens, true)
+}
+
+fn is_host_notice_user_entry(entry: &SessionLine) -> bool {
+    match &entry.payload {
+        SessionPayload::Message {
+            message: AgentMessage::User { content, .. },
+        }
+        | SessionPayload::SubagentMessage {
+            message: AgentMessage::User { content, .. },
+            ..
+        } => user_prompt_body(content).is_none(),
+        _ => false,
+    }
+}
+
+fn find_compaction_cut_index_with_mode(
+    entries: &[SessionLine],
+    keep_recent_tokens: u32,
+    exclude_last_prompt: bool,
+) -> usize {
+    let Some(last_prompt) = entries.iter().rposition(is_real_user_prompt_entry) else {
+        // 连续回合内压缩后，active_entries 可能已不含用户消息；仍须按预算切分工具轮次，
+        // 且不能把末尾宿主通知当作可保留边界而裁掉未消费的工具组。
+        let search_end = entries
+            .iter()
+            .rposition(|entry| !is_host_notice_user_entry(entry) && estimate_entry_chars(entry) > 0)
+            .map_or(entries.len(), |idx| idx + 1);
+        return find_cut_index_in_active(&entries[..search_end], keep_recent_tokens);
+    };
+    // 没有真实内容跟在最新用户消息后面时，工具组属于更早的历史；宿主通知不算内容，不能把边界推到通知之后。
+    let has_post_prompt_content = entries[last_prompt + 1..].iter().any(|entry| {
+        if matches!(
+            entry.payload,
+            SessionPayload::Message {
+                message: AgentMessage::User { .. }
+            } | SessionPayload::SubagentMessage {
+                message: AgentMessage::User { .. },
+                ..
+            }
+        ) {
+            is_real_user_prompt_entry(entry)
+        } else {
+            estimate_entry_chars(entry) > 0
+        }
+    });
+    if !has_post_prompt_content {
+        // 手动/RPC 压缩在末尾没有新提交提示时，正常把末尾消息计入 `keep_recent_tokens`；
+        // 但若最新用户消息前面紧跟未消费的工具结果，仍将其视为活动回合内的纠正并保护该工具组。
+        let preceding_is_unread_tool_result = entries[..last_prompt]
+            .iter()
+            .rev()
+            .find(|entry| {
+                if matches!(
+                    entry.payload,
+                    SessionPayload::Message {
+                        message: AgentMessage::User { .. }
+                    } | SessionPayload::SubagentMessage {
+                        message: AgentMessage::User { .. },
+                        ..
+                    }
+                ) {
+                    is_real_user_prompt_entry(entry)
+                } else {
+                    estimate_entry_chars(entry) > 0
+                }
+            })
+            .is_some_and(|entry| {
+                matches!(
+                    entry.payload,
+                    SessionPayload::Message {
+                        message: AgentMessage::ToolResult { .. }
+                    } | SessionPayload::SubagentMessage {
+                        message: AgentMessage::ToolResult { .. },
+                        ..
+                    }
+                )
+            });
+        if !exclude_last_prompt && !preceding_is_unread_tool_result {
+            return find_cut_index_in_active(entries, keep_recent_tokens);
+        }
+        let cut = find_cut_index_in_active(&entries[..last_prompt], keep_recent_tokens);
+        if keep_recent_tokens == 0 && !entries[..cut].iter().any(|e| estimate_entry_chars(e) > 0) {
+            return last_prompt;
+        }
+        return cut;
+    }
+
+    // 当前活动回合的用户指令必须留在 turn prefix，但其后的工具调用/结果仍可
+    // 被压缩。跳过用户消息作为边界候选，避免纠正本身把边界推到未消费工具组之后。
+    let Some(turn_start) = find_active_turn_start(entries) else {
         return 0;
     };
-    if !matches!(
-        entries[last].payload,
-        SessionPayload::Message {
-            message: AgentMessage::User { .. }
-        } | SessionPayload::SubagentMessage {
-            message: AgentMessage::User { .. },
-            ..
-        }
-    ) {
-        return find_cut_index_in_active(entries, keep_recent_tokens);
-    }
-    let cut = find_cut_index_in_active(&entries[..last], keep_recent_tokens);
+    let cut = turn_start
+        + find_cut_index_in_active_filtered(&entries[turn_start..], keep_recent_tokens, true);
     // 零保留预算下，若仅有一条历史消息或一个不可拆分的工具调用组，
     // 整段历史都可摘要，以当前提示作为重试起点。
     if keep_recent_tokens == 0 && !entries[..cut].iter().any(|e| estimate_entry_chars(e) > 0) {
-        return last;
+        return turn_start;
     }
     cut
 }
 
 fn find_cut_index_in_active(entries: &[SessionLine], keep_recent_tokens: u32) -> usize {
+    find_cut_index_in_active_filtered(entries, keep_recent_tokens, false)
+}
+
+fn find_cut_index_in_active_filtered(
+    entries: &[SessionLine],
+    keep_recent_tokens: u32,
+    skip_real_user_boundaries: bool,
+) -> usize {
     // 预计算各 ToolCall 首次出现的下标，倒序扫描时以 O(N) 维护尚未配对的 ToolResult。
     let mut call_index: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
     for (idx, entry) in entries.iter().enumerate() {
@@ -1558,7 +1953,8 @@ fn find_cut_index_in_active(entries: &[SessionLine], keep_recent_tokens: u32) ->
                 message: AgentMessage::ToolResult { .. },
                 ..
             }
-        ) {
+        ) && !(skip_real_user_boundaries && is_real_user_prompt_entry(entry))
+        {
             // 在记录候选边界的瞬间冻结其右侧是否存在跨边界的 ToolResult，
             // 防止随后扫到的更左侧 ToolResult 误伤该候选边界。
             let crosses_pair = earliest_required_call.is_some_and(|owner| owner < idx);
@@ -1776,9 +2172,99 @@ fn serialize_segment_for_summary(entries: &[SessionLine]) -> (String, Compaction
     let details = CompactionDetails {
         read_files: read_files.into_iter().collect(),
         modified_files: modified_files.into_iter().collect(),
+        task_start_id: None,
     };
 
     (out, details, (total_chars / 4) as u32)
+}
+
+/// 摘要可能漏写当前任务。只补尚未结束的一轮中已越过保留边界的指令，
+/// 不移动边界，也不把上次为请求临时补的文字再次送入摘要。
+pub(super) fn compacted_task(
+    path: &[&SessionLine],
+    kept_start: usize,
+    header: &super::schema::SessionHeader,
+    task_start_id: Option<&str>,
+) -> Option<String> {
+    use super::schema::{user_prompt_body, MessageSource};
+
+    // 找不到保留条目时不能猜测已摘要的范围。子代理也不能把继承的历史当成自己的任务。
+    if kept_start >= path.len() {
+        return None;
+    }
+    let start = task_start_id
+        .and_then(|id| path.iter().position(|entry| entry.id == id))
+        .filter(|&idx| {
+            idx < kept_start
+                && !path[idx + 1..kept_start].iter().any(|entry| {
+                    entry.payload.is_final_reply()
+                        || matches!(entry.payload, SessionPayload::SubagentDescriptor { .. })
+                })
+        })
+        .or_else(|| {
+            path.iter()
+                .rposition(|entry| {
+                    entry.payload.is_final_reply()
+                        || matches!(entry.payload, SessionPayload::SubagentDescriptor { .. })
+                })
+                .map(|idx| idx + 1)
+        })
+        .unwrap_or(0);
+    if start >= kept_start {
+        return None;
+    }
+
+    let child = header.origin.as_deref() == Some("subagent");
+    let mut prompts = Vec::new();
+    for entry in &path[start..kept_start] {
+        let content = match &entry.payload {
+            SessionPayload::Message {
+                message: AgentMessage::User { content, .. },
+            } if !child => content,
+            SessionPayload::SubagentMessage {
+                message: AgentMessage::User { content, .. },
+                source:
+                    MessageSource::AgentMessage {
+                        sender_session_id, ..
+                    },
+            } if child && header.parent_session.as_ref() == Some(sender_session_id) => content,
+            _ => continue,
+        };
+        if let Some(text) = user_prompt_body(content).filter(|s| !s.trim().is_empty()) {
+            prompts.push(text);
+        }
+    }
+    let source = if child { "parent agent" } else { "user" };
+    let instructions = task_instructions(&prompts)?;
+    Some(format!(
+        "Instructions from the {source} for the task in progress at compaction (oldest first):\n\
+         <task-at-compaction>\n{instructions}\n</task-at-compaction>\n\
+         This is context, not a new request. Continue only unfinished work from the retained steps. Later corrections and stop instructions take precedence."
+    ))
+}
+
+/// 长任务和最新纠正各自保留首尾，短消息用不完的空间让给其他指令。
+fn task_instructions(prompts: &[String]) -> Option<String> {
+    const LIMIT: usize = 2048;
+    let (first, rest) = prompts.split_first()?;
+    let Some((last, middle)) = rest.split_last() else {
+        return Some(truncate_head_tail(first, LIMIT));
+    };
+    let first_len = first.chars().take(LIMIT).count();
+    let last_len = last.chars().take(LIMIT).count();
+    let mut available = LIMIT - 2;
+    let mut parts = Vec::new();
+    if !middle.is_empty() {
+        available -= 2;
+        let reserve = first_len.min(LIMIT / 3) + last_len.min(LIMIT / 3);
+        let updates = truncate_head_tail(&middle.join("\n\n"), available - reserve);
+        available -= updates.chars().count();
+        parts.push(updates);
+    }
+    let first_budget = first_len.min(available - last_len.min(available / 2));
+    parts.insert(0, truncate_head_tail(first, first_budget));
+    parts.push(truncate_head_tail(last, available - first_budget));
+    Some(parts.join("\n\n"))
 }
 
 fn truncate_head_tail(s: &str, max: usize) -> String {
@@ -2698,6 +3184,8 @@ mod speed_and_reliability_tests {
             (StopReason::Stop, "  "),
             (StopReason::Length, ""),
             (StopReason::Length, "partial"),
+            (StopReason::ToolUse, "Not a checkpoint"),
+            (StopReason::Length, "This is a long line with more than eighty characters but no complete line before truncation"),
         ] {
             let provider = CountingSummaryProvider {
                 calls: AtomicUsize::new(0),
@@ -2792,5 +3280,530 @@ mod speed_and_reliability_tests {
         assert!(recorded.iter().any(|ev| ev.received_chars > 0));
         let last = recorded.last().unwrap();
         assert_eq!(last.completed_chunks, last.total_chunks);
+    }
+
+    #[test]
+    fn candidate_estimation_counts_message_bodies_and_ignores_stale_usage() {
+        let cwd =
+            std::env::temp_dir().join(format!("pragent-compact-est-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&cwd).unwrap();
+        let mut mgr =
+            SessionManager::create_in_memory(&cwd, "oai", "m", ThinkingLevel::Off, None).unwrap();
+        let settings = PiSettings::default();
+        let model = test_model(64_000);
+        let empty_validation = CompactionValidation {
+            settings: &settings,
+            context_window: model.context_window,
+            max_output_tokens: model.max_tokens,
+            system_prompt: Some("sys"),
+            tools: Some(&[]),
+            model: Some(&model),
+            todo_enabled: true,
+            smart_context: None,
+            drop_trailing_error_assistant: false,
+            transient_reminders: &[],
+            plugin_request_reminder: None,
+            agent_dir_override: Some(&cwd),
+        };
+        let baseline = estimated_request_tokens(&mgr, &empty_validation);
+        mgr.append_payload(SessionPayload::Message {
+            message: AgentMessage::User {
+                content: vec![UserContentPart::Text {
+                    text: "a".repeat(800),
+                }],
+                timestamp: 1,
+            },
+        })
+        .unwrap();
+        // 附带极大历史 usage，验证候选估算只按真实消息正文计数而不复用旧用量。
+        mgr.append_payload(SessionPayload::Message {
+            message: AgentMessage::Assistant {
+                content: vec![AssistantContentPart::Text {
+                    text: "b".repeat(400),
+                }],
+                api: ApiProtocol::OpenaiCompletions,
+                provider: "oai".into(),
+                model: "m".into(),
+                usage: Some(TokenUsage {
+                    input: 50_000,
+                    output: 100,
+                    total_tokens: 50_100,
+                    ..Default::default()
+                }),
+                stop_reason: Some(StopReason::Stop),
+                error_message: None,
+                timestamp: 2,
+            },
+        })
+        .unwrap();
+        let with_messages = estimated_request_tokens(&mgr, &empty_validation);
+        assert!(
+            with_messages >= baseline + 250 && with_messages < baseline + 600,
+            "baseline={baseline}, with_messages={with_messages}"
+        );
+
+        let reminder_vec = vec!["runtime reminder ".repeat(40)];
+        let plugin_reminder = "plugin reminder body ".repeat(20);
+        let with_reminders = CompactionValidation {
+            transient_reminders: &reminder_vec,
+            plugin_request_reminder: Some(plugin_reminder.as_str()),
+            ..CompactionValidation {
+                settings: &settings,
+                context_window: model.context_window,
+                max_output_tokens: model.max_tokens,
+                system_prompt: Some("sys"),
+                tools: Some(&[]),
+                model: Some(&model),
+                todo_enabled: true,
+                smart_context: None,
+                drop_trailing_error_assistant: false,
+                transient_reminders: &[],
+                plugin_request_reminder: None,
+                agent_dir_override: Some(&cwd),
+            }
+        };
+        let with_reminder_tokens = estimated_request_tokens(&mgr, &with_reminders);
+        assert!(with_reminder_tokens > with_messages + 100);
+        // 来自其他模型的思考块会在发送前被剥离，候选估算应与其一致。
+        mgr.append_payload(SessionPayload::Message {
+            message: AgentMessage::Assistant {
+                content: vec![
+                    AssistantContentPart::Thinking {
+                        thinking: "foreign-thought-".repeat(200),
+                        thinking_signature: None,
+                    },
+                    AssistantContentPart::Text {
+                        text: "answer".into(),
+                    },
+                ],
+                api: ApiProtocol::AnthropicMessages,
+                provider: "other".into(),
+                model: "other-m".into(),
+                usage: None,
+                stop_reason: Some(StopReason::Stop),
+                error_message: None,
+                timestamp: 3,
+            },
+        })
+        .unwrap();
+        let after_foreign_thinking = estimated_request_tokens(&mgr, &empty_validation);
+        assert!(
+            after_foreign_thinking < with_messages + 50,
+            "foreign thinking should be stripped: before={with_messages}, after={after_foreign_thinking}"
+        );
+        drop(mgr);
+        let _ = std::fs::remove_dir_all(cwd);
+    }
+
+    #[test]
+    fn effective_input_budget_handles_zero_window_output_reserve_and_margin() {
+        assert_eq!(effective_input_budget(0, 4_096), None);
+        assert_eq!(effective_input_budget(12_000, 4_096), Some(7_304));
+        assert_eq!(effective_input_budget(128_000, 4_096), Some(121_856));
+        assert_eq!(effective_input_budget(272_000, 128_000), Some(141_952));
+        // 极端配置下 max_output_tokens >= context_window 时钳制在窗口一半，避免预算恒为 0。
+        assert_eq!(effective_input_budget(8_000, 16_000), Some(3_600));
+    }
+
+    #[test]
+    fn rejected_candidate_preserves_history_leaf_tool_pairs_and_single_task() {
+        let cwd =
+            std::env::temp_dir().join(format!("pragent-compact-reject-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&cwd).unwrap();
+        let mut mgr =
+            SessionManager::create_in_memory(&cwd, "oai", "m", ThinkingLevel::Off, None).unwrap();
+        let settings = PiSettings::default();
+        const TASK: &str = "只读核对两份文件，不要修改。";
+        let task_id = mgr
+            .append_payload(SessionPayload::Message {
+                message: AgentMessage::User {
+                    content: vec![UserContentPart::Text { text: TASK.into() }],
+                    timestamp: 1,
+                },
+            })
+            .unwrap()
+            .id;
+        let call_id = mgr
+            .append_payload(SessionPayload::Message {
+                message: AgentMessage::Assistant {
+                    content: vec![AssistantContentPart::ToolCall {
+                        id: "c1".into(),
+                        name: "read".into(),
+                        arguments: serde_json::json!({"file_path": "alpha"}),
+                    }],
+                    api: ApiProtocol::OpenaiCompletions,
+                    provider: "oai".into(),
+                    model: "m".into(),
+                    usage: None,
+                    stop_reason: Some(StopReason::ToolUse),
+                    error_message: None,
+                    timestamp: 2,
+                },
+            })
+            .unwrap()
+            .id;
+        let result_id = mgr
+            .append_payload(SessionPayload::Message {
+                message: AgentMessage::ToolResult {
+                    tool_call_id: "c1".into(),
+                    tool_name: "read".into(),
+                    content: vec![ToolResultContentPart::Text {
+                        text: "evidence ".repeat(400),
+                    }],
+                    is_error: false,
+                    details: None,
+                    timestamp: 3,
+                },
+            })
+            .unwrap()
+            .id;
+        let entries_before = mgr.entries.clone();
+        let leaf_before = mgr.active_leaf_id.clone();
+
+        // 1) 未缩小时拒绝
+        let validation = CompactionValidation {
+            settings: &settings,
+            context_window: 128_000,
+            max_output_tokens: 4_096,
+            system_prompt: Some("sys"),
+            tools: Some(&[]),
+            model: None,
+            todo_enabled: false,
+            smart_context: None,
+            drop_trailing_error_assistant: false,
+            transient_reminders: &[],
+            plugin_request_reminder: None,
+            agent_dir_override: Some(&cwd),
+        };
+        let err = commit_compaction_summary_with_validation(
+            &mut mgr,
+            ComputedCompactionSummary {
+                summary: "short checkpoint".into(),
+                first_kept_entry_id: call_id.clone(),
+                tokens_before: 1000,
+                details: CompactionDetails {
+                    task_start_id: Some(task_id.clone()),
+                    ..Default::default()
+                },
+                prepared_leaf_id: Some(result_id.clone()),
+                usage: None,
+            },
+            &validation,
+        );
+        assert!(err.is_err());
+        assert_eq!(mgr.entries.len(), entries_before.len());
+        assert_eq!(mgr.active_leaf_id, leaf_before);
+        let built = mgr.build_llm_context_for_preview(&settings, Some(&cwd));
+        assert!(matches!(
+            built.llm_messages.as_slice(),
+            [
+                AgentMessage::User { .. },
+                AgentMessage::Assistant { .. },
+                AgentMessage::ToolResult { .. }
+            ]
+        ));
+        assert_eq!(
+            serde_json::to_string(&built.llm_messages)
+                .unwrap()
+                .matches(TASK)
+                .count(),
+            1
+        );
+
+        // 2) 未配置窗口（context_window == 0）时，只要确实变小就允许提交；
+        //    超出安全输入预算时必须拒绝且不改写历史。
+        mgr.append_payload(SessionPayload::Message {
+            message: AgentMessage::Assistant {
+                content: vec![AssistantContentPart::Text {
+                    text: "x".repeat(4_000),
+                }],
+                api: ApiProtocol::OpenaiCompletions,
+                provider: "oai".into(),
+                model: "m".into(),
+                usage: None,
+                stop_reason: Some(StopReason::Stop),
+                error_message: None,
+                timestamp: 4,
+            },
+        })
+        .unwrap();
+        let kept_final = mgr
+            .append_payload(SessionPayload::Message {
+                message: AgentMessage::User {
+                    content: vec![UserContentPart::Text {
+                        text: "新任务".into(),
+                    }],
+                    timestamp: 5,
+                },
+            })
+            .unwrap()
+            .id;
+        let pre_budget_len = mgr.entries.len();
+        let pre_budget_leaf = mgr.active_leaf_id.clone();
+        let tight_validation = CompactionValidation {
+            context_window: 500,
+            max_output_tokens: 200,
+            ..CompactionValidation {
+                settings: &settings,
+                context_window: 500,
+                max_output_tokens: 200,
+                system_prompt: Some("sys"),
+                tools: Some(&[]),
+                model: None,
+                todo_enabled: false,
+                smart_context: None,
+                drop_trailing_error_assistant: false,
+                transient_reminders: &[],
+                plugin_request_reminder: None,
+                agent_dir_override: Some(&cwd),
+            }
+        };
+        let over_budget = commit_compaction_summary_with_validation(
+            &mut mgr,
+            ComputedCompactionSummary {
+                summary: "s".repeat(2_000),
+                first_kept_entry_id: kept_final.clone(),
+                tokens_before: 5000,
+                details: CompactionDetails::default(),
+                prepared_leaf_id: Some(kept_final.clone()),
+                usage: None,
+            },
+            &tight_validation,
+        );
+        assert!(over_budget.is_err());
+        assert_eq!(mgr.entries.len(), pre_budget_len);
+        assert_eq!(mgr.active_leaf_id, pre_budget_leaf);
+
+        let zero_window = CompactionValidation {
+            context_window: 0,
+            max_output_tokens: 4_096,
+            ..CompactionValidation {
+                settings: &settings,
+                context_window: 0,
+                max_output_tokens: 4_096,
+                system_prompt: Some("sys"),
+                tools: Some(&[]),
+                model: None,
+                todo_enabled: false,
+                smart_context: None,
+                drop_trailing_error_assistant: false,
+                transient_reminders: &[],
+                plugin_request_reminder: None,
+                agent_dir_override: Some(&cwd),
+            }
+        };
+        let allowed = commit_compaction_summary_with_validation(
+            &mut mgr,
+            ComputedCompactionSummary {
+                summary: "compact checkpoint".into(),
+                first_kept_entry_id: kept_final.clone(),
+                tokens_before: 5000,
+                details: CompactionDetails::default(),
+                prepared_leaf_id: Some(kept_final),
+                usage: None,
+            },
+            &zero_window,
+        );
+        if let Err(err) = allowed {
+            panic!("expected zero-window shrinking compaction to succeed, got: {err}");
+        }
+        drop(mgr);
+        let _ = std::fs::remove_dir_all(cwd);
+    }
+
+    #[test]
+    fn manual_compaction_respects_budget_and_keeps_unread_tool_group_before_steer() {
+        let cwd =
+            std::env::temp_dir().join(format!("pragent-compact-manual-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&cwd).unwrap();
+        let mut mgr =
+            SessionManager::create_in_memory(&cwd, "oai", "m", ThinkingLevel::Off, None).unwrap();
+        let mut last = String::new();
+        for marker in ["oldest", "older", "recent"] {
+            last = mgr
+                .append_payload(SessionPayload::Message {
+                    message: AgentMessage::User {
+                        content: vec![UserContentPart::Text {
+                            text: format!("{marker} {}", "x".repeat(400)),
+                        }],
+                        timestamp: 1,
+                    },
+                })
+                .unwrap()
+                .id;
+            if marker != "recent" {
+                mgr.append_payload(SessionPayload::Message {
+                    message: AgentMessage::Assistant {
+                        content: vec![AssistantContentPart::Text { text: "ack".into() }],
+                        api: ApiProtocol::OpenaiCompletions,
+                        provider: "oai".into(),
+                        model: "m".into(),
+                        usage: None,
+                        stop_reason: Some(StopReason::Stop),
+                        error_message: None,
+                        timestamp: 2,
+                    },
+                })
+                .unwrap();
+            }
+        }
+        let job = prepare_compaction_job_for_manual(&mgr, 18).unwrap();
+        assert_eq!(job.plan.first_kept_entry_id, last);
+
+        // 若末尾用户消息前面紧跟未消费工具结果，手动压缩仍必须把工具组和纠正留在同一侧。
+        let call_id = mgr
+            .append_payload(SessionPayload::Message {
+                message: AgentMessage::Assistant {
+                    content: vec![AssistantContentPart::ToolCall {
+                        id: "u1".into(),
+                        name: "read".into(),
+                        arguments: serde_json::json!({"file_path": "alpha"}),
+                    }],
+                    api: ApiProtocol::OpenaiCompletions,
+                    provider: "oai".into(),
+                    model: "m".into(),
+                    usage: None,
+                    stop_reason: Some(StopReason::ToolUse),
+                    error_message: None,
+                    timestamp: 3,
+                },
+            })
+            .unwrap()
+            .id;
+        mgr.append_payload(SessionPayload::Message {
+            message: AgentMessage::ToolResult {
+                tool_call_id: "u1".into(),
+                tool_name: "read".into(),
+                content: vec![ToolResultContentPart::Text {
+                    text: "evidence".into(),
+                }],
+                is_error: false,
+                details: None,
+                timestamp: 4,
+            },
+        })
+        .unwrap();
+        mgr.append_payload(SessionPayload::Message {
+            message: AgentMessage::User {
+                content: vec![UserContentPart::Text {
+                    text: "steer: check missing".into(),
+                }],
+                timestamp: 5,
+            },
+        })
+        .unwrap();
+        let steer_job = prepare_compaction_job_for_manual(&mgr, 0).unwrap();
+        assert_eq!(steer_job.plan.first_kept_entry_id, call_id);
+        drop(mgr);
+        let _ = std::fs::remove_dir_all(cwd);
+    }
+
+    #[test]
+    fn consecutive_mid_turn_compaction_without_active_user_entry_still_cuts_prior_tool_group() {
+        let cwd =
+            std::env::temp_dir().join(format!("pragent-compact-midturn-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&cwd).unwrap();
+        let mut mgr =
+            SessionManager::create_in_memory(&cwd, "oai", "m", ThinkingLevel::Off, None).unwrap();
+        let task_id = mgr
+            .append_payload(SessionPayload::Message {
+                message: AgentMessage::User {
+                    content: vec![UserContentPart::Text {
+                        text: "继续核对样本差异".into(),
+                    }],
+                    timestamp: 1,
+                },
+            })
+            .unwrap()
+            .id;
+        let beta_call = mgr
+            .append_payload(SessionPayload::Message {
+                message: AgentMessage::Assistant {
+                    content: vec![AssistantContentPart::ToolCall {
+                        id: "b1".into(),
+                        name: "read".into(),
+                        arguments: serde_json::json!({"file_path": "beta"}),
+                    }],
+                    api: ApiProtocol::OpenaiCompletions,
+                    provider: "oai".into(),
+                    model: "m".into(),
+                    usage: None,
+                    stop_reason: Some(StopReason::ToolUse),
+                    error_message: None,
+                    timestamp: 2,
+                },
+            })
+            .unwrap()
+            .id;
+        mgr.append_payload(SessionPayload::Message {
+            message: AgentMessage::ToolResult {
+                tool_call_id: "b1".into(),
+                tool_name: "read".into(),
+                content: vec![ToolResultContentPart::Text {
+                    text: "beta-evidence".repeat(300),
+                }],
+                is_error: false,
+                details: None,
+                timestamp: 3,
+            },
+        })
+        .unwrap();
+        mgr.append_payload(SessionPayload::Compaction {
+            summary: "first checkpoint".into(),
+            first_kept_entry_id: beta_call,
+            tokens_before: 4000,
+            details: Some(CompactionDetails {
+                task_start_id: Some(task_id.clone()),
+                ..Default::default()
+            }),
+        })
+        .unwrap();
+        let gamma_call = mgr
+            .append_payload(SessionPayload::Message {
+                message: AgentMessage::Assistant {
+                    content: vec![AssistantContentPart::ToolCall {
+                        id: "g1".into(),
+                        name: "read".into(),
+                        arguments: serde_json::json!({"file_path": "gamma"}),
+                    }],
+                    api: ApiProtocol::OpenaiCompletions,
+                    provider: "oai".into(),
+                    model: "m".into(),
+                    usage: None,
+                    stop_reason: Some(StopReason::ToolUse),
+                    error_message: None,
+                    timestamp: 4,
+                },
+            })
+            .unwrap()
+            .id;
+        mgr.append_payload(SessionPayload::Message {
+            message: AgentMessage::ToolResult {
+                tool_call_id: "g1".into(),
+                tool_name: "read".into(),
+                content: vec![ToolResultContentPart::Text {
+                    text: "gamma-evidence".repeat(300),
+                }],
+                is_error: false,
+                details: None,
+                timestamp: 5,
+            },
+        })
+        .unwrap();
+        mgr.append_payload(SessionPayload::Message {
+            message: AgentMessage::User {
+                content: vec![UserContentPart::Text {
+                    text: "<system-reminder>host notice</system-reminder>".into(),
+                }],
+                timestamp: 6,
+            },
+        })
+        .unwrap();
+
+        let job = prepare_compaction_job_for_active_turn(&mgr, 0).unwrap();
+        assert_eq!(job.plan.first_kept_entry_id, gamma_call);
+        assert_eq!(job.details.task_start_id.as_deref(), Some(task_id.as_str()));
+        drop(mgr);
+        let _ = std::fs::remove_dir_all(cwd);
     }
 }

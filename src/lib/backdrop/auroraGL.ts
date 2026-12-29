@@ -6,21 +6,19 @@ import vertex from "./backdrop.vert?raw";
 import fragment from "./backdrop.frag?raw";
 import aurora from "./aurora.vert?raw";
 import claude from "./claude.vert?raw";
-import deepseek from "./deepseek.vert?raw";
 import forest from "./forest.vert?raw";
 import dusk from "./dusk.vert?raw";
 import rose from "./rose.vert?raw";
 import auroraLight from "./aurora.frag?raw";
 import claudeLight from "./claude.frag?raw";
-import deepseekLight from "./deepseek.frag?raw";
 import forestLight from "./forest.frag?raw";
 import duskLight from "./dusk.frag?raw";
 import roseLight from "./rose.frag?raw";
 
 const scenes = {
   harness: [aurora, auroraLight],
-  aurora: [aurora, auroraLight],  claude: [claude, claudeLight],
-  deepseek: [deepseek, deepseekLight],
+  aurora: [aurora, auroraLight],
+  claude: [claude, claudeLight],
   forest: [forest, forestLight],
   dusk: [dusk, duskLight],
   rose: [rose, roseLight],
@@ -50,7 +48,6 @@ function createNoise(gl: WebGL2RenderingContext) {
 function instanceCount(preset: PalettePreset, steps: number) {
   const { rows, particles } = geometry[preset];
   switch (preset) {
-    case "deepseek": return 1 + 9 + 23 + rows * (steps + 4) + particles; // 网格、波形、脉冲、悬浮粒子
     case "forest": return 1 + rows * steps * 2 + particles * 2;
     case "dusk": return 1 + particles * (particles - 1) / 2 + particles * 2;
     case "rose": return 1 + rows * steps * 2 + particles;

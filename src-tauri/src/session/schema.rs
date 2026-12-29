@@ -91,6 +91,9 @@ pub struct CompactionDetails {
     pub read_files: Vec<String>,
     #[serde(default)]
     pub modified_files: Vec<String>,
+    /// 只记录活动分支上的任务起点，不把指令、附件或摘要副本写入元数据。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_start_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -271,6 +274,18 @@ pub enum SessionPayload {
         #[serde(skip_serializing_if = "Option::is_none")]
         details: Option<CompactionDetails>,
     },
+    /// 持久化观察掩码水位：仅在构造模型请求副本时折叠 `throughEntryId` 及之前符合条件的历史工具输出，
+    /// 不改写原始消息或 UI 展示，避免每轮动态移动边界而破坏前缀缓存。
+    ObservationMask {
+        #[serde(rename = "throughEntryId")]
+        through_entry_id: String,
+        #[serde(rename = "maskedResults")]
+        masked_results: usize,
+        #[serde(rename = "savedChars")]
+        saved_chars: usize,
+        #[serde(rename = "tokensBefore")]
+        tokens_before: u32,
+    },
     BranchSummary {
         #[serde(rename = "fromId")]
         from_id: String,
@@ -423,7 +438,63 @@ impl PermissionMode {
     }
 }
 
+/// 普通用户正文（不含附件）；宿主以 User 角色注入的通知不是任务或纠正。
+pub(crate) fn user_prompt_body(content: &[UserContentPart]) -> Option<String> {
+    let mut text = String::new();
+    for part in content {
+        let UserContentPart::Text { text: part } = part else {
+            continue;
+        };
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        if let Some((prompt, _)) = part.split_once("\n\n<attached_files>\n") {
+            text.push_str(prompt);
+            break;
+        }
+        text.push_str(part);
+    }
+    let body = text.trim();
+    let notice = (body.starts_with("<background_job_completed ")
+        && body.ends_with("</background_job_completed>"))
+        || (body.starts_with("<goal_continue ") && body.ends_with("</goal_continue>"))
+        || (body.starts_with("<system-reminder>") && body.ends_with("</system-reminder>"));
+    (!notice).then_some(text)
+}
+
 impl SessionPayload {
+    /// 只有正常结束且不再请求工具的助手回复才结束任务；保留出错、中断或截断前的指令。
+    pub(crate) fn is_final_reply(&self) -> bool {
+        use crate::llm::{AssistantContentPart, StopReason};
+        let (Self::Message {
+            message:
+                AgentMessage::Assistant {
+                    content,
+                    stop_reason,
+                    error_message,
+                    ..
+                },
+        }
+        | Self::SubagentMessage {
+            message:
+                AgentMessage::Assistant {
+                    content,
+                    stop_reason,
+                    error_message,
+                    ..
+                },
+            ..
+        }) = self
+        else {
+            return false;
+        };
+        error_message.is_none()
+            && matches!(stop_reason, None | Some(StopReason::Stop))
+            && !content
+                .iter()
+                .any(|p| matches!(p, AssistantContentPart::ToolCall { .. }))
+    }
+
     pub(super) fn is_turn_boundary(&self) -> bool {
         let Self::Message {
             message: AgentMessage::User { content, .. },

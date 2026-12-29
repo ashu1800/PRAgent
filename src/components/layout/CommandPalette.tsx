@@ -22,7 +22,12 @@ import { pluginCommandSyntax } from "@/lib/plugins";
 import { useI18n } from "@/lib/i18n";
 import { useFocusTrap } from "@/lib/useFocusTrap";
 import { filterScopedModels, normalizeWorkspacePathKey } from "@/lib/agentHelpers";
-import { filterAndRankPaletteItems, type PaletteCategory, type PaletteMatchItem } from "@/lib/commandPalette";
+import {
+  filterAndRankPaletteItems,
+  selectDefaultPaletteItems,
+  type PaletteCategory,
+  type PaletteMatchItem,
+} from "@/lib/commandPalette";
 import { appToast } from "@/lib/toast";
 import { getProviderDisplayName } from "@/components/settings/providerConfig";
 import { useReducedEffects } from "@/lib/useMotionEnabled";
@@ -353,15 +358,15 @@ export const CommandPalette: React.FC<{ onClosed?: () => void }> = ({ onClosed }
   ]);
 
   const filtered = useMemo(() => {
-    const ranked = filterAndRankPaletteItems(allEntries, query, 36);
-    if (query.trim()) return ranked;
-    // When idle without query, group cleanly by category priority while keeping top attention sessions first
-    const byCat = new Map<PaletteCategory, CommandPaletteEntry[]>();
-    for (const cat of CATEGORY_ORDER) byCat.set(cat, []);
-    for (const item of ranked) {
-      byCat.get(item.category)?.push(item);
+    if (!query.trim()) {
+      return selectDefaultPaletteItems(allEntries, CATEGORY_ORDER, {
+        session: 8,
+        action: 5,
+        model: 5,
+        workspace: 5,
+      });
     }
-    return CATEGORY_ORDER.flatMap((cat) => (byCat.get(cat) ?? []).slice(0, cat === "session" ? 8 : 5));
+    return filterAndRankPaletteItems(allEntries, query, 36);
   }, [allEntries, query]);
 
   useEffect(() => {

@@ -2629,6 +2629,170 @@ async fn e2e_abort_and_overflow_compaction_recovery() {
 }
 
 #[tokio::test]
+async fn e2e_auto_compaction_keeps_task_across_tool_rounds() {
+    check_mid_turn_compaction(false).await;
+}
+
+#[tokio::test]
+async fn e2e_emergency_compaction_keeps_task_across_tool_rounds() {
+    check_mid_turn_compaction(true).await;
+}
+
+async fn check_mid_turn_compaction(overflow: bool) {
+    const TASK: &str = "核对三份样本的差异，列出缺项。只读，未经确认不要修改文件。";
+    let (base, agent_dir, ws) = new_temp_env("mid_turn_compaction");
+    let mut replies = Vec::new();
+    for (idx, name) in ["alpha", "beta", "gamma"].iter().enumerate() {
+        std::fs::write(ws.join(name), format!("{name}-evidence\n").repeat(600)).unwrap();
+        replies.push(openai_chat_tool_sse(vec![(
+            name,
+            "read",
+            json!({"file_path": name}),
+        )]));
+        if overflow {
+            // 第一轮只有任务正文和未消费的 alpha 工具组，不注入伪造的 400；
+            // 从 beta 起连续触发溢出压缩，验证连续压缩时仍保留任务且不重复。
+            if idx >= 1 {
+                replies.push(MockHttpReply::Error {
+                    status: 400,
+                    body: json!({"error":{"message":"maximum context length exceeded"}})
+                        .to_string(),
+                });
+                // 摘要故意漏掉任务与限制，不能靠摘要模型恰好复述用户原话。
+                replies.push(openai_chat_text_sse(&format!(
+                    "Checkpoint after reading {name}."
+                )));
+            }
+        } else {
+            // auto 模式每轮都会尝试压缩：alpha 轮只能替换短任务，候选会变大并被拒绝；
+            // beta 与 gamma 轮可替换上一轮工具结果，应成功提交两次。
+            replies.push(openai_chat_text_sse(&format!(
+                "Checkpoint after reading {name}."
+            )));
+        }
+    }
+    replies.push(openai_chat_text_sse("Done"));
+    let server = MockServer::start(replies).await;
+    write_mock_provider_config(
+        &agent_dir,
+        "oai",
+        &server.base_url,
+        ApiProtocol::OpenaiCompletions,
+        "m",
+        128_000,
+    );
+    save_settings(
+        &PiPaths::resolve_with_dir(Some(&agent_dir)).global_settings_path(),
+        &PiSettings {
+            compaction: Some(CompactionSettings {
+                threshold_percent: Some(if overflow { 99 } else { 1 }),
+                keep_recent_tokens: Some(32),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mgr = SessionManager::create_in_memory(&ws, "oai", "m", ThinkingLevel::Off, None).unwrap();
+    let sid = mgr.header.id.clone();
+    let mgr_arc = Arc::new(tokio::sync::Mutex::new(mgr));
+    let state = Arc::new(AppRuntimeState::new());
+    let handle = ActiveRunHandle::new("mid-turn".into());
+    state.active_runs.insert(sid.clone(), handle.clone());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let run = tokio::spawn(start_agent_run_with_sink(
+        state,
+        Arc::clone(&mgr_arc),
+        sid,
+        handle.run_id.clone(),
+        AgentMessage::User {
+            content: vec![UserContentPart::Text { text: TASK.into() }],
+            timestamp: Utc::now().timestamp_millis(),
+        },
+        handle,
+        AgentRunOptions {
+            agent_dir_override: Some(agent_dir),
+            non_interactive: true,
+            auto_title: false,
+            ..Default::default()
+        },
+        EventSink::Channel(tx),
+    ));
+    let mut commits = 0;
+    let mut rejected = 0;
+    while let Some(event) = recv_ev(&mut rx).await {
+        match event {
+            AgentStreamEvent::CompactionEnd { entry_id, .. } if !entry_id.is_empty() => {
+                commits += 1
+            }
+            AgentStreamEvent::CompactionEnd { .. } => rejected += 1,
+            AgentStreamEvent::RunFinished { status, error, .. } => {
+                assert_eq!(status, "completed", "{error:?}");
+                break;
+            }
+            _ => {}
+        }
+    }
+    run.await.unwrap();
+    assert_eq!(commits, 2);
+    assert_eq!(rejected, usize::from(!overflow));
+    let requests = server.requests.lock().await;
+    if overflow {
+        assert_eq!(requests.len(), 8);
+        assert_eq!(requests[1]["messages"].to_string().matches(TASK).count(), 1);
+        assert!(requests[1]["messages"]
+            .to_string()
+            .contains("alpha-evidence"));
+        for (req_idx, name) in [(4, "beta"), (7, "gamma")] {
+            let body = requests[req_idx]["messages"].to_string();
+            assert!(body.contains(&format!("Checkpoint after reading {name}.")));
+            assert!(body.contains(&format!("{name}-evidence")));
+            assert_eq!(
+                body.matches(TASK).count(),
+                1,
+                "第 {req_idx} 号请求丢失或重复了任务"
+            );
+            assert!(!body.contains("alpha-evidence"));
+            if name == "gamma" {
+                assert!(!body.contains("beta-evidence"));
+            }
+        }
+    } else {
+        assert_eq!(requests.len(), 7);
+        // alpha 轮被拒绝后，原始任务与 alpha 工具结果应原样保留。
+        let after_rejected = requests[2]["messages"].to_string();
+        assert_eq!(after_rejected.matches(TASK).count(), 1);
+        assert!(after_rejected.contains("alpha-evidence"));
+        assert!(!after_rejected.contains("Checkpoint after reading alpha."));
+        for (req_idx, name) in [(4, "beta"), (6, "gamma")] {
+            let body = requests[req_idx]["messages"].to_string();
+            assert!(body.contains(&format!("Checkpoint after reading {name}.")));
+            assert!(body.contains(&format!("{name}-evidence")));
+            assert_eq!(
+                body.matches(TASK).count(),
+                1,
+                "第 {req_idx} 号请求丢失或重复了任务"
+            );
+            assert!(!body.contains("alpha-evidence"));
+            if name == "gamma" {
+                assert!(!body.contains("beta-evidence"));
+            }
+        }
+    }
+    drop(requests);
+    let final_mgr = mgr_arc.lock().await;
+    assert_eq!(
+        final_mgr
+            .entries
+            .iter()
+            .filter(|e| matches!(e.payload, SessionPayload::Compaction { .. }))
+            .count(),
+        2
+    );
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[tokio::test]
 async fn e2e_auto_compaction_unifies_split_turn_once_across_rpc_prompts() {
     check_split_turn_compaction(ApiProtocol::OpenaiCompletions).await;
 }
@@ -2892,8 +3056,9 @@ async fn e2e_model_retention_controls_automatic_and_manual_rpc_compaction() {
             &server.base_url,
             ApiProtocol::OpenaiCompletions,
             "m",
-            // 溢出场景需让首个原始请求抵达服务端，避免系统提示和工具定义先触发自动压缩。
-            if mode == "overflow" { 128_000 } else { 12_000 },
+            // 完整系统提示与默认工具定义约占 9.9k tokens，加上 4096 输出预算需 16k 窗口才可发送；
+            // 溢出场景仍使用 128k 避免先触发自动压缩。
+            if mode == "overflow" { 128_000 } else { 16_000 },
         );
         let mut config = load_models_config(&paths.models_path()).unwrap();
         config.providers.get_mut("oai").unwrap().models[0].compaction_keep_recent_tokens =
@@ -2931,6 +3096,22 @@ async fn e2e_model_retention_controls_automatic_and_manual_rpc_compaction() {
                 })
                 .unwrap()
                 .id;
+            if marker != "recent" {
+                // 早期轮次已有正常终答，确保它们属于已结束历史而不是未完成的当前任务。
+                mgr.append_payload(SessionPayload::Message {
+                    message: AgentMessage::Assistant {
+                        content: vec![AssistantContentPart::Text { text: "ack".into() }],
+                        api: ApiProtocol::OpenaiCompletions,
+                        provider: "oai".into(),
+                        model: "m".into(),
+                        usage: None,
+                        stop_reason: Some(StopReason::Stop),
+                        error_message: None,
+                        timestamp: Utc::now().timestamp_millis(),
+                    },
+                })
+                .unwrap();
+            }
         }
         let (mut writer, server_rx) = tokio::io::duplex(64 * 1024);
         let (server_tx, client_rx) = tokio::io::duplex(64 * 1024);

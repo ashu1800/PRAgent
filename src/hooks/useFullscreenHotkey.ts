@@ -26,8 +26,8 @@ export function useFullscreenHotkey(): void {
       if (event.isComposing || event.keyCode === 229) return;
       // Only the bare key: Shift+F11 and friends belong to whatever else asks for them.
       if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
-      event.preventDefault();
       if (!hasTauriRuntime()) return;
+      event.preventDefault();
       queueRef.current = queueRef.current.then(async () => {
         try {
           const win = getCurrentWindow();

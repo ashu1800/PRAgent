@@ -118,8 +118,8 @@ interface AppStoreState {
   toggleRecentToolView: () => void;
   toggleTranscriptExpanded: () => void;
   setGroupToolCalls: (enabled: boolean) => void;
-  openSettings: (section?: SettingsSection) => void;
-  closeSettings: () => void;
+  openSettings: (section?: SettingsSection) => Promise<void>;
+  closeSettings: () => Promise<void>;
   /** Raised by a settings panel while it holds unsaved edits; blocks close/tab-switch until confirmed. */
   settingsDirty: boolean;
   setSettingsDirty: (dirty: boolean) => void;
@@ -331,7 +331,11 @@ function initialLocale(): AppLocale {
 
 function initialTheme(): "light" | "dark" {
   const saved = readStorageItem("pragent-theme");
-  return saved === "dark" ? "dark" : "light";
+  if (saved === "dark") return "dark";
+  if (saved === "system" && typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  }
+  return "light";
 }
 
 function initialFontSize(): number {

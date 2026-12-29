@@ -6,6 +6,9 @@ const selectPreset = (page: Page, preset: PalettePreset) => page.addInitScript((
   localStorage.setItem("pragent-experience-prefs-v1", JSON.stringify({ palettePreset }));
 }, preset);
 
+// Neutral Blue (harness) is a static palette without a dynamic backdrop canvas.
+const BACKDROP_PRESETS = PALETTE_PRESETS.filter((preset) => preset !== "harness");
+
 const disableMainWebGL = () => {
   const getContext = HTMLCanvasElement.prototype.getContext;
   HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, kind: string, ...args: unknown[]) {
@@ -53,7 +56,7 @@ const workerFrameClock = `
 })();
 `;
 
-const appearances = PALETTE_PRESETS.flatMap((preset) => ["light", "dark"].map((theme) => ({ preset, theme })));
+const appearances = BACKDROP_PRESETS.flatMap((preset) => ["light", "dark"].map((theme) => ({ preset, theme })));
 for (const { preset, theme } of appearances) {
   test(`the ${theme} ${preset} keeps its 2D appearance when the worker takes over`, async ({ page }) => {
     await selectPreset(page, preset);
@@ -145,7 +148,7 @@ test("all WebGL2 scenes reveal new detail, animate continuously and redraw the s
   // 固定时刻在独立离屏画布读像素，不受页面动画、Worker 调度或显示器刷新率影响。
   await page.route("**/backdrop-test", (route) => route.fulfill({ contentType: "text/html", body: "<!doctype html>" }));
   await page.goto("/backdrop-test");
-  for (const preset of PALETTE_PRESETS) {
+  for (const preset of BACKDROP_PRESETS) {
     await test.step(preset, async () => {
       const results = await page.evaluate(async (preset) => {
         const { createBackdropGL } = await import("/src/lib/backdrop/auroraGL.ts");
@@ -320,7 +323,7 @@ test("switching presets releases each worker and animates every WebGL2 backdrop"
   let worker = await openWorkerBackdrop(page);
   const canvas = page.locator("[data-aurora-wave]");
   const shell = page.locator(".pragent-composer-shell").first();
-  for (const preset of [...PALETTE_PRESETS.slice(1), PALETTE_PRESETS[0]]) {
+  for (const preset of [...BACKDROP_PRESETS.slice(1), BACKDROP_PRESETS[0]]) {
     let closed = false;
     worker.on("close", () => { closed = true; });
     await page.evaluate(async (palettePreset) => {

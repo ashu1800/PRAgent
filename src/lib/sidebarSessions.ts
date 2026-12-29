@@ -1,6 +1,18 @@
 /** How many recent sessions a workspace shows before the rest fold away. */
 export const SIDEBAR_SESSION_PREVIEW_LIMIT = 3;
 
+/** Match a workspace search against its filesystem path and optional user-facing alias. */
+export function matchesSidebarWorkspaceQuery(
+  query: string,
+  workspacePath: string,
+  workspaceAlias = ""
+): boolean {
+  const normalizedQuery = query.trim().toLocaleLowerCase();
+  if (!normalizedQuery) return true;
+  return [workspacePath, workspaceAlias].some((value) =>
+    value.toLocaleLowerCase().includes(normalizedQuery)
+  );
+}
 export interface SidebarSessionSliceOptions {
   /** Pinned sessions always stay visible, wherever they sort in the list. */
   pinned?: ReadonlySet<string>;

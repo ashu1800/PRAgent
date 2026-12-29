@@ -1,9 +1,12 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 
 use async_trait::async_trait;
 use eventsource_stream::Eventsource;
 use futures::StreamExt;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -43,7 +46,25 @@ impl LlmProvider for OpenAiResponsesProvider {
         }
 
         let endpoint = format!("{}/responses", req.model.base_url.trim_end_matches('/'));
-        let body = build_responses_body(&req);
+        let (body, fingerprint) = build_responses_body_with_meta(&req);
+        let req_started = Instant::now();
+        let mut ttft_ms: Option<u64> = None;
+        let prefix_diff = record_request_fingerprint(&fingerprint);
+        tracing::debug!(
+            target: "pragent::responses_cache",
+            cache_key = ?fingerprint.cache_key,
+            instructions_hash = %fingerprint.instructions_hash,
+            tools_hash = %fingerprint.tools_hash,
+            input_items = fingerprint.item_hashes.len(),
+            prompt_chars = fingerprint.prompt_chars,
+            replayed_reasoning = fingerprint.replayed_reasoning,
+            dropped_reasoning = fingerprint.dropped_reasoning,
+            store = fingerprint.store,
+            prefix_change = prefix_diff.change,
+            shared_items = prefix_diff.shared_items,
+            prev_items = prefix_diff.prev_items,
+            "Prepared OpenAI Responses request"
+        );
 
         let mut builder = self
             .client
@@ -166,6 +187,9 @@ impl LlmProvider for OpenAiResponsesProvider {
                         })
                     };
                     if let Some(delta) = val.get("delta").and_then(|v| v.as_str()) {
+                        if ttft_ms.is_none() && !delta.is_empty() {
+                            ttft_ms = Some(req_started.elapsed().as_millis() as u64);
+                        }
                         let _ = tx.send(LlmStreamEvent::TextDelta {
                             content_index: idx,
                             delta: delta.to_string(),
@@ -318,6 +342,14 @@ impl LlmProvider for OpenAiResponsesProvider {
                             .unwrap_or(0);
                         let total = u.get("total_tokens").and_then(|v| v.as_u64());
                         apply_inclusive_prompt_usage(&mut usage, raw_in, output, cached, total);
+                        report_responses_cache_telemetry(
+                            &fingerprint,
+                            &prefix_diff,
+                            raw_in,
+                            cached,
+                            output,
+                            ttft_ms,
+                        );
                     }
                     let incomplete = val
                         .pointer("/response/incomplete_details/reason")
@@ -528,8 +560,230 @@ fn extract_reasoning_item_text(item: &Value) -> Option<String> {
     None
 }
 
+const MAX_PROMPT_CACHE_KEY_LEN: usize = 64;
+const MAX_TELEMETRY_KEYS: usize = 64;
+
+/// 规范化 `prompt_cache_key`：保留合规的短 ASCII key（如 UUID 及 `{uuid}-{short_id}`），
+/// 超长或含非 ASCII 字符时折叠为确定性的 59 字符 SHA-256 前缀键。
+pub(crate) fn normalize_prompt_cache_key(raw: &str) -> String {
+    if raw.len() <= MAX_PROMPT_CACHE_KEY_LEN && raw.is_ascii() {
+        return raw.to_string();
+    }
+    let digest = format!("{:x}", Sha256::digest(raw.as_bytes()));
+    format!("pk-{}", &digest[..56])
+}
+
+struct ResponsesPrefixFingerprint {
+    cache_key: Option<String>,
+    instructions_hash: String,
+    tools_hash: String,
+    item_hashes: Vec<String>,
+    prompt_chars: usize,
+    replayed_reasoning: usize,
+    dropped_reasoning: usize,
+    store: bool,
+}
+
+struct PrefixDiff {
+    change: &'static str,
+    shared_items: usize,
+    prev_items: usize,
+    prev_chars_per_token: Option<f64>,
+}
+
+struct LastResponsesTelemetry {
+    instructions_hash: String,
+    tools_hash: String,
+    item_hashes: Vec<String>,
+    last_chars_per_token: Option<f64>,
+    last_prompt_tokens: u64,
+    order: u64,
+}
+
+#[derive(Default)]
+struct TelemetryStore {
+    entries: HashMap<String, LastResponsesTelemetry>,
+    seq: u64,
+}
+
+fn telemetry_store() -> &'static Mutex<TelemetryStore> {
+    static STORE: OnceLock<Mutex<TelemetryStore>> = OnceLock::new();
+    STORE.get_or_init(|| Mutex::new(TelemetryStore::default()))
+}
+
+fn short_hash(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(12);
+    for byte in &digest[..6] {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+fn record_request_fingerprint(fp: &ResponsesPrefixFingerprint) -> PrefixDiff {
+    let Some(key) = fp.cache_key.as_deref() else {
+        return PrefixDiff {
+            change: "no_key",
+            shared_items: 0,
+            prev_items: 0,
+            prev_chars_per_token: None,
+        };
+    };
+    let mut store = telemetry_store()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let diff = if let Some(prev) = store.entries.get(key) {
+        let shared = prev
+            .item_hashes
+            .iter()
+            .zip(&fp.item_hashes)
+            .take_while(|(a, b)| a == b)
+            .count();
+        let change = if prev.instructions_hash != fp.instructions_hash {
+            "instructions"
+        } else if prev.tools_hash != fp.tools_hash {
+            "tools"
+        } else if shared < prev.item_hashes.len() {
+            "input_prefix"
+        } else {
+            "none"
+        };
+        PrefixDiff {
+            change,
+            shared_items: shared,
+            prev_items: prev.item_hashes.len(),
+            prev_chars_per_token: prev.last_chars_per_token,
+        }
+    } else {
+        PrefixDiff {
+            change: "first",
+            shared_items: 0,
+            prev_items: 0,
+            prev_chars_per_token: None,
+        }
+    };
+    store.seq = store.seq.wrapping_add(1);
+    let order = store.seq;
+    let prev_ratio = store
+        .entries
+        .get(key)
+        .and_then(|prev| prev.last_chars_per_token);
+    let prev_prompt_tokens = store
+        .entries
+        .get(key)
+        .map_or(0, |prev| prev.last_prompt_tokens);
+    if store.entries.len() >= MAX_TELEMETRY_KEYS && !store.entries.contains_key(key) {
+        if let Some(oldest) = store
+            .entries
+            .iter()
+            .min_by_key(|(_, entry)| entry.order)
+            .map(|(k, _)| k.clone())
+        {
+            store.entries.remove(&oldest);
+        }
+    }
+    store.entries.insert(
+        key.to_string(),
+        LastResponsesTelemetry {
+            instructions_hash: fp.instructions_hash.clone(),
+            tools_hash: fp.tools_hash.clone(),
+            item_hashes: fp.item_hashes.clone(),
+            last_chars_per_token: prev_ratio,
+            last_prompt_tokens: prev_prompt_tokens,
+            order,
+        },
+    );
+    diff
+}
+
+fn report_responses_cache_telemetry(
+    fp: &ResponsesPrefixFingerprint,
+    diff: &PrefixDiff,
+    input_tokens: u64,
+    cached_tokens: u64,
+    output_tokens: u64,
+    ttft_ms: Option<u64>,
+) {
+    let hit_pct = if input_tokens > 0 {
+        (cached_tokens as f64 / input_tokens as f64) * 100.0
+    } else {
+        0.0
+    };
+    let chars_per_token = if input_tokens > 0 {
+        Some(fp.prompt_chars as f64 / input_tokens as f64)
+    } else {
+        None
+    };
+    let block_aligned = cached_tokens == 0 || cached_tokens.is_multiple_of(128);
+    let mut prev_tokens = 0u64;
+    if let Some(key) = fp.cache_key.as_deref() {
+        let mut store = telemetry_store()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = store.entries.get_mut(key) {
+            prev_tokens = entry.last_prompt_tokens;
+            if input_tokens >= 1024 {
+                entry.last_chars_per_token = chars_per_token;
+                entry.last_prompt_tokens = input_tokens;
+            }
+        }
+    }
+    tracing::debug!(
+        target: "pragent::responses_cache",
+        cache_key = ?fp.cache_key,
+        prefix_change = diff.change,
+        shared_items = diff.shared_items,
+        prev_items = diff.prev_items,
+        input_tokens,
+        cached_tokens,
+        output_tokens,
+        cache_hit_pct = format!("{hit_pct:.1}"),
+        block_aligned,
+        chars_per_token = ?chars_per_token.map(|v| format!("{v:.2}")),
+        ttft_ms = ?ttft_ms,
+        replayed_reasoning = fp.replayed_reasoning,
+        dropped_reasoning = fp.dropped_reasoning,
+        "OpenAI Responses cache telemetry"
+    );
+    if diff.change == "none" && diff.prev_items > 0 && input_tokens >= 1024 && cached_tokens == 0 {
+        tracing::warn!(
+            target: "pragent::responses_cache",
+            cache_key = ?fp.cache_key,
+            input_tokens,
+            ttft_ms = ?ttft_ms,
+            "Responses prefix matched previous request byte-for-byte, but upstream returned cached_tokens=0 (possible shard miss, TTL expiry, or relay stripping usage)"
+        );
+    }
+    if let (Some(prev), Some(now)) = (diff.prev_chars_per_token, chars_per_token) {
+        if input_tokens >= 4096 && prev_tokens >= 4096 && (now / prev > 1.35 || prev / now > 1.35) {
+            tracing::warn!(
+                target: "pragent::responses_cache",
+                cache_key = ?fp.cache_key,
+                prev_chars_per_token = format!("{prev:.2}"),
+                chars_per_token = format!("{now:.2}"),
+                input_tokens,
+                cached_tokens,
+                "Abrupt tokenizer ratio shift detected on Responses endpoint (possible heterogeneous upstream channel switching)"
+            );
+        }
+    }
+}
+
 pub fn build_responses_body(req: &LlmRequest) -> Value {
+    build_responses_body_with_meta(req).0
+}
+
+fn build_responses_body_with_meta(req: &LlmRequest) -> (Value, ResponsesPrefixFingerprint) {
+    let store = req
+        .model
+        .compat
+        .as_ref()
+        .and_then(|c| c.supports_store)
+        .unwrap_or(false);
     let mut input: Vec<Value> = Vec::new();
+    let mut replayed_reasoning = 0usize;
+    let mut dropped_reasoning = 0usize;
     for msg in &req.messages {
         match msg {
             AgentMessage::User { content, .. } => {
@@ -555,18 +809,29 @@ pub fn build_responses_body(req: &LlmRequest) -> Value {
                             text_parts.push(json!({ "type": "output_text", "text": text }));
                         }
                         // Only replay reasoning items this protocol itself produced.
+                        // In stateless mode (`store: false`), skip placeholder items that lack
+                        // `encrypted_content` (e.g. chat-to-responses relay stubs).
                         AssistantContentPart::Thinking {
                             thinking_signature: Some(sig),
                             ..
                         } if !sig.is_empty() && *api == ApiProtocol::OpenaiResponses => {
                             if let Ok(item) = serde_json::from_str::<Value>(sig) {
                                 if item.get("type").and_then(|v| v.as_str()) == Some("reasoning") {
+                                    let has_encrypted = item
+                                        .get("encrypted_content")
+                                        .and_then(Value::as_str)
+                                        .is_some_and(|s| !s.is_empty());
+                                    if !store && !has_encrypted {
+                                        dropped_reasoning += 1;
+                                        continue;
+                                    }
                                     if !text_parts.is_empty() {
                                         input.push(json!({
                                             "role": "assistant",
                                             "content": std::mem::take(&mut text_parts)
                                         }));
                                     }
+                                    replayed_reasoning += 1;
                                     input.push(item);
                                 }
                             }
@@ -631,6 +896,17 @@ pub fn build_responses_body(req: &LlmRequest) -> Value {
         }
     }
 
+    let instructions_hash = short_hash(req.system_prompt.as_bytes());
+    let mut prompt_chars = req.system_prompt.len();
+    let item_hashes: Vec<String> = input
+        .iter()
+        .map(|item| {
+            let serialized = serde_json::to_string(item).unwrap_or_default();
+            prompt_chars = prompt_chars.saturating_add(serialized.len());
+            short_hash(serialized.as_bytes())
+        })
+        .collect();
+
     let mut body = json!({
         "model": req.model.id,
         "instructions": req.system_prompt,
@@ -639,7 +915,7 @@ pub fn build_responses_body(req: &LlmRequest) -> Value {
         "stream": true
     });
 
-    if !req.tools.is_empty() {
+    let tools_hash = if !req.tools.is_empty() {
         let tools_json: Vec<Value> = req
             .tools
             .iter()
@@ -652,10 +928,16 @@ pub fn build_responses_body(req: &LlmRequest) -> Value {
                 })
             })
             .collect();
+        let tools_bytes = serde_json::to_vec(&tools_json).unwrap_or_default();
+        prompt_chars = prompt_chars.saturating_add(tools_bytes.len());
+        let hash = short_hash(&tools_bytes);
         if let Some(obj) = body.as_object_mut() {
             obj.insert("tools".to_string(), Value::Array(tools_json));
         }
-    }
+        hash
+    } else {
+        short_hash(b"[]")
+    };
 
     if let Some(effort) = req.reasoning_effort() {
         if let Some(obj) = body.as_object_mut() {
@@ -666,12 +948,6 @@ pub fn build_responses_body(req: &LlmRequest) -> Value {
         }
     }
 
-    let store = req
-        .model
-        .compat
-        .as_ref()
-        .and_then(|c| c.supports_store)
-        .unwrap_or(false);
     if let Some(obj) = body.as_object_mut() {
         obj.insert("store".to_string(), json!(store));
         if req.model.reasoning {
@@ -682,11 +958,14 @@ pub fn build_responses_body(req: &LlmRequest) -> Value {
         }
     }
 
-    if let Some(ref sid) = req.session_id {
-        if !sid.is_empty() {
-            if let Some(obj) = body.as_object_mut() {
-                obj.insert("prompt_cache_key".to_string(), json!(sid));
-            }
+    let cache_key = req
+        .session_id
+        .as_deref()
+        .filter(|sid| !sid.is_empty())
+        .map(normalize_prompt_cache_key);
+    if let Some(ref key) = cache_key {
+        if let Some(obj) = body.as_object_mut() {
+            obj.insert("prompt_cache_key".to_string(), json!(key));
         }
     }
 
@@ -696,7 +975,19 @@ pub fn build_responses_body(req: &LlmRequest) -> Value {
         }
     }
 
-    body
+    (
+        body,
+        ResponsesPrefixFingerprint {
+            cache_key,
+            instructions_hash,
+            tools_hash,
+            item_hashes,
+            prompt_chars,
+            replayed_reasoning,
+            dropped_reasoning,
+            store,
+        },
+    )
 }
 
 fn resolve_prompt_cache_retention(req: &LlmRequest) -> Option<String> {
@@ -843,6 +1134,160 @@ mod tests {
         assert_eq!(
             extract_reasoning_item_text(&with_summary).as_deref(),
             Some("summary step")
+        );
+    }
+
+    #[test]
+    fn normalizes_prompt_cache_key_length_and_charset() {
+        use super::normalize_prompt_cache_key;
+
+        let uuid = "f6c77c8c-8ec4-4cce-9095-bb85afc917a9";
+        assert_eq!(normalize_prompt_cache_key(uuid), uuid);
+
+        let scoped = format!("{uuid}-abcd1234ef56");
+        assert_eq!(scoped.len(), 49);
+        assert_eq!(normalize_prompt_cache_key(&scoped), scoped);
+
+        let exact_64 = "a".repeat(64);
+        assert_eq!(normalize_prompt_cache_key(&exact_64), exact_64);
+
+        let over_64 = "b".repeat(65);
+        let folded = normalize_prompt_cache_key(&over_64);
+        assert_eq!(folded.len(), 59);
+        assert!(folded.starts_with("pk-"));
+        assert!(folded.is_ascii());
+        assert_eq!(folded, normalize_prompt_cache_key(&over_64));
+
+        let non_ascii = "会话-cache-key";
+        let folded_unicode = normalize_prompt_cache_key(non_ascii);
+        assert_eq!(folded_unicode.len(), 59);
+        assert!(folded_unicode.starts_with("pk-"));
+        assert!(folded_unicode.is_ascii());
+        assert_ne!(folded_unicode, folded);
+    }
+
+    #[test]
+    fn filters_unencrypted_reasoning_placeholders_only_when_stateless() {
+        use super::build_responses_body_with_meta;
+        use crate::config::models::{ApiProtocol, OpenAiCompat};
+        use crate::llm::test_support::request;
+        use crate::llm::{AgentMessage, AssistantContentPart, StopReason, TokenUsage};
+
+        let placeholder = json!({
+            "id": "rs_resp_chatcmpl-ft_1",
+            "type": "reasoning",
+            "summary": [{ "type": "summary_text", "text": "仍在推理中，请稍候…" }]
+        });
+        let empty_encrypted = json!({
+            "id": "rs_empty",
+            "type": "reasoning",
+            "encrypted_content": "",
+            "summary": []
+        });
+        let valid_encrypted = json!({
+            "id": "rs_real_1",
+            "type": "reasoning",
+            "encrypted_content": "opaque-encrypted-blob",
+            "summary": [{ "type": "summary_text", "text": "checked" }]
+        });
+
+        let mut req = request(
+            "custom",
+            "https://relay.example.com/v1",
+            "gpt-6.3-astra",
+            true,
+            &[],
+        );
+        req.model.api = ApiProtocol::OpenaiResponses;
+        req.messages = vec![AgentMessage::Assistant {
+            content: vec![
+                AssistantContentPart::Thinking {
+                    thinking: "stub".into(),
+                    thinking_signature: Some(placeholder.to_string()),
+                },
+                AssistantContentPart::Thinking {
+                    thinking: "empty".into(),
+                    thinking_signature: Some(empty_encrypted.to_string()),
+                },
+                AssistantContentPart::Thinking {
+                    thinking: "real".into(),
+                    thinking_signature: Some(valid_encrypted.to_string()),
+                },
+                AssistantContentPart::Text {
+                    text: "done".into(),
+                },
+            ],
+            api: ApiProtocol::OpenaiResponses,
+            provider: "custom".into(),
+            model: "gpt-6.3-astra".into(),
+            usage: Some(TokenUsage::default()),
+            stop_reason: Some(StopReason::Stop),
+            error_message: None,
+            timestamp: 0,
+        }];
+
+        let (stateless_body, stateless_fp) = build_responses_body_with_meta(&req);
+        let stateless_input = stateless_body["input"].as_array().unwrap();
+        assert_eq!(stateless_fp.dropped_reasoning, 2);
+        assert_eq!(stateless_fp.replayed_reasoning, 1);
+        assert_eq!(stateless_input[0]["id"], "rs_real_1");
+        assert_eq!(stateless_input[1]["role"], "assistant");
+
+        req.model.compat = Some(OpenAiCompat {
+            supports_store: Some(true),
+            ..OpenAiCompat::default()
+        });
+        let (stored_body, stored_fp) = build_responses_body_with_meta(&req);
+        let stored_input = stored_body["input"].as_array().unwrap();
+        assert_eq!(stored_fp.dropped_reasoning, 0);
+        assert_eq!(stored_fp.replayed_reasoning, 3);
+        assert_eq!(stored_input.len(), 4);
+    }
+
+    #[test]
+    fn records_prefix_fingerprint_change_reasons() {
+        use super::{record_request_fingerprint, ResponsesPrefixFingerprint};
+
+        let key = format!("test-fp-{}", uuid::Uuid::new_v4());
+        let make = |cache_key: Option<String>, instructions: &str, tools: &str, items: &[&str]| {
+            ResponsesPrefixFingerprint {
+                cache_key,
+                instructions_hash: instructions.into(),
+                tools_hash: tools.into(),
+                item_hashes: items.iter().map(|s| (*s).to_string()).collect(),
+                prompt_chars: 2048,
+                replayed_reasoning: 0,
+                dropped_reasoning: 0,
+                store: false,
+            }
+        };
+
+        assert_eq!(
+            record_request_fingerprint(&make(None, "i1", "t1", &["a"])).change,
+            "no_key"
+        );
+        assert_eq!(
+            record_request_fingerprint(&make(Some(key.clone()), "i1", "t1", &["a"])).change,
+            "first"
+        );
+        let appended =
+            record_request_fingerprint(&make(Some(key.clone()), "i1", "t1", &["a", "b"]));
+        assert_eq!(appended.change, "none");
+        assert_eq!(appended.shared_items, 1);
+        assert_eq!(appended.prev_items, 1);
+
+        let mutated = record_request_fingerprint(&make(Some(key.clone()), "i1", "t1", &["a", "c"]));
+        assert_eq!(mutated.change, "input_prefix");
+        assert_eq!(mutated.shared_items, 1);
+        assert_eq!(mutated.prev_items, 2);
+
+        assert_eq!(
+            record_request_fingerprint(&make(Some(key.clone()), "i1", "t2", &["a", "c"])).change,
+            "tools"
+        );
+        assert_eq!(
+            record_request_fingerprint(&make(Some(key), "i2", "t2", &["a", "c"])).change,
+            "instructions"
         );
     }
 }

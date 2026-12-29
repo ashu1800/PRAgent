@@ -2165,6 +2165,11 @@ where
                     keep_recent,
                     custom_instructions.as_deref(),
                     CancellationToken::new(),
+                    &settings,
+                    session_model.context_window,
+                    session_model.max_tokens,
+                    Some(&session_model),
+                    Some(&paths.agent_dir),
                 )
                 .await?;
                 Ok(Some(json!({
