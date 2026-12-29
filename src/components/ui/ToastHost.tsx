@@ -5,6 +5,7 @@ import { durations, springs } from "@/lib/motionTokens";
 import { useMotionEnabled } from "@/lib/useMotionEnabled";
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from "lucide-react";
 import { useToastStore, type ToastItem } from "@/lib/toast";
+import { settleToastRemaining, toastProgressScale } from "@/lib/toastCountdown";
 import { useI18n } from "@/lib/i18n";
 
 const icons = { info: Info, success: CheckCircle2, warning: AlertTriangle, error: AlertCircle };
@@ -22,17 +23,32 @@ const ToastCard: React.FC<{
   const [focused, setFocused] = useState(false);
   const paused = item.pauseOnInteraction !== false && visible && (hovered || focused);
   const remaining = useRef(item.durationMs);
+  const progressRef = useRef<HTMLSpanElement>(null);
   const Icon = icons[item.tone];
 
-  // 通知按 id 挂载。暂停时只扣除实际显示的时间，并通过 WAAPI 与进度条共享同一剩余时长。
+  // 通知按 id 挂载。关闭计时与进度条共用同一个 performance.now() 时钟：
+  // 暂停时结算并冻结同一剩余值，恢复时从该值继续，进度条不再依赖独立 CSS 动画。
   useEffect(() => {
+    const bar = progressRef.current;
+    const sync = (left: number) => {
+      if (bar) bar.style.transform = `scaleX(${toastProgressScale(left, item.durationMs)})`;
+    };
+    sync(remaining.current);
     if (!present || paused || item.durationMs <= 0) return;
-    const ms = Math.max(0, remaining.current);
     const start = performance.now();
-    const timer = window.setTimeout(() => onDismiss(item.id), ms);
+    const timer = window.setTimeout(() => onDismiss(item.id), Math.max(0, remaining.current));
+    let frame = 0;
+    const tick = () => {
+      const left = settleToastRemaining(remaining.current, performance.now() - start, item.durationMs);
+      sync(left);
+      if (left > 0) frame = window.requestAnimationFrame(tick);
+    };
+    frame = window.requestAnimationFrame(tick);
     return () => {
       window.clearTimeout(timer);
-      remaining.current = Math.max(0, remaining.current - (performance.now() - start));
+      if (frame) window.cancelAnimationFrame(frame);
+      remaining.current = settleToastRemaining(remaining.current, performance.now() - start, item.durationMs);
+      sync(remaining.current);
     };
   }, [item.durationMs, item.id, onDismiss, paused, present]);
 
@@ -105,12 +121,8 @@ const ToastCard: React.FC<{
       </button>
       {item.durationMs > 0 && (
         <span
+          ref={progressRef}
           aria-hidden="true"
-          style={{
-            animationDuration: `${item.durationMs}ms`,
-            animationDelay: paused ? undefined : `${-(item.durationMs - remaining.current)}ms`,
-            animationPlayState: paused ? "paused" : "running",
-          }}
           className="pragent-toast-bar pragent-toast-progress"
         />
       )}

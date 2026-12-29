@@ -4313,11 +4313,6 @@ a.pragent-file-chip code.pragent-file-chip > svg {
   animation: pragent-drawer-out var(--ui-dur-snap) var(--ui-ease-exit) forwards;
 }
 
-@keyframes pragent-toast-countdown {
-  from { transform: scaleX(1); }
-  to { transform: scaleX(0); }
-}
-
 .pragent-toast-progress {
   position: absolute;
   inset: auto 0 0;
@@ -4326,7 +4321,6 @@ a.pragent-file-chip code.pragent-file-chip > svg {
   opacity: 0.7;
   pointer-events: none;
   transform-origin: left center;
-  animation: pragent-toast-countdown linear forwards;
 }
 /* Smooth Caret overlay (features/caret/caret.css) */
 @keyframes dsh-caret-blink {

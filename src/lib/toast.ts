@@ -24,12 +24,20 @@ interface ToastState {
 const MAX_VISIBLE_TOASTS = 4;
 let nextToastId = 1;
 
+/** 顶部通知栈与底部确认条分开计数：通知爆发时不会挤掉带「撤销」的底部提示。 */
+export function trimToastItems(items: ToastItem[]): ToastItem[] {
+  const bottom = items.filter((item) => item.placement === "bottom-center").slice(-MAX_VISIBLE_TOASTS);
+  const top = items.filter((item) => item.placement !== "bottom-center").slice(-MAX_VISIBLE_TOASTS);
+  const keptIds = new Set([...bottom, ...top].map((item) => item.id));
+  return items.filter((item) => keptIds.has(item.id));
+}
+
 export const useToastStore = create<ToastState>((set) => ({
   items: [],
   enqueue: (item) => {
     const id = nextToastId++;
     set((s) => ({
-      items: [...s.items, { ...item, id }].slice(-MAX_VISIBLE_TOASTS),
+      items: trimToastItems([...s.items, { ...item, id }]),
     }));
     return id;
   },

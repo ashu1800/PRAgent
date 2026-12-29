@@ -200,10 +200,19 @@ test("toast countdown pauses for both mouse and keyboard and resumes only the ti
   const toast = page.locator('[data-toast-tone="warning"]');
   await expect(toast).toBeVisible();
   await expect(toast.locator(".pragent-toast-progress")).toBeVisible();
+  const progressScale = () => toast.locator(".pragent-toast-progress").evaluate((bar) => {
+    const match = /scaleX\(([\d.]+)\)/.exec((bar as HTMLElement).style.transform);
+    return match ? Number(match[1]) : -1;
+  });
   await page.clock.runFor(2000);
   await toast.dispatchEvent("mouseover");
+  // 暂停时进度条冻结在同一剩余比例（1200/3200），不再倒退或自行前进。
+  await expect.poll(progressScale).toBeGreaterThan(0.3);
+  await expect.poll(progressScale).toBeLessThan(0.45);
+  const pausedScale = await progressScale();
   await page.clock.runFor(4000);
   await expect(toast).toBeVisible();
+  expect(await progressScale()).toBe(pausedScale);
   await toast.getByRole("button", { name: "选择" }).focus();
   await toast.dispatchEvent("mouseout");
   await page.clock.runFor(4000);
@@ -212,8 +221,13 @@ test("toast countdown pauses for both mouse and keyboard and resumes only the ti
   await page.clock.runFor(4000);
   await expect(toast).toBeVisible();
   await page.locator("[data-composer-input]").focus();
+  // 恢复时从暂停的同一位置继续，不前跳。
+  await expect.poll(progressScale).toBe(pausedScale);
   await page.clock.runFor(1100);
   await expect(toast).toBeVisible();
+  const resumedScale = await progressScale();
+  expect(resumedScale).toBeGreaterThan(0);
+  expect(resumedScale).toBeLessThan(pausedScale);
   await page.clock.runFor(200);
   await expect(toast).toHaveCount(0);
 });

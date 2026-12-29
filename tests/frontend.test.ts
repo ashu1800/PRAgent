@@ -272,7 +272,8 @@ import {
   filterAndRankPaletteItems,
   selectDefaultPaletteItems,
 } from "../src/lib/commandPalette.ts";
-import { appToast, useToastStore } from "../src/lib/toast.ts";
+import { appToast, trimToastItems, useToastStore } from "../src/lib/toast.ts";
+import { settleToastRemaining, toastProgressScale } from "../src/lib/toastCountdown.ts";
 import { highlightCodeHtml, inferLangFromPath, peekHighlightedHtml, resolveShikiThemeName } from "../src/lib/shiki.ts";
 import {
   resolveSidebarSessionBadge,
@@ -6644,6 +6645,44 @@ describe("UX polish, layout hysteresis, command palette, and toast queue", () =>
 
     appToast.clear();
     assert.equal(useToastStore.getState().items.length, 0);
+  });
+
+  it("keeps bottom-center confirmations when the top notification stack overflows", () => {
+    appToast.clear();
+    const undo = appToast.success("已归档", {
+      durationMs: 2000,
+      placement: "bottom-center",
+      pauseOnInteraction: false,
+      action: { label: "撤销", onClick() {} },
+    });
+    for (let n = 1; n <= 6; n++) appToast.info(`通知 ${n}`);
+    const items = useToastStore.getState().items;
+    assert.equal(items.some((item) => item.id === undo), true);
+    assert.deepEqual(
+      items.filter((item) => item.placement !== "bottom-center").map((item) => item.title),
+      ["通知 3", "通知 4", "通知 5", "通知 6"]
+    );
+    // 直接验证分组计数，不依赖 store 状态。
+    const raw = [1, 2, 3, 4, 5, 6].map((id) => ({
+      id,
+      tone: "info" as const,
+      title: `分组 ${id}`,
+      durationMs: 3200,
+    }));
+    const trimmed = trimToastItems(raw);
+    assert.equal(trimmed.length, 4);
+    assert.deepEqual(trimmed.map((item) => item.title), ["分组 3", "分组 4", "分组 5", "分组 6"]);
+    appToast.clear();
+  });
+
+  it("settles toast remaining time and progress on a shared clock", () => {
+    assert.equal(settleToastRemaining(3200, 2000, 3200), 1200);
+    assert.equal(settleToastRemaining(3200, 9999, 3200), 0);
+    assert.equal(settleToastRemaining(1200, -100, 3200), 1200);
+    assert.equal(settleToastRemaining(100, 0, 0), 0);
+    assert.equal(toastProgressScale(1200, 3200), 0.375);
+    assert.equal(toastProgressScale(0, 3200), 0);
+    assert.equal(toastProgressScale(3200, 0), 0);
   });
 
   it("distinguishes warnings from errors and keeps explicit toast lifetimes", () => {
