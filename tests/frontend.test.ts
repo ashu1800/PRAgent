@@ -191,7 +191,6 @@ import {
   setLoadedSessionEntryLabel,
 } from "../src/stores/sessionEntryEvents.ts";
 import { renameSessionInState } from "../src/stores/sessionRenameEvents.ts";
-import { createSessionTimelineActions } from "../src/stores/sessionTimelineActions.ts";
 import {
   BUILTIN_INSTRUCTIONS_PLUGIN_ID,
   BUILTIN_PROGRESS_RULES_PLUGIN_ID,
@@ -227,11 +226,6 @@ import { createSessionModelActions } from "../src/stores/sessionModelActions.ts"
 import { createSessionPlanActions } from "../src/stores/sessionPlanActions.ts";
 import { createSessionGoalActions } from "../src/stores/sessionGoalActions.ts";
 import { createSessionReviewActions } from "../src/stores/sessionReviewActions.ts";
-import {
-  createTimelineUiActions,
-  DEFAULT_TIMELINE_UI,
-  type TimelineUiStoreState,
-} from "../src/stores/timelineUiActions.ts";
 import type {
   DisplayEntry,
   GitWorkspaceDiff,
@@ -1813,173 +1807,6 @@ describe("built-in plugin host", () => {
     }
   });
 
-  it("keeps timeline results scoped to the session that initiated an action", async () => {
-    const firstSession = {
-      sessionId: "first",
-      sessionPath: "first.jsonl",
-      cwd: "/workspace/first",
-    } as SessionLoadedState;
-    const secondSession = {
-      ...firstSession,
-      sessionId: "second",
-      sessionPath: "second.jsonl",
-    } as SessionLoadedState;
-    let current: SessionLoadedState | null = firstSession;
-    let release: ((value: { view: SessionLoadedState["timelineView"] }) => void) | undefined;
-    let calls: unknown[][] = [];
-    const action = createSessionTimelineActions({
-      api: {
-        timelineSetPriority: (sessionId) => {
-          calls.push(["priority", sessionId]);
-          return new Promise((resolve) => {
-            release = (value) => resolve(value.view!);
-          });
-        },
-      } as never,
-      getCurrent: () => current,
-      sendPrompt: async () => {},
-      updateTimelineView: (sessionId, view) => calls.push(["update", sessionId, view]),
-      removeTimelineView: () => {},
-    });
-
-    const pending = action.setTimelinePriority("tree", "task", "P1");
-    current = secondSession;
-    const view = { trees: [], annotations: [], activeTreeId: null, reports: [], error: null };
-    release?.({ view });
-    await pending;
-
-    assert.deepEqual(calls, [["priority", "first"], ["update", "first", view]]);
-  });
-
-  it("delivers timeline action prompts and marks delivery for controls", async () => {
-    const session = {
-      sessionId: "first",
-      sessionPath: "first.jsonl",
-      cwd: "/workspace/first",
-    } as SessionLoadedState;
-    const view = { trees: [], annotations: [], activeTreeId: null, reports: [], error: null };
-    const deliveredView = { ...view, activeTreeId: "delivered" };
-    const calls: unknown[][] = [];
-    const action = createSessionTimelineActions({
-      api: {
-        timelineControlTask: async (...args: unknown[]) => {
-          calls.push(["control", ...args]);
-          return { view, promptToSend: "next prompt", annotationId: "ann-1", reused: false, notified: true };
-        },
-        timelineMarkDelivery: async (...args: unknown[]) => {
-          calls.push(["mark", ...args]);
-          return deliveredView;
-        },
-      } as never,
-      getCurrent: () => session,
-      sendPrompt: async (text, target) => { calls.push(["send", text, target]); },
-      updateTimelineView: (sessionId, next) => calls.push(["update", sessionId, next]),
-      removeTimelineView: () => {},
-    });
-
-    await action.controlTimelineTask("pause", "tree-1", "task-1");
-
-    assert.deepEqual(calls, [
-      ["control", "first", "pause", "tree-1", "task-1"],
-      ["update", "first", view],
-      ["send", "next prompt", { sessionId: "first", sessionPath: "first.jsonl", cwd: "/workspace/first" }],
-      ["mark", "first", "ann-1", "accepted"],
-      ["update", "first", deliveredView],
-    ]);
-  });
-
-  it("rejects when there is no current session and reports failed prompt delivery", async () => {
-    const view = { trees: [], annotations: [], activeTreeId: null, reports: [], error: null };
-    const unknownView = { ...view, activeTreeId: "unknown" };
-    const calls: unknown[][] = [];
-    const noSession = createSessionTimelineActions({
-      api: {} as never,
-      getCurrent: () => null,
-      sendPrompt: async () => {},
-      updateTimelineView: () => {},
-      removeTimelineView: () => {},
-    });
-    await assert.rejects(noSession.controlTimelineTask("resume", "tree-1"), /No active session/);
-
-    const failing = createSessionTimelineActions({
-      api: {
-        timelineControlTask: async () => ({
-          view,
-          promptToSend: "next prompt",
-          annotationId: "ann-1",
-          reused: false,
-          notified: false,
-        }),
-        timelineMarkDelivery: async (...args: unknown[]) => {
-          calls.push(["mark", ...args]);
-          return unknownView;
-        },
-      } as never,
-      getCurrent: () => ({ sessionId: "first", sessionPath: "first.jsonl", cwd: "/workspace/first" } as SessionLoadedState),
-      sendPrompt: async () => { throw new Error("send failed"); },
-      updateTimelineView: (sessionId, next) => calls.push(["update", sessionId, next]),
-      removeTimelineView: () => {},
-    });
-
-    await assert.rejects(failing.controlTimelineTask("resume", "tree-1"), /send failed/);
-    assert.deepEqual(calls, [
-      ["update", "first", view],
-      ["mark", "first", "ann-1", "unknown"],
-      ["update", "first", unknownView],
-    ]);
-  });
-
-  it("runs annotation, import and removal actions with isolated prompt delivery", async () => {
-    const session = {
-      sessionId: "first",
-      sessionPath: "first.jsonl",
-      cwd: "/workspace/first",
-    } as SessionLoadedState;
-    const view = { trees: [], annotations: [], activeTreeId: null, reports: [], error: null };
-    const calls: unknown[][] = [];
-    const action = createSessionTimelineActions({
-      api: {
-        timelineAnnotate: async (...args: unknown[]) => {
-          calls.push(["annotate", ...args]);
-          return { view, promptToSend: "annotation prompt", reused: false, notified: true };
-        },
-        timelineImportTree: async (...args: unknown[]) => {
-          calls.push(["import", ...args]);
-          return { view, treeId: "tree-1", promptToSend: "tree prompt", reused: false, notified: false };
-        },
-        timelineImportFromPath: async (...args: unknown[]) => {
-          calls.push(["importPath", ...args]);
-          return { view, treeId: "tree-2", promptToSend: null, reused: true, notified: true };
-        },
-        timelineRemoveTree: async (...args: unknown[]) => {
-          calls.push(["remove", ...args]);
-          return { view, reused: false, notified: true };
-        },
-      } as never,
-      getCurrent: () => session,
-      sendPrompt: async (text, target) => { calls.push(["send", text, target]); },
-      updateTimelineView: (sessionId, next) => calls.push(["update", sessionId, next]),
-      removeTimelineView: (sessionId, treeId, next) => calls.push(["removeView", sessionId, treeId, next]),
-    });
-
-    assert.deepEqual(await action.annotateTimeline("entry-1", { kind: "tree", tree: "tree-1" }, "note"), {
-      notified: true,
-    });
-    assert.deepEqual(await action.importTimelineTree("call-1", "content", true, false), {
-      treeId: "tree-1",
-      notified: true,
-    });
-    assert.deepEqual(await action.importTimelineFromPath("tree.json", false, true), {
-      treeId: "tree-2",
-      notified: true,
-      reused: true,
-    });
-    assert.deepEqual(await action.removeTimelineTree("tree-1"), { notified: true });
-
-    assert.equal(calls.filter(([kind]) => kind === "send").length, 2);
-    assert.deepEqual(calls[calls.length - 1], ["removeView", "first", "tree-1", view]);
-    assert.ok(calls.some(([kind]) => kind === "removeView"));
-  });
 });
 
 describe("plugin permissions and compatibility", () => {
@@ -2243,47 +2070,6 @@ describe("workspace state", () => {
     assert.equal(withDiff.loadingGitDiff, false);
     assert.equal(failed.gitDiff, diff);
     assert.equal(failed.gitDiffError, "git unavailable");
-  });
-});
-
-describe("timeline UI store", () => {
-  function createStoreHarness() {
-    let state: TimelineUiStoreState = {
-      timelineUi: { ...DEFAULT_TIMELINE_UI },
-      setTimelineUi: () => {},
-      resetTimelineUi: () => {},
-      removeTimelineTree: () => {},
-    };
-    const set = (
-      partial:
-        | Partial<TimelineUiStoreState>
-        | ((state: TimelineUiStoreState) => Partial<TimelineUiStoreState>)
-    ) => {
-      const next = typeof partial === "function" ? partial(state) : partial;
-      state = { ...state, ...next };
-    };
-    const actions = createTimelineUiActions(set);
-    state = { ...state, ...actions };
-    return {
-      get: () => state,
-    };
-  }
-
-  it("merges patches and resets navigation for a removed tree", () => {
-    const harness = createStoreHarness();
-    harness.get().setTimelineUi({
-      collapsed: { tree: ["task-a"] },
-      historyOpen: true,
-      treeId: "tree",
-      detail: { kind: "task", tree: "tree", task: "task-b" },
-    });
-    harness.get().removeTimelineTree("tree");
-    assert.equal(harness.get().timelineUi.treeId, null);
-    assert.equal(harness.get().timelineUi.detail, null);
-
-    harness.get().setTimelineUi({ tab: "reports", historyOpen: true });
-    harness.get().resetTimelineUi();
-    assert.deepEqual(harness.get().timelineUi, DEFAULT_TIMELINE_UI);
   });
 });
 

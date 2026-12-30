@@ -79,7 +79,6 @@ import {
   startThinkingSegment,
 } from "@/stores/sessionRunEvents";
 import { finishAssistantMessage } from "@/stores/sessionMessageEvents";
-import { createSessionTimelineActions } from "@/stores/sessionTimelineActions";
 import {
   createSessionModelActions,
   getSessionModelConfigSeq,
@@ -89,7 +88,6 @@ import { createSessionGoalActions } from "@/stores/sessionGoalActions";
 import { createSessionReviewActions, type SessionReviewActions } from "@/stores/sessionReviewActions";
 import { finishCompaction as finishCompactionState } from "@/stores/sessionCompactionState";
 import { useSubagentStore } from "@/stores/useSubagentStore";
-import { useTimelineUiStore } from "@/stores/useTimelineUiStore";
 import {
   updateTaskAttention,
   type TaskAttention,
@@ -113,9 +111,6 @@ import type {
   SessionSummary,
   TeamView,
   ThinkingLevel,
-  TimelineAnnotationTarget,
-  TimelineControlAction,
-  TimelinePriority,
   UserQuestionReply,
 } from "@/types/ipc";
 /**
@@ -273,33 +268,6 @@ interface SessionStoreState {
   clearError: () => void;
   clearCompactionNotice: () => void;
   dismissCacheWarning: () => void;
-  controlTimelineTask: (
-    action: TimelineControlAction,
-    treeId: string,
-    taskId?: string
-  ) => Promise<void>;
-  setTimelinePriority: (
-    treeId: string,
-    taskId: string,
-    priority: TimelinePriority | null
-  ) => Promise<void>;
-  annotateTimeline: (
-    id: string,
-    target: TimelineAnnotationTarget,
-    text: string
-  ) => Promise<{ notified: boolean }>;
-  importTimelineTree: (
-    callId: string,
-    content: string,
-    copy: boolean,
-    shouldContinue: boolean
-  ) => Promise<{ treeId: string | null | undefined; notified: boolean }>;
-  importTimelineFromPath: (
-    path: string,
-    copy: boolean,
-    shouldContinue: boolean
-  ) => Promise<{ treeId: string | null | undefined; notified: boolean; reused: boolean }>;
-  removeTimelineTree: (treeId: string) => Promise<{ notified: boolean }>;
   setTeamEnabled: (enabled: boolean) => Promise<TeamView | null>;
 }
 
@@ -551,28 +519,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         updateSessionRun(state, sessionId, (rs) => ({ ...rs, lastError: message }))
       ),
   }),
-  ...createSessionTimelineActions({
-    api,
-    getCurrent: () => get().current,
-    sendPrompt: (text, target) =>
-      get().sendPrompt(text, [], "normal", undefined, undefined, target),
-    updateTimelineView: (sessionId, view) =>
-      set((state) =>
-        state.current?.sessionId === sessionId
-          ? { current: { ...state.current, timelineView: view } }
-          : state
-      ),
-    removeTimelineView: (sessionId, treeId, view) =>
-      {
-        if (get().current?.sessionId !== sessionId) return;
-        set((state) =>
-          state.current?.sessionId === sessionId
-            ? { current: { ...state.current, timelineView: view } }
-            : state
-        );
-        useTimelineUiStore.getState().removeTimelineTree(treeId);
-      },
-  }),
   ...createSessionDraftActions({
     get,
     update: (updater) => set((state) => updater(state)),
@@ -697,7 +643,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         ...projectRunState(sid, s.runStates[sid]),
       };
     });
-    useTimelineUiStore.getState().resetTimelineUi();
     void activateSessionWorkspace(loaded);
     await get().loadSessionList();
     return loaded;
@@ -791,7 +736,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         ...projectRunState(sid, existingRs),
       };
     });
-    useTimelineUiStore.getState().resetTimelineUi();
     void activateSessionWorkspace(loaded);
     void useSubagentStore.getState().refreshSubagentTree(sid);
     return loaded;
@@ -895,7 +839,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
           : {}),
       };
     });
-    if (isCurrent) useTimelineUiStore.getState().resetTimelineUi();
     if (isCurrent && cur?.worktree) {
       void useWorkspaceStore.getState().setCwd(cur.worktree.projectCwd);
     }
@@ -972,7 +915,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         ...projectRunState(sid, undefined),
       };
     });
-    useTimelineUiStore.getState().resetTimelineUi();
     await get().loadSessionList();
     return cleared;
   },
@@ -1013,7 +955,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       sessionModifiedFiles: extractModifiedFiles(loaded.linearEntries),
       ...updateSessionRun(s, cur.sessionId, () => createEmptyRunState()),
     }));
-    useTimelineUiStore.getState().resetTimelineUi();
     void activateSessionWorkspace(loaded);
     if (needsReload) void reloadCurrentSession(cur.sessionId, get, set).catch(() => {});
     return loaded;
@@ -1036,7 +977,6 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
           ...projectRunState(loaded.sessionId, s.runStates[loaded.sessionId]),
         };
       });
-      useTimelineUiStore.getState().resetTimelineUi();
       void activateSessionWorkspace(loaded);
     }
     await get().loadSessionList();
