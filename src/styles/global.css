@@ -513,6 +513,8 @@ html[data-window="computer-use-status"] #root {
 }
 .pragent-table-copy-btn {
   grid-area: 1 / 1;
+  position: sticky;
+  right: 6px;
   place-self: start end;
   z-index: 1;
   width: var(--table-action-width);

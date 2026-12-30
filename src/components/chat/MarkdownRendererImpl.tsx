@@ -180,7 +180,10 @@ function MarkdownImage({ src = "", alt = "", title }: React.ComponentProps<"img"
     if (/^https?:\/\//i.test(src)) {
       return () => api.previewRemoteImage(src).then(toImageDataUrl);
     }
-    if (!cwd || src.startsWith("//")) return "";
+    if (src.startsWith("//")) {
+      return () => api.previewRemoteImage(`https:${src}`).then(toImageDataUrl);
+    }
+    if (!cwd) return "";
     return async () => {
       const path = parseFileHrefPath(src);
       const decoded = /^file:\/\//i.test(src) ? path : decodeURIComponent(path);
@@ -238,7 +241,12 @@ const MARKDOWN_COMPONENTS: Components = {
           a: ({ href, children, node, ...props }) => {
             const localFileMenu = React.useContext(LocalFileMenuContext);
             // An image-only link uses the preview button, not a nested interactive link.
-            if (node?.children.length === 1 && node.children[0].type === "element" && node.children[0].tagName === "img") {
+            if (
+              node?.children.length &&
+              node.children.every((child) =>
+                child.type === "text" ? child.value.trim() === "" : child.type === "element" && child.tagName === "img"
+              )
+            ) {
               return <>{children}</>;
             }
             if (isLocalFileHref(href)) {
@@ -382,6 +390,23 @@ interface ChunkProps {
   container: React.RefObject<HTMLDivElement | null>;
 }
 
+// Worker 首帧尚未返回时避免直接暴露 Markdown 标记符号；正式解析回来后立即替换。
+function plainTextWhileMarkdownLoads(source: string): string {
+  return source
+    .split("\n")
+    .filter((line) => !/^\s*\|?[\s:|-]*-[\s|:-]*$/.test(line) || !line.includes("|"))
+    .map((line) => {
+      if (/^\s*(```|~~~)/.test(line)) return "";
+      return line
+        .replace(/^\s*#{1,6}\s+/, "")
+        .replace(/^\s*>\s?/, "")
+        .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1");
+    })
+    .join("\n")
+    .replace(/\*\*|__|~~|`/g, "")
+    .replace(/\n{3,}/g, "\n\n");
+}
+
 const MarkdownChunk = memo(({ content, streaming, container }: ChunkProps) => {
   const [received, setReceived] = useState<MarkdownSnapshot | null>();
   const background = received !== null && shouldParseInWorker(content, MATH_HINT_RE.test(content));
@@ -423,10 +448,11 @@ const MarkdownChunk = memo(({ content, streaming, container }: ChunkProps) => {
   const previous = committed.current;
   const formatted = snapshot ?? (previous && content.startsWith(previous.source) ? previous : undefined);
   const pendingText = content.slice(formatted?.source.length ?? 0);
+  const visiblePending = formatted ? pendingText : plainTextWhileMarkdownLoads(pendingText);
   return (
     <StreamingContext.Provider value={streaming || !snapshot}>
       {formatted && <MarkdownTree tree={formatted.tree} />}
-      {pendingText && <span className="whitespace-pre-wrap" data-markdown-pending>{pendingText}</span>}
+      {visiblePending && <span className="whitespace-pre-wrap" data-markdown-pending>{visiblePending}</span>}
     </StreamingContext.Provider>
   );
 });
