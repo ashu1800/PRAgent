@@ -11,8 +11,9 @@ export interface StreamingMarkdownSplitter {
 }
 
 const DEFAULT_CHUNK_CHARS = 1200;
-const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})([^`]*)$/;
-const MATH_FENCE_RE = /^\s*\$\$\s*$/;
+const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const FENCE_CLOSE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
+const MATH_FENCE_RE = /^ {0,3}\$\$[ \t]*$/;
 const REF_DEF_RE = /^ {0,3}\[[^\]]+\]:/m;
 const TABLE_OR_QUOTE_OR_LIST_RE = /^\s*(?:\||>|(?:[-*+]|\d+[.)])\s)/;
 const SETEXT_OR_INDENT_RE = /^(?:\s*(?:=+|-+)\s*$|(?:\t| {2,})\S)/;
@@ -157,9 +158,9 @@ export function createMarkdownSplitter(chunkChars = DEFAULT_CHUNK_CHARS): Stream
       }
 
       if (fenceChar !== null) {
-        const trimmed = text.trim();
-        // 闭合围栏：同字符、不短于起始围栏且行内没有其他内容。
-        if (trimmed.length >= fenceLen && trimmed === fenceChar.repeat(trimmed.length)) {
+        // 闭合围栏：缩进最多 3 空格、同字符、不短于起始围栏且行内无其他内容。
+        const closeMatch = FENCE_CLOSE_RE.exec(text);
+        if (closeMatch && closeMatch[1][0] === fenceChar && closeMatch[1].length >= fenceLen) {
           fenceChar = null;
           fenceLen = 0;
         }

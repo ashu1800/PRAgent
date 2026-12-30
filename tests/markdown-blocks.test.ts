@@ -421,4 +421,110 @@ describe("createMarkdownSplitter", () => {
     }
     assert.deepEqual(previous, reference);
   });
+
+  it("围栏内 4 空格缩进的围栏行不视为闭合，切分不改变代码块结构", async () => {
+    const { parseMarkdown } = await import("../src/lib/content/markdown.ts");
+    const para = "段落".repeat(60);
+    const innerLines = "const inner = 1;\n\n普通文本行不应被切出去\n\n" + "more = 2;\n".repeat(10);
+    const doc = `${para}\n\n\`\`\`ts\n${innerLines}    \`\`\`\n${innerLines}\n\`\`\`\n\n后续正文段落`;
+    const split = splitStreamingMarkdownBlocks(doc, 120);
+    assert.equal(joined(split), doc);
+    const codeTexts = (root: unknown): string[] => {
+      const out: string[] = [];
+      const walk = (n: { tagName?: string; value?: string; children?: unknown[] }) => {
+        if (n.tagName === "pre") {
+          const texts: string[] = [];
+          const collect = (m: { value?: string; children?: unknown[] }) => {
+            if (typeof m.value === "string") texts.push(m.value);
+            (m.children ?? []).forEach((c) => collect(c as typeof m));
+          };
+          collect(n);
+          out.push(texts.join(""));
+          return;
+        }
+        (n.children ?? []).forEach((c) => walk(c as typeof n));
+      };
+      walk(root as Parameters<typeof walk>[0]);
+      return out;
+    };
+    const paragraphTexts = (root: unknown): string[] => {
+      const out: string[] = [];
+      const walk = (n: { tagName?: string; value?: string; children?: unknown[] }) => {
+        if (n.tagName === "p") {
+          const texts: string[] = [];
+          const collect = (m: { value?: string; children?: unknown[] }) => {
+            if (typeof m.value === "string") texts.push(m.value);
+            (m.children ?? []).forEach((c) => collect(c as typeof m));
+          };
+          collect(n);
+          out.push(texts.join(""));
+          return;
+        }
+        (n.children ?? []).forEach((c) => walk(c as typeof n));
+      };
+      walk(root as Parameters<typeof walk>[0]);
+      return out;
+    };
+    const expectedCode = codeTexts(parseMarkdown(doc));
+    assert.equal(expectedCode.length, 1);
+    const actualCode = [...split.settled, split.tail].flatMap((chunk) => codeTexts(parseMarkdown(chunk)));
+    assert.deepEqual(actualCode, expectedCode, "围栏代码内容不应被切分或改写");
+    for (const chunk of [...split.settled, split.tail]) {
+      for (const pText of paragraphTexts(parseMarkdown(chunk))) {
+        assert.ok(!pText.includes("const inner") && !pText.includes("more = 2"), `代码行落入了段落：<p>${pText}</p>`);
+      }
+    }
+  });
+
+  it("波浪号围栏 info 允许包含反引号，代码内容不被切进普通段落", async () => {
+    const { parseMarkdown } = await import("../src/lib/content/markdown.ts");
+    const para = "段落".repeat(60);
+    const longLines = Array.from(
+      { length: 20 },
+      (_, i) => `const variableNumber${i} = ${i}; // 这是一段很长的代码注释用来超过分块阈值`
+    ).join("\n\n");
+    const doc = `${para}\n\n~~~js \`code\`\n${longLines}\n~~~\n\n后文段落`;
+    const split = splitStreamingMarkdownBlocks(doc, 120);
+    assert.equal(joined(split), doc);
+    const trees = [...split.settled, split.tail].map((chunk) => parseMarkdown(chunk));
+    const collectCode = (t: unknown): string[] => {
+      const out: string[] = [];
+      const walk = (n: { tagName?: string; children?: unknown[] }) => {
+        if (n.tagName === "pre") {
+          out.push(JSON.stringify(n));
+          return;
+        }
+        (n.children ?? []).forEach((c) => walk(c as typeof n));
+      };
+      walk(t as Parameters<typeof walk>[0]);
+      return out;
+    };
+    const preCount = trees.reduce((sum, t) => sum + collectCode(t).length, 0);
+    assert.equal(preCount, 1, "波浪号代码块应整体只存在一个 <pre>");
+    for (const t of trees) {
+      for (const p of collectCode(t)) assert.ok(p.includes("variableNumber19"), "代码块尾部不应被切到其它分块");
+    }
+    for (const t of trees) {
+    }
+    const anyParagraphWithCode = trees.some((t) => {
+      const hasInParagraph = (n: { tagName?: string; value?: string; children?: unknown[] }): boolean => {
+        if (n.tagName === "p") {
+          const str = JSON.stringify(n);
+          return str.includes("variableNumber") || str.includes("后文段落") && str.includes("variableNumber");
+        }
+        return (n.children ?? []).some((c) => hasInParagraph(c as typeof n));
+      };
+      return hasInParagraph(t as Parameters<typeof hasInParagraph>[0]);
+    });
+    assert.equal(anyParagraphWithCode, false, "代码行不应落入普通段落");
+  });
+
+  it("4 空格缩进的 $$ 行不开启数学状态，后续普通段落可正常结算切分", () => {
+    const para = "段落".repeat(60);
+    // 首个段落已形成一个切点；4 空格缩进的 $$ 属于缩进代码内容，不应开启 inMath 阻塞后续切点。
+    const doc = `${para}\n\n    $$\n\n${"后续普通段落内容".repeat(25)}\n\n尾部`;
+    const split = splitStreamingMarkdownBlocks(doc, 120);
+    assert.equal(joined(split), doc);
+    assert.ok(split.settled.length >= 2, "缩进 $$ 不应开启数学块状态而卡住后续切分");
+  });
 });
