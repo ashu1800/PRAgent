@@ -189,6 +189,8 @@ test("returns the caret to the start after saving input as a draft", async ({ pa
 
   await input.focus();
   await expect(caret).toBeVisible();
+  // 平滑光标的位移过渡为 110ms；等它落定后再记录基准点，避免抓到过渡中间值。
+  await page.waitForTimeout(200);
   const origin = await caretPosition();
   await page.keyboard.insertText("保存之前，光标停在这里。");
   await expect.poll(caretPosition).not.toEqual(origin);
