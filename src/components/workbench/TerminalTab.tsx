@@ -29,6 +29,7 @@ import { reportTerminalInputFailure } from "@/lib/actionFeedback";
 import { appToast } from "@/lib/toast";
 import { api } from "@/lib/tauri";
 import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
+import { findTerminalMatchesInLine } from "@/lib/terminalSearch";
 
 const mountedTerminalPanes = new Set<string>();
 const terminalInstances = new Map<string, { term: Terminal; fit: FitAddon }>();
@@ -54,6 +55,8 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
   const cwdKey = normalizeWorkspacePathKey(cwd);
   const tabs = useMemo(() => allTabs.filter((tab) => normalizeWorkspacePathKey(tab.cwd) === cwdKey), [allTabs, cwdKey]);
   const activeTabId = useTerminalStore((s) => cwd && s.activeByCwd.get(cwdKey));
+  const directoryRequest = useTerminalStore((s) => s.directoryRequest);
+  const spawning = useTerminalStore((s) => s.spawning);
   const addTab = useTerminalStore((s) => s.addTab);
   const setActiveTab = useTerminalStore((s) => s.setActiveTab);
   const renameTab = useTerminalStore((s) => s.renameTab);
@@ -73,6 +76,7 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
   const stripRef = useRef<HTMLDivElement>(null);
   const editInputRef = useRef<HTMLInputElement>(null);
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const restoreFocusTabIdRef = useRef<string | null>(null);
 
   const updateFontSize = (delta: number) => {
     setTermFontSize((prev) => {
@@ -126,18 +130,12 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
     if (!entry) return;
     const { term } = entry;
     const buf = term.buffer.active;
-    const needle = query.toLowerCase();
-    const hits: Array<{ row: number; col: number }> = [];
+    const hits: Array<{ row: number; col: number; length: number }> = [];
     for (let r = 0; r < buf.length; r += 1) {
       const text = buf.getLine(r)?.translateToString(true) ?? "";
       if (!text) continue;
-      const lower = text.toLowerCase();
-      let pos = 0;
-      while (true) {
-        const idx = lower.indexOf(needle, pos);
-        if (idx === -1) break;
-        hits.push({ row: r, col: idx });
-        pos = idx + needle.length;
+      for (const match of findTerminalMatchesInLine(text, query)) {
+        hits.push({ row: r, col: match.col, length: match.length });
       }
     }
     setMatchCount(hits.length);
@@ -150,7 +148,7 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
     setSearchIndex(wrapped);
     const hit = hits[wrapped];
     term.scrollToLine(Math.max(0, hit.row - 3));
-    term.select(hit.col, hit.row, query.length);
+    term.select(hit.col, hit.row, hit.length);
   };
 
   useEffect(() => {
@@ -187,15 +185,26 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
     input?.select();
   }, [editingTabId]);
 
-  const commitRename = () => {
+  useLayoutEffect(() => {
+    if (editingTabId) return;
+    const targetId = restoreFocusTabIdRef.current;
+    if (!targetId) return;
+    restoreFocusTabIdRef.current = null;
+    const target = stripRef.current?.querySelector<HTMLButtonElement>(`[data-terminal-tab-id="${CSS.escape(targetId)}"]`);
+    (target ?? stripRef.current?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]'))?.focus();
+  }, [editingTabId]);
+
+  const commitRename = (restoreFocus = false) => {
     if (!editingTabId) return;
     const next = editValue.trim();
     if (next) renameTab(editingTabId, next);
+    if (restoreFocus) restoreFocusTabIdRef.current = editingTabId;
     setEditingTabId(null);
     setEditValue("");
   };
 
-  const cancelRename = () => {
+  const cancelRename = (restoreFocus = false) => {
+    if (restoreFocus && editingTabId) restoreFocusTabIdRef.current = editingTabId;
     setEditingTabId(null);
     setEditValue("");
   };
@@ -271,12 +280,17 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
       autoSpawnedCwdRef.current = null;
       return;
     }
-    const request = useTerminalStore.getState().directoryRequest;
-    if (request) {
-      useTerminalStore.setState({ directoryRequest: null });
-      if (request.cwd === cwd) {
+    if (directoryRequest) {
+      if (normalizeWorkspacePathKey(directoryRequest.cwd) !== cwdKey) {
+        // 其它工作区遗留的请求不劫持当前工作区。
+        useTerminalStore.setState({ directoryRequest: null });
+      } else if (!spawning.has(cwdKey)) {
+        useTerminalStore.setState({ directoryRequest: null });
         autoSpawnedCwdRef.current = cwdKey;
-        void handleSpawn(request.directory);
+        void handleSpawn(directoryRequest.directory);
+        return;
+      } else {
+        // 当前工作区正在启动终端，等 spawning 清空后再消费目录请求，避免被 beginSpawn 拒绝后丢失。
         return;
       }
     }
@@ -284,7 +298,7 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
     autoSpawnedCwdRef.current = cwdKey;
     if (!tabs.length) void handleSpawn();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- handleSpawn closes over cwd only
-  }, [visible, cwd, cwdKey, tabs.length]);
+  }, [visible, cwd, cwdKey, tabs.length, directoryRequest, spawning]);
 
   return (
     <div className="pragent-terminal flex h-full min-w-0 flex-col">
@@ -304,6 +318,7 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
                     tabRefs.current[tabIdx] = el;
                   }}
                   key={tab.id}
+                  data-terminal-tab-id={tab.id}
                   style={{ gridColumn: tabIdx + 1 }}
                   type="button"
                   role="tab"
@@ -347,14 +362,14 @@ export const TerminalTab: React.FC<TerminalTabProps> = ({ visible }) => {
                     value={editValue}
                     aria-label={t("term.rename")}
                     onChange={(e) => setEditValue(e.target.value)}
-                    onBlur={commitRename}
+                    onBlur={() => commitRename()}
                     onKeyDown={(e) => {
                       if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                       if (e.key === "Enter" || e.key === "Escape") {
                         e.preventDefault();
                         e.stopPropagation();
-                        if (e.key === "Enter") commitRename();
-                        else cancelRename();
+                        if (e.key === "Enter") commitRename(true);
+                        else cancelRename(true);
                       }
                     }}
                     className="h-[26px] min-w-0 w-[116px] bg-canvas px-[6px] text-tx-primary"
