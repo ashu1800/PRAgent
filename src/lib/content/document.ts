@@ -25,7 +25,8 @@ type Update = { source: string; streaming: boolean; priority: TaskOptions["prior
 /** 每个挂载的复杂块最多一个在途版本和一份最新输入，其余内容不排队。 */
 export function createMarkdownDocument(
   publish: (snapshot: MarkdownSnapshot | null) => void,
-  queue = contentQueue
+  queue = contentQueue,
+  { retryDelayMs = 500, maxInfraRetries = 3 } = {}
 ) {
   const documentId = ++nextDocumentId;
   let latest: Update | undefined;
@@ -33,6 +34,8 @@ export function createMarkdownDocument(
   let revision = 0;
   let running: AbortController | undefined;
   let disposed = false;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let infraFailures = 0;
 
   async function drain() {
     if (disposed || running || !latest) return;
@@ -56,16 +59,30 @@ export function createMarkdownDocument(
         : patch.tree;
       previous = { source, tree };
       revision = reply.id;
+      infraFailures = 0;
       // 连续追加可先显示已经完成的前缀；替换、撤销和切换会话不能带回旧文档。
       if (isCurrent(source)) publish(previous);
-    } catch {
-      if (!disposed && !controller.signal.aborted) {
+    } catch (error) {
+      if (disposed || controller.signal.aborted) return;
+      const reason = error instanceof Error ? error.message : "";
+      const coolingDown = reason === "Content worker cooling down";
+      if (!coolingDown) infraFailures += 1;
+      // 仅内容级计算失败或连续基础设施失败达上限时回退主线程；冷却与瞬时故障退避重试并保留旧快照。
+      if (reason === "Content calculation failed" || (!coolingDown && infraFailures >= maxInfraRetries)) {
         measureContent("fallback", dispose);
         publish(null);
+      } else if (!latest) {
+        const retryInput: Update = { source, streaming, priority };
+        retryTimer = setTimeout(() => {
+          retryTimer = undefined;
+          if (disposed) return;
+          latest ??= retryInput;
+          void drain();
+        }, retryDelayMs);
       }
     } finally {
       running = undefined;
-      if (latest) void drain();
+      if (latest && !retryTimer) void drain();
     }
   }
 
@@ -76,6 +93,8 @@ export function createMarkdownDocument(
   function dispose() {
     if (disposed) return;
     disposed = true;
+    clearTimeout(retryTimer);
+    retryTimer = undefined;
     latest = previous = undefined;
     running?.abort();
     queue.release(documentId);
@@ -85,6 +104,10 @@ export function createMarkdownDocument(
     update(next: Update) {
       if (disposed) return;
       latest = next;
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = undefined;
+      }
       void drain();
     },
     dispose,

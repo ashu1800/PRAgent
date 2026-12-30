@@ -20,6 +20,11 @@ class StubWorker {
 const tree = { type: "root", children: [] } as const;
 const highlight: ContentTask = { kind: "highlight", input: { code: "1", lang: "js", themeName: "vesper", surface: "chat" } };
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
+const withDeadline = <T>(promise: Promise<T>, ms = 500): Promise<T> =>
+  Promise.race([
+    promise,
+    new Promise<never>((_, reject) => setTimeout(() => reject(new Error("deadline exceeded")), ms)),
+  ]);
 
 describe("shared content worker", () => {
   it("rechecks viewport priority, cancels queued work and ignores unrelated replies", async () => {
@@ -84,8 +89,14 @@ describe("shared content worker", () => {
     const shared = [queue.request(highlight), queue.request(highlight)];
     await tick();
     worker.onmessageerror!();
-    for (const task of shared) await assert.rejects(task, /unavailable/);
-    assert.equal(attempts, 4);
+    await assert.rejects(shared[0], /unavailable/);
+    // 排队的无关任务不连坐：在新 Worker 上继续执行并完成。
+    await wait(10);
+    const lastSent = worker.sent.at(-1)!;
+    assert.notEqual(lastSent.id, 4);
+    worker.reply({ id: lastSent.id, kind: "highlight", result: "recovered" });
+    assert.equal((await withDeadline(shared[1])).result, "recovered");
+    queue.dispose();
   });
 
   it("coalesces rapid updates, resends evicted bases and rejects stale replacements", async () => {
@@ -147,6 +158,96 @@ describe("shared content worker", () => {
     }
     assert.deepEqual(shown, [7, 0, 2, 3, 4, 5, 6].map((i) => `agent-${i}`));
     docs.forEach((doc) => doc.dispose());
+    queue.dispose();
+  });
+
+  it("keeps unrelated queued documents on the worker when one document times out", async () => {
+    const workers: StubWorker[] = [];
+    const queue = createContentQueue(() => {
+      const w = new StubWorker();
+      workers.push(w);
+      return w.asWorker();
+    }, { timeoutMs: 20, retryMs: 0 });
+    const shown = [[], [], []] as (string | null)[][];
+    const docs = shown.map((out) => createMarkdownDocument((snap) => out.push(snap ? snap.source : null), queue, { retryDelayMs: 10, maxInfraRetries: 3 }));
+    docs.forEach((doc, i) => doc.update({ source: `doc-${i}`, priority: "normal", streaming: true }));
+    // Never reply on the first worker: doc-0 times out there after 20ms. Reply on all later workers.
+    const deadline = Date.now() + 1500;
+    while (Date.now() < deadline && shown.some((out) => !out.includes(`doc-${shown.indexOf(out)}`))) {
+      for (const w of workers.slice(1)) {
+        for (const msg of w.sent.filter((m) => m.kind === "markdown")) {
+          w.reply({ id: msg.id, kind: "markdown", result: { kind: "tree", tree } });
+        }
+      }
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    for (let i = 0; i < 3; i++) {
+      assert.deepEqual(shown[i], [`doc-${i}`], `doc-${i} should publish its tree via worker without null fallback, got ${JSON.stringify(shown[i])}`);
+    }
+    docs.forEach((doc) => doc.dispose());
+    queue.dispose();
+  });
+
+  it("keeps pre-queued jobs running after a failure while rejecting new requests only during cooldown", async () => {
+    let startCalls = 0;
+    const worker = new StubWorker();
+    const queue = createContentQueue(() => {
+      startCalls += 1;
+      if (startCalls === 1) throw new Error("worker blocked");
+      return worker.asWorker();
+    }, { retryMs: 120, timeoutMs: 200 });
+    // Job 1 enters start() which throws; job 2 is queued behind it and must still run.
+    const first = queue.request(highlight);
+    const second = queue.request(highlight);
+    await assert.rejects(first, /unavailable/);
+    const duringCooldown = queue.request(highlight);
+    await assert.rejects(duringCooldown, /cooling down/);
+    // Job 2 should be dispatched on a new worker after the restart delay and complete.
+    for (let i = 0; i < 50 && !worker.sent.some((m) => m.kind === "highlight"); i++) {
+      await wait(10);
+    }
+    const sent = worker.sent.filter((m) => m.kind === "highlight").at(-1)!;
+    assert.ok(sent && sent.kind === "highlight", "pre-queued job should be sent to the new worker");
+    worker.reply({ id: sent.id, kind: "highlight", result: "after-restart" });
+    assert.equal((await withDeadline(second)).result, "after-restart");
+    queue.dispose();
+  });
+
+  it("retries a document after transient worker outage and resumes worker updates", async () => {
+    const worker = new StubWorker();
+    const queue = createContentQueue(() => worker.asWorker(), { retryMs: 0, timeoutMs: 500 });
+    const published: (string | null)[] = [];
+    const doc = createMarkdownDocument((snap) => published.push(snap?.source ?? null), queue, { retryDelayMs: 10, maxInfraRetries: 3 });
+    doc.update({ source: "第一版", priority: "normal", streaming: true });
+    await tick();
+    worker.reply({ id: 1, kind: "markdown", result: { kind: "tree", tree } });
+    await tick();
+    assert.deepEqual(published, ["第一版"]);
+
+    // Simulate transient failure (content failure excluded): reject next request as unavailable.
+    const failingQueue = queue as unknown as { request: (...args: unknown[]) => Promise<unknown> };
+    const origRequest = failingQueue.request.bind(queue);
+    let failOnce = true;
+    failingQueue.request = (task: unknown, opts: unknown) => {
+      if (failOnce) {
+        failOnce = false;
+        return Promise.reject(new Error("Content worker unavailable"));
+      }
+      return origRequest(task, opts);
+    };
+    doc.update({ source: "第一版追加", priority: "normal", streaming: true });
+    await wait(40);
+    const mdSent = worker.sent.filter((m) => m.kind === "markdown").at(-1)!;
+    worker.reply({ id: mdSent.id, kind: "markdown", result: { kind: "tree", tree } });
+    await tick();
+    doc.update({ source: "第一版追加后续", priority: "normal", streaming: true });
+    await tick();
+    const afterSent = worker.sent.filter((m) => m.kind === "markdown").at(-1)!;
+    assert.notEqual(afterSent.id, mdSent.id, "document must still send updates to the worker after transient outage");
+    worker.reply({ id: afterSent.id, kind: "markdown", result: { kind: "tree", tree } });
+    await tick();
+    assert.deepEqual(published, ["第一版", "第一版追加", "第一版追加后续"]);
+    doc.dispose();
     queue.dispose();
   });
 

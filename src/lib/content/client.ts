@@ -14,7 +14,7 @@ type Job = {
 };
 
 // 一次只投递一份工作，待处理项留在主线程，以便取消、调整顺序和合并增量。
-// 同级先进先出。较早的后台请求也会排到后续可见请求之前，避免一直饥饿。
+// 同级先进先出；延迟权重随等待时间抵消，等待超过 1 秒的后台请求优先于新入队的可见请求，避免饥饿。
 const PRIORITY_DELAY = { visible: 0, normal: 250, background: 1000 };
 
 export function createContentQueue(
@@ -26,8 +26,10 @@ export function createContentQueue(
   let current: Job | undefined;
   let nextId = 0;
   let wakeScheduled = false;
+  let disposed = false;
   let retryAt = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let wakeTimer: ReturnType<typeof setTimeout> | undefined;
 
   function stop() {
     clearTimeout(timer);
@@ -37,12 +39,40 @@ export function createContentQueue(
     worker = undefined;
   }
 
-  function fail() {
-    stop();
-    retryAt = performance.now() + retryMs;
-    if (current) pending.unshift(current);
+  // 单次任务超时或运行期崩溃只结束当前 Worker 与该任务，其余排队任务留给新 Worker 继续执行。
+  function failCurrent() {
+    const job = current;
     current = undefined;
-    for (const job of pending.splice(0)) {
+    stop();
+    if (job) {
+      job.cleanup();
+      job.reject(new Error("Content worker unavailable"));
+    }
+    if (!disposed && pending.length) schedule(Math.min(Math.max(retryMs, 0), 1000));
+  }
+
+  // Worker 启动失败时拒绝本次任务并进入冷却（冷却只拦新请求，排队任务稍后重试启动）。
+  function failStart() {
+    const job = current;
+    current = undefined;
+    stop();
+    retryAt = performance.now() + Math.max(0, retryMs);
+    if (job) {
+      job.cleanup();
+      job.reject(new Error("Content worker unavailable"));
+    }
+    if (!disposed && pending.length) schedule(Math.min(Math.max(retryMs, 0), 1000));
+  }
+
+  function failAll() {
+    disposed = true;
+    clearTimeout(wakeTimer);
+    wakeTimer = undefined;
+    stop();
+    const jobs = [...pending, ...(current ? [current] : [])];
+    pending.length = 0;
+    current = undefined;
+    for (const job of jobs) {
       job.cleanup();
       job.reject(new Error("Content worker unavailable"));
     }
@@ -65,7 +95,7 @@ export function createContentQueue(
 
   function pump() {
     wakeScheduled = false;
-    if (current) return;
+    if (disposed || current) return;
     clearTimeout(timer);
     if (!pending.length) {
       if (worker) timer = setTimeout(stop, idleMs);
@@ -76,32 +106,44 @@ export function createContentQueue(
       if (pending[i].order() < pending[first].order()) first = i;
     }
     const [job] = pending.splice(first, 1);
+    const hadWorker = Boolean(worker);
     current = job;
     try {
       if (!worker) {
         worker = start();
         worker.onerror = (event) => {
           event.preventDefault();
-          fail();
+          failCurrent();
         };
-        worker.onmessageerror = fail;
+        worker.onmessageerror = failCurrent;
         worker.onmessage = complete;
       }
-      timer = setTimeout(fail, timeoutMs);
+      timer = setTimeout(failCurrent, timeoutMs);
       worker.postMessage({ ...job.task, id: job.id } satisfies ContentRequest);
     } catch {
-      fail();
+      if (hadWorker) failCurrent();
+      else failStart();
     }
   }
 
-  function schedule() {
-    if (current || wakeScheduled) return;
+  function schedule(delayMs = 0) {
+    if (disposed || current) return;
+    if (delayMs > 0) {
+      if (wakeTimer) return;
+      wakeTimer = setTimeout(() => {
+        wakeTimer = undefined;
+        schedule();
+      }, delayMs);
+      return;
+    }
+    if (wakeScheduled) return;
     wakeScheduled = true;
     queueMicrotask(pump);
   }
 
   function request(task: ContentTask, { priority = "normal", signal }: TaskOptions = {}) {
     return new Promise<ContentResponse>((resolve, reject) => {
+      if (disposed) return reject(new Error("Content worker unavailable"));
       if (signal?.aborted) return reject(signal.reason);
       if (performance.now() < retryAt) return reject(new Error("Content worker cooling down"));
       const enqueued = performance.now();
@@ -123,14 +165,15 @@ export function createContentQueue(
   }
 
   function release(documentId: number) {
+    if (disposed) return;
     try {
       worker?.postMessage({ kind: "release", documentId } satisfies ContentRequest);
     } catch {
-      fail();
+      failCurrent();
     }
   }
 
-  return { request, release, dispose: fail };
+  return { request, release, dispose: failAll };
 }
 
 export const contentQueue = createContentQueue(() =>
