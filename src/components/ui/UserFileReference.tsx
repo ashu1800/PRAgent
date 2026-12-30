@@ -47,6 +47,20 @@ export const UserFileReferenceText: React.FC<{
         const chip = (
           <span
             data-user-file-ref={segment.path}
+            role={onOpenFile === null ? undefined : "button"}
+            tabIndex={onOpenFile === null ? undefined : 0}
+            aria-label={onOpenFile === null ? undefined : segment.label}
+            onKeyDown={
+              onOpenFile === null
+                ? undefined
+                : (event) => {
+                    if (event.key !== "Enter" && event.key !== " ") return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    if (onOpenFile) onOpenFile(segment.path);
+                    else void openLocalFileHref(segment.path);
+                  }
+            }
             onClick={
               onOpenFile === null
                 ? undefined

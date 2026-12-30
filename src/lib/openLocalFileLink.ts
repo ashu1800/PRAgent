@@ -53,6 +53,12 @@ export async function openLocalFileHref(href: string) {
     return true;
   };
 
+  if (resolveDownloadsFolderRelativePath(parsed)) {
+    if (await openDownloadsPreview()) return;
+    notify(cwd ? "chat.fileOpenFailed" : "chat.fileLinkNoWorkspace");
+    return;
+  }
+
   if (relPath) {
     if (!cwd) {
       if (await openDownloadsPreview()) return;

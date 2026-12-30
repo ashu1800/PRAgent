@@ -1,5 +1,5 @@
 import { openSharedImage } from "@/lib/viewTransition";
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import { ImageOff } from "lucide-react";
 import { ImagePreviewModal, type PreviewImageItem } from "@/components/ui/ImagePreviewModal";
 import { useI18n } from "@/lib/i18n";
@@ -50,7 +50,7 @@ interface ChatImageProps {
 
 export function ChatImage({ source, alt, title, thumbnail, onOpen }: ChatImageProps) {
   const { t } = useI18n();
-  const placeholder = useRef<HTMLSpanElement>(null);
+  const [placeholder, setPlaceholder] = useState<HTMLSpanElement | null>(null);
   const [loaded, setLoaded] = useState<string>();
   const [failed, setFailed] = useState(false);
   const [imgLoaded, setImgLoaded] = useState(false);
@@ -61,28 +61,34 @@ export function ChatImage({ source, alt, title, thumbnail, onOpen }: ChatImagePr
     setImgLoaded(false);
   }, [src]);
 
+  useEffect(() => {
+    setLoaded(undefined);
+    setFailed(false);
+  }, [source]);
+
   // Native lazy loading only defers <img> decoding, not the IPC request for its bytes.
   useEffect(() => {
-    if (typeof source === "string" || !placeholder.current) return;
+    if (typeof source === "string" || !placeholder || src) return;
+    const target = placeholder;
     let active = true;
     const observer = new IntersectionObserver(([entry]) => {
       if (!entry.isIntersecting) return;
       observer.disconnect();
       source().then(
-        (url) => { if (active) setLoaded(url); },
+        (url) => { if (active) { setLoaded(url); setFailed(false); } },
         () => { if (active) setFailed(true); }
       );
     }, { rootMargin: "240px" });
-    observer.observe(placeholder.current);
+    observer.observe(target);
     return () => {
       active = false;
       observer.disconnect();
     };
-  }, [source]);
+  }, [source, placeholder, src]);
 
   if (failed || src === "") {
     return (
-      <span className="inline-flex max-w-full items-center gap-1.5 text-xs text-tx-tertiary" title={t("image.loadFailed")}>
+      <span ref={setPlaceholder} className="inline-flex max-w-full items-center gap-1.5 text-xs text-tx-tertiary" title={t("image.loadFailed")}>
         <ImageOff className="size-4 shrink-0" aria-hidden />
         <span className="truncate">{alt || t("image.loadFailed")}</span>
       </span>
@@ -90,7 +96,7 @@ export function ChatImage({ source, alt, title, thumbnail, onOpen }: ChatImagePr
   }
   const frame = thumbnail ? "h-24 w-36" : "my-2 max-w-full";
   if (!src) {
-    return <span ref={placeholder} aria-label={t("common.loading")} role="status" className={`${frame} pragent-skeleton inline-block min-h-24 min-w-36 rounded-lg`} />;
+    return <span ref={setPlaceholder} aria-label={t("common.loading")} role="status" className={`${frame} pragent-skeleton inline-block min-h-24 min-w-36 rounded-lg`} />;
   }
   return (
     <button

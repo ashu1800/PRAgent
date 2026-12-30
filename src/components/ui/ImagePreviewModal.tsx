@@ -295,7 +295,7 @@ export function ImagePreviewModal({ image = null, gallery = null, onClose: dismi
             else applyScale(() => 2, { clientX: event.clientX, clientY: event.clientY });
           }}
         >
-          {srcUrl ? (
+          {srcUrl && !loadFailed ? (
             <div
               key={slideTick}
               className="pragent-lightbox-image pragent-lightbox-slide relative w-fit"
@@ -312,6 +312,7 @@ export function ImagePreviewModal({ image = null, gallery = null, onClose: dismi
                 title={t("imageCopy.hint")}
                 draggable={false}
                 onLoad={() => setImgReadyKey(srcUrl)}
+                onError={() => setFailedKey(currentKey)}
                 onContextMenu={copyImageOnContextMenu}
                 className={`${overlayMode
                   ? "block max-h-[76vh] max-w-[88vw] rounded-xl object-contain shadow-2xl"

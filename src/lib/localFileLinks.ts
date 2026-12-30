@@ -84,7 +84,8 @@ export function resolveLocalFileAbsolutePath(
     return normalizeAbsolutePath(parsed, windows);
   }
 
-  const aliasRest = downloadsDir ? downloadsAliasRemainder(parsed) : null;
+  const aliasRest = downloadsAliasRemainder(parsed);
+  if (aliasRest && !downloadsDir) return null;
   if (aliasRest && downloadsDir) {
     const windows =
       /^[a-z]:/i.test(downloadsDir) || downloadsDir.includes("\\") || downloadsDir.startsWith("\\\\");
