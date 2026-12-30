@@ -129,7 +129,6 @@ export const TodoDock: React.FC = () => {
             type="button"
             aria-expanded={expanded}
             aria-controls={expanded ? detailsId : undefined}
-            aria-label={toggleLabel}
             title={toggleLabel}
             onClick={() => setExpanded((value) => !value)}
             className="peer flex min-w-0 flex-1 cursor-pointer items-center gap-2 py-1.5 text-left after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:inset-ring-1 focus-visible:after:inset-ring-accent"

@@ -20,9 +20,9 @@ test("shows the built-in todo dock above the composer", async ({
   await expect(dock.locator('[data-todo-details="true"]')).toHaveCount(0);
   await expect(page.locator('[data-plugin-panel="dock"]')).toHaveCount(0);
 
-  await dock.getByRole("button", { name: "展开待办清单", exact: true }).click();
+  await dock.locator("button[aria-expanded]").click();
   await expect(dock).toHaveAttribute("data-todo-expanded", "true");
-  await expect(dock.getByRole("button", { name: "收起待办清单", exact: true })).toBeVisible();
+  await expect(dock.locator("button[aria-expanded=true]")).toBeVisible();
 
   const checklist = dock.locator('[data-todo-details="true"] [data-todo-checklist="true"]');
   await expect(checklist).toBeVisible();
@@ -63,7 +63,7 @@ test("shows the built-in todo dock above the composer", async ({
   expect(geometry!.trayBottom).toBeLessThanOrEqual(geometry!.boxTop + 1);
   expect(geometry!.widthDelta).toBeLessThanOrEqual(3);
 
-  await dock.getByRole("button", { name: "收起待办清单", exact: true }).click();
+  await dock.locator("button[aria-expanded=true]").click();
   await expect(dock).toHaveAttribute("data-todo-expanded", "false");
   await expect(dock.locator('[data-todo-details="true"]')).toHaveCount(0);
 });
@@ -88,7 +88,7 @@ test("长清单只滚动明细，展开时定位当前项，更新时保留手�
   }, completed);
   await updateTodos(34);
   await expect(dock).toHaveAttribute("data-todo-progress", "34/50");
-  const toggle = dock.getByRole("button", { name: /^(展开|收起)待办清单$/ });
+  const toggle = dock.locator("button[aria-expanded]");
   await toggle.click();
   const details = dock.locator("[data-todo-details]");
   const items = details.getByRole("listitem");
@@ -186,4 +186,23 @@ test("hides the todo dock after all items complete and restores it for new work"
   await expect(dock).toBeVisible();
   await expect(dock).toHaveAttribute("data-todo-progress", "1/3");
   await waitForRunToFinish(page);
+});
+
+test("expanded todo dock toggle exposes visible label text and passes axe label-content-name-mismatch", async ({ page }) => {
+  await page.goto("/?scenario=session&todo=sample");
+  const dock = page.locator('[data-todo-dock="true"]');
+  await expect(dock).toBeVisible();
+  const toggle = dock.locator('button[aria-expanded]');
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+
+  await expect(toggle).not.toHaveAttribute("aria-label", /.+/);
+  await expect(toggle).toHaveAttribute("title", "收起待办清单");
+
+  const { default: AxeBuilder } = await import("@axe-core/playwright");
+  const axe = await new AxeBuilder({ page })
+    .include('[data-todo-dock="true"]')
+    .withRules(["label-content-name-mismatch"])
+    .analyze();
+  expect(axe.violations).toEqual([]);
 });
