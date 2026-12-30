@@ -1,14 +1,12 @@
 import React from "react";
-import { ArrowUpRight, Check, ChevronRight, Clock, GitBranch } from "lucide-react";
+import { Check, ChevronRight, Clock, GitBranch } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
-import { Tooltip } from "@/components/ui/Tooltip";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { formatProgress } from "@/lib/timeline";
 import type { TimelineTaskReceipt, TimelineTaskStatus } from "@/types/ipc";
 
 interface TaskReceiptCardProps {
   receipt: TimelineTaskReceipt;
-  onOpenTask?: (treeId: string, taskId?: string) => void;
 }
 
 const STATUS_BADGE_CLASS: Partial<Record<TimelineTaskStatus, string>> = {
@@ -17,10 +15,7 @@ const STATUS_BADGE_CLASS: Partial<Record<TimelineTaskStatus, string>> = {
   retired: "bg-surface text-tx-muted line-through",
 };
 
-export const TaskReceiptCard: React.FC<TaskReceiptCardProps> = ({
-  receipt,
-  onOpenTask,
-}) => {
+export const TaskReceiptCard: React.FC<TaskReceiptCardProps> = ({ receipt }) => {
   const { locale, t } = useI18n();
   const decimals = (useConfigStore((s) => s.bundle?.effectiveSettings.timeline?.progressDecimals) ??
     2) as 0 | 1 | 2 | 3;
@@ -49,7 +44,7 @@ export const TaskReceiptCard: React.FC<TaskReceiptCardProps> = ({
     >
       <header className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5 font-medium text-tx-primary">
-          <GitBranch className="h-3.5 w-3.5 shrink-0 text-accent" />
+          <GitBranch aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-accent" />
           <span className="truncate" title={receipt.title}>
             {receipt.title}
           </span>
@@ -58,24 +53,12 @@ export const TaskReceiptCard: React.FC<TaskReceiptCardProps> = ({
           {pct(receipt.before) !== pct(receipt.after) && (
             <>
               <span className="text-tx-muted font-normal">{pct(receipt.before)}</span>
-              <ChevronRight className="h-3 w-3 text-tx-muted" />
+              <ChevronRight aria-hidden="true" className="h-3 w-3 text-tx-muted" />
             </>
           )}
           <span className={receipt.after > receipt.before ? "text-success" : "text-accent"}>
             {pct(receipt.after)}
           </span>
-          {onOpenTask && (
-            <Tooltip content={t("tl.openTaskTree")}>
-              <button
-                type="button"
-                onClick={() => onOpenTask(receipt.tree)}
-                aria-label={t("tl.openTaskTree")}
-                className="ml-1 flex h-5 w-5 items-center justify-center rounded-md text-tx-muted hover:bg-hover hover:text-tx-primary cursor-pointer"
-              >
-                <ArrowUpRight className="h-3.5 w-3.5" />
-              </button>
-            </Tooltip>
-          )}
         </div>
       </header>
 
@@ -96,19 +79,12 @@ export const TaskReceiptCard: React.FC<TaskReceiptCardProps> = ({
           const statusKey = `tl.status.${task.status}` as const;
           return (
             <li key={task.id}>
-              <button
-                type="button"
-                disabled={!onOpenTask}
-                onClick={onOpenTask ? () => onOpenTask(receipt.tree, task.id) : undefined}
-                className={`flex w-full items-center gap-2 rounded-lg bg-surface/70 px-2.5 py-1.5 text-left transition-colors ${
-                  onOpenTask ? "hover:bg-hover cursor-pointer" : "cursor-default"
-                }`}
-              >
+              <div className="flex w-full items-center gap-2 rounded-lg bg-surface/70 px-2.5 py-1.5 text-left">
                 <span className="flex h-4 w-4 shrink-0 items-center justify-center">
                   {task.status === "done" ? (
-                    <Check className="h-3.5 w-3.5 text-success" />
+                    <Check aria-hidden="true" className="h-3.5 w-3.5 text-success" />
                   ) : task.status === "active" ? (
-                    <Clock className="h-3.5 w-3.5 text-accent" />
+                    <Clock aria-hidden="true" className="h-3.5 w-3.5 text-accent" />
                   ) : (
                     <span
                       className={`h-2 w-2 rounded-full ${
@@ -141,22 +117,11 @@ export const TaskReceiptCard: React.FC<TaskReceiptCardProps> = ({
                 <span className="shrink-0 font-mono text-[11px] text-tx-muted tabular-nums">
                   {change(task.before, task.after)}
                 </span>
-              </button>
+              </div>
             </li>
           );
         })}
       </ul>
-
-      {receipt.total > receipt.tasks.length && onOpenTask && (
-        <button
-          type="button"
-          onClick={() => onOpenTask(receipt.tree)}
-          className="inline-flex items-center gap-1 text-[11px] font-medium text-accent hover:underline cursor-pointer"
-        >
-          <span>{t("tl.taskUpdateMore", { count: receipt.total - receipt.tasks.length })}</span>
-          <ArrowUpRight className="h-3 w-3" />
-        </button>
-      )}
     </section>
   );
 };
