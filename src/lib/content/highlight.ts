@@ -86,6 +86,7 @@ const ON_DEMAND_LANGS: Record<string, () => Promise<{ default: unknown }>> = {
 const THEME_LOADERS: Record<string, () => Promise<{ default: unknown }>> = {
   vesper: () => import("shiki/themes/vesper.mjs"),
   "github-light-default": () => import("shiki/themes/github-light-default.mjs"),
+  "github-dark-default": () => import("shiki/themes/github-dark-default.mjs"),
   "tokyo-night": () => import("shiki/themes/tokyo-night.mjs"),
   "gruvbox-light-soft": () => import("shiki/themes/gruvbox-light-soft.mjs"),
   "gruvbox-dark-soft": () => import("shiki/themes/gruvbox-dark-soft.mjs"),
