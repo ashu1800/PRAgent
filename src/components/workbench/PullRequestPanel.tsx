@@ -6,7 +6,7 @@ import { api } from "@/lib/tauri";
 import type { PullRequestCheckState, PullRequestLookup, PullRequestReview } from "@/types/ipc";
 
 const statusTone: Record<PullRequestCheckState, string> = {
-  passed: "bg-success-bg text-success",
+  passed: "bg-success-bg text-[color:color-mix(in_srgb,var(--ui-success)_88%,var(--ui-text-primary))]",
   failed: "bg-danger-bg text-danger",
   pending: "bg-warning-bg text-warning",
   cancelled: "bg-code text-tx-secondary",

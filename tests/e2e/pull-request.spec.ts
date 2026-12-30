@@ -1,6 +1,7 @@
 import { openMainView } from "./main-view-helpers";
 
 import { expect, test, type Page } from "@playwright/test";
+import AxeBuilder from "@axe-core/playwright";
 
 async function openReview(page: Page, scenario: string) {
   await page.goto(`/?scenario=session&pr=${scenario}`);
@@ -43,4 +44,20 @@ test("PR lookup explains missing GitHub CLI and rejects invalid numbers before I
   await review.getByLabel("PR 编号（可选）").clear();
   await review.getByRole("button", { name: "查询 PR" }).click();
   await expect(review.getByRole("alert")).toContainText("找不到 GitHub CLI");
+});
+
+test("light theme CI passed badge meets WCAG AA contrast", async ({ page }) => {
+  await page.goto("/?scenario=session&theme=light&pr=ambiguous");
+  await expect(page.locator("[data-turn-id]").first()).toBeVisible();
+  await openMainView(page, "变更");
+  await page.getByRole("button", { name: "PR 检查", exact: true }).click();
+  const review = page.getByRole("region", { name: "PR 检查" });
+  await review.getByRole("button", { name: "查询 PR" }).click();
+  await review.getByRole("button", { name: "#8", exact: true }).click();
+  await expect(review.getByText("Frontend build").locator("..")).toContainText("通过");
+  const axe = await new AxeBuilder({ page })
+    .include("#main-view-changes")
+    .withRules(["color-contrast"])
+    .analyze();
+  expect(axe.violations).toEqual([]);
 });
