@@ -180,7 +180,7 @@ const SubagentNoticeBubble: React.FC<SubagentNoticeBubbleProps> = ({
   );
 };
 
-const MESSAGE_FOLD_THRESHOLD_PX = 360;
+const MESSAGE_FOLD_HEIGHT_PX = 320;
 
 /** Wraps tall user messages with a 320px fade clamp + Show more/less toggle (`message-fold`). */
 const FoldableUserBubble: React.FC<{
@@ -207,20 +207,20 @@ const FoldableUserBubble: React.FC<{
 
   useLayoutEffect(() => {
     const el = bubbleRef.current;
-    if (!el || !messageFoldEnabled) {
+    const content = contentRef.current;
+    if (!el || !content || !messageFoldEnabled) {
       setOverflowing(false);
       return;
     }
     const measure = () => {
-      setOverflowing(el.scrollHeight >= MESSAGE_FOLD_THRESHOLD_PX);
+      const borderHeight = el.offsetHeight - el.clientHeight;
+      setOverflowing(content.offsetHeight + borderHeight > MESSAGE_FOLD_HEIGHT_PX);
     };
-    if (typeof ResizeObserver === "undefined") {
-      measure();
-      return;
-    }
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
     // 折叠后外框高度不变，观察内层才能感知附件收起。运行状态切换不会再重测历史气泡。
     const observer = new ResizeObserver(measure);
-    observer.observe(contentRef.current!);
+    observer.observe(content);
     return () => observer.disconnect();
   }, [messageFoldEnabled]);
 
@@ -228,9 +228,26 @@ const FoldableUserBubble: React.FC<{
     if (revealMatch) setExpanded(true);
   }, [revealMatch]);
   const folded = messageFoldEnabled && overflowing && !expanded;
-  // Cap overflowing drafts before the first measure pass so tall prompts never flash
-  // full-height on mount and dump hundreds of pixels into ChatView's collapse spacer.
-  const preFoldClamp = messageFoldEnabled && !expanded && !folded;
+  useLayoutEffect(() => {
+    const bubble = bubbleRef.current;
+    const content = contentRef.current;
+    if (!folded || !bubble || !content) return;
+    const controls = content.querySelectorAll<HTMLElement>("a[href], button, pre, [tabindex]");
+    if (controls.length === 0) return;
+    const sync = () => {
+      const bottom = bubble.getBoundingClientRect().bottom - bubble.clientTop;
+      for (const control of controls) {
+        control.inert = control.getBoundingClientRect().top >= bottom;
+      }
+    };
+    sync();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(sync);
+    observer?.observe(content);
+    return () => {
+      observer?.disconnect();
+      for (const control of controls) control.inert = false;
+    };
+  }, [folded, children]);
 
   return (
     <div className="flex w-full flex-col items-end">
@@ -239,8 +256,9 @@ const FoldableUserBubble: React.FC<{
         <div
           ref={bubbleRef}
           data-user-bubble
+          style={{ maxHeight: messageFoldEnabled && !expanded ? MESSAGE_FOLD_HEIGHT_PX : undefined }}
           className={`${isImageOnly ? "w-fit " : ""}max-w-[85%] rounded-[var(--ui-radius-user-bubble)] bg-user-bubble text-[length:var(--dsw-font-size-base)] leading-[calc(var(--dsw-font-size-base)+8px)] text-tx-primary ${
-            folded ? "dsh-message-fold-collapsed" : preFoldClamp ? "max-h-[320px] overflow-hidden" : ""
+            folded ? "dsh-message-fold-collapsed" : messageFoldEnabled && !expanded ? "overflow-clip" : ""
           }`}
         >
           <div ref={contentRef} className={`flex flex-col ${isImageOnly ? "p-2 gap-2" : "px-3.5 py-2.5 gap-2.5"}`}>
@@ -251,6 +269,7 @@ const FoldableUserBubble: React.FC<{
       {messageFoldEnabled && overflowing && (
         <button
           type="button"
+          aria-expanded={expanded}
           onClick={() => setExpanded((v) => !v)}
           className="mt-1 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] font-medium text-tx-tertiary hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
         >
@@ -962,11 +981,11 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
                       onClick={() =>
                         setOpenAttachmentKey((prev) => (prev === key ? null : key))
                       }
-                      className="inline-flex items-center gap-1 rounded-lg border border-bd-subtle bg-surface/80 px-2 py-0.5 text-[11px] font-mono text-tx-secondary hover:bg-hover hover:text-tx-primary cursor-pointer"
+                      className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-lg border border-bd-subtle bg-surface/80 px-2 py-0.5 text-left text-[11px] font-mono text-tx-secondary hover:bg-hover hover:text-tx-primary cursor-pointer"
                     >
                       <Paperclip className="w-3 h-3 text-accent shrink-0" />
-                      <span>{af.path}</span>
-                      {af.note && <span className="text-tx-muted">({af.note})</span>}
+                      <span className="min-w-0 [overflow-wrap:anywhere]">{af.path}</span>
+                      {af.note && <span className="min-w-0 text-tx-muted [overflow-wrap:anywhere]">({af.note})</span>}
                     </button>
                   );
                 })}
@@ -1274,31 +1293,6 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
 
 MessageBubble.displayName = "MessageBubble";
 
-function renderUserTextWithInlineCode(text: string, keyPrefix: number): React.ReactNode {
-  if (!text.includes("`")) return text;
-  const parts: React.ReactNode[] = [];
-  const re = /`([^`\r\n]+)`/g;
-  let lastIdx = 0;
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(text)) !== null) {
-    if (match.index > lastIdx) {
-      parts.push(text.slice(lastIdx, match.index));
-    }
-    parts.push(
-      <code
-        key={`${keyPrefix}-c-${match.index}`}
-        className="rounded-[5px] bg-[color-mix(in_srgb,var(--ui-text-primary)_6.5%,transparent)] px-1.5 py-[1px] font-mono text-[0.9em] text-tx-primary"
-      >
-        {match[1]}
-      </code>
-    );
-    lastIdx = match.index + match[0].length;
-  }
-  if (lastIdx === 0) return text;
-  if (lastIdx < text.length) parts.push(text.slice(lastIdx));
-  return parts;
-}
-
 const UserRichText: React.FC<{ text: string }> = memo(({ text }) => {
   const segments = useMemo(() => parseUserTextSegments(text), [text]);
   return (
@@ -1320,9 +1314,11 @@ const UserRichText: React.FC<{ text: string }> = memo(({ text }) => {
           >
             {seg.label}
           </a>
-        ) : (
-          <React.Fragment key={idx}>{renderUserTextWithInlineCode(seg.text, idx)}</React.Fragment>
-        )
+        ) : seg.type === "code" ? (
+          <code key={idx} className="rounded-[5px] bg-[color-mix(in_srgb,var(--ui-text-primary)_6.5%,transparent)] px-1.5 py-[1px] font-mono text-[0.9em] text-tx-primary">
+            {seg.text}
+          </code>
+        ) : seg.text
       )}
     </div>
   );

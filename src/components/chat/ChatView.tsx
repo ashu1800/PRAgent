@@ -1737,7 +1737,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
             const isCurrent = turn === streamTurn;
             const row = (
               <ChatTurn
-                key={turn.id}
+                key={`${sessionId}:${turn.id}`}
                 landing={searchJump?.entryId === turn.id ? searchJump.landing : undefined}
                 entries={turn.entries}
                 toolResultMap={isCurrent ? toolResultMap : index.historyResults}

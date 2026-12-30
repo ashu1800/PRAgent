@@ -10,6 +10,7 @@ export type UserFileReferenceSegment =
 
 export type UserTextSegment =
   | { type: "text"; text: string }
+  | { type: "code"; text: string }
   | { type: "link"; label: string; href: string }
   | { type: "file"; path: string; label: string };
 
@@ -120,7 +121,12 @@ function trimTrailingUrlPunctuation(raw: string): { url: string; trailing: strin
 const USER_LINK_TOKEN_RE =
   /\[([^\]\r\n]+)\]\((https?:\/\/[^\s<>()]+(?:\([^\s<>()]*\)[^\s<>()]*)*)\)|<(https?:\/\/[^\s<>]+)>|https?:\/\/[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+|(^|[\s([{<"'“‘（【《「『\u4e00-\u9fff])(www\.[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::\d+)?(?:\/[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]*)?)/g;
 
-const USER_FILE_REFERENCE_RE = /(^|[\s([{,'"])@"([^"\r\n]+)"/gu;
+const USER_FILE_REFERENCE_RE = /(?<prefix>^|[\s([{,'"])@"(?<path>[^"\r\n]+)"/gu;
+const INLINE_CODE_RE = /`(?<code>[^`\r\n]+)`/;
+const USER_TEXT_TOKEN_RE = new RegExp(
+  [USER_LINK_TOKEN_RE.source, USER_FILE_REFERENCE_RE.source, INLINE_CODE_RE.source].join("|"),
+  "g",
+);
 
 export function referencedFileName(path: string): string {
   const trimmed = path.replace(/[\\/]+$/, "");
@@ -173,7 +179,8 @@ export function stripUserFileReferences(input: string, fileText: "label" | "path
     .join("");
 }
 
-function parseUserLinkSegments(input: string): UserTextSegment[] {
+/** Match complete tokens in reading order, so their contents stay literal. */
+export function parseUserTextSegments(input: string): UserTextSegment[] {
   const segments: UserTextSegment[] = [];
   let cursor = 0;
 
@@ -187,7 +194,7 @@ function parseUserLinkSegments(input: string): UserTextSegment[] {
     }
   };
 
-  for (const match of input.matchAll(USER_LINK_TOKEN_RE)) {
+  for (const match of input.matchAll(USER_TEXT_TOKEN_RE)) {
     const start = match.index ?? 0;
     if (start > cursor) {
       pushText(input.slice(cursor, start));
@@ -198,6 +205,20 @@ function parseUserLinkSegments(input: string): UserTextSegment[] {
     const angleHref = match[3];
     const wwwPrefix = match[4] ?? "";
     const wwwBody = match[5];
+
+    const { code, path, prefix } = match.groups ?? {};
+    if (code !== undefined || path !== undefined) {
+      if (code !== undefined) {
+        segments.push({ type: "code", text: code });
+      } else if (path.trim()) {
+        pushText(prefix);
+        segments.push({ type: "file", path, label: referencedFileName(path) });
+      } else {
+        pushText(match[0]);
+      }
+      cursor = start + match[0].length;
+      continue;
+    }
 
     if (mdLabel && mdHref) {
       if (isSafeUserLinkUrl(mdHref)) {
@@ -245,37 +266,6 @@ function parseUserLinkSegments(input: string): UserTextSegment[] {
 
   if (cursor < input.length) {
     pushText(input.slice(cursor));
-  }
-  return segments;
-}
-
-/**
- * Tokenizes plain user prompt text into text runs, `@"path"` file references, and validated clickable links
- * (supports Markdown links, angle-bracket links, bare http(s) URLs, and standalone `www.` URLs).
- */
-export function parseUserTextSegments(input: string): UserTextSegment[] {
-  if (!input) return [];
-  const segments: UserTextSegment[] = [];
-
-  const pushText = (text: string) => {
-    if (!text) return;
-    const prev = segments[segments.length - 1];
-    if (prev && prev.type === "text") {
-      prev.text += text;
-    } else {
-      segments.push({ type: "text", text });
-    }
-  };
-
-  for (const segment of parseUserFileReferenceSegments(input)) {
-    if (segment.type === "file") {
-      segments.push(segment);
-      continue;
-    }
-    for (const linkSegment of parseUserLinkSegments(segment.text)) {
-      if (linkSegment.type === "text") pushText(linkSegment.text);
-      else segments.push(linkSegment);
-    }
   }
   return segments;
 }

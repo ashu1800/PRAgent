@@ -2888,8 +2888,7 @@ pre.pragent-tool-stream { max-height: 12lh; }
 /* User message fold mask */
 .dsh-message-fold-collapsed {
   box-sizing: border-box;
-  max-height: 320px;
-  overflow: hidden;
+  overflow: clip;
   -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 52px), transparent 100%);
   mask-image: linear-gradient(to bottom, black calc(100% - 52px), transparent 100%);
 }

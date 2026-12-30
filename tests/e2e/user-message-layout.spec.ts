@@ -1,4 +1,78 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+
+async function openSyntheticUserMessage(page: Page, prompt: string) {
+  await page.goto("/?scenario=session");
+  const message = page.locator('[data-message-id="u1"]').first();
+  await expect(message.locator("[data-user-bubble]")).toBeVisible();
+  await page.evaluate(async (text) => {
+    const path = "/src/stores/useSessionStore.ts";
+    const url = performance.getEntriesByType("resource").find(entry => new URL(entry.name).pathname === path)?.name ?? path;
+    const { useSessionStore } = await import(url);
+    const current = structuredClone(useSessionStore.getState().current);
+    current.linearEntries.find((entry: { id: string }) => entry.id === "u1").message.content = [{ type: "text", text }];
+    useSessionStore.setState({ current });
+  }, prompt);
+  return message;
+}
+
+test("a message just over the fold height can be read in full", async ({ page }) => {
+  const message = await openSyntheticUserMessage(page, Array.from({ length: 14 }, (_, i) => "Line " + i).join("\n"));
+  const bubble = message.locator("[data-user-bubble]");
+  const expand = message.getByRole("button", { name: "展开更多" });
+  await expect(expand).toBeVisible();
+  const geometry = await bubble.evaluate(el => [el.clientHeight, el.scrollHeight]);
+  expect(geometry[1]).toBeGreaterThan(geometry[0]);
+  expect(geometry[1]).toBeLessThan(360);
+  await expand.click();
+  await expect.poll(() => bubble.evaluate(el => el.scrollHeight - el.clientHeight)).toBe(0);
+});
+
+test("folded links follow keyboard visibility and session changes reset expansion", async ({ page }) => {
+  const prompt = ["https://example.invalid/first", ...Array(32).fill("line"), "https://example.invalid/last"].join("\n");
+  const message = await openSyntheticUserMessage(page, prompt);
+  const first = message.getByRole("link", { name: /first$/ });
+  const last = message.getByRole("link", { name: /last$/ });
+  const expand = message.getByRole("button", { name: "展开更多" });
+  await expect(expand).toBeVisible();
+  await first.focus();
+  await page.keyboard.press("Tab");
+  await expect(expand).toBeFocused();
+  await expand.press("Enter");
+  await first.focus();
+  await page.keyboard.press("Tab");
+  await expect(last).toBeFocused();
+
+  await page.evaluate(async () => {
+    const load = (path: string) => import(performance.getEntriesByType("resource")
+      .find(entry => new URL(entry.name).pathname === path)?.name ?? path);
+    const { useSessionStore } = await load("/src/stores/useSessionStore.ts");
+    const { api } = await load("/src/lib/tauri.ts");
+    const copy = structuredClone(useSessionStore.getState().current);
+    copy.sessionId = "synthetic-branch";
+    copy.sessionPath = "C:/mock/synthetic-branch.jsonl";
+    copy.linearEntries.find((entry: { id: string }) => entry.id === "u1").message.content[0].text += "\nBranch copy";
+    api.sessionLoad = async () => copy;
+    await useSessionStore.getState().openSession(copy.sessionPath);
+  });
+  await expect(message.locator("[data-user-bubble]")).toContainText("Branch copy");
+  await expect(expand).toBeVisible();
+});
+
+test("long attachment paths wrap within a narrow bubble and remain readable", async ({ page }) => {
+  await page.setViewportSize({ width: 560, height: 780 });
+  const path = "C:/mock/" + "longname".repeat(24) + ".txt";
+  const message = await openSyntheticUserMessage(page, 'Attachment\n\n<attached_files>\n<file path="' + path + '">\nFile contents\n</file>\n</attached_files>');
+  const button = message.getByRole("button", { name: path });
+  await expect(button).toBeVisible();
+  const overhang = await button.evaluate(el => {
+    const chip = el.getBoundingClientRect();
+    const bubble = el.closest("[data-user-bubble]")!.getBoundingClientRect();
+    return Math.max(bubble.left - chip.left, chip.right - bubble.right);
+  });
+  expect(overhang).toBeLessThanOrEqual(1);
+  await button.click();
+  await expect(message.getByText("File contents", { exact: true })).toBeVisible();
+});
 
 // Minimal 1x1 transparent PNG
 const TINY_PNG = Buffer.from(

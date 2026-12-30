@@ -5991,6 +5991,21 @@ describe("sessionNotifications", () => {
 });
 
 describe("userMessageLayout", () => {
+  it("preserves URLs and file references inside inline code", () => {
+    assert.deepEqual(parseUserTextSegments('`https://example.org` and `read @"a.txt"` then https://example.org'), [
+      { type: "code", text: "https://example.org" },
+      { type: "text", text: " and " },
+      { type: "code", text: 'read @"a.txt"' },
+      { type: "text", text: " then " },
+      { type: "link", label: "https://example.org", href: "https://example.org" },
+    ]);
+    assert.deepEqual(parseUserTextSegments('[use `x`](https://example.org) @"a`b`c.txt"'), [
+      { type: "link", label: "use `x`", href: "https://example.org" },
+      { type: "text", text: " " },
+      { type: "file", path: "a`b`c.txt", label: "a`b`c.txt" },
+    ]);
+  });
+
   it("parses bare URLs, Markdown links, angle-bracket URLs, and www domains while trimming punctuation", () => {
     const segs = parseUserTextSegments(
       "参考 (https://en.wikipedia.org/wiki/Foo_(bar)), [设计](https://example.com/a?x=1)，<http://localhost:3000> 以及 www.a.com www.b.com。",
