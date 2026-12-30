@@ -87,18 +87,23 @@ export const CompactionStatusCard: React.FC<CompactionStatusCardProps> = ({
     if (phase === "splitting") {
       return t("chat.compaction.desc.splitting", { count: Math.max(1, splitCount) });
     }
-    if (receivedChars > 0) {
-      return t("chat.compaction.desc.streaming", {
-        chars: receivedChars.toLocaleString(locale),
-      });
-    }
-    if (totalChunks > 1 && completedChunks > 0) {
+    if (phase === "merging") return t("chat.compaction.desc.merging");
+    if (totalChunks > 1 && completedChunks > 0 && completedChunks < totalChunks) {
       return t("chat.compaction.desc.chunksProgress", {
         done: completedChunks,
         total: totalChunks,
       });
     }
-    if (slowStage >= 2) return t("chat.compaction.desc.waitingVerySlow");
+    if (slowStage >= 2) {
+      return reason === "manual"
+        ? t("chat.compaction.desc.waitingVerySlowManual")
+        : t("chat.compaction.desc.waitingVerySlow");
+    }
+    if (receivedChars > 0) {
+      return t("chat.compaction.desc.streaming", {
+        chars: receivedChars.toLocaleString(locale),
+      });
+    }
     if (slowStage >= 1) return t("chat.compaction.desc.waitingSlow");
     return reason === "manual"
       ? t("chat.compaction.desc.waitingManual")

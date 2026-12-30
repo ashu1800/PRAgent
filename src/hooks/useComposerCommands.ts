@@ -527,7 +527,12 @@ export function useComposerCommands({
       if (raw === "/compact" || raw.startsWith("/compact ")) {
         clearDraftNow();
         const instr = raw.slice("/compact".length).trim() || undefined;
-        await compactNow(instr);
+        const result = await compactNow(instr);
+        if (result !== "compacted") {
+          restoreDraft?.();
+          flashNotice(t("toast.compactBusy"), true);
+          return;
+        }
         appToast.success(t("toast.compacted"));
         return;
       }

@@ -5,6 +5,7 @@ import { useSessionLive, useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { focusComposer } from "@/lib/composerDraft";
 import { appToast } from "@/lib/toast";
+import { translate } from "@/lib/i18n";
 import { filterScopedModels } from "@/lib/agentHelpers";
 import { TitleBar } from "./TitleBar";
 import { LeftSidebar } from "./LeftSidebar";
@@ -232,11 +233,14 @@ export const AppShell: React.FC = () => {
       } else if (
         !inEditable &&
         matchesHotkey(e, resolved.compactSession) &&
-        sessState.current &&
-        !sessState.isRunning
+        sessState.current
       ) {
         e.preventDefault();
-        void sessState.compactNow().catch(reportActionError);
+        void sessState.compactNow().then((result) => {
+          if (result === "busy") {
+            appToast.info(translate(appState.locale, "toast.compactBusy"));
+          }
+        }).catch(reportActionError);
       } else if (!inEditable && matchesHotkey(e, resolved.focusComposer)) {
         e.preventDefault();
         focusComposer();

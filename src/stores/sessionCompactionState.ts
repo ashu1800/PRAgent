@@ -48,6 +48,7 @@ export function updateCompactionProgress(
   progress: CompactionProgressInfo,
   now = Date.now(),
 ): CompactionState {
+  if (!state.isCompacting) return state;
   return {
     isCompacting: true,
     compactionStartedAt: state.compactionStartedAt ?? now,

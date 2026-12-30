@@ -1030,6 +1030,23 @@ describe("session run state", () => {
     assert.deepEqual(finishCompaction(), createEmptyCompactionState());
   });
 
+  it("ignores late compaction progress after compaction has finished", () => {
+    const finished = finishCompaction();
+    const late = updateCompactionProgress(finished, {
+      phase: "summarizing",
+      reason: "manual",
+      round: 1,
+      completedChunks: 0,
+      totalChunks: 1,
+      receivedChars: 80,
+      requestCount: 1,
+      splitCount: 0,
+    }, 40);
+    assert.equal(late.isCompacting, false);
+    assert.equal(late.compactionProgress, null);
+    assert.deepEqual(late, createEmptyCompactionState());
+  });
+
   it("keeps Computer Use status scoped to one live run and ordered across tasks", () => {
     const run = startSessionRun(createEmptyRunState(), "r", 1);
     const event = {

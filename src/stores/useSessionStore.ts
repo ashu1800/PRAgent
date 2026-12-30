@@ -269,7 +269,7 @@ interface SessionStoreState {
   discardRecovered: (queueType: "steer" | "followUp", itemId: string) => Promise<boolean>;
   restoreQueued: (queueType: "steer" | "followUp", itemId: string) => Promise<boolean>;
   updateQueued: (queueType: "steer" | "followUp", itemId: string, text: string) => Promise<boolean>;
-  compactNow: (customInstructions?: string) => Promise<void>;
+  compactNow: (customInstructions?: string) => Promise<"compacted" | "busy">;
   clearError: () => void;
   clearCompactionNotice: () => void;
   dismissCacheWarning: () => void;
@@ -1541,8 +1541,9 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   async compactNow(customInstructions) {
     const cur = get().current;
     const curRs = cur ? get().runStates[cur.sessionId] : undefined;
-    if (!cur || curRs?.isRunning || curRs?.isCompacting) return;
+    if (!cur || curRs?.isRunning || curRs?.isCompacting) return "busy";
     const originSessionId = cur.sessionId;
+    let compactionError: string | null = null;
     set((s) =>
       updateSessionRun(s, originSessionId, (rs) => ({
         ...rs,
@@ -1556,16 +1557,17 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
           if (ev.type === "compactionProgress") {
             set((s) => updateSessionRun(s, originSessionId, (rs) => updateCompactionProgress(rs, ev.progress)));
           } else if (ev.type === "compactionEnd") {
+            compactionError = ev.error?.trim() || null;
             set((s) => finishCompaction(s, originSessionId, ev.contextStats, ev.error));
           }
       });
-      if (deletedSessionIds.has(originSessionId)) {
-        return;
-      }
+      if (compactionError) throw new Error(compactionError);
+      if (deletedSessionIds.has(originSessionId)) return "busy";
       markHistoryChanged(originSessionId);
       await reloadCurrentSession(originSessionId, get, set);
-      if (deletedSessionIds.has(originSessionId)) return;
+      if (deletedSessionIds.has(originSessionId)) return "busy";
       set((s) => updateSessionRun(s, originSessionId, (rs) => setSessionCompacting(rs, false)));
+      return "compacted";
     } catch (e) {
       if (deletedSessionIds.has(originSessionId)) throw e;
       const msg = e instanceof Error ? e.message : String(e);
