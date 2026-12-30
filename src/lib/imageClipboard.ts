@@ -4,10 +4,10 @@ import { api } from "@/lib/tauri";
 import { appToast } from "@/lib/toast";
 import { translate } from "@/lib/i18n";
 import { useAppStore } from "@/stores/useAppStore";
-import { bytesToBase64, parseImageDataUrl } from "@/lib/imageData";
+import { bytesToBase64, parseImageDataUrl, resolveClipboardMime } from "@/lib/imageData";
 
 /** Either decoded base64 bytes or a remote URL the backend should download. */
-type ImageClipboardSource = { data: string } | { url: string };
+type ImageClipboardSource = { data: string; mimeType?: string } | { url: string };
 
 function copyMessageKey(key: "imageCopy.success" | "imageCopy.failed"): string {
   return translate(useAppStore.getState().locale, key);
@@ -18,7 +18,7 @@ function copyMessageKey(key: "imageCopy.success" | "imageCopy.failed"): string {
  * locally; `http(s)` URLs are handed to the backend because a webview `fetch`
  * of a third-party image is usually blocked by CORS.
  */
-async function resolveImageSource(src: string): Promise<ImageClipboardSource | null> {
+export async function resolveImageSource(src: string): Promise<ImageClipboardSource | null> {
   const trimmed = src.trim();
   // Rasterize SVG and blob images via <img> without requiring fetch access in the webview.
   if (/^(?:data:image\/svg\+xml[;,]|blob:)/i.test(trimmed)) {
@@ -38,7 +38,7 @@ async function resolveImageSource(src: string): Promise<ImageClipboardSource | n
     return parseImageDataUrl(canvas.toDataURL("image/png"));
   }
   const parsed = parseImageDataUrl(trimmed);
-  if (parsed) return { data: parsed.data };
+  if (parsed) return { data: parsed.data, mimeType: parsed.mimeType };
   if (/^https?:\/\//i.test(trimmed)) return { url: trimmed };
   // Other sources the webview can read directly.
   try {
@@ -48,7 +48,7 @@ async function resolveImageSource(src: string): Promise<ImageClipboardSource | n
     if (!blob.type.startsWith("image/")) return null;
     const bytes = new Uint8Array(await blob.arrayBuffer());
     if (bytes.length === 0) return null;
-    return { data: bytesToBase64(bytes) };
+    return { data: bytesToBase64(bytes), mimeType: blob.type };
   } catch {
     return null;
   }
@@ -56,7 +56,7 @@ async function resolveImageSource(src: string): Promise<ImageClipboardSource | n
 
 async function writeImageClipboard(source: ImageClipboardSource): Promise<boolean> {
   try {
-    await api.copyImageToClipboard(source);
+    await api.copyImageToClipboard("data" in source ? { data: source.data } : { url: source.url });
     return true;
   } catch {
     // Fall through: mock/dev builds and web builds lack the native command.
@@ -69,8 +69,11 @@ async function writeImageClipboard(source: ImageClipboardSource): Promise<boolea
     const binary = atob(source.data);
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-    const blob = new Blob([bytes], { type: "image/png" });
-    await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })]);
+    const mime = resolveClipboardMime(source.mimeType);
+
+    const blob = new Blob([bytes], { type: mime });
+
+    await navigator.clipboard.write([new ClipboardItem({ [mime]: blob })]);
     return true;
   } catch {
     return false;

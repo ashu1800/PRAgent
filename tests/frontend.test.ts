@@ -116,7 +116,7 @@ import { splitStreamingMarkdownBlocks } from "../src/lib/markdownBlocks.ts";
 import { resolveProviderIconKey } from "../src/lib/providerBrand.ts";
 import { generateProviderId, getProviderDisplayName } from "../src/components/settings/providerConfig.ts";
 import { wheelTargetsNestedScroller } from "../src/lib/scroll.ts";
-import { bytesToBase64, parseImageDataUrl } from "../src/lib/imageData.ts";
+import { bytesToBase64, parseImageDataUrl, resolveClipboardMime } from "../src/lib/imageData.ts";
 import { formatGoalDuration, goalActiveElapsedMs } from "../src/lib/goalDuration.ts";
 import { normalizeTodoText, summarizeTodoList, todoStatusI18nKey } from "../src/lib/todoList.ts";
 import {
@@ -3105,6 +3105,14 @@ describe("image clipboard data", () => {
 
   it("falls back to png when the data URL has no mime type", () => {
     assert.equal(parseImageDataUrl("data:;base64,AAEC")?.mimeType, "image/png");
+  });
+
+  it("keeps a valid source mime when writing a clipboard fallback item", () => {
+    const jpegType = parseImageDataUrl("data:image/jpeg;base64,AAEC")?.mimeType ?? "";
+    assert.equal(resolveClipboardMime(jpegType), jpegType);
+    const defaultType = parseImageDataUrl("data:;base64,AAEC")?.mimeType ?? "";
+    assert.equal(resolveClipboardMime(), defaultType);
+    assert.equal(resolveClipboardMime("text/plain"), defaultType);
   });
 
   it("strips whitespace inside the payload", () => {

@@ -35,3 +35,10 @@ export function bytesToBase64(bytes: Uint8Array): string {
   }
   return btoa(binary);
 }
+/**
+ * Clipboard fallback item MIME type. Keeps a valid source `image/*` type and
+ * defaults to PNG when the original format is unknown.
+ */
+export function resolveClipboardMime(mimeType?: string): string {
+  return mimeType && mimeType.startsWith("image/") ? mimeType : "image/png";
+}
