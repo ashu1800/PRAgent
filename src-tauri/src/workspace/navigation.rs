@@ -34,12 +34,20 @@ enum Language {
 
 impl Language {
     fn of(path: &Path) -> Option<Self> {
-        match path.extension()?.to_str()? {
-            "rs" => Some(Self::Rust),
-            "ts" | "tsx" | "mts" | "cts" => Some(Self::TypeScript),
-            "go" => Some(Self::Go),
-            "py" | "pyi" => Some(Self::Python),
-            _ => None,
+        let extension = path.extension()?.to_str()?;
+        if extension.eq_ignore_ascii_case("rs") {
+            Some(Self::Rust)
+        } else if ["ts", "tsx", "mts", "cts"]
+            .iter()
+            .any(|ext| extension.eq_ignore_ascii_case(ext))
+        {
+            Some(Self::TypeScript)
+        } else if extension.eq_ignore_ascii_case("go") {
+            Some(Self::Go)
+        } else if extension.eq_ignore_ascii_case("py") || extension.eq_ignore_ascii_case("pyi") {
+            Some(Self::Python)
+        } else {
+            None
         }
     }
 
@@ -685,6 +693,23 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn language_extensions_are_ascii_case_insensitive() {
+        for (name, language) in [
+            ("MAIN.RS", Language::Rust),
+            ("App.TS", Language::TypeScript),
+            ("App.TSX", Language::TypeScript),
+            ("lib.MTS", Language::TypeScript),
+            ("lib.CTS", Language::TypeScript),
+            ("main.GO", Language::Go),
+            ("main.PY", Language::Python),
+            ("types.PYI", Language::Python),
+        ] {
+            assert_eq!(Language::of(Path::new(name)), Some(language), "{name}");
+        }
+        assert_eq!(Language::of(Path::new("notes.MD")), None);
     }
 
     #[test]

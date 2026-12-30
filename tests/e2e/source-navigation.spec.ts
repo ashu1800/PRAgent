@@ -320,3 +320,29 @@ test("code_refactor cards show per-file preview and applied diffs without counti
     name: "本轮变更与命令 2 个文件 · 0 条命令 +2 −2", exact: true,
   })).toBeVisible();
 });
+
+test("source navigation places the initial caret after leading indentation", async ({ page }) => {
+  await page.goto("/?scenario=session&navigation=enabled");
+  await openFiles(page);
+  await page.getByRole("button", { name: "main.rs", exact: true }).first().waitFor();
+  await page.evaluate(() => {
+    const ipc = (window as unknown as {
+      __TAURI_INTERNALS__: { invoke(command: string, args?: Record<string, unknown>): Promise<unknown> };
+    }).__TAURI_INTERNALS__;
+    const original = ipc.invoke.bind(ipc);
+    ipc.invoke = async (command, args) => {
+      if (command === "workspace_read_file_preview" && args?.path === "main.rs") {
+        const content = "    let helper = 1;\nfn main() {}\n";
+        return { relPath: "main.rs", kind: "text", content, size: content.length, truncated: false, revision: "indent-rev-1" };
+      }
+      return original(command, args);
+    };
+  });
+  await page.getByRole("button", { name: "main.rs", exact: true }).click();
+  await page.getByRole("button", { name: "代码导航", exact: true }).click();
+  const preview = page.getByRole("textbox", { name: "源码预览（只读）" });
+  await expect(preview).toBeFocused();
+  const selectionStart = await preview.evaluate((el: HTMLTextAreaElement) => el.selectionStart);
+  expect(selectionStart).toBe(4);
+  await expect(page.getByText("第 1 行，第 5 列", { exact: true })).toBeVisible();
+});

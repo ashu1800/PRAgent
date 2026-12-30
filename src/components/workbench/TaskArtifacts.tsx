@@ -5,6 +5,7 @@ import { useI18n } from "@/lib/i18n";
 import { Select } from "@/components/ui/Select";
 import { api } from "@/lib/tauri";
 import { normalizeWorkspacePathKey } from "@/lib/agentHelpers";
+import { isValidTaskArtifactUrl } from "@/lib/taskArtifacts";
 import { useAppStore } from "@/stores/useAppStore";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
@@ -63,8 +64,18 @@ export function TaskArtifacts({ sessionId, target }: { sessionId: string; target
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (!label.trim() || !address.trim()) return;
-    void change({ action: "add", label, link: kind === "file" ? { kind, path: address } : { kind, url: address } });
+    const trimmedLabel = label.trim();
+    const trimmedAddress = address.trim();
+    if (!trimmedLabel || !trimmedAddress || busy || running) return;
+    if (kind === "link" && !isValidTaskArtifactUrl(trimmedAddress)) {
+      setError(t("taskArtifacts.invalidLink"));
+      return;
+    }
+    void change({
+      action: "add",
+      label: trimmedLabel,
+      link: kind === "file" ? { kind, path: trimmedAddress } : { kind, url: trimmedAddress },
+    });
   };
 
   const open = async (artifactId: string) => {
@@ -81,7 +92,7 @@ export function TaskArtifacts({ sessionId, target }: { sessionId: string; target
       const link = await api.taskArtifactDestination(sessionId, target, snapshot.revision, artifactId);
       if (!isCurrent()) return;
       if (link.kind === "link") {
-        if (!/^https?:\/\//i.test(link.url)) {
+        if (!/^https:\/\//i.test(link.url)) {
           setError(t("taskArtifacts.openError"));
           return;
         }
@@ -182,9 +193,10 @@ export function TaskArtifacts({ sessionId, target }: { sessionId: string; target
         <div className="flex flex-wrap items-center gap-1">
           <p role="alert" className="min-w-0 break-words text-danger">{error ?? t("taskArtifacts.loadError")}</p>
           <button type="button" disabled={busy} onClick={() => {
-            resetForm();
+            // 编辑失败后刷新只重取列表并保留草稿；初次加载失败才清空表单。
+            if (!snapshot) resetForm();
+            else setError(undefined);
             setSnapshot(undefined);
-            setError(undefined);
             setAttempt((count) => count + 1);
           }} className={`${control} hover:bg-hover`}>{t("taskArtifacts.refresh")}</button>
         </div>

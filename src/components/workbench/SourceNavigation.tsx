@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ComponentType } from "react";
 import { AlertCircle, Crosshair, Info, List, MessageSquarePlus, Search, Type, Waypoints } from "lucide-react";
 import { appendComposerReference } from "@/lib/composerDraft";
+import { initialSourceCaretOffset } from "@/lib/sourceNavigation";
 import { useI18n } from "@/lib/i18n";
 import { api } from "@/lib/tauri";
 import type { NavigationErrorStatus, NavigationLocation, NavigationMode, NavigationResult } from "@/types/ipc";
@@ -84,13 +85,9 @@ export function SourceNavigation({ cwd, path, revision, content, initialLine, on
   useEffect(() => {
     const input = source.current;
     if (!input) return;
-    let offset = 0;
-    for (let line = 1; line < clampedInitialLine; line += 1) {
-      const next = input.value.indexOf("\n", offset);
-      if (next < 0) break;
-      offset = next + 1;
-    }
+    const offset = initialSourceCaretOffset(input.value, clampedInitialLine);
     input.setSelectionRange(offset, offset);
+    setPosition(readPosition());
     input.scrollTop = Math.max(0, clampedInitialLine - 3) * 20;
     input.focus({ preventScroll: true });
   }, [clampedInitialLine]);
