@@ -1,6 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import type { TurnGroup } from "@/lib/chatTurns";
-import { createTurnSearchController, type TurnSearchResult, type TurnSearchWorkerLike } from "@/lib/turnSearch";
+import {
+  createTurnSearchController,
+  type TurnSearchResult,
+  type TurnSearchWorkerHealth,
+  type TurnSearchWorkerLike,
+} from "@/lib/turnSearch";
+import type { DisplayEntry } from "@/types/ipc";
 import { getLoadedSessionToolText, loadSessionToolText } from "@/stores/useSessionStore";
 
 function startWorker(): TurnSearchWorkerLike {
@@ -11,7 +17,18 @@ function startWorker(): TurnSearchWorkerLike {
 const EMPTY: TurnSearchResult = { matches: [], pending: false };
 const WAITING: TurnSearchResult = { matches: [], pending: true };
 
-// 只替换确实含有延迟正文的消息，普通轮次保留对象身份，供增量索引复用。
+// Worker 失败后由本窗口共享的健康位直接走本地索引，避免每次重开查找都再超时一次。
+const workerHealth: TurnSearchWorkerHealth = { failed: false };
+
+type MessageEntry = Extract<DisplayEntry, { kind: "message" }>;
+interface HydratedEntryCache {
+  sessionId: string;
+  replacements: { index: number; text: string }[];
+  cloned: MessageEntry;
+}
+const hydratedEntries = new WeakMap<MessageEntry, HydratedEntryCache>();
+
+// 只替换确实含有延迟正文的消息，并复用未变化条目的克隆引用，供控制器增量索引复用。
 function hydrate(turns: TurnGroup[], sessionId: string) {
   const missing: { id: string; index: number }[] = [];
   const groups = turns.map((turn) => {
@@ -20,21 +37,29 @@ function hydrate(turns: TurnGroup[], sessionId: string) {
       if (entry.kind !== "message" || entry.message.role !== "toolResult") return;
       const message = entry.message;
       if (!message.details?.lazyTextParts) return;
-      let content = message.content;
+      const replacements: { index: number; text: string }[] = [];
       for (const key of Object.keys(message.details.lazyTextParts)) {
         const index = Number(key);
-        if (!Number.isInteger(index) || content[index]?.type !== "text") continue;
+        if (!Number.isInteger(index) || message.content[index]?.type !== "text") continue;
         const text = getLoadedSessionToolText(sessionId, entry.id, index);
         if (text === undefined) missing.push({ id: entry.id, index });
-        else {
-          if (content === message.content) content = content.slice();
-          content[index] = { type: "text", text };
-        }
+        else replacements.push({ index, text });
       }
-      if (content !== message.content) {
-        if (entries === turn.entries) entries = entries.slice();
-        entries[pos] = { ...entry, message: { ...message, content } };
+      if (!replacements.length) return;
+      const cached = hydratedEntries.get(entry);
+      let cloned: MessageEntry;
+      if (cached && cached.sessionId === sessionId
+        && cached.replacements.length === replacements.length
+        && cached.replacements.every((item, i) => item.index === replacements[i].index && item.text === replacements[i].text)) {
+        cloned = cached.cloned;
+      } else {
+        const content = message.content.slice();
+        for (const { index, text } of replacements) content[index] = { type: "text", text };
+        cloned = { ...entry, message: { ...message, content } };
+        hydratedEntries.set(entry, { sessionId, replacements, cloned });
       }
+      if (entries === turn.entries) entries = entries.slice();
+      entries[pos] = cloned;
     });
     return entries === turn.entries ? turn : { ...turn, entries };
   });
@@ -68,7 +93,7 @@ export function useTurnSearch(turns: TurnGroup[], term: string, open: boolean, s
   const [result, setResult] = useState<{ request: typeof request; value: TurnSearchResult }>();
   const engine = useMemo(() => {
     let current: typeof request;
-    const controller = createTurnSearchController({ onChange: (value) => setResult({ request: current, value }), startWorker });
+    const controller = createTurnSearchController({ onChange: (value) => setResult({ request: current, value }), startWorker, workerHealth });
     return {
       update(next: typeof request) {
         current = next;

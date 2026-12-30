@@ -68,13 +68,23 @@ export const TurnNavigator: React.FC<TurnNavigatorProps> = memo(
     // 只有首组可能是没有用户提问的导入历史。只为可见刻度取标题，悬停后再取回复。
     const userTurns = useMemo(() => turns.length && !isUserTurnBoundary(turns[0].entries[0])
       ? turns.slice(1) : turns, [turns]);
-    const hoveredTurn = hoveredIdx !== null ? userTurns[hoveredIdx] : undefined;
+    const validFocusedIdx = focusedIdx !== null && focusedIdx >= 0 && focusedIdx < userTurns.length ? focusedIdx : null;
+    const validHoveredIdx = hoveredIdx !== null && hoveredIdx >= 0 && hoveredIdx < userTurns.length ? hoveredIdx : null;
+    useEffect(() => {
+      if (focusedIdx !== null && validFocusedIdx === null) setFocusedIdx(null);
+    }, [focusedIdx, validFocusedIdx]);
+    useEffect(() => {
+      if (hoveredIdx !== null && validHoveredIdx === null) setHoveredIdx(null);
+    }, [hoveredIdx, validHoveredIdx]);
+
+    const hoveredTurn = validHoveredIdx !== null ? userTurns[validHoveredIdx] : undefined;
     const reply = useMemo(() => hoveredTurn ? replyPreview(hoveredTurn) : "", [hoveredTurn]);
 
     const activeIdx = useMemo(() => {
       const index = userTurns.findIndex((turn) => turn.id === activeTurnId);
       return index >= 0 ? index : userTurns.length - 1;
     }, [activeTurnId, userTurns]);
+
 
     const pendingFocus = useRef<number | null>(null);
     useLayoutEffect(() => {
@@ -165,7 +175,7 @@ export const TurnNavigator: React.FC<TurnNavigatorProps> = memo(
     const start = virtual ? Math.max(0, Math.floor(railScrollTop / ITEM_PITCH_PX) - OVERSCAN) : 0;
     const end = virtual ? Math.min(count, Math.ceil((railScrollTop + (railHeight || 420)) / ITEM_PITCH_PX) + OVERSCAN) : count;
     const indices = Array.from({ length: Math.max(0, end - start) }, (_, i) => start + i);
-    for (const index of [activeIdx, focusedIdx]) {
+    for (const index of [activeIdx, validFocusedIdx]) {
       if (index !== null && index < count && !indices.includes(index)) indices.push(index);
     }
     indices.sort((a, b) => a - b);
@@ -177,7 +187,7 @@ export const TurnNavigator: React.FC<TurnNavigatorProps> = memo(
     // 100px height so the clamp stays stable while the pointer moves.
     const previewCenter =
       RAIL_PADDING_Y_PX +
-      (hoveredIdx ?? 0) * ITEM_PITCH_PX +
+      (validHoveredIdx ?? 0) * ITEM_PITCH_PX +
       ITEM_PITCH_PX / 2 -
       railScrollTop;
     const cardTop = Math.max(
@@ -249,7 +259,7 @@ export const TurnNavigator: React.FC<TurnNavigatorProps> = memo(
                   data-turn-nav-mark={i}
                   data-match={findMatches.has(turn.id) || undefined}
                   aria-current={isActive || undefined}
-                  tabIndex={(focusedIdx ?? activeIdx) === i ? 0 : -1}
+                  tabIndex={(validFocusedIdx ?? activeIdx) === i ? 0 : -1}
                   onMouseEnter={() => {
                     scheduleOpen();
                     setHoveredIdx(i);
@@ -295,7 +305,7 @@ export const TurnNavigator: React.FC<TurnNavigatorProps> = memo(
             >
               <div className="flex items-start gap-2">
                 <span className="pragent-turn-nav-index shrink-0 font-mono text-[11px] leading-5 tabular-nums">
-                  {String((hoveredIdx ?? 0) + 1).padStart(2, "0")}
+                  {String((validHoveredIdx ?? 0) + 1).padStart(2, "0")}
                 </span>
                 <p className="line-clamp-1 break-words text-[13px] font-medium leading-5">
                   {preview(hoveredTurn, t("turn.imageMsg"))}
