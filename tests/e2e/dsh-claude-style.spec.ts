@@ -585,12 +585,11 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
 
     const trigger = page.getByRole("button", { name: /Mock Sonnet/ }).first();
     await expect(trigger).toBeVisible();
-    await expect(trigger).not.toContainText(/·\s*Off/);
-    await expect(trigger).toContainText("XHigh");
+    await expect(trigger.locator(".pragent-model-effort")).toHaveText("极高");
 
     await trigger.click();
     const slider = page.getByRole("slider", { name: /推理|Reasoning/i });
-    await expect(slider).toHaveAttribute("aria-valuetext", "XHigh");
+    await expect(slider).toHaveAttribute("aria-valuetext", "极高");
   });
 
   test("resizes chat reading column symmetrically without changing the composer, and persists across reload", async ({
@@ -662,6 +661,47 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     await expect(page.locator("html")).toHaveAttribute("data-chat-width-mode", "auto");
     await expect.poll(measureContentWidth).toBeGreaterThanOrEqual(initialContentW - 2);
   });
+
+  for (const mode of ["auto", "custom"] as const) {
+    test(`restores ${mode} composer width when the composer unmounts mid-drag`, async ({ page }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto("/?scenario=session");
+      await page.locator("[data-turn-id]").first().waitFor();
+      const root = page.locator("html");
+      const handle = page.locator('[data-composer-width-handle="right"]');
+      await expect(handle).toBeVisible();
+      if (mode === "custom") await handle.press("ArrowLeft");
+      await expect(root).toHaveAttribute("data-composer-width-mode", mode);
+      const inlineWidth = () => root.evaluate(el => el.style.getPropertyValue("--dsh-composer-card-max-width"));
+      const savedWidth = await inlineWidth();
+      const box = (await handle.boundingBox())!;
+      const x = box.x + box.width / 2;
+      const y = box.y + box.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x - 60, y, { steps: 5 });
+      await expect(root).toHaveAttribute("data-composer-resizing", "true");
+      await expect.poll(inlineWidth).not.toBe(savedWidth);
+
+      // 切换到首页会卸载聊天输入框。松手之前就应撤销预览，不能依赖页面刷新。
+      await page.evaluate(async () => {
+        const path = "/src/stores/useSessionStore.ts";
+        const { useSessionStore } = await import(path);
+        const { current } = useSessionStore.getState();
+        useSessionStore.setState({ current: { ...current, linearEntries: [], totalEntries: 0 } });
+      });
+      await expect(page.locator(".ui-hero-aura")).toBeVisible();
+      await expect(root).not.toHaveAttribute("data-composer-resizing", "true");
+      await expect.poll(inlineWidth).toBe(savedWidth);
+      await expect(root).toHaveAttribute("data-composer-width-mode", mode);
+      await page.mouse.up();
+      const persisted = await page.evaluate(async () => {
+        const path = "/src/stores/useAppStore.ts";
+        return (await import(path)).useAppStore.getState().experience.composerWidth;
+      });
+      expect(persisted).toBe(mode === "auto" ? null : parseInt(savedWidth, 10));
+    });
+  }
 
   test("resizes composer width by dragging its borders and persists across reload", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });

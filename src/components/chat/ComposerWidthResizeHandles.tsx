@@ -1,7 +1,6 @@
 import React, { memo, useCallback, useEffect, useRef, useState } from "react";
 import {
   applyDomComposerWidth,
-  applyDomExperiencePrefs,
   clampComposerWidth,
   MAX_COMPOSER_WIDTH,
   MIN_COMPOSER_WIDTH,
@@ -196,11 +195,15 @@ export const ComposerWidthResizeHandles: React.FC<ComposerWidthResizeHandlesProp
           }
         };
 
-        const cleanup = () => {
+        const cleanup = (outcome: "cancel" | "commit" = "cancel") => {
           finished = true;
           if (rafId !== null) {
             cancelAnimationFrame(rafId);
             rafId = null;
+          }
+          // 拖拽预览只写入根节点，卸载或取消时恢复当前偏好。
+          if (outcome === "cancel") {
+            applyDomComposerWidth(useAppStore.getState().experience.composerWidth);
           }
           document.body.style.cursor = prevCursor;
           document.body.style.userSelect = prevSelect;
@@ -218,7 +221,7 @@ export const ComposerWidthResizeHandles: React.FC<ComposerWidthResizeHandlesProp
 
         const onUp = () => {
           if (finished) return;
-          cleanup();
+          cleanup("commit");
           const committed = clampComposerWidth(latestWidth);
           applyDomComposerWidth(committed);
           setExperiencePrefs({ composerWidth: committed });
@@ -229,7 +232,6 @@ export const ComposerWidthResizeHandles: React.FC<ComposerWidthResizeHandlesProp
         const onCancel = () => {
           if (finished) return;
           cleanup();
-          applyDomExperiencePrefs(useAppStore.getState().experience);
           setHudState(null);
           requestAnimationFrame(remeasure);
         };

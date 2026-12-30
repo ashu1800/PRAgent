@@ -2301,7 +2301,7 @@ test("Ctrl+Shift+M no longer opens a permission menu; model and effort shortcuts
   await expect(effortMenu).toBeVisible();
   await page.keyboard.press("4");
   await expect(effortMenu).toBeHidden();
-  await expect(page.getByRole("button", { name: /Mock Sonnet/i })).toContainText("Medium");
+  await expect(page.getByRole("button", { name: /Mock Sonnet/i }).locator(".pragent-model-effort")).toHaveText("中");
 });
 
 test("turn jump expands window and scrolls to out-of-window turns", async ({ page }) => {
@@ -2959,17 +2959,17 @@ test("in-app prompt and confirm dialogs replace native window.prompt/confirm", a
 test("a delayed session reload keeps the newer thinking level", async ({ page }) => {
   const releaseReload = await holdCompletedTurnReload(page, "测试命令标题");
   const modelBtn = page.getByRole("button", { name: /Mock Sonnet/i }).first();
-  await expect(modelBtn).toContainText("Medium");
+  await expect(modelBtn.locator(".pragent-model-effort")).toHaveText("中");
   await expect(page.getByText("已找到代理相关定义。", { exact: true })).toHaveCount(0);
 
   await page.keyboard.press("Control+Shift+E");
   const effortMenu = page.getByRole("menu").last();
-  await effortMenu.getByRole("menuitemradio", { name: /XHigh/i }).click();
-  await expect(modelBtn).toContainText("XHigh");
+  await effortMenu.getByRole("menuitemradio", { name: "极高", exact: true }).click();
+  await expect(modelBtn.locator(".pragent-model-effort")).toHaveText("极高");
 
   await releaseReload();
   await expect(page.getByText("已找到代理相关定义。", { exact: true })).toBeVisible();
-  await expect(modelBtn).toContainText("XHigh");
+  await expect(modelBtn.locator(".pragent-model-effort")).toHaveText("极高");
 });
 
 test("clicking a collapsed non-active workspace expands it on the first click", async ({ page }) => {
@@ -3000,15 +3000,16 @@ test("tool rows display live action verbs without redundant status bar above com
 test("new session inherits previous session model and thinking level", async ({ page }) => {
   await open(page, "scenario=session&theme=dark");
   const modelBtn = page.getByRole("button", { name: /Mock Sonnet/i }).first();
-  await expect(modelBtn).toContainText("Medium");
+  await expect(modelBtn.locator(".pragent-model-effort")).toHaveText("中");
 
   await page.keyboard.press("Control+Shift+E");
   const effortMenu = page.getByRole("menu").last();
-  await effortMenu.getByRole("menuitemradio", { name: /XHigh/i }).click();
-  await expect(modelBtn).toContainText("XHigh");
+  await effortMenu.getByRole("menuitemradio", { name: "极高", exact: true }).click();
+  await expect(modelBtn.locator(".pragent-model-effort")).toHaveText("极高");
 
-  await page.getByRole("button", { name: /^新建会话$|^New session$/i }).first().click();
-  await expect(page.getByRole("button", { name: /Mock Sonnet/i }).first()).toContainText("XHigh");
+  await page.getByTestId("sidebar-top-actions").getByRole("button", { name: "新建会话", exact: true }).click();
+  await expect(page.locator(".ui-hero-aura")).toBeVisible();
+  await expect(modelBtn.locator(".pragent-model-effort")).toHaveText("极高");
 });
 
 test("titlebar branch pill shows aggregate Git line counts without a per-file panel", async ({ page }) => {
@@ -3471,17 +3472,17 @@ test("模型选择器悬停不弹窗也不抢草稿焦点，点开后移出仍�
   await expect(slider).toBeHidden();
 
   await trigger.click();
-  await expect(slider).toHaveAttribute("aria-valuetext", "Medium");
+  await expect(slider).toHaveAttribute("aria-valuetext", "中");
   await trigger.click();
   await expect(slider).toBeHidden();
   await trigger.click();
   await page.mouse.move(0, 0);
   await slider.press("End");
-  await expect(slider).toHaveAttribute("aria-valuetext", "XHigh");
+  await expect(slider).toHaveAttribute("aria-valuetext", "极高");
   await slider.press("ArrowDown");
-  await expect(slider).toHaveAttribute("aria-valuetext", "High");
+  await expect(slider).toHaveAttribute("aria-valuetext", "高");
   await slider.press("Home");
-  await expect(slider).toHaveAttribute("aria-valuetext", "Off");
+  await expect(slider).toHaveAttribute("aria-valuetext", "关闭");
   await composer(page).click({ position: { x: 12, y: 12 } });
   await expect(slider).toBeHidden();
   await expect(composer(page)).toBeFocused();
@@ -3513,48 +3514,51 @@ test("reasoning slider keeps xhigh and max as distinct selectable stops when bot
   const slider = effort.getByRole("slider", { name: "推理等级" });
   await expect(slider).toHaveAttribute("aria-valuemax", "4");
   await expect(slider.getByRole("menuitemradio")).toHaveCount(0);
-  const xhighStop = effort.getByRole("menuitemradio", { name: "XHigh", exact: true });
-  const maxStop = effort.getByRole("menuitemradio", { name: "Max", exact: true });
+  const xhighStop = effort.getByRole("menuitemradio", { name: "极高", exact: true });
+  const maxStop = effort.getByRole("menuitemradio", { name: "满血", exact: true });
   await expect(xhighStop).toBeVisible();
   await expect(maxStop).toBeVisible();
 
   await maxStop.click();
-  await expect(slider).toHaveAttribute("aria-valuetext", "Max");
+  await expect(slider).toHaveAttribute("aria-valuetext", "满血");
   await expect(maxStop).toHaveAttribute("aria-checked", "true");
   await expect(xhighStop).toHaveAttribute("aria-checked", "false");
-  await expect(trigger).toContainText("Max");
+  await expect(trigger.locator(".pragent-model-effort")).toHaveText("满血");
 
   await xhighStop.click();
-  await expect(slider).toHaveAttribute("aria-valuetext", "XHigh");
+  await expect(slider).toHaveAttribute("aria-valuetext", "极高");
   await expect(xhighStop).toHaveAttribute("aria-checked", "true");
   await expect(maxStop).toHaveAttribute("aria-checked", "false");
-  await expect(trigger).toContainText("XHigh");
+  await expect(trigger.locator(".pragent-model-effort")).toHaveText("极高");
 });
 
 test("reasoning clicks and drags select the same stop just beyond the first midpoint", async ({ page }) => {
   await open(page, "scenario=session&theme=light");
   await page.getByRole("button", { name: /Mock Sonnet/ }).click();
-  const slider = page.getByRole("slider", { name: "推理等级" });
-  const stops = slider.locator(".pragent-effort-stop");
-  const first = (await stops.nth(0).boundingBox())!;
-  const second = (await stops.nth(1).boundingBox())!;
-  const x = (first.x + second.x + first.width) / 2 + 3;
-  const y = first.y + first.height / 2;
+  const effort = page.getByRole("group", { name: "推理等级" });
+  const slider = effort.getByRole("slider");
+  const fill = effort.locator(".pragent-effort-rail-fill");
+  // 两端的装饰圆点向内偏移，实际档位按轨道全宽等分。
+  await effort.getByRole("menuitemradio", { name: "关闭", exact: true }).hover();
+  const rail = (await effort.locator(".pragent-effort-rail").boundingBox())!;
+  const intervals = Number(await slider.getAttribute("aria-valuemax"));
+  const x = rail.x + rail.width / intervals / 2 + 3;
+  const y = rail.y + rail.height / 2;
   await page.mouse.click(x, y);
-  await expect(slider).toHaveAttribute("aria-valuetext", "Min");
-  await page.mouse.click(first.x + first.width / 2, y);
-  await expect(slider).toHaveAttribute("aria-valuetext", "Off");
-  const fill = page.getByRole("group", { name: "推理等级" }).locator(".pragent-effort-rail-fill");
+  await expect(slider).toHaveAttribute("aria-valuetext", "最低");
+  await page.mouse.click(rail.x, y);
+  await expect(slider).toHaveAttribute("aria-valuetext", "关闭");
+  await expect(fill).toHaveCSS("width", "0px");
   await page.mouse.down();
   await expect(fill).toHaveCSS("width", "0px");
   await page.mouse.move(x, y, { steps: 6 });
-  await expect(slider).toHaveAttribute("aria-valuetext", "Min");
-  await page.mouse.move(first.x + first.width / 2, y);
-  await expect(slider).toHaveAttribute("aria-valuetext", "Off");
+  await expect(slider).toHaveAttribute("aria-valuetext", "最低");
+  await page.mouse.move(rail.x, y);
+  await expect(slider).toHaveAttribute("aria-valuetext", "关闭");
   await expect(fill).toHaveCSS("width", "0px");
   await page.mouse.move(x, y);
   await page.mouse.up();
-  await expect(slider).toHaveAttribute("aria-valuetext", "Min");
+  await expect(slider).toHaveAttribute("aria-valuetext", "最低");
 });
 
 test("reasoning thumb follows small moves even when the pointer leaves the track", async ({ page }) => {
@@ -3563,7 +3567,7 @@ test("reasoning thumb follows small moves even when the pointer leaves the track
   const effort = page.getByRole("group", { name: "推理等级" });
   const slider = effort.getByRole("slider");
   const thumb = effort.locator(".pragent-effort-thumb");
-  await expect(slider).toHaveAttribute("aria-valuetext", "Medium");
+  await expect(slider).toHaveAttribute("aria-valuetext", "中");
   const before = await callCount(page, "agent_set_thinking");
   const start = (await thumb.boundingBox())!;
   const x = start.x + start.width / 2;
@@ -3575,7 +3579,7 @@ test("reasoning thumb follows small moves even when the pointer leaves the track
     await page.mouse.move(x + dx, y + dy);
     const box = (await thumb.boundingBox())!;
     expect(Math.abs(box.x + box.width / 2 - (x + dx))).toBeLessThanOrEqual(1);
-    await expect(slider).toHaveAttribute("aria-valuetext", "Medium");
+    await expect(slider).toHaveAttribute("aria-valuetext", "中");
   }
   await page.keyboard.press("Escape");
   await page.mouse.up();
@@ -3591,7 +3595,7 @@ test("reasoning slider keeps the snapped tier while a single save is pending", a
   const slider = effort.getByRole("slider");
   const thumb = effort.locator(".pragent-effort-thumb");
   const start = (await thumb.boundingBox())!;
-  const high = (await effort.getByRole("menuitemradio", { name: "High", exact: true }).boundingBox())!;
+  const high = (await effort.getByRole("menuitemradio", { name: "高", exact: true }).boundingBox())!;
   const stopX = high.x + high.width / 2;
   const y = start.y + start.height / 2;
   const before = await callCount(page, "agent_set_thinking");
@@ -3600,12 +3604,12 @@ test("reasoning slider keeps the snapped tier while a single save is pending", a
   await page.mouse.move(start.x + start.width / 2, y);
   await page.mouse.down();
   await page.mouse.move(stopX - 10, y, { steps: 4 });
-  await expect(slider).toHaveAttribute("aria-valuetext", "High");
+  await expect(slider).toHaveAttribute("aria-valuetext", "高");
   expect(await callCount(page, "agent_set_thinking")).toBe(before);
   await page.mouse.up();
 
   await save.waitForCapture();
-  await expect(slider).toHaveAttribute("aria-valuetext", "High");
+  await expect(slider).toHaveAttribute("aria-valuetext", "高");
   // 提交值必须立即锁定。松手后允许滑块从指针位置吸附，但不能回弹到旧档位或等保存完成。
   const offsets = await thumb.evaluate(async (el) => {
     const stop = el.closest(".pragent-effort-rail")!.querySelectorAll(".pragent-effort-stop")[Number(
@@ -3623,9 +3627,9 @@ test("reasoning slider keeps the snapped tier while a single save is pending", a
   });
   expect(Math.max(...offsets.map(Math.abs))).toBeLessThanOrEqual(11);
   expect(Math.abs(offsets.at(-1)!)).toBeLessThanOrEqual(1);
-  await expect(trigger).toContainText("High");
+  await expect(trigger.locator(".pragent-model-effort")).toHaveText("高");
   await save.release();
-  await expect(slider).toHaveAttribute("aria-valuetext", "High");
+  await expect(slider).toHaveAttribute("aria-valuetext", "高");
   expect(await callCount(page, "agent_set_thinking")).toBe(before + 1);
 });
 
