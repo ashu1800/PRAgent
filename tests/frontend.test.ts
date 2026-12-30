@@ -2600,6 +2600,32 @@ describe("session goal actions", () => {
     assert.equal(harness.getCurrent()?.goalState, goal);
   });
 
+  it("preserves a replaced, cleared or newer goal when a pause receipt arrives late", async () => {
+    const receipt = { ...goal, phase: "paused" as const, revision: 2 };
+    for (const live of [null, { ...goal, goalId: "replacement" }, { ...goal, revision: 3 }]) {
+      const harness = createHarness();
+      harness.setCurrent({ sessionId: "first", goalState: goal });
+      const pending = harness.actions.runGoalAction("pause");
+      harness.setCurrent({ sessionId: "first", goalState: live });
+      harness.resolveGoal(receipt);
+      assert.equal(await pending, null);
+      assert.equal(harness.getCurrent()?.goalState, live);
+      assert.deepEqual(harness.updates, []);
+    }
+  });
+
+  it("preserves a newer goal revision when clear returns late", async () => {
+    const harness = createHarness();
+    harness.setCurrent({ sessionId: "first", goalState: goal });
+    const pending = harness.actions.runGoalAction("clear");
+    const newer = { ...goal, revision: 2 };
+    harness.setCurrent({ sessionId: "first", goalState: newer });
+    harness.resolveGoal(null);
+    assert.equal(await pending, null);
+    assert.equal(harness.getCurrent()?.goalState, newer);
+    assert.deepEqual(harness.updates, []);
+  });
+
   it("keeps a late goal response scoped to the session that started the request", async () => {
     const harness = createHarness();
     const pending = harness.actions.runGoalAction("set", "完成登录改造");

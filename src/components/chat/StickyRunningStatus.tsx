@@ -296,6 +296,9 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = React.mem
   }, visible);
   const liveTools = useSessionLive((s) => s.liveTools, visible);
   const startedAt = useSessionLive((s) => s.streaming?.startedAt, visible);
+  const runStartedAt = useSessionStore((s) =>
+    s.current ? s.runStates[s.current.sessionId]?.runStartedAt ?? null : null
+  );
   const sessionId = useSessionStore((s) => s.current?.sessionId);
   const waitingForModel = useSessionLive((s) => s.waitingForModel, visible);
   const isCompacting = useSessionStore((s) => s.isCompacting);
@@ -317,6 +320,7 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = React.mem
   const wasVisibleRef = useRef(false);
   const sessionRef = useRef<string | undefined>(sessionId);
   const startedAtRef = useRef(startedAt);
+  const runStartedAtRef = useRef(runStartedAt);
   const ttftAvgRef = useRef<number>(WAIT_TTFT_BASELINE_MS);
   /** When the current silent wait began; 0 while the run is visibly active. */
   const waitStartedAtRef = useRef(0);
@@ -328,13 +332,13 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = React.mem
   const hasLockedPhraseRef = useRef(false);
   const prevDisplayPhraseRef = useRef("");
 
-  // Sync run clock once per visible run so intermediate tool turns don't snap elapsed back to 0.0s.
-  // Switching to another running session must restart the clock instead of continuing the old one.
+  // Bind to the run's start timestamp so later assistant messages in the same run do not reset the clock.
   useEffect(() => {
     const switched = sessionRef.current !== sessionId;
     if (!visible) {
       sessionRef.current = sessionId;
       startedAtRef.current = startedAt;
+      runStartedAtRef.current = runStartedAt;
       wasVisibleRef.current = false;
       waitStartedAtRef.current = 0;
       prevSilentWaitRef.current = false;
@@ -345,12 +349,13 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = React.mem
       return;
     }
     if (!documentVisible) return;
-    const runChanged = startedAtRef.current !== startedAt;
+    const runChanged = runStartedAtRef.current !== runStartedAt;
     sessionRef.current = sessionId;
     startedAtRef.current = startedAt;
+    runStartedAtRef.current = runStartedAt;
     if (switched || runChanged || !wasVisibleRef.current) {
       wasVisibleRef.current = true;
-      runStartRef.current = startedAt ?? Date.now();
+      runStartRef.current = runStartedAt ?? startedAt ?? Date.now();
       waitStartedAtRef.current = 0;
       prevSilentWaitRef.current = false;
       setLockedPhrase("");
@@ -360,7 +365,7 @@ export const StickyRunningStatus: React.FC<StickyRunningStatusProps> = React.mem
     setNowMs(Date.now());
     const timer = window.setInterval(() => setNowMs(Date.now()), 100);
     return () => window.clearInterval(timer);
-  }, [visible, documentVisible, startedAt, sessionId]);
+  }, [visible, documentVisible, runStartedAt, sessionId]);
 
   /** Single source of truth for "which live tool is the status line about". */
   const activeLiveTool = useMemo(() => {

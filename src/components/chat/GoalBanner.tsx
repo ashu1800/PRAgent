@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Target, Pause, Play, Pencil, Trash2, X } from "lucide-react";
 import { useSessionStore } from "@/stores/useSessionStore";
-import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { useI18n } from "@/lib/i18n";
 import { taskReminderKey } from "@/lib/taskReminders";
@@ -19,9 +18,7 @@ export const GoalBanner: React.FC<GoalBannerProps> = ({ attached = false }) => {
   const goal = storedGoal?.phase === "complete" ? null : storedGoal;
   const draftGoalObjective = useSessionStore((s) => s.draftGoalObjective);
   const runGoalAction = useSessionStore((s) => s.runGoalAction);
-  const sendPrompt = useSessionStore((s) => s.sendPrompt);
-  const refreshTree = useWorkspaceStore((s) => s.refreshTree);
-  const refreshGitDiff = useWorkspaceStore((s) => s.refreshGitDiff);
+  const continueGoal = useSessionStore((s) => s.continueGoal);
   const { t } = useI18n();
 
   const [editing, setEditing] = useState(false);
@@ -98,7 +95,11 @@ export const GoalBanner: React.FC<GoalBannerProps> = ({ attached = false }) => {
   if (!goal) return null;
 
   const stalled = goal.phase !== "active";
-  const statusLabel = stalled ? t("goal.phase.stalled") : t("goal.phase.active");
+  const statusLabel = goal.phase === "active" ? t("goal.phase.active")
+    : goal.phase === "paused" ? t("goal.phase.paused")
+    : goal.phase === "blocked" ? t("goal.phase.blocked")
+    : t("goal.phase.stalled");
+  const blockedReason = goal.phase === "blocked" ? goal.blockedReason?.trim() : "";
   const elapsedLabel = formatGoalDuration(goalActiveElapsedMs(goal, Date.now()));
 
   const startEdit = () => {
@@ -120,35 +121,12 @@ export const GoalBanner: React.FC<GoalBannerProps> = ({ attached = false }) => {
   };
 
   const handleResume = async () => {
-    // A double click would otherwise send two continue prompts.
     if (resumingRef.current) return;
     const originSessionId = sessionId;
     resumingRef.current = true;
     setActionError(null);
     try {
-      const updated = await safeGoalAction("resume");
-      const store = useSessionStore.getState();
-      if (
-        activeSessionRef.current === originSessionId &&
-        store.current?.sessionId === originSessionId &&
-        updated &&
-        updated.phase === "active" &&
-        !store.isRunning
-      ) {
-        await sendPrompt(
-          t("goal.continuePrompt", {
-            used: updated.roundsUsed,
-            max: updated.maxGoalRounds,
-            objective: updated.objective,
-          }),
-          [],
-          "normal",
-          () => {
-            refreshTree();
-            refreshGitDiff();
-          }
-        );
-      }
+      await continueGoal(t);
     } catch (err) {
       if (activeSessionRef.current === originSessionId) {
         setActionError(String(err));
@@ -266,6 +244,17 @@ export const GoalBanner: React.FC<GoalBannerProps> = ({ attached = false }) => {
           </Tooltip>
         </div>
       </div>
+
+      {blockedReason && (
+        <details className="mt-1 text-xs text-tx-secondary" data-goal-blocked-reason="true">
+          <summary className="w-fit cursor-pointer rounded-md text-warning focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent">
+            {t("goal.blockedReason")}
+          </summary>
+          <div className="mt-1 max-h-24 overflow-y-auto break-all whitespace-pre-wrap rounded-md bg-canvas/70 px-2 py-1 text-[11px] leading-relaxed text-tx-secondary">
+            {goal.blockedReason}
+          </div>
+        </details>
+      )}
 
       {actionError && (
         <div role="alert" tabIndex={0} className="pragent-goal-error mt-1">

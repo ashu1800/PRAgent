@@ -101,7 +101,7 @@ export function useComposerCommands({
     // 在提交时取一次快照，异步命令返回后仍只消费这一份草稿。
     const {
       current, sessions, composerDraft: text, isRunning, runStates, draftPlanMode,
-      sendPrompt, runInlineBash, setPlanMode, togglePlanMode, runGoalAction, compactNow,
+      sendPrompt, runInlineBash, setPlanMode, togglePlanMode, runGoalAction, continueGoal, compactNow,
       createNewSession, clearCurrentSession, openSession, loadSessionList, renameSession, forkFrom,
     } = useSessionStore.getState();
     const { refreshConfig, refreshResources } = useConfigStore.getState();
@@ -369,44 +369,33 @@ export function useComposerCommands({
       }
       if (raw === "/goal pause") {
         clearDraftNow();
-        await runGoalAction("pause");
+        const updated = await runGoalAction("pause");
+        if (!updated) { restoreDraft?.(); return; }
         flashNotice(t("goal.pausedNotice"));
         return;
       }
       if (raw === "/goal complete") {
         clearDraftNow();
-        await runGoalAction("complete");
+        const updated = await runGoalAction("complete");
+        if (!updated) { restoreDraft?.(); return; }
         flashNotice(t("goal.completedNotice"));
         return;
       }
       if (raw === "/goal clear") {
         clearDraftNow();
+        const beforeClear = current?.goalState ?? null;
         await runGoalAction("clear");
+        const afterClear = useSessionStore.getState().current?.goalState ?? null;
+        const stillSameGoal = Boolean(beforeClear && afterClear
+          && beforeClear.goalId === afterClear.goalId && beforeClear.revision === afterClear.revision);
+        if (stillSameGoal) { restoreDraft?.(); return; }
         flashNotice(t("goal.clearedNotice"));
         return;
       }
       if (raw === "/goal resume") {
         clearDraftNow();
         if (current?.goalState) {
-          const updated = await runGoalAction("resume");
-          const fresh = useSessionStore.getState();
-          if (updated?.phase === "active" && !fresh.runStates[current.sessionId]?.isRunning) {
-            await sendPrompt(
-              t("goal.continuePrompt", {
-                used: updated.roundsUsed,
-                max: updated.maxGoalRounds,
-                objective: updated.objective,
-              }),
-              [],
-              "normal",
-              () => {
-                refreshTree();
-                refreshGitDiff();
-              },
-              undefined,
-              current
-            );
-          }
+          await continueGoal(t);
         } else {
           flashNotice(t("goal.noneNotice"));
         }
@@ -416,7 +405,8 @@ export function useComposerCommands({
         const nextObj = raw.slice("/goal edit".length).trim();
         if (nextObj) {
           clearDraftNow();
-          await runGoalAction("edit", nextObj);
+          const updated = await runGoalAction("edit", nextObj);
+          if (!updated) { restoreDraft?.(); return; }
           flashNotice(t("goal.updatedNotice"));
         } else if (current?.goalState) {
           const edited = await appPrompt({
@@ -426,7 +416,8 @@ export function useComposerCommands({
           if (useSessionStore.getState().current?.sessionId !== originSessionId) return;
           if (edited && edited.trim()) {
             clearDraftNow();
-            await runGoalAction("edit", edited.trim());
+            const updated = await runGoalAction("edit", edited.trim());
+            if (!updated) { restoreDraft?.(); return; }
             if (useSessionStore.getState().current?.sessionId === originSessionId) {
               flashNotice(t("goal.updatedNotice"));
             }
@@ -471,7 +462,8 @@ export function useComposerCommands({
         const obj = raw.slice("/goal ".length).trim();
         if (obj) {
           clearDraftNow();
-          await runGoalAction("set", obj);
+          const updated = await runGoalAction("set", obj);
+          if (!updated) { restoreDraft?.(); return; }
           const mode = isRunning ? modeOverride || "steer" : "normal";
           await sendPrompt(
             `Goal objective set: ${obj}\nWork persistently step-by-step until verified complete, then call update_goal(action="complete"). If blocked on user/external action, call update_goal(action="blocked").`,

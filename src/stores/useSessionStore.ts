@@ -239,6 +239,7 @@ interface SessionStoreState {
     objective?: string,
     maxGoalRounds?: number
   ) => Promise<GoalState | null>;
+  continueGoal: ReturnType<typeof createSessionGoalActions>["continueGoal"];
   switchBranch: (targetEntryId: string, summarizeAbandoned: boolean, requiredEntryId?: string) => Promise<SessionLoadedState | undefined>;
   forkFrom: (entryId: string, draft?: DraftSnapshot, worktreeRevision?: string) => Promise<SessionLoadedState | undefined>;
   setLabel: (targetId: string, label: string | null) => Promise<void>;
@@ -516,6 +517,12 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   ...createSessionGoalActions({
     api,
     getCurrent: () => get().current,
+    isSessionRunning: (sessionId) => Boolean(get().runStates[sessionId]?.isRunning),
+    sendContinuePrompt: async (sessionId, text) => {
+      const state = get();
+      const cur = state.current?.sessionId === sessionId ? state.current : undefined;
+      await state.sendPrompt(text, [], "normal", undefined, undefined, cur);
+    },
     setDraftGoalObjective: (objective) => set({ draftGoalObjective: objective }),
     updateGoalState: (sessionId, goalState) =>
       set((state) =>
