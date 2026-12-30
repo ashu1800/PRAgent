@@ -54,7 +54,7 @@ import {
 } from "@/lib/processSegments";
 import { TaskTurn } from "./TaskTurn";
 import { ChatStatusBanners } from "./ChatStatusBanners";
-import { ThinkingBlock } from "./ThinkingBlock";
+import { ResumedThinkingContext, ThinkingBlock } from "./ThinkingBlock";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { ToolCallGroup } from "@/components/tools/ToolCallGroup";
 import { ProcessActionIcon } from "@/components/tools/ProcessActionIcon";
@@ -421,6 +421,15 @@ const UPWARD_SCROLL_KEYS = new Set(["ArrowUp", "PageUp", "Home"]);
 
 export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverlay, worktreeNotice }) => {
   const sessionId = useSessionStore((s) => s.current?.sessionId);
+  // 切入会话时截取已收到的长度。后续增量仍由思考块自己的游标平滑显示。
+  const resumedThinking = useMemo(() => {
+    const stream = sessionId && useSessionStore.getState().runStates[sessionId]?.live.getState().streaming;
+    if (!stream) return null;
+    const index = findActiveThinkingIndex(stream.parts);
+    const part = stream.parts[index];
+    const startedAt = stream.thinkingStartedAt[index];
+    return part?.type === "thinking" && startedAt !== undefined ? { startedAt, length: part.thinking.length } : null;
+  }, [sessionId]);
   const searchTarget = useAppStore((s) => s.sessionSearchTarget);
   const chatRevealEnabled = useAppStore((s) => s.activeMainView === "chat" && s.experience.chatRevealEnabled);
   const aurora = useAppStore((s) => s.experience.palettePreset === "aurora");
@@ -1732,7 +1741,8 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
               </button>
             </div>
           )}
-          {!streamTurn && <StreamingTurnSection hideThinking={hideThinking} />}
+          <ResumedThinkingContext.Provider value={resumedThinking}>
+          {!streamTurn && <StreamingTurnSection key={sessionId} hideThinking={hideThinking} />}
           {visibleTurnGroups.flatMap((turn) => {
             const isCurrent = turn === streamTurn;
             const row = (
@@ -1766,6 +1776,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ dropZoneHandlers, dragOverla
               row,
             ];
           })}
+          </ResumedThinkingContext.Provider>
 
           <ChatStatusBanners key={sessionId} />
           </div>

@@ -359,6 +359,58 @@ test("next-input collapses an expanded finished process when the next turn is se
   await expect.poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.activeRuns)).toBe(0);
 });
 
+test("切回流式思考时首帧恢复已有内容，后续增量继续平滑显示", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  const composer = page.locator("[data-composer-input]");
+  await expect(composer).toBeVisible();
+  const release = await holdReply(page);
+  await composer.fill("恢复思考输出");
+  await composer.press("Enter");
+  const selector = '.dsh-thinking-scroll[data-thinking-streaming="true"]';
+  const live = page.locator(selector);
+  await expect.poll(() => page.evaluate(() => window.__PRAGENT_MOCK__?.activeRuns)).toBe(1);
+  const sendDelta = (text: string) => page.evaluate(delta =>
+    window.__PRAGENT_MOCK__!.emitAgentEvent!("mock-session", { type: "thinkingDelta", contentIndex: 0, delta }), text);
+  await page.evaluate(() => window.__PRAGENT_MOCK__!.emitAgentEvent!("mock-session", { type: "thinkingStart", contentIndex: 0 }));
+  await sendDelta("甲".repeat(600));
+  await expect(live).toHaveText("甲".repeat(600));
+  const sidebar = page.locator("aside").first();
+  await sidebar.getByRole("button", { name: /重构侧边栏分组/ }).click();
+  await expect(live).toHaveCount(0);
+  const sample = await page.evaluateHandle(async (selector) => {
+    const path = "/src/stores/useSessionStore.ts";
+    const url = performance.getEntriesByType("resource").find(r => new URL(r.name).pathname === path)?.name ?? path;
+    const { useSessionStore } = await import(url);
+    const received = () => {
+      const run = useSessionStore.getState().runStates["mock-session"];
+      const parts = run?.live.getState().streaming?.parts;
+      return parts?.find((p: { type: string }) => p?.type === "thinking")?.thinking.length ?? 0;
+    };
+    let first: number | undefined;
+    let sawPartialDelta = false;
+    const observer = new MutationObserver(() => {
+      const element = document.querySelector(selector);
+      if (!element) return;
+      const count = element.textContent!.length;
+      first ??= count;
+      if (count > first && count < received()) {
+        sawPartialDelta = true;
+        observer.disconnect();
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+    return { received, first: () => first ?? 0, partial: () => sawPartialDelta };
+  }, selector);
+  await sendDelta("乙".repeat(240));
+  await expect.poll(() => sample.evaluate(s => s.received())).toBe(840);
+  await sidebar.getByRole("button", { name: /修复 formatDuration/ }).first().click();
+  await expect.poll(() => sample.evaluate(s => s.first())).toBe(840);
+  await sendDelta("丙".repeat(180));
+  await expect.poll(() => sample.evaluate(s => s.partial())).toBe(true);
+  await expect(live).toHaveText("甲".repeat(600) + "乙".repeat(240) + "丙".repeat(180));
+  await release.evaluate(resume => resume());
+});
+
 test("finishing a run keeps a manually expanded older turn open", async ({ page }) => {
   await page.goto("/?scenario=session");
   const olderTurn = page.locator('[data-turn-id="u1"]');

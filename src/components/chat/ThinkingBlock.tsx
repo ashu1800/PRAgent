@@ -12,6 +12,8 @@ import { Collapse } from "@/components/ui/Collapse";
 import { CopyCheckIcon } from "@/components/ui/CopyFeedback";
 import { TextShimmer } from "@/components/chat/MotionPrimitives";
 
+export const ResumedThinkingContext = React.createContext<{ startedAt: number; length: number } | null>(null);
+
 interface ThinkingBlockProps {
   thinkingKey?: string;
   thinking: string;
@@ -142,7 +144,9 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = memo(
     // 合并工具步骤时，按首个非空包的实际行高占位，文字仍从短前缀开始逐帧显示。
     const [preview, setPreview] = useState<{ length: number; height: number }>();
     const previewChars = holdExpanded && isStreaming && !preview ? thinking.length : 0;
-    const renderedThinking = useSmoothStreamText(thinking, isStreaming, aurora);
+    const resumed = React.useContext(ResumedThinkingContext);
+    const initialChars = resumed && resumed.startedAt === startedAt ? resumed.length : 4;
+    const renderedThinking = useSmoothStreamText(thinking, isStreaming, aurora, initialChars);
     const useSteppedWindow = reasoningStepped;
 
     const setManualPaused = (paused: boolean) => {

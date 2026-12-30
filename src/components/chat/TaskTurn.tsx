@@ -285,30 +285,6 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
   const hidden = Math.max(0, Math.floor((processEntries.length - header - pageSize) / pageSize) * pageSize);
   const pageStart = Math.min(hidden, revealedFrom ?? hidden);
   const [target, setTarget] = useState<React.ContextType<typeof CommandTarget>>(null);
-  const revealSource = (sourceId: string) => {
-    const index = processEntries.findIndex((entry) => entry.id === sourceId);
-    const start = Math.floor(Math.max(0, index - header) / pageSize) * pageSize;
-    setRevealedFrom(start < hidden ? start : null);
-    setCollapseAfterRun(null);
-    setOpen(true);
-  };
-  React.useLayoutEffect(() => {
-    if (!landing) {
-      setTarget((previous) => previous?.done ? previous : null);
-      return;
-    }
-    if (landing.resultId || processEntries.some((entry) => entry.id === landing.sourceId)) {
-      revealSource(landing.sourceId);
-    }
-    setTarget(landing.thinkingKey ? { thinkingKey: landing.thinkingKey }
-      : landing.resultId ? { id: landing.resultId, excerpt: landing.excerpt } : null);
-  }, [landing]);
-  const locateCommand = (id: string, sourceId: string) => {
-    markUserLayoutIntent();
-    onExpandProcess?.();
-    revealSource(sourceId);
-    setTarget({ id, done: () => setTarget(null) });
-  };
   const mixedAnswer = finalEntry && hasToolCall(finalEntry) && hasText(finalEntry);
   const mounted = !completed || open || processMounted;
   const visibleProcess = useMemo(() => {
@@ -332,6 +308,45 @@ const TaskTurnInner: React.FC<TaskTurnProps> = ({
     const shown = mixedAnswer && finalEntry ? [...visibleProcess, finalEntry] : visibleProcess;
     return planProcessSegments(shown, !hideThinking);
   }, [visibleProcess, groupToolCalls, hideThinking, mixedAnswer, finalEntry]);
+
+  const revealSource = (destination: SearchLanding) => {
+    let ownerId = destination.sourceId;
+    if (mixedAnswer && destination.sourceId === finalEntry?.id) {
+      // A leading tool or thinking part can be rendered by an earlier process row.
+      for (const [entryId, parts] of processPlan.byEntry) {
+        if (entryId === destination.sourceId) continue;
+        for (const segment of parts.values()) {
+          if (segment?.refs.some(({ entryId: sourceId, partIdx, part }) =>
+            sourceId === destination.sourceId && (part.type === "thinking"
+              ? destination.thinkingKey === `${sourceId}-${partIdx}`
+              : destination.resultId !== undefined && toolResultMap[part.id]?.entryId === destination.resultId)
+          )) ownerId = entryId;
+        }
+      }
+    }
+    const index = processEntries.findIndex(entry => entry.id === ownerId);
+    if (index < 0) return;
+    if (index < header + hidden && index >= header) {
+      setRevealedFrom(Math.floor((index - header) / pageSize) * pageSize);
+    }
+    setCollapseAfterRun(null);
+    setOpen(true);
+  };
+  React.useLayoutEffect(() => {
+    if (!landing) {
+      setTarget((previous) => previous?.done ? previous : null);
+      return;
+    }
+    revealSource(landing);
+    setTarget(landing.thinkingKey ? { thinkingKey: landing.thinkingKey }
+      : landing.resultId ? { id: landing.resultId, excerpt: landing.excerpt } : null);
+  }, [landing]);
+  const locateCommand = (id: string, sourceId: string) => {
+    markUserLayoutIntent();
+    onExpandProcess?.();
+    revealSource({ sourceId, resultId: id });
+    setTarget({ id, done: () => setTarget(null) });
+  };
 
   const firstTime = entryTime(entries[0]);
   const lastTime = entryTime(entries[entries.length - 1]);
