@@ -2228,6 +2228,11 @@ describe("workspace state", () => {
     } as GitWorkspaceDiff;
 
     const withTree = applyWorkspaceTree({ ...initial, fileFilter: "keep" }, tree);
+    const cachedRefresh = applyWorkspaceTree(
+      { ...withTree, dirChildrenCache: { "src/sub": [{ name: "a.ts", relPath: "src/sub/a.ts", isDir: false }] } },
+      tree
+    );
+    assert.deepEqual(cachedRefresh.dirChildrenCache["src/sub"], [{ name: "a.ts", relPath: "src/sub/a.ts", isDir: false }]);
     const withDiff = applyGitDiffSuccess(withTree, "C:/project", diff);
     const failed = applyGitDiffError(withDiff, "git unavailable");
 

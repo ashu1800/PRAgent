@@ -69,7 +69,7 @@ export function applyWorkspaceTree(
   state: WorkspaceState,
   tree: FileTreeNode[],
 ): WorkspaceState {
-  return { ...state, tree, dirChildrenCache: {}, loadingTree: false };
+  return { ...state, tree, loadingTree: false };
 }
 
 export function applyWorkspaceDirChildren(

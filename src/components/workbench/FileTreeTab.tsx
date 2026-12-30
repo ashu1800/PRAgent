@@ -20,12 +20,13 @@ import { highlightCodeHtml, inferLangFromPath, peekHighlightedHtml } from "@/lib
 import { useCopiedState, CopyCheckIcon } from "@/components/ui/CopyFeedback";
 import { appToast } from "@/lib/toast";
 import { appendComposerReference } from "@/lib/composerDraft";
+import { formatComposerFileReference } from "@/lib/composerEditor";
 import type { FileLineRange } from "@/lib/filePresentation";
 import { MarkdownRenderer } from "@/components/chat/MarkdownRenderer";
 import { FileTypeIcon } from "@/components/ui/FileTypeIcon";
 import { Collapse } from "@/components/ui/Collapse";
 import { Tooltip } from "@/components/ui/Tooltip";
-import type { FilePreviewPayload, FileTreeNode } from "@/types/ipc";
+import type { FileTreeNode } from "@/types/ipc";
 import { SourceNavigation, supportsNavigationPath } from "./SourceNavigation";
 import { WorkbenchState } from "./WorkbenchState";
 import { WorkbenchPath } from "./WorkbenchPath";
@@ -102,7 +103,7 @@ export const FileTreeTab: React.FC<{ visible: boolean }> = ({ visible }) => {
   const previewRef = useRef<HTMLDivElement>(null);
   const readingBarRef = useRef<HTMLDivElement>(null);
   const readingPositions = useRef(new Map<string, ReadingPosition>());
-  const positionedFile = useRef<FilePreviewPayload | null>(null);
+  const positionedRangeKey = useRef<string | null>(null);
   const splitCleanupRef = useRef<(() => void) | null>(null);
   const { t } = useI18n();
 
@@ -185,14 +186,15 @@ export const FileTreeTab: React.FC<{ visible: boolean }> = ({ visible }) => {
     const positions = readingPositions.current;
     const previous = positions.get(previewPath);
     const position = previous?.content === content ? previous : { content, top: 0, left: 0 };
-    if (range && positionedFile.current !== selectedFile) {
-      // 行号链接优先；从范围首行落下，留两行上下文，不让长选区把首行顶出视口。
+    const rangeKey = range ? JSON.stringify([previewPath, range.start, range.end]) : null;
+    if (range && rangeKey !== null && positionedRangeKey.current !== rangeKey) {
+      positionedRangeKey.current = rangeKey;
+      // 行号链接只在定位目标（文件或行号范围）变化时落下，后台刷新不抢占用户滚动。
       const mark = view.querySelector<HTMLElement>("mark[data-source-line]");
       const lineHeight = mark?.firstElementChild?.getBoundingClientRect().height ?? 0;
       position.top = mark ? view.scrollTop + mark.getBoundingClientRect().top - view.getBoundingClientRect().top - 2 * lineHeight : 0;
       position.left = 0;
     }
-    positionedFile.current = selectedFile;
     // Shiki 换上高亮 DOM 时可能夹紧滚动条，用同一份位置在绘制前校正。
     view.scrollTop = position.top;
     view.scrollLeft = position.left;
@@ -230,7 +232,7 @@ export const FileTreeTab: React.FC<{ visible: boolean }> = ({ visible }) => {
         ? `#L${lineRange.start}-L${lineRange.end}`
         : `#L${lineRange.start}`
       : "";
-    const mention = `@${relPath}${suffix}`;
+    const mention = `${formatComposerFileReference(relPath)}${suffix ? ` ${suffix}` : ""}`;
     appendComposerReference(mention);
     appToast.success(t("files.quotedToChat"));
   }, [t]);
@@ -271,7 +273,12 @@ export const FileTreeTab: React.FC<{ visible: boolean }> = ({ visible }) => {
       else if (expanded === "true" && rows[at + 1]?.dataset.treePath?.startsWith(`${row.dataset.treePath}/`)) focusTreeRow(rows[at + 1]);
     } else if (key === "ArrowLeft") {
       if (!filtering && row.getAttribute("aria-expanded") === "true") row.click();
-      else focusTreeRow(row.closest(".pragent-file-children")?.previousElementSibling?.querySelector<HTMLButtonElement>(TREE_ROW));
+      else {
+        const currentPath = row.dataset.treePath ?? "";
+        const slash = currentPath.lastIndexOf("/");
+        const parentPath = slash > 0 ? currentPath.slice(0, slash) : "";
+        focusTreeRow(parentPath ? rows.find((item) => item.dataset.treePath === parentPath) : undefined);
+      }
     } else if (key === "ArrowUp" && at === 0) {
       filterRef.current?.focus({ preventScroll: true });
     } else {
