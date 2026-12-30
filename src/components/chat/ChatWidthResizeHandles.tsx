@@ -210,7 +210,6 @@ export const ChatWidthResizeHandles: React.FC<ChatWidthResizeHandlesProps> = mem
           MIN_CHAT_CONTENT_WIDTH,
           Math.min(maxAllowed, Math.round(contentEl.getBoundingClientRect().width))
         );
-        const initialSavedWidth = useAppStore.getState().experience.chatContentWidth ?? null;
         let latestWidth = startWidth;
         let rafId: number | null = null;
         let finished = false;
@@ -241,11 +240,15 @@ export const ChatWidthResizeHandles: React.FC<ChatWidthResizeHandlesProps> = mem
           }
         };
 
-        const cleanup = () => {
+        const cleanup = (outcome: "cancel" | "commit" = "cancel") => {
           finished = true;
           if (rafId !== null) {
             cancelAnimationFrame(rafId);
             rafId = null;
+          }
+          // 拖拽预览写在根节点上，卸载或取消时恢复当前保存的宽度。
+          if (outcome === "cancel") {
+            applyDomChatContentWidth(useAppStore.getState().experience.chatContentWidth);
           }
           document.body.style.cursor = prevCursor;
           document.body.style.userSelect = prevSelect;
@@ -263,7 +266,7 @@ export const ChatWidthResizeHandles: React.FC<ChatWidthResizeHandlesProps> = mem
 
         const onUp = () => {
           if (finished) return;
-          cleanup();
+          cleanup("commit");
           const committed = clampChatContentWidth(latestWidth);
           applyDomChatContentWidth(committed);
           setExperiencePrefs({ chatContentWidth: committed });
@@ -274,7 +277,6 @@ export const ChatWidthResizeHandles: React.FC<ChatWidthResizeHandlesProps> = mem
         const onCancel = () => {
           if (finished) return;
           cleanup();
-          applyDomChatContentWidth(initialSavedWidth);
           setHudState(null);
           requestAnimationFrame(remeasure);
         };

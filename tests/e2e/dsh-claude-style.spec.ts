@@ -592,6 +592,55 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     await expect(slider).toHaveAttribute("aria-valuetext", "极高");
   });
 
+  for (const side of ["left", "right"] as const) {
+    test(`restores chat width when the reading column unmounts mid-drag (${side})`, async ({ page }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto("/?scenario=session");
+      await expect(page.locator("[data-turn-id]").first()).toBeVisible();
+      const handle = page.locator(`[data-chat-width-handle="${side}"]`);
+      await expect(handle).toBeVisible();
+      if (side === "right") await handle.press("ArrowLeft");
+
+      const readWidth = () => page.evaluate(async () => {
+        const path = "/src/stores/useAppStore.ts";
+        const { useAppStore } = await import(path);
+        const root = document.documentElement;
+        return {
+          mode: root.dataset.chatWidthMode,
+          width: root.style.getPropertyValue("--dsh-chat-content-width"),
+          saved: useAppStore.getState().experience.chatContentWidth,
+          resizing: root.hasAttribute("data-chat-resizing"),
+        };
+      });
+      const before = await readWidth();
+      expect(before.mode).toBe(side === "left" ? "auto" : "custom");
+      expect(before.width).toBe(before.saved === null ? "" : `${before.saved}px`);
+      const box = (await handle.boundingBox())!;
+      const x = box.x + box.width / 2;
+      const y = box.y + box.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x + (side === "left" ? 65 : -65), y, { steps: 6 });
+      await expect.poll(readWidth).toMatchObject({
+        resizing: true, mode: "custom", saved: before.saved,
+      });
+      await expect.poll(async () => (await readWidth()).width).not.toBe(before.width);
+
+      // 保持按下，切回首页卸载 ChatView，不能靠松手或重载页面来清理预览。
+      await page.evaluate(async () => {
+        const path = "/src/stores/useSessionStore.ts";
+        const { useSessionStore } = await import(path);
+        const { current } = useSessionStore.getState();
+        useSessionStore.setState({ current: { ...current, linearEntries: [], totalEntries: 0 } });
+      });
+      await expect(page.locator(".ui-hero-aura")).toBeVisible();
+      await expect(handle).toHaveCount(0);
+      await expect.poll(readWidth).toEqual(before);
+      await page.mouse.up();
+      expect(await readWidth()).toEqual(before);
+    });
+  }
+
   test("resizes chat reading column symmetrically without changing the composer, and persists across reload", async ({
     page,
   }) => {
@@ -617,6 +666,7 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     const initialContentW = await measureContentWidth();
     const initialComposerW = await measureComposerWidth();
     expect(initialContentW).toBeGreaterThan(900);
+    expect(initialComposerW).toBeGreaterThan(0);
 
     // Drag left edge inward (+90px right) -> narrows column symmetrically (~180px).
     const leftHandle = page.locator('[data-chat-width-handle="left"]');
@@ -631,7 +681,7 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     await page.mouse.up();
 
     const narrowedW = await measureContentWidth();
-    expect(narrowedW).toBeLessThan(initialContentW - 120);
+    expect(Math.abs(initialContentW - narrowedW - 180)).toBeLessThanOrEqual(2);
     expect(Math.abs((await measureComposerWidth()) - initialComposerW)).toBeLessThanOrEqual(2);
     await expect(page.locator("html")).toHaveAttribute("data-chat-width-mode", "custom");
 
@@ -641,20 +691,20 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     await expect(page.locator("html")).toHaveAttribute("data-chat-width-mode", "custom");
     expect(Math.abs((await measureContentWidth()) - narrowedW)).toBeLessThanOrEqual(2);
 
-    // Right edge no longer exposes a resize handle; only the left edge resizes the column.
-    await expect(page.locator('[data-chat-width-handle="right"]')).toHaveCount(0);
-
-    // Drag left edge outward (-50px left) -> widens column symmetrically (~100px).
-    const leftBox2 = (await leftHandle.boundingBox())!;
-    const wStartX = leftBox2.x + leftBox2.width / 2;
-    const wStartY = leftBox2.y + leftBox2.height / 2;
+    // 从右侧向外拖动 50px，居中的正文应对称加宽 100px。
+    const rightHandle = page.locator('[data-chat-width-handle="right"]');
+    await expect(rightHandle).toBeVisible();
+    const rightBox = (await rightHandle.boundingBox())!;
+    const wStartX = rightBox.x + rightBox.width / 2;
+    const wStartY = rightBox.y + rightBox.height / 2;
     await page.mouse.move(wStartX, wStartY);
     await page.mouse.down();
-    await page.mouse.move(wStartX - 50, wStartY, { steps: 6 });
+    await page.mouse.move(wStartX + 50, wStartY, { steps: 6 });
     await page.mouse.up();
 
     const widenedW = await measureContentWidth();
-    expect(widenedW).toBeGreaterThan(narrowedW + 60);
+    expect(Math.abs(widenedW - narrowedW - 100)).toBeLessThanOrEqual(2);
+    expect(Math.abs((await measureComposerWidth()) - initialComposerW)).toBeLessThanOrEqual(2);
 
     // Double-click the handle -> resets back to responsive auto width.
     await leftHandle.dblclick();
