@@ -4,6 +4,9 @@ export interface PendingPlanReview {
   reviewId: string;
   title?: string;
   plan: string;
+  feedback?: string;
+  submitting?: boolean;
+  error?: string;
 }
 
 export type PendingToolApproval = Omit<

@@ -5,6 +5,7 @@ import { useI18n } from "@/lib/i18n";
 import { taskReminderKey } from "@/lib/taskReminders";
 import { computerApprovalIssue, computerAuthorizationIssue, computerToolAction, findComputerScreenshot, isComputerPointTool, isComputerToolName, isWindowsDesktop, sanitizeComputerUseEndpoint, type ComputerScreenshot } from "@/lib/computerTool";
 import type { PendingToolApproval } from "@/stores/sessionRunState";
+import { BatchEditPreview } from "./BatchEditPreview";
 import { ComputerApprovalPreview } from "./ComputerApprovalPreview";
 
 export const ToolApprovalCard: React.FC = () => {
@@ -160,6 +161,7 @@ function ApprovalRequest({ approval, sessionId }: { approval: PendingToolApprova
             <FileCode2 className="h-3.5 w-3.5 shrink-0 text-accent" />
             <span className="truncate">{filePath}</span>
           </div>
+          {approval.toolName === "edit" && Array.isArray(args.edits) && <BatchEditPreview edits={args.edits} />}
           {oldText && (
             <pre className="whitespace-pre-wrap break-words rounded-xl border border-danger/20 bg-diff-del-bg px-3 py-2 font-mono text-[11px] leading-relaxed text-diff-del-text">
               {clip(oldText)}

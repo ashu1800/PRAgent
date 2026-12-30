@@ -69,6 +69,10 @@ function QuestionForm({ request }: { request: PendingUserQuestion }) {
       data-task-reminder={taskReminderKey({ kind: "question", id: request.requestId })}
       onKeyDown={(event) => {
         if (submitting || event.nativeEvent.isComposing || event.keyCode === 229) return;
+        if (collapsed) {
+          if ((event.ctrlKey || event.metaKey) && event.key === "Enter") event.preventDefault();
+          return;
+        }
         const target = event.target as HTMLElement | null;
         if (
           target?.tagName !== "TEXTAREA" &&
@@ -91,7 +95,7 @@ function QuestionForm({ request }: { request: PendingUserQuestion }) {
       }}
       onSubmit={(event) => {
         event.preventDefault();
-        if (!tooLong && (hasSelection || answer)) {
+        if (!collapsed && !tooLong && (hasSelection || answer)) {
           void submit(answerReply());
         }
       }}

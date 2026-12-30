@@ -153,6 +153,9 @@ test("collapses and expands the pending question while keeping the draft answer"
   const collapsedBox = await form.boundingBox();
   expect(collapsedBox!.height).toBeLessThan(expandedBox!.height - 100);
 
+  await expand.press("2");
+  await expand.press("Control+Enter");
+  expect(await page.evaluate(() => window.__PRAGENT_MOCK__?.calls.filter(cmd => cmd === "agent_resolve_user_question"))).toEqual([]);
   await expand.click();
   await expect(form.getByRole("button", { name: "收起提问" })).toHaveAttribute("aria-expanded", "true");
   await expect(form.getByRole("radio", { name: "保持兼容" })).toBeChecked();

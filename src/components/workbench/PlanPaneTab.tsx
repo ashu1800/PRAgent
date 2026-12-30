@@ -1,10 +1,9 @@
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import { Compass } from "lucide-react";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useI18n } from "@/lib/i18n";
 import { appToast } from "@/lib/toast";
-import { copyWithFeedback } from "@/lib/actionFeedback";
-import { CopyCheckIcon, useCopiedState } from "@/components/ui/CopyFeedback";
+import { PlanCopyButton } from "@/components/chat/PlanCopyButton";
 import { PlanReviewCard } from "@/components/chat/PlanReviewCard";
 import { Kbd } from "@/components/ui/Kbd";
 
@@ -24,16 +23,12 @@ export const PlanPaneTab: React.FC = () => {
   const currentPlanMode = useSessionStore((s) => s.current?.planMode);
   const draftPlanMode = useSessionStore((s) => s.draftPlanMode);
   const togglePlanMode = useSessionStore((s) => s.togglePlanMode);
+  const sessionId = useSessionStore((s) => s.current?.sessionId);
   const pendingPlanReview = useSessionStore((s) => s.pendingPlanReview);
   const { t } = useI18n();
   const [toggling, setToggling] = useState(false);
-  const { copied: copiedPlan, markCopied: markCopiedPlan, resetCopied: resetCopiedPlan } = useCopiedState();
 
   const planMode = currentPlanMode ?? draftPlanMode;
-
-  useEffect(() => {
-    resetCopiedPlan();
-  }, [pendingPlanReview?.reviewId, resetCopiedPlan]);
 
   const handleToggle = async () => {
     if (toggling) return;
@@ -45,13 +40,6 @@ export const PlanPaneTab: React.FC = () => {
     } finally {
       setToggling(false);
     }
-  };
-
-  const handleCopyPlan = () => {
-    if (!pendingPlanReview) return;
-    void copyWithFeedback(pendingPlanReview.plan).then((ok) => {
-      if (ok) markCopiedPlan();
-    });
   };
 
   return (
@@ -66,15 +54,7 @@ export const PlanPaneTab: React.FC = () => {
           </span>
         )}
         {pendingPlanReview && (
-          <button
-            type="button"
-            onClick={handleCopyPlan}
-            aria-label={t(copiedPlan ? "plan.copiedPlan" : "plan.copyPlan")}
-            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[var(--ui-radius-pill)] px-2 text-[12px] font-medium text-tx-secondary transition-colors hover:bg-hover hover:text-tx-primary cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
-          >
-            <CopyCheckIcon copied={copiedPlan} size={14} />
-            <span className="hidden @min-[760px]:inline">{t(copiedPlan ? "plan.copiedPlan" : "plan.copyPlan")}</span>
-          </button>
+          <PlanCopyButton key={`${sessionId}:${pendingPlanReview.reviewId}`} plan={pendingPlanReview.plan} variant="pane" />
         )}
         {pendingPlanReview && (
           <span aria-hidden="true" className="hidden h-4 w-px bg-bd-subtle @min-[760px]:block" />

@@ -33,13 +33,14 @@ interface SessionReviewActionDependencies {
   getCurrent: () => Pick<SessionLoadedState, "sessionId"> | null;
   getPendingPlanReview: (sessionId: string) => PendingPlanReview | null | undefined;
   getPendingToolApproval: (sessionId: string) => PendingToolApproval | null | undefined;
-  clearPendingPlanReview: (sessionId: string) => void;
+  setPendingPlanReview: (sessionId: string, review: PendingPlanReview | null) => void;
   clearPendingToolApproval: (sessionId: string) => void;
   setLastError: (sessionId: string, message: string) => void;
 }
 
 export interface SessionReviewActions {
-  resolvePlanReview: (approved: boolean, feedback?: string) => Promise<void>;
+  setPlanReviewFeedback: (sessionId: string, reviewId: string, feedback: string) => void;
+  resolvePlanReview: (approved: boolean, feedback?: string, reviewed?: { sessionId: string; reviewId: string }) => Promise<void>;
   resolveToolApproval: (
     approved: boolean,
     allowForSession?: boolean,
@@ -57,24 +58,33 @@ export function createSessionReviewActions({
   getCurrent,
   getPendingPlanReview,
   getPendingToolApproval,
-  clearPendingPlanReview,
+  setPendingPlanReview,
   clearPendingToolApproval,
   setLastError,
 }: SessionReviewActionDependencies): SessionReviewActions {
   return {
-    async resolvePlanReview(approved, feedback) {
-      const current = getCurrent();
-      if (!current) return;
-      const review = getPendingPlanReview(current.sessionId);
-      if (!review) return;
+    setPlanReviewFeedback(sessionId, reviewId, feedback) {
+      const review = getPendingPlanReview(sessionId);
+      if (review?.reviewId === reviewId && !review.submitting) {
+        setPendingPlanReview(sessionId, { ...review, feedback });
+      }
+    },
+
+    async resolvePlanReview(approved, feedback, reviewed) {
+      const sessionId = getCurrent()?.sessionId;
+      if (!sessionId || (reviewed && reviewed.sessionId !== sessionId)) return;
+      const review = getPendingPlanReview(sessionId);
+      if (!review || review.submitting || (reviewed && review.reviewId !== reviewed.reviewId)) return;
+      setPendingPlanReview(sessionId, { ...review, submitting: true, error: undefined });
       try {
-        await api.agentResolvePlanReview(current.sessionId, review.reviewId, approved, feedback);
-        clearPendingPlanReview(current.sessionId);
+        await api.agentResolvePlanReview(sessionId, review.reviewId, approved, feedback);
+        if (getPendingPlanReview(sessionId)?.reviewId === review.reviewId) setPendingPlanReview(sessionId, null);
       } catch (error) {
-        setLastError(
-          current.sessionId,
-          error instanceof Error ? error.message : String(error)
-        );
+        if (getPendingPlanReview(sessionId)?.reviewId === review.reviewId) {
+          const message = error instanceof Error ? error.message : String(error);
+          setPendingPlanReview(sessionId, { ...review, submitting: false, error: message });
+          setLastError(sessionId, message);
+        }
         throw error;
       }
     },

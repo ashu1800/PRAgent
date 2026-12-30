@@ -1,8 +1,8 @@
-import React, { useEffect, useRef, useState } from "react";
-import { Compass, CheckCircle2, RotateCcw, Copy, Check } from "lucide-react";
+import React from "react";
+import { Compass, CheckCircle2, RotateCcw } from "lucide-react";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useI18n } from "@/lib/i18n";
-import { copyWithFeedback } from "@/lib/actionFeedback";
+import { PlanCopyButton } from "./PlanCopyButton";
 import { taskReminderKey } from "@/lib/taskReminders";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 
@@ -14,43 +14,32 @@ export const PlanReviewCard: React.FC<PlanReviewCardProps> = ({ variant = "chat"
   const review = useSessionStore((s) => s.pendingPlanReview);
   const sessionId = useSessionStore((s) => s.current?.sessionId);
   const resolvePlanReview = useSessionStore((s) => s.resolvePlanReview);
+  const updateFeedback = useSessionStore((s) => s.setPlanReviewFeedback);
   const { t } = useI18n();
 
-  const [feedback, setFeedback] = useState("");
-  const [submitting, setSubmitting] = useState(false);
-  const [copiedPlan, setCopiedPlan] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const activeKeyRef = useRef<string>("");
-  const currentKey = `${sessionId ?? ""}::${review?.reviewId ?? ""}`;
-  activeKeyRef.current = currentKey;
+  if (!sessionId || !review) return null;
+  const { feedback = "", submitting = false, error } = review;
+  const setFeedback = (value: string) => updateFeedback(sessionId, review.reviewId, value);
+  const handleDecision = (approved: boolean) => {
+    // 两处审核视图从同一个请求状态读取错误。
+    void resolvePlanReview(approved, feedback.trim() || undefined, { sessionId, reviewId: review.reviewId }).catch(() => {});
+  };
 
-  useEffect(() => {
-    setFeedback("");
-    setSubmitting(false);
-    setError(null);
-  }, [review?.reviewId, sessionId]);
-
-  if (!review) return null;
-
-  const handleDecision = async (approved: boolean) => {
-    if (submitting) return;
-    const originKey = currentKey;
-    setSubmitting(true);
-    setError(null);
-    try {
-      const note = feedback.trim() || undefined;
-      await resolvePlanReview(approved, note);
-      if (activeKeyRef.current === originKey) {
-        setFeedback("");
-      }
-    } catch (err) {
-      if (activeKeyRef.current === originKey) {
-        setError(String(err));
-      }
-    } finally {
-      if (activeKeyRef.current === originKey) {
-        setSubmitting(false);
-      }
+  const onFeedbackKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      e.currentTarget.blur();
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+      e.preventDefault();
+      void handleDecision(true);
+      return;
+    }
+    if (e.key === "Enter" && !e.shiftKey && feedback.trim()) {
+      e.preventDefault();
+      void handleDecision(false);
     }
   };
 
@@ -58,25 +47,6 @@ export const PlanReviewCard: React.FC<PlanReviewCardProps> = ({ variant = "chat"
     // 主视图里的计划按文档阅读：正文区域滚动，反馈与审批固定在底部。
     // 不设置 data-task-reminder / tabIndex，避免与对话里始终挂载的卡片重复。
     const hasTopHeading = /^\s*#\s+/.test(review.plan);
-    const inputHandlers = {
-      onKeyDown: (e: React.KeyboardEvent<HTMLInputElement>) => {
-        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-        if (e.key === "Escape") {
-          e.stopPropagation();
-          e.currentTarget.blur();
-          return;
-        }
-        if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-          e.preventDefault();
-          void handleDecision(true);
-          return;
-        }
-        if (e.key === "Enter" && !e.shiftKey && feedback.trim()) {
-          e.preventDefault();
-          void handleDecision(false);
-        }
-      },
-    };
     return (
       <div className="flex min-h-0 flex-1 flex-col">
         <div className="min-h-0 flex-1 overflow-y-auto">
@@ -100,7 +70,7 @@ export const PlanReviewCard: React.FC<PlanReviewCardProps> = ({ variant = "chat"
               value={feedback}
               disabled={submitting}
               onChange={(e) => setFeedback(e.target.value)}
-              {...inputHandlers}
+              onKeyDown={onFeedbackKeyDown}
               placeholder={t("plan.pane.feedbackPlaceholder")}
               className="pragent-card-input h-9 min-w-0 basis-full rounded-[var(--ui-radius-pill)] border border-bd-subtle bg-canvas px-3 text-[12.5px] text-tx-primary placeholder:text-tx-muted focus:outline-none focus:border-bd-focus @min-[760px]:basis-0 @min-[760px]:flex-1"
             />
@@ -147,20 +117,7 @@ export const PlanReviewCard: React.FC<PlanReviewCardProps> = ({ variant = "chat"
           </span>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              void copyWithFeedback(review.plan).then((ok) => {
-                if (!ok) return;
-                setCopiedPlan(true);
-                window.setTimeout(() => setCopiedPlan(false), 1500);
-              });
-            }}
-            className="pragent-plan-copy inline-flex items-center gap-1 rounded-full border border-bd-subtle bg-canvas px-2 py-0.5 text-[11px] font-medium text-tx-secondary hover:border-bd-strong hover:text-tx-primary transition-colors cursor-pointer"
-          >
-            {copiedPlan ? <Check className="h-3 w-3 text-success" /> : <Copy className="h-3 w-3" />}
-            <span>{t(copiedPlan ? "plan.copiedPlan" : "plan.copyPlan")}</span>
-          </button>
+          <PlanCopyButton key={`${sessionId}:${review.reviewId}`} plan={review.plan} variant="chat" />
           <span className="pragent-plan-badge rounded-full bg-warning/15 px-2 py-0.5 text-[11px] font-medium text-warning">
             {t("plan.reviewBadge")}
           </span>
@@ -180,23 +137,7 @@ export const PlanReviewCard: React.FC<PlanReviewCardProps> = ({ variant = "chat"
           value={feedback}
           disabled={submitting}
           onChange={(e) => setFeedback(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-            if (e.key === "Escape") {
-              e.stopPropagation();
-              e.currentTarget.blur();
-              return;
-            }
-            if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-              e.preventDefault();
-              void handleDecision(true);
-              return;
-            }
-            if (e.key === "Enter" && !e.shiftKey && feedback.trim()) {
-              e.preventDefault();
-              void handleDecision(false);
-            }
-          }}
+          onKeyDown={onFeedbackKeyDown}
           placeholder={t("plan.feedbackPlaceholder")}
           className="pragent-card-input w-full rounded-xl border border-bd-subtle bg-canvas px-3 py-1.5 text-xs text-tx-primary placeholder:text-tx-muted focus:outline-none focus:border-bd-focus"
         />

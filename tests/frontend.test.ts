@@ -150,6 +150,7 @@ import {
 import {
   applyApprovalEvent,
   createEmptyApprovalState,
+  type PendingPlanReview,
 } from "../src/stores/sessionApprovalState.ts";
 import { createEmptyStreamingState } from "../src/stores/sessionStreamingState.ts";
 import {
@@ -2988,7 +2989,7 @@ describe("桌面操作审批与结果", () => {
 describe("session review actions", () => {
   function createHarness() {
     let current: { sessionId: string } | null = { sessionId: "first" };
-    let planReview: { reviewId: string } | null = { reviewId: "review-1" };
+    let planReview: PendingPlanReview | null = { reviewId: "review-1", plan: "A" };
     let toolApproval: { approvalId: string; observationId?: string } | null = { approvalId: "approval-1" };
     const calls: unknown[][] = [];
     const cleared: string[] = [];
@@ -3010,9 +3011,9 @@ describe("session review actions", () => {
       getCurrent: () => current,
       getPendingPlanReview: () => planReview,
       getPendingToolApproval: () => toolApproval,
-      clearPendingPlanReview: (sessionId) => {
-        cleared.push(`plan:${sessionId}`);
-        planReview = null;
+      setPendingPlanReview: (sessionId, next) => {
+        if (!next) cleared.push(`plan:${sessionId}`);
+        planReview = next;
       },
       clearPendingToolApproval: (sessionId) => {
         cleared.push(`tool:${sessionId}`);
@@ -3047,6 +3048,22 @@ describe("session review actions", () => {
 
     assert.deepEqual(harness.calls, []);
     assert.deepEqual(harness.cleared, []);
+  });
+
+  it("同一审核只提交一次，旧回执和失败不会清除或污染后续审核", async () => {
+    for (const failure of [false, true]) {
+      const harness = createHarness();
+      if (failure) harness.failPlan(new Error("合成延迟错误"));
+      const first = harness.actions.resolvePlanReview(false, "拆开第二步");
+      const duplicate = harness.actions.resolvePlanReview(true);
+      harness.setPlanReview({ reviewId: "next", plan: "B" });
+      if (failure) await assert.rejects(first, /合成延迟错误/);
+      else await first;
+      await duplicate;
+      assert.deepEqual(harness.calls, [["plan", "first", "review-1", false, "拆开第二步"]]);
+      assert.deepEqual(harness.cleared, []);
+      assert.deepEqual(harness.errors, []);
+    }
   });
 
   it("只提交当前审批看过的截图，迟到的回执不清除下一条审批", async () => {

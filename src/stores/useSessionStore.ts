@@ -230,7 +230,8 @@ interface SessionStoreState {
   setPlanMode: (enabled: boolean) => Promise<boolean>;
   setPermissionMode: (mode: PermissionMode) => Promise<void>;
   togglePlanMode: () => Promise<boolean>;
-  resolvePlanReview: (approved: boolean, feedback?: string) => Promise<void>;
+  setPlanReviewFeedback: SessionReviewActions["setPlanReviewFeedback"];
+  resolvePlanReview: SessionReviewActions["resolvePlanReview"];
   resolveToolApproval: SessionReviewActions["resolveToolApproval"];
   resolveUserQuestion: (request: PendingUserQuestion, reply: UserQuestionReply) => Promise<void>;
   runGoalAction: (
@@ -527,12 +528,12 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     api,
     getCurrent: () => get().current,
     getPendingPlanReview: (sessionId) =>
-      get().runStates[sessionId]?.pendingPlanReview ?? get().pendingPlanReview,
+      get().runStates[sessionId]?.pendingPlanReview ?? (get().current?.sessionId === sessionId ? get().pendingPlanReview : null),
     getPendingToolApproval: (sessionId) =>
       get().runStates[sessionId]?.pendingToolApproval ?? get().pendingToolApproval,
-    clearPendingPlanReview: (sessionId) =>
+    setPendingPlanReview: (sessionId, pendingPlanReview) =>
       set((state) =>
-        updateSessionRun(state, sessionId, (rs) => ({ ...rs, pendingPlanReview: null }))
+        updateSessionRun(state, sessionId, (rs) => ({ ...rs, pendingPlanReview }))
       ),
     clearPendingToolApproval: (sessionId) =>
       set((state) =>
