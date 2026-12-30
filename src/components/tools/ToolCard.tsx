@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { toolOutcome } from "@/lib/processSegments";
+import { summarizeToolOutcomes, toolOutcome } from "@/lib/processSegments";
 import { CommandTarget, useCommandTarget } from "@/components/chat/commandTarget";
 import { copyWithFeedback, openFolderWithFeedback, sendCommandWithFeedback } from "@/lib/actionFeedback";
 import { CopyCheckIcon } from "@/components/ui/CopyFeedback";
@@ -32,7 +32,7 @@ import { formatProgress } from "@/lib/timeline";
 import { TODO_WRITE_TOOL_NAME, summarizeTodoList } from "@/lib/todoList";
 import { useAppStore } from "@/stores/useAppStore";
 import { loadSessionToolText, useSessionStore } from "@/stores/useSessionStore";
-import { useWaitingWorkLabel } from "@/hooks/useWaitingWork";
+import { useFollowupLabel } from "@/hooks/useWaitingWork";
 import { useSubagentStore } from "@/stores/useSubagentStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useI18n } from "@/lib/i18n";
@@ -289,12 +289,10 @@ ElapsedText.displayName = "ElapsedText";
  * the run is parked on them instead of claiming it is waiting for the model.
  */
 const AwaitingFollowupStatus: React.FC = memo(() => {
-  const { t } = useI18n();
-  const sessionId = useSessionStore((s) => s.current?.sessionId);
-  const waitingWorkLabel = useWaitingWorkLabel(sessionId);
+  const label = useFollowupLabel(true);
   return (
     <span className="pragent-tool-status" data-tone="running">
-      {waitingWorkLabel ?? t("session.status.waitingModel")}
+      {label}
     </span>
   );
 });
@@ -336,9 +334,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
   const effectiveRunning = isMergedFile
     ? mergedFileCalls!.some((c) => c.status === "running" || c.status === "streamingArgs")
     : status === "running" || status === "streamingArgs";
-  const effectiveError = isMergedFile
-    ? mergedFileCalls!.some((c) => c.status === "error") && !effectiveRunning
-    : status === "error";
+  const mergedOutcomes = isMergedFile ? summarizeToolOutcomes(mergedFileCalls!) : null;
   const effectiveAwaitingFollowup = isMergedFile
     ? mergedFileCalls!.some((c) => Boolean(c.awaitingFollowup))
     : awaitingFollowup;
@@ -372,7 +368,11 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
     : durationMs;
   const isRunning = effectiveRunning;
   const outcome = toolOutcome({ status, details, missingResult, toolName });
-  const isError = effectiveError || (!isMergedFile && (outcome === "failed" || outcome === "timeout"));
+  const isMiss = mergedOutcomes
+    ? !isRunning && mergedOutcomes.missed > 0 && mergedOutcomes.errorCount === 0
+    : outcome === "miss";
+  const isError = mergedOutcomes ? !isRunning && mergedOutcomes.errorCount > 0
+    : !isMiss && (status === "error" || outcome === "failed" || outcome === "timeout");
   const snapshot = isError ? undefined : smartContextSnapshot(details);
   const stopLabel = isMergedFile ? null : stopLabels[outcome];
   const isComputer = isComputerToolName(toolName);
@@ -874,7 +874,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
           data-result-id={resultEntryId}
           aria-expanded={expanded}
           aria-label={titleLabel}
-          aria-description={[summaryText, stopLabel && t(stopLabel), details?.exitCode != null && `exit ${details.exitCode}`,
+          aria-description={[summaryText, isMiss ? t("tool.status.missed") : stopLabel && t(stopLabel), details?.exitCode != null && `exit ${details.exitCode}`,
             effectiveDurationMs !== undefined && formatToolDuration(effectiveDurationMs)].filter(Boolean).join(" · ")}
           onClick={() => {
             markUserLayoutIntent();
@@ -1045,14 +1045,14 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
             <span className="pragent-tool-status" data-tone={isError ? "error" : undefined}>{t(receipt)}</span>
           ) : isDone && isComputerInput(toolName) ? (
             <span className="pragent-tool-status">{t("computer.sent")}</span>
+          ) : isMiss ? (
+            <span className="pragent-tool-status" data-tone="aborted">
+              {t("tool.status.missed")}
+            </span>
           ) : !isRunning && !isError && status === "done" ? (
             <span className="pragent-tool-status" data-tone="completed">
               <Check className="size-[13px]" />
               {t("tool.status.done")}
-            </span>
-          ) : outcome === "miss" ? (
-            <span className="pragent-tool-status" data-tone="aborted">
-              {t("tool.status.missed")}
             </span>
           ) : isError ? (
             <span className="pragent-tool-status" data-tone="error">

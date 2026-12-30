@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useFollowupLabel } from "@/hooks/useWaitingWork";
 import { useShallow } from "zustand/react/shallow";
 import { ChevronRight } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
@@ -103,22 +104,6 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = React.memo(({
   liveThinkingStartedAt,
 }) => {
   const [open, setOpen] = useState(false);
-  const [showLiveSolo, setShowLiveSolo] = useState(() => liveThinkingActive);
-  const [closingLiveItem, setClosingLiveItem] = useState<{
-    key: string;
-    thinking: string;
-    startedAt?: number;
-    durationMs?: number;
-  } | null>(null);
-
-  if (liveThinkingActive && !open && !showLiveSolo) {
-    setShowLiveSolo(true);
-  } else if (open && showLiveSolo) {
-    setShowLiveSolo(false);
-    if (closingLiveItem) {
-      setClosingLiveItem(null);
-    }
-  }
 
   const { locale, t } = useI18n();
   const processLayout = useAppStore((s) => s.experience.processLayout);
@@ -237,20 +222,12 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = React.memo(({
     t,
   ]);
 
-  // 用 ref 记录最新实时思考快照，仅在 active -> inactive 退出瞬间冻结状态，
-  // 避免在 render 期间同步 setState 导致每帧思考流双倍重渲染。
-  const latestActiveLiveRef = useRef<typeof activeLiveItem>(null);
-  const wasActiveLiveRef = useRef(false);
-  useEffect(() => {
-    if (activeLiveItem) {
-      latestActiveLiveRef.current = { ...activeLiveItem, thinking: liveThinking ?? activeLiveItem.thinking };
-      wasActiveLiveRef.current = true;
-    } else if (wasActiveLiveRef.current) {
-      wasActiveLiveRef.current = false;
-      setClosingLiveItem(latestActiveLiveRef.current);
-    }
+  // 退出的第一次渲染仍需同一份内容，Collapse 才能从当前高度开始收起。
+  const lastLiveItem = useRef<typeof activeLiveItem>(null);
+  useLayoutEffect(() => {
+    if (activeLiveItem) lastLiveItem.current = { ...activeLiveItem, thinking: liveThinking ?? activeLiveItem.thinking };
   }, [activeLiveItem, liveThinking]);
-  const soloLiveItem = activeLiveItem ?? closingLiveItem;
+  const soloLiveItem = activeLiveItem ?? lastLiveItem.current;
 
   const { locating, call: selected } = useCommandGroup(calls, setOpen, items);
   const mergedCallEntries = useMemo(() => mergeFileToolCalls(calls, selected?.toolCallId), [calls, selected]);
@@ -317,10 +294,11 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = React.memo(({
   });
   // Live rows describe only the current operation; aggregated summaries and counters are for completed rows.
   const cwd = useWorkspaceStore((s) => runningCall ? s.cwd : undefined);
+  const followupLabel = useFollowupLabel(awaitingFollowup && !liveThinkingActive && !runningCall);
   const summary = runningCall
     ? describeRunningCall(runningCall, t, cwd)
     : liveThinkingActive || awaitingFollowup
-      ? t("thinking.analyzing")
+      ? liveThinkingActive ? t("thinking.analyzing") : followupLabel
       : calls.length > 0
         ? thinkingChars > 0
           ? `${t("thinking.label")}${locale.startsWith("zh") ? "、" : ", "}${summarizeCompletedCalls(calls, t, locale)}`
@@ -368,14 +346,11 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = React.memo(({
       </button>
       <ToolResultImages calls={calls} />
 
-      {showLiveSolo && soloLiveItem && !open && (
+      {soloLiveItem && !open && (
         <Collapse
-          open={liveThinkingActive}
-          durationMs={open ? 0 : 140}
-          onExited={() => {
-            setShowLiveSolo(false);
-            setClosingLiveItem(null);
-          }}
+          open={Boolean(activeLiveItem)}
+          durationMs={140}
+          onExited={() => { lastLiveItem.current = null; }}
         >
           <div
             className={

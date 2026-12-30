@@ -6504,6 +6504,7 @@ describe("tool summary coverage", () => {
   it("maps every built-in tool verb and falls back for unknown tools", () => {
     const expected = new Map<string, string>([
       ["bash", "tool.verb.bash"],
+      ["todo_write", "tool.verb.todoList"],
       ["read", "tool.verb.read"],
       ["edit", "tool.verb.edit"],
       ["write", "tool.verb.write"],
@@ -6558,6 +6559,7 @@ describe("tool summary coverage", () => {
   it("describes running calls across argument sources and collapses long output", () => {
     const cases: Array<[Record<string, unknown>, string]> = [
       [{ toolName: "ask_user" }, "question.title"],
+      [{ toolName: "todo_write", argumentsObj: { todos: [] } }, "tool.running.todoList"],
       [{ toolName: "bash", argumentsObj: { job_id: "job-9" } }, "tool.running.bash · job:job-9"],
       [{ toolName: "bash", argumentsObj: { command: "echo hi" } }, "tool.running.bash · echo hi"],
       [{ toolName: "grep", argumentsObj: { pattern: "needle" } }, "tool.running.grep · needle"],

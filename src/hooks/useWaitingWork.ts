@@ -1,5 +1,6 @@
 import { useBashJobsStore } from "@/stores/useBashJobsStore";
 import { useSubagentStore } from "@/stores/useSubagentStore";
+import { useSessionStore } from "@/stores/useSessionStore";
 import { useI18n } from "@/lib/i18n";
 
 export interface WaitingWorkCounts {
@@ -45,4 +46,11 @@ export function useWaitingWorkLabel(sessionId: string | undefined): string | nul
   if (runningJobs > 0) return t("chat.wait.backgroundJobs", { count: runningJobs });
   if (runningSubagents > 0) return t("chat.wait.subagents", { count: runningSubagents });
   return null;
+}
+
+export function useFollowupLabel(waiting: boolean): string {
+  const sessionId = useSessionStore(s => waiting ? s.current?.sessionId : undefined);
+  const work = useWaitingWorkLabel(sessionId);
+  const { t } = useI18n();
+  return work ?? t("session.status.waitingModel");
 }

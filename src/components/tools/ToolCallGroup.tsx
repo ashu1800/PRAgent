@@ -1,6 +1,7 @@
 import React, { memo, useMemo, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
+import { useFollowupLabel } from "@/hooks/useWaitingWork";
 import { formatToolDuration } from "@/lib/agentHelpers";
 import { describeRunningCall, summarizeCompletedCalls } from "@/lib/toolSummary";
 import { resolveSummaryIconKind } from "@/lib/processIcon";
@@ -120,10 +121,11 @@ const GroupedCallsInner: React.FC<{
   const mergedEntries = useMemo(() => mergeFileToolCalls(calls, selected?.toolCallId), [calls, selected]);
 
   const cwd = useWorkspaceStore((s) => runningCall ? s.cwd : undefined);
+  const followupLabel = useFollowupLabel(awaitingFollowup);
   const summary = runningCall
     ? describeRunningCall(runningCall, t, cwd)
     : awaitingFollowup
-      ? t("thinking.analyzing")
+      ? followupLabel
       : summarizeCompletedCalls(calls, t, locale);
   const counts = useMemo(() => summarizeToolOutcomes(calls), [calls]);
   const isRunning = Boolean(runningCall || awaitingFollowup);

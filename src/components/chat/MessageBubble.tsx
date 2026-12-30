@@ -404,7 +404,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
       }
       return false;
     });
-  }, canHostWait && activeRunInThisSession && !compacting);
+  }, canHostWait && runActiveOverride === undefined && activeRunInThisSession && !compacting);
   const awaitingFollowup = isLatestAssistant && canAwaitFollowupStream;
   const forkFrom = useSessionStore((s) => s.forkFrom);
   const switchBranch = useSessionStore((s) => s.switchBranch);

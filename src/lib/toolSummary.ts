@@ -7,6 +7,7 @@ import {
 } from "./agentHelpers.ts";
 import { normalizeFileToolOp, toolFileDisplayPath } from "./fileRowMerge.ts";
 import { isCodeRefactorWrite } from "./liveFileStats.ts";
+import { TODO_WRITE_TOOL_NAME } from "./todoList.ts";
 import type { ToolResultDetails } from "../types/ipc";
 import { computerReceiptLabel, computerToolAction, isComputerInput, isComputerToolName } from "./computerTool.ts";
 
@@ -123,6 +124,9 @@ export function summarizeCompletedCalls(
       continue;
     }
     switch (c.toolName) {
+      case TODO_WRITE_TOOL_NAME:
+        pushUnique(t("tool.verb.todoList"));
+        break;
       case "bash":
         pushUnique(t("tool.verb.bash"));
         break;
@@ -227,6 +231,7 @@ export function describeRunningCall(
   t: ToolSummaryTranslateFn,
   cwd?: string | null
 ): string {
+  if (c.toolName === TODO_WRITE_TOOL_NAME) return t("tool.running.todoList");
   if (c.toolName === "ask_user") return t("question.title");
   if (c.toolName === "code_refactor") return t("tool.running.codeRefactor");
   if (isComputerToolName(c.toolName)) {
