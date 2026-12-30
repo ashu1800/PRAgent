@@ -11,7 +11,7 @@ import { useFocusTrap } from "@/lib/useFocusTrap";
 import { useSessionStore } from "@/stores/useSessionStore";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { appToast } from "@/lib/toast";
-import type { ImageAttachment } from "@/types/ipc";
+import type { FileRewindPreview, ImageAttachment } from "@/types/ipc";
 
 export interface TurnUsageSummary {
   model: string;
@@ -182,13 +182,16 @@ export const RewindConfirmModal: React.FC<{
   onClose: () => void;
 }> = ({ request, onClose }) => {
   const { t } = useI18n();
-  const [loadingPreview, setLoadingPreview] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [preview, setPreview] = useState<{
-    token: string;
-    files: Array<{ action: "restore" | "delete"; path: string }>;
-  } | null>(null);
+  const [result, setResult] = useState<{
+    request: RewindRequest;
+    attempt: number;
+    preview: FileRewindPreview | null;
+  }>();
+  const preview = result && result.request === request && result.attempt === attempt ? result.preview : undefined;
+  const hasFiles = Boolean(preview?.files.length);
   const dialogRef = useFocusTrap<HTMLDivElement>(Boolean(request));
 
   useEffect(() => {
@@ -206,38 +209,32 @@ export const RewindConfirmModal: React.FC<{
 
   useEffect(() => {
     setSubmitting(false);
+    setError(null);
+  }, [request]);
+
+  useEffect(() => {
     if (!request) {
-      setPreview(null);
-      setError(null);
+      setResult(undefined);
       return;
     }
     let cancelled = false;
-    setLoadingPreview(true);
-    setError(null);
     api
       .sessionPreviewFileRewind(request.sessionId, request.entryId)
       .then((res) => {
-        if (!cancelled && res.files.length > 0) {
-          setPreview(res);
-        } else if (!cancelled) {
-          setPreview(null);
-        }
+        if (!cancelled) setResult({ request, attempt, preview: res });
       })
       .catch(() => {
-        if (!cancelled) setPreview(null);
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingPreview(false);
+        if (!cancelled) setResult({ request, attempt, preview: null });
       });
     return () => {
       cancelled = true;
     };
-  }, [request]);
+  }, [request, attempt]);
 
   if (!request) return null;
 
   const execute = async (revertFiles: boolean) => {
-    if (submitting) return;
+    if (submitting || (revertFiles && (!hasFiles || !preview?.token))) return;
     setSubmitting(true);
     setError(null);
     try {
@@ -319,6 +316,7 @@ export const RewindConfirmModal: React.FC<{
           <button
             type="button"
             disabled={submitting}
+            aria-label={t("chat.dismiss")}
             onClick={onClose}
             className="rounded-lg p-1 text-tx-muted hover:bg-hover hover:text-tx-primary cursor-pointer"
           >
@@ -326,18 +324,27 @@ export const RewindConfirmModal: React.FC<{
           </button>
         </div>
 
-        <p className="mt-2.5 text-[13px] leading-relaxed text-tx-secondary">
-          {preview ? t("chat.rewind.withFiles") : t("chat.rewind.noFiles")}
-        </p>
+        {preview && (
+          <p className="mt-2.5 text-[13px] leading-relaxed text-tx-secondary">
+            {t(hasFiles ? "chat.rewind.withFiles" : "chat.rewind.noFiles")}
+          </p>
+        )}
 
-        {loadingPreview ? (
+        {preview === undefined ? (
           <div className="mt-3 flex items-center gap-2 text-[12px] text-tx-muted">
             <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
             <span>{t("turn.rewindPending")}</span>
           </div>
+        ) : preview === null ? (
+          <div className="mt-3 text-[12px]">
+            <p role="alert" className="text-danger">{t("chat.rewind.previewFailed")}</p>
+            <button type="button" disabled={submitting} onClick={() => setAttempt(value => value + 1)}
+              className="mt-1 rounded px-2 py-1 text-accent hover:bg-hover">
+              {t("app.retry")}
+            </button>
+          </div>
         ) : (
-          preview &&
-          preview.files.length > 0 && (
+          hasFiles && (
             <div className="mt-3 max-h-40 overflow-y-auto rounded-xl border border-bd-subtle bg-surface p-2.5 text-[11.5px] font-mono space-y-1">
               {preview.files.map((f) => (
                 <div key={f.path} className="flex items-center justify-between gap-2">
@@ -370,7 +377,7 @@ export const RewindConfirmModal: React.FC<{
           >
             {t("chat.rewind.applyChatOnly")}
           </button>
-          {preview && preview.files.length > 0 && (
+          {hasFiles && (
             <button
               type="button"
               disabled={submitting}
@@ -438,6 +445,7 @@ export const RevisionHistoryModal: React.FC<{
           </div>
           <button
             type="button"
+            aria-label={t("chat.dismiss")}
             onClick={onClose}
             className="rounded-lg p-1 text-tx-muted hover:bg-hover hover:text-tx-primary cursor-pointer"
           >

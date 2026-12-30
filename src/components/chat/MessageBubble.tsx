@@ -58,7 +58,8 @@ import { getRevisionChain, recordRevision } from "@/lib/revisionHistory";
 import { ImagePreviewModal, type PreviewImageData } from "@/components/ui/ImagePreviewModal";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { UserFileReferenceButton } from "@/components/ui/UserFileReference";
-import { CopyCheckIcon } from "@/components/ui/CopyFeedback";
+import { handleMenuKeyDown, openMenuOnArrow } from "@/lib/floatingMenu";
+import { CopyCheckIcon, useCopiedState } from "@/components/ui/CopyFeedback";
 import { copyWithFeedback } from "@/lib/actionFeedback";
 import { toImageDataUrl } from "@/lib/imageData";
 import { copyImageOnContextMenu } from "@/lib/imageClipboard";
@@ -418,14 +419,14 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
     images: PreviewImageData[];
     index: number;
   } | null>(null);
-  const [copied, setCopied] = useState(false);
+  const { copied, markCopied } = useCopiedState();
   const [inlineEditing, setInlineEditing] = useState(false);
   const [inlineDraft, setInlineDraft] = useState("");
   const [rewindReq, setRewindReq] = useState<RewindRequest | null>(null);
   const [rewinding, setRewinding] = useState(false);
   const [revisionsOpen, setRevisionsOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
-  const copyTimerRef = useRef<number | null>(null);
+  const moreTriggerRef = useRef<HTMLButtonElement>(null);
   const moreMenuRef = useRef<HTMLDivElement>(null);
   const currentSessionPath = useSessionStore((s) => s.current?.sessionPath ?? "");
   const { t } = useI18n();
@@ -438,28 +439,15 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
         setMoreOpen(false);
       }
     };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        setMoreOpen(false);
-      }
-    };
+    moreMenuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus({ preventScroll: true });
     document.addEventListener("pointerdown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown, true);
-    };
+    return () => document.removeEventListener("pointerdown", onPointerDown);
   }, [moreOpen]);
 
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-    };
-  }, []);
+  const closeMoreMenu = () => {
+    moreTriggerRef.current?.focus({ preventScroll: true });
+    setMoreOpen(false);
+  };
 
   if (entry.kind === "bashExecution") {
     const isErr = entry.cancelled || (entry.exitCode !== undefined && entry.exitCode !== 0);
@@ -588,15 +576,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
 
   const handleCopy = () => {
     void copyWithFeedback(copyText).then((ok) => {
-      if (!ok) return;
-      setCopied(true);
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-      copyTimerRef.current = window.setTimeout(() => {
-        setCopied(false);
-        copyTimerRef.current = null;
-      }, 1500);
+      if (ok) markCopied();
     });
   };
 
@@ -666,13 +646,13 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
         </span>
       )}
       {copyText && (
-        <Tooltip content={t("msg.copy")}>
+        <Tooltip content={t(copied ? "code.copied" : "msg.copy")}>
           <button
             type="button"
             onClick={handleCopy}
             className="grid place-items-center h-7 w-7 rounded-full hover:bg-hover hover:text-tx-primary transition-colors cursor-pointer"
             data-copy-state={copied ? "copied" : "idle"}
-            aria-label={t("msg.copy")}
+            aria-label={t(copied ? "code.copied" : "msg.copy")}
           >
             <CopyCheckIcon copied={copied} size={14} />
           </button>
@@ -798,6 +778,8 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
                 <Tooltip content={t("msg.moreActions")} disabled={moreOpen}>
                   <button
                     type="button"
+                    ref={moreTriggerRef}
+                    onKeyDown={openMenuOnArrow}
                     aria-label={t("msg.moreActions")}
                     aria-haspopup="menu"
                     aria-expanded={moreOpen}
@@ -812,13 +794,17 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
                 {moreOpen && (
                   <div
                     role="menu"
+                    aria-label={t("msg.moreActions")}
+                    onKeyDown={(event) => {
+                      if (moreTriggerRef.current) handleMenuKeyDown(event, moreTriggerRef.current, () => setMoreOpen(false));
+                    }}
                     className="dsw-composer-menu pragent-animate-popover absolute bottom-full left-0 z-30 mb-1.5 text-xs"
                   >
                     <button
                       type="button"
                       role="menuitem"
                       onClick={() => {
-                        setMoreOpen(false);
+                        closeMoreMenu();
                         void handleLabel();
                       }}
                       className="dsw-composer-menu-item cursor-pointer"
@@ -834,7 +820,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
                       type="button"
                       role="menuitem"
                       onClick={() => {
-                        setMoreOpen(false);
+                        closeMoreMenu();
                         void forkFrom(entry.id).catch((err) =>
                           appToast.error(err instanceof Error ? err.message : String(err))
                         );
@@ -853,7 +839,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
                         type="button"
                         role="menuitem"
                         onClick={() => {
-                          setMoreOpen(false);
+                          closeMoreMenu();
                           void switchBranch(entry.id, false).catch((err) =>
                             appToast.error(err instanceof Error ? err.message : String(err))
                           );
@@ -875,7 +861,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = memo(({
                           type="button"
                           role="menuitem"
                           onClick={() => {
-                            setMoreOpen(false);
+                            closeMoreMenu();
                             setRewindReq({
                               mode: "delete",
                               sessionId: currentSessionId,

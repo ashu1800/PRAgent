@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Copy } from "lucide-react";
 
 /** 管理“已复制”短时状态，重复点击会重置计时器并在卸载时清理。 */
 export function useCopiedState(durationMs = 1500) {
   const [copied, setCopied] = useState(false);
+  const mounted = useRef(false);
   const timerRef = useRef<number | null>(null);
 
   const clear = useCallback(() => {
@@ -14,6 +15,7 @@ export function useCopiedState(durationMs = 1500) {
   }, []);
 
   const markCopied = useCallback(() => {
+    if (!mounted.current) return;
     clear();
     setCopied(true);
     timerRef.current = window.setTimeout(() => {
@@ -27,7 +29,13 @@ export function useCopiedState(durationMs = 1500) {
     setCopied(false);
   }, [clear]);
 
-  useEffect(() => clear, [clear]);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      clear();
+    };
+  }, [clear]);
 
   return { copied, markCopied, resetCopied };
 }

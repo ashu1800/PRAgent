@@ -83,3 +83,122 @@ test("日志所在目录打开失败后按原路径手动重试", async ({page})
   await expect(notice).toHaveCount(0);
   expect(await calls(page)).toEqual(Array(2).fill("open:C:/external/logs"));
 });
+
+test("消息菜单支持键盘导航，取消回退后回到原按钮", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  const trigger = page.locator('[data-turn-id="u1"]').getByRole("button", { name: "更多操作" }).last();
+  const items = page.getByRole("menu").getByRole("menuitem");
+  await trigger.press("ArrowDown");
+  await expect(items.first()).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(items.nth(1)).toBeFocused();
+  await page.keyboard.press("Home");
+  await expect(items.first()).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(trigger).toBeFocused();
+  await trigger.press("Enter");
+  await page.keyboard.press("End");
+  await expect(items.last()).toHaveAccessibleName("删除本轮");
+  await expect(items.last()).toBeFocused();
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "回退确认" });
+  await dialog.getByRole("button", { name: "关闭" }).click();
+  await expect(trigger).toBeFocused();
+});
+
+test("回退预览失败后可重试，仅成功预览后提供文件撤销", async ({ page }) => {
+  await page.goto("/?scenario=session&rewind=ok");
+  const rerun = page.getByRole("button", { name: "重试此轮" }).last();
+  await expect(rerun).toBeVisible();
+  const request = await page.evaluateHandle(async () => {
+    const path = "/src/lib/tauri.ts";
+    const url = performance.getEntriesByType("resource").find(r => new URL(r.name).pathname === path)?.name ?? path;
+    const { api } = await import(url);
+    let settle: (result: "fail" | "empty" | "files") => void;
+    api.sessionPreviewFileRewind = () => new Promise((resolve, reject) => {
+      settle = result => result === "fail" ? reject(new Error("synthetic preview failure"))
+        : resolve({ token: "mock", files: result === "files" ? [{ path: "mock.txt", action: "restore" }] : [] });
+    });
+    return (result: "fail" | "empty" | "files") => settle(result);
+  });
+  const dialog = page.getByRole("dialog", { name: "回退确认" });
+  const apply = dialog.getByRole("button", { name: "回退并撤销文件更改" });
+  await rerun.click();
+  await expect(dialog.getByText("正在检查…")).toBeVisible();
+  await expect(apply).toHaveCount(0);
+  await request.evaluate(finish => finish("fail"));
+  await expect(dialog.getByRole("alert")).toContainText("文件");
+  await expect(dialog.getByRole("button", { name: "仅回退对话" })).toBeEnabled();
+  await expect(apply).toHaveCount(0);
+  await dialog.getByRole("button", { name: "重试" }).click();
+  await expect(dialog.getByText("正在检查…")).toBeVisible();
+  await request.evaluate(finish => finish("files"));
+  await expect(dialog.getByText("mock.txt")).toBeVisible();
+  await expect(apply).toBeEnabled();
+  await page.keyboard.press("Escape");
+  await rerun.click();
+  await expect(dialog.getByText("正在检查…")).toBeVisible();
+  await expect(apply).toHaveCount(0);
+  await request.evaluate(finish => finish("empty"));
+  await expect(dialog.getByText("正在检查…")).toHaveCount(0);
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+  await expect(apply).toHaveCount(0);
+});
+
+test("消息复制成功后更新可访问名称，再次复制延长反馈", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  const copy = page.locator('[data-turn-id="u1"] [data-copy-state]').first();
+  await expect(copy).toBeVisible();
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async () => {} } });
+  });
+  await page.clock.install();
+  await copy.click();
+  await expect(copy).toHaveAccessibleName("已复制");
+  await page.clock.fastForward(1000);
+  await copy.click();
+  await page.clock.fastForward(800);
+  await expect(copy).toHaveAccessibleName("已复制");
+  await page.clock.fastForward(1500);
+  await expect(copy).toHaveAccessibleName("复制");
+});
+
+test("消息卸载后完成复制不会再启动反馈计时器", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  const copy = page.locator('[data-turn-id="u1"] [data-copy-state]').first();
+  await expect(copy).toBeVisible();
+  const pending = await page.evaluateHandle(async () => {
+    const path = "/src/stores/useSessionStore.ts";
+    const url = performance.getEntriesByType("resource").find(r => new URL(r.name).pathname === path)?.name ?? path;
+    const { useSessionStore } = await import(url);
+    let finish: (() => void) | undefined;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: () => new Promise<void>(resolve => { finish = resolve; }) },
+    });
+    return {
+      started: () => Boolean(finish),
+      close: () => useSessionStore.setState({ current: null }),
+      async finishAfterUnmount() {
+        const schedule = window.setTimeout.bind(window);
+        let feedbackTimers = 0;
+        window.setTimeout = (handler, delay, ...args) => {
+          if (delay === 1500) feedbackTimers++;
+          return schedule(handler, delay, ...args);
+        };
+        try {
+          finish!();
+          await new Promise(resolve => schedule(resolve, 0));
+          return feedbackTimers;
+        } finally {
+          window.setTimeout = schedule;
+        }
+      },
+    };
+  });
+  await copy.click();
+  await expect.poll(() => pending.evaluate(p => p.started())).toBe(true);
+  await pending.evaluate(p => p.close());
+  await expect(copy).toHaveCount(0);
+  expect(await pending.evaluate(p => p.finishAfterUnmount())).toBe(0);
+});
