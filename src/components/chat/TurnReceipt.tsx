@@ -186,7 +186,7 @@ export function TurnReceipt({ summary, turnId, onLocate }: {
                   </span>
                 )}
                 {command.sourceId && <button type="button" className="shrink-0 rounded px-1 py-0.5 text-xs text-accent-ink hover:underline"
-                  aria-label={t("turn.locateCommand", { command: command.command || "bash" })}
+                  aria-label={`${t("turn.locate")} — ${t("turn.locateCommand", { command: command.command || "bash" })}`}
                   onClick={() => onLocate(command.id, command.sourceId!)}>{t("turn.locate")}</button>}
               </div>
             ))}

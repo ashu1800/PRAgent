@@ -600,7 +600,6 @@ const zhCN = {
   "tool.missedCount": "({count} 未命中)",
   "tool.status.missed": "未命中",
   "tool.incompleteCount": "({count} 未完成)",
-  "tool.nonzeroCount": "{count} 条非零退出",
   "tool.timeoutCount": "{count} 条超时",
   "tool.status.timeout": "已超时",
   "tool.running": "运行中...",
@@ -919,7 +918,6 @@ const zhCN = {
   "turn.rewindDone": "已撤销 {count} 个文件的改动；下方差异仍显示历史记录。",
   "turn.commands": "Shell 命令",
   "turn.commandCount": "{count} 条命令",
-  "turn.failedCount": "{count} 条失败或中断",
   "turn.failedOnly": "只看失败或中断",
   "turn.locate": "定位输出",
   "turn.locateCommand": "定位命令输出：{command}",
@@ -927,7 +925,6 @@ const zhCN = {
   "turn.noCommands": "本轮未记录 Shell 执行。",
   "turn.exitCode": "退出码 {code}",
   "turn.commandFailed": "失败或中断，无退出码",
-  "turn.noExitCode": "无退出码 · {state}",
 
   // Main views
   "wb.tab.chat": "对话",
@@ -3373,7 +3370,6 @@ const en: Record<I18nKey, string> = {
   "tool.missedCount": "({count} missed)",
   "tool.status.missed": "Missed",
   "tool.incompleteCount": "({count} incomplete)",
-  "tool.nonzeroCount": "{count} nonzero exits",
   "tool.timeoutCount": "{count} timed out",
   "tool.status.timeout": "Timed out",
   "tool.running": "Running...",
@@ -3512,7 +3508,6 @@ const en: Record<I18nKey, string> = {
   "turn.rewindDone": "Undid changes to {count} files. Diffs below still show the history.",
   "turn.commands": "Shell commands",
   "turn.commandCount": "Commands: {count}",
-  "turn.failedCount": "Failed or stopped: {count}",
   "turn.failedOnly": "Failed or stopped only",
   "turn.locate": "Show output",
   "turn.locateCommand": "Show command output: {command}",
@@ -3520,7 +3515,6 @@ const en: Record<I18nKey, string> = {
   "turn.noCommands": "No shell executions were recorded in this turn.",
   "turn.exitCode": "Exit code {code}",
   "turn.commandFailed": "Failed or interrupted; no exit code",
-  "turn.noExitCode": "No exit code · {state}",
 
   "wb.tab.chat": "Chat",
   "wb.tab.files": "Files",

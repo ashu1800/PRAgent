@@ -77,7 +77,7 @@ test("纯命令回执按批展示，失败筛选可定位到早期分页内的�
   const receipt = page.getByRole("region", { name: "本轮变更与命令" });
   const header = receipt.getByRole("button", { name: /本轮变更与命令/ });
   await expect(header).toContainText("140 条命令");
-  await expect(header).toContainText("3 条失败或中断");
+  await expect(header).not.toContainText("失败或中断");
   await expect(receipt).not.toContainText(/仓库变更|预览文件撤销|个文件|\+0/);
   await header.click();
   const rows = receipt.locator("[data-failed]");
@@ -96,7 +96,8 @@ test("纯命令回执按批展示，失败筛选可定位到早期分页内的�
     const status = ["exit 7", "已中断", "已超时"][index];
     await expect(target).toHaveAccessibleDescription(new RegExp(status));
     await expect(page.locator(`[data-tool-result="r${id}"] .pragent-tool-status`).first()).toContainText(status);
-    await expect(page.locator(".pragent-process-toggle").filter({ hasText: ["1 条非零退出", "1 未完成", "1 条超时"][index] }).first()).toBeVisible();
+    const groupStatus = ["", "1 未完成", "1 条超时"][index];
+    if (groupStatus) await expect(page.locator(".pragent-process-toggle").filter({ hasText: groupStatus }).first()).toBeVisible();
     await expect(page.getByText(`marker-${id}-output`, { exact: true })).toBeInViewport();
   }
 });

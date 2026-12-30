@@ -37,7 +37,7 @@ for (const theme of THEMES) {
     await receipt.getByRole("button", { name: /本轮变更与命令/ }).click();
     await receipt.getByRole("button", { name: /^src\/lib\/format.ts/ }).click();
     await expect(turn.locator(".pragent-diff-shell")).toHaveCount(2);
-    await expect(receipt.getByText("退出码 0")).toBeVisible();
+    await expect(receipt.locator('[data-failed="false"]').first()).toBeVisible();
     await page.mouse.move(0, 0);
     await expectNoAxeViolations(page, `expanded-turn-${theme}`);
   });

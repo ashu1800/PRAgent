@@ -2850,7 +2850,7 @@ test("reasoning levels hide redundant API values and save explicit mappings", as
   expect((await savedLevels())?.[0]).toEqual({ level: "low", apiValue: "low" });
 });
 
-test("completed turn shows recorded file diffs and command exit code separately from repository changes", async ({ page }) => {
+test("completed turn shows recorded file diffs and command rows separately from repository changes", async ({ page }) => {
   await open(page, "scenario=session&theme=dark");
 
   const completedToggle = page.locator(".pragent-task-toggle").first();
@@ -2867,7 +2867,7 @@ test("completed turn shows recorded file diffs and command exit code separately 
   await expect(diffBtn).toHaveAttribute("aria-expanded", "true");
   await receipt.getByRole("button", { name: /^src\/lib\/format\.ts/ }).click();
   await expect(receipt.getByText(/Number\.isFinite\(ms\)/)).toBeVisible();
-  await expect(receipt.getByText("退出码 0")).toBeVisible();
+  await expect(receipt.locator('[data-failed="false"]').first()).toBeVisible();
   await receipt.getByRole("button", { name: "仓库变更" }).click();
   const changes = page.locator("#main-view-changes");
   await expect(changes.getByRole("tab", { name: "未暂存 (1)" })).toBeVisible();
