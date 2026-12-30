@@ -259,5 +259,9 @@ test("quoting a file returns to chat and keeps the existing draft", async ({ pag
   await files.getByRole("button", { name: "format.ts", exact: true }).click();
   await files.getByTestId("files-preview-pane").getByRole("button", { name: "引用到对话" }).click();
   await expect(composer).toBeFocused();
-  await expect.poll(() => composer.innerText()).toBe("原有草稿\n\n@src/lib/format.ts");
+  await expect(composer.locator('[data-composer-file="src/lib/format.ts"]')).toBeVisible();
+  await expect.poll(() => page.evaluate(async () => {
+    const { useSessionStore } = await import("/src/stores/useSessionStore.ts");
+    return useSessionStore.getState().composerDraft;
+  })).toBe('原有草稿\n\n@"src/lib/format.ts"');
 });

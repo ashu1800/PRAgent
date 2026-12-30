@@ -66,6 +66,7 @@ function WorkspaceChanges({ cwd, visible }: { cwd: string; visible: boolean }) {
   const listToggle = useRef<HTMLButtonElement>(null);
   const diffPane = useRef<HTMLDivElement>(null);
   const focusDiffOnClose = useRef(false);
+  const commitPromptOpen = useRef(false);
   const { t } = useI18n();
 
   useEffect(() => {
@@ -116,14 +117,16 @@ function WorkspaceChanges({ cwd, visible }: { cwd: string; visible: boolean }) {
 
   useEffect(() => {
     if (!requestedChangeFile || !gitDiff) return;
-    const norm = (p: string) => p.replace(/\\/g, "/").toLowerCase();
+    const norm = (p: string) => normalizeWorkspacePathKey(p).replace(/\\/g, "/");
     const target = norm(requestedChangeFile);
-    const inUnstaged = gitDiff.unstaged.find(
-      (f) => norm(f.path) === target || norm(f.path).endsWith(`/${target}`)
-    );
-    const inStaged = gitDiff.staged.find(
-      (f) => norm(f.path) === target || norm(f.path).endsWith(`/${target}`)
-    );
+    const pick = (list: GitFileDiff[]) => {
+      const exact = list.find((f) => norm(f.path) === target);
+      if (exact) return exact;
+      const suffixMatches = list.filter((f) => norm(f.path).endsWith(`/${target}`));
+      return suffixMatches.length === 1 ? suffixMatches[0] : undefined;
+    };
+    const inUnstaged = pick(gitDiff.unstaged);
+    const inStaged = inUnstaged ? undefined : pick(gitDiff.staged);
     const path = inUnstaged?.path ?? inStaged?.path;
     if (path) {
       const next = inUnstaged ? "unstaged" : "staged";
@@ -199,24 +202,32 @@ function WorkspaceChanges({ cwd, visible }: { cwd: string; visible: boolean }) {
   };
 
   const commit = (defaultValue?: string) => {
-    if (!snapshot) return;
-    void runAction(async () => {
-      const message = await appPrompt({
-        title: t("changes.commit"),
-        message: t("changes.commitConfirm", { count: staged.length }),
-        defaultValue,
-        required: true,
-        placeholder: t("changes.commitMessage"),
-        confirmLabel: t("changes.commit"),
-      });
-      if (!message?.trim() || useWorkspaceStore.getState().cwd !== cwd) return;
-      const result = await api.workspaceGitCommit(cwd, message.trim(), snapshot);
-      if (result.status === "committed") {
-        setCommitted(result.id);
-      } else {
-        setError(t(`changes.reviewIssue.${result.issue}`));
+    if (!snapshot || commitPromptOpen.current || busy) return;
+    commitPromptOpen.current = true;
+    void (async () => {
+      try {
+        const message = await appPrompt({
+          title: t("changes.commit"),
+          message: t("changes.commitConfirm", { count: staged.length }),
+          defaultValue,
+          required: true,
+          placeholder: t("changes.commitMessage"),
+          confirmLabel: t("changes.commit"),
+        });
+        if (!message?.trim() || useWorkspaceStore.getState().cwd !== cwd) return;
+        const trimmed = message.trim();
+        await runAction(async () => {
+          const result = await api.workspaceGitCommit(cwd, trimmed, snapshot);
+          if (result.status === "committed") {
+            setCommitted(result.id);
+          } else {
+            setError(t(`changes.reviewIssue.${result.issue}`));
+          }
+        });
+      } finally {
+        commitPromptOpen.current = false;
       }
-    });
+    })();
   };
 
   return (
@@ -301,6 +312,14 @@ function WorkspaceChanges({ cwd, visible }: { cwd: string; visible: boolean }) {
 
       {error && <p role="alert" className="pragent-wb-notice">{t("changes.actionFailed")}: {error}</p>}
       {committed && <p role="status" className="pragent-wb-notice">{t("changes.commitSucceeded", { id: committed })}</p>}
+      {gitDiff !== null && gitDiffError && (
+        <div role="alert" data-tone="error" className="pragent-wb-notice flex flex-wrap items-center justify-between gap-2">
+          <span className="min-w-0 break-words">{gitDiffError}</span>
+          <button type="button" disabled={loadingGitDiff} onClick={() => void refreshGitDiff()} className="pragent-wb-action shrink-0">
+            {t("app.retry")}
+          </button>
+        </div>
+      )}
 
       {gitDiff === null ? (
         gitDiffError ? (

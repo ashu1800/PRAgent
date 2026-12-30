@@ -207,7 +207,8 @@ export const AppDialogHost: React.FC = () => {
   const dismiss = () => settle(false);
   const accept = () => settle(true);
 
-  useEffect(() => {
+  // 同步于绘制前重置草稿，避免新弹窗先用上一弹窗的残留文字渲染后再被清空。
+  useLayoutEffect(() => {
     if (!pending) return;
     settledIdRef.current = null;
     if (pending.kind === "prompt") {
