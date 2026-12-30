@@ -131,6 +131,7 @@ const HomeRippleCanvas: React.FC<{ enabled: boolean }> = ({ enabled }) => {
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       if (baseCanvas.width && baseCanvas.height) {
+        ctx.globalAlpha = 1;
         ctx.drawImage(baseCanvas, 0, 0);
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -297,7 +298,7 @@ const HomeRippleCanvas: React.FC<{ enabled: boolean }> = ({ enabled }) => {
     };
   }, [enabled, palettePreset, visible]);
 
-  if (!enabled) return null;
+  if (!enabled || palettePreset === "harness") return null;
   return (
     <canvas
       ref={canvasRef}
@@ -306,6 +307,8 @@ const HomeRippleCanvas: React.FC<{ enabled: boolean }> = ({ enabled }) => {
     />
   );
 };
+
+type StudioUsage = { status: "loading" | "error" } | { status: "ready"; report: UsageStatsReport };
 
 interface HeroViewProps {
   dropZoneHandlers: Record<string, unknown>;
@@ -334,7 +337,8 @@ export const HeroView: React.FC<HeroViewProps> = ({
   const archivedSessionIds = useAppStore((s) => s.archivedSessionIds);
   const sessions = useSessionStore((s) => s.sessions);
   const openSession = useSessionStore((s) => s.openSession);
-  const [usageReport, setUsageReport] = useState<UsageStatsReport | null>(null);
+  const [usage, setUsage] = useState<StudioUsage>({ status: "loading" });
+  const usageReport = usage.status === "ready" ? usage.report : null;
   const studioScrollRef = useRef<HTMLDivElement>(null);
 
   // 统计卡片从并排变成上下排列时，浏览器不会重新滚动到已经聚焦的最近会话。
@@ -349,22 +353,36 @@ export const HeroView: React.FC<HeroViewProps> = ({
   }, [homeLayout]);
 
   useEffect(() => {
-    if (homeLayout !== "studio") return;
+    if (homeLayout !== "studio") {
+      setUsage((previous) => previous.status === "loading" ? previous : { status: "loading" });
+      return;
+    }
     let alive = true;
     api
       .systemGetUsageStats()
       .then((res) => {
-        if (alive) setUsageReport(res);
+        if (alive) setUsage({ status: "ready", report: res });
       })
-      .catch(() => {});
+      .catch(() => {
+        if (alive) setUsage({ status: "error" });
+      });
     return () => {
       alive = false;
     };
   }, [homeLayout]);
 
   const heatmap = useMemo(() => {
-    if (!usageReport || homeLayout !== "studio") return null;
-    return buildHeatmapGrid(usageReport.daily, usageReport.today, locale, 26);
+    if (!usageReport?.daily.length || homeLayout !== "studio") return null;
+    const { weeks } = buildHeatmapGrid(usageReport.daily, usageReport.today, locale, 26);
+    let tokens = 0, costUsd = 0, activeDays = 0;
+    for (const week of weeks) {
+      for (const cell of week) {
+        tokens += cell.tokens;
+        costUsd += cell.costUsd;
+        if (cell.tokens > 0) activeDays++;
+      }
+    }
+    return { weeks, tokens, costUsd, activeDays };
   }, [usageReport, homeLayout, locale]);
 
   const recentSessions = useMemo(() => {
@@ -375,10 +393,8 @@ export const HeroView: React.FC<HeroViewProps> = ({
       .slice(0, 3);
   }, [sessions, archivedSessionIds, homeLayout]);
 
-  const activeDaysCount = useMemo(() => {
-    if (!usageReport) return 0;
-    return usageReport.daily.filter((d) => d.totalTokens > 0).length;
-  }, [usageReport]);
+  const usageStatusText = usage.status === "loading" ? t("usage.loading")
+    : usage.status === "error" ? t("hero.usageLoadFailed") : null;
 
   const topModels = useMemo(() => {
     if (!usageReport || homeLayout !== "studio") return [];
@@ -549,10 +565,10 @@ export const HeroView: React.FC<HeroViewProps> = ({
                   <span className="font-medium text-tx-primary">
                     {t("hero.recentActivity")}
                   </span>
-                  {usageReport && (
+                  {heatmap && (
                     <span className="font-mono text-[11px] text-tx-secondary tabular-nums">
-                      {formatUsageTokens(usageReport.totalTokens, locale)} ·{" "}
-                      {formatUsd(usageReport.totalCostUsd)}
+                      {formatUsageTokens(heatmap.tokens, locale)} ·{" "}
+                      {formatUsd(heatmap.costUsd)}
                     </span>
                   )}
                 </div>
@@ -575,7 +591,7 @@ export const HeroView: React.FC<HeroViewProps> = ({
                       ))}
                     </div>
                     <div className="mt-3 flex flex-wrap items-center justify-between gap-1 text-[11px] text-tx-secondary">
-                      <span className="tabular-nums">{t("hero.activeDays", { count: activeDaysCount })}</span>
+                      <span className="tabular-nums">{t("hero.activeDays", { count: heatmap.activeDays })}</span>
                       <div className="flex items-center gap-1">
                         <span>{t("hero.less")}</span>
                         {HEATMAP_CELL_COLORS.map((cls, idx) => (
@@ -587,7 +603,7 @@ export const HeroView: React.FC<HeroViewProps> = ({
                   </>
                 ) : (
                   <div className="flex h-[96px] items-center justify-center text-[12px] text-tx-secondary">
-                    {t("hero.noLocalUsage")}
+                    {usageStatusText ?? t("hero.noLocalUsage")}
                   </div>
                 )}
               </div>
@@ -645,7 +661,7 @@ export const HeroView: React.FC<HeroViewProps> = ({
                   </div>
                 ) : (
                   <div className="flex h-[96px] items-center justify-center text-[12px] text-tx-secondary">
-                    {t("hero.noModelUsage")}
+                    {usageStatusText ?? t("hero.noModelUsage")}
                   </div>
                 )}
               </div>

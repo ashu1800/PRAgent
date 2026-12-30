@@ -25,6 +25,120 @@ test.describe("DSH + dsh-claude-style UI & interactions", () => {
     await expect(page.locator("[data-composer-input]")).toBeVisible();
   });
 
+  for (const layout of ["classic", "studio"] as const) {
+    test(`${layout} home ripple keeps the static canvas fully opaque between pointer frames`, async ({ page }) => {
+      await page.goto("/?scenario=empty");
+      await page.evaluate(async (homeLayout) => {
+        const path = "/src/stores/useAppStore.ts";
+        const { useAppStore } = await import(path);
+        useAppStore.getState().setExperiencePrefs({ homeLayout, palettePreset: "aurora", homeRipple: true });
+      }, layout);
+      const canvas = page.locator(".ui-hero-aura + canvas");
+      await expect(canvas).toBeVisible();
+      await canvas.evaluate((element) => {
+        const context = element.getContext("2d")!;
+        const originalDrawImage = context.drawImage.bind(context);
+        const drawAlphas: number[] = [];
+        context.drawImage = (...args: Parameters<typeof context.drawImage>) => {
+          drawAlphas.push(context.globalAlpha);
+          originalDrawImage(...args);
+        };
+        (window as typeof window & { __homeRippleDrawAlphas?: number[] }).__homeRippleDrawAlphas = drawAlphas;
+      });
+      const box = (await canvas.boundingBox())!;
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await expect.poll(async () => page.evaluate(() =>
+        (window as typeof window & { __homeRippleDrawAlphas?: number[] }).__homeRippleDrawAlphas?.length ?? 0,
+      )).toBeGreaterThan(1);
+      const alphas = await page.evaluate(() =>
+        (window as typeof window & { __homeRippleDrawAlphas?: number[] }).__homeRippleDrawAlphas,
+      );
+      expect(alphas?.every((alpha) => alpha === 1)).toBe(true);
+    });
+
+    test(`${layout} home removes and rebuilds the ripple canvas for Neutral Blue`, async ({ page }) => {
+      await page.goto("/?scenario=empty");
+      await page.evaluate(async (homeLayout) => {
+        const path = "/src/stores/useAppStore.ts";
+        const { useAppStore } = await import(path);
+        useAppStore.getState().setExperiencePrefs({ homeLayout, palettePreset: "aurora", homeRipple: true });
+      }, layout);
+      const canvas = page.locator(".ui-hero-aura + canvas");
+      await expect(canvas).toBeVisible();
+      await page.evaluate(async () => {
+        const path = "/src/stores/useAppStore.ts";
+        (await import(path)).useAppStore.getState().setExperiencePrefs({ palettePreset: "harness" });
+      });
+      await expect(page.locator("html")).toHaveAttribute("data-palette", "harness");
+      await expect(canvas).toHaveCount(0);
+      await page.evaluate(async () => {
+        const path = "/src/stores/useAppStore.ts";
+        (await import(path)).useAppStore.getState().setExperiencePrefs({ palettePreset: "aurora" });
+      });
+      await expect(page.locator("html")).toHaveAttribute("data-palette", "aurora");
+      await expect(canvas).toBeVisible();
+    });
+  }
+
+  test("Studio activity and model cards distinguish loading, recent-window usage, failure, and empty reports", async ({ page }) => {
+    await page.goto("/?scenario=empty");
+    await expect(page.locator("[data-composer-input]")).toBeVisible();
+    const request = await page.evaluateHandle(async () => {
+      const apiPath = "/src/lib/tauri.ts";
+      const appPath = "/src/stores/useAppStore.ts";
+      const { api } = await import(apiPath);
+      const { useAppStore } = await import(appPath);
+      const empty = { today: "2026-11-25", daily: [], models: [], totalTokens: 0, totalCostUsd: 0, totalSessions: 0 };
+      const recent = {
+        ...empty, totalTokens: 1500, totalCostUsd: 15, totalSessions: 3,
+        daily: [
+          { date: "2026-11-25", totalTokens: 100, costUsd: 1 },
+          { date: "2026-01-01", totalTokens: 900, costUsd: 9 },
+          { date: "2026-11-26", totalTokens: 500, costUsd: 5 },
+        ],
+        models: [{ modelKey: "mock", modelId: "mock", totalTokens: 1500 }],
+      };
+      let callCount = 0;
+      let settle!: (result: "recent" | "error" | "empty") => void;
+      api.systemGetUsageStats = () => new Promise((resolve, reject) => {
+        callCount++;
+        settle = (result) => result === "error" ? reject(new Error("synthetic failure"))
+          : resolve(result === "recent" ? recent : empty);
+      });
+      const show = (homeLayout: "classic" | "studio") => useAppStore.getState().setExperiencePrefs({ homeLayout });
+      show("studio");
+      return { show, calls: () => callCount, settle: (result: "recent" | "error" | "empty") => settle(result) };
+    });
+
+    const cards = page.locator(".pragent-hero-card");
+    await expect(cards).toHaveCount(2);
+    await expect(page.getByText("正在统计会话用量...", { exact: true })).toHaveCount(2);
+    await expect.poll(() => request.evaluate((r) => r.calls())).toBe(1);
+    await request.evaluate((r) => r.settle("recent"));
+    await expect(page.getByText("活跃 1 天", { exact: true })).toBeVisible();
+    await expect(cards.first()).toContainText("100 · $1.00");
+    await expect(cards.nth(1)).toContainText("1.5k");
+    await expect(page.locator(".pragent-heatmap [data-level]:not([data-level=\"0\"])")).toHaveCount(1);
+
+    await request.evaluate((r) => r.show("classic"));
+    await expect(cards).toHaveCount(0);
+    await request.evaluate((r) => r.show("studio"));
+    await expect.poll(() => request.evaluate((r) => r.calls())).toBe(2);
+    await expect(page.getByText("正在统计会话用量...", { exact: true })).toHaveCount(2);
+    await expect(cards.first()).not.toContainText("100 · $1.00");
+    await request.evaluate((r) => r.settle("error"));
+    await expect(page.getByText("本地用量统计暂时无法加载", { exact: true })).toHaveCount(2);
+    await expect(cards.first()).not.toContainText("100 · $1.00");
+
+    await request.evaluate((r) => r.show("classic"));
+    await expect(cards).toHaveCount(0);
+    await request.evaluate((r) => r.show("studio"));
+    await expect.poll(() => request.evaluate((r) => r.calls())).toBe(3);
+    await request.evaluate((r) => r.settle("empty"));
+    await expect(page.getByText("暂无本地用量统计", { exact: true })).toBeVisible();
+    await expect(page.getByText("发送消息后自动汇总", { exact: true })).toBeVisible();
+  });
+
   test("home workspace menu keeps long lists on screen and returns keyboard focus", async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 550 });
     await page.goto("/?scenario=empty");
