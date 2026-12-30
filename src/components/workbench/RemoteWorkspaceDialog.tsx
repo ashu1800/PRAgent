@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { File, Folder, GitBranch, X } from "lucide-react";
 import { api } from "@/lib/tauri";
 import { useFocusTrap } from "@/lib/useFocusTrap";
+import { isRemoteWorkspaceConnectionLost } from "@/lib/remoteWorkspaceError";
 import { useI18n } from "@/lib/i18n";
 import { ModalBackdrop } from "@/components/ui/ModalShell";
 import { Select } from "@/components/ui/Select";
@@ -19,12 +20,6 @@ const fieldLabel = {
   host: "remote.ssh.host", user: "remote.ssh.user", port: "remote.ssh.port", hostKey: "remote.ssh.hostKey",
 } as const;
 const RemoteTerminal = lazy(() => import("./RemoteTerminal"));
-
-// AppError crosses the IPC boundary as a string. Only this canonical error drops the connection.
-function isConnectionLost(cause: unknown): boolean {
-  const message = cause instanceof Error ? cause.message : String(cause);
-  return message === "Configuration error: Remote workspace disconnected. Reconnect explicitly; no local fallback";
-}
 
 export default function RemoteWorkspaceDialog({ mode, onClose }: { mode: "wsl" | "ssh"; onClose: () => void }) {
   const { t } = useI18n();
@@ -129,7 +124,7 @@ export default function RemoteWorkspaceDialog({ mode, onClose }: { mode: "wsl" |
       if (treeResult.status === "rejected") throw treeResult.reason;
       setFiles(treeResult.value);
       if (gitResult.status === "fulfilled") setGit(gitResult.value);
-      else if (isConnectionLost(gitResult.reason)) throw gitResult.reason;
+      else if (isRemoteWorkspaceConnectionLost(gitResult.reason)) throw gitResult.reason;
       else setError(String(gitResult.reason));
     }, (cause) => {
       const id = activeId.current;
@@ -154,7 +149,7 @@ export default function RemoteWorkspaceDialog({ mode, onClose }: { mode: "wsl" |
         if (!closed.current && activeId.current === id) setPreview(result);
       }
     }, (cause) => {
-      if (isConnectionLost(cause)) invalidateConnection(id, String(cause));
+      if (isRemoteWorkspaceConnectionLost(cause)) invalidateConnection(id, String(cause));
     });
   }
 

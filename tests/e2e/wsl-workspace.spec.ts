@@ -182,3 +182,78 @@ test.describe("non-Windows workspace entry", () => {
     ]);
   });
 });
+
+test("a non-fatal remote prompt error keeps the connection while a canonical disconnect still drops it", async ({ page }) => {
+  await page.goto("/");
+  const addWorkspace = page.getByRole("button", { name: "添加工作区", exact: true });
+  await expect(addWorkspace).toBeVisible();
+  await page.evaluate(() => {
+    const ipc = (window as unknown as {
+      __TAURI_INTERNALS__: {
+        invoke(command: string, args?: Record<string, unknown>): Promise<unknown>;
+        runCallback(id: number, data: unknown): void;
+      };
+    }).__TAURI_INTERNALS__;
+    const original = ipc.invoke.bind(ipc);
+    (window as unknown as { __disconnectCalls: number }).__disconnectCalls = 0;
+    ipc.invoke = async (command, args) => {
+      if (!command.startsWith("remote_workspace_")) return original(command, args);
+      if (command === "remote_workspace_disconnect") {
+        (window as unknown as { __disconnectCalls: number }).__disconnectCalls += 1;
+        return;
+      }
+      if (command === "remote_workspace_connect_wsl") {
+        return { connectionId: "wsl-f43", identity: { workspaceProtocol: 1, cwd: "/home/u/p", arch: "x86_64", os: "linux" } };
+      }
+      if (command === "remote_workspace_prompt") {
+        const ch = args?.onEvent as { id: number };
+        const msg = String(args?.message ?? "");
+        if (msg.includes("fatal")) {
+          throw new Error("Configuration error: Remote workspace disconnected. Reconnect explicitly; no local fallback");
+        }
+        if (msg.includes("fail")) {
+          throw new Error("Tool error: remote model is temporarily unavailable");
+        }
+        ipc.runCallback(ch.id, { index: 0, message: { type: "text", delta: "Recovered answer" } });
+        ipc.runCallback(ch.id, { index: 1, end: true });
+        return "completed";
+      }
+      const query = args?.query as { kind: string; path?: string };
+      if (query.kind === "tree") return { files: [{ name: "a.txt", relPath: "a.txt", isDir: false }] };
+      if (query.kind === "gitStatus") return { isGitRepo: true, branch: "main", files: [] };
+      return { relPath: query.path, kind: "text", content: "hello remote" };
+    };
+  });
+
+  await addWorkspace.click();
+  await page.getByRole("menuitem", { name: "WSL 工作区", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "WSL 工作区预览" });
+  await dialog.getByLabel("发行版名称").fill("Debian");
+  await dialog.getByLabel("工作区绝对路径").fill("/home/u/p");
+  await dialog.getByRole("button", { name: "连接", exact: true }).click();
+  await expect(dialog.getByText("main")).toBeVisible();
+  await dialog.getByRole("button", { name: "a.txt" }).click();
+  await expect(dialog.getByText("hello remote")).toBeVisible();
+
+  await dialog.getByRole("button", { name: "远端只读 Agent", exact: true }).click();
+  await dialog.getByLabel("询问远端工作区").fill("trigger fail");
+  await dialog.getByRole("button", { name: "发送到远端" }).click();
+
+  // Non-fatal failure: turn marked failed, connection and previews stay intact.
+  await expect(dialog.getByText("远端运行失败，请检查远端 CLI 的模型配置或稍后重试。", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("main")).toBeVisible();
+  await expect(dialog.getByText("hello remote")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "停止回答" })).toHaveCount(0);
+  expect(await page.evaluate(() => (window as unknown as { __disconnectCalls: number }).__disconnectCalls)).toBe(0);
+
+  // Next prompt succeeds on the same connection.
+  await dialog.getByLabel("询问远端工作区").fill("try again");
+  await dialog.getByRole("button", { name: "发送到远端" }).click();
+  await expect(dialog.getByText("Recovered answer")).toBeVisible();
+
+  // Canonical connection_lost error must still drop the connection and release remote resources.
+  await dialog.getByLabel("询问远端工作区").fill("trigger fatal");
+  await dialog.getByRole("button", { name: "发送到远端" }).click();
+  await expect(dialog.getByText("main")).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __disconnectCalls: number }).__disconnectCalls)).toBe(1);
+});

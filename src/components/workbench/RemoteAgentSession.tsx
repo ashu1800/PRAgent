@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useI18n } from "@/lib/i18n";
 import { api } from "@/lib/tauri";
+import { isRemoteWorkspaceConnectionLost } from "@/lib/remoteWorkspaceError";
 
 interface Exchange {
   id: number;
@@ -77,7 +78,12 @@ export default function RemoteAgentSession({ connectionId, onDisconnected, onBus
       updateActive((turn) => ({ ...turn, status }));
     } catch (cause) {
       if (!mountedRef.current || connRef.current !== targetConn) return;
-      onDisconnected(String(cause));
+      if (isRemoteWorkspaceConnectionLost(cause)) {
+        onDisconnected(String(cause));
+      } else {
+        setError(String(cause));
+        updateActive((turn) => ({ ...turn, status: "error" }));
+      }
     } finally {
       if (mountedRef.current) {
         request.current = false;
