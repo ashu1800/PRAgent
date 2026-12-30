@@ -693,6 +693,23 @@ fn edit_file(
         "replace_all": total == 1 && hunks[0].replace_all,
         "editCount": total,
     });
+    if args.get("edits").is_some() {
+        let before = normalize_lf(&observed.text);
+        let after = normalize_lf(&after);
+        let diff = similar::TextDiff::configure()
+            .timeout(std::time::Duration::from_millis(500))
+            .diff_lines(before.as_ref(), after.as_ref());
+        let mut added = 0;
+        let mut removed = 0;
+        for op in diff.ops() {
+            if op.tag() != similar::DiffTag::Equal {
+                added += op.new_range().len();
+                removed += op.old_range().len();
+            }
+        }
+        details["addedLines"] = json!(added);
+        details["removedLines"] = json!(removed);
+    }
     if normalized_any {
         details["normalizedMatch"] = json!(true);
     }
@@ -911,7 +928,8 @@ mod tests {
                     "file_path": "sample.go",
                     "edits": [
                         { "old_string": "    a = 1", "new_string": "    a = 10" },
-                        { "old_string": "    b = 2", "new_string": "    b = 20" }
+                        { "old_string": "    b = 2", "new_string": "    b = 20" },
+                        { "old_string": "    b = 20", "new_string": "    b = 21" }
                     ]
                 }),
                 &ctx,
@@ -920,9 +938,13 @@ mod tests {
             .await
             .unwrap();
         assert!(!ok.is_error);
+        let details = ok.details.unwrap();
+        assert_eq!(details["editCount"], 3);
+        assert_eq!(details["addedLines"], 2);
+        assert_eq!(details["removedLines"], 2);
         assert_eq!(
             std::fs::read_to_string(&file).unwrap(),
-            "package p\n\nconst (\n\ta = 10\n\tb = 20\n)\n"
+            "package p\n\nconst (\n\ta = 10\n\tb = 21\n)\n"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

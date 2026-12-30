@@ -3,7 +3,8 @@ import { computerDesktopChangeHint, computerHostReadback, computerPayload, compu
 import { filterDesktopChangedRegions } from "@/types/ipc";
 import type { ToolCardProps } from "./ToolCard";
 
-function recovery(text: string): I18nKey {
+function recovery(text: string, blockedKey: boolean): I18nKey {
+  if (blockedKey && text.includes("control did not respond to ctrl+a")) return "computer.recover.editAction";
   if (text.includes("vision-capable")) return "computer.recover.vision";
   if (text.includes("secure text field")) return "computer.recover.protected";
   if (text.includes("only supported in native Edit or RichEdit")) return "computer.recover.nativeEdit";
@@ -87,7 +88,7 @@ export function ComputerToolResult({ toolName, argumentsObj, text, status, detai
   if (isComputerInput(toolName) && details?.actionState === "unknown") {
     summary = t("computer.unknownHint");
   } else if (status === "error") {
-    summary = t(details?.status === "denied" ? "computer.notRun" : stopLabel ?? recovery(text));
+    summary = t(details?.status === "denied" ? "computer.notRun" : stopLabel ?? recovery(text, toolName === "computer_key" && details?.actionState === "blocked"));
   } else if (toolName === "computer_windows" && Array.isArray(data?.windows)) {
     for (const w of data.windows) {
       if (typeof w?.process !== "string") continue;

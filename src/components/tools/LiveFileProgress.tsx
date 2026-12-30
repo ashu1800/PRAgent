@@ -3,10 +3,6 @@ import { useI18n } from "@/lib/i18n";
 import { getLiveFileStats } from "@/lib/liveFileStats";
 import { FlipDiffDigits, FlipNumber } from "@/components/chat/MotionPrimitives";
 
-/**
- * Live `write` / `edit` progress: `128 行` while a file body streams in, and `+12 -3`
- * for edits. Numbers roll with the shared flip-digit animation.
- */
 export const LiveFileProgress: React.FC<{
   toolName: string;
   argumentsObj?: Record<string, unknown> | null;
@@ -20,6 +16,11 @@ export const LiveFileProgress: React.FC<{
   );
 
   if (!active || !stats) return null;
+
+  if (stats.kind === "batch") {
+    const label = stats.blocks === 1 ? "tool.liveEditBlock" : "tool.liveEditBlocks";
+    return <span className={`text-[11px] tabular-nums text-tx-secondary ${className}`}>{t(label, { count: stats.blocks })}</span>;
+  }
 
   if (stats.kind === "write") {
     return (

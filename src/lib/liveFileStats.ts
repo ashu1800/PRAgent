@@ -109,7 +109,18 @@ export function diffLineCounts(oldText: string, newText: string): LineDiffCounts
 
 export type LiveFileStats =
   | { kind: "write"; lines: number }
+  | { kind: "batch"; blocks: number }
   | { kind: "edit"; addedLines: number; removedLines: number };
+
+function isValidEditBlock(block: unknown): boolean {
+  if (!block || typeof block !== "object") return false;
+  const { old_string: before, new_string: after, replace_all } = block as Record<string, unknown>;
+  return typeof before === "string" && before.length > 0 && typeof after === "string"
+    && before !== after && !after.includes("\0")
+    && before.replace(/\r\n/g, "\n") !== after.replace(/\r\n/g, "\n")
+    && (replace_all === undefined || typeof replace_all === "boolean")
+    && Object.keys(block).every(key => key === "old_string" || key === "new_string" || key === "replace_all");
+}
 
 /** Derives live stats from (possibly partially streamed) tool arguments. */
 export function getLiveFileStats(
@@ -123,6 +134,11 @@ export function getLiveFileStats(
     return lines > 0 ? { kind: "write", lines } : null;
   }
   if (toolName === "edit") {
+    if ("edits" in args) {
+      if (!Array.isArray(args.edits) || "old_string" in args || "new_string" in args || "replace_all" in args) return null;
+      const blocks = args.edits.filter(isValidEditBlock).length;
+      return blocks ? { kind: "batch", blocks } : null;
+    }
     const oldText = typeof args.old_string === "string" ? args.old_string : "";
     const newText = typeof args.new_string === "string" ? args.new_string : "";
     if (!oldText || typeof args.new_string !== "string") return null;
@@ -168,7 +184,7 @@ export function toolModifiedPaths(
   isError: boolean,
   details: ToolResultDetails | undefined | null
 ): string[] {
-  if (isError) return [];
+  if (isError || details?.fileUnchanged === true) return [];
   if (toolName === "code_refactor") return codeRefactorModifiedPaths(details);
   if (toolName === "write" || toolName === "edit") {
     const path = details?.path;

@@ -8,6 +8,7 @@ import vm from "node:vm";
 import { matchesHotkey } from "../src/components/layout/shellHotkeys.ts";
 
 import { createPlayer } from "../src/lib/backdrop/playback.ts";
+import { createPartialEditBatch } from "../src/lib/partialEditBatch.ts";
 import {
   bashCommandTitle,
   compactDiffFileLabels,
@@ -7725,6 +7726,35 @@ describe("liveFileStats", () => {
     );
   });
 
+  it("decodes only complete batch objects across arbitrary packet boundaries", () => {
+    const file_path = 'dir/a"b.txt';
+    const edits = [
+      { old_string: 'a{"quoted"}', new_string: "b\\\nc" },
+      { old_string: "drop", new_string: "" },
+    ];
+    for (const args of [{ edits, file_path }, { file_path, edits }]) {
+      const raw = JSON.stringify(args);
+      const ends = edits.map(edit => raw.indexOf(JSON.stringify(edit)) + JSON.stringify(edit).length);
+      const read = createPartialEditBatch();
+      for (let i = 1; i <= raw.length; i++) {
+        const partial = read(raw.slice(0, i));
+        const count = ends.filter(end => end <= i).length;
+        assert.deepEqual(partial?.edits ?? [], edits.slice(0, count));
+      }
+      assert.deepEqual(read(raw), args);
+    }
+  });
+
+  it("counts completed literal replacements in a batch, including deletions", () => {
+    const first = { old_string: "a", new_string: "b", replace_all: true };
+    const partial = { old_string: "c" };
+    const invalid = [null, {}, partial, { ...first, new_string: "a" }, { ...first, replace_all: 1 }];
+    assert.equal(getLiveFileStats("edit", { edits: invalid }), null);
+    assert.deepEqual(getLiveFileStats("edit", { edits: [first, ...invalid] }), { kind: "batch", blocks: 1 });
+    assert.deepEqual(getLiveFileStats("edit", { edits: [first, { ...partial, new_string: "" }] }),
+      { kind: "batch", blocks: 2 });
+  });
+
   it("reads code_refactor files but only reports applied writes as changes", () => {
     const file = (path: string, extra: Record<string, unknown> = {}) => ({
       path,
@@ -7766,11 +7796,10 @@ describe("liveFileStats", () => {
     assert.deepEqual(readCodeRefactorFiles({ files: [file(""), file("  ")] }), []);
     assert.equal(isCodeRefactorWrite({ files: [] }), false);
 
-    // 原有 edit/write 的刷新与修改文件统计行为保持不变。
     assert.deepEqual(toolModifiedPaths("edit", false, { path: "src/a.ts" }), ["src/a.ts"]);
     assert.deepEqual(toolModifiedPaths("write", false, { path: "src/b.ts" }), ["src/b.ts"]);
     assert.deepEqual(toolModifiedPaths("write", false, { path: "" }), []);
-    assert.deepEqual(toolModifiedPaths("write", false, { fileUnchanged: true, path: "src/b.ts" }), ["src/b.ts"]);
+    assert.deepEqual(toolModifiedPaths("write", false, { fileUnchanged: true, path: "src/b.ts" }), []);
     assert.deepEqual(toolModifiedPaths("edit", true, { path: "src/a.ts" }), []);
     assert.deepEqual(toolModifiedPaths("bash", false, {}), []);
   });

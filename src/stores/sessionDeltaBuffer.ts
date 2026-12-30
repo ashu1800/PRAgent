@@ -1,4 +1,5 @@
 import { extractPartialToolArgs } from "../lib/agentHelpers.ts";
+import { createPartialEditBatch } from "../lib/partialEditBatch.ts";
 import type { AssistantContentPart } from "../types/ipc.ts";
 import type { StreamingAssistantState } from "./sessionStreamingState.ts";
 
@@ -18,6 +19,11 @@ export interface DeltaRunState {
   streaming: StreamingAssistantState | null;
   liveTools: Record<string, LiveToolState>;
   liveInlineBash: LiveInlineBashState | null;
+}
+
+interface ToolArgsBuffer {
+  raw: string;
+  batch?: ReturnType<typeof createPartialEditBatch>;
 }
 
 interface PendingDeltaBucket {
@@ -74,7 +80,7 @@ export function createSessionDeltaBuffer<RunState extends DeltaRunState>(
   // 将原始工具参数缓冲留在 store 外，避免未变化（被节流）帧构造新 streaming 对象击穿早退保护。
   const rawToolArgsBySession = new Map<
     string,
-    { entryId: string; buffers: Map<number, string> }
+    { entryId: string; buffers: Map<number, ToolArgsBuffer> }
   >();
   let pendingFrame: number | null = null;
 
@@ -144,12 +150,16 @@ export function createSessionDeltaBuffer<RunState extends DeltaRunState>(
               rawToolArgsBySession.set(currentSessionId, entryBuffers);
             }
             for (const [index, chunk] of bucket.toolArgs) {
-              const nextBuffer = (entryBuffers.buffers.get(index) || "") + chunk;
-              entryBuffers.buffers.set(index, nextBuffer);
+              let buffer = entryBuffers.buffers.get(index);
+              if (!buffer) {
+                buffer = { raw: "" };
+                entryBuffers.buffers.set(index, buffer);
+              }
+              buffer.raw += chunk;
               const part = (parts ?? state.streaming.parts)[index];
               if (!isToolCallPart(part)) continue;
-
-              const partialArguments = extractPartialToolArgs(nextBuffer);
+              if (part.name === "edit") buffer.batch ??= createPartialEditBatch();
+              const partialArguments = buffer.batch?.(buffer.raw) ?? extractPartialToolArgs(buffer.raw);
               const partialKeys = Object.keys(partialArguments);
               const changed = partialKeys.some((key) => part.arguments[key] !== partialArguments[key]);
               if (!changed) continue;

@@ -4419,6 +4419,63 @@ for (const [palettePreset, deviceScaleFactor] of [["aurora", 1], ["dusk", 1.25]]
   });
 }
 
+test("成功写入触发工作区刷新，无变化写入跳过刷新", async ({ page }) => {
+  await open(page, "scenario=session");
+  const counts = await page.evaluate(async () => {
+    const { api } = await import("/src/lib/tauri.ts");
+    const { useSessionStore } = await import("/src/stores/useSessionStore.ts");
+    const original = api.agentPrompt;
+    let refreshes = 0;
+    const observed: number[] = [];
+    api.agentPrompt = async (sessionId, _text, _images, _mode, emit) => {
+      emit({ type: "runStarted", sessionId, runId: "write-receipts" });
+      for (const [index, unchanged] of [true, false, true].entries()) {
+        const call = { toolName: "write", toolCallId: "write-" + index };
+        emit({ type: "toolExecStart", ...call });
+        emit({ type: "toolExecEnd", ...call, durationMs: 1, isError: false, result: {
+          content: [], details: { path: "example.txt", ...(unchanged ? { fileUnchanged: true } : {}) },
+        } });
+        observed.push(refreshes);
+      }
+      return { runId: "write-receipts", queued: false };
+    };
+    try {
+      await useSessionStore.getState().sendPrompt("合成写入回执", [], "normal", () => { refreshes++; });
+    } finally {
+      api.agentPrompt = original;
+    }
+    return observed;
+  });
+  expect(counts).toEqual([0, 1, 1]);
+});
+
+test("批量编辑只计完整收到的块，执行后显示实际行数", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+  const stream = await startFastStream(page);
+  const call = { toolName: "edit", toolCallId: "batch-edit" };
+  await stream.evaluate((emit, args) => emit({ type: "toolCallStart", contentIndex: 1, ...args }), call);
+  const delta = (json: string) => stream.evaluate((emit, partialJson) =>
+    emit({ type: "toolCallArgsDelta", contentIndex: 1, partialJson }), json);
+  const first = { old_string: 'a}"', new_string: "b" };
+  const second = { old_string: "b", new_string: "c" };
+  const row = page.locator(".pragent-tool-row").filter({ hasText: "正在编辑" });
+  await delta('{"edits":[' + JSON.stringify(first) + ',{"old_string":"b","new_string":"');
+  await expect(row).toContainText("已收到 1 个编辑块");
+  await delta('c"}],"file_path":"demo.ts"}');
+  await expect(row).toContainText("已收到 2 个编辑块");
+  await stream.evaluate((emit, args) => {
+    emit({ type: "toolCallReady", ...args });
+    emit({ type: "toolExecStart", toolName: args.toolName, toolCallId: args.toolCallId });
+  }, { ...call, arguments: { file_path: "demo.ts", edits: [first, second] } });
+  await expect(row).toContainText("已收到 2 个编辑块");
+  await stream.evaluate((emit, args) => emit({ type: "toolExecEnd", ...args, isError: false, durationMs: 10,
+    result: { content: [{ type: "text", text: "ok" }], details: { path: "demo.ts", addedLines: 1, removedLines: 1 } } }), call);
+  const done = page.locator(".pragent-tool-row").filter({ hasText: "demo.ts" });
+  await expect(done).toContainText("+1");
+  await expect(done).toContainText(/[-−]1/);
+  await expect(done).not.toContainText("编辑块");
+});
+
 for (const [toolName, label] of [["edit", "正在编辑"], ["write", "正在写入"]] as const) {
   test(`${label}时显示工作区相对路径，准备参数期间不显示文件内容`, async ({ page }) => {
     await open(page, "scenario=session&theme=dark");
@@ -4434,7 +4491,9 @@ for (const [toolName, label] of [["edit", "正在编辑"], ["write", "正在写�
     }, { toolCallId, toolName });
     const row = page.locator(".pragent-tool-row").filter({ hasText: label });
     const link = row.getByRole("button", { name: relative, exact: true });
-    const args = toolName === "edit" ? { old_string: "old_body", new_string: "new_body", file_path: path } : { file_path: path, content };
+    const args = toolName === "edit"
+      ? { old_string: "old_body", new_string: "new_body", file_path: path }
+      : { file_path: path, content: "write_body\nsecond line" };
     const json = JSON.stringify(args);
     if (toolName === "edit") {
       // partial edit arguments stream before the target path. Only canonical replacement bodies
