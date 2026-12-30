@@ -1,4 +1,15 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+
+
+/** 真实键入路径：聚焦、全选清除，再插入命令文本。连续 locator.fill 在 contenteditable 编辑器上会失效。 */
+async function setComposerText(page: Page, text: string) {
+  const editor = page.locator("[data-composer-input]");
+  await editor.focus();
+  await page.keyboard.press("Control+A");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.insertText(text);
+  await expect(editor).toHaveText(text);
+}
 
 for (const theme of ["light", "dark"]) {
   test(`shows grouped slash commands within a short window in ${theme} mode`, async ({ page }, testInfo) => {
@@ -8,7 +19,7 @@ for (const theme of ["light", "dark"]) {
     const panel = page.getByTestId("composer-command-menu");
     const commands = panel.getByRole("listbox", { name: "快捷指令" });
 
-    await editor.fill("/");
+    await setComposerText(page, "/");
     await expect(panel).toBeInViewport({ ratio: 1 });
     await expect(panel.getByRole("group")).toHaveCount(0);
     await expect(panel.locator("kbd")).toHaveCount(0);
@@ -36,7 +47,7 @@ for (const theme of ["light", "dark"]) {
     await expect(panel).toBeHidden();
     await expect(editor).toHaveText("/");
 
-    await editor.fill("/goal");
+    await setComposerText(page, "/goal");
     const argumentPreview = page.getByTestId("command-argument-preview");
     await expect(argumentPreview).toContainText("[pause|resume|complete|clear|edit] | <目标描述>");
     await expect(editor).toHaveText("/goal");
@@ -46,7 +57,7 @@ for (const theme of ["light", "dark"]) {
     await expect(argumentPreview).toHaveCount(0);
     await expect(editor).toHaveText("/goal resume");
 
-    await editor.fill("/code-review");
+    await setComposerText(page, "/code-review");
     await expect(argumentPreview).toContainText("[low|medium|high|xhigh|max]");
     await expect(argumentPreview).toContainText("[<pr#>|<branch>|<path>]");
     await expect(editor).toHaveText("/code-review");
@@ -54,11 +65,11 @@ for (const theme of ["light", "dark"]) {
     await expect(argumentPreview).toHaveCount(0);
     await expect(editor).toHaveText("/code-review --fix");
 
-    await editor.fill("/goal");
+    await setComposerText(page, "/goal");
     await expect(commands.getByRole("option")).toHaveCount(1);
     await expect(commands.getByRole("option", { name: "/goal", exact: true })).toBeVisible();
 
-    await editor.fill("/pla");
+    await setComposerText(page, "/pla");
     await expect(commands.getByRole("option")).toHaveCount(1);
     await commands.getByRole("option", { name: "/plan", exact: true }).click();
     await expect(editor).toHaveText("/plan");
@@ -66,18 +77,18 @@ for (const theme of ["light", "dark"]) {
     await expect(editor).toBeFocused();
     expect(await page.evaluate(() => window.__PRAGENT_MOCK__?.calls)).not.toContain("agent_prompt");
 
-    await editor.fill("/clea");
+    await setComposerText(page, "/clea");
     await commands.getByRole("option", { name: "/clear", exact: true }).click();
     await expect(editor).toHaveText("/clear");
     await expect(panel).toBeHidden();
     await expect(editor).toBeFocused();
 
-    await editor.fill("/goa");
+    await setComposerText(page, "/goa");
     await expect(panel).toBeVisible();
     await page.getByRole("complementary").first().getByText("工作区", { exact: true }).click();
     await expect(panel).toBeHidden();
 
-    await editor.fill("@package");
+    await setComposerText(page, "@package");
     const file = page.getByRole("option", { name: "@package.json", exact: true });
     await expect(file).toBeVisible();
     await expect(panel).toBeHidden();
@@ -97,7 +108,7 @@ test("localizes slash command argument previews in English", async ({ page }) =>
     ["/plan", "<task>|off"],
     ["/name", "<title>"],
   ]) {
-    await editor.fill(command);
+    await setComposerText(page, command);
     await expect(preview).toHaveText(`${command} ${syntax}`);
     await expect(editor).toHaveText(command);
   }
