@@ -130,8 +130,6 @@ export const SessionImportModal: React.FC<{ onClosed?: () => void }> = ({ onClos
     if (!open && !mounted) onClosed?.();
   }, [mounted, onClosed, open]);
 
-  if (!mounted) return null;
-
   const report = scans[source];
   const warnings = report?.warnings ?? [];
   const sessions = useMemo(() => report?.sessions ?? [], [report]);
@@ -314,6 +312,8 @@ export const SessionImportModal: React.FC<{ onClosed?: () => void }> = ({ onClos
   };
 
   const selectionRatio = Math.min(1, selectedCount / MAX_IMPORT_SESSIONS);
+
+  if (!mounted) return null;
 
   return (
     <ModalBackdrop

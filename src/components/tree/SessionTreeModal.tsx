@@ -115,7 +115,7 @@ export const SessionTreeModal: React.FC<{ onClosed?: () => void }> = ({ onClosed
     });
   }, [nodes, filterMode, searchQuery]);
 
-  if (!open || !sessionId) return null;
+  if (!mounted || !sessionId) return null;
 
   const selectedNode = nodes.find((n) => n.id === selectedId) || null;
 
