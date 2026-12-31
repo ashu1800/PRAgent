@@ -831,6 +831,11 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                 </div>
               </div>
             ))}
+            {navSearch.trim() && filteredNavGroups.length === 0 && (
+              <div role="status" className="px-3 py-4 text-center text-xs leading-5 text-tx-muted">
+                {t("settings.navNoResults")}
+              </div>
+            )}
           </m.nav>
 
           <div className="pragent-settings-version relative grid shrink-0 grid-cols-[28px_minmax(0,1fr)_auto] items-center gap-x-[8px] gap-y-[1px] rounded-[12px] border border-bd-subtle bg-canvas/65 p-[8px]">
