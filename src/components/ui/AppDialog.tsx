@@ -211,8 +211,13 @@ export const AppDialogHost: React.FC = () => {
   useLayoutEffect(() => {
     if (!pending) return;
     settledIdRef.current = null;
+    if (pending.kind === "prompt") setDraft(pending.defaultValue ?? "");
+  }, [pending]);
+
+  // 等 useFocusTrap 记住打开弹窗的控件后再移动焦点，否则关闭时无法返回原控件。
+  useEffect(() => {
+    if (!pending) return;
     if (pending.kind === "prompt") {
-      setDraft(pending.defaultValue ?? "");
       inputRef.current?.focus();
       const frame = requestAnimationFrame(() => inputRef.current?.select());
       return () => cancelAnimationFrame(frame);
