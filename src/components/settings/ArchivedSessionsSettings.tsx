@@ -57,7 +57,7 @@ export const ArchivedSessionsSettings: React.FC = () => {
 
   const keyword = query.trim().toLowerCase().replaceAll("\\", "/");
   const visible = keyword ? archived.filter(({ session, title }) =>
-    `${title}\n${session.cwd}`.toLowerCase().replaceAll("\\", "/").includes(keyword)
+    `${title}\n${session.cwd}\n${session.projectCwd ?? ""}`.toLowerCase().replaceAll("\\", "/").includes(keyword)
   ) : archived;
 
   const busy = deleting.length > 0;

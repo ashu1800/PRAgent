@@ -1952,7 +1952,7 @@ test("移除工作区归档全部会话，保留其他工作区并支持单条�
   await expect(sidebar.getByRole("button", { name: "another-repo", exact: true })).toBeVisible();
   expect((await prefs()).archivedSessionIds).toEqual(saved.archivedSessionIds);
   await page.getByRole("button", { name: "应用工具", exact: true }).click();
-  await page.getByRole("button", { name: "管理归档会话", exact: true }).click();
+  await page.getByRole("menuitem", { name: "管理归档会话", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "设置", exact: true });
   await expect(dialog).toBeVisible({ timeout: 15000 });
   const rows = dialog.getByRole("list", { name: "归档会话" }).getByRole("listitem");
@@ -1996,7 +1996,7 @@ test("归档会话可按标题和工作区筛选，清除搜索后才能全部�
   })));
   await open(page, "scenario=session&theme=light");
   await page.getByRole("button", { name: "应用工具", exact: true }).click();
-  await page.getByRole("button", { name: "管理归档会话", exact: true }).click();
+  await page.getByRole("menuitem", { name: "管理归档会话", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
   const list = settings.getByRole("list", { name: "归档会话" });
   const search = settings.getByRole("searchbox", { name: "搜索标题或工作区" });
@@ -2033,7 +2033,7 @@ test("全部删除只处理归档会话，失败的记录可单独重试", async
   })));
   await open(page, "scenario=session&theme=dark");
   await page.getByRole("button", { name: "应用工具", exact: true }).click();
-  await page.getByRole("button", { name: "管理归档会话", exact: true }).click();
+  await page.getByRole("menuitem", { name: "管理归档会话", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "设置", exact: true });
   const list = settings.getByRole("list", { name: "归档会话" });
   await settings.getByRole("button", { name: "全部删除" }).click();
@@ -3283,7 +3283,7 @@ test("Right-click context menu is disabled by default and toggleable in Settings
 test("用量统计保留未定价说明，不显示预算", async ({ page }) => {
   await open(page, "scenario=session&usageUnpriced");
   await page.getByRole("button", { name: "应用工具" }).press("Enter");
-  await page.getByRole("button", { name: "用量统计", exact: true }).press("Enter");
+  await page.getByRole("menuitem", { name: "用量统计", exact: true }).press("Enter");
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByText(/部分模型未定价/)).toContainText("local/unpriced-model");
   await expect(dialog.getByText(/预算/)).toHaveCount(0);
@@ -3293,7 +3293,7 @@ test("Settings usage dashboard renders activity, models, and token breakdown", a
   await open(page, "scenario=session&theme=dark");
 
   await page.getByRole("button", { name: "应用工具" }).click();
-  await page.getByRole("button", { name: /^用量统计$|^Usage$/i }).click();
+  await page.getByRole("menuitem", { name: /^用量统计$|^Usage$/i }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
   await expect(dialog.getByText(/活跃热力图|Activity Heatmap/i)).toHaveCount(0);

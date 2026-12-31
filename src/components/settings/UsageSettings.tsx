@@ -189,11 +189,12 @@ export const UsageSettings: React.FC = () => {
     );
   }, [report, granularity, locale, t]);
 
-  // 刷新后若原先筛选的系列已不存在，则在派生阶段自动回退为全量视图。
-  const activeSelectedSeries = useMemo(() => {
-    if (!selectedSeriesKey || !modelChart) return null;
-    return modelChart.series.some((s) => s.key === selectedSeriesKey) ? selectedSeriesKey : null;
-  }, [selectedSeriesKey, modelChart]);
+  const activeSelectedSeries = modelChart?.series.some((s) => s.key === selectedSeriesKey)
+    ? selectedSeriesKey : null;
+  // 不能只隐藏已失效的选择，否则该系列重回图例时旧筛选会自动生效。
+  if (modelChart && selectedSeriesKey !== activeSelectedSeries) {
+    setSelectedSeriesKey(null);
+  }
 
   const topSeriesKeys = useMemo(() => {
     if (!modelChart) return new Set<string>();
