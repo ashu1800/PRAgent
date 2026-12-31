@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import { CheckCircle2, ChevronDown, Globe, Loader2, Trash2, XCircle } from "lucide-react";
 import { useConfigStore } from "@/stores/useConfigStore";
 import { api } from "@/lib/tauri";
@@ -53,8 +53,41 @@ const ALL_WEB_SEARCH_ENGINES: WebSearchEngine[] = [
   "keenable",
 ];
 
-function sameEngineList(left: readonly WebSearchEngine[], right: readonly WebSearchEngine[]): boolean {
-  return left.length === right.length && left.every((engine, index) => engine === right[index]);
+function searchTimeout(raw: string): number {
+  const seconds = raw.trim() ? Number(raw) : 15;
+  return Number.isFinite(seconds) ? Math.max(3, Math.min(60, Math.round(seconds))) : 15;
+}
+
+function useAddressInput(
+  field: "proxyUrl" | "searxngUrl",
+  saved: string | undefined,
+  updateGlobal: WebSearchSettingsProps["updateGlobal"],
+) {
+  const [draft, setDraft] = useState<{ value: string } | null>(null);
+  const pending = useRef<typeof draft>(null);
+
+  const onBlur = async () => {
+    if (!draft || draft === pending.current) return;
+    const next = draft.value.trim();
+    // 前一次写入还在排队时，恢复原值（包括清空）也必须排在它后面。
+    if (!pending.current && next === (saved ?? "")) {
+      setDraft(null);
+      return;
+    }
+    pending.current = draft;
+    await updateGlobal({ webSearch: { [field]: next || undefined } });
+    if (pending.current !== draft) return;
+    pending.current = null;
+    // 设置页在写入失败时也会完成 Promise，只有回读匹配才可释放本次草稿。
+    const confirmed = useConfigStore.getState().bundle?.globalSettings?.webSearch?.[field] ?? "";
+    if (confirmed === next) setDraft((current) => current === draft ? null : current);
+  };
+
+  return {
+    value: draft?.value ?? saved ?? "",
+    onChange: (event: React.ChangeEvent<HTMLInputElement>) => setDraft({ value: event.target.value }),
+    onBlur,
+  };
 }
 
 export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
@@ -78,57 +111,50 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
   const showDetails = detailsExpanded || forceOpen;
   const detailsLabel = t("settings.webSearchConnection");
 
-  const [searxngDraft, setSearxngDraft] = useState(ws.searxngUrl ?? "");
-  const [proxyDraft, setProxyDraft] = useState(ws.proxyUrl ?? "");
+  const searxngInput = useAddressInput("searxngUrl", ws.searxngUrl, updateGlobal);
+  const proxyInput = useAddressInput("proxyUrl", ws.proxyUrl, updateGlobal);
+  const searxngUrl = searxngInput.value.trim();
+  const proxyUrl = proxyInput.value.trim();
 
-  const [selectedKeyEngine, setSelectedKeyEngine] = useState<string>("tavily");
-  const [apiKeyDraft, setApiKeyDraft] = useState("");
+  const [selectedKeyEngine, setSelectedKeyEngine] = useState<WebSearchEngine>("tavily");
+  const [keyDrafts, setKeyDrafts] = useState<Partial<Record<WebSearchEngine, { value: string }>>>({});
+  const selectedDraft = keyDrafts[selectedKeyEngine];
+  const apiKeyDraft = selectedDraft?.value ?? "";
+  const testKey = keyDrafts[engine]?.value.trim() || undefined;
   const [savingKey, setSavingKey] = useState(false);
+  const [keyError, setKeyError] = useState<{ engine: WebSearchEngine; message: string } | null>(null);
+  const [timeoutDraft, setTimeoutDraft] = useState<string | null>(null);
+  const timeoutText = timeoutDraft ?? String(ws.timeoutSecs ?? 15);
+  const timeoutSecs = searchTimeout(timeoutText);
+  const disabledEngines = ws.disabledEngines ?? [];
+  const priorityEngines = ws.priorityEngines ?? [];
 
+  const testSeq = useRef(0);
   const [testing, setTesting] = useState(false);
   const [testReport, setTestReport] = useState<WebSearchTestReport | null>(null);
   const [health, setHealth] = useState<SearchEngineHealth[]>([]);
   const [healthBusy, setHealthBusy] = useState(false);
   const [healthError, setHealthError] = useState<string | null>(null);
-  const [pendingEnginePatch, setPendingEnginePatch] = useState<{
-    disabled?: WebSearchEngine[];
-    priority?: WebSearchEngine[];
-  } | null>(null);
 
+  const disabledIds = disabledEngines.join(",");
+  const priorityIds = priorityEngines.join(",");
   useEffect(() => {
-    setSearxngDraft(ws.searxngUrl ?? "");
-  }, [ws.searxngUrl]);
+    setTestReport(null);
+    setTesting(false);
+    return () => { testSeq.current++; };
+  }, [enabled, engine, fallbackEnabled, testKey, timeoutSecs, proxyUrl, searxngUrl, disabledIds, priorityIds, savingKey]);
 
+  const dirty =
+    searxngUrl !== (ws.searxngUrl ?? "").trim() ||
+    proxyUrl !== (ws.proxyUrl ?? "").trim() ||
+    Object.values(keyDrafts).some((draft) => draft.value.trim());
   useEffect(() => {
-    setProxyDraft(ws.proxyUrl ?? "");
-  }, [ws.proxyUrl]);
-
-  useEffect(() => {
-    const dirty =
-      searxngDraft.trim() !== (ws.searxngUrl ?? "").trim() ||
-      proxyDraft.trim() !== (ws.proxyUrl ?? "").trim() ||
-      Boolean(apiKeyDraft.trim());
     onDirtyChange?.(dirty);
     return () => onDirtyChange?.(false);
-  }, [
-    searxngDraft,
-    proxyDraft,
-    apiKeyDraft,
-    ws.searxngUrl,
-    ws.proxyUrl,
-    onDirtyChange,
-  ]);
+  }, [dirty, onDirtyChange]);
 
   useEffect(() => {
-    if (
-      engine === "tavily" ||
-      engine === "bocha" ||
-      engine === "brave" ||
-      engine === "serper" ||
-      engine === "exa" ||
-      engine === "keenable" ||
-      engine === "searxng"
-    ) {
+    if (engine === "searxng" || API_KEY_ENGINES.some(({ id }) => id === engine)) {
       setSelectedKeyEngine(engine);
     }
   }, [engine]);
@@ -157,39 +183,28 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
     if (showDetails) void loadHealth();
   }, [showDetails]);
 
-  const savedDisabled = ws.disabledEngines ?? [];
-  const savedPriority = ws.priorityEngines ?? [];
-  const disabledEngines = pendingEnginePatch?.disabled ?? savedDisabled;
-  const priorityEngines = pendingEnginePatch?.priority ?? savedPriority;
-  useEffect(() => {
-    setPendingEnginePatch((pending) => {
-      if (!pending) return null;
-      const disabledReady =
-        pending.disabled === undefined ||
-        sameEngineList(pending.disabled, ws.disabledEngines ?? []);
-      const priorityReady =
-        pending.priority === undefined ||
-        sameEngineList(pending.priority, ws.priorityEngines ?? []);
-      if (disabledReady && priorityReady) return null;
-      const next: { disabled?: WebSearchEngine[]; priority?: WebSearchEngine[] } = {};
-      if (!disabledReady) next.disabled = pending.disabled;
-      if (!priorityReady) next.priority = pending.priority;
-      return next;
-    });
-  }, [ws.disabledEngines, ws.priorityEngines]);
+  const saveTimeout = async () => {
+    if (timeoutDraft === null) return;
+    const normalized = String(timeoutSecs);
+    setTimeoutDraft(normalized);
+    if (timeoutSecs !== (ws.timeoutSecs ?? 15)) {
+      await patchWebSearch({ timeoutSecs });
+    }
+    // 保存队列在刷新配置或显示错误后完成，输入框回到确认值。
+    setTimeoutDraft((current) => current === normalized ? null : current);
+  };
+
   const healthByEngine = new Map(health.map((entry) => [entry.engine, entry]));
   const toggleEngineDisabled = (id: WebSearchEngine) => {
     const next = disabledEngines.includes(id)
       ? disabledEngines.filter((item) => item !== id)
       : [...disabledEngines, id];
-    setPendingEnginePatch((prev) => ({ ...prev, disabled: next }));
     void patchWebSearch({ disabledEngines: next.length ? next : undefined });
   };
   const toggleEnginePriority = (id: WebSearchEngine) => {
     const next = priorityEngines.includes(id)
       ? priorityEngines.filter((item) => item !== id)
       : [id, ...priorityEngines.filter((item) => item !== id)];
-    setPendingEnginePatch((prev) => ({ ...prev, priority: next }));
     void patchWebSearch({ priorityEngines: next.length ? next : undefined });
   };
   const handleResetHealth = async () => {
@@ -213,59 +228,45 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
     }
   };
 
-  const handleSaveKey = async () => {
-    const trimmed = apiKeyDraft.trim();
-    if (!trimmed || savingKey) return;
+  const saveKey = async (value: string | null) => {
+    if (savingKey || value === "") return;
     setSavingKey(true);
-    setTestReport(null);
+    setKeyError(null);
     try {
-      await saveAuthKey(`websearch:${selectedKeyEngine}`, trimmed);
-      setApiKeyDraft("");
+      await saveAuthKey(`websearch:${selectedKeyEngine}`, value);
+      if (value !== null) {
+        setKeyDrafts((current) => {
+          if (current[selectedKeyEngine] !== selectedDraft) return current;
+          const next = { ...current };
+          delete next[selectedKeyEngine];
+          return next;
+        });
+      }
     } catch (err) {
-      setTestReport({
-        ok: false,
-        latencyMs: 0,
-        resultCount: 0,
-        error: String(err),
-      });
-    } finally {
-      setSavingKey(false);
-    }
-  };
-
-  const handleClearKey = async (eng: string) => {
-    if (savingKey) return;
-    setSavingKey(true);
-    setTestReport(null);
-    try {
-      await saveAuthKey(`websearch:${eng}`, null);
-    } catch (err) {
-      setTestReport({
-        ok: false,
-        latencyMs: 0,
-        resultCount: 0,
-        error: String(err),
-      });
+      setKeyError({ engine: selectedKeyEngine, message: String(err) });
     } finally {
       setSavingKey(false);
     }
   };
 
   const handleTest = async () => {
-    if (testing) return;
+    if (testing || savingKey) return;
+    const seq = ++testSeq.current;
     setTesting(true);
     setTestReport(null);
     try {
       const report = await api.configTestWebSearch({
         engine,
-        searxngUrl: searxngDraft.trim() || undefined,
-        apiKey: selectedKeyEngine === engine ? apiKeyDraft.trim() || undefined : undefined,
+        // 省略地址会让后端沿用磁盘配置；空字符串才表示本次测试不使用该地址。
+        searxngUrl,
+        apiKey: testKey,
         fallbackEnabled,
-        timeoutSecs: ws.timeoutSecs ?? 15,
-        proxyUrl: proxyDraft.trim() || undefined,
+        timeoutSecs,
+        proxyUrl,
       });
-      setTestReport(report);
+      if (seq === testSeq.current) setTestReport(report);
     } catch (err) {
+      if (seq !== testSeq.current) return;
       setTestReport({
         ok: false,
         latencyMs: 0,
@@ -273,8 +274,10 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
         error: String(err),
       });
     } finally {
-      setTesting(false);
-      void loadHealth();
+      if (seq === testSeq.current) {
+        setTesting(false);
+        void loadHealth();
+      }
     }
   };
 
@@ -314,10 +317,7 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
               ariaLabel={t("settings.webSearchEngine")}
               disabled={saving || !enabled}
               value={engine}
-              onChange={(value) => {
-                setTestReport(null);
-                void patchWebSearch({ engine: value as WebSearchEngine });
-              }}
+              onChange={(value) => void patchWebSearch({ engine: value as WebSearchEngine })}
               className="pragent-input w-[256px] px-3 text-[13px] text-tx-primary disabled:opacity-60"
             >
               <option value="auto">{t("settings.webSearchEngine.auto")}</option>
@@ -387,10 +387,7 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
                         key={item.id}
                         type="button"
                         aria-pressed={active}
-                        onClick={() => {
-                          setSelectedKeyEngine(item.id);
-                          setApiKeyDraft("");
-                        }}
+                        onClick={() => setSelectedKeyEngine(item.id)}
                         className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11.5px] transition-colors cursor-pointer ${
                           active
                             ? "border-accent bg-active text-tx-primary font-medium"
@@ -407,10 +404,7 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
                   <button
                     type="button"
                     aria-pressed={selectedKeyEngine === "searxng"}
-                    onClick={() => {
-                      setSelectedKeyEngine("searxng");
-                      setApiKeyDraft("");
-                    }}
+                    onClick={() => setSelectedKeyEngine("searxng")}
                     className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11.5px] transition-colors cursor-pointer ${
                       selectedKeyEngine === "searxng"
                         ? "border-accent bg-active text-tx-primary font-medium"
@@ -430,13 +424,7 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
                   <input
                     type="url"
                     aria-label={t("settings.webSearchSearxngUrl")}
-                    value={searxngDraft}
-                    onChange={(e) => setSearxngDraft(e.target.value)}
-                    onBlur={() => {
-                      const next = searxngDraft.trim() || undefined;
-                      if (next === (ws.searxngUrl || undefined)) return;
-                      void patchWebSearch({ searxngUrl: next });
-                    }}
+                    {...searxngInput}
                     placeholder="http://127.0.0.1:29483"
                     className="pragent-input min-w-0 flex-1 px-3 font-mono text-[12px] text-tx-primary placeholder:text-tx-muted"
                   />
@@ -448,11 +436,15 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
                   type="password"
                   aria-label={t("settings.webSearchApiKeyPlaceholder")}
                   value={apiKeyDraft}
-                  onChange={(e) => setApiKeyDraft(e.target.value)}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    setKeyDrafts((current) => ({ ...current, [selectedKeyEngine]: { value } }));
+                    if (keyError?.engine === selectedKeyEngine) setKeyError(null);
+                  }}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") {
                       e.preventDefault();
-                      void handleSaveKey();
+                      void saveKey(apiKeyDraft.trim());
                     }
                   }}
                   placeholder={
@@ -467,7 +459,7 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
                 <button
                   type="button"
                   disabled={!apiKeyDraft.trim() || savingKey}
-                  onClick={() => void handleSaveKey()}
+                  onClick={() => void saveKey(apiKeyDraft.trim())}
                   className="min-h-8 shrink-0 rounded-md border border-bd-subtle bg-surface px-3 text-[12px] text-tx-primary hover:bg-hover disabled:opacity-45 cursor-pointer"
                 >
                   {t("settings.webSearchSaveKey")}
@@ -476,7 +468,7 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
                   <button
                     type="button"
                     disabled={savingKey}
-                    onClick={() => void handleClearKey(selectedKeyEngine)}
+                    onClick={() => void saveKey(null)}
                     aria-label={t("settings.webSearchClearKey")}
                     title={t("settings.webSearchClearKey")}
                     className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-bd-subtle bg-surface text-tx-secondary hover:bg-danger-bg hover:text-danger disabled:opacity-45 cursor-pointer"
@@ -485,6 +477,9 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
                   </button>
                 )}
               </div>
+              {keyError?.engine === selectedKeyEngine && (
+                <p role="alert" className="break-words text-[11.5px] text-danger">{keyError.message}</p>
+              )}
             </div>
 
             <label data-setting="settings.webSearchTimeout" className="pragent-setting-row">
@@ -497,12 +492,9 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
                 </span>
               </span>
               <input type="number" min={3} max={60} disabled={saving} className="pragent-input w-24 px-2 text-[13px]"
-                key={ws.timeoutSecs} defaultValue={ws.timeoutSecs ?? 15}
-                onBlur={(e) => {
-                  const value = Math.max(3, Math.min(60, Math.round(e.currentTarget.valueAsNumber || 15)));
-                  e.currentTarget.value = String(value);
-                  if (value !== (ws.timeoutSecs ?? 15)) void patchWebSearch({ timeoutSecs: value });
-                }} />
+                value={timeoutText}
+                onChange={(e) => setTimeoutDraft(e.target.value)}
+                onBlur={() => void saveTimeout()} />
             </label>
           {/* Proxy & Connectivity Test */}
           <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2 items-center">
@@ -510,13 +502,7 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
               type="text"
               data-setting="settings.webSearchProxyPlaceholder"
               aria-label={t("settings.webSearchProxyPlaceholder")}
-              value={proxyDraft}
-              onChange={(e) => setProxyDraft(e.target.value)}
-              onBlur={() => {
-                const next = proxyDraft.trim() || undefined;
-                if (next === (ws.proxyUrl || undefined)) return;
-                void patchWebSearch({ proxyUrl: next });
-              }}
+              {...proxyInput}
               placeholder={t("settings.webSearchProxyPlaceholder")}
               className="pragent-input min-w-0 flex-1 px-3 font-mono text-[12px] text-tx-primary placeholder:text-tx-muted"
             />
@@ -524,7 +510,7 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
             <button
               type="button"
               data-setting="settings.webSearchTest"
-              disabled={testing}
+              disabled={testing || savingKey}
               onClick={() => void handleTest()}
               className="inline-flex min-h-8 items-center justify-center gap-1.5 rounded-md border border-bd-subtle bg-composer px-3 text-[12px] text-tx-primary hover:bg-hover disabled:opacity-50 cursor-pointer"
             >
@@ -652,6 +638,7 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
                       <div className="ml-auto flex shrink-0 gap-1">
                         <button
                           type="button"
+                          disabled={saving}
                           aria-pressed={priority >= 0}
                           onClick={() => toggleEnginePriority(id)}
                           className="rounded-md border border-bd-subtle bg-surface px-2 py-1 text-[11px] text-tx-secondary hover:bg-hover cursor-pointer"
@@ -662,6 +649,7 @@ export const WebSearchSettings: React.FC<WebSearchSettingsProps> = ({
                         </button>
                         <button
                           type="button"
+                          disabled={saving}
                           aria-pressed={disabled}
                           onClick={() => toggleEngineDisabled(id)}
                           className="rounded-md border border-bd-subtle bg-surface px-2 py-1 text-[11px] text-tx-secondary hover:bg-hover cursor-pointer"
