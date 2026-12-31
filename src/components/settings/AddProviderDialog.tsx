@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useI18n } from "@/lib/i18n";
 import { Select } from "@/components/ui/Select";
-import type { ApiKeyConfig, ApiProtocol, ModelDefinition, ProviderConfig } from "@/types/ipc";
+import type { ApiKeyConfig, ApiProtocol, ProviderConfig } from "@/types/ipc";
+import { validProviderBaseUrl } from "@/lib/providerEndpoints";
 import { ProviderDialog, PROVIDER_DIALOG_PRIMARY, PROVIDER_DIALOG_SECONDARY } from "./ProviderDialog";
 import { ProviderKeyFields } from "./ProviderKeyFields";
 import { ModelCatalogEditor } from "./ModelCatalogEditor";
-import { DEFAULT_PROVIDER_PROTOCOL, PROTOCOL_OPTIONS, modelKeyProfile, normalizeProviderModel, validProviderBaseUrl } from "./providerConfig";
+import { DEFAULT_PROVIDER_PROTOCOL, PROTOCOL_OPTIONS, modelCatalogIssues, modelKeyProfile, normalizeProviderModel, type ModelDraft } from "./providerConfig";
 import { ProviderAdvancedFields, parseRetryStatusCodes, providerHeadersObject, validProviderHeaders, validProviderRetrySettings, type ProviderAdvancedConfig } from "./ProviderAdvancedFields";
 
 interface AddProviderDialogProps {
@@ -26,7 +27,7 @@ export function AddProviderDialog({ configReady, onCreate, onSaveKey, onCreated,
   const [protocol, setProtocol] = useState<ApiProtocol>(DEFAULT_PROVIDER_PROTOCOL);
   const [keyProfiles, setKeyProfiles] = useState<ApiKeyConfig[]>([{ id: "default", name: t("models.defaultKey") }]);
   const [keyDrafts, setKeyDrafts] = useState<Record<string, string>>({});
-  const [models, setModels] = useState<ModelDefinition[]>([]);
+  const [models, setModels] = useState<ModelDraft[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [keyRecovery, setKeyRecovery] = useState<{ providerId: string; profile: ApiKeyConfig; error: string } | null>(null);
@@ -39,7 +40,9 @@ export function AddProviderDialog({ configReady, onCreate, onSaveKey, onCreated,
   const recoveryDraft = keyRecovery ? keyDrafts[keyRecovery.profile.id] ?? "" : "";
   const invalidHeaders = !validProviderHeaders(advanced.headers);
   const invalidRetrySettings = !validProviderRetrySettings(advanced);
-  const canCreate = Boolean(configReady && cleanUrl && !invalidHeaders && !invalidRetrySettings && !creating && !recovering);
+  const issues = modelCatalogIssues(models);
+  const validUrl = validProviderBaseUrl(cleanUrl);
+  const canCreate = configReady && validUrl && !issues.some(Boolean) && !invalidHeaders && !invalidRetrySettings && !creating && !recovering;
 
   useEffect(() => {
     if (recovering && !creating) recoveryKeyInput.current?.focus();
@@ -75,15 +78,10 @@ export function AddProviderDialog({ configReady, onCreate, onSaveKey, onCreated,
       return;
     }
     if (!canCreate) return;
-    if (!validProviderBaseUrl(cleanUrl)) {
-      setError(t("models.invalidBaseUrl"));
-      return;
-    }
-
-    const catalog = new Map<string, ModelDefinition>();
-    for (const model of models.map(normalizeProviderModel)) {
-      if (model.id) catalog.set(model.id, { ...model, apiKeyId: modelKeyProfile(keyProfiles, model.apiKeyId).id });
-    }
+    const catalog = models.map((model) => ({
+      ...normalizeProviderModel(model),
+      apiKeyId: modelKeyProfile(keyProfiles, model.apiKeyId).id,
+    }));
 
     setCreating(true);
     setError(null);
@@ -94,7 +92,7 @@ export function AddProviderDialog({ configReady, onCreate, onSaveKey, onCreated,
         baseUrl: cleanUrl,
         api: protocol,
         apiKeys: keyProfiles,
-        models: [...catalog.values()],
+        models: catalog,
         ...(headers ? { headers } : {}),
         ...(advanced.authHeader !== undefined ? { authHeader: advanced.authHeader } : {}),
         ...(advanced.compat ? { compat: advanced.compat } : {}),
@@ -173,6 +171,7 @@ export function AddProviderDialog({ configReady, onCreate, onSaveKey, onCreated,
           <input
             type="text"
             required
+            aria-invalid={cleanUrl && !validUrl ? true : undefined}
             value={baseUrl}
             onChange={(event) => {
               setError(null);
@@ -197,6 +196,7 @@ export function AddProviderDialog({ configReady, onCreate, onSaveKey, onCreated,
       <div className="border-t border-bd-subtle pt-3">
         <ModelCatalogEditor
           models={models}
+          issues={issues}
           onChange={setModels}
           baseUrl={baseUrl}
           protocol={protocol}

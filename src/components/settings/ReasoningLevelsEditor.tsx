@@ -278,13 +278,14 @@ export function ReasoningLevelsEditor({ levels, onChange }: {
                     update(index, { apiValue: raw || item.level });
                   }}
                   onBlur={(e) => {
-                    const raw = e.target.value;
+                    if (apiDrafts[index] === undefined) return;
+                    const apiValue = e.target.value.trim() || item.level;
                     setApiDrafts((prev) => {
                       const next = { ...prev };
                       delete next[index];
                       return next;
                     });
-                    update(index, { apiValue: raw.trim() || item.level });
+                    if (apiValue !== item.apiValue) update(index, { apiValue });
                   }}
                   className={`${fieldClass} font-mono`}
                 />

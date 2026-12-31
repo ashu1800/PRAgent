@@ -7,7 +7,8 @@ import { ProviderKeyFields } from "./ProviderKeyFields";
 import { ModelCatalogEditor } from "./ModelCatalogEditor";
 import { ProviderAdvancedFields, parseRetryStatusCodes, providerHeadersObject, readProviderAdvancedConfig, validProviderHeaders, validProviderRetrySettings, type ProviderAdvancedConfig } from "./ProviderAdvancedFields";
 import { ProviderDialog, PROVIDER_DIALOG_PRIMARY } from "./ProviderDialog";
-import { DEFAULT_PROVIDER_PROTOCOL, PROTOCOL_OPTIONS, modelKeyProfile, normalizeProviderModel, validProviderBaseUrl } from "./providerConfig";
+import { DEFAULT_PROVIDER_PROTOCOL, PROTOCOL_OPTIONS, modelCatalogIssues, modelKeyProfile, normalizeProviderModel, type ModelDraft } from "./providerConfig";
+import { validProviderBaseUrl } from "@/lib/providerEndpoints";
 
 interface EditProviderDialogProps {
   providerId: string;
@@ -29,7 +30,7 @@ export function EditProviderDialog({ providerId, providerName, config, authStatu
   const [baseUrl, setBaseUrl] = useState(config.baseUrl);
   const [protocol, setProtocol] = useState(config.api ?? DEFAULT_PROVIDER_PROTOCOL);
   const [retryPolicy, setRetryPolicy] = useState(config.retryPolicy ?? "default");
-  const [models, setModels] = useState(config.models);
+  const [models, setModels] = useState<ModelDraft[]>(config.models);
   const [keyProfiles, setKeyProfiles] = useState<ApiKeyConfig[]>(() => {
     const profiles = config.apiKeys?.length ? config.apiKeys : [{ id: "default", name: t("models.defaultKey") }];
     return profiles.map((profile) => profile.id === "default" && authStatus?.configured
@@ -44,6 +45,9 @@ export function EditProviderDialog({ providerId, providerName, config, authStatu
   const [error, setError] = useState<string | null>(null);
   const invalidHeaders = !validProviderHeaders(advanced.headers);
   const invalidRetrySettings = !validProviderRetrySettings(advanced);
+  const issues = modelCatalogIssues(models);
+  const validUrl = validProviderBaseUrl(baseUrl);
+  const canSave = validUrl && !issues.some(Boolean) && !invalidHeaders && !invalidRetrySettings && !saving;
   const apiKey = Object.values(keyDrafts).find((value) => value.trim())?.trim() ?? "";
   const hasDraft = dirty || Boolean(apiKey);
 
@@ -86,18 +90,13 @@ export function EditProviderDialog({ providerId, providerName, config, authStatu
   };
 
   const saveChanges = async () => {
-    if (saving || invalidHeaders || invalidRetrySettings) return;
-    const savedUrl = baseUrl.trim() || config.baseUrl;
-    if (!validProviderBaseUrl(savedUrl)) {
-      setError(t("models.invalidBaseUrl"));
-      return;
-    }
+    if (!canSave) return;
+    const savedUrl = baseUrl.trim();
     const savedName = name.trim() || new URL(savedUrl).hostname;
     const fallbackId = modelKeyProfile(keyProfiles).id;
     const validKeyIds = new Set(keyProfiles.map((profile) => profile.id));
     const savedModels = models
       .map(normalizeProviderModel)
-      .filter((model) => model.id)
       .map((model) => !validKeyIds.has(model.apiKeyId ?? "default")
         ? { ...model, apiKeyId: fallbackId === "default" ? undefined : fallbackId }
         : model);
@@ -155,7 +154,7 @@ export function EditProviderDialog({ providerId, providerName, config, authStatu
               {t(hasDraft ? "models.unsavedChanges" : "models.savedChanges")}
             </p>
           )}
-          <button type="button" disabled={saving || invalidHeaders || invalidRetrySettings} onClick={() => void saveChanges()} className={PROVIDER_DIALOG_PRIMARY}>
+          <button type="button" disabled={!canSave} onClick={() => void saveChanges()} className={PROVIDER_DIALOG_PRIMARY}>
             {t("models.saveConfig")}
           </button>
         </>
@@ -177,6 +176,8 @@ export function EditProviderDialog({ providerId, providerName, config, authStatu
           <input
             type="text"
             className={`${FIELD_CLASS} font-mono`}
+            required
+            aria-invalid={!validUrl || undefined}
             value={baseUrl}
             onChange={(event) => { setBaseUrl(event.target.value); markDirty(); }}
           />
@@ -216,6 +217,7 @@ export function EditProviderDialog({ providerId, providerName, config, authStatu
       <div className="border-t border-bd-subtle pt-3">
         <ModelCatalogEditor
           models={models}
+          issues={issues}
           onChange={(nextModels) => { setModels(nextModels); markDirty(); }}
           baseUrl={baseUrl}
           protocol={protocol}

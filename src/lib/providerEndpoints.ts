@@ -1,15 +1,20 @@
 import type { ApiProtocol } from "../types/ipc.ts";
 
-// 与 Rust 的四个流式适配器、probe_models_endpoint 保持一致。不要把 URL 中的凭据回显到预览。
-export function providerEndpoints(raw: string, protocol: ApiProtocol, firstModel?: string) {
-  const base = raw.trim().replace(/\/+$/, "");
-  if (!/^https?:\/\/[^/]/i.test(base) || /[?#\s\\]/.test(base)) return null;
+export function validProviderBaseUrl(raw: string) {
+  const base = raw.trim();
+  if (!/^https?:\/\/[^/]/i.test(base) || /[?#\s\\]/.test(base)) return false;
   try {
     const url = new URL(base);
-    if (url.username || url.password || !url.hostname) return null;
+    return Boolean(url.hostname && !url.username && !url.password);
   } catch {
-    return null;
+    return false;
   }
+}
+
+// 与 Rust 的四个流式适配器、probe_models_endpoint 保持一致。不要把 URL 中的凭据回显到预览。
+export function providerEndpoints(raw: string, protocol: ApiProtocol, firstModel?: string) {
+  if (!validProviderBaseUrl(raw)) return null;
+  const base = raw.trim().replace(/\/+$/, "");
   const model = firstModel?.trim().replace(/^models\//, "") || "{model}";
   const version = protocol === "anthropic-messages" && !base.endsWith("/v1") ? "/v1" : "";
   const suffix = {

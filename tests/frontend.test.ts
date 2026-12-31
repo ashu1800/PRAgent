@@ -115,7 +115,7 @@ import {
 } from "../src/lib/waitSignal.ts";
 import { splitStreamingMarkdownBlocks } from "../src/lib/markdownBlocks.ts";
 import { resolveProviderIconKey } from "../src/lib/providerBrand.ts";
-import { generateProviderId, getProviderDisplayName } from "../src/components/settings/providerConfig.ts";
+import { generateProviderId, getProviderDisplayName, parseTokenCountK } from "../src/components/settings/providerConfig.ts";
 import { wheelTargetsNestedScroller } from "../src/lib/scroll.ts";
 import { bytesToBase64, parseImageDataUrl, resolveClipboardMime } from "../src/lib/imageData.ts";
 import { formatGoalDuration, goalActiveElapsedMs } from "../src/lib/goalDuration.ts";
@@ -4398,6 +4398,16 @@ describe("markdownBlocks", () => {
     assert.equal(res.settled.length, 0);
     assert.equal(res.tail, doc);
   });
+});
+
+it("模型上限按 K/M 精确换算，不将不足一个 token 或超过 u32 的值四舍五入到有效范围", () => {
+  assert.equal(parseTokenCountK(" 1.001k "), 1001);
+  assert.equal(parseTokenCountK("0.000001M"), 1);
+  assert.equal(parseTokenCountK("4294.967295M"), 0xffff_ffff);
+  assert.equal(parseTokenCountK("4,294,967,295"), 0xffff_ffff);
+  for (const input of ["0.0009K", "4294.9672954M", "1.0001K", "5000M", "-1", "0", "1,0", "", "1e3", 0x1_0000_0000]) {
+    assert.equal(parseTokenCountK(input), undefined, String(input));
+  }
 });
 
 describe("custom provider IDs", () => {

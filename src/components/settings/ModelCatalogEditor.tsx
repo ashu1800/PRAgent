@@ -16,14 +16,15 @@ import { Select } from "@/components/ui/Select";
 import { isDesktopComputerUseSupported } from "@/lib/computerTool";
 import { ReasoningLevelsEditor } from "./ReasoningLevelsEditor";
 import { ModelImportDialog } from "./ModelImportDialog";
-import { defaultGptContextWindow, modelKeyProfile, PROTOCOL_OPTIONS } from "./providerConfig";
+import { defaultGptContextWindow, modelKeyProfile, parseTokenCountK, PROTOCOL_OPTIONS, type ModelDraft, type modelCatalogIssues } from "./providerConfig";
 import { defaultReasoningLevelsForModel, inferModelCapabilities } from "@/lib/modelCapabilities";
 import { sameReasoningLevels } from "@/lib/modelPresets";
 import type { ApiKeyConfig, ApiProtocol, ModelDefinition } from "@/types/ipc";
 
 interface ModelCatalogEditorProps {
-  models: ModelDefinition[];
-  onChange: (nextModels: ModelDefinition[]) => void;
+  models: ModelDraft[];
+  issues: ReturnType<typeof modelCatalogIssues>;
+  onChange: (nextModels: ModelDraft[]) => void;
   baseUrl: string;
   protocol: ApiProtocol;
   keyDrafts: Record<string, string>;
@@ -36,36 +37,14 @@ interface ModelCatalogEditorProps {
 export const DEFAULT_CONTEXT_WINDOW = 500_000;
 export const DEFAULT_MAX_TOKENS = 128_000;
 
-export function formatTokenCountK(n?: number): string {
-  const val = n ?? DEFAULT_CONTEXT_WINDOW;
-  if (val >= 1000 && val % 1000 === 0) {
-    return `${val / 1000}K`;
-  }
-  return String(val);
-}
-
-export function parseTokenCountK(raw: string, fallback: number): number {
-  const clean = raw.trim().toUpperCase().replace(/,/g, "");
-  if (!clean) return fallback;
-  if (clean.endsWith("M")) {
-    const body = clean.slice(0, -1);
-    if (!/^\d+(?:\.\d+)?$/.test(body)) return fallback;
-    const num = Number.parseFloat(body);
-    return Number.isFinite(num) && num > 0 ? Math.round(num * 1_000_000) : fallback;
-  }
-  if (clean.endsWith("K")) {
-    const body = clean.slice(0, -1);
-    if (!/^\d+(?:\.\d+)?$/.test(body)) return fallback;
-    const num = Number.parseFloat(body);
-    return Number.isFinite(num) && num > 0 ? Math.round(num * 1_000) : fallback;
-  }
-  if (!/^\d+$/.test(clean)) return fallback;
-  const num = Number.parseInt(clean, 10);
-  return Number.isFinite(num) && num > 0 ? num : fallback;
+function formatTokenCountK(value: number | string): string {
+  if (typeof value === "string") return value;
+  return value >= 1000 && value % 1000 === 0 ? `${value / 1000}K` : String(value);
 }
 
 export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
   models,
+  issues,
   onChange,
   baseUrl,
   protocol,
@@ -94,17 +73,12 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
   const [importCandidate, setImportCandidate] = useState<{
     models: ModelDefinition[]; keyId: string; api: ApiProtocol;
   } | null>(null);
-  const importExistingIds = useMemo(() => new Set(models.map((m) => m.id)), [models]);
+  const importExistingIds = useMemo(() => new Set(models.map((m) => m.id.trim())), [models]);
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const [dragArmedIdx, setDragArmedIdx] = useState<number | null>(null);
-  // Keep raw text drafts while typing K-formatted numbers (e.g. "500K")
-  const [tokenDrafts, setTokenDrafts] = useState<Record<string, string>>({});
   const [pricingVisible, setPricingVisible] = useState<Record<string, boolean>>({});
 
-  // Prefer a stable model `id` over object identity: the parent
-  // rebuilds the whole models array after every save, which would otherwise re-key every row,
-  // collapse expanded rows and drop in-progress token drafts. Objects without such a field fall
-  // back to a WeakMap so they keep their original behaviour.
+  // 已有行可按 ID 跨保存复用，新行和改名中的行需保持原来的展开状态与自动匹配规则。
   const uidMapRef = useRef<WeakMap<object, string>>(new WeakMap());
   const uidCounterRef = useRef(0);
   // 仅跟踪本次新增的行。手工调整后，对应字段不再随模型 ID 更新。
@@ -142,7 +116,7 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
     setExpandedIds((prev) => ({ ...prev, [uid]: !prev[uid] }));
   };
 
-  const updateModelAt = (idx: number, patch: Partial<ModelDefinition>) => {
+  const updateModelAt = (idx: number, patch: Partial<ModelDraft>) => {
     const current = models[idx];
     if (!current) return;
     const auto = autoFieldsRef.current.get(getUid(current));
@@ -182,15 +156,6 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
         return copy;
       });
       setPricingVisible(({ [rowUid]: _removed, ...rest }) => rest);
-      setTokenDrafts((prev) => {
-        const ctxKey = `${rowUid}-ctx`;
-        const maxKey = `${rowUid}-max`;
-        if (!(ctxKey in prev) && !(maxKey in prev)) return prev;
-        const copy = { ...prev };
-        delete copy[ctxKey];
-        delete copy[maxKey];
-        return copy;
-      });
     }
     onChange(models.filter((_, i) => i !== idx));
   };
@@ -256,8 +221,8 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
   const handleImportModels = (picked: ModelDefinition[]) => {
     if (!importCandidate) return;
     const latest = latestModelsRef.current;
-    const byId = new Set(latest.map((m) => m.id));
-    const merged: ModelDefinition[] = [...latest];
+    const byId = new Set(latest.map((m) => m.id.trim()));
+    const merged: ModelDraft[] = [...latest];
     let added = 0;
     for (const fm of picked) {
       if (byId.has(fm.id)) continue;
@@ -392,8 +357,11 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
               const hasImage = inputTypes.includes("image");
               const levels = m.reasoningLevels || [];
 
-              const ctxKey = `${uid}-ctx`;
-              const maxKey = `${uid}-max`;
+              const issue = issues[idx];
+              const idError = issue?.missingId ? t("models.missingModelId")
+                : issue?.duplicateId ? t("models.duplicateModelId") : null;
+              const idErrorId = `${fieldId}-${idx}-id-error`;
+              const limitErrorId = `${fieldId}-${idx}-limit-error`;
 
               return (
                 <div
@@ -431,11 +399,13 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
                     <input
                       type="text"
                       aria-label={t("models.colModelId")}
+                      aria-invalid={idError ? true : undefined}
+                      aria-describedby={idError ? idErrorId : undefined}
                       value={m.id}
                       onChange={(e) => updateModelAt(idx, { id: e.target.value })}
                       placeholder={t("models.modelIdInputPlaceholder")}
                       title={t("models.colModelId")}
-                      className="w-full min-w-0 rounded-lg border border-bd-subtle bg-canvas px-2.5 py-1.5 font-mono text-[12px] text-tx-primary placeholder:text-tx-muted focus:outline-none focus:border-bd-focus"
+                      className="w-full min-w-0 rounded-lg border border-bd-subtle bg-canvas px-2.5 py-1.5 font-mono text-[12px] text-tx-primary placeholder:text-tx-muted focus:outline-none focus:border-bd-focus aria-invalid:border-danger"
                     />
 
                     <input
@@ -452,7 +422,7 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
                       <Select
                         ariaLabel={t("models.apiKeyLabel")}
                         value={modelKey?.id ?? ""}
-                        onChange={(value) => onChange(models.map((item, itemIdx) => itemIdx === idx ? { ...item, apiKeyId: value || undefined } : item))}
+                        onChange={(value) => updateModelAt(idx, { apiKeyId: value || undefined })}
                         className="w-full min-w-0 rounded-lg border border-bd-subtle bg-canvas px-2.5 py-1.5 text-[12px] text-tx-primary"
                       >
                         {keyProfiles.map((profile, profileIdx) => <option key={profile.id} value={profile.id}>{profile.name?.trim() || t("models.numberedKey", { index: profileIdx + 1 })}</option>)}
@@ -484,7 +454,10 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
                     </Tooltip>
                   </div>
 
-                  {/* Expanded Model Config Body */}
+                  {idError && <p id={idErrorId} role="alert" className="mt-1 pl-5 text-[11px] text-danger">{idError}</p>}
+                  {(issue?.contextWindow || issue?.maxTokens) && (
+                    <p id={limitErrorId} role="alert" className="mt-1 pl-5 text-[11px] text-danger">{t("models.invalidTokenLimit")}</p>
+                  )}
                   {isExpanded && (
                     <div className="mt-3 pl-5 pr-1 space-y-3">
                       {modelEndpoints && (
@@ -495,65 +468,28 @@ export const ModelCatalogEditor: React.FC<ModelCatalogEditorProps> = ({
                       )}
                       {/* Context Window & Max Output Tokens */}
                       <div className="grid grid-cols-2 gap-3">
-                        <div>
-                          <label htmlFor={`${fieldId}-${ctxKey}`} className="block text-[11px] text-tx-secondary mb-1">
-                            {t("models.contextWindowLabel")}
+                        {([
+                          ["contextWindow", t("models.contextWindowLabel"), defaultGptContextWindow(m.id) ?? DEFAULT_CONTEXT_WINDOW],
+                          ["maxTokens", t("models.maxOutputLabel"), DEFAULT_MAX_TOKENS],
+                        ] as const).map(([field, label, fallback]) => (
+                          <label key={field} className="min-w-0">
+                            <span className="block text-[11px] text-tx-secondary mb-1">{label}</span>
+                            <input
+                              type="text"
+                              aria-invalid={issue?.[field] || undefined}
+                              aria-describedby={issue?.[field] ? limitErrorId : undefined}
+                              value={formatTokenCountK(m[field] ?? fallback)}
+                              onChange={(e) => updateModelAt(idx, { [field]: e.target.value })}
+                              onBlur={() => {
+                                if (typeof m[field] !== "string") return;
+                                const count = parseTokenCountK(m[field]);
+                                if (count !== undefined) updateModelAt(idx, { [field]: count });
+                              }}
+                              className="w-full rounded-lg border border-bd-subtle bg-canvas px-2.5 py-1.5 font-mono text-[12px] text-tx-primary focus:outline-none focus:border-bd-focus aria-invalid:border-danger"
+                            />
                           </label>
-                          <input
-                            id={`${fieldId}-${ctxKey}`}
-                            type="text"
-                            value={
-                              tokenDrafts[ctxKey] ?? formatTokenCountK(m.contextWindow ?? defaultGptContextWindow(m.id))
-                            }
-                            onChange={(e) => {
-                              const raw = e.target.value;
-                              setTokenDrafts((prev) => ({ ...prev, [ctxKey]: raw }));
-                              const parsed = parseTokenCountK(raw, -1);
-                              if (parsed > 0) {
-                                updateModelAt(idx, { contextWindow: parsed });
-                              }
-                            }}
-                            onBlur={() => {
-                              setTokenDrafts(({ [ctxKey]: _draft, ...rest }) => rest);
-                            }}
-                            className="w-full rounded-lg border border-bd-subtle bg-canvas px-2.5 py-1.5 font-mono text-[12px] text-tx-primary focus:outline-none focus:border-bd-focus"
-                          />
-                        </div>
-
-                        <div>
-                          <label htmlFor={`${fieldId}-${maxKey}`} className="block text-[11px] text-tx-secondary mb-1">
-                            {t("models.maxOutputLabel")}
-                          </label>
-                          <input
-                            id={`${fieldId}-${maxKey}`}
-                            type="text"
-                          value={
-                            tokenDrafts[maxKey] ?? formatTokenCountK(m.maxTokens ?? DEFAULT_MAX_TOKENS)
-                          }
-                          onChange={(e) => {
-                            const raw = e.target.value;
-                            setTokenDrafts((prev) => ({ ...prev, [maxKey]: raw }));
-                            const parsed = parseTokenCountK(raw, -1);
-                            if (parsed > 0) {
-                              updateModelAt(idx, { maxTokens: parsed });
-                            }
-                          }}
-                          onBlur={(e) => {
-                            const parsed = parseTokenCountK(
-                              e.target.value,
-                              m.maxTokens ?? DEFAULT_MAX_TOKENS
-                            );
-                            setTokenDrafts((prev) => {
-                              const next = { ...prev };
-                              delete next[maxKey];
-                              return next;
-                            });
-                            updateModelAt(idx, { maxTokens: parsed });
-                          }}
-                          className="w-full rounded-lg border border-bd-subtle bg-canvas px-2.5 py-1.5 font-mono text-[12px] text-tx-primary focus:outline-none focus:border-bd-focus"
-                        />
+                        ))}
                       </div>
-                    </div>
 
                     {/* Input Types and Pricing Visibility */}
                     <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
