@@ -21,6 +21,7 @@ export type ProcessIconKind =
   | "send"
   | "clock"
   | "interrupt"
+  | "skipped"
   | "timeline"
   | "todo"
   | "computer"
@@ -113,6 +114,7 @@ export function resolveSummaryIconKind(opts: {
   liveThinking?: boolean;
   awaitingFollowup?: boolean;
   errorCount?: number;
+  skipped?: number;
   toolNames?: readonly string[];
   hasThinking?: boolean;
 }): ProcessIconKind {
@@ -132,6 +134,7 @@ export function resolveSummaryIconKind(opts: {
     }
     return resolveToolIconKind(opts.toolNames[0]);
   }
+  if (opts.skipped) return "skipped";
   if (opts.hasThinking) {
     return "thinking";
   }

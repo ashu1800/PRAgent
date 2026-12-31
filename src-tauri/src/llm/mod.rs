@@ -520,7 +520,8 @@ pub enum LlmStreamEvent {
         content_index: usize,
     },
     Usage(TokenUsage),
-    /// Non-fatal prompt-cache anomaly reported by a provider (sanitized metadata only).
+    /// Non-fatal prompt-cache diagnostic reported by a provider.
+    /// `cache_recovered` clears a previously displayed warning for this session.
     CacheWarning {
         kind: String,
         message: String,
@@ -605,6 +606,16 @@ pub trait LlmProvider: Send + Sync {
         tx: mpsc::UnboundedSender<LlmStreamEvent>,
         cancel: CancellationToken,
     ) -> AppResult<()>;
+
+    /// 后台报告复用主会话前缀，但不应改变主会话的缓存诊断。
+    async fn stream_report(
+        &self,
+        request: LlmRequest,
+        tx: mpsc::UnboundedSender<LlmStreamEvent>,
+        cancel: CancellationToken,
+    ) -> AppResult<()> {
+        self.stream(request, tx, cancel).await
+    }
 }
 
 /// Bounds and redacts provider/MCP HTTP error bodies before they reach session JSONL

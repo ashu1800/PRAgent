@@ -430,18 +430,16 @@ test("桌面任务中插队纠正同 run 取消旧审批并重新读取，排队
 
   await input.fill("/computer 测试桌面纠正");
   await input.press("Enter");
-  const strip = statusStrip(page);
-  await expect(strip).toHaveAttribute("data-state", "running");
-  await expect(strip).toHaveAttribute("data-mode", "standard");
-  await expect(strip).toContainText("目标：测试窗口 — fixture.exe (PID 123)");
   const card = approvalCard(page);
   await expect(card).toBeVisible();
+  await expect(card).toContainText("测试窗口 — fixture.exe (PID 123)");
   await expect(card.getByRole("button", { name: "本次允许", exact: true })).toBeVisible();
-  const runId = await strip.getAttribute("data-run-id");
-  const taskId = await strip.getAttribute("data-task-id");
+  // 状态条在独立窗口，主窗口通过发送给它的事件核对运行和阶段。
+  const latestStatus = async () => (await capturedEvents(page)).findLast((event) => event.type === "computerUseStatus");
+  await expect.poll(latestStatus).toMatchObject({ mode: "standard", phase: "acting", windowLabel: "测试窗口 — fixture.exe (PID 123)" });
+  const { runId, taskId } = (await latestStatus())!;
   expect(runId).toBeTruthy();
   expect(taskId).toBeTruthy();
-  await expect(strip).toHaveAttribute("data-phase", "acting");
 
   // 排队追问只进入队列，不打断当前审批或切换到 steering。
   await input.fill(followUpText);
@@ -454,8 +452,7 @@ test("桌面任务中插队纠正同 run 取消旧审批并重新读取，排队
   await expect(queueDock).toContainText("排队追问");
   await expect(queueDock.getByText(followUpText, { exact: true })).toBeVisible();
   await expect(card).toBeVisible();
-  await expect(strip).toHaveAttribute("data-phase", "acting");
-  await expect(strip).toHaveAttribute("data-run-id", runId!);
+  expect(await latestStatus()).toMatchObject({ phase: "acting", runId, taskId });
 
   // 默认「插队」直接进入同一 run 的桌面纠正，不需要手动中止重发。
   await input.fill(correctionText);
@@ -471,7 +468,7 @@ test("桌面任务中插队纠正同 run 取消旧审批并重新读取，排队
   await expect(correctionTurn.getByRole("button", { name: "立即打断并开始", exact: true })).toHaveCount(0);
   await expect(correctionTurn).toContainText("已按纠正重新读取窗口。");
   await expect(page.getByText("已收到「稍后执行的排队追问」。", { exact: true })).toBeVisible();
-  await expect(statusStrip(page)).toHaveCount(0);
+  await expect.poll(latestStatus).toMatchObject({ phase: "ended", runId, taskId });
   await expect(approvalCard(page)).toHaveCount(0);
   await expect(page.getByRole("group", { name: "待发送队列" })).toHaveCount(0);
   await expect(page.getByRole("region", { name: "未发送的消息" })).toHaveCount(0);
@@ -506,7 +503,7 @@ test("桌面任务中插队纠正同 run 取消旧审批并重新读取，排队
   expect(clickEnds).toHaveLength(1);
   expect(clickEnds[0]).toMatchObject({
     isError: true,
-    result: { details: { status: "skipped" } },
+    result: { details: { status: "skipped", skipReason: "queuedUserMessage" } },
   });
   expect(events.some((event) => event.type === "toolExecStart" && event.toolName === "computer_scroll")).toBe(false);
 

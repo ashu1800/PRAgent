@@ -167,6 +167,7 @@ pub struct SessionContextBuild {
     pub goal_state: Option<GoalState>,
     pub todo_list: Vec<TodoItem>,
     compacted_todo_reminder: Option<String>,
+    pub(super) compacted_skill_paths: Vec<String>,
     pub(crate) todo_result_missing: bool,
     pub timeline_state: TimelineState,
     pub team_state: TeamState,
@@ -225,8 +226,7 @@ impl SessionContextBuild {
 
     pub(crate) fn context_tokens(&self, overhead: u32) -> u32 {
         let messages = &self.llm_messages;
-        let Some((index, usage)) = latest_context_usage(messages, self.post_compaction_msg_start)
-        else {
+        let Some((index, usage)) = latest_context_usage(messages, self.usage_min_msg_start) else {
             return self.estimated_tokens.saturating_add(overhead);
         };
         if let Some(tokens) = self.stale_cache_estimate(index, overhead, usage) {
@@ -1375,6 +1375,7 @@ impl SessionManager {
         let mut llm_messages = Vec::new();
         let mut post_compaction_msg_start = 0usize;
         let mut compacted_todo_reminder = None;
+        let mut compacted_skill_paths = Vec::new();
         let mut result_history = crate::context::History::default();
         let track_results = self.persist && task.is_none();
         let mut compacted_end = 0;
@@ -1420,6 +1421,22 @@ impl SessionManager {
                         ),
                     ) {
                         content.push(UserContentPart::Text { text });
+                        compacted_skill_paths = super::skill_context::compacted_paths(
+                            &path[..compacted_end],
+                            task_start_id,
+                        );
+                    }
+                }
+                if compacted_skill_paths.is_empty() {
+                    if let Some(goal) = goal_state
+                        .as_ref()
+                        .filter(|g| g.phase == super::goal::GoalPhase::Active)
+                    {
+                        compacted_skill_paths = super::skill_context::continued_goal_paths(
+                            &path,
+                            compacted_end,
+                            &goal.goal_id,
+                        );
                     }
                 }
                 llm_messages.push(checkpoint);
@@ -1599,6 +1616,7 @@ impl SessionManager {
             goal_state,
             todo_list: latest_todo.map_or_else(Vec::new, |(_, todos)| todos.to_vec()),
             compacted_todo_reminder,
+            compacted_skill_paths,
             todo_result_missing,
             timeline_state,
             team_state,
@@ -3652,6 +3670,170 @@ mod tests {
         }
     }
 
+    fn audit_skill() -> crate::resources::skills::SkillInfo {
+        crate::resources::skills::SkillInfo {
+            name: "audit".into(),
+            description: "Review".into(),
+            location: "/skills/audit/SKILL.md".into(),
+            source: "global".into(),
+            enabled: true,
+            warning: String::new(),
+        }
+    }
+
+    fn skill_read(id: &str, rule: &str) -> AgentMessage {
+        let path = audit_skill().location;
+        AgentMessage::ToolResult {
+            tool_call_id: id.into(),
+            tool_name: "read".into(),
+            content: vec![ToolResultContentPart::Text {
+                text: format!("<path>{path}</path>\n<type>file</type>\n<content>\n1: {rule}\n\n(End of file - total 1 lines)\n</content>"),
+            }],
+            is_error: false,
+            details: Some(serde_json::json!({
+                "path": path, "offset": 1, "totalLines": 1,
+                "lines": [{"number": 1, "text": rule}]
+            })),
+            timestamp: 1,
+        }
+    }
+
+    #[test]
+    fn skill_projection_requires_a_visible_complete_unchanged_read() {
+        let mut built = in_memory_mgr().build_llm_context(&PiSettings::default());
+        let mut partial = skill_read("partial", "first");
+        if let AgentMessage::ToolResult {
+            details: Some(d), ..
+        } = &mut partial
+        {
+            d["totalLines"] = 2.into();
+        }
+        let mut failed = skill_read("failed", "first");
+        if let AgentMessage::ToolResult { is_error, .. } = &mut failed {
+            *is_error = true;
+        }
+        let mut masked = skill_read("masked", "first");
+        if let AgentMessage::ToolResult { content, .. } = &mut masked {
+            *content = vec![ToolResultContentPart::Text {
+                text: "[Observation masked: read]".into(),
+            }];
+        }
+        built.llm_messages = vec![
+            partial,
+            failed,
+            masked,
+            skill_read("a", "first"),
+            skill_read("b", "updated"),
+            skill_read("c", "updated"),
+        ];
+        built.project_skills(&[audit_skill()]);
+        let text = |i: usize| match &built.llm_messages[i] {
+            AgentMessage::ToolResult { content, .. } => match &content[0] {
+                ToolResultContentPart::Text { text } => text.as_str(),
+                _ => unreachable!(),
+            },
+            _ => unreachable!(),
+        };
+        assert!(text(0).contains("first") && text(1).contains("first"));
+        assert!(text(2).contains("masked") && text(3).contains("first"));
+        assert!(text(4).contains("updated") && text(5).contains("unchanged"));
+        let truncated = skill_read("d", "rule... (line truncated to 2000 chars)");
+        assert!(crate::session::skill_context::full_read(&truncated).is_none());
+        let long = skill_read("e", &"a".repeat(1800));
+        assert!(crate::session::context_compact::maskable_tool_result_chars(&long).is_none());
+        assert_eq!(
+            built.estimated_tokens,
+            estimate_messages_tokens(&built.llm_messages)
+        );
+    }
+
+    #[test]
+    fn skill_recovery_requires_an_unfinished_task_and_currently_enabled_path() {
+        let mut mgr = in_memory_mgr();
+        let goal = GoalState::new("Audit".into(), 10);
+        mgr.append_payload(SessionPayload::GoalUpdate {
+            goal: Some(goal.clone()),
+        })
+        .unwrap();
+        let task = mgr
+            .append_payload(SessionPayload::Message {
+                message: user("Audit this"),
+            })
+            .unwrap()
+            .id;
+        for message in [
+            assistant(vec![tool_call("audit")], None),
+            skill_read("audit", "rule"),
+        ] {
+            mgr.append_payload(SessionPayload::Message { message })
+                .unwrap();
+        }
+        let project = |mgr: &SessionManager, skill| {
+            let mut built = mgr.build_llm_context(&PiSettings::default());
+            built.project_skills(std::slice::from_ref(&skill));
+            built.project_skills(&[skill]);
+            serde_json::to_string(&built.llm_messages[0]).unwrap()
+        };
+        for id in ["step1", "step2"] {
+            let kept = mgr
+                .append_payload(SessionPayload::Message {
+                    message: assistant(vec![tool_call(id)], None),
+                })
+                .unwrap()
+                .id;
+            mgr.append_payload(SessionPayload::Message {
+                message: tool_result(id),
+            })
+            .unwrap();
+            mgr.append_payload(SessionPayload::Compaction {
+                first_kept_entry_id: kept,
+                summary: "Checkpoint".into(),
+                tokens_before: 8_000,
+                details: Some(CompactionDetails {
+                    task_start_id: Some(task.clone()),
+                    ..Default::default()
+                }),
+            })
+            .unwrap();
+            let checkpoint = project(&mgr, audit_skill());
+            assert_eq!(checkpoint.matches("<skills-at-compaction>").count(), 1);
+            assert!(checkpoint.contains("/skills/audit/SKILL.md"));
+        }
+        let mut disabled = audit_skill();
+        disabled.enabled = false;
+        assert!(!project(&mgr, disabled).contains("<skills-at-compaction>"));
+        let mut replaced = audit_skill();
+        replaced.location = "/other/audit/SKILL.md".into();
+        assert!(!project(&mgr, replaced).contains("<skills-at-compaction>"));
+        let mut done = assistant(
+            vec![AssistantContentPart::Text {
+                text: "Done".into(),
+            }],
+            None,
+        );
+        if let AgentMessage::Assistant { stop_reason, .. } = &mut done {
+            *stop_reason = Some(crate::llm::StopReason::Stop);
+        }
+        mgr.append_payload(SessionPayload::Message {
+            message: done.clone(),
+        })
+        .unwrap();
+        assert!(!project(&mgr, audit_skill()).contains("<skills-at-compaction>"));
+        mgr.append_payload(SessionPayload::Message {
+            message: user(&format!(
+                "<goal_continue goalId=\"{}\">Continue</goal_continue>",
+                goal.goal_id
+            )),
+        })
+        .unwrap();
+        assert!(project(&mgr, audit_skill()).contains("<skills-at-compaction>"));
+        for message in [done, user("Next task")] {
+            mgr.append_payload(SessionPayload::Message { message })
+                .unwrap();
+        }
+        assert!(!project(&mgr, audit_skill()).contains("<skills-at-compaction>"));
+    }
+
     #[test]
     fn compaction_restores_only_missing_inflight_instructions() {
         let mut mgr = in_memory_mgr();
@@ -4672,6 +4854,10 @@ mod tests {
         let reopened = SessionManager::open(&mgr.file_path).unwrap();
         let masked_build = reopened.build_context(&settings);
         assert_eq!(masked_build.observation_mask_stats.masked_results, 1);
+        assert_eq!(
+            masked_build.context_tokens(7_200),
+            masked_build.estimated_tokens + 7_200
+        );
         let masked_stats = reopened.context_stats_from_build(&settings, 128_000, &masked_build);
         assert_eq!(masked_stats.masked_results, 1);
         assert!(masked_stats.masked_saved_chars > 0);
@@ -4718,6 +4904,7 @@ mod tests {
         .unwrap();
         let post_mask = mgr.build_llm_context(&settings);
         assert_eq!(post_mask.estimated_tokens, 4_300);
+        assert_eq!(post_mask.context_tokens(7_200), 4_300);
 
         // A later compaction resets the mask watermark so kept messages stay intact.
         mgr.append_payload(SessionPayload::Compaction {

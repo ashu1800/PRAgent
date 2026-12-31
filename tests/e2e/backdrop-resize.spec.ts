@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type Worker } from "@playwright/test";
 import { PALETTE_PRESETS, type PalettePreset } from "../../src/lib/experiencePrefs";
 import { openMainView } from "./main-view-helpers";
 
@@ -352,10 +352,7 @@ test("switching presets releases each worker and animates every WebGL2 backdrop"
   }
 });
 
-test("the aurora worker keeps drawing during typing and while the visible window loses focus", async ({ page }) => {
-  const worker = await openWorkerBackdrop(page);
-  const editor = page.locator("[data-composer-input]");
-  await editor.focus();
+const trackBackdropDraws = async (worker: Worker) => {
   const draws = await worker.evaluateHandle(() => {
     const gl = WebGL2RenderingContext.prototype;
     const draw = gl.drawArraysInstanced;
@@ -365,7 +362,42 @@ test("the aurora worker keeps drawing during typing and while the visible window
     gl.drawArrays = function (...args) { count++; drawArrays.apply(this, args); };
     return () => count;
   });
-  const count = () => draws.evaluate((read) => read());
+  return () => draws.evaluate((read) => read());
+};
+
+test("运行中跨过长会话阈值并切回后，输入框两侧的背景持续绘制", async ({ page }) => {
+  const count = await trackBackdropDraws(await openWorkerBackdrop(page));
+  const shell = page.locator(".pragent-composer-shell").first();
+  const showSession = async (size: number) => {
+    await page.evaluate(async (length) => {
+      const path = "/src/stores/useSessionStore.ts";
+      const { useSessionStore } = await import(path);
+      const runPath = "/src/stores/sessionRunState.ts";
+      const { createEmptyRunState, projectRunState } = await import(runPath);
+      const current = useSessionStore.getState().current;
+      const sessionId = length === 1 ? "mock-short" : "mock-long";
+      const run = { ...createEmptyRunState(), isRunning: sessionId === "mock-long" };
+      const linearEntries = Array.from({ length }, (_, i) => ({ ...current.linearEntries[0], id: `turn-${i}` }));
+      useSessionStore.setState({
+        current: { ...current, sessionId, linearEntries, activeLeafId: linearEntries[length - 1].id },
+        ...projectRunState(sessionId, run),
+      });
+    }, size);
+    if (size === 1) await expect(shell).not.toHaveAttribute("data-running", "true");
+    else await expect(shell).toHaveAttribute("data-running", "true");
+    await expect.poll(count, { message: `${size} 条记录时应继续绘制` }).toBeGreaterThan(await count() + 10);
+  };
+  await showSession(1200);
+  await showSession(1201);
+  await showSession(1);
+  await showSession(1201);
+});
+
+test("the aurora worker keeps drawing during typing and while the visible window loses focus", async ({ page }) => {
+  const worker = await openWorkerBackdrop(page);
+  const editor = page.locator("[data-composer-input]");
+  await editor.focus();
+  const count = await trackBackdropDraws(worker);
   await expect.poll(count).toBeGreaterThan(0);
   await editor.pressSequentially("typ");
   const before = await count();

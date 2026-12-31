@@ -874,6 +874,7 @@ pub async fn session_compact(
             model: Some(&session_model),
             todo_enabled: mgr.header.origin.as_deref() != Some("subagent"),
             smart_context: None,
+            skills: &[],
             drop_trailing_error_assistant: false,
             transient_reminders: &[],
             plugin_request_reminder: None,

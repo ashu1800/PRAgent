@@ -2360,9 +2360,24 @@ async fn e2e_steer_and_followup_queues_and_skip_pairing() {
     ));
 
     let mut texts = Vec::new();
+    let mut skipped = 0;
     while let Some(ev) = recv_ev(&mut rx).await {
         match ev {
             AgentStreamEvent::TextDelta { delta, .. } => texts.push(delta),
+            AgentStreamEvent::ToolExecEnd {
+                tool_call_id,
+                is_error,
+                duration_ms,
+                result,
+                ..
+            } if tool_call_id == "tc_skip" => {
+                assert!(is_error);
+                assert_eq!(duration_ms, 0);
+                let details = result.details.unwrap();
+                assert_eq!(details["status"], "skipped");
+                assert_eq!(details["skipReason"], "queuedUserMessage");
+                skipped += 1;
+            }
             AgentStreamEvent::RunFinished { status, .. } => {
                 assert_eq!(status, "completed");
                 break;
@@ -2371,6 +2386,7 @@ async fn e2e_steer_and_followup_queues_and_skip_pairing() {
         }
     }
 
+    assert_eq!(skipped, 1);
     assert!(ws.join("first.txt").is_file());
     assert!(
         !ws.join("second.txt").exists(),
@@ -2793,6 +2809,269 @@ async fn check_mid_turn_compaction(overflow: bool) {
 }
 
 #[tokio::test]
+async fn e2e_skill_catalog_reads_and_compaction_are_task_scoped() {
+    let (base, _, ws) = new_temp_env("skill_compaction");
+    let agent_dir = ws.join("agent");
+    let paths = PiPaths::resolve_with_dir(Some(&agent_dir));
+    for i in 0..46 {
+        let name = if i == 45 {
+            "zz-audit".into()
+        } else {
+            format!("case-{i:02}")
+        };
+        let folder = paths.global_skills_dir().join(&name);
+        std::fs::create_dir_all(&folder).unwrap();
+        let body = if i == 45 {
+            "KEEP_AUDIT_RULE\n".to_owned() + &"evidence\n".repeat(480)
+        } else {
+            String::new()
+        };
+        std::fs::write(
+            folder.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: Review changes\n---\n{body}"),
+        )
+        .unwrap();
+    }
+    let file = paths.global_skills_dir().join("zz-audit/SKILL.md");
+    std::fs::write(ws.join("latest.txt"), "LATEST_RESULT\n".repeat(200)).unwrap();
+    let server = MockServer::start(vec![
+        openai_chat_tool_sse(vec![("skill1", "read", json!({"file_path":file}))]),
+        openai_chat_tool_sse(vec![("skill2", "read", json!({"file_path":file}))]),
+        openai_chat_tool_sse(vec![("latest", "read", json!({"file_path":"latest.txt"}))]),
+        MockHttpReply::Error {
+            status: 400,
+            body: json!({"error":{"message":"maximum context length exceeded"}}).to_string(),
+        },
+        openai_chat_text_sse("Checkpoint without skill names."),
+        openai_chat_text_sse("Done"),
+    ])
+    .await;
+    write_mock_provider_config(
+        &agent_dir,
+        "oai",
+        &server.base_url,
+        ApiProtocol::OpenaiCompletions,
+        "m",
+        128_000,
+    );
+    save_settings(
+        &paths.global_settings_path(),
+        &PiSettings {
+            compaction: Some(CompactionSettings {
+                keep_recent_tokens: Some(32),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mgr = SessionManager::create_in_memory(&ws, "oai", "m", ThinkingLevel::Off, None).unwrap();
+    let sid = mgr.header.id.clone();
+    let mgr = Arc::new(tokio::sync::Mutex::new(mgr));
+    let state = Arc::new(AppRuntimeState::new());
+    let handle = ActiveRunHandle::new("skill-test".into());
+    state.active_runs.insert(sid.clone(), handle.clone());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let run = tokio::spawn(start_agent_run_with_sink(
+        state,
+        Arc::clone(&mgr),
+        sid,
+        handle.run_id.clone(),
+        AgentMessage::User {
+            content: vec![UserContentPart::Text {
+                text: "Use the skill \"zz-audit\" for this review".into(),
+            }],
+            timestamp: 1,
+        },
+        handle,
+        AgentRunOptions {
+            agent_dir_override: Some(agent_dir),
+            non_interactive: true,
+            auto_title: false,
+            ..Default::default()
+        },
+        EventSink::Channel(tx),
+    ));
+    while let Some(event) = recv_ev(&mut rx).await {
+        if let AgentStreamEvent::RunFinished { status, error, .. } = event {
+            assert_eq!(status, "completed", "{error:?}");
+            break;
+        }
+    }
+    run.await.unwrap();
+    let requests = server.requests.lock().await;
+    assert_eq!(requests.len(), 6);
+    let messages = |i: usize| requests[i]["messages"].to_string();
+    assert!(!messages(0).contains("KEEP_AUDIT_RULE"));
+    assert_eq!(messages(1).matches("KEEP_AUDIT_RULE").count(), 1);
+    assert_eq!(messages(2).matches("KEEP_AUDIT_RULE").count(), 1);
+    assert!(messages(2).contains("skill2") && messages(2).contains("unchanged"));
+    assert!(
+        messages(0).contains("<name>zz-audit</name>") && messages(0).contains("skills omitted")
+    );
+    assert!(
+        messages(5).contains("LATEST_RESULT") && messages(5).contains("<skills-at-compaction>")
+    );
+    let mgr = mgr.lock().await;
+    assert_eq!(mgr.entries.iter().filter(|e| matches!(&e.payload, SessionPayload::Message { message: AgentMessage::ToolResult {content, ..} } if matches!(&content[..], [ToolResultContentPart::Text {text}] if text.contains("KEEP_AUDIT_RULE")))).count(),2);
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[tokio::test]
+async fn e2e_compaction_paused_goal_does_not_loop_on_invalid_updates() {
+    let (base, agent_dir, ws) = new_temp_env("compaction_paused_goal");
+    let mut replies = vec![openai_chat_text_sse("Historical checkpoint.")];
+    // 查询本身会成功，但不能让同一缺参更新获得无限次重试。
+    for i in 0..8 {
+        replies.push(openai_chat_tool_sse(vec![(
+            &format!("update-{i}"),
+            "update_goal",
+            json!({"action":"resume"}),
+        )]));
+        replies.push(openai_chat_tool_sse(vec![(
+            &format!("get-{i}"),
+            "get_goal",
+            json!({}),
+        )]));
+    }
+    replies.push(openai_chat_text_sse("Unexpected continuation"));
+    let server = MockServer::start(replies).await;
+    write_mock_provider_config(
+        &agent_dir,
+        "oai",
+        &server.base_url,
+        ApiProtocol::OpenaiCompletions,
+        "m",
+        128_000,
+    );
+    save_settings(
+        &PiPaths::resolve_with_dir(Some(&agent_dir)).global_settings_path(),
+        &PiSettings {
+            compaction: Some(CompactionSettings {
+                keep_recent_tokens: Some(32),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut mgr =
+        SessionManager::create_in_memory(&ws, "oai", "m", ThinkingLevel::Off, None).unwrap();
+    let active = human_goal_action(None, "set", Some("Previous goal"), Some(5), 5).unwrap();
+    let paused = human_goal_action(active.as_ref(), "pause", None, None, 5)
+        .unwrap()
+        .unwrap();
+    mgr.append_payload(SessionPayload::GoalUpdate { goal: active })
+        .unwrap();
+    for text in [
+        "old evidence ".repeat(800),
+        "<goal_continue round=\"1\">STALE_CONTINUATION</goal_continue>".into(),
+        "<background_job_completed job_id=\"test\">BUILD_OK</background_job_completed>".into(),
+    ] {
+        mgr.append_payload(SessionPayload::Message {
+            message: AgentMessage::User {
+                content: vec![UserContentPart::Text { text }],
+                timestamp: 1,
+            },
+        })
+        .unwrap();
+    }
+    mgr.append_payload(SessionPayload::Message {
+        message: AgentMessage::Assistant {
+            content: vec![AssistantContentPart::Text {
+                text: "retained reply ".repeat(24),
+            }],
+            api: ApiProtocol::OpenaiCompletions,
+            provider: "oai".into(),
+            model: "m".into(),
+            usage: Some(pragent_lib::llm::TokenUsage {
+                input: 120_000,
+                total_tokens: 120_000,
+                ..Default::default()
+            }),
+            stop_reason: Some(StopReason::Stop),
+            error_message: None,
+            timestamp: 2,
+        },
+    })
+    .unwrap();
+    mgr.append_payload(SessionPayload::GoalUpdate {
+        goal: Some(paused.clone()),
+    })
+    .unwrap();
+    let sid = mgr.header.id.clone();
+    let mgr = Arc::new(tokio::sync::Mutex::new(mgr));
+    let state = Arc::new(AppRuntimeState::new());
+    let handle = ActiveRunHandle::new("paused-goal".into());
+    state.active_runs.insert(sid.clone(), handle.clone());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let run = tokio::spawn(start_agent_run_with_sink(
+        state,
+        Arc::clone(&mgr),
+        sid,
+        handle.run_id.clone(),
+        AgentMessage::User {
+            content: vec![UserContentPart::Text {
+                text: "Inspect only, do not resume.".into(),
+            }],
+            timestamp: 3,
+        },
+        handle,
+        AgentRunOptions {
+            agent_dir_override: Some(agent_dir),
+            non_interactive: true,
+            auto_title: false,
+            ..Default::default()
+        },
+        EventSink::Channel(tx),
+    ));
+    let (status, error) = loop {
+        if let AgentStreamEvent::RunFinished { status, error, .. } =
+            recv_ev(&mut rx).await.expect("run finished")
+        {
+            break (status, error);
+        }
+    };
+    run.await.unwrap();
+    let requests = server.requests.lock().await;
+    let transcript = requests[0]["messages"].to_string();
+    let first = requests[1]["messages"].to_string();
+    assert!(transcript.contains("old evidence") && first.contains("Historical checkpoint."));
+    assert!(!transcript.contains("STALE_CONTINUATION"));
+    assert!(
+        transcript.contains("Runtime notice: <background_job_completed")
+            && transcript.contains("BUILD_OK")
+    );
+    assert!(first.contains("Inspect only, do not resume."));
+    assert!(!first.contains("Keep working persistently"));
+    assert!(
+        first.contains(&paused.goal_id) && first.contains(&format!("revision={}", paused.revision))
+    );
+    assert_eq!(status, "error", "{error:?}");
+    assert!(error.unwrap().contains("update_goal"));
+    assert!(requests[2]["messages"]
+        .to_string()
+        .contains("Invalid update_goal"));
+    let mgr = mgr.lock().await;
+    assert_eq!(mgr.active_goal_state(), Some(paused));
+    let results = mgr
+        .entries
+        .iter()
+        .filter(|e| {
+            matches!(
+                &e.payload,
+                SessionPayload::Message {
+                    message: AgentMessage::ToolResult { .. }
+                }
+            )
+        })
+        .count();
+    assert_eq!(results, requests.len() - 1);
+    assert_eq!(results, 7, "四次无效更新，期间允许三次状态查询");
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[tokio::test]
 async fn e2e_auto_compaction_unifies_split_turn_once_across_rpc_prompts() {
     check_split_turn_compaction(ApiProtocol::OpenaiCompletions).await;
 }
@@ -2904,6 +3183,39 @@ async fn check_split_turn_compaction(api: ApiProtocol) {
         })
         .unwrap();
     }
+    // 超窗时仍有可折叠的旧工具结果，不能让折叠后的本地估算取消摘要。
+    if responses {
+        for message in [
+            AgentMessage::Assistant {
+                content: vec![AssistantContentPart::ToolCall {
+                    id: "old-read".into(),
+                    name: "read".into(),
+                    arguments: json!({"file_path": "old.txt"}),
+                }],
+                api,
+                provider: "oai".into(),
+                model: CHAT.into(),
+                usage: None,
+                stop_reason: None,
+                error_message: None,
+                timestamp: 8,
+            },
+            AgentMessage::ToolResult {
+                tool_call_id: "old-read".into(),
+                tool_name: "read".into(),
+                content: vec![ToolResultContentPart::Text {
+                    text: "evidence".repeat(1_500),
+                }],
+                is_error: false,
+                details: None,
+                timestamp: 8,
+            },
+        ] {
+            mgr.append_payload(SessionPayload::Message { message })
+                .unwrap();
+        }
+    }
+    let total_tokens = if responses { 312_700 } else { 247_271 };
     let kept = mgr
         .append_payload(SessionPayload::Message {
             message: AgentMessage::Assistant {
@@ -2914,9 +3226,9 @@ async fn check_split_turn_compaction(api: ApiProtocol) {
                 provider: "oai".into(),
                 model: CHAT.into(),
                 usage: Some(pragent_lib::llm::TokenUsage {
-                    input: 227_271,
+                    input: total_tokens - 20_000,
                     output: 20_000,
-                    total_tokens: 247_271,
+                    total_tokens,
                     ..Default::default()
                 }),
                 stop_reason: Some(StopReason::Stop),
@@ -2955,7 +3267,7 @@ async fn check_split_turn_compaction(api: ApiProtocol) {
                     assert_eq!(i, 0);
                     assert_eq!(event["firstKeptEntryId"], kept);
                     let before = event["tokensBefore"].as_u64().unwrap();
-                    assert!(before >= 244_800);
+                    assert!(before >= total_tokens);
                     let stats = &event["contextStats"];
                     // 分母必须用对话模型的窗口，不能用独立摘要模型的 500k 窗口。
                     assert_eq!(stats["contextWindow"], 272_000);
@@ -3096,8 +3408,8 @@ async fn e2e_model_retention_controls_automatic_and_manual_rpc_compaction() {
                 })
                 .unwrap()
                 .id;
-            if marker != "recent" {
-                // 早期轮次已有正常终答，确保它们属于已结束历史而不是未完成的当前任务。
+            // 手动 /compact 发生在正常终答之后，不能依赖下一条用户消息来切分历史。
+            if marker != "recent" || mode == "compact" {
                 mgr.append_payload(SessionPayload::Message {
                     message: AgentMessage::Assistant {
                         content: vec![AssistantContentPart::Text { text: "ack".into() }],

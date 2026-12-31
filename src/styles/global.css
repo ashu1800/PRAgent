@@ -817,8 +817,8 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
   animation: pragent-tab-title-shimmer 6.8s cubic-bezier(0.45, 0, 0.55, 1) infinite;
 }
 
-[data-theme="dark"] .pragent-main-tab[data-active]:is(:hover, [data-running="true"]) .pragent-chat-tab-label {
-  /* 深色主题收低峰值亮度，避免纯白眩光刺眼 */
+/* 深色只调整扫光配色，不提高选择器优先级，以免失焦时渐变覆盖整个标题。 */
+:where([data-theme="dark"]) .pragent-main-tab[data-active]:is(:hover, [data-running="true"]) .pragent-chat-tab-label {
   --_tab-shimmer-base: color-mix(in srgb, var(--ui-text-primary) 88%, var(--ui-bg-surface));
   background-image: linear-gradient(
     110deg,
@@ -878,7 +878,8 @@ body[data-modal-open] [data-titlebar-chrome="true"] {
   font-size: 13px;
   cursor: pointer;
 }
-.pragent-main-tab [aria-selected="true"] {
+.pragent-main-tab [aria-selected="true"],
+.pragent-chat-tab-label {
   font-weight: 500;
 }
 .pragent-chat-tab [role="tab"] {

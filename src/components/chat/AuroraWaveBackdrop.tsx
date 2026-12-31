@@ -519,16 +519,9 @@ function drawThemeBackdrop(
   applyTopFadeMask(ctx, w, h);
 }
 
-export const AuroraWaveBackdrop: React.FC<{ paused?: boolean }> = memo(({ paused = false }) => {
+export const AuroraWaveBackdrop: React.FC = memo(() => {
   const palettePreset = useAppStore((s) => s.experience.palettePreset);
   const hostRef = useRef<HTMLDivElement>(null);
-  // 长任务开始和结束时仅切换时钟，不重建 Worker、画布和着色器。
-  const pauseRef = useRef(paused);
-  const syncRef = useRef<(() => void) | undefined>(undefined);
-  useEffect(() => {
-    pauseRef.current = paused;
-    syncRef.current?.();
-  }, [paused]);
 
   useEffect(() => {
     if (palettePreset === "harness") return;
@@ -615,7 +608,7 @@ export const AuroraWaveBackdrop: React.FC<{ paused?: boolean }> = memo(({ paused
         height: Math.max(1, Math.round(rect.height)),
         dpr: pixelRatio(),
         dark: useAppStore.getState().resolvedTheme === "dark",
-        running: !pauseRef.current,
+        running: true,
       };
       if (!player) {
         // 用当前主题的 2D 首帧覆盖 Worker 启动和着色器编译时间。
@@ -669,10 +662,8 @@ export const AuroraWaveBackdrop: React.FC<{ paused?: boolean }> = memo(({ paused
     window.addEventListener("resize", scheduleResize);
     document.addEventListener("visibilitychange", sync);
     forcedColors.addEventListener("change", sync);
-    syncRef.current = sync;
     sync();
     return () => {
-      syncRef.current = undefined;
       unsubscribe();
       stopWatchingRatio();
       window.clearTimeout(inputTimer);

@@ -1,5 +1,6 @@
 import { toRelativeDisplayPath } from "./agentHelpers.ts";
-import type { ToolResultDetails } from "@/types/ipc";
+import { toolSkipReason } from "./processSegments.ts";
+import type { ToolResultContentPart, ToolResultDetails } from "@/types/ipc";
 
 export type FileToolOp = "read" | "write" | "edit";
 
@@ -11,6 +12,8 @@ export interface FileMergeableCall {
   startedAt?: number;
   durationMs?: number;
   details?: ToolResultDetails;
+  resultContent?: readonly ToolResultContentPart[];
+  missingResult?: boolean;
 }
 
 export interface MergedFileEntry<T extends FileMergeableCall> {
@@ -86,7 +89,7 @@ export function mergeFileToolCalls<T extends FileMergeableCall>(
   for (const call of calls) {
     const op = normalizeFileToolOp(call.toolName);
     const filePath = op ? extractToolFilePath(call.argumentsObj, call.details) : null;
-    if (!op || !filePath || call.toolCallId === separateCallId) {
+    if (!op || !filePath || call.toolCallId === separateCallId || toolSkipReason(call)) {
       entries.push({
         kind: "single",
         key: call.toolCallId,

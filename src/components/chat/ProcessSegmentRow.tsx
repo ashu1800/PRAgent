@@ -12,6 +12,7 @@ import { useSessionLive, useSessionStore, type LiveToolExec } from "@/stores/use
 import {
   findActiveThinkingIndex,
   summarizeToolOutcomes,
+  toolSkipReason,
   LIVE_PROCESS_ENTRY_ID,
   type ProcessSegment,
 } from "@/lib/processSegments";
@@ -282,6 +283,7 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = React.memo(({
 
   const runningCall = calls.find((c) => c.status === "running" || c.status === "streamingArgs");
   const counts = useMemo(() => summarizeToolOutcomes(calls), [calls]);
+  const summaryCalls = counts.skipped ? calls.filter((call) => !toolSkipReason(call)) : calls;
   const diffStat = runningCall || awaitingFollowup || liveThinkingActive ? null : summarizeCallsDiff(calls);
   const isActive = Boolean(runningCall || awaitingFollowup || liveThinkingActive);
   const summaryIconKind = resolveSummaryIconKind({
@@ -289,7 +291,8 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = React.memo(({
     liveThinking: liveThinkingActive,
     awaitingFollowup,
     errorCount: isActive ? 0 : counts.errorCount,
-    toolNames: calls.map((c) => c.toolName),
+    toolNames: summaryCalls.map((c) => c.toolName),
+    skipped: counts.skipped,
     hasThinking: thinkingChars > 0,
   });
   // Live rows describe only the current operation; aggregated summaries and counters are for completed rows.
@@ -299,11 +302,11 @@ export const ProcessSegmentRow: React.FC<ProcessSegmentRowProps> = React.memo(({
     ? describeRunningCall(runningCall, t, cwd)
     : liveThinkingActive || awaitingFollowup
       ? liveThinkingActive ? t("thinking.analyzing") : followupLabel
-      : calls.length > 0
+      : summaryCalls.length > 0
         ? thinkingChars > 0
-          ? `${t("thinking.label")}${locale.startsWith("zh") ? "、" : ", "}${summarizeCompletedCalls(calls, t, locale)}`
-          : summarizeCompletedCalls(calls, t, locale)
-        : t("thinking.done", { count: thinkingChars });
+          ? `${t("thinking.label")}${locale.startsWith("zh") ? "、" : ", "}${summarizeCompletedCalls(summaryCalls, t, locale)}`
+          : summarizeCompletedCalls(summaryCalls, t, locale)
+        : counts.skipped ? t("tool.status.skipped") : t("thinking.done", { count: thinkingChars });
 
   return (
     <div className="my-0.5 flex min-w-0 flex-col">

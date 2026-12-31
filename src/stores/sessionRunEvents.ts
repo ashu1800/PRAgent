@@ -33,6 +33,7 @@ export function finishSessionRun(
   return {
     ...createEmptyRunState(),
     trace: state.trace,
+    cacheWarning: state.cacheWarning,
     runId,
     lastRunStatus: status,
     lastError: error,

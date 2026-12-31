@@ -179,9 +179,13 @@ fn discover_skills_in_dir_with_root(
                 None => path,
             };
             let mut skill = parse_skill_file(&resolved, source, allow_missing_desc)?;
-            if project_root.is_some() {
-                skill.location = crate::workspace::format_display_path(&resolved);
-            }
+            // read 回执使用规范化路径；全局目录可能经由符号链接访问。
+            let location = if project_root.is_some() {
+                resolved
+            } else {
+                resolved.canonicalize().unwrap_or(resolved)
+            };
+            skill.location = crate::workspace::format_display_path(&location);
             Some(skill)
         })
         .collect()
@@ -316,29 +320,102 @@ pub fn split_frontmatter(raw: &str) -> Option<(&str, &str)> {
     None
 }
 
+// Use the same token estimate as session accounting. Only the model-facing
+// directory is bounded; discovery, the picker and /skill:name stay exhaustive.
+const CATALOG_TOKENS: usize = 2_048;
+
 pub fn format_skills_xml(skills: &[SkillInfo]) -> String {
-    if skills.is_empty() {
+    catalog_for_task(skills, "")
+}
+
+pub(crate) fn catalog_for_task(skills: &[SkillInfo], task: &str) -> String {
+    use crate::session::manager::estimate_text_equiv_chars as cost;
+    const OPEN: &str = "<available_skills>\n";
+    const CLOSE: &str = "</available_skills>";
+    let mut entries: Vec<_> = skills.iter().filter(|s| s.enabled).collect();
+    if entries.is_empty() {
         return String::new();
     }
-    let mut out = String::from("<available_skills>\n");
-    for s in skills {
-        out.push_str(&format!(
-            "  <skill>\n    <name>{}</name>\n    <description>{}</description>\n    <location>{}</location>{}\n  </skill>\n",
-            escape_xml(&s.name),
-            escape_xml(&s.description),
-            escape_xml(&s.location),
-            if s.warning.is_empty() {
-                String::new()
-            } else {
-                format!("\n    <warning>{}</warning>", escape_xml(&s.warning))
-            }
-        ));
+    let budget = CATALOG_TOKENS * 4 - cost(OPEN) - cost(CLOSE);
+    let mut out = String::from(OPEN);
+    let mut remaining = budget;
+    let mut fits = true;
+    for skill in &entries {
+        let row = skill_xml(skill, false);
+        let Some(rest) = remaining.checked_sub(cost(&row)) else {
+            fits = false;
+            break;
+        };
+        out.push_str(&row);
+        remaining = rest;
     }
-    out.push_str("</available_skills>");
+    if fits {
+        out.push_str(CLOSE);
+        return out;
+    }
+
+    // Rank only on overflow, using the initial task, not tool responses or summaries.
+    // Stable ties keep the discovery order independent of filesystem enumeration.
+    let query: String = task.chars().take(4096).collect::<String>().to_lowercase();
+    let terms: Vec<_> = query
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| word.len() >= 3)
+        .take(32)
+        .collect();
+    entries.sort_by_cached_key(|s| {
+        let name = s.name.to_lowercase();
+        let desc = s.description.to_lowercase();
+        let explicit = query.contains(&format!("use the skill \"{name}\""))
+            || query.contains(&format!("/skill:{name}"));
+        let hits = terms
+            .iter()
+            .filter(|&&word| desc.contains(word) || name.contains(word))
+            .count();
+        std::cmp::Reverse((explicit, query.contains(&name), hits))
+    });
+    out.truncate(OPEN.len());
+    let notice = |n: usize| {
+        format!("  <!-- {n} skills omitted for space; users can still select them with /skill:name. -->\n")
+    };
+    remaining = budget - cost(&notice(entries.len()));
+    let mut omitted = 0;
+    for skill in entries {
+        let row = skill_xml(skill, true);
+        if let Some(rest) = remaining.checked_sub(cost(&row)) {
+            out.push_str(&row);
+            remaining = rest;
+        } else {
+            omitted += 1;
+        }
+    }
+    if omitted != 0 {
+        out.push_str(&notice(omitted));
+    }
+    out.push_str(CLOSE);
     out
 }
 
-fn escape_xml(s: &str) -> String {
+fn skill_xml(skill: &SkillInfo, compact: bool) -> String {
+    let field = |value: &str| {
+        if compact {
+            if let Some((end, _)) = value.char_indices().nth(120) {
+                return format!("{}…", escape_xml(&value[..end]));
+            }
+        }
+        escape_xml(value)
+    };
+    let warning = if skill.warning.is_empty() {
+        String::new()
+    } else {
+        format!("\n    <warning>{}</warning>", field(&skill.warning))
+    };
+    format!(
+        "  <skill>\n    <name>{}</name>\n    <description>{}</description>\n    <location>{}</location>{warning}\n  </skill>\n",
+        escape_xml(&skill.name), field(&skill.description), escape_xml(&skill.location),
+    )
+}
+
+pub(crate) fn escape_xml(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -347,6 +424,44 @@ fn escape_xml(s: &str) -> String {
 #[cfg(test)]
 mod warning_tests {
     use super::*;
+
+    #[test]
+    fn skill_catalog_bounds_escaped_xml_and_prioritizes_current_task_only_on_overflow() {
+        let mut skills: Vec<_> = (0..120)
+            .map(|n| SkillInfo {
+                name: format!("case-{n:03}"),
+                description: "中文<&>".repeat(80),
+                location: format!("/skills/{n}/SKILL.md"),
+                source: "global".into(),
+                enabled: true,
+                warning: String::new(),
+            })
+            .collect();
+        skills[119].warning = "broken & missing".into();
+        skills[118].description = "Inspect telemetry".into();
+        skills[117].enabled = false;
+        let xml = catalog_for_task(&skills, "Use the skill \"case-119\" for telemetry");
+        assert!(
+            crate::session::manager::estimate_text_equiv_chars(&xml).div_ceil(4) <= CATALOG_TOKENS
+        );
+        assert!(xml.contains("<location>/skills/119/SKILL.md</location>"));
+        assert!(xml.contains("<warning>broken &amp; missing</warning>"));
+        assert!(xml.contains("<name>case-118</name>") && !xml.contains("<name>case-117</name>"));
+        assert!(xml.contains("skills omitted") && xml.ends_with("</available_skills>"));
+        assert_eq!(
+            xml.matches("<skill>").count(),
+            xml.matches("</skill>").count()
+        );
+        assert!(xml.contains("&lt;&amp;&gt;"));
+        assert_eq!(
+            xml,
+            catalog_for_task(&skills, "Use the skill \"case-119\" for telemetry")
+        );
+        assert_eq!(
+            format_skills_xml(&skills[..2]),
+            catalog_for_task(&skills[..2], "case-001")
+        );
+    }
 
     #[test]
     fn skill_with_broken_link_as_text_gets_warning() {
@@ -360,8 +475,12 @@ mod warning_tests {
         .unwrap();
         std::fs::write(skill.join("scripts"), "../../src/ui/scripts").unwrap();
 
-        let infos = discover_skills_in_dir(&d.join("skills"), "global", false);
+        let infos = discover_skills_in_dir(&skill.join(".."), "global", false);
         assert_eq!(infos.len(), 1);
+        assert_eq!(
+            infos[0].location,
+            crate::workspace::format_display_path(&skill.join("SKILL.md").canonicalize().unwrap())
+        );
         assert!(
             infos[0].warning.contains("broken symlink"),
             "{warning}",

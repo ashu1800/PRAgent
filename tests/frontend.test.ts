@@ -7291,6 +7291,17 @@ describe("UX polish, layout hysteresis, command palette, and toast queue", () =>
     );
   });
 
+  it("keeps skipped writes separate from completed reads of the same path", () => {
+    const argumentsObj = { file_path: "same.ts" };
+    const rows = mergeFileToolCalls([
+      { toolCallId: "read", toolName: "read", argumentsObj, status: "done" },
+      { toolCallId: "write", toolName: "write", argumentsObj, status: "error", details: { status: "skipped" } },
+      { toolCallId: "legacy", toolName: "edit", argumentsObj, status: "error",
+        resultContent: [{ type: "text", text: "Skipped due to queued user message." }] },
+    ]);
+    assert.deepEqual(rows.map((row) => row.call.toolCallId), ["read", "write", "legacy"]);
+  });
+
   it("merges consecutive or repeated read/write/edit calls on the same normalized file path", () => {
     const merged = mergeFileToolCalls([
       {
@@ -7663,6 +7674,26 @@ describe("liveFileStats", () => {
     assert.deepEqual(toolModifiedPaths("write", false, { fileUnchanged: true, path: "src/b.ts" }), []);
     assert.deepEqual(toolModifiedPaths("edit", true, { path: "src/a.ts" }), []);
     assert.deepEqual(toolModifiedPaths("bash", false, {}), []);
+  });
+
+  it("separates queued-message skips from completed calls and real errors", () => {
+    const legacy = {
+      toolName: "read", status: "error",
+      resultContent: [{ type: "text" as const, text: "Skipped due to queued user message." }],
+    };
+    const tagged = { toolName: "grep", status: "error", details: { status: "skipped" } };
+    const done = { toolName: "grep", status: "done", durationMs: 3 };
+    const calls = [done, tagged, ...Array(5).fill(legacy)];
+    assert.equal(toolOutcome(legacy), "skipped");
+    assert.equal(isToolSummaryError(tagged), false);
+    assert.equal(toolOutcome({ ...legacy, status: "done" }), "done");
+    assert.equal(toolOutcome({ ...legacy, resultContent: [{ type: "text", text: "Error: Skipped due to queued user message." }] }), "failed");
+    assert.equal(toolOutcome({ ...legacy, details: { status: "failed" } }), "failed");
+    const summary = summarizeToolOutcomes(calls);
+    assert.equal(summary.completed, 1);
+    assert.equal(summary.skipped, 6);
+    assert.equal(summary.errorCount, 0);
+    assert.equal(summarizeToolOutcomes([...calls, { toolName: "read", status: "error" }]).errorCount, 1);
   });
 
   it("separates recoverable edit/read misses from hard tool failures", () => {

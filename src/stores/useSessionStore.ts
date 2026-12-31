@@ -430,6 +430,7 @@ function finishCompaction(
     sessionId,
     (rs) => ({
       ...setSessionCompacting(rs, false),
+      cacheWarning: error?.trim() ? rs.cacheWarning : null,
       compactionNotice: error && error.trim() ? error.trim() : null,
     }),
     (current) => applySessionContextStats(current, contextStats),
@@ -1771,7 +1772,8 @@ function handleStreamEvent(
       set((s) =>
         updateSessionRun(s, originSessionId, (rs) => ({
           ...rs,
-          cacheWarning: { kind: ev.kind, message: ev.message },
+          cacheWarning:
+            ev.kind === "cache_recovered" ? null : { kind: ev.kind, message: ev.message },
         }))
       );
       break;

@@ -36,6 +36,27 @@ impl LlmProvider for OpenAiResponsesProvider {
         tx: mpsc::UnboundedSender<LlmStreamEvent>,
         cancel: CancellationToken,
     ) -> AppResult<()> {
+        self.stream_inner(req, tx, cancel, true).await
+    }
+
+    async fn stream_report(
+        &self,
+        req: LlmRequest,
+        tx: mpsc::UnboundedSender<LlmStreamEvent>,
+        cancel: CancellationToken,
+    ) -> AppResult<()> {
+        self.stream_inner(req, tx, cancel, false).await
+    }
+}
+
+impl OpenAiResponsesProvider {
+    async fn stream_inner(
+        &self,
+        req: LlmRequest,
+        tx: mpsc::UnboundedSender<LlmStreamEvent>,
+        cancel: CancellationToken,
+        diagnose_cache: bool,
+    ) -> AppResult<()> {
         let api_key = req.api_key.clone().unwrap_or_default();
         if api_key.is_empty() && req.model.auth_header != Some(false) {
             let is_local = req.model.base_url.contains("localhost")
@@ -46,7 +67,10 @@ impl LlmProvider for OpenAiResponsesProvider {
         }
 
         let endpoint = format!("{}/responses", req.model.base_url.trim_end_matches('/'));
-        let (body, fingerprint) = build_responses_body_with_meta(&req);
+        let (body, mut fingerprint) = build_responses_body_with_meta(&req);
+        if !diagnose_cache {
+            fingerprint.cache_key = None;
+        }
         let req_started = Instant::now();
         let mut ttft_ms: Option<u64> = None;
         let prefix_diff = record_request_fingerprint(&fingerprint);
@@ -333,28 +357,33 @@ impl LlmProvider for OpenAiResponsesProvider {
                     }
                 }
                 "response.completed" | "response.incomplete" => {
-                    if let Some(u) = val.pointer("/response/usage") {
+                    let (raw_in, cached_reported, output) = if let Some(u) =
+                        val.pointer("/response/usage")
+                    {
                         let raw_in = u.get("input_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
                         let output = u.get("output_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
-                        let cached = u
+                        let cached_reported = u
                             .pointer("/input_tokens_details/cached_tokens")
-                            .and_then(|v| v.as_u64())
-                            .unwrap_or(0);
+                            .and_then(|v| v.as_u64());
+                        let cached = cached_reported.unwrap_or(0);
                         let total = u.get("total_tokens").and_then(|v| v.as_u64());
                         apply_inclusive_prompt_usage(&mut usage, raw_in, output, cached, total);
-                        if let Some((kind, message)) = report_responses_cache_telemetry(
-                            &fingerprint,
-                            &prefix_diff,
-                            raw_in,
-                            cached,
-                            output,
-                            ttft_ms,
-                        ) {
-                            let _ = tx.send(LlmStreamEvent::CacheWarning {
-                                kind: kind.to_string(),
-                                message,
-                            });
-                        }
+                        (raw_in, cached_reported, output)
+                    } else {
+                        (0, None, 0)
+                    };
+                    if let Some((kind, message)) = report_responses_cache_telemetry(
+                        &fingerprint,
+                        &prefix_diff,
+                        raw_in,
+                        cached_reported,
+                        output,
+                        ttft_ms,
+                    ) {
+                        let _ = tx.send(LlmStreamEvent::CacheWarning {
+                            kind: kind.to_string(),
+                            message,
+                        });
                     }
                     let incomplete = val
                         .pointer("/response/incomplete_details/reason")
@@ -580,6 +609,7 @@ pub(crate) fn normalize_prompt_cache_key(raw: &str) -> String {
 
 struct ResponsesPrefixFingerprint {
     cache_key: Option<String>,
+    model_id: String,
     instructions_hash: String,
     tools_hash: String,
     item_hashes: Vec<String>,
@@ -594,14 +624,21 @@ struct PrefixDiff {
     shared_items: usize,
     prev_items: usize,
     prev_chars_per_token: Option<f64>,
+    comparable: bool,
 }
 
 struct LastResponsesTelemetry {
+    model_id: String,
     instructions_hash: String,
     tools_hash: String,
     item_hashes: Vec<String>,
+    replayed_reasoning: usize,
+    dropped_reasoning: usize,
     last_chars_per_token: Option<f64>,
     last_prompt_tokens: u64,
+    consecutive_zero_cache: u8,
+    consecutive_ratio_shift: u8,
+    warning_sent: bool,
     order: u64,
 }
 
@@ -614,6 +651,36 @@ struct TelemetryStore {
 fn telemetry_store() -> &'static Mutex<TelemetryStore> {
     static STORE: OnceLock<Mutex<TelemetryStore>> = OnceLock::new();
     STORE.get_or_init(|| Mutex::new(TelemetryStore::default()))
+}
+
+fn diagnostic_value_chars(value: &Value) -> usize {
+    match value {
+        Value::String(text) => {
+            if text.starts_with("data:image/") {
+                0
+            } else {
+                text.chars().count()
+            }
+        }
+        Value::Array(items) => {
+            2 + items.iter().map(diagnostic_value_chars).sum::<usize>()
+                + items.len().saturating_sub(1)
+        }
+        Value::Object(fields) => {
+            let is_reasoning = fields.get("type").and_then(Value::as_str) == Some("reasoning");
+            let excluded_ciphertext = is_reasoning && fields.contains_key("encrypted_content");
+            let field_count = fields
+                .len()
+                .saturating_sub(if excluded_ciphertext { 1 } else { 0 });
+            2 + fields
+                .iter()
+                .filter(|(key, _)| !(is_reasoning && key.as_str() == "encrypted_content"))
+                .map(|(key, value)| key.chars().count() + 1 + diagnostic_value_chars(value))
+                .sum::<usize>()
+                + field_count.saturating_sub(1)
+        }
+        _ => value.to_string().chars().count(),
+    }
 }
 
 fn short_hash(bytes: &[u8]) -> String {
@@ -633,6 +700,7 @@ fn record_request_fingerprint(fp: &ResponsesPrefixFingerprint) -> PrefixDiff {
             shared_items: 0,
             prev_items: 0,
             prev_chars_per_token: None,
+            comparable: false,
         };
     };
     let mut store = telemetry_store()
@@ -645,9 +713,14 @@ fn record_request_fingerprint(fp: &ResponsesPrefixFingerprint) -> PrefixDiff {
             .zip(&fp.item_hashes)
             .take_while(|(a, b)| a == b)
             .count();
-        let change = if prev.instructions_hash != fp.instructions_hash {
+        let same_model = prev.model_id == fp.model_id;
+        let same_instructions = prev.instructions_hash == fp.instructions_hash;
+        let same_tools = prev.tools_hash == fp.tools_hash;
+        let change = if !same_model {
+            "model"
+        } else if !same_instructions {
             "instructions"
-        } else if prev.tools_hash != fp.tools_hash {
+        } else if !same_tools {
             "tools"
         } else if shared < prev.item_hashes.len() {
             "input_prefix"
@@ -659,6 +732,16 @@ fn record_request_fingerprint(fp: &ResponsesPrefixFingerprint) -> PrefixDiff {
             shared_items: shared,
             prev_items: prev.item_hashes.len(),
             prev_chars_per_token: prev.last_chars_per_token,
+            // Inputs may append new turns, but all of the previous prefix must match.
+            comparable: same_model
+                && same_instructions
+                && same_tools
+                && prev.replayed_reasoning == 0
+                && prev.dropped_reasoning == 0
+                && fp.replayed_reasoning == 0
+                && fp.dropped_reasoning == 0
+                && shared == prev.item_hashes.len()
+                && !prev.item_hashes.is_empty(),
         }
     } else {
         PrefixDiff {
@@ -666,18 +749,11 @@ fn record_request_fingerprint(fp: &ResponsesPrefixFingerprint) -> PrefixDiff {
             shared_items: 0,
             prev_items: 0,
             prev_chars_per_token: None,
+            comparable: false,
         }
     };
     store.seq = store.seq.wrapping_add(1);
     let order = store.seq;
-    let prev_ratio = store
-        .entries
-        .get(key)
-        .and_then(|prev| prev.last_chars_per_token);
-    let prev_prompt_tokens = store
-        .entries
-        .get(key)
-        .map_or(0, |prev| prev.last_prompt_tokens);
     if store.entries.len() >= MAX_TELEMETRY_KEYS && !store.entries.contains_key(key) {
         if let Some(oldest) = store
             .entries
@@ -688,15 +764,55 @@ fn record_request_fingerprint(fp: &ResponsesPrefixFingerprint) -> PrefixDiff {
             store.entries.remove(&oldest);
         }
     }
+    // 压缩重写前缀后，即使新请求没有命中，也不能沿用压缩前的比例基准。
+    if !diff.comparable {
+        let warning_sent = store
+            .entries
+            .get(key)
+            .is_some_and(|previous| previous.warning_sent);
+        store.entries.insert(
+            key.to_string(),
+            LastResponsesTelemetry {
+                model_id: fp.model_id.clone(),
+                instructions_hash: fp.instructions_hash.clone(),
+                tools_hash: fp.tools_hash.clone(),
+                item_hashes: fp.item_hashes.clone(),
+                last_chars_per_token: None,
+                last_prompt_tokens: 0,
+                consecutive_zero_cache: 0,
+                consecutive_ratio_shift: 0,
+                warning_sent,
+                order,
+                replayed_reasoning: fp.replayed_reasoning,
+                dropped_reasoning: fp.dropped_reasoning,
+            },
+        );
+        return PrefixDiff {
+            change: diff.change,
+            shared_items: diff.shared_items,
+            prev_items: diff.prev_items,
+            prev_chars_per_token: None,
+            comparable: false,
+        };
+    }
+    let old = store.entries.remove(key);
     store.entries.insert(
         key.to_string(),
         LastResponsesTelemetry {
+            model_id: fp.model_id.clone(),
             instructions_hash: fp.instructions_hash.clone(),
             tools_hash: fp.tools_hash.clone(),
             item_hashes: fp.item_hashes.clone(),
-            last_chars_per_token: prev_ratio,
-            last_prompt_tokens: prev_prompt_tokens,
+            last_chars_per_token: old.as_ref().and_then(|entry| entry.last_chars_per_token),
+            last_prompt_tokens: old.as_ref().map_or(0, |entry| entry.last_prompt_tokens),
+            consecutive_zero_cache: old.as_ref().map_or(0, |entry| entry.consecutive_zero_cache),
+            consecutive_ratio_shift: old
+                .as_ref()
+                .map_or(0, |entry| entry.consecutive_ratio_shift),
+            warning_sent: old.as_ref().is_some_and(|entry| entry.warning_sent),
             order,
+            replayed_reasoning: fp.replayed_reasoning,
+            dropped_reasoning: fp.dropped_reasoning,
         },
     );
     diff
@@ -706,86 +822,132 @@ fn report_responses_cache_telemetry(
     fp: &ResponsesPrefixFingerprint,
     diff: &PrefixDiff,
     input_tokens: u64,
-    cached_tokens: u64,
+    cached_tokens: Option<u64>,
     output_tokens: u64,
     ttft_ms: Option<u64>,
 ) -> Option<(&'static str, String)> {
-    let hit_pct = if input_tokens > 0 {
-        (cached_tokens as f64 / input_tokens as f64) * 100.0
-    } else {
-        0.0
-    };
-    let chars_per_token = if input_tokens > 0 {
-        Some(fp.prompt_chars as f64 / input_tokens as f64)
-    } else {
-        None
-    };
-    let block_aligned = cached_tokens == 0 || cached_tokens.is_multiple_of(128);
-    let mut prev_tokens = 0u64;
-    if let Some(key) = fp.cache_key.as_deref() {
-        let mut store = telemetry_store()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(entry) = store.entries.get_mut(key) {
-            prev_tokens = entry.last_prompt_tokens;
-            if input_tokens >= 1024 {
-                entry.last_chars_per_token = chars_per_token;
-                entry.last_prompt_tokens = input_tokens;
+    // Missing telemetry is unknown, not a cache miss.
+    let Some(cached_tokens) = cached_tokens.filter(|_| input_tokens > 0) else {
+        if let Some(key) = fp.cache_key.as_deref() {
+            if let Some(entry) = telemetry_store()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entries
+                .get_mut(key)
+            {
+                entry.consecutive_zero_cache = 0;
+                entry.consecutive_ratio_shift = 0;
             }
         }
-    }
+        return None;
+    };
+    let hit_pct = (cached_tokens.min(input_tokens) as f64 / input_tokens as f64) * 100.0;
+    let now = fp.prompt_chars as f64 / input_tokens as f64;
+    let same_prefix = diff.change == "none"
+        && diff.comparable
+        && diff.shared_items == diff.prev_items
+        && diff.prev_items > 0;
+    let mut store = telemetry_store()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let entry = fp
+        .cache_key
+        .as_deref()
+        .and_then(|key| store.entries.get_mut(key))?;
+    let prev_tokens = entry.last_prompt_tokens;
     tracing::debug!(
-        target: "pragent::responses_cache",
-        cache_key = ?fp.cache_key,
-        prefix_change = diff.change,
-        shared_items = diff.shared_items,
-        prev_items = diff.prev_items,
-        input_tokens,
-        cached_tokens,
-        output_tokens,
-        cache_hit_pct = format!("{hit_pct:.1}"),
-        block_aligned,
-        chars_per_token = ?chars_per_token.map(|v| format!("{v:.2}")),
-        ttft_ms = ?ttft_ms,
-        replayed_reasoning = fp.replayed_reasoning,
-        dropped_reasoning = fp.dropped_reasoning,
+        target: "pragent::responses_cache", cache_key = ?fp.cache_key,
+        prefix_change = diff.change, shared_items = diff.shared_items,
+        prev_items = diff.prev_items, input_tokens, cached_tokens, output_tokens,
+        cache_hit_pct = format!("{hit_pct:.1}"), block_aligned = cached_tokens.is_multiple_of(128),
+        chars_per_token = format!("{now:.2}"), ttft_ms = ?ttft_ms,
+        replayed_reasoning = fp.replayed_reasoning, dropped_reasoning = fp.dropped_reasoning,
         "OpenAI Responses cache telemetry"
     );
-    if diff.change == "none" && diff.prev_items > 0 && input_tokens >= 1024 && cached_tokens == 0 {
-        tracing::warn!(
-            target: "pragent::responses_cache",
-            cache_key = ?fp.cache_key,
-            input_tokens,
-            ttft_ms = ?ttft_ms,
-            "Responses prefix matched previous request byte-for-byte, but upstream returned cached_tokens=0 (possible shard miss, TTL expiry, or relay stripping usage)"
-        );
-        return Some((
-            "zero_cache_unchanged_prefix",
-            format!("input_tokens={input_tokens}, cached_tokens=0"),
-        ));
+
+    if entry.warning_sent
+        && ((same_prefix && hit_pct >= 50.0) || (!same_prefix && cached_tokens > 0))
+    {
+        entry.warning_sent = false;
+        entry.consecutive_zero_cache = 0;
+        entry.consecutive_ratio_shift = 0;
+        entry.last_chars_per_token = Some(now);
+        entry.last_prompt_tokens = input_tokens;
+        tracing::info!(target: "pragent::responses_cache", "Prompt-cache telemetry returned to normal");
+        return Some(("cache_recovered", String::new()));
     }
-    if let (Some(prev), Some(now)) = (diff.prev_chars_per_token, chars_per_token) {
-        if input_tokens >= 4096
-            && prev_tokens >= 4096
-            && prev > 0.0
-            && now > 0.0
-            && (now / prev > 1.35 || prev / now > 1.35)
-        {
+    if input_tokens < 1024 {
+        entry.consecutive_zero_cache = 0;
+        entry.consecutive_ratio_shift = 0;
+        entry.last_prompt_tokens = input_tokens;
+        return None;
+    }
+    if !same_prefix {
+        entry.consecutive_zero_cache = 0;
+        entry.consecutive_ratio_shift = 0;
+        if hit_pct >= 50.0 {
+            entry.last_chars_per_token = Some(now);
+        }
+        entry.last_prompt_tokens = input_tokens;
+        return None;
+    }
+
+    if cached_tokens == 0 {
+        entry.consecutive_zero_cache = entry.consecutive_zero_cache.saturating_add(1);
+        entry.consecutive_ratio_shift = 0;
+        entry.last_prompt_tokens = input_tokens;
+        if entry.consecutive_zero_cache >= 3 && !entry.warning_sent {
+            entry.warning_sent = true;
             tracing::warn!(
-                target: "pragent::responses_cache",
-                cache_key = ?fp.cache_key,
-                prev_chars_per_token = format!("{prev:.2}"),
-                chars_per_token = format!("{now:.2}"),
-                input_tokens,
-                cached_tokens,
-                "Abrupt tokenizer ratio shift detected on Responses endpoint (possible heterogeneous upstream channel switching)"
+                target: "pragent::responses_cache", cache_key = ?fp.cache_key,
+                input_tokens, ttft_ms = ?ttft_ms,
+                "Three consecutive identical-prefix responses explicitly reported zero cached tokens"
+            );
+            return Some((
+                "zero_cache_unchanged_prefix",
+                format!(
+                    "同一前缀连续 {} 次明确返回零缓存（input_tokens={input_tokens}）",
+                    entry.consecutive_zero_cache
+                ),
+            ));
+        }
+        return None;
+    }
+    entry.consecutive_zero_cache = 0;
+
+    let shifted = diff
+        .prev_chars_per_token
+        .is_some_and(|prev| prev > 0.0 && (now / prev > 1.5 || prev / now > 1.5));
+    // A single composition change cannot establish a new backend. Require the
+    // same prefix, an abrupt ratio shift and <50% cache hits in two responses.
+    if shifted && input_tokens >= 4096 && prev_tokens >= 4096 && hit_pct < 50.0 {
+        entry.consecutive_ratio_shift = entry.consecutive_ratio_shift.saturating_add(1);
+        entry.last_prompt_tokens = input_tokens;
+        if entry.consecutive_ratio_shift >= 2 && !entry.warning_sent {
+            entry.warning_sent = true;
+            tracing::warn!(
+                target: "pragent::responses_cache", cache_key = ?fp.cache_key,
+                prev_chars_per_token = ?diff.prev_chars_per_token,
+                chars_per_token = format!("{now:.2}"), input_tokens, cached_tokens,
+                cache_hit_pct = format!("{hit_pct:.1}"), ttft_ms = ?ttft_ms,
+                "Repeated comparable prefix ratio shift coincided with persistently low cache hits"
             );
             return Some((
                 "tokenizer_ratio_shift",
-                format!("chars/token {prev:.2} -> {now:.2} (input_tokens={input_tokens})"),
+                format!(
+                    "相同前缀连续 {} 次比例突变且缓存命中低于 50%（chars/token {:.2} → {now:.2}）",
+                    entry.consecutive_ratio_shift,
+                    diff.prev_chars_per_token.unwrap_or_default()
+                ),
             ));
         }
+        return None;
     }
+    entry.consecutive_ratio_shift = 0;
+    if hit_pct >= 50.0 || !shifted {
+        entry.last_chars_per_token = Some(now);
+    }
+    entry.last_prompt_tokens = input_tokens;
     None
 }
 
@@ -916,12 +1078,13 @@ fn build_responses_body_with_meta(req: &LlmRequest) -> (Value, ResponsesPrefixFi
     }
 
     let instructions_hash = short_hash(req.system_prompt.as_bytes());
-    let mut prompt_chars = req.system_prompt.len();
+    // Count text, not UTF-8 transport bytes or inline image payloads.
+    let mut prompt_chars = req.system_prompt.chars().count();
     let item_hashes: Vec<String> = input
         .iter()
         .map(|item| {
             let serialized = serde_json::to_string(item).unwrap_or_default();
-            prompt_chars = prompt_chars.saturating_add(serialized.len());
+            prompt_chars = prompt_chars.saturating_add(diagnostic_value_chars(item));
             short_hash(serialized.as_bytes())
         })
         .collect();
@@ -948,7 +1111,8 @@ fn build_responses_body_with_meta(req: &LlmRequest) -> (Value, ResponsesPrefixFi
             })
             .collect();
         let tools_bytes = serde_json::to_vec(&tools_json).unwrap_or_default();
-        prompt_chars = prompt_chars.saturating_add(tools_bytes.len());
+        prompt_chars =
+            prompt_chars.saturating_add(diagnostic_value_chars(&Value::Array(tools_json.to_vec())));
         let hash = short_hash(&tools_bytes);
         if let Some(obj) = body.as_object_mut() {
             obj.insert("tools".to_string(), Value::Array(tools_json));
@@ -998,6 +1162,12 @@ fn build_responses_body_with_meta(req: &LlmRequest) -> (Value, ResponsesPrefixFi
         body,
         ResponsesPrefixFingerprint {
             cache_key,
+            model_id: format!(
+                "{}:{}:{}",
+                req.model.provider,
+                short_hash(req.model.base_url.as_bytes()),
+                req.model.id
+            ),
             instructions_hash,
             tools_hash,
             item_hashes,
@@ -1048,6 +1218,35 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn diagnostic_character_count_ignores_images_and_encrypted_reasoning() {
+        use super::diagnostic_value_chars;
+
+        let reasoning = json!({
+            "type": "reasoning",
+            "encrypted_content": "opaque-encrypted-payload",
+            "summary": [{ "type": "summary_text", "text": "Visible summary" }]
+        });
+        let reasoning_without_ciphertext = json!({
+            "type": "reasoning",
+            "summary": [{ "type": "summary_text", "text": "Visible summary" }]
+        });
+        assert_eq!(
+            diagnostic_value_chars(&reasoning),
+            diagnostic_value_chars(&reasoning_without_ciphertext)
+        );
+
+        let with_image = json!({
+            "type": "input_image",
+            "image_url": "data:image/png;base64,very-long-payload"
+        });
+        let without_image_data = json!({ "type": "input_image", "image_url": "" });
+        assert_eq!(
+            diagnostic_value_chars(&with_image),
+            diagnostic_value_chars(&without_image_data)
+        );
+    }
+
+    #[test]
     fn desktop_responses_uses_lowest_declared_effort_and_chat_is_unchanged() {
         use super::build_responses_body;
         use crate::config::models::ApiProtocol;
@@ -1085,7 +1284,7 @@ mod tests {
 
     #[test]
     fn open_skydive_style_body_keeps_images_in_user_content_and_disables_storage() {
-        use super::build_responses_body;
+        use super::build_responses_body_with_meta;
         use crate::config::models::ApiProtocol;
         use crate::llm::test_support::request;
         use crate::llm::{AgentMessage, ToolDefinition, UserContentPart};
@@ -1117,7 +1316,11 @@ mod tests {
             parameters: json!({"type":"object","properties":{}}),
         }];
 
-        let body = build_responses_body(&req);
+        let (body, fp) = build_responses_body_with_meta(&req);
+        assert!(
+            fp.prompt_chars < body.to_string().chars().count(),
+            "inline image payload must not enter tokenizer diagnostics"
+        );
         assert_eq!(body["model"], "gpt-6.1-terra");
         assert_eq!(body["stream"], true);
         assert_eq!(body["store"], false);
@@ -1271,6 +1474,7 @@ mod tests {
         let make = |cache_key: Option<String>, instructions: &str, tools: &str, items: &[&str]| {
             ResponsesPrefixFingerprint {
                 cache_key,
+                model_id: "test-model".into(),
                 instructions_hash: instructions.into(),
                 tools_hash: tools.into(),
                 item_hashes: items.iter().map(|s| (*s).to_string()).collect(),
@@ -1305,9 +1509,62 @@ mod tests {
             "tools"
         );
         assert_eq!(
-            record_request_fingerprint(&make(Some(key), "i2", "t2", &["a", "c"])).change,
+            record_request_fingerprint(&make(Some(key.clone()), "i2", "t2", &["a", "c"])).change,
             "instructions"
         );
+        let mut changed_model = make(Some(key), "i2", "t2", &["a", "c"]);
+        changed_model.model_id = "other-model".into();
+        assert_eq!(record_request_fingerprint(&changed_model).change, "model");
+    }
+
+    #[test]
+    fn cache_warning_ignores_healthy_ratio_shift_and_single_misses() {
+        use super::{
+            record_request_fingerprint, report_responses_cache_telemetry,
+            ResponsesPrefixFingerprint,
+        };
+        let mut fp = ResponsesPrefixFingerprint {
+            cache_key: Some(uuid::Uuid::new_v4().to_string()),
+            model_id: "test-model".into(),
+            instructions_hash: "i".into(),
+            tools_hash: "t".into(),
+            item_hashes: vec!["a".into()],
+            prompt_chars: 293_081,
+            replayed_reasoning: 0,
+            dropped_reasoning: 0,
+            store: false,
+        };
+        let sample = |fp: &ResponsesPrefixFingerprint, cached| {
+            let diff = record_request_fingerprint(fp);
+            report_responses_cache_telemetry(fp, &diff, 106_575, cached, 50, None)
+        };
+        assert!(sample(&fp, Some(105_472)).is_none());
+        fp.item_hashes.push("b".into());
+        fp.prompt_chars = 513_692;
+        assert_eq!(
+            sample(&fp, Some(105_472)),
+            None,
+            "2.75 -> 4.82 with 99% hits"
+        );
+        assert_eq!(sample(&fp, Some(0)), None, "one miss is not an incident");
+        assert_eq!(sample(&fp, None), None, "missing telemetry is unknown");
+        for _ in 0..2 {
+            assert_eq!(
+                sample(&fp, Some(0)),
+                None,
+                "missing usage breaks the streak"
+            );
+        }
+
+        fp.item_hashes = vec!["compacted".into()];
+        fp.prompt_chars = 210_000;
+        for _ in 0..3 {
+            assert_eq!(
+                sample(&fp, Some(1_000)),
+                None,
+                "a stable new prefix must not be compared against the pre-compaction ratio"
+            );
+        }
     }
 
     #[test]
@@ -1320,6 +1577,7 @@ mod tests {
         let key = format!("test-warn-{}", uuid::Uuid::new_v4());
         let fp1 = ResponsesPrefixFingerprint {
             cache_key: Some(key.clone()),
+            model_id: "test-model".into(),
             instructions_hash: "i1".into(),
             tools_hash: "t1".into(),
             item_hashes: vec!["a".into()],
@@ -1329,33 +1587,78 @@ mod tests {
             store: false,
         };
         let d1 = record_request_fingerprint(&fp1);
-        assert!(report_responses_cache_telemetry(&fp1, &d1, 10_000, 0, 50, None).is_none());
+        assert!(
+            report_responses_cache_telemetry(&fp1, &d1, 10_000, Some(8_192), 50, None).is_none()
+        );
 
-        // Same prefix, cached_tokens=0 -> zero_cache_unchanged_prefix.
+        // Two misses are inconclusive; the third explicit zero is confirmed.
+        for _ in 0..2 {
+            let diff = record_request_fingerprint(&fp1);
+            assert!(
+                report_responses_cache_telemetry(&fp1, &diff, 10_000, Some(0), 50, None).is_none()
+            );
+        }
         let d2 = record_request_fingerprint(&fp1);
-        let warn1 = report_responses_cache_telemetry(&fp1, &d2, 10_000, 0, 50, None)
-            .expect("expected zero-cache warning");
+        let warn1 = report_responses_cache_telemetry(&fp1, &d2, 10_000, Some(0), 50, None)
+            .expect("expected three confirmed zero-cache responses");
         assert_eq!(warn1.0, "zero_cache_unchanged_prefix");
+        let absent = record_request_fingerprint(&fp1);
+        assert!(report_responses_cache_telemetry(&fp1, &absent, 10_000, None, 50, None).is_none());
+        let recovered = record_request_fingerprint(&fp1);
+        assert_eq!(
+            report_responses_cache_telemetry(&fp1, &recovered, 10_000, Some(8_192), 50, None)
+                .unwrap()
+                .0,
+            "cache_recovered"
+        );
 
-        // Healthy cache hit with stable ratio -> None.
-        let d3 = record_request_fingerprint(&fp1);
-        assert!(report_responses_cache_telemetry(&fp1, &d3, 10_000, 8_192, 50, None).is_none());
-
-        // Same chars, abrupt input_tokens jump (chars/tok 4.0 -> 2.0) -> tokenizer_ratio_shift.
-        let fp4 = ResponsesPrefixFingerprint {
-            cache_key: Some(key),
-            instructions_hash: "i1".into(),
-            tools_hash: "t1".into(),
-            item_hashes: vec!["a".into(), "b".into()],
-            prompt_chars: 40_000,
+        // Require two comparable low-cache observations before reporting ratio drift.
+        let ratio_key = format!("test-ratio-{}", uuid::Uuid::new_v4());
+        let mut fp = ResponsesPrefixFingerprint {
+            cache_key: Some(ratio_key),
+            model_id: "test-model".into(),
+            instructions_hash: "i".into(),
+            tools_hash: "t".into(),
+            item_hashes: vec!["first".into()],
+            prompt_chars: 293_081,
             replayed_reasoning: 0,
             dropped_reasoning: 0,
             store: false,
         };
-        let d4 = record_request_fingerprint(&fp4);
-        let warn2 = report_responses_cache_telemetry(&fp4, &d4, 20_000, 4_096, 50, None)
-            .expect("expected tokenizer ratio shift warning");
-        assert_eq!(warn2.0, "tokenizer_ratio_shift");
+        let initial = record_request_fingerprint(&fp);
+        assert!(
+            report_responses_cache_telemetry(&fp, &initial, 106_575, Some(105_000), 50, None)
+                .is_none()
+        );
+        fp.item_hashes.push("next".into());
+        fp.prompt_chars = 513_692;
+        let first_shift = record_request_fingerprint(&fp);
+        assert!(report_responses_cache_telemetry(
+            &fp,
+            &first_shift,
+            106_575,
+            Some(1_000),
+            50,
+            None
+        )
+        .is_none());
+        let confirmed = record_request_fingerprint(&fp);
+        let warning =
+            report_responses_cache_telemetry(&fp, &confirmed, 106_575, Some(1_000), 50, None)
+                .expect("persistent comparable drift with low cache hits is reportable");
+        assert_eq!(warning.0, "tokenizer_ratio_shift");
+        let suppressed = record_request_fingerprint(&fp);
+        assert!(
+            report_responses_cache_telemetry(&fp, &suppressed, 106_575, Some(0), 50, None)
+                .is_none()
+        );
+        let recovery = record_request_fingerprint(&fp);
+        assert_eq!(
+            report_responses_cache_telemetry(&fp, &recovery, 106_575, Some(105_000), 50, None)
+                .unwrap()
+                .0,
+            "cache_recovered"
+        );
     }
 }
 
@@ -1569,6 +1872,26 @@ mod stream_transport_tests {
             .iter()
             .any(|event| matches!(event, LlmStreamEvent::Done { .. })));
         server.task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn report_stream_leaves_conversation_cache_diagnostics_untouched() {
+        let chunks = vec!["data: {\"type\":\"response.completed\",\"response\":{}}\n\n".into()];
+        let server = local_response(200, "", chunks, false).await;
+        let mut req = request(&server.base_url);
+        let key = uuid::Uuid::new_v4().to_string();
+        req.session_id = Some(key.clone());
+        let (body, fingerprint) = super::build_responses_body_with_meta(&req);
+        assert_eq!(body["prompt_cache_key"], key);
+        super::record_request_fingerprint(&fingerprint);
+        let order = || super::telemetry_store().lock().unwrap().entries[&key].order;
+        let before = order();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        OpenAiResponsesProvider::new(reqwest::Client::new())
+            .stream_report(req, tx, CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(order(), before);
     }
 
     #[tokio::test]

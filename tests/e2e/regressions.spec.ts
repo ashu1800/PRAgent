@@ -44,6 +44,59 @@ async function waitForRunsToFinish(page: Page) {
   await expect.poll(async () => (await probe(page)).activeRuns, { timeout: 20_000 }).toBe(0);
 }
 
+test("cache diagnostics clear after recovery and can be dismissed as a toast", async ({ page }) => {
+  await open(page, "scenario=session&theme=dark");
+  const release = await page.evaluateHandle(() => {
+    const gate = Promise.withResolvers<void>();
+    window.__PRAGENT_MOCK__!.beforeReply = gate.promise;
+    return gate.resolve;
+  });
+  const composerInput = composer(page);
+  await composerInput.fill("缓存诊断回归测试");
+  await composerInput.press("Enter");
+  await expect.poll(async () => (await probe(page)).activeRuns).toBe(1);
+
+  const warning = page.locator('[data-toast-tone="warning"]').filter({ hasText: "提示缓存表现异常" });
+  const sessionId = await page.evaluate(async () => {
+    const { useSessionStore } = await import("/src/stores/useSessionStore.ts");
+    const id = useSessionStore.getState().current!.sessionId;
+    const accepted = window.__PRAGENT_MOCK__!.emitAgentEvent!(id, {
+      type: "cacheWarning", kind: "tokenizer_ratio_shift", message: "confirmed",
+    });
+    if (!accepted) throw new Error("mock run is not active");
+    return id;
+  });
+  expect(sessionId).toBeTruthy();
+  await expect(warning).toBeVisible();
+  await expect(page.locator(".pragent-toast-stack")).toHaveCSS("position", "fixed");
+  await page.evaluate(async () => {
+    const { appToast } = await import("/src/lib/toast.ts");
+    for (let index = 0; index < 5; index += 1) {
+      appToast.info(`缓存通知旁路 ${index}`, { durationMs: 10_000 });
+    }
+  });
+  await expect(warning).toBeVisible();
+  await page.evaluate((id) => {
+    window.__PRAGENT_MOCK__!.emitAgentEvent!(id, { type: "cacheWarning", kind: "cache_recovered", message: "" });
+  }, sessionId);
+  await expect(warning).toHaveCount(0);
+  await page.evaluate((id) => {
+    window.__PRAGENT_MOCK__!.emitAgentEvent!(id, {
+      type: "cacheWarning", kind: "tokenizer_ratio_shift", message: "confirmed again",
+    });
+  }, sessionId);
+  await expect(warning).toBeVisible();
+  await release.evaluate((resolve) => resolve());
+  await waitForRunsToFinish(page);
+  await expect(warning).toBeVisible();
+  await warning.getByRole("button", { name: "关闭" }).click();
+  await expect(warning).toHaveCount(0);
+  await expect.poll(() => page.evaluate(async () => {
+    const { useSessionStore } = await import("/src/stores/useSessionStore.ts");
+    return useSessionStore.getState().cacheWarning;
+  })).toBeNull();
+});
+
 test("desktop zoom keeps a pinned chat at the tail but preserves a reader's position", async ({ page }) => {
   await open(page, "scenario=long&theme=dark");
   await expect.poll(() => distanceFromBottom(page)).toBeLessThan(4);

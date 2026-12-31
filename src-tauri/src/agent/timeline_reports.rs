@@ -230,7 +230,7 @@ async fn run_text_only_summary_call(
     };
     let (tx, mut rx) = mpsc::unbounded_channel();
     let call_cancel = cancel.child_token();
-    let stream_fut = provider.stream(req, tx, call_cancel.clone());
+    let stream_fut = provider.stream_report(req, tx, call_cancel.clone());
     let collect_fut = async move {
         let mut out = String::new();
         let mut err: Option<String> = None;

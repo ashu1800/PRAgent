@@ -872,7 +872,7 @@ async function streamReply(
     let denied = false;
     const skipPendingTool = (callId: string, entryId: string, name: string) => {
       const skippedText = "Skipped due to queued user message.";
-      const details = { status: "skipped" };
+      const details = { status: "skipped", skipReason: "queuedUserMessage" };
       const resultTime = stamp();
       emit({
         type: "toolExecEnd", toolCallId: callId, toolName: name, isError: true, durationMs: 0,

@@ -4,7 +4,8 @@ import * as m from "motion/react-m";
 import { durations, springs } from "@/lib/motionTokens";
 import { useMotionEnabled } from "@/lib/useMotionEnabled";
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from "lucide-react";
-import { useToastStore, type ToastItem } from "@/lib/toast";
+import { appToast, useToastStore, type ToastItem } from "@/lib/toast";
+import { useSessionStore } from "@/stores/useSessionStore";
 import { settleToastRemaining, toastProgressScale } from "@/lib/toastCountdown";
 import { useI18n } from "@/lib/i18n";
 
@@ -113,7 +114,10 @@ const ToastCard: React.FC<{
       )}
       <button
         type="button"
-        onClick={() => onDismiss(item.id)}
+        onClick={() => {
+          item.onClose?.();
+          onDismiss(item.id);
+        }}
         aria-label={t("chat.dismiss")}
         className="pragent-dismiss"
       >
@@ -133,6 +137,32 @@ const ToastCard: React.FC<{
 export const ToastHost: React.FC = () => {
   const items = useToastStore((s) => s.items);
   const dismiss = useToastStore((s) => s.dismiss);
+  const cacheWarning = useSessionStore((s) => s.cacheWarning);
+  const currentSessionId = useSessionStore((s) => s.current?.sessionId ?? null);
+  const { t } = useI18n();
+  const cacheWarningToastId = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!cacheWarning || !currentSessionId) return;
+    const message = cacheWarning.kind === "tokenizer_ratio_shift"
+      ? t("chat.cacheWarning.tokenizer_ratio_shift", { detail: cacheWarning.message })
+      : t("chat.cacheWarning.zero_cache_unchanged_prefix", { detail: cacheWarning.message });
+    const id = appToast.warning(t("chat.cacheWarning.title"), {
+      message,
+      durationMs: 0,
+      placement: "top-right",
+      onClose: () => {
+        const state = useSessionStore.getState();
+        if (state.current?.sessionId === currentSessionId) state.dismissCacheWarning();
+      },
+    });
+    cacheWarningToastId.current = id;
+    return () => {
+      if (cacheWarningToastId.current === id) cacheWarningToastId.current = null;
+      appToast.dismiss(id);
+    };
+  }, [cacheWarning, currentSessionId, t]);
+
   const topRight = items.filter((item) => item.placement === "top-right");
   const contextual = items.filter((item) => item.placement !== "top-right" && item.placement !== "bottom-center");
   const bottomCenter = items.filter((item) => item.placement === "bottom-center");

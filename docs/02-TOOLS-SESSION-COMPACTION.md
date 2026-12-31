@@ -293,7 +293,7 @@ pnpm bench:pce:advanced --case graph-04
 ### 3.5 上下文缓存稳定性与 Shadow 备份
 - **无状态 `reasoning` 占位项过滤**（`llm/openai_responses.rs`）：当 `store == false` 时，仅回放带非空 `encrypted_content` 的 `reasoning` 项，跳过缺失该字段的占位项（例如部分 Chat-to-Responses 中转生成的桩块），避免污染后续请求前缀。`store == true` 时保留原有回放行为。
 - **`prompt_cache_key` 规范化**（`llm/openai_responses.rs`）：合法且长度 ≤ 64 的 ASCII key（如会话 UUID 与 `{uuid}-{short_id}`）原样保留；超长或含非 ASCII 字符时折叠为确定性的 `pk-<56-hex>`（59 字符）。
-- **脱敏前缀缓存遥测与轻提醒**（`RUST_LOG=pragent::responses_cache=debug`）：按 `cache_key`（最多保留 64 项）记录 `instructions` / `tools` / `input` 项的短 SHA-256 指纹、`prefix_change`（`first` / `none` / `instructions` / `tools` / `input_prefix` / `no_key`）、`cached_tokens`、`block_aligned`、`chars_per_token`、`ttft_ms` 与回放/丢弃推理项计数；不包含消息正文或密钥。前缀逐字节一致但 `cached_tokens == 0`（`input_tokens >= 1024`），或大请求下 `chars_per_token` 突变超过 `1.35x` 时输出告警并通过 `CacheWarning` 在前端状态栏展示可关闭轻提醒，便于区分客户端变动与上游中转异常。
+- **脱敏前缀缓存遥测与分级提醒**（`llm/openai_responses.rs`，`RUST_LOG=pragent::responses_cache=debug`）：按 `cache_key`（最多保留 64 项）保存模型、instructions、tools 和 input 的短指纹并记录前缀变化、缓存命中、`chars_per_token`、`ttft_ms` 及 reasoning 回放/丢弃计数；不记录正文，比例按 Unicode 字符统计且排除图片 Base64 与 `reasoning.encrypted_content`。只有模型、instructions、tools 相同、无 reasoning 回放/丢弃且历史项前缀完整时才比较：相同前缀下至少 3 次明确零命中才提示（输入至少 1024 tokens；缺失遥测视为未知并重置计数）；分词比例任一方向变化超过 1.5 倍，还须前后输入均至少 4096 tokens、缓存命中低于 50% 且连续 2 次才提示。高命中不告警并更新基准。每条告警只发送一次，直到同前缀命中恢复到至少 50% 或新前缀出现缓存命中后才发恢复事件，提示保留至手动关闭、来源会话恢复或成功压缩换键，后台时间线报告不参与主会话诊断；单次变化仅记 debug，诊断本身不能证明上游中转或配置故障。
 - **独立末尾临时提醒**（`agent/runner.rs`）：`append_transient_user_reminder` 始终追加独立的末尾 `AgentMessage::User`（`timestamp: 0`），不再原地修改上一轮真实 `User` 消息正文，防止 Turn 1 到工具轮次间破坏前缀缓存。
 - **内容寻址 Shadow 备份**（`session/context_compact.rs`）：工具结果 Shadow 文件改用正文 SHA-256 前 24 位十六进制命名（`<digest24>.txt`），避免压缩引起消息下标变化后发生覆盖或错配。
 - **持久化分阶段 Observation Masking**（`session/schema.rs`、`session/context_compact.rs`、`session/manager.rs`、`agent/runner.rs`）：在自动摘要压缩（默认 90%）前引入 65% 水位（`OBSERVATION_MASK_TRIGGER_PERCENT = 65`）。触发时若保留近期 `keep_recent_tokens` 后仍有至少 `8,000` 字符（约 2k tokens）的成功纯文本历史工具输出（跳过错误、`todo_write` / `exit_plan_mode` / `record_verification` / `ask_user` 与已掩码条目）可折叠，则向 JSONL 追加单调推进的 `SessionPayload::ObservationMask { throughEntryId, maskedResults, savedChars, tokensBefore }` 水位记录。仅在投影模型请求副本时替换占位文本并保持 `ToolCall`/`ToolResult` 配对与 UI 原文完整；`usage_min_msg_start` 自动跳过掩码前的旧 `Assistant.usage`，后续 `Compaction` 会重置该水位。`SmartContext::project` 会保留已掩码条目，且估算掩码收益时以预览长度为准。
@@ -317,7 +317,7 @@ pnpm bench:pce:advanced --case graph-04
   - `<project_dir>/skills/**/SKILL.md`
   - `<cwd>/.agents/skills/**/SKILL.md`
 - **安全与解析规则**：项目技能受 `ProjectTrust`、`contained_path` 与 `disabledSkills` 过滤；提取文件顶部 `--- ... ---` YAML Frontmatter 中的 `name` 和 `description`（忽略缺失 description 的技能），存在告警时附带 `<warning>`。
-- **System Prompt 注入**：**不把整个 `SKILL.md` 正文塞进 System Prompt**，而是注入如下 XML 目录摘要，告知模型需要时调用 `read` 工具读取全文；同时支持用户在前端输入 `/skill:<name> <args>` 时展开或读取对应技能路径：
+- **按需读取**：系统提示只包含技能目录，不预加载 `SKILL.md` 正文。模型按需调用 `read`。手动输入 `/skill:<name> <args>` 时，从完整的已启用技能列表解析名称和路径，要求模型先读取该文件，再执行任务。
   ```xml
   <available_skills>
     <skill>
@@ -327,6 +327,9 @@ pnpm bench:pce:advanced --case graph-04
     </skill>
   </available_skills>
   ```
+- **目录预算**：XML 目录按会话估算口径限制在 2,048 个 token 以内，计入转义后的内容、标签和省略提示。能放下时保留原顺序和完整描述；超限时优先保留本次运行初始任务点名或关键词匹配的技能，缩短描述和告警，不截断名称、路径或 XML 标签。目录省略不影响技能选择器和 `/skill:<name>`。
+- **重复读取**（`session/skill_context.rs`）：`read` 仍正常执行。仅当同一路径的已启用技能在本次请求中已有完全相同的完整正文时，才用简短提示替换重复结果。读取失败、局部分页、已折叠或仅剩预览的结果不能作为去重依据；文件内容变化时保留新结果。原始会话、界面历史和工具调用配对不变。
+- **压缩后恢复**：沿当前分支查找未完成任务在压缩前完整读取的技能。若保留区已无完整正文，且该路径仍在受信任的已启用列表中，则在请求的 `<skills-at-compaction>` 中列出名称和路径。提醒不自动执行技能或重新加载正文，缺失细节可按需重读；任务正常结束后不再补入该提醒。同一活跃目标的内部自动续跑可恢复该目标内的技能路径，但不会因此重放旧用户指令。
 
 ### 4.3 Prompt Templates (`resources/prompts.rs`)
 - **扫描路径**：`<agent_dir>/prompts/*.md` 与 `<project_dir>/prompts/*.md`（`PiPaths::project_dir(cwd)`），并合并插件提供的 Prompt Templates。

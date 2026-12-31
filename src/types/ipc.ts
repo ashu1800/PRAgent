@@ -1125,6 +1125,7 @@ export interface ToolResultDetails {
   autoPromoted?: boolean;
   notifyOnComplete?: boolean;
   status?: string;
+  skipReason?: string;
   timeline?: TimelineTaskReceipt | null;
   todoList?: TodoListDetails;
   userQuestion?: UserQuestionResult;

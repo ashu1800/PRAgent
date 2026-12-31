@@ -26,10 +26,18 @@ let nextToastId = 1;
 
 /** 顶部通知栈与底部确认条分开计数：通知爆发时不会挤掉带「撤销」的底部提示。 */
 export function trimToastItems(items: ToastItem[]): ToastItem[] {
-  const bottom = items.filter((item) => item.placement === "bottom-center").slice(-MAX_VISIBLE_TOASTS);
-  const top = items.filter((item) => item.placement !== "bottom-center").slice(-MAX_VISIBLE_TOASTS);
-  const keptIds = new Set([...bottom, ...top].map((item) => item.id));
-  return items.filter((item) => keptIds.has(item.id));
+  const trimGroup = (group: ToastItem[]) => {
+    const persistent = group.filter((item) => item.durationMs <= 0);
+    const transient = group.filter((item) => item.durationMs > 0);
+    const transientLimit = Math.max(0, MAX_VISIBLE_TOASTS - persistent.length);
+    return [
+      ...(transientLimit > 0 ? transient.slice(-transientLimit) : []),
+      ...persistent,
+    ];
+  };
+  const bottom = trimGroup(items.filter((item) => item.placement === "bottom-center"));
+  const top = trimGroup(items.filter((item) => item.placement !== "bottom-center"));
+  return [...bottom, ...top];
 }
 
 export const useToastStore = create<ToastState>((set) => ({
@@ -54,6 +62,7 @@ export interface ToastOptions {
   durationMs?: number;
   pauseOnInteraction?: boolean;
   action?: ToastAction;
+  onClose?: () => void;
 }
 
 function notify(tone: ToastTone, title: string, opts?: ToastOptions): number {
@@ -66,6 +75,7 @@ function notify(tone: ToastTone, title: string, opts?: ToastOptions): number {
     durationMs: opts?.durationMs ?? (needsAttention ? 4800 : 3200),
     pauseOnInteraction: opts?.pauseOnInteraction,
     action: opts?.action,
+    onClose: opts?.onClose,
   });
 }
 

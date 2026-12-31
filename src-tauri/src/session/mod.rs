@@ -12,6 +12,7 @@ pub(crate) mod pi_import;
 pub mod pragent;
 pub mod schema;
 pub mod search;
+mod skill_context;
 pub mod task_artifacts;
 pub mod task_evidence;
 pub mod team;

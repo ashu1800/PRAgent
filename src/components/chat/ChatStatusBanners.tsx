@@ -21,8 +21,6 @@ export const ChatStatusBanners: React.FC = memo(() => {
   const retryInfo = useSessionStore((s) => s.retryInfo);
   const compactionNotice = useSessionStore((s) => s.compactionNotice);
   const clearCompactionNotice = useSessionStore((s) => s.clearCompactionNotice);
-  const cacheWarning = useSessionStore((s) => s.cacheWarning);
-  const dismissCacheWarning = useSessionStore((s) => s.dismissCacheWarning);
   const reviewing = useSessionStore((s) => Boolean(s.pendingPlanReview));
   const approving = useSessionStore((s) => Boolean(s.pendingToolApproval));
   const lastRunId = useSessionStore((s) =>
@@ -115,34 +113,6 @@ export const ChatStatusBanners: React.FC = memo(() => {
           <button
             type="button"
             onClick={clearCompactionNotice}
-            className="ml-auto shrink-0 rounded-md px-2 text-xs text-tx-secondary hover:bg-hover hover:text-tx-primary"
-          >
-            {t("chat.dismiss")}
-          </button>
-        </div>
-      )}
-
-      {cacheWarning && (
-        <div
-          role="status"
-          data-tone="warning"
-          data-cache-warning={cacheWarning.kind}
-          className="pragent-run-notice my-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs"
-        >
-          <div className="flex min-w-0 flex-[1_1_18rem] items-start gap-2">
-            <AlertTriangle aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-            <div className="min-w-0 whitespace-pre-wrap wrap-anywhere">
-              <p className="font-medium">{t("chat.cacheWarning.title")}</p>
-              <p className="text-tx-secondary">
-                {cacheWarning.kind === "tokenizer_ratio_shift"
-                  ? t("chat.cacheWarning.tokenizer_ratio_shift", { detail: cacheWarning.message })
-                  : t("chat.cacheWarning.zero_cache_unchanged_prefix", { detail: cacheWarning.message })}
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={dismissCacheWarning}
             className="ml-auto shrink-0 rounded-md px-2 text-xs text-tx-secondary hover:bg-hover hover:text-tx-primary"
           >
             {t("chat.dismiss")}

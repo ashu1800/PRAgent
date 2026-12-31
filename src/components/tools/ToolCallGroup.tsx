@@ -7,7 +7,7 @@ import { describeRunningCall, summarizeCompletedCalls } from "@/lib/toolSummary"
 import { resolveSummaryIconKind } from "@/lib/processIcon";
 import { markUserLayoutIntent } from "@/lib/layoutIntent";
 import { mergeFileToolCalls } from "@/lib/fileRowMerge";
-import { summarizeToolOutcomes } from "@/lib/processSegments";
+import { summarizeToolOutcomes, toolSkipReason } from "@/lib/processSegments";
 import { useWorkspaceStore } from "@/stores/useWorkspaceStore";
 import { useAppStore } from "@/stores/useAppStore";
 import { ProcessActionIcon } from "./ProcessActionIcon";
@@ -68,6 +68,8 @@ export const CallsDiffStat: React.FC<{
 export function ToolGroupStatus({ counts }: { counts: ReturnType<typeof summarizeToolOutcomes> }) {
   const { t } = useI18n();
   const labels = [
+    counts.skipped && counts.completed && t("tool.completedCount", { count: counts.completed }),
+    counts.skipped && t("tool.skippedCount", { count: counts.skipped }),
     counts.failed && t("tool.failedCount", { count: counts.failed }),
     counts.missed && t("tool.missedCount", { count: counts.missed }),
     counts.timeout && t("tool.timeoutCount", { count: counts.timeout }),
@@ -75,7 +77,8 @@ export function ToolGroupStatus({ counts }: { counts: ReturnType<typeof summariz
   ].filter(Boolean).join(" · ");
   const elapsed = counts.duration > 0 ? formatToolDuration(counts.duration) : "";
   if (!labels) return elapsed;
-  return <span className="pragent-tool-status max-w-full" data-tone={counts.failed || counts.timeout ? "error" : "aborted"}
+  const tone = counts.failed || counts.timeout ? "error" : counts.missed || counts.incomplete ? "aborted" : "skipped";
+  return <span className="pragent-tool-status max-w-full" data-tone={tone}
     title={[labels, elapsed].filter(Boolean).join(" · ")}><span className="truncate">{labels}</span></span>;
 }
 
@@ -122,19 +125,21 @@ const GroupedCallsInner: React.FC<{
 
   const cwd = useWorkspaceStore((s) => runningCall ? s.cwd : undefined);
   const followupLabel = useFollowupLabel(awaitingFollowup);
+  const counts = useMemo(() => summarizeToolOutcomes(calls), [calls]);
+  const summaryCalls = counts.skipped ? calls.filter((call) => !toolSkipReason(call)) : calls;
   const summary = runningCall
     ? describeRunningCall(runningCall, t, cwd)
     : awaitingFollowup
       ? followupLabel
-      : summarizeCompletedCalls(calls, t, locale);
-  const counts = useMemo(() => summarizeToolOutcomes(calls), [calls]);
+      : summaryCalls.length ? summarizeCompletedCalls(summaryCalls, t, locale) : t("tool.status.skipped");
   const isRunning = Boolean(runningCall || awaitingFollowup);
   const diffStat = isRunning ? null : summarizeCallsDiff(calls);
   const summaryIconKind = resolveSummaryIconKind({
     runningToolName: runningCall?.toolName,
     awaitingFollowup,
     errorCount: isRunning ? 0 : counts.errorCount,
-    toolNames: calls.map((c) => c.toolName),
+    toolNames: summaryCalls.map((c) => c.toolName),
+    skipped: counts.skipped,
   });
 
   return (

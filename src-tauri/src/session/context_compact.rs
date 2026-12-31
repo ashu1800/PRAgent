@@ -43,6 +43,7 @@ pub(crate) fn maskable_tool_result_chars(message: &AgentMessage) -> Option<usize
         return None;
     };
     if *is_error
+        || super::skill_context::full_read(message).is_some()
         || matches!(
             tool_name.as_str(),
             "todo_write" | "exit_plan_mode" | "record_verification" | "ask_user"
@@ -98,9 +99,11 @@ pub(crate) fn should_mask_observations(
     auto_compact_percent: u32,
     used_tokens: u32,
 ) -> bool {
-    context_window > 0
-        && OBSERVATION_MASK_TRIGGER_PERCENT < auto_compact_percent
-        && used_tokens >= context_window.saturating_mul(OBSERVATION_MASK_TRIGGER_PERCENT) / 100
+    // 达到摘要阈值后不能先折叠，否则旧用量失效，本地重估可能跳过本次压缩。
+    let used = u64::from(used_tokens) * 100;
+    let window = u64::from(context_window);
+    used >= window * u64::from(OBSERVATION_MASK_TRIGGER_PERCENT)
+        && used < window * u64::from(auto_compact_percent)
 }
 
 /// 仅对 `tool_call_ids` 命中的旧工具结果做原地占位替换，保留 `ToolCall`/`ToolResult` 配对完整。
@@ -464,6 +467,15 @@ mod tests {
             ),
         ];
         assert_eq!(compact_tool_results(&mut messages).compacted_results, 0);
+    }
+
+    #[test]
+    fn observation_mask_yields_to_auto_compaction_at_threshold() {
+        assert!(!should_mask_observations(272_000, 90, 312_700));
+        assert!(!should_mask_observations(272_000, 90, 244_800));
+        assert!(should_mask_observations(272_000, 90, 244_799));
+        assert!(!should_mask_observations(100_000, 75, 75_000));
+        assert!(should_mask_observations(100_000, 75, 74_999));
     }
 
     #[test]

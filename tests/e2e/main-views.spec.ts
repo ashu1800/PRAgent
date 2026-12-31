@@ -73,6 +73,25 @@ test("the pinned session and six unique tool tabs preserve the chat draft", asyn
   await expect(page.locator(".pragent-wb-tab, [id^='wb-panel-']")).toHaveCount(0);
 });
 
+for (const theme of ["dark", "light"]) {
+  test(`session title loses its shimmer on window blur and restores it on focus (${theme})`, async ({ page }) => {
+    await page.goto(`/?scenario=session&theme=${theme}`);
+    const tab = page.locator(".pragent-chat-tab[data-active]");
+    const label = tab.locator(".pragent-chat-tab-label");
+    await tab.hover();
+    await expect(label).toHaveCSS("background-clip", "text");
+
+    await page.evaluate(() => document.documentElement.setAttribute("data-window-blur", "true"));
+    await expect(label).toHaveCSS("background-image", "none");
+    await expect(label).toHaveCSS("animation-name", "none");
+    await expect(label).toHaveCSS("-webkit-text-fill-color", await label.evaluate((el) => getComputedStyle(el).color));
+
+    await page.evaluate(() => document.documentElement.removeAttribute("data-window-blur"));
+    await expect(label).toHaveCSS("background-image", /linear-gradient/);
+    await expect(label).toHaveCSS("background-clip", "text");
+  });
+}
+
 test("session tab omits the dropdown button and menu", async ({ page }) => {
   await page.goto("/?scenario=session");
   const bar = page.locator("[data-titlebar-chrome]");

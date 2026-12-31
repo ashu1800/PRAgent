@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { summarizeToolOutcomes, toolOutcome } from "@/lib/processSegments";
+import { summarizeToolOutcomes, toolOutcome, toolSkipReason } from "@/lib/processSegments";
 import { CommandTarget, useCommandTarget } from "@/components/chat/commandTarget";
 import { copyWithFeedback, openFolderWithFeedback, sendCommandWithFeedback } from "@/lib/actionFeedback";
 import { CopyCheckIcon } from "@/components/ui/CopyFeedback";
@@ -259,7 +259,7 @@ export interface ToolCardProps {
 }
 
 const stopLabels = {
-  denied: "computer.denied", missing: "tool.status.missing", timeout: "tool.status.timeout",
+  denied: "computer.denied", missing: "tool.status.missing", timeout: "tool.status.timeout", skipped: "tool.status.skipped",
   interrupted: "tool.status.interrupted", failed: null, miss: null, active: null, done: null, nonzero: null,
 } as const;
 
@@ -335,9 +335,12 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
     ? mergedFileCalls!.some((c) => c.status === "running" || c.status === "streamingArgs")
     : status === "running" || status === "streamingArgs";
   const mergedOutcomes = isMergedFile ? summarizeToolOutcomes(mergedFileCalls!) : null;
+  const call = { status, details, missingResult, toolName, resultContent };
+  const outcome = toolOutcome(call);
+  const isSkipped = outcome === "skipped";
   const effectiveAwaitingFollowup = isMergedFile
     ? mergedFileCalls!.some((c) => Boolean(c.awaitingFollowup))
-    : awaitingFollowup;
+    : awaitingFollowup && !isSkipped;
   const codeRefactorTotals = codeRefactorFiles.reduce(
     (totals, file) => ({
       addedLines:
@@ -367,12 +370,11 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
     ? mergedFileCalls!.reduce((acc, c) => acc + (c.durationMs ?? 0), 0) || durationMs
     : durationMs;
   const isRunning = effectiveRunning;
-  const outcome = toolOutcome({ status, details, missingResult, toolName });
   const isMiss = mergedOutcomes
     ? !isRunning && mergedOutcomes.missed > 0 && mergedOutcomes.errorCount === 0
     : outcome === "miss";
   const isError = mergedOutcomes ? !isRunning && mergedOutcomes.errorCount > 0
-    : !isMiss && (status === "error" || outcome === "failed" || outcome === "timeout");
+    : !isMiss && !isSkipped && (status === "error" || outcome === "failed" || outcome === "timeout");
   const snapshot = isError ? undefined : smartContextSnapshot(details);
   const stopLabel = isMergedFile ? null : stopLabels[outcome];
   const isComputer = isComputerToolName(toolName);
@@ -884,13 +886,13 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
           className={`absolute inset-0 rounded-lg cursor-pointer ${pathArg ? "@max-[288px]/tool:bottom-[29px]" : ""}`}
         />
         {/* 16px leading semantic status/tool icon (hidden on settled rows in processColumn mode) */}
-        {(!processColumn || isRunning || effectiveAwaitingFollowup || isError) && (
+        {(!processColumn || isRunning || effectiveAwaitingFollowup || isError || isSkipped) && (
           <ProcessActionIcon
             kind={
               effectiveAwaitingFollowup && !isRunning
                 ? "thinking"
                 : stopLabel
-                  ? "interrupt"
+                  ? isSkipped ? "skipped" : "interrupt"
                   : isError
                     ? "error"
                     : toolIconKind
@@ -1026,7 +1028,7 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
               {t(details.notifyOnComplete === false ? "tool.bash.bgSilent" : "tool.bash.bgWake")}
             </span>
           ) : stopLabel && !questionResult ? (
-            <span className="pragent-tool-status" data-tone={outcome === "timeout" ? "error" : "aborted"}>
+            <span className="pragent-tool-status" data-tone={isSkipped ? "skipped" : outcome === "timeout" ? "error" : "aborted"}>
               {t(stopLabel)}{details?.exitCode != null && ` · exit ${details.exitCode}`}
             </span>
           ) : details?.exitCode !== undefined && details.exitCode !== null ? (
@@ -1070,7 +1072,11 @@ export const ToolCard: React.FC<ToolCardProps> = memo(({
           <div className={`pragent-tool-detail mb-2 min-w-0 overflow-hidden ${
             processColumn ? "mt-0" : "mt-1 ml-[22px]"
           }`}>
-            {questionResult ? (
+            {isSkipped ? (
+              <p className="whitespace-pre-wrap break-words px-4 py-3 text-sm text-tx-secondary">
+                {toolSkipReason(call) === "queuedUserMessage" ? t("tool.skippedQueuedMessage") : resultText || t("tool.status.skipped")}
+              </p>
+            ) : questionResult ? (
               <div className="space-y-2 px-4 py-3 text-sm text-tx-primary">
                 <p className="whitespace-pre-wrap break-words font-medium">{questionTitle}</p>
                 {questionResult.status === "cancelled" ? (

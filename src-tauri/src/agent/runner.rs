@@ -20,7 +20,7 @@ use crate::agent::state::{
     PlanReviewDecision, QueuedInput, ToolApprovalDecision,
 };
 use crate::agent::system_prompt::{
-    apply_subagent_turn_guidance, build_system_prompt_for_trust,
+    apply_subagent_turn_guidance, build_system_prompt_with_skills,
     build_transient_mode_reminder_with_timeline, timeline_task_language_instruction,
     SubagentTurnGuidance, SystemPromptOptions, TEAM_POLICY_INSTRUCTIONS,
     TIMELINE_PLANNING_INSTRUCTIONS, TIMELINE_WORKER_INSTRUCTIONS,
@@ -1509,6 +1509,7 @@ async fn run_loop(
     );
     let mut cached_system_key: Option<SystemPromptCacheKey> = None;
     let mut cached_system_prompt = String::new();
+    let mut cached_skills = Vec::new();
     let mut mcp_discovery = Discovery::default();
     let mcp_manager = options.mcp_manager.as_deref();
     let project_mcp = if let Some(manager) = mcp_manager.filter(|_| !options.non_interactive) {
@@ -1523,6 +1524,7 @@ async fn run_loop(
     let mut turn_config_cache = TurnConfigCache::default();
     let mut stale_timeline_steps: u32 = 0;
     let mut last_failed_call: Option<RepeatedFailureTracker> = None;
+    let mut invalid_tool_turn = None;
     let mut desktop_route: Option<desktop::DesktopRoute> = None;
     let mut desktop_failed_turns: u32 = 0;
     let mut desktop_task_turns: u32 = 0;
@@ -1658,6 +1660,7 @@ async fn run_loop(
             progress.note_correction();
             advance_desktop_intent(desktop_runtime, &mut desktop_stamp);
             reset_repeated_tool_failure_tracker(&mut last_failed_call);
+            invalid_tool_turn = None;
             desktop_failed_turns = 0;
         }
 
@@ -2188,6 +2191,7 @@ async fn run_loop(
         );
         if cached_system_key.as_ref() != Some(&sys_key) {
             cached_system_prompt = if workspace_read_only {
+                cached_skills.clear();
                 let empty_tools = effective_tool_selection
                     .as_ref()
                     .is_some_and(|tools| tools.is_empty());
@@ -2205,10 +2209,32 @@ async fn run_loop(
                     )
                 )
             } else {
-                build_system_prompt_for_trust(
+                // 目录按本次运行的原始任务排序，避免工具输出或压缩摘要改变缓存前缀。
+                let skill_task = {
+                    let mgr = session_arc.lock().await;
+                    mgr.index_by_id
+                        .get(&first_user_id)
+                        .and_then(|&i| mgr.entries.get(i))
+                        .and_then(|entry| match &entry.payload {
+                            SessionPayload::Message {
+                                message: AgentMessage::User { content, .. },
+                            }
+                            | SessionPayload::SubagentMessage {
+                                message: AgentMessage::User { content, .. },
+                                ..
+                            } => crate::session::schema::user_prompt_body(content),
+                            _ => None,
+                        })
+                        .unwrap_or_default()
+                };
+                cached_skills = crate::resources::skills::discover_skills_for_trust(
                     &paths,
                     &cwd,
                     project_trust.as_ref(),
+                );
+                build_system_prompt_with_skills(
+                    &paths,
+                    &cwd,
                     SystemPromptOptions {
                         shell_override: settings.shell_path.as_deref(),
                         selected_tools: effective_tool_selection.as_deref(),
@@ -2216,6 +2242,8 @@ async fn run_loop(
                         append_system_prompt: options.append_system_prompt.as_deref(),
                         interactive_desktop,
                     },
+                    &cached_skills,
+                    &skill_task,
                 )
             };
             cached_system_key = Some(sys_key);
@@ -2439,6 +2467,8 @@ async fn run_loop(
                 None
             };
 
+            context_build.project_skills(&cached_skills);
+
             // 工具结果入库后、准备下一次响应前检查一次。仅统计实际发出的工具。
             let (system, tools) = estimate_prompt_and_tools(&system_prompt, &request_tools);
             prompt_overhead = system.saturating_add(tools);
@@ -2501,6 +2531,7 @@ async fn run_loop(
                     if let Some(smart) = smart_context.as_ref().filter(|s| s.has_results()) {
                         smart.project(&mut rebuilt);
                     }
+                    rebuilt.project_skills(&cached_skills);
                     context_build = rebuilt;
                     used = context_build.context_tokens(prompt_overhead);
                 }
@@ -2551,6 +2582,7 @@ async fn run_loop(
                             model: Some(&model),
                             todo_enabled,
                             smart_context: smart_context.as_ref(),
+                            skills: &cached_skills,
                             drop_trailing_error_assistant: retrying && turn_index == 1,
                             transient_reminders: &transient_reminders,
                             plugin_request_reminder: Some(&plugin_request_reminder),
@@ -2997,6 +3029,7 @@ async fn run_loop(
                                     model: Some(&model),
                                     todo_enabled,
                                     smart_context: smart_context.as_ref(),
+                                    skills: &cached_skills,
                                     drop_trailing_error_assistant: retrying && turn_index == 1,
                                     transient_reminders: &transient_reminders,
                                     plugin_request_reminder: Some(&plugin_request_reminder),
@@ -3295,6 +3328,8 @@ async fn run_loop(
             }
         }
 
+        // 只有完整处理完工具且没有收到新输入的轮次才延续计数；压缩和请求重试不算新轮次。
+        let previous_invalid_turn = invalid_tool_turn.take();
         // 4. Execute tool calls if any
         if tool_calls.is_empty() {
             if stop_reason == StopReason::Aborted || handle.cancel.is_cancelled() {
@@ -4713,6 +4748,10 @@ async fn run_loop(
             desktop_failed_turns = 0;
             continue;
         }
+        if !desktop_active {
+            invalid_tool_turn =
+                track_invalid_tool_turn(previous_invalid_turn, &tool_calls, reply_had_failure)?;
+        }
     }
 }
 
@@ -5469,8 +5508,10 @@ async fn check_and_apply_steering(
     let skipped_text = "Skipped due to queued user message.";
     // 先落盘再发事件，避免追加失败时界面误显示已跳过。
     for (rem_id, rem_name, _) in remaining_calls {
-        let details =
-            is_computer_tool_name(rem_name).then(|| serde_json::json!({"status":"skipped"}));
+        let details = Some(serde_json::json!({
+            "status": "skipped",
+            "skipReason": "queuedUserMessage"
+        }));
         mgr.append_payload(SessionPayload::Message {
             message: AgentMessage::ToolResult {
                 tool_call_id: rem_id.clone(),
@@ -5687,6 +5728,13 @@ async fn handle_todo_write_tool(
     Ok(ToolExecutionOutput::json(&payload, Some(details)))
 }
 
+fn goal_update_fields(args: &serde_json::Value) -> Option<(&str, u32, &str)> {
+    let id = args.get("goal_id")?.as_str()?.trim();
+    let revision = u32::try_from(args.get("revision")?.as_u64()?).ok()?;
+    let action = args.get("action")?.as_str()?.trim();
+    (!id.is_empty() && revision > 0 && !action.is_empty()).then_some((id, revision, action))
+}
+
 /// Handles `get_goal`, `create_goal`, and `update_goal` tools with durable session updates.
 async fn handle_goal_tool(
     tool_name: &str,
@@ -5715,20 +5763,14 @@ async fn handle_goal_tool(
             agent_create_goal(current.as_ref(), objective, max_r, default_max).map(Some)
         }
         "update_goal" => {
-            let goal_id = tc_args
-                .get("goal_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let revision = tc_args
-                .get("revision")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0) as u32;
-            let action = tc_args
-                .get("action")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
+            let Some((goal_id, revision, action)) = goal_update_fields(tc_args) else {
+                return Ok(ToolExecutionOutput::error(
+                    "Invalid update_goal: supply goal_id (the goalId from get_goal), revision \
+                     (a positive integer) and action together. No change was made. Do not retry \
+                     with unchanged arguments."
+                        .to_string(),
+                ));
+            };
             let objective = tc_args
                 .get("objective")
                 .and_then(|v| v.as_str())
@@ -5748,9 +5790,9 @@ async fn handle_goal_tool(
             agent_update_goal(
                 current.as_ref(),
                 AgentUpdateGoalArgs {
-                    goal_id,
+                    goal_id: goal_id.to_string(),
                     revision,
-                    action,
+                    action: action.to_string(),
                     objective,
                     max_goal_rounds: max_r,
                     blocked_reason,
@@ -6319,10 +6361,49 @@ fn deterministic_validation_failure(tool_name: &str, args: &serde_json::Value) -
             !is_nonempty_str(args.get("pattern"))
         }
         "bash" => crate::tools::bash::parse_request(args).is_err(),
+        "create_goal" => !is_nonempty_str(args.get("objective")),
+        "update_goal" => match goal_update_fields(args) {
+            Some((_, _, "blocked")) => !is_nonempty_str(args.get("blocked_reason")),
+            Some((_, _, "edit" | "pause" | "resume" | "complete")) => false,
+            _ => true,
+        },
         // ls has no required parameters and silently defaults bad optional values;
         // every ls failure depends on filesystem state.
         _ => false,
     }
+}
+
+// 工具层拦截执行并不阻止模型再次生成同一调用。按整轮计数，避免一次并行批次耗尽重试机会。
+fn track_invalid_tool_turn(
+    previous: Option<RepeatedFailureTracker>,
+    calls: &[(String, String, serde_json::Value)],
+    had_failure: bool,
+) -> AppResult<Option<RepeatedFailureTracker>> {
+    const LIMIT: u32 = 4;
+    let Some((_, name, args)) = calls.iter().find(|(_, name, _)| name != "get_goal") else {
+        // 读取版本不会使缺少必填字段的更新变得有效。
+        return Ok(
+            previous.filter(|(name, ..)| matches!(name.as_str(), "create_goal" | "update_goal"))
+        );
+    };
+    if !had_failure
+        || !calls.iter().all(|(_, other, input)| {
+            (other == name && input == args)
+                || (matches!(name.as_str(), "create_goal" | "update_goal") && other == "get_goal")
+        })
+        || !deterministic_validation_failure(name, args)
+    {
+        return Ok(None);
+    }
+    let (name, args, count) = previous
+        .filter(|(last, input, _)| last == name && input == args)
+        .unwrap_or_else(|| (name.clone(), args.clone(), 0));
+    if count + 1 >= LIMIT {
+        return Err(AppError::Tool(format!(
+            "Stopped after {LIMIT} rounds of identical invalid `{name}` arguments. Correct the arguments before retrying."
+        )));
+    }
+    Ok(Some((name, args, count + 1)))
 }
 
 /// Called BEFORE dispatching a tool call. When the same (tool, args) pair already failed
@@ -6637,6 +6718,7 @@ async fn run_runner_compaction(
                     if input.validation.todo_enabled {
                         context.restore_compacted_todos();
                     }
+                    context.project_skills(input.validation.skills);
                     let context_stats = mgr.context_stats_from_build(
                         input.validation.settings,
                         input.validation.context_window,
@@ -7609,6 +7691,63 @@ mod tests {
             Arc::new(RunRecorder::new("retry-policy"))
         )
         .replaces_partial_on_retry());
+    }
+
+    #[test]
+    fn invalid_turns_require_the_same_unrecoverable_arguments_without_other_work() {
+        let call = |name: &str, args| (String::new(), name.to_string(), args);
+        let bad = call("update_goal", serde_json::json!({"action":"resume"}));
+        let get = call("get_goal", serde_json::json!({}));
+        let valid = call(
+            "update_goal",
+            serde_json::json!({"action":"resume", "goal_id":"g", "revision":1}),
+        );
+        let read = call("read", serde_json::json!({"file_path":"missing"}));
+        let mut state = None;
+        for _ in 0..3 {
+            state = track_invalid_tool_turn(state, &[get.clone(), bad.clone(), bad.clone()], true)
+                .unwrap();
+        }
+        assert!(track_invalid_tool_turn(state.clone(), std::slice::from_ref(&bad), true).is_err());
+        // 参数已补齐后，版本冲突、缺失文件等依赖外部状态的失败不能触发熔断。
+        for batch in [vec![valid], vec![read.clone()], vec![bad.clone(), read]] {
+            assert!(track_invalid_tool_turn(state.clone(), &batch, true)
+                .unwrap()
+                .is_none());
+        }
+        for invalid in [
+            call("create_goal", serde_json::json!({"objective":" "})),
+            call(
+                "update_goal",
+                serde_json::json!({"goal_id":"g","revision":1,"action":"blocked"}),
+            ),
+            call(
+                "update_goal",
+                serde_json::json!({"goal_id":"g","revision":1,"action":"unknown"}),
+            ),
+        ] {
+            let batch = [get.clone(), invalid];
+            let mut tracker = None;
+            for _ in 0..3 {
+                tracker = track_invalid_tool_turn(tracker, &batch, true).unwrap();
+            }
+            assert!(track_invalid_tool_turn(tracker, &batch, true).is_err());
+        }
+        assert!(!deterministic_validation_failure(
+            "update_goal",
+            &serde_json::json!({
+                "goal_id":"g", "revision":1, "action":"blocked", "blocked_reason":"waiting"
+            })
+        ));
+        let changed = call("update_goal", serde_json::json!({"action":"pause"}));
+        let next = track_invalid_tool_turn(state, &[changed], true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(next.2, 1);
+        assert!(goal_update_fields(
+            &serde_json::json!({"action":"resume", "goal_id":"g", "revision":4294967297_u64})
+        )
+        .is_none());
     }
 
     #[test]

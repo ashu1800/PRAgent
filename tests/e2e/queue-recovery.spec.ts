@@ -9,6 +9,58 @@ function holdReply(page: Page) {
   });
 }
 
+test("插队跳过的工具不计失败，旧版结果也显示跳过原因", async ({ page }) => {
+  await page.goto("/?scenario=session");
+  const composer = page.locator("[data-composer-input]");
+  await expect(composer).toBeVisible();
+  const release = await holdReply(page);
+  await composer.fill("插队工具状态回归");
+  await composer.press("Enter");
+  await page.waitForFunction(async () => {
+    const path = "/src/stores/useSessionStore.ts";
+    const { useSessionStore } = await import(path);
+    const { current, runStates } = useSessionStore.getState();
+    return window.__PRAGENT_MOCK__?.activeRuns === 1 && runStates[current.sessionId]?.live.getState().streaming?.entryId;
+  });
+  await page.evaluate(async () => {
+    const path = "/src/stores/useSessionStore.ts";
+    const { useSessionStore } = await import(path);
+    const { current, runStates } = useSessionStore.getState();
+    const id = current.sessionId;
+    const entryId = runStates[id].live.getState().streaming.entryId;
+    const emit = window.__PRAGENT_MOCK__!.emitAgentEvent!;
+    const calls = Array.from({ length: 7 }, (_, i) => ({ toolCallId: `skip-${i}`, toolName: i ? "read" : "grep" }));
+    calls.forEach((call, contentIndex) => {
+      emit(id, { type: "toolCallStart", contentIndex, ...call });
+      emit(id, { type: "toolCallReady", ...call, arguments: { file_path: `file-${contentIndex}.ts` } });
+    });
+    emit(id, { type: "messageEnd", entryId, stopReason: "toolUse", api: "anthropic-messages", provider: "mock", modelId: "mock" });
+    emit(id, { type: "toolExecStart", ...calls[0] });
+    calls.forEach((call, i) => emit(id, {
+      type: "toolExecEnd", ...call, isError: i !== 0, durationMs: i ? 0 : 3,
+      result: {
+        content: [{ type: "text", text: i ? "Skipped due to queued user message." : "found" }],
+        details: i > 1 ? { status: "skipped", skipReason: "queuedUserMessage" } : undefined,
+      },
+    }));
+    emit(id, { type: "messageStart", entryId: "after-skips", role: "assistant" });
+    emit(id, { type: "textDelta", contentIndex: 0, delta: "收到新指令。" });
+  });
+  const turn = page.locator("[data-turn-id]").filter({ hasText: "插队工具状态回归" });
+  const task = turn.locator(".pragent-task-toggle");
+  if (await task.isVisible() && await task.getAttribute("aria-expanded") === "false") await task.click();
+  const group = turn.getByRole("button").filter({ hasText: "1 完成 · 6 跳过" });
+  await expect(group).toBeVisible();
+  await expect(group).not.toContainText(/失败|已读取/);
+  if (await group.getAttribute("aria-expanded") !== "true") await group.click();
+  const rows = turn.locator(".pragent-tool-row").filter({ hasText: "已跳过" });
+  await expect(rows.locator('[data-process-icon="skipped"]')).toHaveCount(6);
+  await expect(turn.locator('[data-tone="error"]')).toHaveCount(0);
+  await rows.first().locator("button[aria-expanded]").first().click();
+  await expect(turn).toContainText("已收到新的用户指令，本次调用已跳过。");
+  await release.evaluate((resolve) => resolve());
+});
+
 test("saved queue stays in its session and sends only the selected item", async ({ page }) => {
   await page.goto("/?scenario=session&queue=sample");
   const queue = page.getByRole("region", { name: "未发送的消息" });

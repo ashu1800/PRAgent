@@ -1,16 +1,29 @@
 import { isComputerToolName } from "./computerTool.ts";
 import { isBackgroundJobNoticeEntry } from "./agentHelpers.ts";
-import type { AssistantContentPart, DisplayEntry, ToolResultDetails } from "@/types/ipc";
+import type { AssistantContentPart, DisplayEntry, ToolResultContentPart, ToolResultDetails } from "@/types/ipc";
 
 interface ToolOutcomeInput {
   status: string;
   toolName: string;
   details?: ToolResultDetails;
+  resultContent?: readonly ToolResultContentPart[];
   missingResult?: boolean;
 }
 
+export function toolSkipReason({ status, details, resultContent, missingResult }: Partial<ToolOutcomeInput>) {
+  if (status !== "error" || missingResult) return;
+  if (details?.status === "skipped" && details.skipReason) return details.skipReason;
+  // 旧版插队结果没有原因字段，且普通工具连 status 也没有。只匹配宿主生成的完整回执。
+  if ((!details?.status || details.status === "skipped") && resultContent?.length === 1 &&
+      resultContent[0].type === "text" && resultContent[0].text === "Skipped due to queued user message.") {
+    return "queuedUserMessage";
+  }
+  if (details?.status === "skipped") return "other";
+}
+
 // 按结果元数据补齐历史记录，不把命令的正常非零退出误判为工具故障。
-export function toolOutcome({ status, toolName, details, missingResult }: ToolOutcomeInput) {
+export function toolOutcome(call: ToolOutcomeInput) {
+  const { status, toolName, details, missingResult } = call;
   if (status === "running" || status === "streamingArgs") return "active";
   if (missingResult) return "missing";
   if (isComputerToolName(toolName) && details?.status === "denied") return "denied";
@@ -19,6 +32,7 @@ export function toolOutcome({ status, toolName, details, missingResult }: ToolOu
   if (toolName === "bash" && details?.signal != null) return "failed";
   if (toolName === "bash" && typeof details?.exitCode === "number" && details.exitCode !== 0) return "nonzero";
   if (status === "error" && details?.recoverableMiss === true) return "miss";
+  if (toolSkipReason(call)) return "skipped";
   return status === "error" || (toolName === "bash" && (details?.status === "failed" || details?.status === "error")) ? "failed" : "done";
 }
 
@@ -28,11 +42,13 @@ export function isToolSummaryError(call: ToolOutcomeInput): boolean {
 }
 
 export function summarizeToolOutcomes(calls: readonly (ToolOutcomeInput & { durationMs?: number })[]) {
-  const counts = { failed: 0, missed: 0, timeout: 0, incomplete: 0, nonzero: 0, duration: 0 };
+  const counts = { completed: 0, skipped: 0, failed: 0, missed: 0, timeout: 0, incomplete: 0, nonzero: 0, duration: 0 };
   for (const call of calls) {
     counts.duration += call.durationMs ?? 0;
     const result = toolOutcome(call);
-    if (result === "miss") counts.missed++;
+    if (result === "done") counts.completed++;
+    else if (result === "skipped") counts.skipped++;
+    else if (result === "miss") counts.missed++;
     else if (result === "missing" || result === "interrupted") counts.incomplete++;
     else if (result === "failed" || result === "timeout" || result === "nonzero") counts[result]++;
   }

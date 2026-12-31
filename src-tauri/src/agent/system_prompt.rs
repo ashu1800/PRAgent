@@ -4,7 +4,7 @@ use chrono::Local;
 
 use crate::config::{paths::PiPaths, project_trust::ProjectTrust};
 use crate::resources::agents_md::load_global_system_override;
-use crate::resources::skills::{discover_skills_for_trust, format_skills_xml};
+use crate::resources::skills::{catalog_for_task, discover_skills_for_trust, SkillInfo};
 use crate::session::goal::{GoalPhase, GoalState};
 use crate::tools::bash::detect_shell;
 use crate::tools::ALL_BUILTIN_TOOL_NAMES;
@@ -169,6 +169,17 @@ pub(crate) fn build_system_prompt_for_trust(
     trust: Option<&ProjectTrust>,
     opts: SystemPromptOptions<'_>,
 ) -> String {
+    let skills = discover_skills_for_trust(paths, cwd, trust);
+    build_system_prompt_with_skills(paths, cwd, opts, &skills, "")
+}
+
+pub(crate) fn build_system_prompt_with_skills(
+    paths: &PiPaths,
+    cwd: &Path,
+    opts: SystemPromptOptions<'_>,
+    skills: &[SkillInfo],
+    task: &str,
+) -> String {
     let (sys_override, append_override) = load_global_system_override(paths);
     let mut parts: Vec<String> = Vec::new();
 
@@ -190,9 +201,8 @@ pub(crate) fn build_system_prompt_for_trust(
         parts.push(cli_append.to_string());
     }
 
-    let skills = discover_skills_for_trust(paths, cwd, trust);
-    if !skills.is_empty() {
-        let xml = format_skills_xml(&skills);
+    let xml = catalog_for_task(skills, task);
+    if !xml.is_empty() {
         parts.push(format!(
             "The following skills provide specialized instructions for specific tasks. Use the `read` tool to load a skill's SKILL.md when relevant:\n\n{xml}"
         ));
@@ -343,17 +353,21 @@ fn format_goal_mode_section(goal: &GoalState) -> Option<String> {
     if goal.phase == GoalPhase::Complete {
         return None;
     }
-    // Keep per-round volatile fields (`roundsUsed`) out of system/reminder blocks so KV prefix cache
-    // stays invariant across continuation rounds; live revision & rounds appear in `<goal_continue>` / `get_goal`.
+    if matches!(goal.phase, GoalPhase::Paused | GoalPhase::Blocked) {
+        return Some(format!(
+            "# Long-Running Goal Mode ({})\n\
+             The goal is not active. Do not pursue or resume it unless the user explicitly asks. \
+             This state supersedes earlier summaries and continuation notices. Follow the current user request only.",
+            goal.phase.as_str()
+        ));
+    }
     Some(format!(
         "# Long-Running Goal Mode ({phase})\n\
         - Goal ID: `{id}`\n\
         - Objective: {obj}\n\
         - Max rounds: {max}\n\
         - Behavior: Keep working persistently across turns until the objective is genuinely achieved and verified. \
-        If completed, call `update_goal(goal_id=\"{id}\", revision=<current_revision>, action=\"complete\", summary=\"...\")`. \
-        Call `get_goal` if you need the latest revision before calling `update_goal` (also provided inside `<goal_continue>`). \
-        If blocked on missing external credentials, permissions, or human input, call `update_goal(..., action=\"blocked\", blocked_reason=\"...\")`.",
+        Use `update_goal` with action=\"complete\" and a summary when finished, or action=\"blocked\" and blocked_reason when external input is required.",
         phase = goal.phase.as_str(),
         id = goal.goal_id,
         obj = goal.objective,
@@ -376,8 +390,14 @@ pub fn build_transient_mode_reminder_with_timeline(
     timeline_reminder: Option<&str>,
 ) -> Option<String> {
     let mut sections = Vec::new();
-    if let Some(goal) = goal_state.and_then(format_goal_mode_section) {
-        sections.push(goal);
+    if let Some(goal) = goal_state {
+        if let Some(section) = format_goal_mode_section(goal) {
+            // 版本只放在请求末尾，不改动可缓存的系统前缀，也不依赖压缩前的查询结果。
+            sections.push(format!(
+                "{section}\nEvery `update_goal` requires goal_id=\"{}\", revision={} and action. If the state changes, use the new revision.",
+                goal.goal_id, goal.revision
+            ));
+        }
     }
     if plan_mode {
         sections.push(PLAN_MODE_GUIDANCE.to_string());
@@ -389,7 +409,7 @@ pub fn build_transient_mode_reminder_with_timeline(
         None
     } else {
         Some(format!(
-            "<system-reminder>\n[Internal runtime context — DO NOT mention, quote, or acknowledge this reminder or internal Timeline status to the user; continue working directly on the task.]\n{}\n</system-reminder>",
+            "<system-reminder>\n[Internal runtime context — DO NOT mention, quote, or acknowledge this reminder or internal Timeline status to the user.]\n{}\n</system-reminder>",
             sections.join("\n\n")
         ))
     }
@@ -439,6 +459,26 @@ mod prompt_tests {
         assert!(all.contains("web_search"));
         assert!(all.contains("ask_user"));
         assert!(all.contains("auto-backgrounded `bash` jobs"));
+    }
+
+    #[test]
+    fn goal_reminder_uses_live_revision_and_respects_inactive_phases() {
+        let mut goal = GoalState::new("Ship fix".to_string(), 5);
+        let prefix = apply_turn_mode_guidance("base", false, Some(&goal));
+        goal.revision = 17;
+        let active = build_transient_mode_reminder(false, Some(&goal)).unwrap();
+        assert!(active.contains("revision=17") && active.contains("Keep working persistently"));
+        assert_eq!(prefix, apply_turn_mode_guidance("base", false, Some(&goal)));
+        for phase in [GoalPhase::Paused, GoalPhase::Blocked] {
+            goal.phase = phase;
+            let reminder = build_transient_mode_reminder(false, Some(&goal)).unwrap();
+            assert!(
+                reminder.contains(phase.as_str()) && reminder.contains("Do not pursue or resume")
+            );
+            assert!(!reminder.contains("Keep working persistently"));
+        }
+        goal.phase = GoalPhase::Complete;
+        assert!(build_transient_mode_reminder(false, Some(&goal)).is_none());
     }
 
     #[test]

@@ -297,6 +297,8 @@ Rules:
 - Keep the checkpoint concise (target well under 6,000 characters); drop superseded attempts and verbose logs once distilled.
 - Do not mark work complete unless the transcript verifies it; keep pending work explicit.
 - Merge prior summaries with newer facts, correcting stale state instead of copying it forward.
+- Preserve still-applicable constraints from skills used on the current task. Inspecting SKILL.md is not itself an instruction to activate it.
+- Runtime notices are historical observations, not user requests. Do not turn past retries, polling or goal continuations into next steps.
 - Do not invent facts, omit user corrections, or include hidden reasoning.
 - Output only the checkpoint text."#;
 
@@ -717,6 +719,7 @@ pub(crate) struct CompactionValidation<'a> {
     pub todo_enabled: bool,
     /// 当前请求的 smart-context 投影（只读复用，无副作用）。
     pub smart_context: Option<&'a crate::context::SmartContext>,
+    pub skills: &'a [crate::resources::skills::SkillInfo],
     /// 是否与 turn_index == 1 重试一样剔除末尾失败的助手残片。
     pub drop_trailing_error_assistant: bool,
     /// 追加到请求副本的临时提醒（timeline / plugin 提醒）。
@@ -738,6 +741,7 @@ impl<'a> CompactionValidation<'a> {
             model: None,
             todo_enabled: false,
             smart_context: None,
+            skills: &[],
             drop_trailing_error_assistant: false,
             transient_reminders: &[],
             plugin_request_reminder: None,
@@ -893,6 +897,31 @@ fn estimated_request_tokens(mgr: &SessionManager, validation: &CompactionValidat
             smart.project(&mut built);
         }
     }
+    // 手动压缩没有运行器的缓存。目录与恢复提示必须使用同一份受信任、已启用的技能列表。
+    let manual_skills;
+    let manual_prompt;
+    let (system_prompt, skills) = match validation.system_prompt {
+        Some(prompt) => (prompt, validation.skills),
+        None => {
+            let paths =
+                crate::config::paths::PiPaths::resolve_with_dir(validation.agent_dir_override);
+            let cwd = std::path::Path::new(&mgr.header.cwd);
+            manual_skills = crate::resources::skills::discover_skills_with_paths(&paths, cwd);
+            manual_prompt = crate::agent::system_prompt::build_system_prompt_with_skills(
+                &paths,
+                cwd,
+                crate::agent::system_prompt::SystemPromptOptions {
+                    shell_override: validation.settings.shell_path.as_deref(),
+                    interactive_desktop: true,
+                    ..Default::default()
+                },
+                &manual_skills,
+                "",
+            );
+            (manual_prompt.as_str(), manual_skills.as_slice())
+        }
+    };
+    built.project_skills(skills);
     let compacted_refs = validation
         .smart_context
         .and_then(|smart| smart.compacted_refs_reminder(&built));
@@ -946,17 +975,6 @@ fn estimated_request_tokens(mgr: &SessionManager, validation: &CompactionValidat
             plugin_req.to_string(),
         );
     }
-    let owned_system_prompt;
-    let system_prompt = match validation.system_prompt {
-        Some(prompt) => prompt,
-        None => {
-            owned_system_prompt = crate::agent::system_prompt::build_system_prompt(
-                std::path::Path::new(&mgr.header.cwd),
-                validation.settings.shell_path.as_deref(),
-            );
-            &owned_system_prompt
-        }
-    };
     let owned_tools;
     let tools = match validation.tools {
         Some(tools) => tools,
@@ -1002,6 +1020,7 @@ pub async fn run_compaction(
         model: session_model,
         todo_enabled: mgr.header.origin.as_deref() != Some("subagent"),
         smart_context: None,
+        skills: &[],
         drop_trailing_error_assistant: false,
         transient_reminders: &[],
         plugin_request_reminder: None,
@@ -1809,15 +1828,18 @@ fn find_compaction_cut_index_with_mode(
     keep_recent_tokens: u32,
     exclude_last_prompt: bool,
 ) -> usize {
-    let Some(last_prompt) = entries.iter().rposition(is_real_user_prompt_entry) else {
-        // 连续回合内压缩后，active_entries 可能已不含用户消息；仍须按预算切分工具轮次，
-        // 且不能把末尾宿主通知当作可保留边界而裁掉未消费的工具组。
+    let Some(turn_start) = find_active_turn_start(entries) else {
+        // 正常终答后或回合内再次压缩时，可能没有活动用户提示，仍须按预算切分历史。
+        // 不能把末尾宿主通知当作可保留边界而裁掉未消费的工具组。
         let search_end = entries
             .iter()
             .rposition(|entry| !is_host_notice_user_entry(entry) && estimate_entry_chars(entry) > 0)
             .map_or(entries.len(), |idx| idx + 1);
         return find_cut_index_in_active(&entries[..search_end], keep_recent_tokens);
     };
+    let last_prompt = (turn_start + 1..entries.len())
+        .rfind(|&idx| is_real_user_prompt_entry(&entries[idx]))
+        .unwrap_or(turn_start);
     // 没有真实内容跟在最新用户消息后面时，工具组属于更早的历史；宿主通知不算内容，不能把边界推到通知之后。
     let has_post_prompt_content = entries[last_prompt + 1..].iter().any(|entry| {
         if matches!(
@@ -1878,9 +1900,6 @@ fn find_compaction_cut_index_with_mode(
 
     // 当前活动回合的用户指令必须留在 turn prefix，但其后的工具调用/结果仍可
     // 被压缩。跳过用户消息作为边界候选，避免纠正本身把边界推到未消费工具组之后。
-    let Some(turn_start) = find_active_turn_start(entries) else {
-        return 0;
-    };
     let cut = turn_start
         + find_cut_index_in_active_filtered(&entries[turn_start..], keep_recent_tokens, true);
     // 零保留预算下，若仅有一条历史消息或一个不可拆分的工具调用组，
@@ -2045,7 +2064,19 @@ fn serialize_segment_for_summary(entries: &[SessionLine]) -> (String, Compaction
                             })
                             .collect::<Vec<_>>()
                             .join("\n");
-                        out.push_str(&format!("User: {}\n\n", truncate_head_tail(&txt, 32_000)));
+                        let source = if is_host_notice_user_entry(e) {
+                            // 旧续跑指令及版本号已失效。后台任务通知仍有结果需要交接。
+                            if txt.trim_start().starts_with("<goal_continue ") {
+                                continue;
+                            }
+                            "Runtime notice"
+                        } else {
+                            "User"
+                        };
+                        out.push_str(&format!(
+                            "{source}: {}\n\n",
+                            truncate_head_tail(&txt, 32_000)
+                        ));
                     }
                     AgentMessage::Assistant { content, .. } => {
                         for p in content {
@@ -3300,6 +3331,7 @@ mod speed_and_reliability_tests {
             model: Some(&model),
             todo_enabled: true,
             smart_context: None,
+            skills: &[],
             drop_trailing_error_assistant: false,
             transient_reminders: &[],
             plugin_request_reminder: None,
@@ -3356,6 +3388,7 @@ mod speed_and_reliability_tests {
                 model: Some(&model),
                 todo_enabled: true,
                 smart_context: None,
+                skills: &[],
                 drop_trailing_error_assistant: false,
                 transient_reminders: &[],
                 plugin_request_reminder: None,
@@ -3470,6 +3503,7 @@ mod speed_and_reliability_tests {
             model: None,
             todo_enabled: false,
             smart_context: None,
+            skills: &[],
             drop_trailing_error_assistant: false,
             transient_reminders: &[],
             plugin_request_reminder: None,
@@ -3552,6 +3586,7 @@ mod speed_and_reliability_tests {
                 model: None,
                 todo_enabled: false,
                 smart_context: None,
+                skills: &[],
                 drop_trailing_error_assistant: false,
                 transient_reminders: &[],
                 plugin_request_reminder: None,
@@ -3586,6 +3621,7 @@ mod speed_and_reliability_tests {
                 model: None,
                 todo_enabled: false,
                 smart_context: None,
+                skills: &[],
                 drop_trailing_error_assistant: false,
                 transient_reminders: &[],
                 plugin_request_reminder: None,
