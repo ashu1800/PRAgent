@@ -171,14 +171,35 @@ function readCssFontFallback(name: string, hardCoded: string): string {
   return value || hardCoded;
 }
 
+export function isValidCustomFontList(custom: string): boolean {
+  const value = custom.trim();
+  if (!value) return true;
+  if (/[;{}]/.test(value)) return false;
+  // CSS.supports 接受未解析的变量和注释，它们可能让后面的备用字体失效。
+  let quote = "";
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+    if (ch === "\\") {
+      if (++i === value.length) return false;
+    } else if (quote) {
+      if (ch === quote) quote = "";
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === "(" || value.startsWith("/*", i)) {
+      return false;
+    }
+  }
+  return !quote && CSS.supports("font-family", `${value}, sans-serif`);
+}
+
 export function buildFontStack(
   custom: string,
   localFont: string | null,
   fallback: string
 ): string {
   const parts: string[] = [];
-  const trimmed = custom.trim().replace(/[;{}]/g, "");
-  if (trimmed) parts.push(trimmed);
+  const trimmed = custom.trim();
+  if (trimmed && isValidCustomFontList(trimmed)) parts.push(trimmed);
   if (localFont) parts.push(`"${localFont}"`);
   parts.push(fallback);
   return parts.join(", ");

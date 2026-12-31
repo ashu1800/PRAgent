@@ -159,7 +159,7 @@ export const ChatWidthSetting: React.FC = () => {
                 type="range"
                 min={MIN_CHAT_CONTENT_WIDTH}
                 max={MAX_CHAT_CONTENT_WIDTH}
-                step={8}
+                step={1}
                 value={width}
                 aria-label={t("settings.experience.chatWidth")}
                 aria-valuetext={widthLabel}

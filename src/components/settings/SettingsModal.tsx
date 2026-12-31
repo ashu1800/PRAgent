@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import {
   DEFAULT_HOTKEYS,
+  isValidCustomFontList,
   type HotkeyAction,
   type SettingsSection,
   useAppStore,
@@ -247,6 +248,35 @@ const SettingRow: React.FC<{
       </div>
       <div className="pragent-setting-field">{children}</div>
     </Row>
+  );
+};
+
+const FontSettingRow: React.FC<{
+  kind: "Sans" | "Mono";
+  value: string;
+  onChange: (value: string) => void;
+}> = ({ kind, value, onChange }) => {
+  const { t } = useI18n();
+  const errorId = React.useId();
+  const setting = `settings.custom${kind}Font` as const;
+  const invalid = !isValidCustomFontList(value);
+  return (
+    <SettingRow
+      setting={setting}
+      title={t(setting)}
+      status={invalid && <span id={errorId} role="status">{t("settings.invalidFontList")}</span>}
+    >
+      <input
+        type="text"
+        aria-label={t(setting)}
+        aria-invalid={invalid || undefined}
+        aria-describedby={invalid ? errorId : undefined}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={t(`${setting}Placeholder`)}
+        className={`pragent-input w-[260px] px-2.5 text-tx-primary placeholder:text-tx-secondary aria-invalid:border-danger ${kind === "Mono" ? "font-mono" : ""}`}
+      />
+    </SettingRow>
   );
 };
 
@@ -1058,26 +1088,8 @@ export const SettingsModal: React.FC<{ onClosed?: () => void }> = ({ onClosed })
                 >
                   <div className="pragent-settings-panel">
                     <TypographySettings />
-                    <SettingRow setting="settings.customSansFont" title={t("settings.customSansFont")}>
-                      <input
-                        type="text"
-                        aria-label={t("settings.customSansFont")}
-                        value={fontFamilySans}
-                        onChange={(e) => setFontFamilySans(e.target.value)}
-                        placeholder={t("settings.customSansFontPlaceholder")}
-                        className="pragent-input w-[260px] px-2.5 text-tx-primary placeholder:text-tx-secondary"
-                      />
-                    </SettingRow>
-                    <SettingRow setting="settings.customMonoFont" title={t("settings.customMonoFont")}>
-                      <input
-                        type="text"
-                        aria-label={t("settings.customMonoFont")}
-                        value={fontFamilyMono}
-                        onChange={(e) => setFontFamilyMono(e.target.value)}
-                        placeholder={t("settings.customMonoFontPlaceholder")}
-                        className="pragent-input w-[260px] px-2.5 font-mono text-tx-primary placeholder:text-tx-secondary"
-                      />
-                    </SettingRow>
+                    <FontSettingRow kind="Sans" value={fontFamilySans} onChange={setFontFamilySans} />
+                    <FontSettingRow kind="Mono" value={fontFamilyMono} onChange={setFontFamilyMono} />
                   </div>
                   <ExperienceSettingsSection />
                 </SettingsGroup>}
